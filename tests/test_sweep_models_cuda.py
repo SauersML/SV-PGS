@@ -123,7 +123,7 @@ def _store_oracles(tmp_path: Path, budget):
         gaussian = DualGaussian(
             source=sources[kind], training=mask, targets=traits, covariates=covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, [prior] * 2, DRAWS, 1 << 22, 13, noise)
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise)
 
     return oracle, starts
 

@@ -82,11 +82,12 @@ def sweep_problem(
     # Two quantitative models' training masks and a binary model's root weights sqrt(omega) on its training rows.
     masks = np.stack([training[:, 0], training[:, 1], np.where(training[:, 0], rng.uniform(0.2, 0.5, samples), 0.0)]).astype(np.float64)
     models = masks.shape[0]
-    factors, projected, residuals = [], [], []
+    columns, factors, regressions, projected, residuals = np.concatenate(dense_columns, axis=1), [], [], [], []
     for model in range(models):
         masked_covariates = covariates * masks[model][:, None]
         factor = covariate_whitener(np, masked_covariates)
         factors.append(factor)
+        regressions.append((columns * masks[model][:, None]).T @ masked_covariates @ factor)
 
         def project(values, masked_covariates=masked_covariates, factor=factor, mask=masks[model]):
             masked = values * mask.reshape((-1,) + (1,) * (values.ndim - 1))
@@ -94,13 +95,13 @@ def sweep_problem(
 
         projected.append(project(design))
         residuals.append(project(design @ np.where(rng.random(members) < 0.1, rng.normal(0.0, 0.3, members), 0.0) + rng.normal(size=samples)))
-    # Each model's lattice is its own, in its place and its number of nodes.
-    grids = [np.linspace(np.log(1e-5) + model, np.log(0.5), nodes - 3 * model) for model in range(models)]
-    log_density = [rng.normal(size=(2, grid.shape[0])) for grid in grids]
-    log_density = [values - np.log(np.exp(values).sum(axis=1, keepdims=True)) for values in log_density]
+    # Each model's own lattice.
+    grid = np.linspace(np.log(1e-5), np.log(0.5), nodes) + 0.1 * np.arange(models)[:, None, None] * np.ones((1, 2, 1))
+    log_density = rng.normal(size=(models, 2, nodes))
+    log_density -= np.log(np.exp(log_density).sum(axis=2, keepdims=True))
     return dict(
         tiles=tiles, bounds=bounds, devices=devices, member_blocks=member_blocks, group=group, sign=sign, classes=classes,
-        covariates=covariates, masks=masks, factors=factors, projected=projected, residuals=np.stack(residuals), grids=grids,
+        covariates=covariates, masks=masks, factors=factors, regressions=regressions, projected=projected, residuals=np.stack(residuals), grid=grid,
         log_density=log_density, log_scale=rng.normal(0.0, 0.3, (members, models)),
         squares=np.column_stack([np.sum(values * values, axis=0) for values in projected]), noise=np.array([0.9, 1.1, 1.0]),
     )
@@ -123,10 +124,10 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
 
     def sweeps(mean, residuals):
         return PanelSweeps(
-            xp, kernels, layout, grams=grams, keys=[(model, b"") for model in columns], masks=problem["masks"][columns], residuals=residuals,
-            log_density=[problem["log_density"][model] for model in columns], grids=[problem["grids"][model] for model in columns], log_scale=problem["log_scale"][:, columns],
+            xp, kernels, layout, grams=[grams] * len(columns), names=columns, masks=problem["masks"][columns], residuals=residuals,
+            log_density=problem["log_density"][columns], grid=problem["grid"][columns], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
-            gram_columns=lambda: _GRAM_COLUMNS, every_panel=True,
+            regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True,
         )
 
     def tiles():
@@ -179,7 +180,7 @@ def assert_host_sweeps(problem, outcomes) -> None:
 def host_reference(problem, model, order, state, residual):
     """The dense sweep on the model's projected design, the members in sweep ``order``; ``state`` and
     ``residual`` in place (members in sweep order)."""
-    log_node_variance = problem["log_scale"][order, model][:, None] + problem["grids"][model][None, :]
+    log_node_variance = problem["log_scale"][order, model][:, None] + problem["grid"][model, problem["classes"][order]]
     return sweep(
         np.asfortranarray(problem["projected"][model][:, order]), np.ascontiguousarray(problem["squares"][order, model]), np.arange(order.shape[0]),
         problem["classes"][order], problem["log_density"][model], np.exp(log_node_variance), log_node_variance, float(problem["noise"][model]),
@@ -194,7 +195,7 @@ def test_each_model_s_batched_sweep_is_its_dense_sweep(collinear: float) -> None
     assert any((last - first) % PANEL for block in blocks for first, last in block.pieces)
     assert_host_sweeps(problem, batched_sweeps(np, CpuPanelKernels(), problem, range(3), 3, grams))
     # Every piece's Grams were built once per model and kept for the later sweeps.
-    assert len(grams._grams) == 3 * sum(len(block.pieces) for block in blocks)
+    assert len(grams._held) == 3 * sum(len(block.pieces) for block in blocks)
 
 
 def test_a_model_s_sweep_is_the_same_whichever_models_share_it() -> None:
@@ -244,9 +245,9 @@ def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str
 
     def swept():
         sweeps = PanelSweeps(
-            np, kernels, layout, grams=PanelGrams(), keys=[(model, b"") for model in columns], masks=problem["masks"], residuals=problem["residuals"],
-            log_density=problem["log_density"], grids=problem["grids"], log_scale=problem["log_scale"], squares=problem["squares"],
-            mean=np.zeros_like(problem["squares"]), covariate_factors=problem["factors"], gram_columns=lambda: _GRAM_COLUMNS,
+            np, kernels, layout, grams=[PanelGrams() for _model in columns], names=columns, masks=problem["masks"], residuals=problem["residuals"],
+            log_density=problem["log_density"], grid=problem["grid"], log_scale=problem["log_scale"], squares=problem["squares"],
+            mean=np.zeros_like(problem["squares"]), covariate_factors=problem["factors"], regressions=problem["regressions"], gram_columns=lambda: _GRAM_COLUMNS,
         )
         tiles = ((start, stop, tile, device) for (start, stop), tile, device in zip(problem["bounds"], problem["tiles"], problem["devices"]))
         return *sweeps.sweep(tiles, problem["noise"]), sweeps.moments()
@@ -366,7 +367,7 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
     oracle_of, starts, statistics, prior = _oracle(tmp_path)
     with outcome():
         full_data_fit.fit_full_data(
-            gaussian=oracle_of([0, 1]).gaussian, statistics=statistics, priors=[prior] * 2, draw_count=DRAWS, working_bytes=1 << 22, seed=13,
+            gaussian=oracle_of([0, 1]).gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 22, seed=13,
         )
     # Every panel's products are checked once in the fit, its other solves' and orders' in each block's first panel only.
     members = [block.shape[0] for block in oracle_of([0]).member_blocks]

@@ -57,13 +57,13 @@ def _weigh(mask, values, out):
 
 @compiled(nogil=True, error_model="numpy")
 def _update(
-    means, scales, rows, signs, first, model, panel_first, partials, totals, gram, coupling, noise, squares, nodes, base, conditional, steps, covariate_steps,
+    means, scales, rows, signs, first, model, panel_first, partials, totals, gram, coupling, noise, squares, base, conditional, steps, covariate_steps,
     mean, variance, shift, third, fourth, pieces,
 ):
     """One model's panel, its members ``rows`` in order: each one's law given the members before it, its moments and ELBO pieces
     (``device_sweep.PIECE_COLUMNS``), then the steps of the covariates."""
     width, total = rows.shape[0], 0.0
-    products, weights = np.zeros(width), np.empty(nodes)
+    products, weights = np.zeros(width), np.empty(base.shape[2])
     for block in range(totals.shape[0]):
         total += totals[block]
         for member in range(width):
@@ -73,7 +73,7 @@ def _update(
     for member in range(width):
         at, held = first + member, mean[first + member]
         h = (products[member] + squares[at] * held) / noise
-        log_normalizer, m, v, third[at], fourth[at] = law_moments(h, base[panel_first + member, model, :nodes], conditional[panel_first + member, model, :nodes], weights)
+        log_normalizer, m, v, third[at], fourth[at] = law_moments(h, base[panel_first + member, model], conditional[panel_first + member, model], weights)
         mean[at], variance[at], shift[at], steps[member] = m, v, h, m - held
         for later in range(member + 1, width):
             products[later] -= gram[member, later] * steps[member]
@@ -141,7 +141,7 @@ def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, 
 @compiled(parallel=True, nogil=True, error_model="numpy")
 def _panel_step(
     codes, place, means, scales, rows, signs, applied, projected, panel_first, size, covariates, masks, residuals, partials, totals, grams, couplings,
-    noise, squares, nodes, base, conditional, steps, covariate_steps, mean, variance, shift, third, fourth, pieces,
+    noise, squares, base, conditional, steps, covariate_steps, mean, variance, shift, third, fourth, pieces,
 ):
     """Per model, r -= M (X d - C a) for the steps d of the members ``applied`` and a of the covariates, and then the members
     ``projected`` updated in order (``_update``) from their products with M r; each of the two is (its first position, its width)."""
@@ -172,15 +172,14 @@ def _panel_step(
             model = np.int64(one)
             _update(
                 means, scales, coming, signs[projected[0] : last], projected[0], model, panel_first, partials[model], totals[model], grams[panel, model],
-                couplings[panel, model], noise[model], squares[:, model], nodes[model], base, conditional, steps[model], covariate_steps[model],
+                couplings[panel, model], noise[model], squares[:, model], base, conditional, steps[model], covariate_steps[model],
                 mean[:, model], variance[:, model], shift[:, model], third[:, model], fourth[:, model], pieces[:, model],
             )
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, factor, size, grams, couplings):
-    """Per panel of the members ``rows``, with Z = M X and W = Z'(M C) F for the masked ``covariates`` M C: Z'Z - W W' in ``grams``
-    and F W' in ``couplings``."""
+def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, factor, size, grams):
+    """Z'Z - W W' per panel of the members ``rows``, with Z = M X and W = Z'(M C) F for the masked ``covariates`` M C."""
     samples = mask.shape[0]
     for task in numba.prange(grams.shape[0]):
         panel = np.int64(task)
@@ -199,7 +198,6 @@ def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, fac
             cross += np.dot(block, covariates[low:high])
         whitened = np.dot(cross, factor)
         grams[panel, :width, :width] = gram - np.dot(whitened, whitened.T)
-        couplings[panel, :, :width] = np.dot(factor, whitened.T)
 
 
 class CpuPanelKernels:
@@ -220,36 +218,38 @@ class CpuPanelKernels:
         """A block's codes as ``panel_step`` takes them."""
         return tile.host_codes
 
-    def node_terms(self, *, log_scale, squares, classes, log_density, grid, nodes, noise, first, width, conditional, base) -> None:
+    def node_terms(self, *, log_scale, squares, classes, log_density, grid, noise, first, width, conditional, base) -> None:
         """As ``CudaPanelKernels.node_terms``: each (member, model) is a row of ``mean_field.node_terms``, each (model, class) one of its densities."""
-        members, widest = slice(first, first + width), grid.shape[1]
+        members, nodes = slice(first, first + width), grid.shape[-1]
         densities = classes[members, None] + log_density.shape[1] * np.arange(noise.shape[0])
         with np.errstate(divide="ignore", invalid="ignore", over="ignore"):
             omega = squares[members] / noise
         launch(
-            node_terms, log_scale[members].ravel(), grid, nodes, omega.ravel(), densities.ravel(), log_density.reshape(-1, widest),
-            base[:width].reshape(-1, widest), conditional[:width].reshape(-1, widest),
+            node_terms, log_scale[members].ravel(), grid.reshape(-1, nodes), omega.ravel(), densities.ravel(), log_density.reshape(-1, nodes),
+            base[:width].reshape(-1, nodes), conditional[:width].reshape(-1, nodes),
         )
 
     def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
         """As ``CudaPanelKernels.panel_step``, with every moment and ELBO piece of the members ``projected``."""
         (launch if residuals.shape[0] <= _FOUR else _launch_blas)(
             _panel_step, codes.codes, codes.place, codes.means, codes.scales, device.rows, device.signs, applied, projected, panel_first, state.threads,
-            device.covariates_t, state.masks, residuals, state.partials, state.partial_totals, grams, couplings, state.noise, state.squares, state.nodes, state.base,
+            device.covariates_t, state.masks, residuals, state.partials, state.partial_totals, grams, couplings, state.noise, state.squares, state.base,
             state.conditional, state.steps, state.covariate_steps, state.mean, state.variance, state.shift, state.third, state.fourth, state.pieces,
         )
 
     def node_moments(self, **_arrays: Any) -> None:
         """Nothing: ``panel_step`` leaves the moments."""
 
-    def piece_grams(self, tile: Any, rows: np.ndarray, signs: np.ndarray, metrics: Sequence[tuple], _columns: int) -> list[tuple[np.ndarray, np.ndarray]]:
+    def piece_grams(
+        self, tile: Any, rows: np.ndarray, signs: np.ndarray, covariates: np.ndarray, metrics: Sequence[tuple], _columns: int,
+    ) -> list[np.ndarray]:
         """As ``device_sweep._piece_grams``, the codes read a block of samples at a time instead of some members."""
-        codes, panels, built = tile.host_codes, -(-rows.shape[0] // PANEL), []
-        for mask, covariates, factor in metrics:
-            grams, couplings = np.zeros((panels, PANEL, PANEL)), np.zeros((panels, factor.shape[0], PANEL))
+        codes, built = tile.host_codes, []
+        for mask, factor in metrics:
+            grams = np.zeros((-(-rows.shape[0] // PANEL), PANEL, PANEL))
             _launch_blas(
-                _panel_grams, codes.codes, codes.place, codes.means, codes.scales, rows, signs, mask, np.ascontiguousarray(covariates),
-                np.ascontiguousarray(factor), self.threads(mask.shape[0]), grams, couplings,
+                _panel_grams, codes.codes, codes.place, codes.means, codes.scales, rows, signs, mask, covariates * mask[:, None],
+                np.ascontiguousarray(factor), self.threads(mask.shape[0]), grams,
             )
-            built.append((grams, couplings))
+            built.append(grams)
         return built

@@ -850,7 +850,9 @@ def test_an_annotation_no_plan_could_free_is_reported(monkeypatch):
         arms.stage2_wiring.fit_empirical_bayes(starts=["a start"])
         assert [stage.untried for stage in stages] == [[[], ["class"]], [["length"], ["class"]]]
         arms.stage2_wiring.fit_empirical_bayes()
-        arms.full_data_fit._timed_hyperparameters([annotated] * 2, [(0, [1, 2]), (1, [])], oracle, 0, 0.5)
+        fits = arms.full_data_fit._timed_hyperparameters([annotated] * 2, [(0, [1, 2]), (1, [])], oracle, 0, 0.5)
+        arms.full_data_fit._FullDataMeanField.keep_start(oracle, fits, 0.5)
+        del fits
     assert [stage.untried for stage in stages] == [[["class", "length"], []]]
     assert stages[0].outcomes == ["uncertified", "uncertified"] and stages[0].unresolved == [1, 1]
     assert stages[0].bounds == [-5.0, -6.0] and stages[0].evidence == [-5.5, -5.75]
