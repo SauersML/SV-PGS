@@ -10,10 +10,12 @@ import numpy as np
 import pytest
 
 from sv_pgs import progress
+from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.own_process import OwnProcess
 from sv_pgs.scale_mixture import MixtureHyperparameters
 from sv_pgs.shared_arrays import in_shared, place_of, shared
 from sv_pgs.side_by_side import side_by_side
+from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource
 
 
@@ -177,3 +179,19 @@ def test_searches_side_by_side_have_a_process_each_and_share_the_reads() -> None
     assert len({where for _values, where in together.values()} | {os.getpid()}) == 4
     for job in range(3):
         np.testing.assert_allclose(together[job][0], alone[job][0], rtol=1e-12, atol=1e-12)
+
+
+@pytest.mark.parametrize("each", [300, 600])
+def test_a_process_has_a_lease_while_it_runs(each: int) -> None:
+    """Where there is no room for a second one, its search waits for the first."""
+    source, held, done = DenseDualSource(np.ones((4, 3)), [(0, 3)]), [], []
+
+    def run(job: int, own) -> None:
+        with own.apart():
+            own.elsewhere(survive, lambda: held.append(broker.held(HOST)))
+        done.append(job)
+
+    with memory_scope(cpu_budget(1_000)) as broker:
+        side_by_side(source, range(3), 2, run, process_bytes=each)
+        assert broker.held(HOST) == 0
+    assert sorted(done) == [0, 1, 2] and each in held and max(held) <= 1_000
