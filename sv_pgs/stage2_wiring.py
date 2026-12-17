@@ -44,7 +44,7 @@ from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.gram_space import BandStore, GramBand, far_field_scale, pass_costs, summary_band
-from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, binary_fit_bytes, covariate_residual_variance, fit_empirical_bayes, scoring_models, stage0_lattice, state_digest
+from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, FullDataFit, MixtureStart, binary_fit_bytes, covariate_residual_variance, fit_empirical_bayes, fitted_directions, scoring_models, stage0_lattice, state_digest
 from sv_pgs.lag_profiles import certificate_level
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED, acceptance
@@ -92,8 +92,8 @@ def _seed(seed: int, *keys: int) -> int:
     return int(np.random.SeedSequence([seed, *keys]).generate_state(1, dtype=np.uint64)[0])
 
 
-_FAR_FIELD_KEY = len(("dual solver", "fit", "scoring"))
-"""The far-field scale's draws' seed key: after the dual solver's (0), the fit's (1) and the scoring's (2)."""
+_FAR_FIELD_KEY = len(("directions", "fit", "scoring"))
+"""The far-field scale's draws' seed key: after the cohort's directions' (0), the fit's (1) and the scoring's (2)."""
 
 
 RELIABILITY_COLUMNS = ("quality", "r2_truth")
@@ -623,7 +623,7 @@ def _fit_group(
     for model, covariate_fit in enumerate(covariate_fits):
         if results[model] is None and covariate_fit.explained:
             results[model] = null_model(model, "the covariates explain every training target to working precision")
-    # The models with a residual to fit, the columns of Stage 0's targets and of the dual solver.
+    # The models with a residual to fit, the columns of Stage 0's targets and of the likelihood.
     genetic = [model for model, result in enumerate(results) if result is None]
 
     def without_genetic_column(reason: str) -> list[_ModelFit]:
@@ -759,6 +759,8 @@ def _fit_group(
             discard(work_dir / "band")
             band = GramBand(statistics, share, store=band_store)
             band.far_scale = kappa
+    # One for all fits of these training rows, whatever their models and lattices.
+    directions = fitted_directions(source, covariates, statistics, _seed(seed, 0))
     everyone = list(range(count))
     missing = [column for column in everyone if not kept or kept[genetic[column]].record() is None]
     # The binary models fitted side by side, and the bytes each fit works in: half of its part of the memory. On a device one
@@ -842,7 +844,7 @@ def _fit_group(
         def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
                 gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
-                sites=fit_sites, band=None, solver_band=fit_band, mode_orders=mode_orders,
+                sites=fit_sites, band=None, directions=directions, mode_orders=mode_orders,
             )
             if on_band:
                 # The band's far-field stopping estimate can miss a slowly converging direction (a grouped fixture's band
@@ -871,7 +873,7 @@ def _fit_group(
                 # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
                 gc.collect()
                 checks = {model: lattice_check(
-                    fit_prior, fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), room, draw_count,
+                    fit_prior, fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), room, draw_count, highest,
                 ) for model in pending}
                 for model, check in checks.items():
                     log(f"stage2 wiring: lattice check of model {int(models[genetic[columns[model]]])} on {fit_prior.grid_size} nodes: {check.record()}")
@@ -1000,7 +1002,7 @@ def model_groups(covariate_columns: BoolArray, targets: F64Array, training: Bool
     """The request's models as the groups with one Stage 0 (``_fit_group``), each in model order and the groups in the
     order of their first models: the models whose adjusted covariates and trait type are the same and, for quantitative ones, whose
     training rows are. Stage 0's Grams and band, the candidates and the prior's schema read the rows, the covariates and the
-    records, never a target, so these models share them, and quantitative ones the dual solver's passes.
+    records, never a target, so these models share them.
     A binary model's likelihood has a weight for every row, zero for one that doesn't count for it. A row without a target
     (NaN) only doesn't count: the model's group may train on it. One with a target that the model doesn't train on is held out:
     nothing of it is read for the model, so no model of its group trains on it."""

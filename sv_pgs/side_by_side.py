@@ -10,13 +10,14 @@ import contextvars
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from typing import Any
 
 from sv_pgs.dual_solve import BlockWork, DualTileSource, Work, one_read
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.phase_timer import timing
+
 
 class _Stopped(BaseException):
     """The caller of ``side_by_side`` is leaving: no fit has an answer to wait for."""
@@ -37,7 +38,6 @@ class _Meeting:
 
     def __init__(self, source: Any, seats: int) -> None:
         self.source = source
-        self.reading = threading.RLock()
         self._seated = set(range(seats))
         self._asked: dict[int, _Asked] = {}
         self._change = threading.Condition()
@@ -103,7 +103,7 @@ class _Meeting:
 
 
 class _Seat(DualTileSource):
-    """The source as one fit of a meeting sees it. Reads that nobody shares take turns."""
+    """The source as one fit of a meeting sees it."""
 
     def __init__(self, meeting: _Meeting, seat: int) -> None:
         source = meeting.source
@@ -115,10 +115,6 @@ class _Seat(DualTileSource):
 
     def holds_codes(self) -> bool:
         return self._meeting.source.holds_codes()
-
-    def blocks(self) -> Iterator[tuple[int, int, Any]]:
-        with self._meeting.reading:
-            yield from self._meeting.source.blocks()
 
 
 def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None]) -> None:
