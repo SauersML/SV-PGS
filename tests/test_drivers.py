@@ -54,6 +54,7 @@ def test_one_knob_moves_and_the_rest_of_the_study_stays(haplotypes):
     assert yes_no.traits[:, 0][study.traits[:, 0].argsort()[-100:]].all() and yes_no.traits.mean() == pytest.approx(0.1, abs=0.02)
     louder = drivers.simulate(knobs | {"heritability": knobs["heritability"] / 2}, 7)
     np.testing.assert_allclose(louder.effects, study.effects / np.sqrt(2))
+    np.testing.assert_allclose(np.ptp(study.genetic - (study.effects @ study.genotypes).T, axis=0), 0, atol=1e-9)
 
 
 def test_the_prior_gives_the_variance_that_the_knobs_name(haplotypes):

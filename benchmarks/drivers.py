@@ -100,6 +100,8 @@ class Study:
 
     codes: np.ndarray
     """uint8 [records, people]: the observed dosage x 127."""
+    genotypes: np.ndarray
+    """uint8 [records, people]: the true count of ALT alleles."""
     records: dict[str, np.ndarray]
     covariates: np.ndarray
     training: int
@@ -167,7 +169,7 @@ def simulate(knobs: Mapping[str, float | None], seed: int) -> Study:
         "annotation_noise": draws[1].normal(size=position.size), "annotation_names": np.array(["log_tss_distance", "in_exon", "annotation_noise"]),
         "class_names": np.array(CLASSES),
     }
-    return Study(codes[:, kept], table, np.column_stack([age, sex, components])[kept], training, traits[kept], genetic[kept], risk, causal, variance, spread,
+    return Study(codes[:, kept], genotypes[:, kept].astype(np.uint8), table, np.column_stack([age, sex, components])[kept], training, traits[kept], genetic[kept], risk, causal, variance, spread,
                  1 - knobs["heritability"] + float(np.sum(causal * variance * spread * (1 - records["quality"]))), effects)
 
 
