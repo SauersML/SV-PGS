@@ -2,7 +2,8 @@
 
     python -m benchmarks.averages.join_laws OUT.json LAW.npz... [--form crowd_or_odd] [--without trait]
 
-LAW.npz are laws that ``learn_law`` wrote, TRAIT.START.npz, all with the same columns. Each keeps its trait's own log evidence about its numbers, -1/2 x'Mx + b'x. OUT.json goes to ``learn_law --known``, best
+LAW.npz are laws that ``learn_law`` wrote, TRAIT.START.npz, of traits on the same records: a column is centred on the records, so on others the share that acts means something else. Columns are matched by
+name, and a trait without one says nothing about it. Each law keeps its trait's own log evidence about its numbers, -1/2 x'Mx + b'x. OUT.json goes to ``learn_law --known``, best
 with ``--first`` and a few more rounds, for a quadratic holds only near the numbers where it was taken.
 
 A trait follows the crowd or is odd. In the crowd each of its numbers is normal around a middle, with a spread, that all share; an odd trait has the wide prior of a trait on its own. That is so for the shape
@@ -16,6 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from collections.abc import Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,6 +49,18 @@ class Traits:
         across = matrix[:, shared][:, :, OWN]
         weight = across @ np.linalg.inv(matrix[:, OWN][:, :, OWN] + precision)
         return cls(matrix[:, shared][:, :, shared] - weight @ across.transpose(0, 2, 1), linear[:, shared] - np.einsum("tij,tj->ti", weight, linear[:, OWN] + numbers[:, OWN] @ precision))
+
+    @classmethod
+    def named(cls, laws: Sequence[Mapping[str, np.ndarray]]) -> tuple[list[str], Traits]:
+        """All columns that the laws have, and the traits' evidence about them, with zeros where a trait has no such column."""
+        columns = list(dict.fromkeys(str(name) for law in laws for name in law["names"]))
+        size = len(SHAPE) + 2 * len(columns)
+        matrix, linear = np.zeros((len(laws), size, size)), np.zeros((len(laws), size))
+        for trait, law in enumerate(laws):
+            one, at = cls.of(*(law[key][None] for key in ("matrix", "linear", "linear_error", "numbers"))), len(SHAPE) + np.array([columns.index(str(name)) for name in law["names"]])
+            places = np.concatenate([np.arange(len(SHAPE)), at, at + len(columns)])
+            matrix[trait][np.ix_(places, places)], linear[trait, places] = one.matrix[0], one.linear[0]
+        return columns, cls(matrix, linear)
 
 
 @dataclass(frozen=True)
@@ -83,7 +97,7 @@ class Crowd:
 def crowd(traits: Traits, alone: Alone, odd: bool, seed: int, sweeps: int = SWEEPS, burn: int = BURN) -> Crowd:
     """A Gibbs chain over the middles, the spreads, the share of odd traits, who is odd and every trait's numbers."""
     rng, size = np.random.default_rng(seed), alone.middle.size
-    shape = np.arange(size) < len(SHAPE)
+    shape, says = np.arange(size) < len(SHAPE), np.einsum("tii->ti", traits.matrix) > 0.0
     middle, spread, share = alone.middle.copy(), 0.5 * alone.spread, np.full(2, 0.2 if odd else 0.0)
     widths, draws = WIDTHS[1:, None] * alone.spread, ([], [], [])
     for sweep in range(-burn, sweeps):
@@ -93,7 +107,7 @@ def crowd(traits: Traits, alone: Alone, odd: bool, seed: int, sweeps: int = SWEE
         at = np.arange(len(chosen))
         numbers = means[at, chosen] + np.einsum("tji,tj->ti", back[at, chosen], rng.standard_normal((len(chosen), size)))
         apart = np.stack([chosen // 2, chosen % 2], axis=1) > 0
-        inside = ~np.where(shape, apart[:, :1], apart[:, 1:])
+        inside = says & ~np.where(shape, apart[:, :1], apart[:, 1:])
         count, total = inside.sum(axis=0), np.where(inside, numbers, 0.0).sum(axis=0)
         precision = count / spread**2 + alone.spread**-2.0
         middle = (total / spread**2 + alone.middle * alone.spread**-2.0) / precision + rng.standard_normal(size) / np.sqrt(precision)
@@ -151,10 +165,10 @@ def main() -> None:
     parser.add_argument("--without", choices=("trait", "kind"), default="trait")
     given = parser.parse_args()
     names, laws = [path.name.split(".")[0] for path in given.laws], [np.load(path) for path in given.laws]
-    columns, odd = [str(name) for name in laws[0]["names"]], given.form == "crowd_or_odd"
-    if len(set(names)) < len(names) or any(list(law["names"]) != columns for law in laws):
-        raise ValueError("every trait has to be there once, and all with the same columns")
-    traits, alone = Traits.of(*(np.stack([law[key] for law in laws]) for key in ("matrix", "linear", "linear_error", "numbers"))), Alone.of(len(columns))
+    if len(set(names)) < len(names):
+        raise ValueError("every trait has to be there once")
+    (columns, traits), odd = Traits.named(laws), given.form == "crowd_or_odd"
+    alone = Alone.of(len(columns))
     kinds = np.array(names if given.without == "trait" else [name.rpartition("_")[0] for name in names])
 
     def chain(left_out: str) -> Crowd:
@@ -170,7 +184,7 @@ def main() -> None:
     print("ODD", json.dumps({"shape": np.quantile(everybody.odd[:, 0], [0.5, 0.05, 0.95]).round(2).tolist(), "columns": np.quantile(everybody.odd[:, 1], [0.5, 0.05, 0.95]).round(2).tolist()}), flush=True)
     for at, (name, kind) in enumerate(zip(names, kinds)):
         middle, spread, apart = told(traits, at, of_kind[kind], alone, odd)
-        known[name] = named(middle, spread, columns)
+        known[name] = {number: prior for number, prior in named(middle, spread, columns).items() if number in TRAIT or number in laws[at]["names"]}
         print("TOLD", name, json.dumps({"odd in shape, columns": apart.round(3).tolist(), "log odds of acting": [round(float(middle[0]), 2), round(float(spread[0]), 2)]}), flush=True)
     given.out.write_text(json.dumps(known))
 
