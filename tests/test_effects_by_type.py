@@ -10,7 +10,7 @@ import pytest
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.effects_by_type import (
-    ALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn_tally, drawn_values, finding,
+    ALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, drawn, finding,
     partners, quantities, record_lengths, variant_types, verdict,
 )
 
@@ -34,7 +34,7 @@ def study() -> dict[str, np.ndarray]:
     return {
         "types": variant_types(classes, length), "chromosome": np.repeat([1, 2], RECORDS // 2), "position": np.concatenate([np.sort(rng.integers(0, 10**6, RECORDS // 2)) for _ in range(2)]),
         "frequency": rng.uniform(0.001, 0.999, RECORDS), "length": length, "codes": codes / codes.std(axis=1, keepdims=True), "unit": rng.uniform(1, 5, RECORDS),
-        "reliability": rng.uniform(0.3, 1.0, RECORDS), "law": law,
+        "law": law,
     }
 
 
@@ -42,10 +42,8 @@ def layout(study: dict[str, np.ndarray]) -> Layout:
     return Layout.of(*(study[name] for name in ("types", "chromosome", "position", "frequency", "length")))
 
 
-def drawn(study: dict[str, np.ndarray], reliability: np.ndarray | None = None, working_bytes: int = 10**9) -> dict[tuple[str, str], np.ndarray]:
-    plan, codes = layout(study), study["codes"]
-    values = drawn_values(study["law"], plan, lambda start, stop: codes[start:stop], PEOPLE, working_bytes)
-    return quantities(drawn_tally(study["law"], study["unit"], plan, reliability, working_bytes), values)
+def read(study: dict[str, np.ndarray], working_bytes: int = 10**9) -> dict[tuple[str, str], np.ndarray]:
+    return quantities(*drawn(study["law"], study["unit"], layout(study), lambda start, stop: study["codes"][start:stop], PEOPLE, working_bytes, 3))
 
 
 def near(study: dict[str, np.ndarray], record: int) -> np.ndarray:
@@ -79,7 +77,7 @@ def test_partners_are_the_nearest_small_variants_of_the_same_frequency(study) ->
 
 def test_shares_are_covariances_and_add_up_to_one(study) -> None:
     law, codes = study["law"], study["codes"]
-    found = drawn(study)
+    found = read(study)
     effects = law.tile(0, RECORDS)
     whole = codes.T @ effects
     total = 0.0
@@ -97,19 +95,9 @@ def test_shares_are_covariances_and_add_up_to_one(study) -> None:
     np.testing.assert_allclose(found[ALL_STRUCTURAL, "share"], 1.0 - small, rtol=1e-9)
 
 
-def test_an_unreliable_genotype_hides_variance(study) -> None:
-    law, codes, reliability = study["law"], study["codes"], study["reliability"]
-    found = drawn(study, reliability)
-    effects = law.tile(0, RECORDS)
-    whole, hidden, members = codes.T @ effects, effects**2 * (1 / reliability - 1)[:, None], study["types"] == "deletion"
-    part = codes[members].T @ effects[members]
-    expected = (np.mean(part * (whole - whole.mean(axis=0)), axis=0) + hidden[members].sum(axis=0)) / (whole.var(axis=0) + hidden.sum(axis=0))
-    np.testing.assert_allclose(found["deletion", "share"], expected, rtol=1e-9)
-
-
 def test_ratio_and_slopes_by_their_definitions(study) -> None:
     law, types = study["law"], study["types"]
-    found = drawn(study)
+    found = read(study)
     square, weights = (law.tile(0, RECORDS) * study["unit"][:, None]) ** 2, law.random_weights(0, RECORDS)
     members = [record for record in np.flatnonzero(types == "deletion") if near(study, record).size]
     own = (square * weights)[members].sum(axis=0) / weights[members].sum(axis=0)
@@ -131,7 +119,7 @@ def test_ratio_and_slopes_by_their_definitions(study) -> None:
 
 def test_the_fewest_variants_and_those_above_a_size(study) -> None:
     law, types = study["law"], study["types"]
-    found = drawn(study)
+    found = read(study)
     effects = law.tile(0, RECORDS)
     for name in (SNV, "deletion", REPEAT):
         members = types == name
@@ -139,12 +127,14 @@ def test_the_fewest_variants_and_those_above_a_size(study) -> None:
             ordered = np.sort(effects[members] ** 2, axis=0)[::-1]
             expected = np.argmax(np.cumsum(ordered, axis=0) >= part * ordered.sum(axis=0), axis=0) + 1
             assert np.abs(found[name, f"variants_with_{part:.0%}"] - expected).max() <= 1  # variants within 2% count as equal
+        variance = effects[members] ** 2
+        np.testing.assert_allclose(found[name, "effective_variants"], 3 * variance.sum(axis=0) ** 2 / (variance**2).sum(axis=0), rtol=1e-3)
         for size in SIZES:
-            np.testing.assert_allclose(found[name, f"above_{size:g}"], (np.abs(effects[members] * study["unit"][members, None]) > size).mean(axis=0))
+            np.testing.assert_allclose(found[name, f"above_{size:g}"], (np.abs(effects[members] * study["unit"][members, None]) > size).mean(axis=0), atol=5 / members.sum())
 
 
 def test_the_tiles_change_nothing(study) -> None:
-    whole, tiled = (drawn(study, study["reliability"], size) for size in (10**9, 200_000))
+    whole, tiled = (read(study, size) for size in (10**9, 400_000))
     assert whole.keys() == tiled.keys()
     for key in whole:
         np.testing.assert_allclose(tiled[key], whole[key], rtol=1e-9, err_msg=str(key))
@@ -161,7 +151,7 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
         law = dataclasses.replace(study["law"], key=seed_key(repeat), row_ids=None, class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), shift=np.zeros((2, records)), omega=np.ones((2, records)), draw_count=64)
         square = np.repeat(rng.normal(size=(records, 1)) ** 2, 64, axis=1)
         tally = Tally(plan, 64)
-        tally.add(0, square, square, law.random_weights(0, records), None)
+        tally.add(0, square, square, law.random_weights(0, records))
         found = finding("ratio_to_small", quantities(tally, np.ones((2, 3, 64)) * np.arange(3)[None, :, None])["deletion", "ratio_to_small"])
         held += found.low <= 1.0 <= found.high
     assert 0.82 <= held / 200 <= 0.96

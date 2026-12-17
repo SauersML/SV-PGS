@@ -22,6 +22,7 @@ given beside them. $g_c$ is the part of $g$ that comes from type $c$. Variances 
 | Share per variant | the share over the type's share of the variants | this genome |
 | **2. Effect against small variants** | mean $b_j^2$ of the type over mean $b_k^2$ of its partners: for each of its variants the 20 nearest SNVs and short indels in the same bin of minor allele frequency | the source |
 | **3. How many variants hold half, and 80%** | the fewest variants whose $b_j^2\mathrm{Var}(x_j)$ add up to that part of the type's sum | this genome |
+| Effective number of variants | $3\,(\sum v_j)^2/\sum v_j^2$ over the type's $v_j=b_j^2\mathrm{Var}(x_j)$: as many variants with normal effects are as concentrated (O'Connor et al. 2019) | this genome |
 | Share of variants with an effect above .01, .03 and .1 | the share with $\lvert b_j\rvert$ above it | this genome |
 | **4. Slope with frequency** | of the log of the mean $b_j^2$ on the log of $2p(1-p)$, over bins of frequency | the source |
 | Slope with length | of the same on the log10 of the length, SVs only | the source |
@@ -40,8 +41,10 @@ variants were hit.
 **Yes/no traits.** The fit's effects are log odds. All ratios, shares, counts and slopes are the same on both scales as long as effects are small. Only the fixed sizes
 need the liability: one unit of log odds is $K(1-K)/\varphi(\Phi^{-1}(1-K))$ of it, with $K$ the share of cases in the population.
 
-**Badly measured genotypes** hide variance. The own part of a variant's variance is divided by the reliability of its genotype where that is known. Where it isn't, the
-share is that of the genotypes as measured, and the report says so.
+**Badly measured genotypes** hide variance. The report's share is that of the genotypes as measured. The true share of SVs is larger if their genotypes are read
+badly, because part of their variance is lost and SNPs beside them take over another part. With $q$ the reliability of the SV's genotype and $t$ how well the measured SNPs predict
+the true SV, the SV keeps $q(1-t)/(1-qt)$ of its variance. Dividing by $q$ alone, as this page first said, falls short where SNPs tag the SV. The report doesn't
+correct for this, because a fit doesn't give $t$; the studies show how much it matters.
 
 ## The estimate and its interval
 
@@ -82,8 +85,11 @@ shares, one overall variance is hardly enough either: it moves all types togethe
 
 **The prior doesn't know these types.** Its class of deletions holds those of one base and those of 5,000, and only a smooth curve over the length tells them apart. In the
 fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class`). So draws are planned in which each type here has a variance of its own that moves
-along. A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance. Where they
-differ clearly, the share depends on the prior and not on the data.
+along. A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance: a
+standard deviation of .5, 1 and 2 for its logarithm. Where they differ clearly, the share depends on the prior and not on the data.
+
+These draws will count the data a little twice: the learned prior they start from has seen them already, through its curve over the length. How much that matters is to be
+tested.
 
 The genetic variance and the shares are also worked out over the 3,000 people of each study who weren't in training. Among the people in training, chance correlations between
 distant variants count as well.
@@ -97,9 +103,12 @@ distant variants count as well.
 - **The whole genetic variance comes out somewhat too large where LD is strong.** The posterior draws neighbours independently. In truth, if one of two look-alikes has more
   of an effect, the other has less, and that keeps the variance down.
 - **Large differences come out too small.** Where SVs carry much of the variance, the fit has learned too little about them so far, so their share comes out too low.
+- **Weak types fare worst.** Theory says that an interval which takes the prior as known is too narrow by the factor $L=l/(1+l)$, with $l$ = people x the type's variance / its
+  number of variants. Such 90% intervals hold the truth in 12, 30, 59, 78 and 87% of the cases at $l$ = .1, .3, 1, 3 and 10. This was added before any fit had been read.
 - **SVs just like small variants** come out near 1, but too often "certainly" above it.
 - **Half of the variance can be counted, 80% hardly.** The last part sits in effects too small to see, where the fit repeats its prior. The variants that hold 95% are
-  worked out as well, to show this; I don't expect the package to report them.
+  worked out as well, to show this; I don't expect the package to report them. The effective number of variants should do better for strong types, because it rests on
+  the largest effects.
 - **For more than half of the traits** the answer to "do SVs do more?" is that the data can't tell.
 
 ## What it can't show

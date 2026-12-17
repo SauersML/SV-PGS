@@ -12,17 +12,20 @@ slopes are about where effects come from, so in each draw every variant also has
 adds the luck of which variants were hit."""
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Sequence
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
 from numpy.typing import NDArray
 from scipy import sparse, stats
+from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, VariantTable
-from sv_pgs.draw_laws import ProductMixtureDraws, tile_rows
+from sv_pgs.draw_laws import _FLOAT64_BYTES, ProductMixtureDraws, tile_rows
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
@@ -46,6 +49,12 @@ HELD = (0.5, 0.8, 0.95)
 """The parts of a type's variance whose fewest variants are counted."""
 LOG_SQUARES = np.linspace(-80.0, 20.0, 5_001)
 """The bins in which squared effects are counted, on the natural logarithm: 2% wide."""
+
+
+def _place(squares: F64Array) -> F64Array:
+    """Where ``squares`` lie among LOG_SQUARES, in bins from the first edge; -inf for 0."""
+    with np.errstate(divide="ignore"):
+        return (np.log(squares) - LOG_SQUARES[0]) / (LOG_SQUARES[1] - LOG_SQUARES[0])
 
 
 def variant_types(classes: NDArray, lengths: F64Array) -> NDArray:
@@ -123,32 +132,35 @@ class Tally:
     def __init__(self, layout: Layout, draws: int) -> None:
         kinds, bins = len(layout.types), LOG_SQUARES.size + 1
         self.layout, self.draws = layout, draws
-        self.sums, self.weights, self.places = (np.zeros((len(layout.keys), draws)) for _ in range(3))
-        self.counts, self.held = np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins))
-        self.above = np.zeros((kinds, len(SIZES), draws))
-        self.hidden = np.zeros((kinds, draws))
+        self.sums, self.weights, self.places = np.zeros((len(layout.keys), draws)), np.zeros((len(layout.keys), draws)), np.zeros((len(layout.keys), draws))
+        self.counts, self.held, self.sized = np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins))
+        self.lock = threading.Lock()
 
-    def add(self, start: int, variance: F64Array, square: F64Array, weights: F64Array, reliability: F64Array | None) -> None:
-        """The records from ``start`` on: each draw's own ``variance`` of a record, b^2 Var(x), its ``square``d effect per allele in
-        standard deviations of the trait, the records' random ``weights``, and the reliability of their genotypes."""
+    def add(self, start: int, variance: F64Array, square: F64Array, weights: F64Array) -> None:
+        """The records from ``start`` on: each draw's own ``variance`` of a record, b^2 Var(x), its ``square``d effect per allele, and the
+        records' random ``weights``. Threads may add at the same time."""
         records = slice(start, start + variance.shape[0])
         index, parts = self.layout.index[records], self.layout.parts[:, records]
-        self.sums += parts @ (weights * square)
-        self.weights += parts @ weights
         along = np.array([key[0] == "length" for key in self.layout.keys])
+        places = np.empty_like(self.places)
         for chosen, values in ((along, self.layout.log_length), (~along, self.layout.heterozygosity)):
-            self.places[chosen] += parts[chosen] @ (weights * values[records, None])
-        if reliability is not None:
-            missing = variance * (1.0 / reliability - 1.0)[:, None]
-            np.add.at(self.hidden, index, missing)
-            variance = variance + missing
-        with np.errstate(divide="ignore"):
-            place = np.searchsorted(LOG_SQUARES, np.log(variance))
-        flat = (np.ravel_multi_index((np.broadcast_to(index[:, None], place.shape), np.arange(self.draws)[None, :], place), self.counts.shape)).ravel()
-        self.counts += np.bincount(flat, minlength=self.counts.size).reshape(self.counts.shape)
-        self.held += np.bincount(flat, weights=variance.ravel(), minlength=self.held.size).reshape(self.held.shape)
-        for number, size in enumerate(SIZES):
-            np.add.at(self.above[:, number], index, (square > size * size).astype(np.float64))
+            places[chosen] = parts[chosen] @ (weights * values[records, None])
+        found = [(self.sums, parts @ (weights * square)), (self.weights, parts @ weights), (self.places, places)]
+        corner = (index[:, None] * self.draws + np.arange(self.draws)) * self.counts.shape[2]
+        place = (corner + np.clip(np.ceil(_place(variance)), 0, LOG_SQUARES.size).astype(np.int64)).ravel()
+        found += [(self.counts, np.bincount(place, minlength=self.counts.size)), (self.held, np.bincount(place, weights=variance.ravel(), minlength=self.held.size))]
+        place = (corner + np.clip(np.ceil(_place(square)), 0, LOG_SQUARES.size).astype(np.int64)).ravel()
+        found.append((self.sized, np.bincount(place, minlength=self.sized.size)))
+        with self.lock:
+            for total, part in found:
+                total += part.reshape(total.shape)
+
+    def above(self, group: list[int], effect: float) -> F64Array:
+        """In each draw, how many records of the types ``group`` have an effect per allele above ``effect`` in size, those of its bin of
+        LOG_SQUARES in proportion."""
+        counts, at = self.sized[group].sum(axis=0), float(np.clip(_place(np.float64(effect * effect)), 0, LOG_SQUARES.size))
+        here = int(np.ceil(at))
+        return counts[:, here + 1 :].sum(axis=1) + (here - at) * counts[:, here]
 
     def fewest(self, group: list[int], part: float) -> F64Array:
         """In each draw, the fewest records of the types ``group`` whose variances add up to ``part`` of theirs; those of one bin of
@@ -161,6 +173,13 @@ class Tally:
             inside = counts[draw, last] * (1.0 - (reached[draw, last] - needed) / held[draw, last])
             whole = np.ceil((passed[draw, last] - counts[draw, last] + inside) * (1.0 - LOG_SQUARES.size * np.finfo(np.float64).eps))
         return np.where(reached[:, -1] > 0, whole, np.nan)
+
+    def effective(self, group: list[int]) -> F64Array:
+        """In each draw, 3 (sum v)^2 / sum v^2 over the variances v of the records of the types ``group``: as many normal effects are as
+        concentrated (O'Connor et al. 2019, AJHG 105:456)."""
+        counts, held = (table[group].sum(axis=0) for table in (self.counts, self.held))
+        squares = np.sum(np.divide(held * held, counts, out=np.zeros_like(held), where=counts > 0), axis=1)
+        return 3.0 * np.divide(held.sum(axis=1) ** 2, squares, out=np.full(self.draws, np.nan), where=squares > 0)
 
     def slope(self, what: str, group: list[int]) -> F64Array:
         """In each draw, the slope of the log mean squared effect over the bins of ``what``, each weighted by its records: on the log of
@@ -190,23 +209,24 @@ class Tally:
 
 def quantities(tally: Tally, values: F64Array, size: float = 1.0) -> dict[tuple[str, str], F64Array]:
     """Each group's quantities in every draw, by group and name, from the sums and the genetic ``values`` [types, people, draws] that each
-    type gives the people; one unit of these is ``size`` standard deviations of the trait."""
+    type gives the people; one unit of both is ``size`` standard deviations of the trait."""
     centred = values - values.mean(axis=1, keepdims=True)
     whole = centred.sum(axis=0)
-    total = np.mean(whole * whole, axis=0) + tally.hidden.sum(axis=0)
+    total = np.mean(whole * whole, axis=0)
     records = np.bincount(tally.layout.index, minlength=len(tally.layout.types))
     found = {(ALL, "genetic_variance"): total * size**2}
     for name, group in tally.layout.groups().items():
-        part, hidden, count = centred[group].sum(axis=0), tally.hidden[group].sum(axis=0), int(records[group].sum())
-        share = (np.mean(part * whole, axis=0) + hidden) / total
+        part, count = centred[group].sum(axis=0), int(records[group].sum())
+        share = np.mean(part * whole, axis=0) / total
         found[name, "share"] = share
         found[name, "share_with_others"] = np.mean(part * (whole - part), axis=0) / total
         found[name, "share_per_variant"] = share / (count / records.sum())
+        found[name, "effective_variants"] = tally.effective(group)
         for part_held in HELD:
             found[name, f"variants_with_{part_held:.0%}"] = tally.fewest(group, part_held)
         if name != COPY_NUMBER:
-            for number, size in enumerate(SIZES):
-                found[name, f"above_{size:g}"] = tally.above[group, number].sum(axis=0) / count
+            for effect in SIZES:
+                found[name, f"above_{effect:g}"] = tally.above(group, effect / size) / count
             found[name, "slope_with_frequency"] = tally.slope("frequency", group)
         if name not in (*SMALL, COPY_NUMBER):
             found[name, "ratio_to_small"] = tally.ratio(group)
@@ -236,7 +256,7 @@ def verdict(quantity: str, low: float, high: float) -> str:
     its ends are more than four times apart. Empty where there is nothing to say."""
     if not (np.isfinite(low) and np.isfinite(high)):
         return ""
-    if quantity.startswith("variants_with_"):
+    if quantity.startswith(("variants_with_", "effective_")):
         return UNKNOWN if high > 4.0 * low else ""
     if quantity.startswith("slope_"):
         neutral, below, above = 0.0, -0.5, 0.5
@@ -260,28 +280,31 @@ def finding(quantity: str, draws: F64Array) -> Finding:
     return Finding(float(middle), float(low), float(high), verdict(quantity, float(low), float(high)))
 
 
-def drawn_values(law: ProductMixtureDraws, layout: Layout, genotypes: Callable[[int, int], NDArray], people: int, working_bytes: int) -> F64Array:
-    """The genetic values [types, people, draws] that each type gives the people in every draw of ``law``; ``genotypes(start, stop)`` gives the
-    standardized genotypes [records, people] of some of the law's records."""
-    values, step = np.zeros((len(layout.types), people, law.shape[1])), tile_rows(law, working_bytes)
-    for start in range(0, law.shape[0], step):
-        stop = min(start + step, law.shape[0])
-        effects, codes = law.tile(start, stop), genotypes(start, stop)
-        for kind in np.unique(layout.index[start:stop]):
-            members = np.flatnonzero(layout.index[start:stop] == kind)
-            values[kind] += codes[members].T @ effects[members]
-    return values
+def drawn(
+    law: ProductMixtureDraws, unit: F64Array, layout: Layout, genotypes: Callable[[int, int], NDArray], people: int, working_bytes: int, workers: int,
+) -> tuple[Tally, F64Array]:
+    """What ``quantities`` reads, in every draw of ``law``: the sums over records, and the genetic values [types, people, draws] that each type
+    gives the people. ``unit`` turns an effect of a standardized genotype into one per allele, and ``genotypes(start, stop)`` gives the
+    standardized genotypes [records, people] of some of the law's records. Each worker holds a run of records within its part of
+    ``working_bytes``, half of it for their genotypes."""
+    tally, values = Tally(layout, law.shape[1]), np.zeros((len(layout.types), people, law.shape[1]))
+    share = working_bytes // (2 * workers)
+    step, lock = min(tile_rows(law, share), max(1, share // (_FLOAT64_BYTES * people))), threading.Lock()
 
-
-def drawn_tally(law: ProductMixtureDraws, unit: F64Array, layout: Layout, reliability: F64Array | None, working_bytes: int) -> Tally:
-    """The sums over records in every draw of ``law``. ``unit`` turns an effect of a standardized genotype into one per allele in standard
-    deviations of the trait."""
-    tally, step = Tally(layout, law.shape[1]), tile_rows(law, working_bytes)
-    for start in range(0, law.shape[0], step):
+    def add(start: int) -> None:
         stop = min(start + step, law.shape[0])
-        variance = law.tile(start, stop) ** 2
-        tally.add(start, variance, variance * (unit[start:stop] ** 2)[:, None], law.random_weights(start, stop), None if reliability is None else reliability[start:stop])
-    return tally
+        effects, codes, index = law.tile(start, stop), genotypes(start, stop), layout.index[start:stop]
+        for kind in np.unique(index):
+            members = np.flatnonzero(index == kind)
+            part = codes[members].T @ effects[members].astype(codes.dtype)
+            with lock:
+                values[kind] += part
+        variance = effects * effects
+        tally.add(start, variance, variance * (unit[start:stop] ** 2)[:, None], law.random_weights(start, stop))
+
+    with ThreadPoolExecutor(workers) as pool, threadpool_limits(1, user_api="blas"):
+        list(pool.map(add, range(0, law.shape[0], step)))
+    return tally, values
 
 
 def record_lengths(table: VariantTable) -> F64Array:
@@ -301,7 +324,7 @@ STATUS = "experimental, interval not calibrated"
 
 def effect_report(
     model_names: Sequence[str], scoring: Sequence[ScoringModel], noise_variance: F64Array, converged: BoolArray, store: DosageStore, people: I64Array,
-    prevalence: F64Array | None, working_bytes: int,
+    prevalence: F64Array | None, working_bytes: int, workers: int,
 ) -> list[tuple[object, ...]]:
     """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
     covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, neither
@@ -310,27 +333,28 @@ def effect_report(
     classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
     lengths = record_lengths(table)
     frequency = np.asarray(table.sum_code, dtype=np.float64) / (2.0 * CODES_PER_DOSAGE * store.n_samples)
-    quality = table.annotations.get("quality")
     lines: list[tuple[object, ...]] = []
+    laid: tuple[I64Array, Layout] | None = None
     for place, (name, model) in enumerate(zip(model_names, scoring)):
         rows, law = model.store_rows, model.posterior_draws
-        layout = Layout.of(
-            variant_types(classes[rows], lengths[rows]), np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
-            frequency[rows], lengths[rows],
-        )
+        if laid is None or not np.array_equal(laid[0], rows):
+            laid = rows, Layout.of(
+                variant_types(classes[rows], lengths[rows]), np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
+                frequency[rows], lengths[rows],
+            )
+        layout = laid[1]
 
         def genotypes(start: int, stop: int) -> NDArray:
             codes = reader.read(rows[start:stop]).astype(np.float32)
             return (codes - codes.mean(axis=1, keepdims=True)) / model.signed_scales[start:stop, None].astype(np.float32)
 
-        values = drawn_values(law, layout, genotypes, people.size, working_bytes)
+        unit = np.asarray(table.codes_per_unit, dtype=np.float64)[rows] / model.signed_scales
+        tally, values = drawn(law, unit, layout, genotypes, people.size, working_bytes, workers)
         if model.trait_type == TraitType.BINARY:
             cases = np.nan if prevalence is None else float(prevalence[place])
             size = 1.0 if np.isnan(cases) else cases * (1.0 - cases) / stats.norm.pdf(stats.norm.isf(cases))
         else:
             cases, size = np.nan, 1.0 / np.sqrt(np.median(values.sum(axis=0).var(axis=0)) + noise_variance[place])
-        unit = size * np.asarray(table.codes_per_unit, dtype=np.float64)[rows] / model.signed_scales
-        tally = drawn_tally(law, unit, layout, None if quality is None else np.asarray(quality, dtype=np.float64)[rows], working_bytes)
         counts = {ALL: rows.size} | {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
         for (group, quantity), draws in quantities(tally, values, size).items():
             if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
