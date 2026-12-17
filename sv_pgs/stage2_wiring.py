@@ -32,7 +32,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.content_identity import named_digest
 from sv_pgs.saved_fit import load_fit, save_fit
-from sv_pgs.binary_likelihood import BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
+from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, SeparatedLabels, assert_no_separation, fit_binary_covariates, predictive_intercept_shift
 from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
@@ -556,7 +556,7 @@ def _fit_group(
     A binary model's metric moves with its own sites, so binary models share Stage 0 and the codes, and each is then fitted as it
     is alone, one after the other. Each is saved in its unit of ``kept`` (one per model, or none) as soon as it is done, and one
     that is there already is not fitted again. One whose labels the covariates separate has no fit. Stage 0 runs on the sites at
-    the training prevalence p (every weight p (1 - p)), where the lattice and the start of the empirical Bayes are exact.
+    the training prevalence p (every weight the same), where the lattice and the start of the empirical Bayes are exact.
 
     - ``mode_orders``: every mode search is the seeded one, from the modes of ``mode_seeds`` (a sequence per model: saved fits of
       the trait, the same for both arms of a comparison), then the ridge start and that many orders (``full_data_fit._mode_mixture``).
@@ -657,10 +657,11 @@ def _fit_group(
     # sample-space buffer. Scoring still reads the original full store.
     fitted_samples = training_columns.size
     mask = np.ones((fitted_samples, count))
-    # A binary model's start is the equal-weight problem, whose noise is 1 / (p (1 - p)) at training prevalence p.
+    # A binary model's start is an equal-weight problem (``BernoulliSites.start``), and no effect on the log odds is past ``LARGEST_LOG_ODDS``.
     start_noise = np.array([1.0 / entry.weights[0] for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance) for target in range(count)]
+    highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
+    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance, highest) for target in range(count)]
 
     def start_prior(columns: Sequence[int]) -> ScaleMixturePrior:
         """The prior on one start lattice for the models ``columns`` (positions in ``genetic``)."""
