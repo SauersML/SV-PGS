@@ -101,10 +101,12 @@ def test_a_stopped_calculation_goes_on_with_the_answers_it_had(tmp_path: Path, m
         def step(number: int) -> float:
             def sweep() -> float:
                 made.append(f"sweep{number}")
-                counter.count += 1
                 return 1.0 / (number + 3)
 
-            total = sum(once("sweep", sweep) for _again in range(2))
+            total = 0.0
+            for _again in range(2):
+                total += once("sweep", sweep)
+                counter.count += 1  # out here: a course that goes on is given the sweep's answer alone
             pause()
             if number == 2:
                 raise FloatingPointError("no such step")
