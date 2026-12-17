@@ -1,10 +1,11 @@
 """benchmarks/time_law.py: a fit's log as seconds and counts."""
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 from benchmarks.profile_log import Phase
-from benchmarks.time_law import BOTH, COUNTS, PARTS, VALUES, Knobs, covered, parts, rows_of
+from benchmarks.time_law import BOTH, COUNTS, PARTS, VALUES, Knobs, covered, law, parts, rows_of
 
 LOG = """\
 [2026-01-01 00:00:10 | 10s | peak 100 MB | 90 MB] timing: stage0 9.0 s blocks=3 ld_gb=0.5 genotype_pass=8.0
@@ -20,7 +21,8 @@ LOG = """\
 def test_the_seconds_of_a_log_go_to_their_parts() -> None:
     found = parts(LOG)
     assert {name: found[name] for name in PARTS if name in found} == pytest.approx({
-        "seconds_reading": 9.0, "seconds_factor": 3.0, "seconds_band_solves": 4.0, "seconds_products": 1.5, "seconds_means": 4.5, "seconds_prior": 6.0, "seconds_other_solutions": 7.0,
+        "seconds_reading": 9.0, "seconds_factor": 3.0, "seconds_band_solves": 4.0, "seconds_products": 1.5, "seconds_means": 4.0, "seconds_around_means": 0.5, "seconds_prior": 6.0,
+        "seconds_other_solutions": 7.0,
     })
     assert {name: found[name] for name in COUNTS} == pytest.approx({
         "rounds": 1, "forms": 1, "factor_least": 3.0, "factor_most": 3.0, "products": 4, "product_columns": 400, "solves": 1, "sweeps": 8, "other_solves": 2, "other_sweeps": 22,
@@ -35,3 +37,12 @@ def test_seconds_that_overlap_count_once() -> None:
 def test_smaller_sizes_are_inside_larger_ones() -> None:
     assert set(rows_of(2_500)) < set(rows_of(40_000))
     assert all(getattr(Knobs(), knob) in values for knob, values in VALUES.items()) and all(size.records in VALUES["records"] for size in BOTH)
+
+
+def test_a_law_finds_the_exponents_it_was_made_with() -> None:
+    settings = [Knobs(**{knob: value}) for knob, values in VALUES.items() for value in values]
+    rows = [{**{knob: str(value) for knob, value in knobs._asdict().items()}, "forms": "4",
+             "seconds_factor": str(4 * 2.0 * (knobs.records / 10_000) * (knobs.width / 2_048) ** 2 * (knobs.cores / 2) ** -0.5)} for knobs in settings]
+    found, _errors, spread = law(rows, "a factor")
+    assert np.exp(found[0]) == pytest.approx(2.0) and spread == pytest.approx(0.0, abs=1e-9)
+    assert dict(zip(VALUES, found[1:])) == pytest.approx({"people": 0.0, "records": 1.0, "width": 2.0, "share": 0.0, "traits": 0.0, "cores": -0.5}, abs=1e-9)

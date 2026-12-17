@@ -30,7 +30,7 @@ from benchmarks import profile_log
 from benchmarks.compare_commits import REPOSITORY, Unfinished, git, measured
 from benchmarks.contest import processor
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
-from benchmarks.summarize import FITS, table_text
+from benchmarks.summarize import FITS, read_table, table_text
 
 COHORT = Size(training=40_000, test=2_500, records=40_000, chromosomes=1, megabases=14.0, causal=400, heritability=0.05, early_migration=False)
 HERITABILITY = 0.25 / 100_000
@@ -56,12 +56,14 @@ VALUES = {
 }
 BOTH = tuple(Knobs(people=size, records=size) for size in (2_500, 20_000, 40_000))
 PARTS = (
-    "seconds_reading", "seconds_factor", "seconds_band_solves", "seconds_products", "seconds_means", "seconds_prior", "seconds_other_solutions", "seconds_rest",
+    "seconds_reading", "seconds_factor", "seconds_band_solves", "seconds_products", "seconds_means", "seconds_around_means", "seconds_prior", "seconds_other_solutions",
+    "seconds_rest",
 )
 COUNTS = ("rounds", "forms", "factor_least", "factor_most", "products", "product_columns", "solves", "sweeps", "other_solves", "other_sweeps", "ld_gb", "band_gb")
 OWN = ("knob", "width", "share", "traits", *PARTS, *COUNTS, "remaining_gain", "issues")
-"""The seconds of the parts add up to those of the fit. ``products`` is how often the genotypes and the band's factor were applied for the
-curvature, ``product_columns`` the same times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest factor."""
+"""The seconds of the parts add up to those of the fit. ``seconds_around_means`` is what the rounds' calls for the means took beside
+the solves. ``products`` is how often the genotypes and the band's factor were applied for the curvature, ``product_columns`` the same
+times the columns; ``factor_least`` and ``factor_most`` are the quickest and the slowest factor."""
 
 
 def covered(phases: list[profile_log.Phase]) -> float:
@@ -87,10 +89,10 @@ def parts(text: str) -> dict[str, float]:
     forms, rounds = of("curvature_form"), of("eb_iteration")
     inside, others = (of("mean_field_solve", some) for some in (phases[: last + 1], phases[last + 1 :]))
     factors = [float(phase.extra["factor"]) for phase in forms]
-    reading, means, spent = sum(phase.seconds for phase in of("stage0")), total(rounds, "solve"), sum(phase.seconds for phase in rounds)
+    reading, asked, means, spent = sum(phase.seconds for phase in of("stage0")), total(rounds, "solve"), covered(inside), sum(phase.seconds for phase in rounds)
     return {
         "seconds_reading": reading, "seconds_factor": sum(factors), "seconds_band_solves": total(forms, "solves_s"), "seconds_products": total(forms, "products_s"),
-        "seconds_means": means, "seconds_prior": spent - means - sum(factors) - total(forms, "solves_s") - total(forms, "products_s"),
+        "seconds_means": means, "seconds_around_means": asked - means, "seconds_prior": spent - asked - sum(factors) - total(forms, "solves_s") - total(forms, "products_s"),
         "seconds_other_solutions": covered(others),
         "rounds": len(rounds), "forms": len(forms), "factor_least": min(factors, default=float("nan")), "factor_most": max(factors, default=float("nan")),
         "products": total(forms, "products"), "product_columns": sum(int(phase.extra["products"]) * int(phase.extra["rank"]) for phase in forms),
@@ -203,6 +205,68 @@ def fitted(work: Path, knob: str, knobs: Knobs, seed: int, minutes: float) -> di
     if "seconds" in row:
         row["seconds_rest"] = float(row["seconds"]) - sum(float(row[name]) for name in PARTS[:-1])
     return row
+
+
+OPERATIONS = {
+    "reading and LD, once": (("seconds_reading",), ()), "a factor": (("seconds_factor",), ("forms",)), "the quickest factor": (("factor_least",), ()),
+    "a product with the genotypes": (("seconds_products",), ("products",)), "a step with the factor": (("seconds_band_solves",), ("products",)),
+    "a sweep": (("seconds_means", "seconds_other_solutions"), ("sweeps", "other_sweeps")), "around the means, a round": (("seconds_around_means",), ("rounds",)),
+    "the prior, a round": (("seconds_prior",), ("rounds",)), "one other solution": (("seconds_other_solutions",), ("other_solves",)), "the rest, once": (("seconds_rest",), ()),
+    "GB of the LD band": (("band_gb",), ()), "GB at the peak": (("peak_gb",), ()),
+    "rounds": (("rounds",), ()), "forms": (("forms",), ()), "products a form": (("products",), ("forms",)), "sweeps a solve": (("sweeps", "other_sweeps"), ("solves", "other_solves")),
+}
+"""What is fitted: the sum of the first columns over the sum of the second, or over 1."""
+FITTED = 20_000
+"""The laws are from fits with at most this many people and records and one knob moved."""
+
+
+def cost(row: dict[str, str], operation: str) -> float:
+    """What one time of ``operation`` took in a fit; not a number where the fit has none."""
+    above, below = ([float(row[name] or "nan") for name in names] for names in OPERATIONS[operation])
+    count = sum(below) if below else 1.0
+    return sum(above) / count if count > 0.0 else float("nan")
+
+
+def law(rows: list[dict[str, str]], operation: str) -> tuple[np.ndarray, np.ndarray, float]:
+    """The logarithm at the middle size and the exponent of every knob, their standard errors, and the standard deviation of what is left."""
+    middle, costs = Knobs(), np.array([cost(row, operation) for row in rows])
+    design = np.array([[1.0, *(np.log(float(row[knob]) / getattr(middle, knob)) for knob in VALUES)] for row in rows])
+    kept = np.isfinite(costs) & (costs > 0.0)
+    design, logs = design[kept], np.log(costs[kept])
+    moved = np.ptp(design, axis=0) > 0.0
+    moved[0] = True
+    free = len(logs) - int(moved.sum())
+    found, errors = np.full(moved.size, np.nan), np.full(moved.size, np.nan)
+    if free < 1:
+        return found, errors, float("nan")
+    found[moved], *_ = np.linalg.lstsq(design[:, moved], logs, rcond=None)
+    left = logs - design[:, moved] @ found[moved]
+    spread = np.sqrt(left @ left / free)
+    errors[moved] = spread * np.sqrt(np.diag(np.linalg.pinv(design[:, moved].T @ design[:, moved])))
+    return found, errors, float(spread)
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``law.tsv``: each operation's cost at the middle size and its exponents. ``check.tsv``: the sizes the laws were not fitted to."""
+    rows = [row for row in read_table(folder / "fits.tsv", (*FITS, *OWN)) if row["seconds"]]
+    small = [row for row in rows if row["knob"] in VALUES and max(int(row["people"]), int(row["records"])) <= FITTED]
+    laws, checks = [], []
+    for operation in OPERATIONS:
+        found, errors, spread = law(small, operation)
+        laws.append({"operation": operation, "fits": len(small), "at_the_middle": float(np.exp(found[0])), "spread": spread,
+                     **{knob: float(value) for knob, value in zip(VALUES, found[1:])}, **{f"{knob}_se": float(value) for knob, value in zip(VALUES, errors[1:])}})
+        for people, records in ((40_000, 10_000), (10_000, 40_000), (20_000, 20_000), (40_000, 40_000)):
+            seen = [cost(row, operation) for row in rows if (int(row["people"]), int(row["records"])) == (people, records) and row["knob"] in ("people", "records", "both")]
+            if not (seen := [value for value in seen if np.isfinite(value)]):
+                continue
+            expected = float(np.exp(found[0] + np.nansum([found[1] * np.log(people / Knobs().people), found[2] * np.log(records / Knobs().records)])))
+            ratio = float(np.mean(seen)) / expected
+            checks.append({"operation": operation, "people": people, "records": records, "fits": len(seen), "predicted": expected, "observed": float(np.mean(seen)),
+                           "ratio": ratio, "holds": "yes" if abs(ratio - 1.0) <= 0.25 else "no"})
+    return {
+        "law.tsv": table_text(("operation", "fits", "at_the_middle", *VALUES, "spread", *(f"{knob}_se" for knob in VALUES)), laws),
+        "check.tsv": table_text(("operation", "people", "records", "fits", "predicted", "observed", "ratio", "holds"), checks),
+    }
 
 
 def main() -> None:
