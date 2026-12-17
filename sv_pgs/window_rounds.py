@@ -53,7 +53,7 @@ _MEANS = 1e-9
 _ROUNDING = 1e-13
 """The share of the terms' sizes by which two values of the bound may differ from rounding alone."""
 _LINKED = 0.01
-"""Windows whose directions are linked by less than this, and those behind them, count as unlinked where they move at the same time."""
+"""Directions of two windows that are linked by less than this, and what lies behind them, count as unlinked where the windows move at the same time."""
 _STEPS = 200
 """Steps of the search for a law's shift: several times what halving alone needs, and it ends for a value that is no number."""
 _PASSES = 4
@@ -66,7 +66,8 @@ _EPSILON = float(np.finfo(np.float64).eps)
 class CohortWindows:
     """A cohort's records in windows, made once for all its traits: ``edges`` their bounds in the records, ``loadings`` L [records, r] of every window one after
     the other, ``ranks`` their r, ``beside`` Z_(w-1)'Z_w (without a row at a chromosome's first window), ``squares`` x_j'x_j without the covariates'
-    part, ``left`` the share of it that a record's directions leave, and ``crowding`` a window's links to those that move with it (``_crowding``).
+    part, ``left`` the share of it that a record's directions leave. ``crowding``: how strongly each direction is linked to the windows that move with its own (``_links``, whose
+    eigenvectors the directions are), and ``crowded`` the sum over a record's directions of its loading's square times that.
     ``crossed``: sum_(k != j) (2 L_j'L_k E_jk + E_jk^2) for records of length one, E_jk what the directions leave between records j and k. ``remainders``: E'e_j over its window for each record that was
     wide in some round."""
 
@@ -78,6 +79,7 @@ class CohortWindows:
     squares: F64Array
     left: F64Array
     crowding: F64Array
+    crowded: F64Array
     crossed: F64Array
     remainders: dict[int, np.ndarray] = field(default_factory=dict)
 
@@ -100,22 +102,28 @@ def _directions(columns: F64Array) -> tuple[np.ndarray, np.ndarray, F64Array]:
     return (vectors[:, kept] * roots).astype(np.float32), (columns @ (vectors[:, kept] / roots)).astype(np.float32), squared - left**2 - 2.0 * (1.0 - left) * left
 
 
-def _crowding(overlaps: list[np.ndarray]) -> np.ndarray:
-    """For each window of a chromosome, whose Z_(w-1)'Z_w are ``overlaps`` (the first without a row): how strongly the windows that move at the same time as it
-    are linked to it, the sum over them of the largest singular value of Z_a'Z_b."""
-    found = np.zeros(len(overlaps))
+def _links(overlaps: list[np.ndarray]) -> list[F64Array]:
+    """For each window of a chromosome, whose Z_(w-1)'Z_w are ``overlaps`` (the first without a row): in its directions, the sum over the windows that move at the
+    same time as it of U S U', where Z_a'Z_b = U S V'.
+
+    2 s_a'Z_a'Z_b s_b is at most s_a'U S U's_a + s_b'V S V's_b. So the identity and these sums bound what the windows' steps do together, and a direction that all
+    windows have in common holds back the steps in it alone."""
+    found = [np.zeros((overlap.shape[1], overlap.shape[1])) for overlap in overlaps]
     for first in range(len(overlaps) - 2):
-        between = overlaps[first + 1].astype(np.float64)
-        for last in range(first + 2, len(overlaps)):
-            between = between @ overlaps[last]
+        own, between = np.eye(overlaps[first].shape[1]), overlaps[first + 1].astype(np.float64)
+        for last in range(first + 1, len(overlaps)):
+            between = between if last == first + 1 else between @ overlaps[last]
             if not between.size:  # one of the two has no directions, and nothing is linked through it
                 break
-            if (last - first) % 2:
-                continue
-            link = float(np.sqrt(max(np.linalg.eigvalsh(between.T @ between)[-1], 0.0)))
-            if link < _LINKED:
+            turned, link, other = np.linalg.svd(between, full_matrices=False)
+            kept = link >= _LINKED
+            if not kept.any():
                 break
-            found[[first, last]] += link
+            own, link, other = own @ turned[:, kept], link[kept], other[kept]
+            between = link[:, None] * other
+            if (last - first) % 2 == 0:
+                found[first] += (own * link) @ own.T
+                found[last] += other.T @ between
     return found
 
 
@@ -157,16 +165,21 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
             edges += (start + bounds[1:]).tolist()
     chains = np.flatnonzero([not overlap.shape[0] for overlap in overlaps]).tolist() + [len(overlaps)]
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, host_kernels._blas().limit(limits=1):
-        crowding = np.concatenate(list(pool.map(_crowding, [overlaps[low:high] for low, high in zip(chains[:-1], chains[1:])])))
+        links = [link for chain in pool.map(_links, [overlaps[low:high] for low, high in zip(chains[:-1], chains[1:])]) for link in chain]
+        crowdings, turns = zip(*pool.map(np.linalg.eigh, links))
+        parts = list(pool.map(lambda pair: (pair[0] @ pair[1]).astype(np.float32), zip(parts, turns)))
+        overlaps = [overlap if not overlap.shape[0] else (turn.T @ overlap @ own).astype(np.float32) for overlap, turn, own in zip(overlaps, (None, *turns[:-1]), turns)]
+    crowding = np.maximum(np.concatenate(crowdings), 0.0)
     square = np.concatenate(squares)
     held = np.concatenate([np.einsum("ij,ij->i", part, part, dtype=np.float64) for part in parts])
+    crowded = square * np.concatenate([np.square(part, dtype=np.float64) @ np.maximum(values, 0.0) for part, values in zip(parts, crowdings)])
     loadings = np.concatenate([(part * np.sqrt(square[low:high, None]).astype(np.float32)).ravel() for part, low, high in zip(parts, edges[:-1], edges[1:])])
     windows = CohortWindows(
         np.array(edges), np.array([part.shape[1] for part in parts]), loadings, np.concatenate([overlap.ravel() for overlap in overlaps]),
-        np.array([overlap.shape[0] for overlap in overlaps]), square, np.clip(1.0 - held, 0.0, 1.0), crowding, np.concatenate(crossed),
+        np.array([overlap.shape[0] for overlap in overlaps]), square, np.clip(1.0 - held, 0.0, 1.0), crowding, crowded, np.concatenate(crossed),
     )
     timing(
-        "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size, crowding=float(crowding.mean()), crowded=int(np.count_nonzero(crowding > 1.0)), most=float(crowding.max()),
+        "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size, crowding=float(crowding.mean()), crowded=int(np.count_nonzero(crowding > 1.0)), most=float(crowding.max(initial=0.0)),
         gb=(loadings.nbytes + windows.beside.nbytes) / GB,
     )
     return windows
@@ -251,6 +264,12 @@ def _give(row, step, directions):
         directions[index] += step * np.float64(row[index])
 
 
+@compiled(nogil=True)
+def _give_held(row, step, held_back, directions):
+    for index in range(row.shape[0]):
+        directions[index] += step * held_back[index] * np.float64(row[index])
+
+
 @compiled(nogil=True, error_model="numpy")
 def _law(h, omega, log_scale, grid, log_density, base, conditional):
     """``law_moments`` at shift ``h`` of the prior whose nodes are ``grid`` and ``log_density``; ``base`` and ``conditional`` are scratch."""
@@ -263,10 +282,10 @@ def _law(h, omega, log_scale, grid, log_density, base, conditional):
 @compiled(nogil=True, error_model="numpy")
 def _visit(
     first, order, record, sign, loadings, directions, around, remainders, place, root, left, squares, noise, log_density, grid, log_scale, classes,
-    products, moved, pushed, shift, mean, variance, third, fourth, there, here, held_back, stood, anchor,
+    products, moved, pushed, shift, mean, variance, third, fourth, there, here, held_back, crowded, stood, anchor,
 ):
-    """Passes over one window's members in order; the steps' part in its directions is added to ``directions``. The first pass's gain. In the directions a step counts
-    ``held_back`` times for the window's own members, as if the windows that move at the same time took the same one. ``anchor`` times its own x'x more weighs on a member's
+    """Passes over one window's members in order; the steps' part in its directions is added to ``directions``. The first pass's gain. In each direction a step counts
+    ``held_back`` times for the window's own members, as if the windows that move at the same time took the same one: ``crowded`` is what that adds to a record's x'x. ``anchor`` times its own x'x more weighs on a member's
     way from ``stood``, its mean where the round began (``Climb.anchor``).
 
     ``there`` and ``here`` are the members' shifts and means now, ``shift`` to ``fourth`` the law each was last calculated at. While a member's shift is near that place its
@@ -287,9 +306,9 @@ def _visit(
             else:
                 taken += pushed[own]
             held, omega = here[member], square / noise
-            more = (held_back - 1.0) * (1.0 - left[own]) * omega
+            more = root[own] * root[own] * crowded[own] / noise
             more = more if more * variance[member] > _SETTLED else 0.0
-            # The member's own step counts held_back times too, so its best shift solves h + more m(h) = goal; the left side rises at least as h does.
+            # The member's own step is held back too, so its best shift solves h + more m(h) = goal; the left side rises at least as h does.
             goal = (sign[member] * (products[own] - taken) + square * held) / noise + more * held + anchor * omega * stood[member]
             more += anchor * omega
             low, high, before, last, far = -np.inf, np.inf, np.inf, np.inf, 0.0
@@ -320,7 +339,7 @@ def _visit(
             step = sign[member] * (here[member] - held)
             if step != 0.0:
                 moved[own] += step
-                _give(loadings[local], held_back * root[own] * step, seen)
+                _give_held(loadings[local], root[own] * step, held_back, seen)
                 if place[own] >= 0:
                     rest = remainders[place[own] : place[own] + loadings.shape[0]]
                     for other in range(loadings.shape[0]):
@@ -331,7 +350,7 @@ def _visit(
         if not _SETTLED * begun < gained <= begun:  # settled, or growing: then the windows' matrix isn't positive definite here, and the read decides
             break
     for index in range(directions.shape[0]):
-        directions[index] += (seen[index] - around[index] - directions[index]) / held_back
+        directions[index] += (seen[index] - around[index] - directions[index]) / held_back[index]
     return begun
 
 
@@ -362,20 +381,20 @@ def _messages(chains, ranks, joined, direction_starts, beside_starts, beside, di
 
 @compiled(nogil=True, parallel=True, error_model="numpy")
 def _sweep(
-    colour, edges, ranks, loading_starts, direction_starts, loadings, crowding, order, begins, record, sign, remainders, place, root, left,
+    colour, edges, ranks, loading_starts, direction_starts, loadings, crowding, crowded, order, begins, record, sign, remainders, place, root, left,
     squares, noise, log_density, grid, log_scale, classes, products, directions, around, moved, pushed, shift, mean, variance, third, fourth, there, here, stood, anchor, gained,
 ):
     """The windows ``colour``, ``colour`` + 2, ... side by side, each given what all others took before (``_messages``).
 
-    Those that move now don't see each other's steps. Each counts its own as many times more as they are linked to it: the sum of the links bounds what the steps
-    can do together, so the bound over the windows' matrix rises, and where nothing is linked nothing is held back."""
+    Those that move now don't see each other's steps. In each direction a window counts its own as many times more as the others are linked to it there (``_links``), which
+    bounds what the steps can do together: so the bound over the windows' matrix rises, and a direction that is linked to none isn't held back."""
     for task in numba.prange((ranks.shape[0] - colour + 1) // 2):
         window = colour + 2 * np.int64(task)
         first, last, own = edges[window], edges[window + 1], slice(direction_starts[window], direction_starts[window + 1])
         gained[window] = _visit(
             first, order[begins[window] : begins[window + 1]], record, sign,
             loadings[loading_starts[window] : loading_starts[window + 1]].reshape((last - first, ranks[window])), directions[own], around[own], remainders, place, root, left,
-            squares, noise, log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, there, here, 1.0 + crowding[window], stood, anchor,
+            squares, noise, log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, there, here, 1.0 + crowding[own], crowded, stood, anchor,
         )
 
 
@@ -458,7 +477,7 @@ def swept(
         for colour in range(2):
             launch(_messages, chains, windows.ranks, windows.joined, direction_starts, beside_starts, windows.beside, directions, around)
             launch(
-                _sweep, colour, windows.edges, windows.ranks, loading_starts, direction_starts, windows.loadings, windows.crowding, members.order, members.begins,
+                _sweep, colour, windows.edges, windows.ranks, loading_starts, direction_starts, windows.loadings, windows.crowding, windows.crowded, members.order, members.begins,
                 members.record, members.sign, remainders, place, root, windows.left, problem.squares, problem.noise, problem.log_density, problem.grid,
                 problem.log_scale, problem.classes, products, directions, around, moved, pushed, *known, there, here, laws.mean, 0.0 if last is None else last.anchor, gained,
             )

@@ -147,7 +147,7 @@ def test_windows_that_move_together_are_held_back_by_their_links(monkeypatch: py
     np.testing.assert_allclose(around, others @ directions, atol=1e-5)
     for colour in range(2):
         together = np.concatenate([np.arange(own[window].start, own[window].stop) for window in range(colour, count, 2)])
-        held = np.repeat(1.0 + windows.crowding[colour::2], windows.ranks[colour::2])
+        held = 1.0 + windows.crowding[together]
         assert np.linalg.eigvalsh(np.diag(held) - joint[np.ix_(together, together)])[0] > -count * window_rounds._LINKED
     assert (windows.crowding.max() > 1.0) == (reach > 20)
 
@@ -168,7 +168,7 @@ def test_rounds_reach_the_one_top_beside_windows_without_directions(monkeypatch:
     for window in bare:
         records[:, 20 * window:20 * (window + 1)] = 0.0
     windows = _windows_of(records)[0]
-    assert np.flatnonzero(windows.ranks == 0).tolist() == bare and not windows.crowding[bare].any() and windows.crowding.any()
+    assert np.flatnonzero(windows.ranks == 0).tolist() == bare and windows.crowding.any()
     _reach_the_top(records, prior)
 
 
