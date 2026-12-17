@@ -13,13 +13,14 @@ from typing import Any, Sequence
 import numba
 import numpy as np
 
+from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import PANEL
 from sv_pgs.host_kernels import _FEW, _LINE, HostCodes, _add4, _block_side, _launch_blas, launch
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST
 
 
-@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _project4(p, q, r, s, values):
     """Four variants' codes' products with ``values``."""
     a = b = c = d = 0.0
@@ -32,19 +33,19 @@ def _project4(p, q, r, s, values):
     return a, b, c, d
 
 
-@numba.njit(nogil=True, cache=True)
+@compiled(nogil=True)
 def _read(codes, out):
     for i in range(out.shape[0]):
         out[i] = np.float64(codes[i])
 
 
-@numba.njit(nogil=True, cache=True)
+@compiled(nogil=True)
 def _add(step, values, out):
     for i in range(out.shape[0]):
         out[i] += step * values[i]
 
 
-@numba.njit(nogil=True, cache=True, fastmath={"reassoc", "contract"})
+@compiled(nogil=True, fastmath={"reassoc", "contract"})
 def _weigh(mask, values, out):
     """out = mask values, and its sum."""
     total = 0.0
@@ -54,7 +55,7 @@ def _weigh(mask, values, out):
     return total
 
 
-@numba.njit(nogil=True, cache=True, error_model="numpy")
+@compiled(nogil=True, error_model="numpy")
 def _update(
     means, scales, rows, signs, first, model, panel_first, partials, totals, gram, coupling, noise, squares, base, conditional, steps, covariate_steps,
     mean, variance, shift, third, fourth, pieces,
@@ -84,7 +85,7 @@ def _update(
             covariate_steps[index] += coupling[index, member] * steps[member]
 
 
-@numba.njit(nogil=True, cache=True)
+@compiled(nogil=True)
 def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, covariates, low, high, masks, residuals, partials, totals):
     """``_panel_step`` on the samples from ``low`` to ``high``, four members at a time straight from their codes: past the panel's end
     the last one's again, with a step of 0 or their products unread."""
@@ -111,7 +112,7 @@ def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, c
                     partials[model, member] = products[member - four]
 
 
-@numba.njit(nogil=True, cache=True)
+@compiled(nogil=True)
 def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, covariates, low, high, masks, residuals, partials, totals):
     """The same as two matrix products, for which the codes are converted once for all models."""
     models, width, own = residuals.shape[0], high - low, covariates.shape[0]
@@ -137,7 +138,7 @@ def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, 
         partials[:, : coming.shape[0]] = np.dot(lines, held[: coming.shape[0]].T)
 
 
-@numba.njit(parallel=True, nogil=True, cache=True, error_model="numpy")
+@compiled(parallel=True, nogil=True, error_model="numpy")
 def _panel_step(
     codes, place, means, scales, rows, signs, applied, projected, panel_first, size, covariates, masks, residuals, partials, totals, grams, couplings,
     noise, squares, base, conditional, steps, covariate_steps, mean, variance, shift, third, fourth, pieces,
@@ -176,7 +177,7 @@ def _panel_step(
             )
 
 
-@numba.njit(parallel=True, nogil=True, cache=True, error_model="numpy")
+@compiled(parallel=True, nogil=True, error_model="numpy")
 def _panel_grams(codes, place, means, scales, rows, signs, masks, covariates, factors, size, grams, couplings):
     """Per model, with M its mask and F its factor, and per panel P of the members ``rows``: Z'Z - B B' in ``grams`` and F B' in
     ``couplings``, Z = M X_P and B = Z'(M C) F. Z'Z is summed from products in float32: a Gram only leads the steps within its
@@ -213,6 +214,7 @@ def _panel_grams(codes, place, means, scales, rows, signs, masks, covariates, fa
             whitened = np.dot(cross[model], factors[model])
             grams[model, panel, :width, :width] = sums[model] - np.dot(whitened, whitened.T)
             couplings[model, panel, :, :width] = np.dot(factors[model], whitened.T)
+
 
 class CpuPanelKernels:
     """``PanelSweeps``' kernels on the host's cores."""

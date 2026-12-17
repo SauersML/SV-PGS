@@ -1,10 +1,10 @@
 """Store -> fitted models: Stage 0, the prior and the fit, once per group of models.
 
 Quantitative models that train on the same rows with the same covariates are one group (``model_groups``), and so are binary
-ones with the same covariates, each on its own of the group's rows, if none holds out a row that another trains on. Stage 0's Grams, the LD blocks and the prior's schema depend
-on rows, covariates and records, never on a target, so a group shares them; each model keeps its own hyperparameters, noise,
-lattice check and certificate. Quantitative models also share every pass over the genotypes and the start lattice, which covers
-them all.
+ones with the same covariates, each on its own of the group's rows, if none holds out a row that another trains on. Stage 0's
+Grams, the LD blocks and the prior's schema depend on rows, covariates and records, never on a target, so a group shares them;
+each model keeps its own hyperparameters, noise, lattice check and certificate. Quantitative models also share every pass over
+the genotypes and the start lattice, which covers them all.
 
 Stage 0's pass keeps the training codes it reads (``training_codes``), so no later step reads the store while they are
 held. A group's binary models are fitted side by side (``side_by_side``), each on its quadratic sites (``binary_likelihood``),

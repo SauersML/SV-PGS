@@ -16,10 +16,14 @@ the genotypes, where one pass is 36 to 125 times as fast as over the band. So th
 | 100,000 | over its limit of 2,400 s | 420 s | 129 GB |
 | 400,000 | 4,395 s | 2,366 s | 178 GB |
 
-**Compared.** `63e4bf27`, with the tables for quantitative traits, and `4f1055a8`, which gives every trait the statistics made from products of the genotypes
+**Compared.** `b28a991e`, with the tables for quantitative traits, and `a7bd5467`, which gives every trait the statistics made from products of the genotypes
 (`product_statistics`) and has no band. The same simulated people and trait (sparse, heritability 0.05, seed 0), 12,000 people in training and 20,000, 78,984
 and 400,000 records, on the same 32 processors one after the other: with, without, without, with at the two smaller sizes, once each at 400,000. 30,000 and
 100,000 people are compared separately; there the band may be the faster way for some traits.
+
+The two versions first named here, `63e4bf27` and `4f1055a8`, were replaced before any of their fits ran. They came from a main in which a quantitative trait's fit could stay
+at its first stage, one variance for all records, with nothing else tried. Such fits compare nothing. The new pair is the same two versions on a main where that is
+repaired (`ab7ae9c6`), and every fit reports whether its first step was refused and how many parts of the prior were never tried.
 
 **Answer.** Not known yet.
 
@@ -38,6 +42,22 @@ is computed from. If only 3 fails at some size, the tables aren't kept for that 
 
 r2 and the scores are the same, since both versions run the same updates from starts that differ by a few percent. About 480 s at 78,984 records and 2,050 s at
 400,000, which is today's time less the tables', and a peak under 40 GB at 400,000.
+
+**Corrected before any fit was read: the two starts can differ by much more than a few percent.** The start's heritability comes from the sum of the squared correlations of
+each record with all others. The tables hold neighbours only. For p records, n unrelated people and a mean LD score l of the neighbours, chance adds about p / n to
+each record's score from far away, and the formula subtracts exactly that part. With the tables it is subtracted although it was never added, so the estimate is too
+high by the factor 1 / (1 - p / (n l)), and it falls back to one half once p > n l. The products estimate the whole sum. In these fits p / n is 1.6 at 20,000
+records, 6 at 78,984 and 30 at 400,000, so there the start from the tables is the wrong one of the two.
+
+What this changes in the reading:
+
+- If the fits differ at 400,000 records, the start is the first suspect, and the version without tables has the better one.
+- Seconds at 400,000 then compare two searches from different places, not only the time for the tables. The parts of each fit are reported separately.
+- Three traits at 20,000 records are fitted six times each to see how far the start alone moves a fit: with the tables as they are, with their sums times 1.01 and .9, and
+  without tables from three seeds.
+
+A second difference: without tables, exact copies of a record are only looked for within 8,192 neighbours, with them within up to 79,104. The number of different records in each
+fit is reported.
 
 ## What this can't show
 
