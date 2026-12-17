@@ -1,0 +1,71 @@
+import numpy as np
+
+from benchmarks.function_prior import CAUSAL, COLUMNS, ENRICHMENT, columns_for, fitted_mean, law, merged, priors
+
+
+def test_merged_intervals_cover_the_same_bases_and_lie_apart() -> None:
+    rng = np.random.default_rng(2)
+    starts = rng.integers(0, 900, 40)
+    intervals = np.column_stack([starts, starts + rng.integers(1, 60, 40)])
+    joined, inside, again = merged(intervals), np.zeros(1_000, dtype=bool), np.zeros(1_000, dtype=int)
+    for start, stop in intervals:
+        inside[start:stop] = True
+    for start, stop in joined:
+        again[start:stop] += 1
+    np.testing.assert_array_equal(again, inside)
+    assert np.all(joined[1:, 0] > joined[:-1, 1])
+
+
+def made() -> tuple[dict[str, np.ndarray], np.ndarray]:
+    """20,000 small variants, 1% in a conserved exon and 10% in an enhancer, and SVs with none, one and twenty elements."""
+    counts = {kind: np.zeros(20_003) for kind in ENRICHMENT}
+    counts["conserved exons"][:200], counts["enhancers"][100:2_100] = 1, 1
+    counts["conserved exons"][20_001], counts["enhancers"][20_002] = 1, 20
+    return counts, np.arange(20_003) >= 20_000
+
+
+def test_effects_follow_the_enrichments_and_an_sv_adds_up_what_it_removes() -> None:
+    counts, structural = made()
+    for name in ("share", "size"):
+        share, size = law(counts, structural, name)
+        expected = share * size
+        np.testing.assert_allclose(expected[:20_000].mean(), CAUSAL)
+        np.testing.assert_allclose(expected[[0, 150, 1_000]] / CAUSAL, [19.8, 19.8, 2.5])  # the strongest element counts
+        np.testing.assert_allclose(expected[20_000:], [expected[10_000], expected[0], 20 * 2.5 * CAUSAL])
+        np.testing.assert_allclose(law(counts, structural, "share, SVs tenfold")[1][20_000:], 10 * law(counts, structural, "share")[1][20_000:])
+    share, size = law(counts, structural, "share")
+    np.testing.assert_allclose(size[:20_000], 1.0)
+    np.testing.assert_allclose(share[20_002], 1 - (1 - 2.5 * CAUSAL) ** 20)
+    share, _size = law(counts, structural, "size")
+    np.testing.assert_allclose(share[:20_000], CAUSAL)
+
+
+def test_the_annotations_best_prior_finds_a_law_that_they_can_say() -> None:
+    counts, structural = made()
+    share, size = law(counts, structural, "share")
+    known = priors(share, size, structural, {"gene_change": np.where(counts["conserved exons"] > 0, 6, 0), "enhancers": np.log1p(counts["enhancers"])})
+    small = ~structural
+    np.testing.assert_allclose(known["annotations"][0][:100], share[:100], rtol=0.02)
+    np.testing.assert_allclose(known["annotations"][0][3_000:20_000], share[3_000], rtol=0.02)
+    np.testing.assert_allclose(known["classes"][0][small], share[small].mean())
+    np.testing.assert_allclose(np.sum(known["classes"][0] * known["classes"][1]), np.sum(share * size), rtol=1e-4)
+
+
+def test_useless_columns_are_those_of_another_variant_of_the_same_sort() -> None:
+    counts, structural = made()
+    annotations = {"gene_change": np.arange(20_003) % 7, "conservation": np.arange(20_003.0), "promoters": np.zeros(20_003), "enhancers": np.zeros(20_003)}
+    expected = np.ones(20_003)
+    sets = {name: columns_for(name, annotations, expected, structural, np.ones(20_003)) for name in COLUMNS}
+    assert {name: len(columns) for name, (columns, _legends) in sets.items()} == {"none": 1, "true": 2, "few": 4, "few, useless": 4, "few and useless": 7, "all": 5, "all, useless": 5}
+    columns, legends = sets["few and useless"]
+    assert set(legends) == {"gene_change", "useless_gene_change"}
+    other = columns["useless_conservation"].astype(int)
+    assert np.array_equal(np.sort(other), np.arange(20_003)) and np.array_equal(structural[other], structural) and np.mean(other == np.arange(20_003)) < 0.01
+    np.testing.assert_array_equal(columns["useless_gene_change"], annotations["gene_change"][other])
+
+
+def test_a_fitted_mean_is_the_mean_of_each_group() -> None:
+    group = np.arange(300) % 3
+    values = np.random.default_rng(4).gamma(2.0, 1.0 + group)
+    means = np.array([values[group == g].mean() for g in range(3)])
+    np.testing.assert_allclose(fitted_mean(np.eye(3)[group], values), means[group], rtol=1e-4)

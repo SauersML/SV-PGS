@@ -1,0 +1,332 @@
+"""How much does a score gain when its prior knows what each variant does to the genome? The traits, the arms and what was expected
+are in ``results/function_annotations/README.md``.
+
+    python -m benchmarks.function_prior describe --cohort <cohort/chr22> --vcf <phased panel> --ped <pedigree> --refseq <UCSC ncbiRefSeqCurated> \
+        --conserved <UCSC phastConsElements100way> --registry <ENCODE registry 4> --tables <folder for sv-pgs annotate> --out FUNCTION
+    python -m benchmarks.function_prior limit --cohort <cohort/chr22> --function FUNCTION --people 10000 --heritability 0.05 --out <limit.tsv>
+    python -m benchmarks.function_prior draw --cohort <cohort/chr22> --function FUNCTION --heritability 0.05 --out TRAITS
+    python -m benchmarks.function_prior fit --cohort <cohort/chr22> --function FUNCTION --columns few --people 10000 --traits TRAITS/<trait> ... --out FITS
+
+``describe`` finds the alleles of the cohort's records again and writes their annotations and the law that the effects follow.
+``limit`` is the best score anybody can make: the exact posterior mean by Gibbs sampling, under three priors. ``draw`` writes the
+same traits for the engine, quantitative and yes/no, and ``fit`` fits them with one set of annotations.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+from collections import defaultdict
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
+from pathlib import Path
+
+import numpy as np
+import pandas as pd
+
+from benchmarks.prior_study.arms import Cohort, accuracy, assess, fit_arm, provenance
+from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
+from benchmarks.prior_study.cohort import MINIMUM_DONOR_COUNT, draw_donors, read_founders, record_fields, table_rows
+from benchmarks.prior_study.tagging import SV, all_counts, blocks, products
+from benchmarks.prior_study.traits import ALPHA, COVARIATE_EFFECTS, STUDY_SEED, ZERO_NODE, save
+from sv_pgs.annotation_design import annotation_design
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
+from sv_pgs.function_annotations import LEGENDS, Reference, annotate, changed_spans, touched, variant_of
+from sv_pgs.gene_changes import Variant
+
+ENRICHMENT = {"conserved exons": 19.8, "other exons": 7.2, "conserved": 6.15, "promoters": 5.1, "enhancers": 2.5}
+"""The heritability of common SNVs in each kind of sequence over their number; the sources are in the README."""
+CAUSAL = 0.01
+"""The mean probability that a small variant has an effect."""
+LAWS = {"share": 1.0, "share, SVs tenfold": 10.0, "size": 1.0}
+"""Whether function raises the share of variants with an effect or the size of their effects, and the variance that an SV has for
+each element, over that of a small variant."""
+PRIORS = ("true", "annotations", "classes")
+CASES = {"quantitative": None, "cases_2": 0.02, "cases_10": 0.1, "cases_50": 0.5}
+"""The share of cases of each kind of trait: 200, 1,000 and 5,000 of 10,000 people."""
+FEW = ("gene_change", "conservation", "promoters")
+"""The annotations that we expected most from, chosen before any fit."""
+COLUMNS = {"none": ((), ()), "true": (("expected",), ()), "few": (FEW, ()), "few, useless": ((), FEW), "few and useless": (FEW, FEW), "all": (None, ()), "all, useless": ((), None)}
+"""What the engine is given beside length and frequency: annotations, and annotations of another variant. None stands for all of them."""
+
+
+def cohort_variants(root: Path, vcf: Path, ped: Path, chrom: str) -> tuple[list[Variant], int]:
+    """What each of the cohort's records changes, read again from the panel, and how many records had to be told from another one
+    of the same place and lengths by their frequency."""
+    from cyvcf2 import VCF
+
+    records, frequency = np.load(root / "variants.npz"), np.load(root / "frequency.npy")
+    names = ("pos", "end", "ref_len", "alt_len", "len_change", "svtype")
+    keys = list(zip(*(records[name].tolist() for name in names)))
+    wanted, found = set(keys), defaultdict(list)
+    panel = VCF(str(vcf), samples=sorted(draw_donors(read_founders(ped))), threads=2)
+    for record in panel(f"{chrom}:{records['pos'].min()}-{records['pos'].max()}"):
+        if len(record.ALT) != 1:
+            continue
+        position, end, ref_length, alt_length, change, _cm, _symbolic, kind = record_fields(record)
+        key = (position, end, ref_length, alt_length, change, kind)
+        if key in wanted:
+            alleles = record.genotype.array()[:, :2]
+            if min(alleles.sum(), alleles.size - alleles.sum()) >= MINIMUM_DONOR_COUNT:
+                length = record.INFO.get("SVLEN")
+                found[key].append((alleles.mean(), variant_of(position, record.REF, record.ALT[0], kind or None, None if length is None else abs(float(length)), record.INFO.get("END"))))
+    if missing := wanted - set(found):
+        raise SystemExit(f"{len(missing)} of the cohort's records aren't in the panel, for example {next(iter(missing))}")
+    chosen = [min(found[key], key=lambda one: abs(one[0] - expected))[1] for key, expected in zip(keys, frequency)]
+    return chosen, sum(len(found[key]) > 1 for key in keys)
+
+
+def merged(intervals: np.ndarray) -> np.ndarray:
+    """The union of the intervals [n, 2], as intervals apart from one another."""
+    intervals = intervals[np.argsort(intervals[:, 0], kind="stable")]
+    reach = np.maximum.accumulate(intervals[:, 1])
+    begins = np.concatenate([[True], intervals[1:, 0] > reach[:-1]])
+    return np.column_stack([intervals[begins, 0], reach[np.append(begins[1:], True)]])
+
+
+def elements(refseq: Path, conserved: Path, registry: Path, chrom: str) -> dict[str, np.ndarray]:
+    """The stretches of each kind of ``ENRICHMENT``, from other tables than those the annotations read."""
+    coding = []
+    for gene in table_rows(refseq, chrom, 2):
+        first, stop = int(gene[6]), int(gene[7])
+        parts = np.array([[int(value) for value in gene[column].rstrip(",").split(",")] for column in (9, 10)]).T.clip(first, stop)
+        coding += [part for part in parts if part[1] > part[0]]
+    exons = merged(np.array(coding))
+    kept = np.array([[int(row[2]), int(row[3])] for row in table_rows(conserved, chrom, 1)])
+    with open(registry) as handle:
+        rows = [line.rstrip("\n").split("\t") for line in handle if line.startswith(f"{chrom}\t")]
+    kinds, bounds = np.array([row[5].partition(",")[0] for row in rows]), np.array([[int(row[1]), int(row[2])] for row in rows])
+    inside = touched(*kept.T, *exons.T) > 0
+    return {
+        "conserved exons": exons[inside], "other exons": exons[~inside], "conserved": kept[touched(*exons.T, *kept.T) == 0],
+        "promoters": bounds[kinds == "PLS"], "enhancers": bounds[np.isin(kinds, ("pELS", "dELS"))],
+    }
+
+
+def law(counts: dict[str, np.ndarray], structural: np.ndarray, name: str) -> tuple[np.ndarray, np.ndarray]:
+    """The probability that a variant has an effect and the variance of the effect it then has, over that of a small variant in
+    ordinary sequence before the frequency's part. ``counts``: how many elements of each kind it changes."""
+    enrichment = np.array(list(ENRICHMENT.values()))
+    number = np.column_stack([counts[kind] for kind in ENRICHMENT]).astype(np.float64)
+    strongest = np.max(np.where(number > 0, enrichment, 0.0), axis=1)
+    small, plain = ~structural, strongest == 0.0
+    ordinary = (small.sum() - strongest[small].sum()) / np.sum(small & plain)
+    if ordinary <= 0.0:
+        raise SystemExit("the enrichments leave nothing for ordinary sequence")
+    # A small variant counts once, with its strongest element; an SV with every element; either with one of ordinary sequence if it has none.
+    number[small] = (enrichment == strongest[small, None]) & ~plain[small, None]
+    number, enrichment = np.column_stack([number, plain]), np.append(enrichment, ordinary)
+    if name == "size":
+        share = -np.expm1(number.sum(axis=1) * np.log1p(-CAUSAL))
+    else:
+        share = -np.expm1(number @ np.log1p(-CAUSAL * enrichment))
+    return share, CAUSAL * (number @ enrichment) / share * np.where(structural, LAWS[name], 1.0)
+
+
+def fitted_mean(design: np.ndarray, values: np.ndarray) -> np.ndarray:
+    """The mean of the positive ``values`` as the exponential of a linear function of the design, by quasi-likelihood."""
+    weights, ridge = np.linalg.lstsq(design, np.log(values), rcond=None)[0], 1e-6 * len(values) * np.eye(design.shape[1])
+
+    def loss(at: np.ndarray) -> float:
+        line = design @ at
+        return float(np.sum(np.exp(line) - values * line) + at @ ridge @ at / 2)
+
+    for _step in range(200):
+        mean = np.exp(design @ weights)
+        slope = design.T @ (mean - values) + ridge @ weights
+        move = np.linalg.solve(design.T @ (mean[:, None] * design) + ridge, slope)
+        size, before = 1.0, loss(weights)
+        while not loss(weights - size * move) <= before and size > 1e-8:
+            size /= 2
+        weights = weights - size * move
+        if slope @ move < 1e-10 * values.sum():
+            return np.exp(design @ weights)
+    raise SystemExit("the annotations' best prior didn't settle")
+
+
+def priors(share: np.ndarray, size: np.ndarray, structural: np.ndarray, annotations: dict[str, np.ndarray]) -> dict[str, tuple[np.ndarray, np.ndarray]]:
+    """Each prior's probability of an effect and its variance: the truth, its best approximation by a function of the annotations,
+    and what the SVs and the small variants have on average."""
+    classes = structural.astype(np.int64)
+    of_class = np.eye(2)[classes]
+    design = np.column_stack([of_class, annotation_design(annotations, LEGENDS, class_index=classes).design])
+    result = {"true": (share, size)}
+    for name, columns in (("annotations", design), ("classes", of_class)):
+        known = np.minimum(fitted_mean(columns, share), 0.99)
+        result[name] = known, fitted_mean(columns, share * size) / known
+    return result
+
+
+def describe(args: argparse.Namespace) -> None:
+    variants, doubtful = cohort_variants(args.cohort, args.vcf, args.ped, args.chrom)
+    found, genes = annotate(variants, Reference(args.tables, args.chrom))
+    number, first, stop = changed_spans(variants)
+    kinds = elements(args.refseq, args.conserved, args.registry, args.chrom)
+    counts = {kind: np.bincount(number, weights=touched(*bounds.T, first, stop), minlength=len(variants)) for kind, bounds in kinds.items()}
+    np.savez(args.out, **{f"annotation {name}": values for name, values in found.items()}, **{f"element {kind}": values for kind, values in counts.items()})
+    structural = np.load(args.cohort / "variants.npz")["cls"] == SV
+    print(f"{len(variants)} records, {structural.sum()} SVs, {doubtful} told apart by frequency, {len(genes)} lines of the gene table")
+    table = pd.DataFrame(found).assign(SV=structural)
+    print(table.assign(gene_change=[LEGENDS["gene_change"][level] for level in table["gene_change"]]).groupby(["SV", "gene_change"]).size().to_string())
+    print(table.drop(columns="gene_change").groupby("SV").describe(percentiles=[0.5]).stack(level=0, future_stack=True).to_string(float_format="%.3g"))
+    for name in LAWS:
+        share, size = law(counts, structural, name)
+        known = priors(share, size, structural, found)
+        for group, members in (("small variants", ~structural), ("SVs", structural)):
+            logs = [np.log(known[prior][0] * known[prior][1])[members] for prior in ("true", "annotations")]
+            print(f"{name}: {group} have an effect with probability {share[members].mean():.4f}, {np.sum((share * size)[members]) / np.sum(share * size):.3f} of all variance per allele; "
+                  f"correlation of the annotations' best log variance with the true one {np.corrcoef(logs)[0, 1]:.3f}")
+
+
+def read_function(path: Path) -> tuple[dict[str, np.ndarray], dict[str, np.ndarray]]:
+    """The records' annotations, and how many elements of each kind they change."""
+    function = np.load(path)
+    return tuple({name.partition(" ")[2]: function[name] for name in function if name.startswith(kind)} for kind in ("annotation ", "element "))
+
+
+def drawn(probability: np.ndarray, variance: np.ndarray, seed: int) -> np.ndarray:
+    """A trait's effects. A seed's draws are the same in every law, so that laws differ in nothing but the effects' places and sizes."""
+    rng = np.random.default_rng([STUDY_SEED, 8_000, seed])
+    return np.where(rng.random(probability.size) < probability, rng.standard_normal(probability.size) * np.sqrt(variance), 0.0)
+
+
+def noise(seed: int, people: int, heritability: float) -> np.ndarray:
+    return np.sqrt(1.0 - heritability) * np.random.default_rng([STUDY_SEED, 8_001, seed]).standard_normal(people)
+
+
+def limit(args: argparse.Namespace) -> None:
+    (annotations, counts), samples = read_function(args.function), np.load(args.cohort / "samples.npz")
+    cohort, names = Cohort.open(args.cohort, "truth", args.people, "EUR" if args.european else "all"), samples["group_names"]
+    structural, alleles = cohort.variants["cls"] == SV, all_counts(cohort)
+    frequency, spread = cohort.table["frequency"], np.concatenate([alleles[block][:, cohort.training].var(axis=1) for block in blocks(len(alleles))])
+    by_frequency = (2.0 * frequency * (1.0 - frequency)) ** ALPHA
+    traits, known = [], {}
+    for name in args.laws:
+        share, size = law(counts, structural, name)
+        known[name] = {}
+        for prior, (probability, variance) in priors(share, size, structural, annotations).items():
+            variance = variance * by_frequency
+            known[name][prior] = probability, variance * args.heritability / np.sum(probability * variance * spread)
+        probability, variance = known[name]["true"]
+        traits += [(name, seed, drawn(probability, variance, seed)) for seed in range(args.seeds)]
+    effects = np.array([one for *_which, one in traits])
+    genetic = sum(effects[:, block].astype(np.float32) @ alleles[block].astype(np.float32) for block in blocks(len(alleles)))
+    rest = np.array([noise(seed, samples["is_test"].size, args.heritability) for _name, seed, _effects in traits])
+    # Europeans alone have no ancestry to adjust for: the intercept, sex, age and batch.
+    gram, score = products(alleles[:, cohort.training], (genetic + rest)[:, cohort.training], cohort.covariates[cohort.training][:, : 4 if args.european else None])
+    (bounds, partners), gram = linked(gram), gram.astype(np.float32)
+    held, group = alleles[:, cohort.test].astype(np.float32), samples["group"][cohort.test]
+    covariates = cohort.covariates[cohort.test]
+    print("products done", flush=True)
+
+    def one(task: tuple[int, str]) -> list[dict]:
+        index, prior = task
+        name, seed, true = traits[index]
+        probability, variance = known[name][prior]
+        mean, *_ = posterior_mean(gram, score[:, index].copy(), 1.0 - args.heritability, probability, variance, bounds, partners, args.sweeps // 5, args.sweeps, index, ALL_GIVEN)
+        rows = []
+        for part, members in (("all", slice(None)), ("SVs", structural), ("small variants", ~structural)):
+            value, said = ((one[members].astype(np.float32) @ held[members]).astype(np.float64) for one in (true, mean))
+            for people, chosen in (("everyone", slice(None)), *((str(names[g]), group == g) for g in range(len(names)))):
+                r2, slope = accuracy(value[chosen], said[chosen], covariates[chosen])
+                rows.append({"law": name, "seed": seed, "prior": prior, "part": part, "tested_on": people, "r2": r2, "slope": slope})
+        return rows
+
+    with ThreadPoolExecutor(args.workers) as pool:
+        rows = [row for rows in pool.map(one, [(index, prior) for index in range(len(traits)) for prior in PRIORS]) for row in rows]
+    table = pd.DataFrame(rows)
+    table.insert(1, "people", args.people)
+    table.insert(2, "trained_on", "Europeans" if args.european else "everyone")
+    table.insert(3, "heritability", args.heritability)
+    table.to_csv(args.out, sep="\t", index=False, float_format="%.6g")
+    print(table.pivot_table(index=["law", "part", "tested_on"], columns="prior", values="r2").to_string(float_format="%.4f"))
+
+
+def draw(args: argparse.Namespace) -> None:
+    """``limit``'s traits as the engine's study reads them, a folder for each."""
+    (_annotations, counts), samples = read_function(args.function), np.load(args.cohort / "samples.npz")
+    table, alleles = dict(np.load(args.cohort / "study_table.npz")), np.load(args.cohort / "observed_truth.npy") // CODES_PER_DOSAGE
+    people, structural = ~samples["is_test"], np.load(args.cohort / "variants.npz")["cls"] == SV
+    mean, spread = (np.concatenate([getattr(alleles[block][:, people], name)(axis=1) for block in blocks(len(alleles))]) for name in ("mean", "var"))
+    age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
+    fixed = COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
+    nodes = np.linspace(ZERO_NODE, 0.0, 5)
+    for name in args.laws:
+        probability, size = law(counts, structural, name)
+        scale = size * (2.0 * table["frequency"] * (1.0 - table["frequency"])) ** ALPHA
+        level = args.heritability / np.sum(probability * scale * spread)
+        # A class for each probability of an effect: no effect stands on the first node, an effect on the last.
+        shares, classes = np.unique(probability, return_inverse=True)
+        weights = np.zeros((shares.size, nodes.size))
+        weights[:, 0], weights[:, -1] = 1.0 - shares, shares
+        for seed in range(args.seeds):
+            effects = drawn(probability, scale * level, seed)
+            causal = np.flatnonzero(effects)
+            genetic = effects[causal] @ (alleles[causal] - mean[causal, None])
+            trait = fixed + genetic + noise(seed, people.size, args.heritability)
+            for kind, cases in CASES.items():
+                folder = args.out / f"{name.replace(', ', '_').replace(' ', '_')}_{kind}_h{args.heritability}_s{seed}"
+                folder.mkdir(parents=True, exist_ok=True)
+                save(
+                    folder / "truth.npz", genetic_value=genetic, phenotype=trait if cases is None else (trait > np.quantile(trait, 1.0 - cases)).astype(np.float64),
+                    causal=causal, per_allele=effects[causal], genotype_means=mean[causal], nodes=nodes + np.log(level), weights=weights, log_scale=np.log(scale), class_index=classes,
+                )
+        print(f"{name}: {args.seeds} traits, SVs have {np.sum((probability * scale * spread)[structural]) / np.sum(probability * scale * spread):.3f} of the expected genetic variance", flush=True)
+
+
+def columns_for(name: str, annotations: dict[str, np.ndarray], expected: np.ndarray, structural: np.ndarray, length: np.ndarray) -> tuple[dict[str, np.ndarray], dict[str, tuple[str, ...]]]:
+    """The annotations of one of ``COLUMNS`` and the levels of the factors among them. The useless ones are the annotations of
+    another variant, drawn among the SVs for an SV and among the small variants for a small one."""
+    result, rng, other = {"sv_length": length.astype(np.float64)}, np.random.default_rng([STUDY_SEED, 8_002]), np.arange(structural.size)
+    for members in (np.flatnonzero(structural), np.flatnonzero(~structural)):
+        other[members] = rng.permutation(members)
+    known = annotations | {"expected": np.log(expected)}
+    right, useless = (tuple(annotations) if chosen is None else chosen for chosen in COLUMNS[name])
+    result |= {column: known[column] for column in right} | {f"useless_{column}": known[column][other] for column in useless}
+    return result, {column: LEGENDS[column.removeprefix("useless_")] for column in result if column.removeprefix("useless_") in LEGENDS}
+
+
+def fit(args: argparse.Namespace) -> None:
+    (annotations, counts), cohort = read_function(args.function), Cohort.open(args.cohort, "truth", args.people, "EUR" if args.european else "all")
+    structural = cohort.variants["cls"] == SV
+    laws = {name.replace(", ", "_").replace(" ", "_"): name for name in LAWS}
+    group = "Europeans" if args.european else "everyone"
+    for folder in args.traits:
+        out = args.out / args.columns.replace(",", "").replace(" ", "_") / f"{folder.name}-{args.people}-{group}.json"
+        if out.exists():
+            continue
+        share, size = law(counts, structural, laws[max((name for name in laws if folder.name.startswith(f"{name}_")), key=len)])
+        chosen, legends = columns_for(args.columns, annotations, share * size, structural, cohort.table["sv_length"])
+        result, = fit_arm(replace(cohort, annotations=chosen, legends=legends), [folder], "full", False)
+        out.parent.mkdir(parents=True, exist_ok=True)
+        record = {**assess(cohort, result), "columns": args.columns, "trained_on": group, **provenance()}
+        out.write_text(json.dumps(record, indent=1))
+        print(json.dumps({name: record.get(name) for name in ("columns", "scenario", "train_count", "trained_on", "r2", "slope", "converged", "untried", "fit_seconds", "peak_rss_gb")}), flush=True)
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    steps = parser.add_subparsers(dest="step", required=True)
+    first, second, third, fourth = (steps.add_parser(name) for name in ("describe", "limit", "draw", "fit"))
+    for name in ("cohort", "vcf", "ped", "refseq", "conserved", "registry", "tables", "out"):
+        first.add_argument(f"--{name}", type=Path, required=True)
+    first.add_argument("--chrom", default="chr22")
+    for step in (second, third, fourth):
+        for name in ("cohort", "function", "out"):
+            step.add_argument(f"--{name}", type=Path, required=True)
+    for step in (second, third):
+        step.add_argument("--heritability", type=float, required=True)
+        step.add_argument("--laws", nargs="+", choices=LAWS, default=list(LAWS))
+        step.add_argument("--seeds", type=int, default=32)
+    for step in (second, fourth):
+        step.add_argument("--people", type=int, required=True)
+        step.add_argument("--european", action="store_true", help="train on Europeans only")
+    fourth.add_argument("--columns", choices=COLUMNS, required=True)
+    fourth.add_argument("--traits", type=Path, nargs="+", required=True, help="folders that draw wrote; a fit that is there already isn't made again")
+    second.add_argument("--sweeps", type=int, default=4_000)
+    second.add_argument("--workers", type=int, default=8)
+    args = parser.parse_args()
+    {"describe": describe, "limit": limit, "draw": draw, "fit": fit}[args.step](args)
+
+
+if __name__ == "__main__":
+    main()
