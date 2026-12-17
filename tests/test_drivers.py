@@ -2,6 +2,7 @@
 import csv
 import inspect
 import io
+import json
 from types import SimpleNamespace
 
 import numpy as np
@@ -153,6 +154,24 @@ def test_the_expected_r2_is_the_mean_over_the_posteriors_draws(haplotypes, cases
     assert drivers.judged(study, 0, score)["expected_r2"] == pytest.approx(np.mean(each))
     best, ridge = found["best"][0], found["ridge"][0]
     assert best["expected_r2"] > ridge["expected_r2"] and best["r2"] == pytest.approx(best["expected_r2"], abs=0.2)
+
+
+@pytest.mark.parametrize("out", [False, True])
+def test_each_point_gets_a_process_with_the_threads_it_was_given(monkeypatch, tmp_path, capsys, out):
+    started = []
+
+    def run(command, **options):
+        started.append((command, options["env"]))
+        return SimpleNamespace(returncode=0, stdout=json.dumps({"point": 3, "failed": {}}) + "\n", stderr="")
+
+    monkeypatch.setattr(drivers.subprocess, "run", run)
+    monkeypatch.setattr(drivers, "provenance", dict)
+    monkeypatch.setattr("sys.argv", ["drivers", "--points", "3", "4", "--threads", "1", *(["--out", str(tmp_path / "rows.jsonl")] if out else [])])
+    drivers.main()
+    [(command, environment)] = started
+    assert "--here" in command and {environment[name] for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")} == {"1"}
+    rows = (tmp_path / "rows.jsonl").read_text() if out else capsys.readouterr().out
+    assert json.loads(rows) == {"point": 3, "failed": {}, "cores": 1}
 
 
 def test_a_failed_fit_leaves_its_cells_empty_and_its_reason():
