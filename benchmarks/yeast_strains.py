@@ -135,3 +135,50 @@ def components(codes: np.ndarray) -> np.ndarray:
         dosages /= dosages.std(axis=1, keepdims=True)
         kernel += dosages.T @ dosages
     return np.linalg.eigh(kernel)[1][:, -COMPONENTS:] * np.sqrt(codes.shape[1])
+
+
+def build(data: Path, out: Path) -> None:
+    data.mkdir(parents=True, exist_ok=True)
+    paths = {name: fetched(file, data) for name, file in SOURCES.items()}
+    annotation = {name: fetched(yeast_crosses.SOURCES[name], data) for name in ("repeats", "genes")}
+    grown, ploidy = growth(paths["traits"]), ploidies(paths["genes"])
+    with gzip.open(paths["distances"], "rt") as handle:
+        sequenced = set(handle.readline().split()[1:])
+    strains = sorted(set(grown.dropna().index) & sequenced & set(ploidy))
+    print(f"{len(strains)} strains have all {grown.shape[1]} traits, SNPs, structural variants and a ploidy", flush=True)
+
+    small, large = ([*found] for found in (small_variants(paths["small"], strains), structural_variants(paths["structural"], strains)))
+    fields = pd.DataFrame([values for values, _ in small + large], columns=FIELDS)
+    order = np.lexsort([fields["pos"], fields["chromosome"]])
+    fields, codes = fields.iloc[order], np.array([codes for _, codes in small + large])[order]
+    principal = components(np.array([codes for _, codes in small]))
+    del small, large
+    parts = [annotate({name: part[name].to_numpy() for name in FIELDS} | {"cm": part["pos"].to_numpy() * CENTIMORGANS}, annotation["repeats"], annotation["genes"], f"chr{yeast_crosses.CHROMOSOMES[number - 1]}")
+             for number, part in fields.groupby("chromosome")]
+    variants = {name: np.concatenate([part[name] for part in parts]) for name in parts[0]}
+    records = records_of(variants, study_table(variants, codes.mean(axis=1) / (2 * CODES_PER_DOSAGE)), variants["chromosome"], np.ones(codes.shape[0]), ("in_exon", "in_gene", "log_tss_distance"))
+
+    group, own = related(paths["distances"], strains), np.array([ploidy[strain] for strain in strains])
+    levels = np.unique(own)[1:]
+    covariates = np.column_stack([own[:, None] == levels, principal]).astype(np.float64)
+    names = [*(f"ploidy_{level}" for level in levels), *(f"component_{number}" for number in range(COMPONENTS))]
+    held_out = fifths(group)
+    print(f"{np.unique(group).size} groups of strains, the largest of {np.bincount(group).max()}; held out {np.bincount(held_out).tolist()}", flush=True)
+    for fifth in range(FIFTHS):
+        arranged = np.argsort(held_out == fifth, kind="stable")
+        folder = out / f"fifth_{fifth}"
+        write_cohort(folder, lambda part, arranged=arranged: codes[part][:, arranged], np.arange(codes.shape[0]), records, variants["cls"], covariates[arranged], names,
+                     int((held_out != fifth).sum()), {name: normal_scores(grown.loc[strains, name].to_numpy())[arranged] for name in grown}, ("", ".no_svs"))
+        np.save(folder / "group.npy", group[arranged])
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("data", type=Path)
+    parser.add_argument("cohorts", type=Path)
+    args = parser.parse_args()
+    build(args.data, args.cohorts)
+
+
+if __name__ == "__main__":
+    main()
