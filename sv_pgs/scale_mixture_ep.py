@@ -2136,13 +2136,15 @@ class _VariantDerivatives:
         density = directions[: prior.density_size].reshape(prior.class_count, prior.grid_size, -1)
         for position, class_rows in enumerate(prior.class_rows):
             for piece in _row_chunks(class_rows, directions.shape[1], working_bytes):
-                rows = _contiguous_rows(piece)
-                means, seconds = (dense_product(values[rows], density[position]) for values in (self.mean_by_density, self.second_by_density))
-                if prior.scale_size:
-                    scales = prior.scale_design[rows] @ directions[prior.density_size :]
-                    means += self.mean_by_log_scale[rows, None] * scales
-                    seconds += self.second_by_log_scale[rows, None] * scales
-                yield rows, means, seconds - 2.0 * self.mean[rows, None] * means
+                with part("moves"):  # not around the ``yield``: what is done with them is their asker's
+                    rows = _contiguous_rows(piece)
+                    means, seconds = (dense_product(values[rows], density[position]) for values in (self.mean_by_density, self.second_by_density))
+                    if prior.scale_size:
+                        scales = prior.scale_design[rows] @ directions[prior.density_size :]
+                        means += self.mean_by_log_scale[rows, None] * scales
+                        seconds += self.second_by_log_scale[rows, None] * scales
+                    seconds -= 2.0 * self.mean[rows, None] * means
+                yield rows, means, seconds
 
 
 def _contiguous_rows(rows: I64Array) -> slice | I64Array:
