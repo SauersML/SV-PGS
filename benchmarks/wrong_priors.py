@@ -45,7 +45,7 @@ BASE, BEST = "main", "main, true_prior"
 """The methods between whose r2 a cure is placed."""
 REACH = {"linked": None, "linked_128": 128, "linked_32": 32}
 """Which pairs of records count: all, or only those at most so many records apart."""
-SOLUTIONS = ("linked_most", "nodewise", "nodewise_most", "solutions", "unfactored", "variance_most")
+SOLUTIONS = ("linked_most", "nodewise", "nodewise_most", "capped", "capped_most", "solutions", "unfactored", "variance_most")
 MEASURES = ("bound", "evidence", *REACH, *SOLUTIONS, "exact", "sampled", "sampled_error", "learned_variance", "people_genetic", "widest", "people_variance")
 SECONDS = 900
 NODE_DRAWS = 64
@@ -73,7 +73,8 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
     above the noise over its genotype's square (``variance_most`` > 1; never for a normal prior), and for a law with several priors, which has no one
     bound. ``nodewise`` is the same with the mean part over ``NODE_DRAWS`` draws of every effect's component from its own posterior, V then being the
     variance given the components: always positive definite, and for each solution bound + part is at most the exact evidence. ``nodewise_most`` is the
-    largest summand's log."""
+    largest summand's log. ``capped`` and ``capped_most`` take the least of V and the variance that the widest component of the effect's prior alone would
+    leave, which is always positive definite too."""
     law, found = scoring.posterior_draws, dict.fromkeys((*REACH, *SOLUTIONS))
     if getattr(law, "prior", None) is not None:
         return found
@@ -82,7 +83,7 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
     products, count = genotypes @ genotypes.T, len(genotypes)
     apart = np.abs(np.subtract.outer(np.arange(count), np.arange(count)))
     parts: dict[str, list[float]] = {name: [] for name in REACH}
-    largest, nodewise, rng = 0.0, [], np.random.default_rng(draw.seed)
+    largest, nodewise, capped, rng = 0.0, [], [], np.random.default_rng(draw.seed)
     variance = np.exp(np.asarray(law.log_scale)[:, None] + np.asarray(law.log_variance_grid))
     log_density = np.atleast_2d(np.asarray(law.log_density))[np.asarray(law.class_index)]
     held = np.flatnonzero(law.weights)
@@ -100,6 +101,10 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
             except np.linalg.LinAlgError:
                 parts[name].append(np.nan)
         ratio = variance * np.asarray(law.omega)[component][:, None]
+        known = np.minimum(known, np.sqrt(ratio.max(axis=1) / (1.0 + ratio.max(axis=1))))
+        whole = known[:, None] * products * known
+        np.fill_diagonal(whole, 1.0)
+        capped.append(-float(np.log(np.diag(np.linalg.cholesky(whole))).sum()))
         chance = log_density - 0.5 * np.log1p(ratio) + 0.5 * np.square(np.asarray(law.shift)[component])[:, None] * variance / (1.0 + ratio)
         chance = np.cumsum(np.exp(chance - chance.max(axis=1, keepdims=True)), axis=1)
         given = []
@@ -117,6 +122,7 @@ def linked_part(draw: correctness.Draw, scoring) -> dict[str, float | None]:
     factored = np.isfinite(parts["linked"])
     return found | {
         "linked_most": max((above + parts["linked"])[factored], default=None), "nodewise": float(np.logaddexp.reduce(above + nodewise)), "nodewise_most": float((above + nodewise).max()),
+        "capped": float(np.logaddexp.reduce(above + capped)), "capped_most": float((above + capped).max()),
         "solutions": int(held.size), "unfactored": float(weights[~factored].sum()), "variance_most": largest,
     }
 
