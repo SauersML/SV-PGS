@@ -16,19 +16,23 @@ _HALF, _SINGLE = 2, 0
 """``cudaDataType``."""
 _SINGLE_SUMS = 74
 """``cublasComputeType_t`` of float32 sums: of float16 factors, on the tensor cores."""
+_VALUES, _SQUARES, _SQUARES_LOW = 0, 1, 2
+"""What a decoder writes into the tile (``genotypes.cu``)."""
 
 
 @dataclass(frozen=True)
 class CardBlock:
-    """Records ``first`` to ``last``: the whole genotypes' ``words`` at 2 bits and the others' ``codes`` at 8, each with its rows in the tile, and
-    every record's mean and scale in the tile's units."""
+    """Records ``first`` to ``last``: the whole genotypes' ``words`` at 2 bits and the others' ``codes`` at 8, each with its rows in the tile and
+    their shifts, and every record's mean and scale in the tile's units."""
 
     first: int
     last: int
     words: Any
     word_rows: Any
+    word_shifts: Any
     codes: Any
     code_rows: Any
+    code_shifts: Any
     means: Any
     scales: Any
 
@@ -51,12 +55,13 @@ class People:
 
 
 class CardGenotypes:
-    """The blocks of one card and the arrays every product shares, laid out once: ``tile`` holds the block that is open."""
+    """The blocks of one card and the arrays every product shares, laid out once: ``tile`` holds the block that is open.
 
-    def __init__(self, cupy: Any, people: int, width: int, columns: int) -> None:
-        if people % GROUP:
-            raise ValueError("the people have to be padded to whole groups")
-        self.cupy, self.people, self.blocks = cupy, people, []
+    Of ``people``, the ``counted`` in whole groups, those past the last weigh nothing: every array of people has 0 for them."""
+
+    def __init__(self, cupy: Any, counted: int, width: int, columns: int) -> None:
+        self.cupy, self.counted, self.people, self.blocks = cupy, counted, -(-counted // GROUP) * GROUP, []
+        people = self.people
         self.tile = cupy.empty((width, people), dtype=np.float16)
         longest = max(people, width)
         self.pieces = cupy.empty(2 * columns * longest, dtype=np.float16)
@@ -64,22 +69,32 @@ class CardGenotypes:
         self.moved_peaks, self.centres = cupy.empty(columns, dtype=np.float32), cupy.empty(columns)
 
     def load(self, first: int, codes: Any, means: Any, scales: Any) -> None:
-        """The next block: its int8 codes [record][person] on the card, 0 for the people past the last, and their means and scales on the host."""
+        """The next block: the counted people's int8 codes [record][person], and the records' means and scales in codes, on the host."""
         cupy, records, row_words = self.cupy, codes.shape[0], self.people // 16
+        # The usual genotype is 0: of three equally spaced ones, the one nearest to the mean. The people past the last have it, too.
+        shifts = -np.rint(means / 127.0).astype(np.int32)
+        placed = cupy.asarray(shifts)
+        padded = cupy.empty((records, self.people), dtype=np.int8)
+        padded[:, : self.counted] = cupy.asarray(codes)
+        padded[:, self.counted :] = -127 * placed[:, None]
         words, dosage = cupy.empty((records, row_words), dtype=np.uint32), cupy.zeros(records, dtype=np.int32)
-        kernel("genotypes", "pack", COVARIATES=1)((-(-words.size // _THREADS),), (_THREADS,), (codes, words, dosage, np.int64(words.size), np.int32(row_words)))
+        kernel("genotypes", "pack", COVARIATES=1)((-(-words.size // _THREADS),), (_THREADS,), (padded, words, dosage, np.int64(words.size), np.int32(row_words)))
         kept = dosage.get() != 0
         whole, others = (cupy.asarray(np.flatnonzero(rows), dtype=np.int32) for rows in (~kept, kept))
         unit = np.where(kept, 128.0, 127.0)
         self.blocks.append(CardBlock(
-            first, first + records, words[whole], whole, codes[others], others, cupy.asarray(means / unit, dtype=np.float32), cupy.asarray(scales / unit, dtype=np.float32),
+            first, first + records, words[whole], whole, placed[whole], padded[others], others, placed[others], cupy.asarray((means + 127.0 * shifts) / unit, dtype=np.float32),
+            cupy.asarray(scales / unit, dtype=np.float32),
         ))
 
-    def open(self, block: CardBlock) -> None:
-        for name, codes, rows, wide in (("decode_whole", block.words, block.word_rows, 16), ("decode_bytes", block.codes, block.code_rows, 4)):
+    def open(self, block: CardBlock, what: int = _VALUES) -> None:
+        """``block`` into the tile: its values, or a part of their squares."""
+        for name, codes, rows, shifts, wide in (
+            ("decode_whole", block.words, block.word_rows, block.word_shifts, 16), ("decode_bytes", block.codes, block.code_rows, block.code_shifts, 4),
+        ):
             count, row = rows.size * (self.people // wide), self.people // wide
             if count:
-                kernel("genotypes", name, COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (codes, rows, self.tile, np.int64(count), np.int32(row)))
+                kernel("genotypes", name, COVARIATES=1)((-(-count // _THREADS),), (_THREADS,), (codes, rows, shifts, self.tile, np.int64(count), np.int32(row), np.int32(what)))
 
     def _product(self, right: Any, columns: int, records: int, back: bool) -> None:
         """sums [column][.] = right [column][.] times the open block, over the people (``back``) or over the records, both in float16."""
@@ -92,7 +107,7 @@ class CardGenotypes:
             self.people, right.data.ptr, _HALF, given, zero.ctypes.data, self.sums.data.ptr, _SINGLE, made, _SINGLE_SUMS, -1,
         )
 
-    def squares(self, block: CardBlock) -> Any:
+    def products_of_records(self, block: CardBlock) -> Any:
         """The open block's codes times each other, summed over the people, [record][record]: the next product overwrites them."""
         records = block.last - block.first
         self._product(self.tile, records, records, True)
@@ -137,3 +152,34 @@ class CardGenotypes:
             state.parts, state.inverses, state.weighted, state.owner, np.int32(columns), np.int32(state.chunks), state.steps, state.peaks, state.totals,
             state.curvatures,
         ))
+
+    def squares(self, state: People, out: Any) -> None:
+        """out [record][disease] = x'Wx without the covariates' part, for every block; 0 where the covariates span a record."""
+        cupy, diseases, wide = self.cupy, state.weights.shape[0], 1 + state.covariates.shape[0]
+        width = self.tile.shape[0]
+        design_peaks = cupy.concatenate([cupy.ones(1, dtype=np.float32), cupy.abs(state.covariates).max(axis=1)])
+        peaks, totals = (state.weights.max(axis=1)[:, None] * design_peaks).ravel(), state.weights.astype(np.float64).sum(axis=1)
+        first, second = cupy.empty(diseases * wide * width), cupy.empty(diseases * width)
+        for block in self.blocks:
+            records = np.int32(block.last - block.first)
+            first[...], second[...] = 0.0, 0.0
+            for what, stride, found in ((_VALUES, 1, first), (_SQUARES, wide, second), (_SQUARES_LOW, wide, second)):
+                if what != _SQUARES_LOW or block.code_rows.size:
+                    self.open(block, what)
+                    self._weights_back(state, peaks, stride, records, found)
+            kernel("genotypes", "square_up", COVARIATES=wide - 1)((-(-records // _THREADS), diseases), (_THREADS,), (
+                first, second, state.weighted, state.inverses, totals, block.means, block.scales, records, np.int32(diseases), out[block.first : block.last],
+            ))
+
+    def _weights_back(self, state: People, peaks: Any, stride: int, records: np.int32, found: Any) -> None:
+        """found += the open tile times every ``stride``-th of the weights' columns [disease][1 + covariate]."""
+        own, held = state.covariates.shape[0], self.pieces.size // (2 * self.people)
+        for start in range(0, peaks.size // stride, held):
+            columns = min(held, peaks.size // stride - start)
+            kernel("genotypes", "cut_weights", COVARIATES=own)((-(-self.people // _THREADS), columns), (_THREADS,), (
+                state.weights, state.covariates, peaks, np.int32(start), np.int32(stride), np.int32(self.people), self.pieces,
+            ))
+            self._product(self.pieces, 2 * columns, int(records), True)
+            kernel("genotypes", "join_sums", COVARIATES=own)((-(-int(records) * columns // _THREADS),), (_THREADS,), (
+                self.sums, peaks, np.int32(start), np.int32(stride), records, np.int32(columns), found,
+            ))

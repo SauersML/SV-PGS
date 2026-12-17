@@ -6,7 +6,9 @@
 // in float32 below 2^24, so there a column's result doesn't depend on the columns beside it.
 //
 // Shapes: people arrays [column][person], record arrays [column][record], pieces and sums [2 column + piece][.]; N people in whole GROUPs of 512,
-// those past the last with weight 0. X = (tile - mean) / scale, where the tile holds -1, 0 and 1 of a whole genotype and code / 128 of a dosage.
+// those past the last with weight 0. X = (tile - mean) / scale. The tile holds code / 127 + shift of a whole genotype and (code + 127 shift) / 128 of a
+// dosage, with the shift, -1, 0 or 1, that makes a rare allele's usual genotype 0: its few carriers are then summed by themselves, where a sum of
+// everybody's -1 would leave its variance as a small difference of large numbers.
 //
 // Bytes for a block of B records and D columns: decode N B / 4 to N B in, 2 N B out; ``move`` 20 N D in, 4 N D out; ``cut_people`` 8 N D in, 8 N D
 // out. The products read 2 N B each. At 128 columns the 1,024 multiply-adds of two pieces both ways stand against 6 bytes a genotype.
@@ -48,33 +50,49 @@ extern "C" __global__ void pack(const signed char* const codes, unsigned* const 
     if (!whole) dosage[at / row_words] = 1;
 }
 
+// What a decoder writes: the values, or their squares as the sum of two numbers that float16 holds exactly (of a whole genotype the first is all).
+#define VALUES 0
+#define SQUARES 1
+#define SQUARES_LOW 2
+
 // The records of ``words`` into the tile's ``rows``.
-extern "C" __global__ void decode_whole(const unsigned* const words, const int* const rows, unsigned short* const tile, const long long count, const int row_words)
+extern "C" __global__ void decode_whole(
+    const unsigned* const words, const int* const rows, const int* const shifts, unsigned short* const tile, const long long count, const int row_words, const int what)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (at >= count) return;
     const unsigned word = words[at];
-    const int place = (int)(at % row_words);
-    unsigned short* const people = tile + (long long)rows[at / row_words] * row_words * 16 + (place >> 5) * GROUP + (place & 31);
+    const int record = (int)(at / row_words), place = (int)(at % row_words);
+    unsigned short* const people = tile + (long long)rows[record] * row_words * 16 + (place >> 5) * GROUP + (place & 31);
+    unsigned short held[3];
+    #pragma unroll
+    for (int code = 0; code < 3; ++code) {
+        const int value = code - 1 + shifts[record];
+        held[code] = half_of(what == VALUES ? value : what == SQUARES ? value * value : 0);
+    }
     #pragma unroll
     for (int i = 0; i < 16; ++i) {
         const unsigned code = (word >> (2 * i)) & 3u;
-        people[32 * i] = code == 1u ? 0 : code == 2u ? 0x3C00 : 0xBC00;
+        people[32 * i] = code == 0u ? held[0] : code == 1u ? held[1] : held[2];
     }
 }
 
-__device__ __forceinline__ unsigned short dosage_of(const int code)  // code / 128, exact
+__device__ __forceinline__ unsigned short dosage_of(const int code, const int what)
 {
-    return code == 0 ? 0 : half_of(code) - (7u << 10);
+    const int square = code * code, whole = what == VALUES ? code : what == SQUARES ? square >> 8 : square & 255;
+    return whole == 0 ? 0 : half_of(whole) - ((what == VALUES ? 7u : what == SQUARES ? 6u : 14u) << 10);
 }
 
 // The same for records of bytes, four people a thread.
-extern "C" __global__ void decode_bytes(const char4* const codes, const int* const rows, ushort4* const tile, const long long count, const int row_fours)
+extern "C" __global__ void decode_bytes(
+    const char4* const codes, const int* const rows, const int* const shifts, ushort4* const tile, const long long count, const int row_fours, const int what)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (at >= count) return;
     const char4 four = codes[at];
-    tile[(long long)rows[at / row_fours] * row_fours + at % row_fours] = make_ushort4(dosage_of(four.x), dosage_of(four.y), dosage_of(four.z), dosage_of(four.w));
+    const int shift = 127 * shifts[at / row_fours];
+    tile[(long long)rows[at / row_fours] * row_fours + at % row_fours] = make_ushort4(
+        dosage_of(four.x + shift, what), dosage_of(four.y + shift, what), dosage_of(four.z + shift, what), dosage_of(four.w + shift, what));
 }
 
 // The steps d of the block's records as the factor of X d: pieces of d / scale, their peak, and the column's centre = sum of mean d / scale.
@@ -215,4 +233,49 @@ extern "C" __global__ void join_records(
     const float* const high = sums + (2LL * column) * records + record;
     const double found = (double)peaks[column] / 1024.0 * ((double)high[0] + (double)high[records] / 2048.0);
     products[at] = (found - (double)means[record] * totals[column]) / (double)scales[record];
+}
+
+// Weights as the factor of X'(.). Number i of [disease][1 + COVARIATES] is a disease's w, or w times a covariate; column c is number (first + c) stride.
+extern "C" __global__ void cut_weights(
+    const float* const weights, const float* const covariates, const float* const peaks, const int first, const int stride, const int people, unsigned short* const pieces)
+{
+    const int column = blockIdx.y, person = blockIdx.x * blockDim.x + threadIdx.x;
+    if (person >= people) return;
+    const int number = (first + column) * stride, disease = number / (1 + COVARIATES), own = number % (1 + COVARIATES);
+    const float weight = weights[(long long)disease * people + person], value = own ? weight * covariates[(long long)(own - 1) * people + person] : weight;
+    const float peak = peaks[number];
+    unsigned short* const high = pieces + (2LL * column) * people + person;
+    cut(value, peak > 0.0f ? WHOLE / peak : 0.0f, high, high + people);
+}
+
+// found [first + column][record] += the sums of the pieces, in the tile's own units.
+extern "C" __global__ void join_sums(
+    const float* const sums, const float* const peaks, const int first, const int stride, const int records, const int columns, double* const found)
+{
+    const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
+    if (at >= (long long)records * columns) return;
+    const int column = (int)(at / records);
+    const float* const high = sums + (2LL * column) * records + at % records;
+    found[(long long)first * records + at] += (double)peaks[(first + column) * stride] / 1024.0 * ((double)high[0] + (double)high[records] / 2048.0);
+}
+
+// squares [record][disease] = x'Wx less the covariates' part, from first [disease][1 + COVARIATES][record] = (w, w C)'tile and
+// second [disease][record] = w'tile^2. ``weighted`` and ``inverses`` as in ``covariate_steps``, and ``totals`` [disease] = sum of w.
+// It is 0 where no more is left than the sums' rounding: the covariates span such a record.
+extern "C" __global__ void square_up(
+    const double* const first, const double* const second, const double* const weighted, const double* const inverses, const double* const totals,
+    const float* const means, const float* const scales, const int records, const int diseases, double* const squares)
+{
+    const int record = blockIdx.x * blockDim.x + threadIdx.x, disease = blockIdx.y;
+    if (record >= records) return;
+    const double* const sums = first + (long long)disease * (1 + COVARIATES) * records + record;
+    const double* const inverse = inverses + (long long)disease * COVARIATES * COVARIATES;
+    const double mean = means[record], scale = scales[record];
+    double cross[COVARIATES], left = (second[(long long)disease * records + record] - mean * (2.0 * sums[0] - mean * totals[disease])) / (scale * scale);
+    const double whole = left;
+    #pragma unroll
+    for (int i = 0; i < COVARIATES; ++i) cross[i] = (sums[(1LL + i) * records] - mean * weighted[disease * COVARIATES + i]) / scale;
+    for (int i = 0; i < COVARIATES; ++i)
+        for (int j = 0; j < COVARIATES; ++j) left -= cross[i] * inverse[i * COVARIATES + j] * cross[j];
+    squares[(long long)record * diseases + disease] = left > 1e-6 * whole ? left : 0.0;
 }

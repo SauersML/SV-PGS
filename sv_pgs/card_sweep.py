@@ -35,8 +35,8 @@ class Laws:
 class CardSweeps:
     """The blocks' common correlations and the arrays of a sweep, laid out once."""
 
-    def __init__(self, cupy: Any, genotypes: CardGenotypes, covariates: Any, people: int, width: int, stretches: int, diseases: int) -> None:
-        """``covariates`` [covariate][person], 0 for the people past the first ``people``."""
+    def __init__(self, cupy: Any, genotypes: CardGenotypes, covariates: Any, width: int, stretches: int, diseases: int) -> None:
+        """``covariates`` [covariate][person], 0 for the people past the last."""
         self.genotypes, self.width, self.stretches = genotypes, width, stretches
         own = covariates.shape[0]
         plain = People(cupy, covariates, cupy.ones((1, genotypes.people), dtype=np.float32), covariates.copy(), np.zeros(own))
@@ -51,7 +51,7 @@ class CardSweeps:
             genotypes.back(block, plain, cross)
             found = cupy.empty((width, width), dtype=np.float32)
             kernel("chain", "correlate", WIDTH=width, STRETCHES=stretches, NODES=1)((-(-width // _THREADS), width), (_THREADS,), (
-                genotypes.squares(block), block.means, block.scales, whiten @ cross, np.int32(own), np.float64(people), np.int32(records), found,
+                genotypes.products_of_records(block), block.means, block.scales, whiten @ cross, np.int32(own), np.float64(genotypes.counted), np.int32(records), found,
             ))
             self.correlations.append(found)
         self.products, self.steps = cupy.empty(diseases * width), cupy.empty(diseases * width)

@@ -25,7 +25,6 @@ def _problem():
     codes = 127 * (alleles[:, ::2] + alleles[:, 1::2] - 1)
     codes[::5] = np.clip(codes[::5] + rng.integers(-20, 21, codes[::5].shape), -127, 127)
     codes = codes.astype(np.int8)
-    codes[:, PEOPLE:] = 0
     covariates = np.concatenate([np.ones((1, PADDED)), rng.standard_normal((2, PADDED))]).astype(np.float32)
     covariates[:, PEOPLE:] = 0.0
     chance = 1.0 / (1.0 + np.exp(-(np.log([[1.0], [0.11], [0.02]]) + np.array([[0.2], [1.0], [1.5]]) * covariates[1])))
@@ -33,6 +32,7 @@ def _problem():
     weights[:, PEOPLE:] = 0.0
     means, scales = codes[:, :PEOPLE].mean(axis=1), codes[:, :PEOPLE].std(axis=1)
     design = (codes - means[:, None]) / scales[:, None]
+    design[:, PEOPLE:] = 0.0
     effects = np.where(rng.random((DISEASES, RECORDS)) < 0.03, rng.normal(0.0, 0.3, (DISEASES, RECORDS)), 0.0)
     residuals = weights * (effects @ design) + np.sqrt(weights) * rng.standard_normal(weights.shape)
     return codes, means, scales, design, covariates, weights, residuals
@@ -62,8 +62,8 @@ def _exact(design, covariates, weights, residuals, squares, log_density, grid, p
     return means, objective
 
 
-@pytest.mark.parametrize("rounds", (1, 4))
-def test_the_sweeps_settle_where_exact_coordinate_ascent_does(rounds: int) -> None:
+@pytest.mark.parametrize("stretches", (1, 8))
+def test_the_sweeps_settle_where_exact_coordinate_ascent_does(stretches: int) -> None:
     codes, means, scales, design, covariates, weights, residuals = _problem()
     squares = np.empty((RECORDS, DISEASES))
     for disease, weight in enumerate(weights.astype(float)):
@@ -72,12 +72,12 @@ def test_the_sweeps_settle_where_exact_coordinate_ascent_does(rounds: int) -> No
     grid = np.linspace(-14.0, -1.0, NODES)
     density = np.exp(-0.5 * (grid + 11.0) ** 2) + 0.03 * np.exp(-0.5 * (grid + 2.4) ** 2)
     density /= density.sum()
-    genotypes = CardGenotypes(cupy, PADDED, WIDTH, DISEASES)
+    genotypes = CardGenotypes(cupy, PEOPLE, WIDTH, DISEASES)
     for first in range(0, RECORDS, WIDTH):
-        genotypes.load(first, cupy.asarray(codes[first : first + WIDTH]), means[first : first + WIDTH], scales[first : first + WIDTH])
+        genotypes.load(first, codes[first : first + WIDTH, :PEOPLE], means[first : first + WIDTH], scales[first : first + WIDTH])
     assert sum(block.code_rows.size for block in genotypes.blocks) == RECORDS // 5
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals.astype(np.float32)), np.arange(DISEASES))
-    sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), PEOPLE, WIDTH, 8, DISEASES)
+    sweeps = CardSweeps(cupy, genotypes, cupy.asarray(covariates), WIDTH, stretches, DISEASES)
     shape = (RECORDS, DISEASES)
     laws = Laws(
         cupy.asarray(squares), cupy.zeros(shape), cupy.zeros(RECORDS, dtype=np.int32), cupy.asarray(np.broadcast_to(density, (DISEASES, 1, NODES)).astype(np.float32)),
@@ -88,7 +88,7 @@ def test_the_sweeps_settle_where_exact_coordinate_ascent_does(rounds: int) -> No
     start = state.residuals.get().astype(float)
     passes = 150
     for _pass in range(passes):
-        sweeps.sweep(state, laws, rounds, 1e-7)
+        sweeps.sweep(state, laws, 1, 1e-7)
     assert float(sweeps.largest.max()) < 1e-4
     wanted, _objective = _exact(design, covariates, weights, residuals, squares, np.log(density), grid, passes)
     found = laws.mean.get()

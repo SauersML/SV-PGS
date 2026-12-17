@@ -28,10 +28,10 @@ def _problem():
 
 
 def _run(codes, covariates, weights, residuals, steps, owner):
-    card = CardGenotypes(cupy, PADDED, WIDTH, len(owner))
+    card = CardGenotypes(cupy, PEOPLE, WIDTH, len(owner))
     moments = [(part[:, :PEOPLE].mean(axis=1), part[:, :PEOPLE].std(axis=1)) for part in codes]
     for number, part in enumerate(codes):
-        card.load(number * WIDTH, cupy.asarray(part), *moments[number])
+        card.load(number * WIDTH, part[:, :PEOPLE], *moments[number])
     state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.asarray(residuals), owner)
     card.begin(state)
     products, curvatures = [], []
@@ -76,3 +76,32 @@ def test_a_column_alone_has_the_same_bits() -> None:
     alone = _run(codes, covariates, weights, residuals[2:3], steps[:, 2:3], OWNER[2:3])
     for one, other in zip((*together[1], *together[2], together[3], together[4]), (*alone[1], *alone[2], alone[3], alone[4])):
         np.testing.assert_array_equal(one[2], other[0])
+
+
+def test_the_squares_are_exact_for_rare_alleles_too() -> None:
+    codes, covariates, weights, _residuals, _steps = _problem()
+    rng = np.random.default_rng(6)
+    for part, minus in ((codes[0], 1), (codes[1], -1)):  # five carriers of an allele, or everybody but five
+        part[7] = -127 * minus
+        part[7, rng.choice(PEOPLE, 5, replace=False)] = 0
+        part[8] = -127 * minus
+        part[8, rng.choice(PEOPLE, 50, replace=False)] = 3
+    codes[0][9] = np.where(covariates[1] > 0.0, 127, 0)
+    covariates[2] = covariates[1] > 0.0
+    assert PADDED == -(-PEOPLE // 512) * 512
+    card = CardGenotypes(cupy, PEOPLE, WIDTH, 4)
+    for number, part in enumerate(codes):
+        card.load(number * WIDTH, part[:, :PEOPLE], part[:, :PEOPLE].mean(axis=1), part[:, :PEOPLE].std(axis=1))
+    state = People(cupy, cupy.asarray(covariates), cupy.asarray(weights), cupy.zeros((3, PADDED), dtype=np.float32), np.arange(3))
+    out = cupy.full((2 * WIDTH, 3), np.nan)
+    card.squares(state, out)
+    every = np.concatenate(codes)[:, :PEOPLE].astype(float)
+    design = (every - every.mean(axis=1, keepdims=True)) / every.std(axis=1, keepdims=True)
+    wanted = np.empty(out.shape)
+    for disease, weight in enumerate(weights[:, :PEOPLE].astype(float)):
+        basis = np.linalg.qr((covariates[:, :PEOPLE] * np.sqrt(weight)).T)[0]
+        rows = design * np.sqrt(weight)
+        wanted[:, disease] = ((rows - (rows @ basis) @ basis.T) ** 2).sum(axis=1)
+    assert not out[9].any()
+    wanted[9] = 0.0
+    np.testing.assert_allclose(out.get(), wanted, rtol=2e-6)
