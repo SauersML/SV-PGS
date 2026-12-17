@@ -298,7 +298,7 @@ def test_a_predictors_variance_sums_are_those_of_regressions_held_for_all_record
 
 
 def test_oracles_with_lattices_of_their_own_sweep_together_as_each_does_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    from sv_pgs.scale_mixture_ep import extended_lattice
+    from sv_pgs.scale_mixture import extended_lattice
     from tests.test_full_data_fit import _two_trait_oracle
 
     oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)

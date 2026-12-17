@@ -45,7 +45,7 @@ from sv_pgs.fast_scoring import (
     score_linear_predictor,
 )
 from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals, what_was_left
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from sv_pgs.scale_mixture import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 

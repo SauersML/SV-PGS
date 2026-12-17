@@ -9,7 +9,7 @@ from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.saved_fit import ModelFit, load_fit, save_fit
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.test_draw_laws import _law
 from tests.test_fit_model import _certificate

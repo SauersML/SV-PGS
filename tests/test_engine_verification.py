@@ -15,33 +15,14 @@ import pytest
 from scipy.integrate import quad
 from scipy.special import logsumexp
 
-from sv_pgs.scale_mixture_ep import (
-    _HALF_PRECISION,
-    AnnotationGroup,
-    Cavity,
-    MixtureHyperparameters,
-    TiltedMoments,
-    _corrected,
-    _data_objective,
-    _data_value,
-    _evidence,
-    _kernel_terms,
-    _laplace_corrections,
-    _penalty_matrix,
-    _penalty_value,
-    _restricted_prior,
-    _smoothing_bounds,
-    _split_null,
-    class_log_density,
-    hyper_step,
-    initial_hyperparameters,
-    kernel_floor,
-    kernel_top,
-    log_scale,
-    scale_mixture_prior,
-    spacing_bound,
-    tilted_moments,
+from sv_pgs.line_integrals import _data_value
+from sv_pgs.prior_evidence import _corrected, _evidence, _laplace_corrections, _restricted_prior, _smoothing_bounds, _split_null
+from sv_pgs.prior_search import hyper_step
+from sv_pgs.scale_mixture import (
+    _HALF_PRECISION, AnnotationGroup, MixtureHyperparameters, _penalty_matrix, _penalty_value, class_log_density,
+    initial_hyperparameters, kernel_floor, kernel_top, log_scale, scale_mixture_prior, spacing_bound,
 )
+from sv_pgs.tilted_laws import Cavity, TiltedMoments, _data_objective, _kernel_terms, tilted_moments
 from tests.oracles import INDEPENDENT_EFFECTS, _total_curvature, annotated_problem, dense_mean_field, dense_mean_field_curvature, quadrature_majorant_ratio
 
 _EPSILON = float(np.finfo(np.float64).eps)

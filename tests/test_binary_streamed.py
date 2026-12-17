@@ -20,7 +20,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, fit_empirical_bayes, moment_starts, scoring_models, stage0_lattice
-from sv_pgs.scale_mixture_ep import initial_hyperparameters, log_normal_hyperparameters, scale_mixture_prior
+from sv_pgs.scale_mixture import initial_hyperparameters, log_normal_hyperparameters, scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_request, trait_store, write_store

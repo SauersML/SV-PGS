@@ -14,6 +14,7 @@ from scipy.special import expit, logit
 from scipy.stats import norm
 
 from benchmarks.prior_study import arms, sv_gain, traits
+from sv_pgs import line_integrals, scale_mixture, tilted_laws
 
 
 def _table(count: int, rng: np.random.Generator) -> dict:
@@ -109,7 +110,7 @@ def test_tail_nodes_give_a_t_distribution():
 
 def test_the_oracle_holds_the_true_density():
     from benchmarks.prior_study.arms import density_hyperparameters
-    from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
+    from sv_pgs.scale_mixture import class_log_density, scale_mixture_prior
 
     table = _table(500, np.random.default_rng(2))
     nodes, weights, scale, classes = traits.architecture("classes", table)
@@ -452,23 +453,23 @@ def test_changed_svs_are_changed_in_memory_only(small_cohort):
 def test_a_line_past_a_held_density_is_the_objective_itself():
     # ``svs_given`` holds the SVs' density at the line's origin and lets no direction move it. The engine's lines must then be what
     # each record's own log normalizer and the penalty add up to at every step, as they are without a held density.
-    engine, rng = arms.scale_mixture_ep, np.random.default_rng(3)
+    rng = np.random.default_rng(3)
     classes = np.repeat([0, 1], [40, 10])
     effect = rng.normal(-1.0, 0.3, 50)
-    cavity = engine.Cavity(precision=rng.uniform(5.0, 50.0, 50), shift=rng.normal(0.0, 10.0, 50))
+    cavity = tilted_laws.Cavity(precision=rng.uniform(5.0, 50.0, 50), shift=rng.normal(0.0, 10.0, 50))
     with arms.svs_given(lambda: effect, 0.1):
         prior = arms.stage2_wiring.scale_mixture_prior(
             class_index=classes, log_variance_offset=np.zeros(50), annotation_design=np.zeros((50, 0)), annotation_groups=[], nodes=np.linspace(-12.0, 2.0, 29), floor=-8.0, top=2.0,
         )
         origin, direction = rng.normal(0.0, 0.3, (2, prior.coefficient_size))
         weights, steps = np.zeros(len(prior.smoothing_blocks)), np.array([0.0, -1.0, 0.5, 2.0])
-        line = engine._lines(prior, weights, origin, direction[:, None], cavity, 1 << 24)({0: steps})[0]
+        line = line_integrals._lines(prior, weights, origin, direction[:, None], cavity, 1 << 24)({0: steps})[0]
         direct = []
         for step in steps:
             point = origin + step * direction
-            moments = engine.tilted_moments(prior, engine.MixtureHyperparameters(coefficients=point, log_smoothing=weights), cavity, 1 << 24)
-            direct.append(moments.log_normalizer.sum() - engine._penalty_value(prior, weights, point)[0])
-        held = np.exp(engine.class_log_density(prior, origin + direction)[1])
+            moments = tilted_laws.tilted_moments(prior, scale_mixture.MixtureHyperparameters(coefficients=point, log_smoothing=weights), cavity, 1 << 24)
+            direct.append(moments.log_normalizer.sum() - scale_mixture._penalty_value(prior, weights, point)[0])
+        held = np.exp(scale_mixture.class_log_density(prior, origin + direction)[1])
     np.testing.assert_allclose(line - line[0], np.array(direct) - direct[0], rtol=1e-8, atol=1e-8)
     assert np.abs(np.diff(line)).min() > 0.01
     np.testing.assert_allclose(np.sort(held)[-2:], [0.1, 0.9])
@@ -925,7 +926,7 @@ def test_traits_fitted_side_by_side_begin_at_their_own_moments(monkeypatch):
 def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_the_first_stage():
     from benchmarks.prior_study.arms import SPARSE_SHARE, arm_prior, near_start, sparse_start
     from sv_pgs import full_data_fit
-    from sv_pgs.scale_mixture_ep import class_log_density, prior_second_moment, scale_mixture_prior
+    from sv_pgs.scale_mixture import class_log_density, prior_second_moment, scale_mixture_prior
 
     table, nodes = _table(200, np.random.default_rng(5)), np.arange(-30.0, 5.0, 0.5)
     prior = scale_mixture_prior(
@@ -950,7 +951,7 @@ def test_the_sparse_and_the_near_start_have_the_variance_asked_for_and_replace_t
 
 def test_the_true_start_is_the_average_of_the_true_densities():
     from benchmarks.prior_study.arms import true_start
-    from sv_pgs.scale_mixture_ep import class_log_density, scale_mixture_prior
+    from sv_pgs.scale_mixture import class_log_density, scale_mixture_prior
 
     nodes, offset = np.arange(-30.0, 5.0, 0.5), np.linspace(-1.0, 0.0, 300)
     prior = scale_mixture_prior(

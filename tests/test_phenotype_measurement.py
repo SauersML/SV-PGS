@@ -37,7 +37,7 @@ from all_of_us.phenotype_measurement import (
     level_posterior,
     person_tolerance,
 )
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters, ScaleMixturePrior, class_log_density, halved_lattice, spacing_bound
+from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, class_log_density, halved_lattice, spacing_bound
 from tests.oracles import fit_at_exponent, level_posterior_at
 from tests.phenotype_bounds import rounding_gamma, sampling_bound, variance_component_standard_errors
 

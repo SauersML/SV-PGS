@@ -57,7 +57,9 @@ from sv_pgs.phase_timer import GB, timing
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior
+from sv_pgs.prior_search import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
+from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, scale_mixture_prior
+from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.thin_factors import CohortDirections
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
@@ -546,7 +548,7 @@ def _fit_group(
             nodes=nodes, floor=floor, top=top,
         )
         fit = solve(prior, **modes)
-        # The quadrature at the fitted state (``scale_mixture_ep.lattice_check``): the start lattice is derived from the start's
+        # The quadrature at the fitted state (``tilted_laws.lattice_check``): the start lattice is derived from the start's
         # single-variant likelihoods only. Where the fitted normalizers or moments move on the refined or the extended lattice, the
         # model is fitted again on the lattice moved for it and checked there. Its modes are searched on the last one.
         while True:

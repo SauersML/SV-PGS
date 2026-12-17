@@ -550,7 +550,7 @@ def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: s
     """The synthetic fitter with production artifacts and prediction, so a dry run crosses the actual saved-model
     boundary. The certificate can miss convergence or refuse a model; the scorer's numerical parameters stay finite.
     Neither a failed nor an uncertified fit is simulated by corrupting an array that the artifact cannot load."""
-    from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+    from sv_pgs.scale_mixture import MixtureHyperparameters
 
     def fit(request: FitRequest):
         fitted = recorder.fit(request)
