@@ -23,6 +23,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
+from tests import budgets
 from tests.oracles import normal_law
 
 
@@ -59,15 +60,7 @@ def _rows_read(source: InMemoryCodes, plan: ScoringPlan) -> np.ndarray:
 def cpu_budget(plan: ScoringPlan, *, sample_count: int, block_rows: int, threads: int) -> ComputeBudget:
     """A CPU budget whose host memory plan fits exactly ``block_rows`` rows per block."""
     host_bytes = _host_bytes(plan, sample_count, block_rows)
-    return ComputeBudget(
-        device_kind="cpu",
-        device_ids=(),
-        device_names=(),
-        device_bytes=(),
-        device_compute_capabilities=(),
-        host_bytes=host_bytes,
-        cpu_threads=threads,
-    )
+    return budgets.cpu_budget(host_bytes, threads)
 
 
 def random_codes(random_generator: np.random.Generator, variant_count: int, sample_count: int) -> np.ndarray:
@@ -185,12 +178,12 @@ def test_scattered_rows_of_a_store_score_to_their_dense_product(tmp_path, codec)
     """The scorer's reads of a store: two halves and two chromosomes, rows sharing an inner chunk, alone in theirs, and at
     both ends of a chromosome, for everyone and for some."""
     from sv_pgs.dosage_store import DosageStore
-    from tests.test_dosage_store import _write_store
+    from tests.stores import write_store
 
     random_generator = np.random.default_rng(24)
     counts = {"chr21": 150, "chr22": 90}
     halves = [{name: random_generator.integers(0, 2001, size=(count, samples)) for name, count in counts.items()} for samples in (29, 14)]
-    _write_store(tmp_path / "store", halves, codec)
+    write_store(tmp_path / "store", halves, codec)
     rows = np.array([0, 1, 2, 9, 30, 31, 32, 33, 64, 100, 149, 150, 151, 160, 199, 238, 239])
     with DosageStore.open(tmp_path / "store") as store:
         codes = store.read_codes(0, store.n_variants)

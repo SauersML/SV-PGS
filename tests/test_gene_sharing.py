@@ -1,0 +1,110 @@
+"""The gene cohort of the prior study: its records add up, its traits come from the priors they name, and a fit that sees both
+parts of an effect scores a variant nobody in training carried."""
+
+import json
+import sys
+
+import numpy as np
+import pytest
+
+from benchmarks.prior_study import arms, genes, traits
+
+
+@pytest.fixture(scope="module")
+def gene_cohort(tmp_path_factory):
+    """1,500 people in two groups, 1,000 of them to train, 60 common records and 30 genes."""
+    base, rng = tmp_path_factory.mktemp("base"), np.random.default_rng(11)
+    records, people = 60, 1_500
+    np.save(base / "observed_truth.npy", (127 * rng.binomial(2, rng.uniform(0.05, 0.5, records)[:, None], (records, people))).astype(np.uint8))
+    position = 10_000 * np.arange(1, records + 1)
+    change = np.where(np.arange(records) % 6 == 0, -300, 0)
+    np.savez(
+        base / "variants.npz", pos=position, end=position + 1, cm=position / 1e6, ref_len=1 - change, alt_len=np.ones(records, dtype=np.int64), cls=np.where(change < 0, 3, 0),
+        len_change=change, svtype=np.where(change < 0, "DEL", ""), in_exon=rng.random(records) < 0.1, in_gene=rng.random(records) < 0.5, log_tss_distance=np.log1p(rng.uniform(0, 1e5, records)),
+    )
+    np.savez(
+        base / "samples.npz", is_test=np.arange(people) >= 1_000, sex=rng.integers(0, 2, people), age=rng.uniform(20, 80, people), batch=rng.integers(0, 2, people),
+        group=rng.integers(0, 2, people), group_names=np.array(["first", "second"]), realized_proportions=rng.dirichlet(np.ones(5), people),
+    )
+    out = tmp_path_factory.mktemp("genes") / "chr22"
+    with pytest.MonkeyPatch.context() as patch:
+        # Few people need more frequent variants for the same number of carriers.
+        patch.setattr(genes, "FREQUENCY", (3e-4, 5e-3))
+        patch.setattr(sys, "argv", ["traits", "--cohort", str(base), "--seeds", "2", "--scenarios", genes.BASE_SCENARIO, "--heritabilities", str(genes.BASE_HERITABILITY)])
+        traits.main()
+        patch.setattr(sys, "argv", ["genes", "--base", str(base), "--out", str(out), "--genes", "30", "--variants", "12", "--seeds", "2", "--heritabilities", "0.3"])
+        genes.main()
+    return base, out
+
+
+def test_a_genes_records_count_the_copies_its_variants_take_or_add(gene_cohort):
+    base, out = gene_cohort
+    codes, table, variants = np.load(out / "observed_truth.npy"), dict(np.load(out / "study_table.npz")), dict(np.load(out / "variants.npz"))
+    first = len(np.load(base / "observed_truth.npy"))
+    assert np.array_equal(codes[:first], np.load(base / "observed_truth.npy")) and np.all(np.diff(variants["pos"]) >= 0)
+    records = np.flatnonzero(table["part"] == genes.GENE)
+    assert records.size > 30 and np.any(table["adds"][records])
+    for row in records:
+        members = (table["part"] == genes.VARIANT) & (table["gene"] == table["gene"][row]) & (table["adds"] == table["adds"][row])
+        assert np.array_equal(codes[row], codes[members].sum(axis=0)) and codes[row].any()
+    assert set(table["class_names"][records]) == {genes.GENE_CLASS}
+    assert np.array_equal(table["adds"][table["part"] == genes.VARIANT], variants["svtype"][table["part"] == genes.VARIANT] == "DUP")
+
+
+def test_the_parts_of_an_effect_have_the_variance_they_are_drawn_with():
+    count = 200_000
+    table = {"part": np.repeat([genes.GENE, genes.VARIANT], count), "gene": np.tile(np.arange(count), 2), "adds": np.zeros(2 * count, dtype=bool)}
+    drawn = {rho: genes.added_effects(rho, None, table, 5) for rho in (0.0, 0.3, 1.0)}
+    for rho, effects in drawn.items():
+        shared, own = effects[:count], effects[count:]
+        assert np.mean(np.square(shared)) == pytest.approx(rho * genes.CAUSAL, rel=0.05) and np.mean(np.square(own)) == pytest.approx((1 - rho) * genes.CAUSAL, rel=0.05)
+        assert np.mean(np.square(shared + own)) == pytest.approx(genes.CAUSAL, rel=0.05)
+    np.testing.assert_allclose(drawn[0.3][:count], np.sqrt(0.3) * drawn[1.0][:count])
+    both = {name: np.concatenate([values, values]) for name, values in table.items()}
+    both["adds"] = np.repeat([False, True], 2 * count)
+    opposed = genes.added_effects(0.7, "against", both, 5)
+    assert np.array_equal(opposed[:count], -opposed[2 * count:3 * count]) and opposed[:count].any()
+    same = genes.added_effects(0.7, "same_genes", table, 5)
+    assert np.array_equal(same[:count] != 0.0, same[count:] != 0.0) and np.mean(np.square(same[count:])) == pytest.approx(0.3 * genes.CAUSAL, rel=0.05)
+
+
+def test_the_true_priors_have_the_variance_of_what_each_fit_sees(gene_cohort):
+    _base, out = gene_cohort
+    table = dict(np.load(out / "study_table.npz"))
+    for scenario, (rho, _case, _cases) in genes.SCENARIOS.items():
+        folder = out / "study" / f"{scenario}_h0.3_s1"
+        second = {}
+        for name in ("truth", "own", "genes"):
+            prior = dict(np.load(folder / f"prior_{name}.npz"))
+            np.testing.assert_allclose(prior["weights"].sum(axis=1), 1.0)
+            np.testing.assert_allclose(np.diff(prior["nodes"]), np.diff(prior["nodes"])[0])
+            second[name] = np.exp(prior["log_scale"]) * (prior["weights"] @ np.exp(prior["nodes"]))[prior["class_index"]]
+        variant, gene, base = (table["part"] == part for part in (genes.VARIANT, genes.GENE, genes.BASE))
+        whole = second["own"][variant][0]
+        # The lattice's nodes stand 5% beside the variances of the two parts.
+        np.testing.assert_allclose(second["truth"][variant], (1 - rho) * whole, rtol=0.05, atol=1e-9)
+        np.testing.assert_allclose(second["truth"][gene], rho * whole, rtol=0.05, atol=1e-9)
+        assert np.all(second["genes"][gene] <= 1.05 * whole) and np.all(second["genes"][gene] >= 0.95 * rho * whole)
+        assert max(second["own"][gene].max(), second["genes"][variant].max()) < 1e-9
+        for name in ("own", "genes"):
+            np.testing.assert_allclose(second[name][base], second["truth"][base])
+
+
+def test_both_parts_together_score_carriers_of_unseen_variants(gene_cohort, tmp_path, monkeypatch):
+    _base, out = gene_cohort
+    records = {}
+    for measurement in ("truth", "own", "genes"):
+        options = ["--measurement", measurement, "--train", "1000", "--scenarios", "gene_100", "--heritabilities", "0.3", "--seeds", "0", "1"]
+        monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(out), "--arm", "oracle", "--out", str(tmp_path), *options])
+        arms.main()
+        records[measurement] = [json.loads((tmp_path / f"oracle_{measurement}_all_n1000" / f"gene_100_h0.3_s{seed}" / "result.json").read_text()) for seed in (0, 1)]
+    assert not any(record.get("failed") for each in records.values() for record in each)
+    unseen = {name: [record["genes"]["unseen all"] for record in each] for name, each in records.items()}
+    assert unseen["truth"][0]["people"] > 0
+    # Without the genes' records nothing is known of a variant that nobody in training carries.
+    assert all(one["moved"] < 1e-9 for one in unseen["own"]) and all(one["moved"] > 1e-3 for one in unseen["truth"])
+    assert sum(one["error_squares"] for one in unseen["truth"]) < 0.8 * sum(one["true_squares"] for one in unseen["truth"])
+    # At rho = 1 a variant has nothing of its own: the genes' records alone are the same score.
+    for both, alone in zip(records["truth"], records["genes"]):
+        assert both["r2"] == pytest.approx(alone["r2"], abs=1e-3)
+    assert np.mean([record["r2"] for record in records["truth"]]) > np.mean([record["r2"] for record in records["own"]])

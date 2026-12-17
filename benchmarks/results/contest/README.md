@@ -44,7 +44,7 @@ to +.090), LDpred2 +.019 (-.017 to +.056), MegaPRS -.012 (-.079 to +.055). SV-PG
 
 ## Make it again
 
-On Linux with x86-64, from a clean checkout. The first two lines install the other methods' programs.
+On Linux with x86-64, from a clean checkout. The first line installs the other methods' programs, which takes about 40 minutes.
 
     bash benchmarks/r_environment.sh $PWD/tools/r && bash benchmarks/rivals_environment.sh $PWD/tools/rivals
     export UV_PYTHON=3.12 PATH=$PATH:$PWD/tools/rivals/bin:$PWD/tools/r/bin && uv sync --locked
@@ -59,7 +59,8 @@ One scenario, here the lost one, takes about 5 hours on 8 cores, half of it SV-P
     uv run --with h5py --with msprime python -m benchmarks.contest fit --cohort n10000 --out OUT --traits 'infinitesimal_h0.05_s[0-4]' --limit 7200 --commit 9616e254060575d2b9029305c19f3a8c6d0d0417
     uv run --with h5py --with msprime python -m benchmarks.contest table --cohort n10000 --out OUT --traits 'infinitesimal_h0.05_s[0-4]'
 
-`contest rows` with the same options prints the rows of `fits.tsv`. All ten scenarios took about 43 hours on 8 cores. `sv_10` and `sv_10_often` come from
+A fit that fails is a result too, so `contest fit` goes on, ends with exit code 0 and names the failed ones in its last line. To repeat one, delete
+its file in `OUT` first. `contest rows` with the same options prints the rows of `fits.tsv`. All ten scenarios took about 43 hours on 8 cores. `sv_10` and `sv_10_often` come from
 a larger cohort, `--size 120000 --test-fraction 0.1666` with `--scenarios sv_10 sv_10_often --seeds 10`, prepared with the same 10,000 training people. The
 cohort `n10000.no_svs`, which `prepare` writes too, is the one without SVs. `codes.npy` has SHA-256
 `9b0b4928a617ee0901e08507e5f60180d2a6ced30085394594706a84af7d0f34`, that of the larger cohort
