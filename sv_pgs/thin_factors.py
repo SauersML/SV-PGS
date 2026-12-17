@@ -16,7 +16,8 @@ import numpy as np
 
 from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
-from sv_pgs.dual_solve import _host, covariate_whitener
+from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.memory_broker import to_host
 
 
 @dataclass(frozen=True)
@@ -69,8 +70,8 @@ def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int],
             kept = values > values[-1] * max(image.shape) * np.finfo(np.float64).eps
             directions = _product(xp, image, turn[:, kept] / xp.sqrt(values[kept]))
             records = tile.rmatmat(directions)
-        loadings.append(np.asarray(_host(records), dtype=np.float32))
-        value, own = int(group[index]), np.asarray(_host(directions), dtype=np.float64)
+        loadings.append(np.asarray(to_host(records), dtype=np.float32))
+        value, own = int(group[index]), np.asarray(to_host(directions), dtype=np.float64)
         if value not in middles:
             people, middles[value] = [], np.zeros((0, 0))
         beside = np.vstack([np.zeros((0, own.shape[1])), *(host_kernels.promoted_product(other, own, transposed=True) for other in people)])

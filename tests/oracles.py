@@ -38,8 +38,6 @@ from sv_pgs.scale_mixture_ep import (
 )
 
 
-
-
 def reassociation_bound(block_images: Sequence[Any], array_module: Any) -> Any:
     """Elementwise bound on how far two summation orders of ``block_images`` can differ in fp64.
 

@@ -40,7 +40,7 @@ import numpy as np
 from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
 from sv_pgs.column_space import column_space
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.memory_broker import HOST, current_broker, to_host
 
 _SAMPLE_ARRAYS = ("training", "targets", "sample weights")
 """``DualGaussian``'s samples x models arrays for its lifetime."""
@@ -151,10 +151,6 @@ class StreamedDualSource:
         return sequential_map_reduce(self, work, shared, rows, image_shape)
 
 
-def _host(values: Any) -> np.ndarray:
-    return np.asarray(values.get() if hasattr(values, "get") else values)
-
-
 def covariate_whitener(array_module: Any, weighted_covariates: Any) -> Any:
     """F (k x k) with F F' = (A'A)^+ on the numerical column space of A = W^1/2 C (n x k, ``column_space``), and zero columns for
     the directions a model's rows have lost. A F has orthonormal (or zero) columns, so H = A F F' A' is the projector onto A's
@@ -203,7 +199,7 @@ class DualModels:
         xp = self.array_module
         if xp is np:
             return host_kernels.complement(values, self.root_weights, column_models, self.covariates, self.covariate_factor, before, after)
-        models = np.asarray(_host(column_models))
+        models = to_host(column_models)
         result = xp.empty_like(values, dtype=xp.float64)
         firsts = np.flatnonzero(np.diff(models, prepend=-1))
         for first, last in zip(firsts, np.append(firsts[1:], models.size)):
@@ -318,7 +314,7 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount,
         whitened = array_module.einsum("vma,mab->vmb", cross, models.covariate_factor)
         squares[start:stop] = tile.weighted_column_squares(models.weights) - array_module.sum(whitened * whitened, axis=2)
         if regressions is not None:
-            regressions[start:stop] = _host(whitened)
+            regressions[start:stop] = to_host(whitened)
     count.note(models.model_count * (1 + covariate_count), "column-squares")
     return squares
 
@@ -338,7 +334,7 @@ def certified_block_cg(
     no bound and above none, so it would pass as certified.
     """
     array_module = source.array_module
-    host_models = _host(column_models)
+    host_models = to_host(column_models)
     solution = array_module.zeros_like(right_hand_side)
     requested = array_module.array(residual_bound, dtype=array_module.float64)
     right_norms = _column_norms(array_module, right_hand_side)
@@ -359,9 +355,9 @@ def certified_block_cg(
         if not bool(array_module.all(array_module.isfinite(norms))):
             raise FloatingPointError("an exact residual is not finite: the right-hand side or the operator holds NaN or inf.")
         bound = array_module.maximum(requested, rounding())
-        open_mask = _host(norms > bound)
+        open_mask = to_host(norms > bound)
         if previous_norms is not None:
-            open_mask = open_mask & ~_host(norms >= previous_norms)
+            open_mask = open_mask & ~to_host(norms >= previous_norms)
         if not open_mask.any():
             return solution, norms
         requested = array_module.where(array_module.asarray(open_mask), requested, array_module.maximum(requested, norms))
@@ -395,7 +391,7 @@ def certified_block_cg(
                 curvature = _cross(array_module, block, applied)
                 curvature = 0.5 * (curvature + curvature.T)
                 operator_scale = max(operator_scale, float(array_module.linalg.eigvalsh(curvature)[-1]))
-                live = columns[_host(residual_norms[array_module.asarray(columns)] > bound[array_module.asarray(columns)])]
+                live = columns[to_host(residual_norms[array_module.asarray(columns)] > bound[array_module.asarray(columns)])]
                 if live.size == 0:
                     continue
                 step = array_module.linalg.solve(curvature, _cross(array_module, block, array_module.take(residual, live, axis=1)))
@@ -404,7 +400,7 @@ def certified_block_cg(
                 live_device = array_module.asarray(live)
                 candidate = array_module.take(residual, live, axis=1)
                 residual_norms[live_device] = _column_norms(array_module, candidate)
-                still = live[_host(residual_norms[live_device] > bound[live_device])]
+                still = live[to_host(residual_norms[live_device] > bound[live_device])]
                 if still.size == 0:
                     continue
                 if still.size < live.size:
@@ -454,7 +450,7 @@ class DualGaussian:
         self.targets = array_module.where(self.training == 0.0, 0.0, targets)
         self.covariates = array_module.asarray(covariates, dtype=array_module.float64)
         self.model_count = int(self.training.shape[1])
-        self.training_counts = _host(self.training.sum(axis=0))
+        self.training_counts = to_host(self.training.sum(axis=0))
         self.count = PassCount()
         self.sample_weights = self.training if sample_weights is None else array_module.asarray(sample_weights, dtype=array_module.float64)
         if bool(array_module.any((self.sample_weights != 0.0) & (self.training == 0.0))) or bool(array_module.any(self.sample_weights < 0.0)):

@@ -3,8 +3,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import dataclass
-import dataclasses
+from dataclasses import dataclass, field
 import hashlib
 import json
 import logging
@@ -28,7 +27,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 2, "phenotypes of traits": 3, "cohort": 1,
-    "measurement": 3, "direct_sv": 4, "fit": 34, "score": 2, "report": 4, "effects": 5, "export": 2,
+    "measurement": 3, "direct_sv": 4, "fit": 40, "score": 2, "report": 4, "effects": 5, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -91,6 +90,13 @@ def write_marker(config: WorkspaceConfig, step: str, event: str) -> None:
         LOGGER.warning("workspace pipeline: marker %s_%s not written: %s", step, event, error)
 
 
+def held_key(place: Path) -> str | None:
+    """The key of the step at ``place``, or None: a finished step's is in its record, one only begun has it in KEY_FILE."""
+    if (place / COMPLETE_FILE).is_file():
+        return str(json.loads((place / COMPLETE_FILE).read_text(encoding="utf-8"))["key"])
+    return (place / KEY_FILE).read_text(encoding="utf-8") if (place / KEY_FILE).is_file() else None
+
+
 def set_aside(directory: Path, key: str) -> None:
     target = directory.with_name(f"{directory.name}.superseded-{key[:16]}")
     if target.exists():
@@ -115,6 +121,7 @@ class Run:
     bindings: WorkspaceBindings
     budget: ComputeBudget
     keys: dict[str, str]
+    """The key of each step this driver has come to, the one under way included."""
     store_chromosomes: tuple[str, ...] | None = None
     """The chromosomes this run's store step converts, or None for every one (``run_pipeline``'s ``store_shard``)."""
     fit_arms: tuple[str, ...] | None = None
@@ -124,7 +131,7 @@ class Run:
     ``finish``): it makes no step before the fit, fits nothing and reads no store."""
     repeats: frozenset[str] = frozenset()
     """The finished steps a person lets this run set aside and make again (``run_pipeline``'s ``refit``: the fit)."""
-    parts: set[str] = dataclasses.field(default_factory=set)
+    parts: set[str] = field(default_factory=set)
     """The steps this driver stopped after their part (StepPart); each of ARM_PARTS then does its own part of its step."""
     store: DosageStore | None = None
     """The final store, opened once for the score and effects steps (``opened_store``) and closed with the run."""
@@ -138,7 +145,7 @@ class Run:
 
 
 class StepPart(Exception):
-    """A step body did the part of its work its run was given, and the step is not complete: its partial directory holds
+    """A step body did the part of its work its run was given, and the step is not complete: its directory holds
     that part for another run (or a later one) to finish."""
 
 
