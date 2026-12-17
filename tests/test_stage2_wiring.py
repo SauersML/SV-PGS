@@ -467,14 +467,14 @@ def test_a_model_fitted_first_is_kept_and_the_others_follow_on_the_same_stage_0(
 def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_each_as_it_is_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, trait_type: TraitType,
 ) -> None:
-    """Three traits that leave out different people, two of them with a covariate that nobody else has and each with its own copy of the common one, 0 where the
-    trait has no target. They read the genotypes together, and each one is to the bit what it is alone, also in another order. Nobody who counts for the second
-    carries one of the records, which so has no part in it."""
+    """Three traits that leave out different people (measured ones: only the second leaves out any), two of them with a covariate that nobody else has and each with its own copy of the
+    common one, 0 where the trait has no target. They read the genotypes together, and each one is to the bit what it is alone, also in another order: a measured one from its law on. Nobody
+    who counts for the second carries one of the records, which so has no part in it."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     generator = np.random.default_rng(4)
     shifted = trait + generator.standard_normal((3, store.n_samples)) * np.std(trait) / 4
     labels = shifted.T if trait_type == TraitType.QUANTITATIVE else np.column_stack([own > np.quantile(own, part) for own, part in zip(shifted, (0.5, 0.7, 0.6))]).astype(np.float64)
-    training = generator.random(labels.shape) < [0.9, 0.7, 0.8]
+    training = generator.random(labels.shape) < ([1.0, 0.7, 1.0] if trait_type == TraitType.QUANTITATIVE else [0.9, 0.7, 0.8])
     codes = store.read_codes(0, store.n_variants)
     carried = codes != np.array([[np.bincount(record).argmax()] for record in codes])
     carriers = carried.sum(axis=1)
@@ -490,16 +490,26 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     monkeypatch.setattr(stage2_wiring, "_fit_group", lambda *arguments, **keywords: groups.append(arguments[10].tolist()) or group_fit(*arguments, **keywords))
 
     def fit(name: str, models: list[int]):
-        return _fit(
+        fitted = _fit(
             store, None, labels[:, models], training[:, models], tmp_path / name, 5, trait_types=(trait_type,) * len(models), covariates=covariates,
             covariate_columns=chosen[models],
-        ).scoring
+        )
+        laws.append(dict(zip(models, zip(fitted.hyperparameters, fitted.noise_variance, strict=True), strict=True)))
+        return fitted.scoring
 
+    laws: list[dict] = []
     together, turned = fit("together", [0, 1, 2]), fit("turned", [2, 1, 0])[::-1]
     assert groups == [[0, 1, 2]] * 2
     alone = [fit(f"alone{model}", [model])[0] for model in range(3)]
     assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, False, True] * 2
     assert all(np.all(np.isfinite(values)) for scoring in alone for values in (scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)))
+    if trait_type == TraitType.QUANTITATIVE:  # before the scores: where a law differs, the chains can't be the same
+        for beside in laws[:2]:
+            for model, own in enumerate(laws[2:]):
+                (law, noise), (expected_law, expected_noise) = beside[model], own[model]
+                for field in dataclasses.fields(expected_law):
+                    np.testing.assert_array_equal(getattr(law, field.name), getattr(expected_law, field.name), err_msg=f"{model}: its law's {field.name}")
+                assert noise == expected_noise, model
     for found in (together, turned):
         for model, expected in enumerate(alone):
             for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
