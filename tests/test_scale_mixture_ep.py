@@ -1003,6 +1003,40 @@ def test_the_weights_remaining_gain_covers_every_nearby_weight(seed):
     assert max(gains) <= step.stationarity_gain + 2.0 * _EVIDENCE_TOLERANCE, (max(gains), step.stationarity_gain)
 
 
+@pytest.mark.parametrize("annotated", (False, True))
+def test_the_curvature_of_a_density_on_one_node_is_not_rounding(annotated):
+    """All but 1e-13 of the mass is on one node. That node's own curvature is a difference of sums of 5,000, whose rounding was larger than
+    what is left, and V read its determinant from it. The reference takes the curvature from pairs of nodes, where nothing cancels."""
+    generator = np.random.default_rng(5)
+    variant_count, precision = 5000, 100.0
+    nodes = np.linspace(np.log(1e-4), 0.0, 8)
+    design = generator.uniform(-1.0, 1.0, (variant_count, 1 if annotated else 0))
+    prior = scale_mixture_prior(
+        class_index=np.zeros(variant_count, np.int64), log_variance_offset=np.zeros(variant_count), annotation_design=design,
+        annotation_groups=(AnnotationGroup(columns=np.array([0]), penalty=np.eye(1)),) if annotated else (), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    shift = precision * generator.normal(0.0, 0.2, variant_count)
+    cavity = Cavity(precision=np.full(variant_count, precision), shift=shift)
+    wanted = np.array([-34.0, -32.0, -31.0, -30.0, 0.0, -29.5, -31.0, -33.0])
+    coefficients = np.linalg.lstsq(prior.coefficient_map, np.concatenate([wanted - np.mean(wanted), np.zeros(prior.scale_size)]), rcond=None)[0]
+    log_density = class_log_density(prior, coefficients)[0]
+    np.testing.assert_allclose(log_density - log_density[4], wanted, atol=1e-9)
+    variances = np.exp(prior.log_variance_grid)
+    logs = log_density - 0.5 * np.log1p(variances * precision) + 0.5 * shift[:, None] ** 2 * variances / (1.0 + variances * precision)
+    responsibility = np.exp(logs - np.logaddexp.reduce(logs, axis=1)[:, None])
+    density = np.exp(log_density)
+    reference = variant_count * np.outer(density, density) - responsibility.T @ responsibility
+    np.fill_diagonal(reference, 0.0)
+    np.fill_diagonal(reference, -reference.sum(axis=1))
+    light = np.sum(responsibility - density, axis=0)
+    light[4] = 0.0
+    light[4] = -light.sum()
+    objective = _data_objective(prior, coefficients, cavity, _WORKING_BYTES)
+    size = nodes.shape[0]
+    np.testing.assert_allclose(objective.hessian[:size, :size], reference, rtol=0.0, atol=1e-9 * np.max(np.abs(reference)))
+    np.testing.assert_allclose(objective.gradient[:size], light, rtol=0.0, atol=1e-9 * np.max(np.abs(light)))
+
+
 def test_a_fit_whose_effects_have_one_variance_is_certified_at_the_narrowest_density():
     """The data want one variance, between two nodes. The best density on the lattice is then the narrowest, two neighbours in one ratio:
     the evidence has a limit along the width and no maximum. The search went there and found no value, because the sign of the
