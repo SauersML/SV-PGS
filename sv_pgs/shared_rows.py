@@ -99,8 +99,9 @@ def _away(code, in_run, base, squared):
 
 @compiled(nogil=True, fastmath=_FAST)
 def _put(target, t, value, source, s, lanes):
-    """target[t] += value source[s]. The compiler takes the few lanes of a narrow tile one by one, for it can't know that the two rows lie apart. It makes
-    vectors of them where up to eight are read before any is written."""
+    """target[t] += value source[s], in the rows' precision. The compiler takes the few lanes of a narrow tile one by one, for it can't know that the two rows lie apart. It
+    makes vectors of them where up to eight are read before any is written."""
+    value = target.dtype.type(value)
     if len(lanes) > 2 * _LINE:
         for k in range(len(lanes)):
             target[t, k] += value * source[s, k]
@@ -204,7 +205,7 @@ def _back_block(form, part, g, b, squared, tile, held, sums, total, lanes):
 def _back_people(form, part, g, first, last, squared, left, column, sums, total, lanes):
     """``_back_block`` for the blocks from ``first`` to ``last`` and the columns of ``left`` from ``column`` on, from nothing."""
     n, width, people = left.shape[0], len(lanes), form.people
-    columns, held, tile = min(width, left.shape[1] - column), np.empty((people, width)), np.zeros((people, width))
+    columns, held, tile = min(width, left.shape[1] - column), np.empty((people, width), dtype=sums.dtype), np.zeros((people, width), dtype=sums.dtype)
     sums[:], total[:] = 0.0, 0.0
     for b in range(first, last):
         start, stop = b * people, min(n, (b + 1) * people)
@@ -264,7 +265,7 @@ def _back_lists(form, part, own, squared, shift, factor, column, sums, step, who
 def _run_values(form, part, r, squared, right, factor, column, values, lanes):
     """values[row of a part] = that row's codes, counted from their bases, or their squares, times the variants' factors and the columns of ``right`` from
     ``column`` on, for run ``r`` of the part."""
-    u, held = part.runs[r], np.zeros((1, len(lanes)))
+    u, held = part.runs[r], np.zeros((1, len(lanes)), dtype=values.dtype)
     for q in range(PARTS):
         for t in range(form.edges[u, q], form.edges[u, q + 1]):
             values[part.ahead[r] + t] = 0.0
@@ -281,7 +282,7 @@ def _run_values(form, part, r, squared, right, factor, column, values, lanes):
 def _forward_block(form, part, b, squared, right, factor, column, values, held, tile, lanes):
     """tile += the variants' codes, or their squares, counted from their base, times their factors and the columns of ``right`` from ``column`` on, for the
     people of block ``b``. ``values``: those of the parts' rows (``_run_values``), ``held``: room for a tile."""
-    value, start = np.zeros((1, len(lanes))), b * form.people
+    value, start = np.zeros((1, len(lanes)), dtype=tile.dtype), b * form.people
     stop, columns = start + tile.shape[0], min(len(lanes), right.shape[1] - column)
     for g in range(part.groups.shape[0]):
         for r in range(part.start[g], part.start[g + 1]):
@@ -381,8 +382,8 @@ def _forward_task(form, part, task, squared, right, shift, factor, column, value
     elif task > runs:
         people, width = form.people, len(lanes)
         start = (task - runs - 1) * people
-        tile = np.zeros((min(people, image.shape[0] - start), width))
-        _forward_block(form, part, task - runs - 1, squared, right, factor, column, values, np.empty((people, width)), tile, lanes)
+        tile, held = np.zeros((min(people, image.shape[0] - start), width), dtype=values.dtype), np.empty((people, width), dtype=values.dtype)
+        _forward_block(form, part, task - runs - 1, squared, right, factor, column, values, held, tile, lanes)
         for i in range(tile.shape[0]):
             for k in range(min(width, image.shape[1] - column)):
                 image[start + i, column + k] += tile[i, k] + whole[column + k]
@@ -501,7 +502,7 @@ def _scratch(codes: SharedCodes, size: int) -> Iterator[NDArray[np.float64]]:
 
 class SharedRows:
     """The products of the records ``place`` of ``codes`` with their standardized genotypes x = (s - mean) / scale, for the signed codes s [p, n]: a
-    block's products on the host. All sums are fp64, in an order that depends neither on the threads nor on the columns beside one."""
+    block's products on the host. All sums have an order that depends neither on the threads nor on the columns beside one, and are fp64 unless a caller asks for fp32."""
 
     def __init__(self, codes: SharedCodes, place: NDArray[np.int64], means: NDArray[np.float64], scales: NDArray[np.float64]) -> None:
         if place.shape != means.shape:
@@ -513,9 +514,9 @@ class SharedRows:
         self._shift = self._form.base[place] - means
 
     @staticmethod
-    def _operand(values: Any, rows: int) -> NDArray[np.float64]:
-        """``values`` as float64 [rows, K]; the kernels do not check their bounds."""
-        operand = np.ascontiguousarray(values, dtype=np.float64)
+    def _operand(values: Any, rows: int, kind: type[np.floating] = np.float64) -> NDArray[Any]:
+        """``values`` as ``kind`` [rows, K]; the kernels do not check their bounds."""
+        operand = np.ascontiguousarray(values, dtype=kind)
         if operand.ndim != 2 or operand.shape[0] != rows:
             raise ValueError(f"the operand must be [{rows}, K]")
         return operand
@@ -557,7 +558,7 @@ class SharedRows:
         with workers_for(self.size * left.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as scratch:
             whole = column_sums(left) if whole is None else whole
             for part, stretches, wide, at in turns:
-                launch(_back, self._form, part, squared, left, shift, factor, stretches, wide, at, scratch, whole, out, numba.get_num_threads())
+                launch(_back, self._form, part, squared, left, shift, factor, stretches, wide, at, scratch.view(left.dtype), whole, out, numba.get_num_threads())
         return out
 
     def _spread(self, right: NDArray[np.float64], squared: bool, shift: NDArray[np.float64], factor: NDArray[np.float64], image: NDArray[np.float64]) -> None:
@@ -565,19 +566,19 @@ class SharedRows:
         turns = list(self._turns(right.shape[1]))
         with workers_for(self.size * right.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as values:
             for part, _stretches, wide, at in turns:
-                launch(_forward, self._form, part, squared, right, shift, factor, wide, at, values, image, numba.get_num_threads())
+                launch(_forward, self._form, part, squared, right, shift, factor, wide, at, values.view(image.dtype), image, numba.get_num_threads())
 
-    def back(self, left: Any, whole: NDArray[np.float64] | None = None) -> NDArray[np.float64]:
-        """X' left [p, K] for left [n, K], and ``whole`` its columns' sums where the caller has them."""
-        return self._counted(self._operand(left, self.samples), False, self._shift, 1.0 / self.scales, whole)
+    def back(self, left: Any, whole: NDArray[np.float64] | None = None, kind: type[np.floating] = np.float64) -> NDArray[np.float64]:
+        """X' left [p, K] for left [n, K], added up in the precision ``kind``, and ``whole`` its columns' sums where the caller has them."""
+        return self._counted(self._operand(left, self.samples, kind), False, self._shift, 1.0 / self.scales, whole)
 
     def back_squared(self, weights: Any) -> NDArray[np.float64]:
         """(X * X)' weights [p, K] for weights [n, K]; (c + shift)^2 = c^2 + 2 shift (c + shift / 2)."""
         operand, factor = self._operand(weights, self.samples), 1.0 / np.square(self.scales)
         return self._counted(operand, True, 0.0 * factor, factor) + self._counted(operand, False, self._shift / 2.0, 2.0 * self._shift * factor)
 
-    def accumulate(self, right: Any, image: NDArray[np.float64]) -> None:
-        """image [n, K] += X right for right [p, K]."""
+    def accumulate(self, right: Any, image: NDArray[Any]) -> None:
+        """image [n, K] += X right for right [p, K], in the image's precision."""
         operand = self._operand(right, self.means.shape[0])
         if image.shape != (self.samples, operand.shape[1]):
             raise ValueError(f"image must be [{self.samples}, {operand.shape[1]}]")
