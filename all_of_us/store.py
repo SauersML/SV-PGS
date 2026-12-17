@@ -28,7 +28,7 @@ from all_of_us.sites import (
     strata_complexity_legend,
     strata_manifest,
 )
-from sv_pgs._typing import I64Array
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import bytes_digest
 from sv_pgs.copy_number import allele_count_decode
@@ -124,12 +124,11 @@ def _decode_all(tasks: Sequence[_DecodeTask], expected: ExpectedSites, group_cou
 def _decode_tasks(
     config: WorkspaceConfig, directory: Path, chromosome: str, samples: Samples, decoder: Callable[..., Any]
 ) -> list[_DecodeTask]:
-    """Every batch file of the chromosome, each imputed batch decoded by ``decoder`` and the long-read calls by
-    ``decode_called_batch``."""
+    """Every batch file of the chromosome, decoded by ``decoder``, and the long-read calls by ``decode_called_batch``."""
     batches = directory / "batches" / chromosome
     batches.mkdir(parents=True, exist_ok=True)
     tasks = []
-    for half_index, half in enumerate(config.imputed_halves):
+    for half_index, half in enumerate(config.batched_halves()):
         start = 0
         for batch_index, batch in enumerate(half.batches):
             path = half.path(chromosome, batch)
@@ -232,6 +231,16 @@ def _decoded_statistics(tasks: Sequence[_DecodeTask], samples: Samples, chromoso
     return statistics
 
 
+def _reported_r2(imputed: Sequence[tuple[int, F64Array]], statistics: Sequence[Any]) -> F64Array:
+    """Each record's r^2 with the true genotypes: the ``imputed`` batches' own, or, of called genotypes, the share of the people who are
+    called, since a missing call holds its group's mean and none of the variance."""
+    if not imputed:
+        return sum(values["group_counts"].sum(axis=1) for values in statistics) / sum(len(values["sample_ids"]) for values in statistics)
+    # Descriptive sample-weighted batch quality, NOT pooled IMPUTE INFO (its denominator is not additive). Each
+    # above 1 (Minimac4's R2, a variance ratio, exceeds it) set to 1 and counted in the facts.
+    return sum(width * np.minimum(info, 1.0) for width, info in imputed) / sum(width for width, _info in imputed)
+
+
 def _convert_chromosome(
     run: Run, directory: Path, root: Path, chromosome: str, samples: Samples, repeats: Mapping[str, tuple[I64Array, I64Array]],
     genes: Mapping[str, GeneIntervals], complexity_legend: tuple[str, ...] | None,
@@ -246,12 +255,8 @@ def _convert_chromosome(
     statistics = _decoded_statistics(tasks, samples, chromosome, sites.sites_md5)
     fill = no_call_fill(sum(values["group_sums"] for values in statistics), sum(values["group_counts"] for values in statistics))
     np.save(directory / "fill" / f"{chromosome}.npy", fill)
-    # Descriptive sample-weighted batch quality, NOT pooled IMPUTE INFO (its denominator is not additive). Each
-    # above 1 (Minimac4's R2, a variance ratio, exceeds it) set to 1 and counted in the facts.
     imputed = [(len(values["sample_ids"]), values["reported_info"]) for task, values in zip(tasks, statistics) if not task.called]
-    np.save(
-        directory / "reported" / f"{chromosome}.npy", sum(width * np.minimum(info, 1.0) for width, info in imputed) / sum(width for width, _info in imputed)
-    )
+    np.save(directory / "reported" / f"{chromosome}.npy", _reported_r2(imputed, statistics))
     sums, squares = map(sum, zip(*(
         assemble_half(
             root, half_index, chromosome, [np.load(task.codes_path, mmap_mode="r") for task in tasks if task.half == half_index],
@@ -278,7 +283,7 @@ def _convert_chromosome(
         # Records whose dosages vary but whose 8-bit codes do not (DS 0.001-0.003 all store as 0): stored monomorphic.
         "encoding_flattened": int(encoding_flattened([values["dosage_range"] for values in statistics], [values["code_range"] for values in statistics]).shape[0]),
         "reported_r2_above_one": int(sum(int((info > 1.0).sum()) for _width, info in imputed)),
-        "reported_r2_largest": max(float(info.max(initial=0.0)) for _width, info in imputed),
+        "reported_r2_largest": max((float(info.max(initial=0.0)) for _width, info in imputed), default=0.0),
         **sites.facts,
     }
 
@@ -287,12 +292,12 @@ def store_inputs(config: WorkspaceConfig) -> Any:
     popped = config.popped
     tandem_repeats, gene_annotation = each(bytes_digest, [config.tandem_repeats, config.gene_annotation])
     return {
-        "input": "plain" if popped is None else "popped",
+        "input": config.input_kind(),
         "genome_build": config.genome_build,
         "chromosomes": config.chromosomes,
         "halves": [
             (half.label, half.batches, each(genotype_file_fingerprint, [half.path(chromosome, batch) for chromosome in config.chromosomes for batch in half.batches]))
-            for half in config.imputed_halves
+            for half in config.batched_halves()
         ],
         "truth": None if config.truth_calls is None else each(genotype_file_fingerprint, [config.truth_path(chromosome) for chromosome in config.chromosomes]),
         "strata": None if popped is None else each(bytes_digest, [strata_manifest(popped.strata_directory, chromosome) for chromosome in config.chromosomes]),
@@ -323,7 +328,10 @@ def _store_gates(config: WorkspaceConfig, facts: Sequence[Mapping[str, Any]]) ->
     checked = sum(fact["probability_checked_batches"] for fact in facts)
     batch_files = sum(fact["imputed_batches"] for fact in facts)
     above_one = sum(fact["reported_r2_above_one"] for fact in facts)
-    strata = "PASS" if config.popped is not None else "NOT_APPLICABLE: plain input has no strata sidecar"
+    strata = "PASS" if config.popped is not None else f"NOT_APPLICABLE: {config.input_kind()} input has no strata sidecar"
+    if config.called_genotypes is not None:
+        absent = "NOT_APPLICABLE: called genotypes have none"
+        return {"G2_lockstep": "PASS", "G4_format": absent, "strata_sites_md5": strata, "strata_ids_md5": strata, "reported_r2": absent}
     return {
         "G2_lockstep": "PASS",
         "G4_format": "PASS" if checked == batch_files else (
@@ -357,7 +365,7 @@ def chromosome_facts(directory: Path, chromosomes: Sequence[str]) -> list[dict[s
 
 def store_step(run: Run, directory: Path) -> dict[str, Any] | None:
     """The dosage store, with its variant table, from popped BCFs checked against their strata sidecar, or from plain imputed
-    VCF/BCFs checked against the first batch's records."""
+    VCF/BCFs or called genotypes checked against the first batch's records."""
     config = run.config
     samples = read_samples(run)
     root = directory / "store"
@@ -386,11 +394,11 @@ def store_step(run: Run, directory: Path) -> dict[str, Any] | None:
     if remaining:
         return None
     facts = chromosome_facts(directory, config.chromosomes)
-    measurements = ["imputed_dosage"] * len(config.imputed_halves) + (["long_read_calls"] if config.truth_calls is not None else [])
+    measurements = ["imputed_dosage" if config.called_genotypes is None else "called_genotypes"] * len(config.batched_halves()) + (["long_read_calls"] if config.truth_calls is not None else [])
     gates = _store_gates(config, facts)
     finish_store(config, root, facts, samples.halves, half_measurements=measurements, gates=gates)
     return {
-        "input": "plain" if config.popped is None else "popped",
+        "input": config.input_kind(),
         "records": int(sum(fact["records"] for fact in facts)),
         "halves": measurements,
         "background_zeroed": int(sum(fact["background_zeroed"] for fact in facts)),

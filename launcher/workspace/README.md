@@ -6,7 +6,7 @@ person decides whether to stage, submit or follow anything, never an agent.**
 | File | What it does |
 | --- | --- |
 | `stage.sh` | uploads the source, the locked environment and a run's config, made from `run_config.template.json` |
-| `submit.py` | submits one job: `store` (up to the direct SV rows, on CPUs) or `fit` (the rest, on GPUs), after it has shown which steps the job will keep and which it will run; without arguments it lists its settings |
+| `submit.py` | submits one job: `store` (up to the direct SV rows, on CPUs) or `fit` (the rest, on GPUs or on CPUs alone), after it has shown which steps the job will keep and which it will run; without arguments it lists its settings |
 | `round.py` | plans, starts and follows a round: one run for each trait, with a fit job for each arm |
 | `follow.sh` | keeps `round.py --follow` running on the app |
 | `budget_guard.py` | the study's ledger: no job starts that could take the study over its cap |
@@ -21,6 +21,7 @@ person decides whether to stage, submit or follow anything, never an agent.**
     RUN_ID=<run> BUDGET_SLOT=prepare THROUGH=direct_sv python3 launcher/workspace/submit.py store
 
 with a machine, its disk and its hours from the settings that `submit.py` lists, after `stage.sh` has staged the run. It needs no GPU.
+The log ends with the memory that the fits take on processors, for one disease and for all of them one after another.
 With `BASE_RUN` it takes the steps that another run has finished, such as its store. A later commit makes none of these steps again
 because its fit has changed, so they can be run before the commit for the fits is chosen. A round then names this run as its traits' `base_run`.
 
@@ -32,6 +33,38 @@ Some settings have to be right before these steps start. None of them makes a fi
 | `calibration_fraction`, `cross_fit` | `cohort`, `measurement`, `direct_sv` |
 | `fold_count`, `seed` | `samples`, `cohort`, `measurement`, `direct_sv` |
 | `diseases`, `traits` | `phenotypes`, `cohort`, `measurement`, `direct_sv` |
+
+## Called genotypes in place of imputed ones
+
+    "imputed_halves": [], "truth_calls": null, "strata_directory": null, "bubble_split": null,
+    "called_genotypes": {"batches": ["b01", "b02"], "batch_path": "/mnt/disks/.../{chromosome}/{batch}.bcf"},
+    "genetic_map": "/mnt/disks/.../plink.{chromosome}.GRCh38.map"
+
+Each batch is a group of people, named by research ID, and has one VCF or BCF for each chromosome with `FORMAT/GT`. Every batch lists the
+same records in the same order, each with one ALT allele and an ID of its own or `.`; an ALT `*` is refused. Leave out rare records when
+the files are made, for example those with fewer than 20 copies in everybody together: the store holds every record it is given.
+`genetic_map` is needed unless every record has `INFO/CM`. A missing call takes the mean of the person's ancestry group, and a record's
+r^2 is the share of the people called at it. More batches make the store sooner on a machine with more processors.
+
+## A fit without GPUs
+
+    MACHINE_TYPE=c3d-highmem-60 GPU_TYPE= RUN_DISK_TYPE=pd-balanced RUN_DISK_GB=2000 python3 launcher/workspace/submit.py fit
+
+with the other settings of a fit job. It installs no GPU packages and asks for no GPU. A C3D machine takes no local SSD, an N2D one does.
+`submit.py` refuses a `GPU_TYPE` on a machine that has no GPUs, and a machine with GPUs without one: the fit would run on its CPUs at the
+GPUs' price. `fit_memory_gb` still needs a `card`, which such a fit doesn't use, though a change of it makes the fit again. Both of a run's
+arms belong on the same type of machine.
+
+## One disease first
+
+    RUN_ID=<run> BUDGET_SLOT=first FIT_FIRST=type2_diabetes THROUGH=export python3 launcher/workspace/submit.py fit
+
+with the other settings of a fit job. It fits that disease's models in both arms, saves them in the run and ends, before any score. The log
+then says `the with_sv fit of type2_diabetes took 5.20 h in this run; the others are left`, and the same for `snv_indel`. An attempt after a
+preemption counts only its own hours; `spend.py` counts all of them. The same command without `FIT_FIRST`, and with another
+`BUDGET_SLOT`, keeps these models and fits the other diseases. Before it starts it says what they would take if each cost as much as
+the first, a rough guess until more diseases have been measured. Don't stage another commit in between: a finished model is kept only by
+the code that made it, and other code fits it again.
 
 ## A round
 
@@ -52,7 +85,7 @@ and a check marked FAIL stops it before it does. `--offline` does not read the b
 | `traits` | each trait's name, its code in the runs' names, and the run whose steps before the fit it takes; a trait may set a job shape of its own | required |
 | `arms` | `snv_indel` (without SVs), `with_sv` | both |
 | `canaries` | the arms, as `TRAIT:ARM`, that try the round's job shape first; every other arm then takes two GPUs | none |
-| `machine_type`, `gpu_type`, `gpu_count`, `run_disk_type`, `run_disk_gb` | a fit job's shape | one A100, four local SSDs |
+| `machine_type`, `gpu_type`, `gpu_count`, `run_disk_type`, `run_disk_gb` | a fit job's shape; a machine without GPUs, such as `c3d-highmem-60`, needs only its name | one A100, four local SSDs; 2 TB of pd-balanced on C3D |
 | `provisioning_model`, `max_retries` | `SPOT` or `STANDARD`; how often Batch starts a job again whose VM went away | `SPOT`; 1 on Spot, else 0 |
 | `max_run_hours` | the cap of each attempt | 8 |
 | `max_resubmissions` | how many more jobs `--follow` may submit for a planned one | 4 |

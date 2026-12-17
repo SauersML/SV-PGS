@@ -10,8 +10,8 @@ from typing import Any
 from sv_pgs.config import VariantClass
 
 COMMUNITY_SV_MINIMUM_LENGTH = 50
-"""The community's definition of a structural variant. It labels results and matches records of other SV call sets; it never
-bounds a prior class, since length enters the prior as a continuous smooth from 1 bp up."""
+"""The community's definition of a structural variant. It labels results and matches records of other SV call sets. In the
+prior it only says which records share the structural variants' one number; length itself is a continuous smooth from 1 bp up."""
 _SEQUENCE_BASES = frozenset("ACGTNacgtn")
 
 

@@ -108,7 +108,7 @@ def call_set_columns(halves: Sequence[HalfSamples], call_set_ids: Sequence[str],
 def _imputed_site_list(config: WorkspaceConfig, chromosome: str, complexity_legend: tuple[str, ...] | None) -> tuple[tuple[str, ...], RecordSites]:
     """The imputed site list's identifiers and site fields, read as the store step read them (``read_plain_sites``, or
     the strata sidecar and ``read_popped_sites``): the store keeps neither the records' REF/ALT sequences nor INFO/END."""
-    first_half = config.imputed_halves[0]
+    first_half = config.batched_halves()[0]
     path = first_half.path(chromosome, first_half.batches[0])
     if config.popped is None:
         listed = read_plain_sites(path, chromosome)
