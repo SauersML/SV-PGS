@@ -813,7 +813,7 @@ def _searched(monkeypatch: pytest.MonkeyPatch, oracle, **search) -> tuple:
     weighed = []
 
     def average(main, model, held, _hyperparameters, _orders, _resolution):
-        weighed.append([(float(component.predictor[0]), component.elbo, component.orders) for component in held.components])
+        weighed.append([(float(component.image[0]), component.elbo, component.orders) for component in held.components])
         weights = np.full((len(held.components), 1), 1.0 / len(held.components))
         return full_data_fit._Average(main.mean[:, model], weights, np.zeros(1, dtype=np.int64), 1.0, None, 0.0)
 
@@ -853,8 +853,8 @@ class _TwoModels:
     def _predictor(self, residual, model):
         return -residual
 
-    def _move_square(self, predictor_move, model):
-        return float(predictor_move @ predictor_move)
+    def _in_metric(self, image, models):
+        return image
 
 
 def test_the_mode_mixture_holds_each_mode_once_with_the_orders_that_ended_in_it(monkeypatch: pytest.MonkeyPatch) -> None:

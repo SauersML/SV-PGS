@@ -488,7 +488,7 @@ _ORACLE_SAMPLE_ARRAYS = ("weights", "root", "targets", "training_targets", "proj
 _KEPT_STATES = ("the best", "the best with a curvature", "the first", "the accepted fixed point's", "the trial's")
 _COMPONENT_MEMBER_ARRAYS = ("shift", "precision")
 """In single precision (``_Held``)."""
-_COMPONENT_SAMPLE_ARRAYS = ("predictor", "its move", "the place's moves", "the next stretch's moves", "the average without an order")
+_COMPONENT_SAMPLE_ARRAYS = ("image", "its move", "the place's moves", "the next stretch's moves", "the average without an order")
 
 
 def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
@@ -1007,7 +1007,7 @@ class _FullDataMeanField:
         """``_image`` from the plain X c."""
         models, root = self._metric(metric)
         xp = self.gaussian.array_module
-        masked = image * xp.asarray(root[:, model].reshape(self.sample_count, -1))
+        masked = xp.asarray(image) * xp.asarray(root[:, model].reshape(self.sample_count, -1))
         columns = np.array(np.broadcast_to(model, image.shape[1]), dtype=np.int64)
         return np.asarray(to_host(models.complement(masked, xp.asarray(columns))), dtype=np.float64)
 
@@ -1070,12 +1070,6 @@ class _FullDataMeanField:
         the store, and free of the metric the state is in."""
         root = self.root[:, model]
         return np.divide(self.projected_targets[model] - residual, root, out=np.zeros_like(root), where=root > 0.0)
-
-    def _move_square(self, predictor_move: F64Array, model: int) -> float:
-        """||Xp d||^2 in this oracle's metric for a move d of the model's means that moved its ``_predictor`` by ``predictor_move``."""
-        xp = self.gaussian.array_module
-        image = self.models.complement(xp.asarray((self.root[:, model] * predictor_move)[:, None]), xp.asarray([model]))
-        return float(np.sum(np.square(np.asarray(to_host(image)))))
 
     # the sweeps
 
@@ -1968,26 +1962,26 @@ class _Mixture:
 
 @dataclass
 class _Component:
-    """One solution of a mode search, a model's column of an oracle at its fixed point: each member's law by its shift and omega, its part of the predictor, its ELBO, and
-    the ``orders`` that ended in it (None for a start that is no random order).
+    """One solution of a mode search, a model's column of an oracle at its fixed point: each member's law by its shift and omega, its ``image`` Xp m in the main fixed point's
+    metric, its ELBO, and the ``orders`` that ended in it (None for a start that is no random order).
 
     A law is held in single precision, which rounds a shift h and an omega by at most 6e-8 of themselves. With z = h sqrt(v), v the variance at the widest node, that moves
     a mean by about 6e-8 z (1 + z^2) of its standard deviation, 6e-5 at z = 10; far above, the widest node has all the weight and 6e-8 z remains."""
 
     shift: F32Array
     omega: F32Array
-    predictor: F64Array
+    image: F64Array
     elbo: float
     mean_move: float
     noise_gain: float
     orders: set[int | None]
 
     @classmethod
-    def of(cls, oracle: "_FullDataMeanField", model: int, order: int | None) -> "_Component":
+    def of(cls, oracle: "_FullDataMeanField", main: "_FullDataMeanField", model: int, order: int | None) -> "_Component":
         noise = float(oracle.noise[model])
         return cls(
             shift=oracle.shift[:, model].astype(np.float32), omega=(oracle.member_squares[:, model] / noise).astype(np.float32),
-            predictor=oracle._predictor(oracle.residual[model], model), elbo=float(oracle.elbo[model]), mean_move=float(oracle.mean_move[model]),
+            image=main._in_metric(oracle._predictor(oracle.residual[model], model)[:, None], [model])[:, 0], elbo=float(oracle.elbo[model]), mean_move=float(oracle.mean_move[model]),
             noise_gain=float(oracle.noise_gain[model]), orders={order},
         )
 
@@ -2037,8 +2031,8 @@ def _mode_mixture(
     the average's error from the choice of the orders as well. With other orders the average would be another one; that is no fault of the fit, so the error is
     reported and refuses nothing. A binary model's components each start from the main fixed point's sites and move their own.
 
-    Nothing here or after it asks for a curvature. The test for a repeat reads no store: each component carries its part of the predictor, which its
-    residual gives (``_FullDataMeanField._predictor``)."""
+    Nothing here or after it asks for a curvature. The test for a repeat reads no store: each component carries its image in the main fixed point's
+    metric, which its residual gives (``_FullDataMeanField._predictor``) and one projection."""
     count = main.model_count
     chosen = np.ones(count, dtype=bool)
     if models is not None:
@@ -2046,17 +2040,17 @@ def _mode_mixture(
         chosen[list(models)] = True
     searching = np.flatnonzero(chosen).tolist()
     most = 1 + (0 if start is None else len(start.means)) + bool(moments) + orders
-    held, resolution = [_Held(_Component.of(main, model, None), most if chosen[model] else 1) for model in range(count)], 4.0 / draw_count
+    held, resolution = [_Held(_Component.of(main, main, model, None), most if chosen[model] else 1) for model in range(count)], 4.0 / draw_count
     unresolved = np.zeros(count, dtype=np.int64)
     settings = statistics, prior, draw_count
 
-    def moved(component: _Component, model: int, predictor: F64Array) -> float:
-        """How far a component is from a state with this ``predictor``, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
-        return main._move_square(component.predictor - predictor, model) / float(main.noise[model])
+    def moved(component: _Component, model: int, image: F64Array) -> float:
+        """How far a component is from a state with this ``image``, ||Xp d||^2 / sigma^2 at the main fixed point's noise."""
+        return float(np.sum(np.square(component.image - image))) / float(main.noise[model])
 
     def solved(oracle: "_FullDataMeanField", models: Sequence[int], order: int | None = None) -> tuple[dict[int, _Component], I64Array]:
         """What stays of the oracle once it has solved ``models``: the components of those with a fixed point, and each model's unresolved solves."""
-        found = {model: _Component.of(oracle, model, order) for model in oracle._solved(list(hyperparameters), models)}
+        found = {model: _Component.of(oracle, main, model, order) for model in oracle._solved(list(hyperparameters), models)}
         oracle._panel_grams.clear()
         return found, oracle.unresolved
 
@@ -2067,7 +2061,7 @@ def _mode_mixture(
         unresolved = unresolved + missed
         for model, component in found.items():
             for index, kept in enumerate(held[model].components):
-                if moved(component, model, kept.predictor) <= resolution:
+                if moved(component, model, kept.image) <= resolution:
                     kept.orders = component.orders = component.orders | kept.orders
                     if index and component.elbo > kept.elbo:
                         held[model].put(index, component)
@@ -2089,9 +2083,10 @@ def _mode_mixture(
         found, missed = solved(oracle, solving)
         admit(found, missed)
         for model, component in found.items():
+            began = main._in_metric(oracle._predictor(oracle._cold_residual[model], model)[:, None], [model])[:, 0]
             log(
                 f"mode mixture: model {model}: start component {index}: ELBO {component.elbo:.6f}, {component.elbo - held[model].components[0].elbo:+.4f} nats from the main "
-                f"fixed point; it moved {moved(component, model, oracle._predictor(oracle._cold_residual[model], model)) * draw_count:.3g} "
+                f"fixed point; it moved {moved(component, model, began) * draw_count:.3g} "
                 "resolutions from its start"
             )
         del oracle
@@ -2171,7 +2166,7 @@ def _average(
     which its residual belongs, and the average's step from it."""
     prior, root, residual, components = main.prior, main.root[:, model], main.residual[model], held.components
     shift, omega = held.laws
-    moves = root[:, None] * np.column_stack([component.predictor - components[0].predictor for component in components])
+    moves = np.column_stack([component.image - components[0].image for component in components])
     factor, covariates = (np.asarray(to_host(values), dtype=np.float64) for values in (main.models.covariate_factor[model], main.gaussian.covariates))
     basis = root[:, None] * covariates @ factor
     found: PlaceWeights = main.gaussian.source.together(weigh_places, Solutions(
@@ -2179,7 +2174,7 @@ def _average(
         log_density=class_log_density(prior, hyperparameters.coefficients), grid=np.asarray(prior.log_variance_grid, dtype=np.float64),
         shift=shift, omega=omega,
         only=np.array([[component.orders == {order} for order in range(1, orders + 1)] for component in components], dtype=bool).reshape(len(components), orders),
-        bounds=np.array([component.elbo for component in components]), moves=moves - basis @ (basis.T @ moves), root=root, basis=basis,
+        bounds=np.array([component.elbo for component in components]), moves=moves, root=root, basis=basis,
         residual=residual, squares=main.member_squares[:, model], noise=float(main.noise[model]),
         resolution=resolution,
     ))

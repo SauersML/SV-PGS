@@ -108,9 +108,9 @@ def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: P
     image = root[:, 0] * (standardized[rows] @ move)
     dense = float(np.sum(np.square(image - basis @ (basis.T @ image))))
     before = gaussian.count.passes
-    apart = main._move_square(main._predictor(main.residual[0], 0) - other._predictor(other.residual[0], 0), 0)
+    images = [main._in_metric(oracle._predictor(oracle.residual[0], 0)[:, None], [0]) for oracle in (main, other)]
     assert gaussian.count.passes == before
-    np.testing.assert_allclose(apart, dense, rtol=1e-8)
+    np.testing.assert_allclose(np.sum(np.square(images[0] - images[1])), dense, rtol=1e-8)
 
 
 @pytest.mark.parametrize("size", [2.0, 30.0])
