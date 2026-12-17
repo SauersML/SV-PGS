@@ -19,28 +19,17 @@ from sv_pgs.output_tables import read_table
 from sv_pgs.sample_ids import ResearchId
 
 SEX_COLUMN = "sex_at_birth_concept_id"
-"""The categorical covariate the sample tables write one-hot, as ``sex_at_birth_concept_id_<concept>``."""
 UNRECORDED_SEX = "unrecorded"
 
 
 def trait_table(rows: Sequence[Mapping[str, str]], covariate_columns: Sequence[str]) -> TraitTable:
     """A sample table's targets and its own covariates (its metadata's ``covariate_columns``), keyed by person_id.
 
-    Every covariate but sex at birth is numeric. Sex at birth is written one-hot; a person's level is
-    the concept ID whose column is 1, or UNRECORDED_SEX where none is.
-    """
-    prefix = SEX_COLUMN + "_"
-    numeric = [name for name in covariate_columns if name != SEX_COLUMN]
-    levels: dict[str, str] = {}
-    for row in rows:
-        ones = [name[len(prefix):] for name, value in row.items() if name.startswith(prefix) and value == "1"]
-        if len(ones) > 1:
-            raise ValueError(f"person {row['person_id']} has two sex-at-birth levels.")
-        levels[row["person_id"]] = ones[0] if ones else UNRECORDED_SEX
+    Every covariate but sex at birth, a concept ID or empty, is numeric."""
     return TraitTable(
         targets={row["person_id"]: float(row["target"]) for row in rows},
-        numeric={name: {row["person_id"]: float(row[name]) for row in rows} for name in numeric},
-        categorical={SEX_COLUMN: levels} if SEX_COLUMN in covariate_columns else {},
+        numeric={name: {row["person_id"]: float(row[name]) for row in rows} for name in covariate_columns if name != SEX_COLUMN},
+        categorical={SEX_COLUMN: {row["person_id"]: row[SEX_COLUMN] or UNRECORDED_SEX for row in rows}},
     )
 
 
@@ -114,12 +103,14 @@ def development_calibration(
     training: BoolArray, model_traits: I64Array, model_folds: I64Array, disease_count: int, families: I64Array, fraction: float, seed: int,
 ) -> BoolArray:
     """Each disease model's reserved calibration rows (``probability_calibration.calibration_mask``): whole families of its
-    development rows, so disjoint from its training and evaluation rows. They are drawn by the run's seed and the model's fold,
-    never its trait, so that diseases with the same eligible rows keep the same training rows and share the fit's store passes."""
+    development rows, so disjoint from its training and evaluation rows. The families are drawn once for all diseases of a fold, from
+    everyone whom one of them develops on, so no disease trains on people another reserves and they can share the fit's store passes."""
     calibration = np.zeros_like(training)
-    for model, trait in enumerate(np.asarray(model_traits).tolist()):
-        if trait < disease_count:
-            calibration[:, model] = probability_calibration.calibration_mask(training[:, model], families, fraction, [seed, int(model_folds[model])])
+    disease_models = np.flatnonzero(np.asarray(model_traits) < disease_count)
+    for fold in np.unique(model_folds[disease_models]):
+        models = disease_models[model_folds[disease_models] == fold]
+        reserved = probability_calibration.calibration_mask(training[:, models].any(axis=1), families, fraction, [seed, int(fold)])
+        calibration[:, models] = training[:, models] & reserved[:, None]
     return calibration
 
 

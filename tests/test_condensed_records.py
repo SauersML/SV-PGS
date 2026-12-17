@@ -81,8 +81,8 @@ def test_few_or_equal_records():
     np.testing.assert_allclose(pair.weight.sum(), 500.0, rtol=1e-13)
 
 
-def _plain_problem():
-    prior, cavity = _problem(variant_count=20000, seed=61, node_count=24)
+def _plain_problem(count=20000):
+    prior, cavity = _problem(variant_count=count, seed=61, node_count=24)
     prior = engine.without_annotations(prior)
     assert not prior.scale_size
     return prior, cavity, _hyperparameters(prior, 62, log_smoothing=1.0)
@@ -137,6 +137,7 @@ def test_the_lines_over_condensed_records_are_the_passes_over_every_record():
 
 
 def test_a_hyper_step_of_many_records_is_certified():
-    prior, cavity, hyperparameters = _plain_problem()
+    prior, cavity, hyperparameters = _plain_problem(5000)
+    assert engine._condensed(prior, hyperparameters.coefficients, cavity)[2].shape[0] < prior.variant_count
     step = engine.hyper_step(prior, hyperparameters, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1.0 / 128.0)
     assert step is not None and np.isfinite(step.evidence)
