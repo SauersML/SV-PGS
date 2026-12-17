@@ -185,7 +185,7 @@ def predictor(design: np.ndarray, means: np.ndarray) -> np.ndarray:
 
 
 def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str) -> tuple[np.ndarray, dict]:
-    """The posterior means [variants, 1 + ancestries] by one of ``METHODS``."""
+    """The posterior means [variants, 1 + ancestries] by one of ``METHODS``; of ``own_averaged`` those at each of ``RATIOS``, which ``shares`` average."""
     variants, effects, people = design.shape
     if method == "own_effects":
         means, _, learned, _ = fit(design, grams, outcome, degrees, name)
@@ -209,7 +209,7 @@ def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarr
         bounds = np.array([run["bound"] for run in runs])
         shares = np.exp(bounds - bounds.max())
         shares /= shares.sum()
-        means = np.einsum("r,rve->ve", shares, np.array(solutions))
+        means = np.array(solutions)
         learned = {"seconds": sum(run["seconds"] for run in runs), "converged": all(run["converged"] for run in runs), "ratio": float(shares @ RATIOS), "shares": shares.tolist(),
                    "bound": float(bounds.max()), "bounds": bounds.tolist()}
     return means, learned
@@ -246,13 +246,15 @@ def main() -> None:
             return
         outcome = traits_of[name] - basis @ (basis.T @ traits_of[name])
         means, learned = fitted(method, design, grams, outcome, trained - basis.shape[1], f"{name} {method}")
-        score = np.zeros(training.size - trained)
+        solutions, shares = means.reshape(-1, *design.shape[:2]), np.array(learned.get("shares", [1.0]))
+        scores = np.zeros((len(solutions), training.size - trained))
         for start in range(0, codes.shape[0], 512):
             part = slice(start, start + 512)
             dosages = codes[part, trained:].astype(np.float32) / np.float32(CODES_PER_DOSAGE) - centres[part, None]
-            score += np.einsum("vp,vp->p", dosages, means[part] @ axes[:, trained:])
+            for score, solution in zip(scores, solutions):
+                score += np.einsum("vp,vp->p", dosages, solution[part] @ axes[:, trained:])
         target.parent.mkdir(parents=True, exist_ok=True)
-        save(target.with_suffix(".npz"), genetic_mean=score, effects=means)
+        save(target.with_suffix(".npz"), genetic_mean=shares @ scores, genetic_means=scores, effects=np.einsum("s,sve->ve", shares, solutions))
         target.write_text(json.dumps(learned | {"commit": commit, "processor": contest.processor(), "cores": 1}))
 
     traits_of = {name: traits[name][:trained] for name in names}

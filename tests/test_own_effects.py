@@ -46,9 +46,10 @@ def test_effects_that_differ_are_found_and_equal_ones_are_not_invented():
         for method in ("unlinked_effects", "own_after_shared", "own_averaged", "own_effects"):
             means, learned = own_effects.fitted(method, design, grams, outcome, outcome.size - 1, "test")
             assert learned["converged"]
-            np.testing.assert_allclose(means @ combined.T, effects @ combined.T, atol=0.15)
             if method == "own_averaged":
                 averaged.append(learned["ratio"])
+                means = np.tensordot(learned["shares"], means, 1)
+            np.testing.assert_allclose(means @ combined.T, effects @ combined.T, atol=0.15)
         ratios.append(learned["ratio"])
     assert ratios[0] < 0.2 < ratios[1]
     assert averaged[0] < 0.2 < averaged[1]
