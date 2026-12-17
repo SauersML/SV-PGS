@@ -412,6 +412,11 @@ def column_squares(source: DualTileSource, models: DualModels, count: PassCount,
     return squares
 
 
+def whitened_regressions(array_module: Any, tile: DualTile, weighted_covariates: Any, factor: Any) -> Any:
+    """b_k = F'(C'W x_k) of a block's variants for every model (variants, models, covariates), from its W C side by side and its F."""
+    return array_module.einsum("vma,mab->vmb", tile.rmatmat(weighted_covariates).reshape(-1, *factor.shape[:2]), factor)
+
+
 def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Array | None]]) -> BlockWork:
     xp = source.array_module
     own_weights = [models.weights for models, _regressions in wanted]
@@ -421,9 +426,7 @@ def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Ar
     rounding = (source.sample_count + int(factor.shape[1])) * np.finfo(np.float64).eps
 
     def block(start: int, stop: int, tile: DualTile, shared: dict, _rows: dict) -> None:
-        factor = shared["factor"]
-        cross = tile.rmatmat(shared["weighted_covariates"]).reshape(stop - start, *factor.shape[:2])
-        whitened = xp.einsum("vma,mab->vmb", cross, factor)
+        whitened = whitened_regressions(xp, tile, shared["weighted_covariates"], shared["factor"])
         whole, spanned = tile.weighted_column_squares(shared["weights"]), xp.sum(whitened * whitened, axis=2)
         squares[start:stop] = to_host(xp.where(whole - spanned > rounding * whole, whole - spanned, 0.0))
         for (_models, regressions), own in zip(wanted, shares(whitened, own_weights), strict=True):
@@ -533,9 +536,9 @@ def certified_block_cg(
                 break
 
 
-def likelihood_bytes(sample_count: int, variant_count: int, regressed: int) -> int:
-    """What ``DualGaussian`` keeps for one model, with the records regressed on ``regressed`` covariates."""
-    return np.dtype(np.float64).itemsize * (len(_SAMPLE_ARRAYS) * sample_count + (1 + regressed) * variant_count)
+def likelihood_bytes(sample_count: int, variant_count: int) -> int:
+    """What ``DualGaussian`` keeps for one model on the host."""
+    return np.dtype(np.float64).itemsize * (len(_SAMPLE_ARRAYS) * sample_count + variant_count)
 
 
 class DualGaussian:
@@ -558,8 +561,7 @@ class DualGaussian:
             # Its own host arrays for its lifetime, charged to the shared ledger before they are formed (on a device the
             # ledger's allocator meters them): over the samples (``_SAMPLE_ARRAYS``), and the column squares.
             sample_count, model_count = np.shape(training)
-            regressed = int(np.shape(covariates)[1]) if sample_weights is None else 0
-            broker.reserve(HOST, model_count * likelihood_bytes(sample_count, source.variant_count, regressed), "the likelihood's arrays").release_with(self)
+            broker.reserve(HOST, model_count * likelihood_bytes(sample_count, source.variant_count), "the likelihood's arrays").release_with(self)
         self.source = source
         self.array_module = array_module
         self.training = array_module.asarray(training, dtype=array_module.float64)
@@ -576,9 +578,10 @@ class DualGaussian:
         if bool(array_module.any((self.sample_weights != 0.0) & (self.training == 0.0))) or bool(array_module.any(self.sample_weights < 0.0)):
             raise ValueError("sample weights must be non-negative and zero off a model's training rows.")
         unweighted = DualModels(self.sample_weights, array_module.zeros((source.variant_count, self.model_count)), self.covariates, array_module)
-        # A quantitative model's metric is this one for good, so its columns' regressions are held with it (variants x models x covariates,
-        # on the host), and their whitener.
-        self.unit_regressions = np.empty((source.variant_count, self.model_count, int(self.covariates.shape[1]))) if sample_weights is None else None
+        # A quantitative model's metric is this one for good, so its columns' regressions, which a card's sweeps read, are held with it (variants x
+        # models x covariates, on the host), and their whitener.
+        held = sample_weights is None and array_module is not np
+        self.unit_regressions = np.empty((source.variant_count, self.model_count, int(self.covariates.shape[1]))) if held else None
         self.unit_factor = unweighted.covariate_factor
         self.unit_squares = column_squares(source, unweighted, self.count, self.unit_regressions)
         self.metric_key: Any = None

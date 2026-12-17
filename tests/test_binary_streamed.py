@@ -191,6 +191,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         before = reads()
         columns = oracle._group_columns(0, first)
         assert reads() == before + 1
+        assert columns[1] is None, "the host holds no record's regressions on the covariates"
         single = DualModels(first.weights[:, None], np.zeros((gaussian.source.variant_count, 1)), gaussian.covariates, np)
         np.testing.assert_array_equal(columns[0], column_squares(gaussian.source, single, gaussian.count)[:, 0])
         before = reads()

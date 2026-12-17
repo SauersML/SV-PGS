@@ -41,7 +41,7 @@ from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, mixture_covariates, training_prevalence
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
-from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares
+from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares, whitened_regressions
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import row_sums
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
@@ -404,22 +404,29 @@ def _transposed_products(source: Any, wanted: list[Any]) -> BlockWork:
     return BlockWork(block=block, shared={"samples": samples}, answers=lambda: shares(back, wanted))
 
 
-def _variance_sums(source: Any, wanted: list[tuple[F64Array, F64Array, F64Array]]) -> BlockWork:
-    """For each (group variances V, the groups' regressions b, their means m): sum_g V_g x_g^2 (n), sum_g x_g V_g b_g' (n x k) and X m (n)."""
-    regressions = [own for _variances, own, _means in wanted]
-    width = sum(own.shape[1] for own in regressions)
+def _variance_sums(source: Any, wanted: list[tuple[F64Array, Any, Any, F64Array]]) -> BlockWork:
+    """For each (group variances V, weighted covariates W C, their whitener F, group means m), b_g = F'C'W x_g being a group's regression: sum_g V_g x_g^2 (n),
+    sum_g x_g V_g b_g' (n x k), I + sum_g V_g b_g b_g' (k x k) and X m (n). The b_g are formed a block at a time: over all records they would be
+    a fit's largest array."""
+    xp, weighted = source.array_module, [own for _variances, own, _factor, _means in wanted]
+    factor, width = xp.stack([own for _variances, _weighted, own, _means in wanted]), sum(own.shape[1] for own in weighted)
+    number_at = {start: number for number, (start, _stop) in enumerate(source.block_bounds)}
+    products = np.empty((len(number_at), *factor.shape))
 
-    def block(_start: int, _stop: int, tile: Any, _shared: dict, rows: dict, image: Any, squares: Any) -> None:
+    def block(start: int, _stop: int, tile: Any, shared: dict, rows: dict, image: Any, squares: Any) -> None:
+        regressions, scaled = whitened_regressions(xp, tile, shared["weighted"], shared["factor"]), []
         for number in range(len(wanted)):
-            squares[:, number] += tile.weighted_row_squares(rows["variances", number])
-        scaled = [rows["variances", number][:, None] * rows["regressions", number] for number in range(len(wanted))]
+            variances, own = rows["variances", number], regressions[:, number]
+            squares[:, number] += tile.weighted_row_squares(variances)
+            products[number_at[start], number] = to_host((own.T * variances) @ own)
+            scaled.append(variances[:, None] * own)
         means = [rows["means", number][:, None] for number in range(len(wanted))]
-        tile.accumulate_matmat(joined(source.array_module, [*scaled, *means]), image, 0.5 * _EPSILON)
+        tile.accumulate_matmat(joined(xp, [*scaled, *means]), image, 0.5 * _EPSILON)
 
     return BlockWork(
-        block=block, images=(width + len(wanted), len(wanted)),
-        rows={(name, number): own for number, request in enumerate(wanted) for name, own in zip(("variances", "regressions", "means"), request, strict=True)},
-        answers=lambda image, squares: list(zip(squares.T, shares(image, regressions), image[:, width:].T, strict=True)),
+        block=block, images=(width + len(wanted), len(wanted)), shared={"weighted": joined(xp, weighted), "factor": factor},
+        rows={(name, number): own for number, (variances, _weighted, _factor, means) in enumerate(wanted) for name, own in (("variances", variances), ("means", means))},
+        answers=lambda image, squares: list(zip(squares.T, shares(image, weighted), sum(products, np.eye(factor.shape[1])[None]), image[:, width:].T, strict=True)),
     )
 
 
@@ -495,12 +502,12 @@ _COMPONENT_MEMBER_ARRAYS = ("mean", "shift", "precision")
 _COMPONENT_SAMPLE_ARRAYS = ("predictor", "weights", "predictor mean", "predictor variance", "labels")
 
 
-def fit_bytes(members: int, samples: int, covariates: int, components: int) -> int:
+def fit_bytes(members: int, samples: int, components: int) -> int:
     """The host's bytes that a model's fit holds beside its ``working_bytes``: the main fixed point's oracle and a mode's,
-    each with its column squares, present and where a yes/no trait's step began, and regressions; the main one's kept states; the sweeps of one of them; and
+    each with its column squares, present and where a yes/no trait's step began; the main one's kept states; the sweeps of one of them; and
     ``components`` modes."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2 + covariates) + len(_KEPT_STATES) * state + covariates + len(_COMPONENT_MEMBER_ARRAYS) * components
+    per_member = 2 * (state + len(_ORACLE_MEMBER_ARRAYS) + 2) + len(_KEPT_STATES) * state + len(_COMPONENT_MEMBER_ARRAYS) * components
     per_sample = 2 * (1 + len(_ORACLE_SAMPLE_ARRAYS)) + len(_KEPT_STATES) + len(_COMPONENT_SAMPLE_ARRAYS) * components
     return swept_bytes(members, samples) + _FLOAT_BYTES * (per_member * members + per_sample * samples)
 
@@ -604,17 +611,17 @@ def _begun_in_pieces(source: Any, asked: list[tuple["_FullDataMeanField", dict[i
 _ORDER_STATES = ("where it began", "where it ended")
 
 
-def order_bytes(members: int, samples: int, covariates: int) -> int:
+def order_bytes(members: int, samples: int) -> int:
     """The host's bytes that each further order of a mode search takes, beside its ``working_bytes``, while it is solved beside others: its oracle, the
-    column squares where its step began and at the sites it moves to, the regressions there, its model's state as often as ``_ORDER_STATES`` says, and its sweeps."""
+    column squares where its step began and at the sites it moves to, its model's state as often as ``_ORDER_STATES`` says, and its sweeps."""
     state = len(_MODEL_STATE_ARRAYS) - 1
-    return state_bytes(samples, members, covariates) + swept_bytes(members, samples) + _FLOAT_BYTES * ((2 + covariates + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
+    return state_bytes(samples, members) + swept_bytes(members, samples) + _FLOAT_BYTES * ((2 + len(_ORDER_STATES) * state) * members + len(_ORDER_STATES) * samples)
 
 
-def state_bytes(sample_count: int, member_count: int, covariate_count: int) -> int:
+def state_bytes(sample_count: int, member_count: int) -> int:
     """What one model's state takes on the host for as long as its fit runs."""
     return _FLOAT_BYTES * (
-        (len(_MODEL_STATE_ARRAYS) - 1 + len(_ORACLE_MEMBER_ARRAYS) + covariate_count) * member_count + (1 + len(_ORACLE_SAMPLE_ARRAYS)) * sample_count
+        (len(_MODEL_STATE_ARRAYS) - 1 + len(_ORACLE_MEMBER_ARRAYS)) * member_count + (1 + len(_ORACLE_SAMPLE_ARRAYS)) * sample_count
     )
 
 
@@ -687,7 +694,7 @@ class _FullDataMeanField:
         self.training_counts = np.asarray(gaussian.training_counts, dtype=np.int64)
         self._broker = current_broker()
         if self._broker is not None:
-            lease = self._broker.reserve(HOST, model_count * state_bytes(self.sample_count, prior.variant_count, int(gaussian.covariates.shape[1])), "the mean-field oracle's state")
+            lease = self._broker.reserve(HOST, model_count * state_bytes(self.sample_count, prior.variant_count), "the mean-field oracle's state")
             lease.release_with(self)
         # A binary model's sites (``binary_likelihood``): its metric is W = diag(omega) at unit noise, known,
         # rebuilt whenever its sites move; a quantitative model's is its training mask, fixed, over the noise the sweeps
@@ -789,8 +796,8 @@ class _FullDataMeanField:
         return tuple(None if model_sites is None else model_sites.key for model_sites in self.sites)
 
     def _group_columns(self, model: int, model_sites: BernoulliSites | None) -> tuple[F64Array, F64Array, Any]:
-        """||xt_g||^2 per group in the model's metric, the groups' regressions on the covariates X'W C F, and F, F F' = (C'WC)^+: the
-        mask's from ``gaussian``'s construction, or a binary model's at its sites by one read (``dual_solve.column_squares``), held per sites for as long as anything holds those
+        """||xt_g||^2 per group in the model's metric, the groups' regressions on the covariates X'W C F where a card's sweeps read them (else None), and F,
+        F F' = (C'WC)^+: the mask's from ``gaussian``'s construction, or a binary model's at its sites by one read (``dual_solve.column_squares``), held per sites for as long as anything holds those
         sites: the oracle's current and cold-start sites, and every snapshot's (``_ModelState.sites``, by reference),
         each such entry a cache lease of the host's ledger (dropped when a mandatory lease needs its bytes).
 
@@ -799,16 +806,17 @@ class _FullDataMeanField:
         three products of the codes each (the weighted codes, their squares and the covariates' cross-products). The
         repository's public binary fit read them 68 times, 48 with them held."""
         if model_sites is None:
-            return self._training_squares[:, model], self.gaussian.unit_regressions[:, model], self.gaussian.unit_factor[model]
+            held = self.gaussian.unit_regressions
+            return self._training_squares[:, model], None if held is None else held[:, model], self.gaussian.unit_factor[model]
         key = model_sites.key
         entry = self._square_cache.get(key)
         if entry is not None:
             return entry[1]
         xp = self.gaussian.array_module
         single = DualModels(xp.asarray(model_sites.weights[:, None]), xp.zeros((self.gaussian.source.variant_count, 1)), self.gaussian.covariates, xp)
-        regressions = np.empty((self.gaussian.source.variant_count, 1, int(single.covariates.shape[1])))
+        regressions = None if xp is np else np.empty((self.gaussian.source.variant_count, 1, int(single.covariates.shape[1])))
         squares = np.asarray(to_host(column_squares(self.gaussian.source, single, self.gaussian.count, regressions)), dtype=np.float64)[:, 0]
-        columns = squares, regressions[:, 0], single.covariate_factor[0]
+        columns = squares, None if regressions is None else regressions[:, 0], single.covariate_factor[0]
         # A copy of the entries: the ledger may evict one (``evict``, under its own lock) while they are read.
         for stale, (sites, _values, lease) in list(self._square_cache.items()):
             if sites() is None:
@@ -823,7 +831,7 @@ class _FullDataMeanField:
             def evict() -> None:
                 cache.pop(key, None)
 
-            lease = self._broker.admit(HOST, int(squares.nbytes + regressions.nbytes), "a binary model's column squares at sites held", evict)
+            lease = self._broker.admit(HOST, squares.nbytes + (0 if regressions is None else regressions.nbytes), "a binary model's column squares at sites held", evict)
             if lease is None:
                 return columns
             lease.release_with(self)
@@ -901,18 +909,14 @@ class _FullDataMeanField:
             Var eta_i = sum_g V_g (x_ig - U_i b_g)^2 + |U_i|^2
                       = sum_g V_g x_ig^2 - 2 U_i (sum_g x_ig V_g b_g) + U_i (I + sum_g V_g b_g b_g') U_i'.
 
-        One read of the store, whose products are as narrow as the covariates; the b_g are the column squares' read's
-        (``_group_columns``)."""
+        One read of the store, whose products are as narrow as the covariates (``_variance_sums``)."""
         rows, sites = self.training[:, model] > 0.0, self.sites[model]
         assert sites is not None
         xp = self.gaussian.array_module
-        held, factor = self.regressions[model]
+        factor, weighted = self.regressions[model][1], self.models.weights[:, model : model + 1] * self.models.covariates
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
         variances = np.bincount(self.ties.group, weights=self.variance[:, model], minlength=self.ties.group_count)
-        moment = np.eye(held.shape[1])
-        for start, stop in self.gaussian.source.block_bounds:
-            moment += (held[start:stop].T * variances[start:stop]) @ held[start:stop]
-        squares, image, fitted = self.gaussian.source.together(_variance_sums, (variances, held, self._group_values(self.mean[:, model])))
+        squares, image, moment, fitted = self.gaussian.source.together(_variance_sums, (variances, weighted, factor, self._group_values(self.mean[:, model])))
         self.gaussian.count.note(1, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1

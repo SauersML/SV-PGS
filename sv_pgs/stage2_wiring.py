@@ -350,12 +350,12 @@ def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> Genot
     )
 
 
-def fit_places(share: int, fits: int, orders: int, members: int, samples: int, covariates: int) -> tuple[int, int, int]:
+def fit_places(share: int, fits: int, orders: int, members: int, samples: int) -> tuple[int, int, int]:
     """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time) of ``fits`` models in ``share`` bytes
     of the host. A model has its equal part of them for what it holds (``fit_bytes``), its further orders (``order_bytes``) and its work: the
     first two take no more than half of it, and the work gets the rest, never less than a piece of its sums where the share has one."""
-    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, covariates, 2 + orders))
-    further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
+    held = max(HOST_PIECE_BYTES, fit_bytes(members, samples, 2 + orders))
+    further = max(HOST_PIECE_BYTES, order_bytes(members, samples))
     seats = max(1, min(fits, share // (2 * held)))
     part = share // seats
     beside = max(1, min(orders, 1 + (part // 2 - held) // further))
@@ -388,15 +388,15 @@ and in no other: the facts hold no source code, so a restarted fit would go on f
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 
-def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, covariates: int, binary: bool, on_host: bool) -> None:
+def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, on_host: bool) -> None:
     """MemoryError, before the fit begins, where the host can't hold what one model's fit of all the candidates takes at the least: the
     genotypes, the fit's state and, ``on_host``, the likelihood's arrays and the correlations within pieces of records, else the two blocks being uploaded."""
     broker = current_broker()
     if broker is None:
         return
     people, records, free = columns.shape[0], candidates.shape[0], broker.reclaimable(HOST)
-    working = likelihood_bytes(people, records, 0 if binary else covariates) + table_bytes(records) if on_host else 2 * people * min(records, BLOCK_RECORDS)
-    beside = state_bytes(people, records, covariates) + working
+    working = likelihood_bytes(people, records) + table_bytes(records) if on_host else 2 * people * min(records, BLOCK_RECORDS)
+    beside = state_bytes(people, records) + working
     # Some records at a time are read as bytes, also those that say how small all become.
     needed = beside + read_together(store, records) * store.n_samples
     if needed <= free:
@@ -518,7 +518,7 @@ def _fit_group(
     candidates = stage0_candidates(store, training_columns, log_reliability)
     if candidates.shape[0] == 0:
         return without_genetic_column("no store record carries signal on these training rows")
-    _require_memory(store, candidates, training_columns, covariates.shape[1], binary, budget.device_kind == "cpu")
+    _require_memory(store, candidates, training_columns, budget.device_kind == "cpu")
     count = len(genetic)
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
@@ -566,7 +566,7 @@ def _fit_group(
     seats, room, orders_beside = 1, share, 1
     if source.array_module is np:
         orders = draw_count if mode_orders is None else mode_orders
-        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count, covariates.shape[1])
+        seats, room, orders_beside = fit_places(share, len(missing), orders, member_rows.shape[0], statistics.sample_count)
 
     def fitted(column: int, source: DualTileSource) -> _ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
