@@ -4,6 +4,8 @@
 
 HOME holds a cohort of ``benchmarks.simulate`` (HOME/cohort) and its store (HOME/store, written where it isn't there). The trait is new: CAUSAL
 records among the ones fitted, by the simulator's rule, or everybody's where CAUSAL is 0. The fit has every EVERY-th stretch of 2,000 neighbouring records.
+To see what more records do to one and the same trait, ``--among E --within N`` draws the causal ones from every E-th stretch of the first N records,
+whatever the fit has, ``--first N`` fits none beyond the first N, and ``--count`` leaves out the scores.
 
 The fit is the package's own; it is only watched. For each sweep and each cell of 256 neighbouring records OUT keeps what the sweep gained there,
 sum (change of the mean)^2 / (2 variance), in nats. For each form of the curvature it keeps the cell's part of the form's diagonal. Of the search
@@ -49,7 +51,7 @@ def by_cell(values: np.ndarray) -> np.ndarray:
     return np.add.reduceat(values, np.arange(0, values.shape[0], CELL))
 
 
-def watch(route: str | None, cap: int | None, every: int, orders: int | None) -> None:
+def watch(route: str | None, cap: int | None, every: int, orders: int | None, first: int | None = None) -> None:
     """Hooks into the fit that read and change nothing, but for the route, the widest LD block, the records and the number of orders asked for."""
     from sv_pgs import fit_model, full_data_fit, stage2_wiring
 
@@ -144,7 +146,27 @@ def watch(route: str | None, cap: int | None, every: int, orders: int | None) ->
         whole = fit_model.fit_models
         fit_model.fit_models = lambda *given, **named: whole(*given, **(named | {"mode_orders": orders}))
     candidates = stage2_wiring.stage0_candidates
-    stage2_wiring.stage0_candidates = lambda *given: (lambda rows: rows[np.isin(rows, stretches(int(rows[-1]) + 1, every))])(candidates(*given))
+    stage2_wiring.stage0_candidates = lambda *given: (lambda rows: rows[np.isin(rows, stretches(min(int(rows[-1]) + 1, first or int(rows[-1]) + 1), every))])(candidates(*given))
+
+
+class Orders:
+    """The codes of a cohort whose chromosomes are one cohort's records, each with the people in another order (``orders.npz``): read from that cohort."""
+
+    def __init__(self, folder: Path) -> None:
+        kept = np.load(folder / "orders.npz")
+        self.codes, self.orders = np.load(str(kept["codes"]), mmap_mode="r"), kept["orders"]
+        self.shape = (self.orders.shape[0] * self.codes.shape[0], self.codes.shape[1])
+
+    def __getitem__(self, rows: np.ndarray) -> np.ndarray:
+        copy, row = np.divmod(np.asarray(rows), self.codes.shape[0])
+        out = np.empty((copy.size, self.shape[1]), dtype=self.codes.dtype)
+        for one in np.unique(copy):
+            out[copy == one] = np.take(self.codes[row[copy == one]], self.orders[one], axis=1)
+        return out
+
+
+def codes_of(home: Path) -> np.ndarray | Orders:
+    return Orders(home / "cohort") if (home / "cohort" / "orders.npz").exists() else np.load(home / "cohort" / "codes.npy", mmap_mode="r")
 
 
 def stretches(records: int, every: int) -> np.ndarray:
@@ -154,7 +176,7 @@ def stretches(records: int, every: int) -> np.ndarray:
 def trait_of(home: Path, rows: np.ndarray, causal: int, heritability: float, cases: float | None, seed: int) -> dict[str, np.ndarray]:
     """The trait of everybody: ``causal`` of the records ``rows`` by the simulator's rule, or all of them with equal weight."""
     records, side = np.load(home / "cohort" / "records.npz"), np.load(home / "cohort" / "people.npz")["covariates"]
-    codes, rng = np.load(home / "cohort" / "codes.npy", mmap_mode="r"), np.random.default_rng([seed, causal])
+    codes, rng = codes_of(home), np.random.default_rng([seed, causal])
     kind, frequency = records["kind"][rows], records["frequency"][rows]
     weight = simulate.CAUSAL_WEIGHT[kind] * np.where(records["in_exon"][rows], 5.0, 1.0)
     chosen = np.sort(rng.choice(rows.size, causal, replace=False, p=weight / weight.sum())) if causal else np.arange(rows.size)
@@ -224,13 +246,13 @@ def joined(cuts: np.ndarray, narrowest: int) -> np.ndarray:
     return np.array([*held, int(cuts[-1])])
 
 
-def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, np.ndarray], binary: bool) -> list[dict]:
+def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, np.ndarray], binary: bool, count_only: bool) -> list[dict]:
     """The cells in which the orders end apart, and the accuracy of the ways to average over them."""
     from sv_pgs.mean_field import law_moments, node_terms
     from sv_pgs.scale_mixture_ep import class_log_density, log_scale
 
     rows, prior, place = kept["rows"], kept["prior"], kept["hyperparameters"]
-    codes, side = np.load(home / "cohort" / "codes.npy", mmap_mode="r"), np.load(home / "cohort" / "people.npz")["covariates"]
+    codes, side = codes_of(home), np.load(home / "cohort" / "people.npz")["covariates"]
     basis = np.linalg.qr(np.column_stack([np.ones(training.size), side[training]]))[0]
     grid, density, scales = np.asarray(prior.log_variance_grid, dtype=np.float64), np.ascontiguousarray(class_log_density(prior, place.coefficients)), log_scale(prior, place.coefficients)
     main, count = solutions[0], len(solutions)
@@ -257,11 +279,12 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
 
     cells = -(-rows.size // CELL)
     own, lengths, explained = np.zeros(training.size), np.zeros((cells, count)), np.zeros(cells)
-    base_score, engine_score, sounded = np.zeros(test.size), np.zeros(test.size), np.empty((SOUNDED, rows.size), dtype=np.float32)
+    base_score, engine_score, sounded = np.zeros(test.size), np.zeros(test.size), np.empty((SOUNDED, 0 if count_only else rows.size), dtype=np.float32)
     for cell in range(cells):
         chosen = slice(cell * CELL, min((cell + 1) * CELL, rows.size))
         known, new = columns(chosen)
-        sounded[:, chosen] = known[:, :SOUNDED].T
+        if not count_only:
+            sounded[:, chosen] = known[:, :SOUNDED].T
         image, part = (known.T @ moves[chosen]) ** 2, known.T @ main["mean"][chosen]
         lengths[cell] = image.sum(axis=0) / noise if binary_weights is None else binary_weights @ image
         explained[cell], own = float(part @ part), own + part
@@ -283,7 +306,7 @@ def modes(home: Path, training: np.ndarray, test: np.ndarray, trait: dict[str, n
                 **({} if reference is None else {"off": round(float((cleaned - reference).std() / spread), 4)}), **more}
 
     answer += [judged("main", 0, base_score), judged("package", count - 2, engine_score)]
-    if binary:
+    if binary or count_only:
         return answer
     residual = trait["trait"][training] - trait["trait"][training].mean()
     residual = residual - basis @ (basis.T @ residual) - own
@@ -357,7 +380,11 @@ def main() -> None:
     parser.add_argument("out", type=Path)
     parser.add_argument("--people", type=int, required=True)
     parser.add_argument("--every", type=int, default=1)
+    parser.add_argument("--first", type=int)
     parser.add_argument("--causal", type=int, required=True)
+    parser.add_argument("--among", type=int)
+    parser.add_argument("--within", type=int)
+    parser.add_argument("--count", action="store_true")
     parser.add_argument("--heritability", type=float, required=True)
     parser.add_argument("--cases", type=float)
     parser.add_argument("--route", choices=tuple(run_commit.PASS_COSTS))
@@ -373,7 +400,8 @@ def main() -> None:
     people = np.load(given.home / "cohort" / "people.npz")
     training, test = np.flatnonzero(people["training"])[: given.people], np.flatnonzero(~people["training"])
     records = int(np.load(given.home / "cohort" / "records.npz")["position"].size)
-    trait = trait_of(given.home, stretches(records, given.every), given.causal, given.heritability, given.cases, given.seed)
+    first = min(records, given.first or records)
+    trait = trait_of(given.home, stretches(min(first, given.within or first), given.among or given.every), given.causal, given.heritability, given.cases, given.seed)
     kind = "quantitative" if given.cases is None else "binary"
     side = people["covariates"][training]
     np.savez(
@@ -381,10 +409,10 @@ def main() -> None:
         covariate_columns=np.ones((1, side.shape[1]), dtype=bool), targets=trait["trait"][training][:, None], training=np.ones((training.size, 1), dtype=bool), model_names=np.array([kind]),
         trait_types=np.array([kind]),
     )
-    watch(given.route, given.cap, given.every, given.orders)
+    watch(given.route, given.cap, given.every, given.orders, given.first)
     begun = time.time()
     failed = command(["fit", str(given.home / "store"), str(given.out / "cohort.npz"), str(given.out / "model")])
-    setting = {"people": given.people, "causal": given.causal, "heritability": given.heritability, "cases": given.cases, "route": given.route, "seed": given.seed, "fit_seconds": round(time.time() - begun)}
+    setting = {"people": given.people, "every": given.every, "first": given.first, "causal": given.causal, "heritability": given.heritability, "cases": given.cases, "route": given.route, "seed": given.seed, "fit_seconds": round(time.time() - begun)}
     print("FIT", json.dumps(setting | {"failed": failed}), flush=True)
     if not sweeps or "average" not in kept:
         sys.exit(failed or 1)
@@ -393,7 +421,7 @@ def main() -> None:
     (given.out / "main.pickle").write_bytes(pickle.dumps({"mean": solutions[0]["mean"], "noise": solutions[0]["noise"]}))
     np.savez_compressed(given.out / "solutions.npz", means=np.stack([solution["mean"] for solution in solutions]).astype(np.float32), rows=kept["rows"], causal=trait["causal"], average=kept["average"])
     with threadpool_limits(int(os.environ.get("NUMBA_NUM_THREADS", "1"))):
-        for line in modes(given.home, training, test, trait, given.cases is not None):
+        for line in modes(given.home, training, test, trait, given.cases is not None, given.count):
             print("MODES", json.dumps(setting | line), flush=True)
 
 
