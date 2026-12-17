@@ -26,8 +26,13 @@ effect is counted in: "trait", "liability" or "log odds". Not required: ``label`
 The traits (``TRAITS``). A record acts with probability p_j, its effect is then N(0, v_j), and p_j v_j is a product of factors: ``SV_FACTOR`` for a
 structural variant (the median over 105 traits of Nguyen et al. 2026, a preprint), the genotype's variance to the power -.38 (Schoech et al. 2019), and
 one for each annotation of ``USEFUL``. The square root of a factor raises p_j and the other root v_j; frequency is in v_j alone. The annotations of
-``USELESS`` have no factor, though two of them go along with exons. One record in ``ONE_IN`` acts on average. ``quantitative`` is the source's own trait
-with the law of ``simulate.causal_effects``. Draws from ``FINAL`` on are for the last comparison: ``cohort`` doesn't make them unless asked.
+``USELESS`` have no factor, though two of them go along with exons. One record in 100 acts on average, 1,000 in the 35 megabases of the full cohort.
+
+That is more than in real traits. ``published``, ``faint`` and ``disease`` have the numbers of acting records found for a measured trait (11,800 in a
+genome, 140 here) and a disease (5,300, so 65), a frequency power of -.5, and factors that raise p_j alone, because enrichment is mostly in how many
+records act (O'Connor et al. 2019). ``faint`` also has the heritability of such a stretch when a genome's is .5; the other two are eight times as strong.
+``quantitative`` is the source's own trait with the law of ``simulate.causal_effects``. Draws from ``FINAL`` on are for the last comparison: ``cohort``
+doesn't make them unless asked.
 """
 from __future__ import annotations
 
@@ -50,13 +55,12 @@ from scipy.stats import norm
 from benchmarks import simulate
 from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.gibbs import SWAP_CORRELATION, _sweeps, _tables
-from benchmarks.prior_study.tagging import products
 from benchmarks.simulate import CODES_PER_ALLELE
 
 SEED = 20261217
 STRUCTURAL = 4
 """The first structural class of ``simulate.CLASSES``."""
-SV_FACTOR, FREQUENCY_POWER, ONE_IN = 9.0, -0.38, 100
+SV_FACTOR = 9.0
 USEFUL = {"in_exon": 7.0, "conserved": 13.0, "activity": 2.0}
 """The factor of a record that has it; of ``activity``, a number, the factor per standard deviation."""
 USELESS = ("in_gene", "log_tss_distance", "noise_smooth", "noise_normal", "noise_common", "noise_rare")
@@ -64,8 +68,14 @@ CONSERVED, COMMON, RARE = 0.026, 0.2, 0.01
 """The share of records that have each of the drawn yes/no annotations."""
 REACH = 50_000
 """The distance in base pairs over which a smooth annotation's correlation falls to 1/e."""
-TRAITS = {"measured": (0.05, None, 4), "weak": (0.01, None, 2), "cases5": (0.05, 0.05, 2), "cases1": (0.05, 0.01, 2), "nothing": (0.0, None, 1), "nothing5": (0.0, 0.05, 1)}
-"""Expected heritability beyond the covariates (on the liability scale for a disease), the share of cases, and how many draws."""
+DENSE, PUBLISHED, DISEASE = (1 / 100, 0.5, -0.38), (140 / 100_000, 1.0, -0.5), (65 / 100_000, 1.0, -0.5)
+"""The mean chance to act, the share of a factor's logarithm that raises the chance (the rest is in the effect's variance), and the frequency power."""
+TRAITS = {
+    "measured": (0.05, None, 4, DENSE), "weak": (0.01, None, 2, DENSE), "cases5": (0.05, 0.05, 2, DENSE), "cases1": (0.05, 0.01, 2, DENSE), "nothing": (0.0, None, 1, DENSE),
+    "nothing5": (0.0, 0.05, 1, DENSE), "published": (0.05, None, 2, PUBLISHED), "faint": (0.006, None, 2, PUBLISHED), "disease": (0.05, 0.05, 2, DISEASE),
+}
+"""Expected heritability beyond the covariates (on the liability scale for a disease), the share of cases, how many draws, and the law's form. New ones
+go to the end: a trait's draws depend on its place."""
 FINAL = 100
 NAMES = ("frequency", "SV", *USEFUL, *USELESS)
 ROUNDING = 1e-5
@@ -116,13 +126,15 @@ def spreads(codes: np.ndarray, covariates: np.ndarray) -> tuple[np.ndarray, np.n
     return np.concatenate(plain), np.concatenate(left)
 
 
-def true_parts(records: dict[str, np.ndarray], spread: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Every record's chance to act, and its effect's variance if it does as a size times a function of frequency, before the trait's scale."""
+def true_parts(records: dict[str, np.ndarray], spread: np.ndarray, form: tuple[float, float, float]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Every record's chance to act, and its effect's variance if it does as a size times a function of frequency, before the trait's scale. Where the
+    chance would pass 1, the size takes the rest of the factor."""
     factor = np.where(records["kind"] >= STRUCTURAL, SV_FACTOR, 1.0)
     for name, strength in USEFUL.items():
         factor = factor * strength ** records[name].astype(np.float64)
-    root = np.sqrt(factor)
-    return np.minimum(root * root.size / ONE_IN / root.sum(), 1.0), root, np.maximum(spread, 1e-12) ** FREQUENCY_POWER
+    acting, share, power = form
+    chance = np.minimum(factor**share * (acting / np.mean(factor**share)), 1.0)
+    return chance, factor / chance, np.maximum(spread, 1e-12) ** power
 
 
 def simplified(records: dict[str, np.ndarray], parts: tuple[np.ndarray, np.ndarray, np.ndarray], known: str) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -163,8 +175,6 @@ def cohort(source: Path, out: Path, people: int | None, count: int | None, final
         codes = np.asarray(codes)
     records = annotated(records, np.random.default_rng([SEED, 0]))
     spread, left = spreads(codes, crowd["covariates"])
-    parts = true_parts(records, spread)
-    laws = {"true": parts, "no annotation": simplified(records, parts, "no annotation"), "one law": simplified(records, parts, "one law")}
     np.savez(out / "records.npz", **records)
     np.savez(out / "people.npz", **crowd)
     np.savez(out / "spreads.npz", spread=spread, left=left)
@@ -176,7 +186,9 @@ def cohort(source: Path, out: Path, people: int | None, count: int | None, final
             value += effects[acting[piece]] @ (codes[acting[piece]].astype(np.float32) / CODES_PER_ALLELE)
         return value - value.mean()
 
-    for index, (kind, (heritability, cases, draws)) in enumerate(TRAITS.items()):
+    for index, (kind, (heritability, cases, draws, form)) in enumerate(TRAITS.items()):
+        parts = true_parts(records, spread, form)
+        laws = {"true": parts, "no annotation": simplified(records, parts, "no annotation"), "one law": simplified(records, parts, "one law")}
         for seed in range(FINAL, FINAL + draws) if final else range(draws):
             rng, name = np.random.default_rng([SEED, 1, index, seed]), f"{kind}_{seed}"
             for label, (chance, size, by_frequency) in laws.items():
@@ -210,9 +222,29 @@ def shared(folder: Path) -> None:
     people, traits, began = np.load(folder / "people.npz"), np.load(folder / "traits.npz"), time.perf_counter()
     training = np.flatnonzero(people["training"])
     names = [name for name in traits.files if not name.startswith(("genetic_", "slope_"))]
-    codes = np.take(np.load(folder / "codes.npy"), training, axis=1)
-    covariates = np.column_stack([np.ones(training.size), people["covariates"][training]])
-    gram, scores = products(codes, np.array([traits[name][training] for name in names]), covariates, np.float32, ROUNDING)
+    codes = np.take(np.load(folder / "codes.npy", mmap_mode="r"), training, axis=1)
+    root = np.linalg.qr(np.column_stack([np.ones(training.size), people["covariates"][training]]))[0]
+    values = np.column_stack([traits[name][training] for name in names]).astype(np.float64)
+    # Whole numbers near zero, so that single precision loses little; the covariates take the shift off again.
+    shift = np.rint(np.concatenate([codes[piece].mean(axis=1) for piece in pieces(len(codes))])).astype(np.float32)[:, None]
+    share, scores, own = [], [], []
+    for piece in pieces(len(codes)):
+        part = codes[piece].astype(np.float64) - shift[piece]
+        share.append(part @ root)
+        scores.append(part @ values)
+        own.append(np.square(part).sum(axis=1))
+    share, own = np.concatenate(share), np.concatenate(own)
+    scores = np.concatenate(scores) - share @ (root.T @ values)
+    gram, large = np.empty((len(codes), len(codes)), dtype=np.float32), list(pieces(len(codes), 8192))
+    for index, rows in enumerate(large):
+        left = codes[rows].astype(np.float32) - shift[rows]
+        for columns in large[index:]:
+            block = left @ (codes[columns].astype(np.float32) - shift[columns]).T - share[rows] @ share[columns].T
+            gram[rows, columns] = block
+            gram[columns, rows] = block.T
+        print(f"products of {rows.stop} records", flush=True)
+    constant = np.diag(gram) <= ROUNDING * own
+    gram[constant] = gram[:, constant] = scores[constant] = 0.0
     np.save(folder / "unfinished.npy", gram)
     np.savez(folder / "scores.npz", **{name: scores[:, index] for index, name in enumerate(names)})
     os.replace(folder / "unfinished.npy", folder / "gram.npy")
