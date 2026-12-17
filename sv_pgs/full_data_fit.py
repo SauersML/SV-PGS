@@ -243,14 +243,17 @@ class FitCertificate:
     outer_history: tuple[tuple[float, ...], ...]
     refreshes: int
     passes: int
-    # Per model, the outer loop's own stopping criterion (``OuterFit.certified``) in the last stage of the fit: its
-    # remaining gain is within the tolerance and its certifying step's prediction move within its own.
+    # Per model: ``prior_settled``, whether the search of the prior met the outer loop's own stopping criterion
+    # (``OuterFit.certified``) in the last stage of the fit: its remaining gain is within the tolerance and its certifying
+    # step's prediction move within its own; and ``outer_criterion_met``, whether it did and left no penalty weight untried
+    # (``never_tried``), of whose gain that criterion knows nothing.
     #
     # This is NOT certification of the fit, and nothing may report it as such. ``OuterFit.fixed_point_term_measured``
     # is False for every fit this package can produce, so the outer steps' decisions charge the fixed points' own
     # error along them as zero (the oracles' perturbation probes are not wired yet); its docstring says a
     # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
     # has to know that rule to avoid overclaiming.
+    prior_settled: BoolArray
     outer_criterion_met: BoolArray
     # The certificate's binding to the state the fit returns (``fit_empirical_bayes``). ``restored_best``: the model's
     # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
@@ -267,7 +270,7 @@ class FitCertificate:
     mixture_components: I64Array
     mixture_settled: BoolArray
     state_digest: np.ndarray
-    # What a met criterion does not say, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
+    # What stands beside the criterion, per model (``scale_mixture_ep.Course``): how many stages of the fit ended without
     # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
     # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
     # that nothing says what they would gain, and their names; how many stand there after their release was taken back;
@@ -1792,8 +1795,10 @@ def _searched_fit(
     """The fit of the empirical Bayes ``fits`` at ``fixed_points`` with its mode ``mixture``."""
     blocks = fixed_points.prior.smoothing_blocks
     infinite = [{block.name for block, weight in zip(blocks, fitted.log_smoothing) if weight == np.inf} for fitted in hyperparameters]
+    untried = [sorted(names - course.tried) for names, course in zip(infinite, courses)]
     model_count = gaussian.model_count
     unresolved = unresolved + mixture.unresolved
+    settled = np.array([fit.certified for fit in fits], dtype=bool) & (unresolved == 0)
     # The residual variance of the mixture: each component's own at its weight, as its mean and draws are.
     noise = np.sum(mixture.weights * np.array(mixture.component_noises), axis=0)
     covariate_coefficients = np.column_stack([fixed_points.covariate_coefficients(model, mixture.mean[:, model]) for model in range(model_count)])
@@ -1839,7 +1844,8 @@ def _searched_fit(
             outer_history=tuple(fit.history for fit in fits),
             refreshes=fixed_points.refreshes,
             passes=fixed_points.passes,
-            outer_criterion_met=np.array([fit.certified for fit in fits], dtype=bool) & (unresolved == 0),
+            prior_settled=settled,
+            outer_criterion_met=settled & np.array([not names for names in untried]),
             restored_best=fixed_points.restored,
             budget_unresolved=unresolved,
             mixture_components=mixture.counts,
@@ -1847,8 +1853,8 @@ def _searched_fit(
             state_digest=digests,
             open_stages=np.array([len(course.open) for course in courses], dtype=np.int64),
             penalty_weights=np.full(model_count, len(blocks), dtype=np.int64),
-            never_tried=np.array([len(names - course.tried) for names, course in zip(infinite, courses)], dtype=np.int64),
-            untried_weights=np.array([", ".join(sorted(names - course.tried)) for names, course in zip(infinite, courses)]),
+            never_tried=np.array([len(names) for names in untried], dtype=np.int64),
+            untried_weights=np.array([", ".join(names) for names in untried]),
             refused_releases=np.array([len(names & course.refused) for names, course in zip(infinite, courses)], dtype=np.int64),
             fell=np.array([course.fell for course in courses], dtype=np.float64),
         ),

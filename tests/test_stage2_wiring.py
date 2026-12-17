@@ -794,11 +794,12 @@ def test_a_refit_without_room_fails_the_trait(tmp_path: Path, monkeypatch: pytes
     assert "no room (stub)" in reason and not fitted.scoring[0].store_rows.size
 
 
-@pytest.mark.parametrize("gives_up", [None, 0, 1])
-def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None) -> None:
+@pytest.mark.parametrize(("gives_up", "tries"), [(None, False), (0, False), (1, False), (None, True)])
+def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None, tries: bool) -> None:
     """The prior without annotations, then with them, then that one on a finer lattice. Whichever stage gives up, the next
-    ones certify and the model is converged; its certificate counts the stage and its reasons name it. The densities alone are
-    searched again, from a start of their own, and where that gives up too it is one stage that did."""
+    ones settle; the certificate counts the stage and its reasons name it. The densities alone are searched again, from a
+    start of their own, and where that gives up too it is one stage that did. The model is converged only where the last
+    stage ``tries`` every weight: one it left untried could gain anything."""
     store, covariate, targets, training = _one_trait(tmp_path / "store")
     stages: list[tuple[bool, int]] = []
     tried: list[int] = []
@@ -813,6 +814,8 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
         if densities:
             courses[0].tried.add(prior.smoothing_blocks[0].name)
         tried.append(len(courses[0].tried))
+        if tries:
+            courses[0].tried.update(block.name for block in prior.smoothing_blocks)
         stages.append((bool(prior.annotation_groups), prior.grid_size))
         return [
             dataclasses.replace(fit, certified=met, remaining_gain=0.0, prediction_move=0.0, fell=fell, refusal="" if met else f"model {model}: it stood still")
@@ -824,10 +827,13 @@ def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path
     fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
     assert stages == [(False, stages[0][1])] * (1 + again) + [(True, stages[0][1]), (True, 2 * stages[0][1])]
     certificate = fitted.certificate
-    assert certificate.outer_criterion_met[0] and certificate.open_stages[0] == (gives_up is not None)
+    assert certificate.prior_settled[0] and certificate.outer_criterion_met[0] == tries and certificate.open_stages[0] == (gives_up is not None)
+    if tries:
+        assert certificate.never_tried[0] == 0 and certificate.untried_weights[0] == ""
+        return
     # The stage with annotations keeps what the densities' search tried, once; on another lattice every weight is a new one.
     assert tried == [1] * (1 + again) + [1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
-    # The verdict on the saved model names them, though it converged.
+    # The verdict on the saved model names them.
     assert "pooled roughness" in certificate.untried_weights[0].split(", ") and len(certificate.untried_weights[0].split(", ")) == certificate.never_tried[0]
     parts = fit_model.certificate_parts(certificate, 1)
     assert any(note.endswith(f"never tried: {certificate.untried_weights[0]}") for note in ending_notes(parts.terms, 0))
