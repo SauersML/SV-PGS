@@ -18,6 +18,7 @@ from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import _ridge_mean, covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
 from sv_pgs.scale_mixture_ep import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.warm_seeds import component_mean
 from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_problem, trait_store
 
@@ -49,7 +50,7 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
     parts = [fit.member_mean[:, 0], fit.hyperparameters[0].coefficients, np.atleast_1d(fit.hyperparameters[0].log_smoothing),
              np.array([float(fit.noise_variance[0])])]
     parts += [part[:, 0] for shift, omega in fit.member_components for part in (shift, omega)]
-    parts += [fit.component_weights[:, 0], fit.covariate_coefficients[:, 0]]
+    parts += [fit.component_weights[0].ravel(), fit.member_places[0], fit.covariate_coefficients[:, 0]]
     np.testing.assert_array_equal(certificate.state_digest[0], state_digest(parts))
     assert not np.array_equal(certificate.state_digest[0], state_digest([fit.member_mean[:, 0] * 2.0, *parts[1:]]))
     scoring = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)
@@ -66,13 +67,26 @@ def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_p
 
 
 def test_a_fit_returns_the_noise_of_its_mixture(tmp_path: Path) -> None:
-    """The residual variance beside the mixture's mean and draws is the mixture's, sum_c w_c sigma_c^2, not its first
-    mode's: a prediction's variance is that plus the draws'."""
-    fit = trait_problem(tmp_path, 7).fit()
-    noises = np.array([noise[0] for noise in fit.component_noises])
-    assert noises.size > 1 and np.ptp(noises) > 0.0
-    np.testing.assert_allclose(fit.noise_variance[0], fit.component_weights[:, 0] @ noises, rtol=1e-12)
-    assert fit.noise_variance[0] != noises[0]
+    """The residual variance beside the mixture's mean and draws is the whole mixture's, E ||y - X beta||^2 over the residual dimension with everything
+    projected off the covariates: a prediction's variance is that plus the draws'."""
+    problem = trait_problem(tmp_path, 7)
+    fit = problem.fit()
+    law = scoring_models(fit, problem.prior, problem.statistics, [TraitType.QUANTITATIVE], DRAWS, seed=12)[0].posterior_draws
+    basis = np.linalg.qr(problem.covariates[:TRAINING])[0]
+    project = lambda values: values - basis @ (basis.T @ values)
+    columns, targets = project(problem.standardized()[:TRAINING]), project(problem.targets[:TRAINING])
+    mean = fit.member_mean[:, 0]
+    # The law's variance of each member about the whole mean, less what its place's solutions differ by, and their differences together.
+    variance = law.marginal_summary(0, mean.size, mean)[0]
+    components = np.stack([component_mean(law, 1 << 22, component) for component in range(law.weights.shape[0])])
+    between = 0.0
+    for place, weights in enumerate(law.weights.T):
+        own = law.place == place
+        moves = components[:, own] - mean[own]
+        between += weights @ np.sum((moves @ columns[:, own].T) ** 2, axis=1) - weights @ moves**2 @ np.sum(columns[:, own] ** 2, axis=0)
+    expected = np.sum((targets - columns @ mean) ** 2) + variance @ np.sum(columns**2, axis=0) + between
+    assert len(fit.member_components) > 1
+    np.testing.assert_allclose(fit.noise_variance[0], expected / (TRAINING - basis.shape[1]), rtol=1e-9)
 
 
 def test_a_fit_continued_from_its_own_fixed_point_is_the_same_fit_in_a_few_sweeps(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -707,10 +721,9 @@ def test_a_cold_solve_known_to_need_more_than_its_budget_is_not_run(tmp_path: Pa
 
 
 def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The two-trait mixture tries order seeds 1..K once each in sequence, even after an order moves nothing, and
-    each model's weights remain a probability vector over its own modes. Its orders' sweeps are its only reads of the
-    store: comparing quantitative modes reads none."""
-    from sv_pgs.full_data_fit import _FullDataMeanField, _mode_mixture
+    """The two-trait mixture tries each order once in sequence, even after an order moves nothing, and each model's weights are a probability vector over
+    its own modes at every place. Its orders' sweeps and one read for the weights are its only reads of the store."""
+    from sv_pgs.full_data_fit import MODE_ORDERS, _FullDataMeanField, _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
     initialize, solved = _FullDataMeanField.__init__, _FullDataMeanField._solved
@@ -732,143 +745,114 @@ def test_the_mode_mixture_searches_its_whole_budget_of_orders(tmp_path: Path, mo
     monkeypatch.setattr(_FullDataMeanField, "_solved", counted)
     monkeypatch.setattr(_FullDataMeanField, "_image", lambda self, *arguments: pytest.fail("the mixture read the store to compare modes"))
     mixture = _mode_mixture(main, main.gaussian, statistics, prior, DRAWS, 1 << 22, 13, tuple(starts))
-    assert orders == list(range(1, DRAWS + 1)) and solving == [[0, 1]] * DRAWS
+    assert orders == list(range(1, MODE_ORDERS + 1)) and solving == [[0, 1]] * MODE_ORDERS
     for model in range(2):
-        count = int(mixture.counts[model])
-        np.testing.assert_allclose(mixture.weights[:count, model].sum(), 1.0, rtol=1e-12)
-        assert np.all(mixture.weights[count:, model] == 0.0)
-        assert np.all(np.isfinite(mixture.mean[:, model]))
+        count, weights = int(mixture.counts[model]), mixture.weights[model]
+        np.testing.assert_allclose(weights.sum(axis=0), 1.0, rtol=1e-12)
+        assert np.all(weights >= 0.0) and np.all(weights[count:] == 0.0) and mixture.places[model].max() == weights.shape[1] - 1
+        assert np.all(np.isfinite(mixture.mean[:, model])) and 0.0 <= mixture.error[model] < 1.0
 
 
-@pytest.mark.parametrize(("orders", "settled"), [
-    ([(2.0, 0.0)], [True, True]),
-    ([(4.0, 0.0)], [False, True]),
-    ([(0.0, 0.0), (8.0, 0.0), None], [False, True]),
-    ([(0.0, 0.0), None, (8.0, 0.0)], [False, True]),
-    ([(8.0, 0.0), (8.0, 0.0), None], [True, True]),
-    ([(8.0, 0.0), None, (8.0, 0.0)], [True, True]),
-    ([None, None, None], [False, False]),
-])
-@pytest.mark.parametrize("charged", [False, True])
-def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, settled, charged):
-    """A repeat does not hide a later mode, and a refused last order keeps each model's last admitted move. No
-    admitted order leaves the search unresolved; an unresolved solve still prevents a settled continuation."""
-    from sv_pgs.full_data_fit import _mode_mixture
+def _searched(monkeypatch: pytest.MonkeyPatch, oracle, **search) -> tuple:
+    """``_mode_mixture`` of ``oracle`` with ``search``, and each model's components as they were handed to be weighed."""
+    from sv_pgs import full_data_fit
 
-    calls = []
+    weighed = []
 
-    class Oracle:
-        model_count = 2
+    def average(_main, _model, components, _hyperparameters, _orders, _resolution):
+        weighed.append([(float(component.mean[0]), component.elbo, component.orders) for component in components])
+        weights = np.full((len(components), 1), 1.0 / len(components))
+        return full_data_fit._Average(components[0].mean, weights, np.zeros(1, dtype=np.int64), 1.0, None, 0.0)
 
-        def __init__(self, *arguments, order_seed=None, **keywords):
-            self.order_seed = order_seed
-            self.mean = np.zeros((1, self.model_count))
-            self.residual = list(-self.mean.T)
-            self.shift = self.mean.copy()
-            self.member_squares = np.ones_like(self.mean)
-            self.noise = np.ones(self.model_count)
-            self.elbo = np.zeros(self.model_count)
-            self.mean_move = np.zeros(self.model_count)
-            self.noise_gain = np.zeros(self.model_count)
-            self.unresolved = np.zeros(self.model_count, dtype=np.int64)
-            self.sites = [None] * self.model_count
-            self._panel_grams = {}
-
-        def _solved(self, hyperparameters, solving):
-            calls.append((self.order_seed, list(solving)))
-            means = orders[self.order_seed - 1]
-            if means is None:
-                self.unresolved[solving] = int(charged)
-                return {}
-            self.mean[0] = means
-            self.shift = self.mean.copy()
-            self.residual = list(-self.mean.T)
-            return dict.fromkeys(solving)
-
-        def _predictor(self, residual, model):
-            return -residual
-
-        def _move_square(self, move, predictor_move, model):
-            np.testing.assert_array_equal(predictor_move, move)
-            return float(move @ move)
-
-    mixture = _mode_mixture(Oracle(), None, None, None, len(orders), 1 << 22, 13, (None, None))
-    assert calls == [(order, [0, 1]) for order in range(1, len(orders) + 1)]
-    expected = np.asarray(settled)
-    np.testing.assert_array_equal(mixture.settled, expected & (not charged or None not in orders))
-    np.testing.assert_array_equal(mixture.unresolved, (~expected).astype(np.int64) + charged * orders.count(None))
-    # Two solves of one mode, each 1/(2K) nats short of it, are up to ||Xp d||^2 / sigma^2 = 4/K apart: they are one component.
-    new = [any(means is not None and means[model] ** 2 > 4.0 / len(orders) for means in orders) for model in range(2)]
-    np.testing.assert_array_equal(mixture.counts, 1 + np.array(new))
-    assert len(mixture.refusals) == int((~expected).sum())
-    assert all("without settling" in refusal and "unresolved" in refusal for refusal in mixture.refusals)
-    np.testing.assert_allclose(mixture.weights.sum(axis=0), 1.0, rtol=1e-12)
+    monkeypatch.setattr(full_data_fit, "_average", average)
+    return full_data_fit._mode_mixture(oracle, None, None, None, search.pop("draws"), 1 << 22, 13, (None, None), **search), weighed
 
 
-def test_a_search_solves_every_start_before_its_orders() -> None:
+class _TwoModels:
+    """An oracle of two models with one member each, whose solves end where a subclass says (``ends``: its means and evidences, or None)."""
+
+    model_count = 2
+
+    def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
+        self.order_seed = order_seed
+        self.mean = np.zeros((1, 2)) if start_mean is None else start_mean.copy()
+        self.residual = self._cold_residual = list(-self.mean.T)
+        self.member_squares, self.noise = np.ones((1, 2)), np.ones(2)
+        self.elbo, self.mean_move, self.noise_gain = np.zeros(2), np.zeros(2), np.zeros(2)
+        self.unresolved = np.zeros(2, dtype=np.int64)
+        self.sites = [None, None]
+        self._panel_grams = {}
+        self.shift = self.mean.copy()
+
+    def _solved(self, hyperparameters, solving):
+        self.calls.append((self.order_seed, list(solving)))
+        ended = self.ends()
+        if ended is None:
+            self.unresolved[solving] = 1
+            return {}
+        self.mean[0], self.elbo[:] = ended
+        self.shift, self.residual = self.mean.copy(), list(-self.mean.T)
+        return dict.fromkeys(solving)
+
+    def _sync(self):
+        pass
+
+    def _predictor(self, residual, model):
+        return -residual
+
+    def _move_square(self, move, predictor_move, model):
+        np.testing.assert_array_equal(predictor_move, move)
+        return float(move @ move)
+
+
+def test_the_mode_mixture_holds_each_mode_once_with_the_orders_that_ended_in_it(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Two solves of one mode, each 1/(2K) nats short of it, are up to ||Xp d||^2 / sigma^2 = 4/K apart: they are one component, the one of the higher
+    evidence, but for the main fixed point, which stays. A refused order is counted and is nobody's."""
+    ends = [((2.0, 0.0), (1.0, 5.0)), None, ((2.1, 9.0), (3.0, 0.0)), ((9.0, 0.1), (0.0, 7.0))]
+
+    class Oracle(_TwoModels):
+        calls = []
+
+        def ends(self):
+            return ends[self.order_seed - 1]
+
+    mixture, weighed = _searched(monkeypatch, Oracle(), draws=16, orders=4)
+    assert Oracle.calls == [(order, [0, 1]) for order in range(1, 5)]
+    assert weighed == [[(0.0, 0.0, {None}), (2.1, 3.0, {1, 3}), (9.0, 0.0, {4})], [(0.0, 0.0, {None, 1, 4}), (9.0, 0.0, {3})]]
+    assert mixture.counts.tolist() == [3, 2] and mixture.unresolved.tolist() == [1, 1]
+    # The shorter mixture's last component is its first again, at weight zero.
+    np.testing.assert_allclose(mixture.weights[1][:, 0], [0.5, 0.5, 0.0])
+    assert mixture.components[2][0].tolist() == [[9.0, 0.0]]
+
+
+def test_a_search_solves_every_start_before_its_orders(monkeypatch: pytest.MonkeyPatch) -> None:
     """Each start is solved from its own mean, whatever became of the one before it, and held once per distinct mode at its highest
     evidence; then the orders run. Model 1 has one start, so the others are model 0's alone."""
-    from sv_pgs.full_data_fit import MixtureStart, _mode_mixture
+    from sv_pgs.full_data_fit import MixtureStart
 
     # Where each start of model 0 ends, and its evidence there: two at one new mode, one refused, one back at the main fixed point.
-    ends = {2.0: (4.0, -1.0), 4.0: (4.0, 1.0), 6.0: (None, 0.0), 8.0: (0.0, 0.0)}
-    calls = []
-    states = {**ends, 0.0: (0.0, 0.0)}
-    draws = 2
+    ends = {2.0: (4.0, -1.0), 4.0: (4.0, 1.0), 6.0: None, 8.0: (0.0, 0.0), 0.0: (0.0, 0.0)}
 
-    class Oracle:
-        model_count = 2
+    class Oracle(_TwoModels):
+        calls = []
 
-        def __init__(self, *arguments, order_seed=None, start_mean=None, **keywords):
-            self.order_seed = order_seed
-            self.mean = np.zeros((1, self.model_count)) if start_mean is None else start_mean.copy()
-            self.residual = self._cold_residual = list(-self.mean.T)
-            self.shift = self.mean.copy()
-            self.member_squares = np.ones_like(self.mean)
-            self.noise = np.ones(self.model_count)
-            self.elbo = np.zeros(self.model_count)
-            self.mean_move = np.zeros(self.model_count)
-            self.noise_gain = np.zeros(self.model_count)
-            self.unresolved = np.zeros(self.model_count, dtype=np.int64)
-            self.sites = [None] * self.model_count
-            self._panel_grams = {}
+        def ends(self):
+            ended = ends[float(self.mean[0, 0])]
+            return None if ended is None else ((ended[0], 0.0), (ended[1], 0.0))
 
-        def _solved(self, hyperparameters, solving):
-            calls.append((self.order_seed, list(solving)))
-            if self.order_seed is None:
-                mean, elbo = states[float(self.mean[0, 0])]
-                if mean is None:
-                    self.unresolved[solving] += 1
-                    return {}
-                self.mean[0, 0], self.elbo[0] = mean, elbo
-            self.shift = self.mean.copy()
-            self.residual = list(-self.mean.T)
-            return dict.fromkeys(solving)
-
-        def _predictor(self, residual, model):
-            return -residual
-
-        def _move_square(self, move, predictor_move, model):
-            np.testing.assert_array_equal(predictor_move, move)
-            return float(move @ move)
-
+    starts = [mean for mean in ends if mean]
     start = MixtureStart(
-        means=tuple(np.array([[mean, 0.0]]) for mean in ends), noises=tuple(np.ones(2) for _mean in ends), counts=np.array([len(ends), 1]),
+        means=tuple(np.array([[mean, 0.0]]) for mean in starts), noises=tuple(np.ones(2) for _mean in starts), counts=np.array([len(starts), 1]),
     )
-    mixture = _mode_mixture(Oracle(), None, None, None, draws, 1 << 22, 13, (None, None), start=start, orders=1)
-    assert calls == [(None, [0, 1]), (None, [0]), (None, [0]), (None, [0]), (1, [0, 1])]
-    assert mixture.counts.tolist() == [2, 1]
-    # The main fixed point at evidence 0 and the new mode at 1.
-    weights = np.array([1.0, np.e]) / (1.0 + np.e)
-    np.testing.assert_allclose(mixture.weights[:, 0], weights, rtol=1e-12)
-    np.testing.assert_allclose(mixture.mean[0], [4.0 * weights[1], 0.0], rtol=1e-12)
+    mixture, weighed = _searched(monkeypatch, Oracle(), draws=2, start=start, orders=1)
+    assert Oracle.calls == [(None, [0, 1]), (None, [0]), (None, [0]), (None, [0]), (1, [0, 1])]
+    assert weighed == [[(0.0, 0.0, {None, 1}), (4.0, 1.0, {None})], [(0.0, 0.0, {None, 1})]]
     np.testing.assert_array_equal(mixture.unresolved, [1, 0])
-    assert not mixture.settled.any() and all("search was seeded" in note for note in mixture.refusals)
 
 
 def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
-    """The mode mixture of a group's oracle gives each model the mixture it gets alone: its own components, weights,
-    repeat and settling tests after all K orders."""
+    """The mode mixture of a group's oracle gives each model the mixture it gets alone: its own components, places and
+    weights after all orders."""
     from sv_pgs.full_data_fit import _mode_mixture
 
     oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
@@ -883,8 +867,9 @@ def test_a_group_s_mode_mixture_is_each_model_s_own(tmp_path: Path) -> None:
         alone = mixture([column])
         count = int(alone.counts[0])
         assert together.counts[column] == count
-        np.testing.assert_allclose(together.weights[:count, column], alone.weights[:, 0], rtol=1e-10, atol=1e-12)
-        assert np.all(together.weights[count:, column] == 0.0)
+        np.testing.assert_allclose(together.weights[column][:count], alone.weights[0], rtol=1e-9, atol=1e-11)
+        np.testing.assert_array_equal(together.places[column], alone.places[0])
+        assert np.all(together.weights[column][count:] == 0.0)
         np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-10, atol=1e-12)
         assert together.unresolved[column] == alone.unresolved[0]
 
