@@ -43,6 +43,10 @@ def test_a_trait_among_others_expects_the_heritability_it_expects_alone() -> Non
     coefficients[-7:] = generator.normal(scale=0.3, size=7)
     expected, found = expected_heritability(own, coefficients), expected_heritability(group, coefficients, OwnPlaces(places, offsets))
     assert [found(at) for at in (-1.0, 0.0, 2.5)] == [expected(at) for at in (-1.0, 0.0, 2.5)]
+    # Without a record of its own, or with one whose variance is no number, it costs this trait its fit and no other (``stage2_wiring._NO_FIT``).
+    for nothing in (OwnPlaces(places[:0], offsets[:0]), OwnPlaces(places, np.where(np.arange(places.size) == 3, np.nan, offsets))):
+        with pytest.raises(FloatingPointError, match="no heritability is expected"):
+            size_prior(group, coefficients, nothing)
 
 
 def test_the_size_s_density_is_that_of_the_heritability_it_expects() -> None:
