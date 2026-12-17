@@ -4,7 +4,6 @@ from __future__ import annotations
 import base64
 import contextlib
 import hashlib
-import io
 import multiprocessing
 import os
 import shutil
@@ -12,7 +11,7 @@ from collections.abc import Iterable, Sequence
 from concurrent.futures import FIRST_EXCEPTION, Executor, Future, ProcessPoolExecutor, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from functools import lru_cache
-from itertools import repeat
+from itertools import pairwise, repeat
 from pathlib import Path
 from typing import Protocol
 
@@ -29,12 +28,11 @@ folder's names, so a part that a killed push leaves behind is never read as a fi
 
 
 @dataclass(frozen=True)
-class Version:
-    """An object as a ranged read takes it: its size, the generation every range is read from (None where the mirror
-    keeps none) and its CRC32C, big-endian."""
+class Object:
+    """An object as it was listed: its size, its generation, another once it is written again, and its CRC32C, big-endian."""
 
     size: int
-    generation: int | None
+    generation: int
     crc32c: bytes
 
 
@@ -51,14 +49,9 @@ class Remote(Protocol):
     def pool(self) -> Executor:
         """Workers, one per CPU this process may use, that call this mirror's methods at once."""
 
-    def sizes(self, prefix: str) -> dict[str, int]: ...
-
-    def generations(self, prefix: str) -> dict[str, int]:
-        """The objects under ``prefix``, each with the generation it is at: another once it is written again."""
+    def objects(self, prefix: str) -> dict[str, Object]: ...
 
     def read(self, name: str) -> bytes | None: ...
-
-    def version(self, name: str) -> Version: ...
 
     def write(self, name: str, content: bytes) -> None: ...
 
@@ -70,11 +63,9 @@ class Remote(Protocol):
     def upload_parts(self, path: Path, name: str) -> None:
         """``upload`` of one large file in parts sent at once."""
 
-    def download(self, name: str, path: Path) -> str | None:
-        """The object in one stream; the SHA-256 of the bytes written, or None where it cannot say."""
-
-    def download_range(self, name: str, path: Path, start: int, stop: int, generation: int | None) -> None:
-        """Bytes ``start`` to ``stop`` of the object, at the same offsets of the file at ``path``, which is there already."""
+    def download_range(self, name: str, path: Path, start: int, stop: int, generation: int) -> bool:
+        """Write bytes ``start`` to ``stop`` of the object at the same offsets of the file at ``path``, which is there already. False
+        where the object is no longer at ``generation``."""
 
     def copy(self, name: str, generation: int, to: str) -> None:
         """Copy the object inside the mirror, if it is still at ``generation``."""
@@ -118,15 +109,9 @@ class GcsRemote:
         # a forked child would share this client's connections.
         return ProcessPoolExecutor(max_workers=cpus(), mp_context=multiprocessing.get_context("spawn"))
 
-    def sizes(self, prefix: str) -> dict[str, int]:
+    def objects(self, prefix: str) -> dict[str, Object]:
         return {
-            blob.name.removeprefix(self._root): int(blob.size)
-            for blob in self._client.list_blobs(self._bucket, prefix=self._root + prefix)
-        }
-
-    def generations(self, prefix: str) -> dict[str, int]:
-        return {
-            blob.name.removeprefix(self._root): int(blob.generation)
+            blob.name.removeprefix(self._root): Object(int(blob.size), int(blob.generation), base64.b64decode(blob.crc32c))
             for blob in self._client.list_blobs(self._bucket, prefix=self._root + prefix)
         }
 
@@ -137,12 +122,6 @@ class GcsRemote:
             return self._bucket.blob(self._root + name).download_as_bytes()
         except NotFound:
             return None
-
-    def version(self, name: str) -> Version:
-        blob = self._bucket.get_blob(self._root + name)
-        if blob is None:
-            raise FileNotFoundError(f"{self._url}/{name} left the mirror after it was listed; start the run again.")
-        return Version(int(blob.size), int(blob.generation), base64.b64decode(blob.crc32c))
 
     def write(self, name: str, content: bytes) -> None:
         self._bucket.blob(self._root + name).upload_from_string(content)
@@ -187,25 +166,21 @@ class GcsRemote:
         with path.open("rb") as handle:
             self._bucket.blob(self._root + name).upload_from_file(_FileRange(handle, start, stop), size=stop - start, retry=DEFAULT_RETRY)
 
-    def download(self, name: str, path: Path) -> str | None:
-        from google.cloud.storage.retry import DEFAULT_RETRY
-
-        with open(path, "wb") as handle:
-            written = _HashingFile(handle)
-            self._bucket.blob(self._root + name).download_to_file(written, retry=DEFAULT_RETRY.with_timeout(DOWNLOAD_SECONDS))
-        return written.hexdigest()
-
-    def download_range(self, name: str, path: Path, start: int, stop: int, generation: int | None) -> None:
-        """A broken read resumes as ``download``'s does. No checksum covers a range, so the caller checks the whole
-        file's (``_check_pieces``)."""
+    def download_range(self, name: str, path: Path, start: int, stop: int, generation: int) -> bool:
+        """A broken read is resumed from its last byte. No checksum covers a range, so the reader of the file checks the whole object's
+        (``_checked``)."""
+        from google.api_core.exceptions import NotFound
         from google.cloud.storage.retry import DEFAULT_RETRY
 
         with open(path, "r+b") as handle:
-            written = _RangeWriter(handle, start, stop)
-            self._bucket.blob(self._root + name, generation=generation).download_to_file(
-                written, start=start, end=stop - 1, checksum=None, retry=DEFAULT_RETRY.with_timeout(DOWNLOAD_SECONDS),
-            )
-            written.close()
+            handle.seek(start)
+            try:
+                self._bucket.blob(self._root + name, generation=generation).download_to_file(
+                    handle, start=start, end=stop - 1, checksum=None, retry=DEFAULT_RETRY.with_timeout(DOWNLOAD_SECONDS),
+                )
+            except NotFound:
+                return False
+        return True
 
     def copy(self, name: str, generation: int, to: str) -> None:
         from google.api_core.exceptions import NotFound
@@ -258,100 +233,32 @@ class _FileRange:
         return self.tell()
 
 
-class _RangeWriter:
-    """Bytes ``start`` to ``stop`` of an open file, written front to back by one ranged read (``download_range``). The
-    client seeks only to start a transcoded object again from its first byte (``_HashingFile``), which is the range's
-    here. ``close`` checks that the range was filled exactly."""
-
-    def __init__(self, handle, start: int, stop: int) -> None:
-        self._handle, self._start, self._stop = handle, start, stop
-        handle.seek(start)
-
-    def write(self, data) -> int:
-        if self._handle.tell() + len(data) > self._stop:
-            raise OSError(f"a ranged read returned bytes past {self._stop}; start the run again.")
-        return self._handle.write(data)
-
-    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
-        if offset != 0 or whence != os.SEEK_SET:
-            raise io.UnsupportedOperation("a ranged read starts again only from its first byte")
-        self._handle.seek(self._start)
-        return 0
-
-    def tell(self) -> int:
-        return self._handle.tell() - self._start
-
-    def flush(self) -> None:
-        self._handle.flush()
-
-    def close(self) -> None:
-        self._handle.flush()
-        if self._handle.tell() != self._stop:
-            raise OSError(f"a ranged read wrote {self._handle.tell() - self._start} of {self._stop - self._start} bytes; start the run again.")
-
-
-class _HashingFile:
-    """A file a download writes front to back, hashed as it is written: the SHA-256 of the bytes on the disk, with no
-    second read (``content_identity.RESTORED_DIGESTS``). The client seeks only to start a transcoded object again from
-    its first byte, which starts the digest again; after any other seek the digest is unknown (None)."""
-
-    def __init__(self, handle) -> None:
-        self._handle = handle
-        self._digest = hashlib.sha256()
-
-    def write(self, data) -> int:
-        written = self._handle.write(data)
-        if self._digest is not None:
-            self._digest.update(data)
-        return written
-
-    def seek(self, offset: int, whence: int = os.SEEK_SET) -> int:
-        position = self._handle.seek(offset, whence)
-        if position == 0:
-            self._handle.truncate()
-            self._digest = hashlib.sha256()
-        else:
-            self._digest = None
-        return position
-
-    def tell(self) -> int:
-        return self._handle.tell()
-
-    def flush(self) -> None:
-        self._handle.flush()
-
-    def hexdigest(self) -> str | None:
-        return None if self._digest is None else self._digest.hexdigest()
-
-
 def _piece_bytes(total: int, workers: int) -> int:
-    """The range that large files are read in: its ``total`` bytes over ``workers`` squared, so each worker reads
-    about ``workers`` pieces and the last ones end within 1/``workers`` of the download's time after its last byte could;
-    at least the client library's chunk for ranged reads at once (``transfer_manager.TM_DEFAULT_CHUNK_SIZE``)."""
+    """The range that files are read in: the download's ``total`` bytes over ``workers`` squared, so each worker reads about ``workers``
+    pieces and the last ones end within 1/``workers`` of the download's time after its last byte could; at least the client library's
+    chunk for ranged reads at once (``transfer_manager.TM_DEFAULT_CHUNK_SIZE``)."""
     from google.cloud.storage import transfer_manager
 
     return max(transfer_manager.TM_DEFAULT_CHUNK_SIZE, total // max(workers, 1) ** 2)
 
 
-def _check_pieces(path: Path, version: Version, pieces: Sequence[tuple[int, int, Future]], hashed: bool) -> str | None:
-    """The file at ``path`` read back a piece at a time as each piece's download ends, in file order, and its CRC32C checked
-    against ``version``'s; its SHA-256 where ``hashed``."""
-    digest, checksum = hashlib.sha256() if hashed else None, google_crc32c.Checksum()
+def _checked(path: Path, listed: Object, pieces: Sequence[tuple[int, Future]]) -> str | None:
+    """The SHA-256 of the file at ``path``, read back as each of its ``pieces`` (its end and its download) is there and checked against
+    the CRC32C of ``listed``; None where a piece did not come, for the object is no longer the one that was listed."""
+    digest, checksum = hashlib.sha256(), google_crc32c.Checksum()
     with open(path, "rb", buffering=0) as handle:
-        for start, stop, written in pieces:
-            written.result()
-            handle.seek(start)
-            while start < stop:
-                chunk = handle.read(min(stop - start, shutil.COPY_BUFSIZE))
+        for stop, written in pieces:
+            if not written.result():
+                return None
+            while handle.tell() < stop:
+                chunk = handle.read(min(stop - handle.tell(), shutil.COPY_BUFSIZE))
                 if not chunk:
-                    raise OSError(f"{path} ended at {start} of its {version.size} bytes; start the run again.")
+                    raise OSError(f"{path} ended at {handle.tell()} of its {listed.size} bytes; start the run again.")
                 checksum.update(chunk)
-                if digest is not None:
-                    digest.update(chunk)
-                start += len(chunk)
-    if checksum.digest() != version.crc32c:
-        raise OSError(f"{path}'s bytes do not match its object's CRC32C; start the run again.")
-    return None if digest is None else digest.hexdigest()
+                digest.update(chunk)
+    if checksum.digest() != listed.crc32c or path.stat().st_size != listed.size:
+        raise OSError(f"{path}'s bytes do not match its object's CRC32C and size; start the run again.")
+    return digest.hexdigest()
 
 
 class DownloadFailed(RuntimeError):
@@ -359,42 +266,31 @@ class DownloadFailed(RuntimeError):
     that names it (``run.write_marker``) tells it from an error of the code."""
 
 
-def download(objects: Sequence[tuple[Remote, str, Path, int]], hashed: bool) -> list[str | None]:
-    """Write each (mirror, object name, local path, listed size) object, all in one pool, and return each file's SHA-256 in the
-    same order, None for a file read in ranges where not ``hashed``. A file over one piece (``_piece_bytes``) is read in
-    ranges of one generation, largest file first. The first failure ends the rest."""
+def download(objects: Sequence[tuple[Remote, str, Path, Object]]) -> list[str | None]:
+    """Write each (mirror, object name, local path, the object as listed), all in one pool, and return each file's SHA-256 in the same
+    order, or None for an object that was written again or removed since. A file is read in ranges of one piece (``_piece_bytes``),
+    the largest file first, and hashed while the next ones come. The first failure ends the rest."""
     if not objects:
         return []
-    piece = _piece_bytes(sum(size for *_object, size in objects), cpus())
-    queue: list[tuple[float, int, int, int]] = []
-    versions: dict[int, Version] = {}
-    for index, (remote, name, path, size) in enumerate(objects):
-        path.parent.mkdir(parents=True, exist_ok=True)
-        if size <= piece:
-            queue.append((0.0, -size, index, 0))
-            continue
-        versions[index] = remote.version(name)
-        size = versions[index].size
-        with open(path, "wb") as handle:
-            handle.truncate(size)
-        queue.extend((start / size, -size, index, start) for start in range(0, size, piece))
-    pieces: dict[int, list[tuple[int, int, Future]]] = {index: [] for index in versions}
+    piece = _piece_bytes(sum(listed.size for *_object, listed in objects), cpus())
     digests: dict[int, Future] = {}
-    with objects[0][0].pool() as pool, ThreadPoolExecutor(max_workers=max(1, len(versions))) as hashers:
+    with objects[0][0].pool() as pool, ThreadPoolExecutor(max_workers=cpus()) as readers:
         try:
-            for _place, _size, index, start in sorted(queue):
-                remote, name, path, _listed = objects[index]
-                if index not in versions:
-                    digests[index] = pool.submit(remote.download, name, path)
-                    continue
-                stop = min(start + piece, versions[index].size)
-                pieces[index].append((start, stop, pool.submit(remote.download_range, name, path, start, stop, versions[index].generation)))
-            for index, version in versions.items():
-                digests[index] = hashers.submit(_check_pieces, objects[index][2], version, pieces[index], hashed)
-            for ended in wait(digests.values(), return_when=FIRST_EXCEPTION).done:
+            pieces: list[Future] = []
+            for index in sorted(range(len(objects)), key=lambda index: -objects[index][3].size):
+                remote, name, path, listed = objects[index]
+                path.parent.mkdir(parents=True, exist_ok=True)
+                with open(path, "wb") as handle:
+                    handle.truncate(listed.size)
+                edges = [*range(0, listed.size, piece), listed.size]
+                parts = [(stop, pool.submit(remote.download_range, name, path, start, stop, listed.generation)) for start, stop in pairwise(edges)]
+                pieces.extend(written for _stop, written in parts)
+                digests[index] = readers.submit(_checked, path, listed, parts)
+            for ended in wait([*pieces, *digests.values()], return_when=FIRST_EXCEPTION).done:
                 ended.result()
         except BaseException as error:
             pool.shutdown(wait=False, cancel_futures=True)
+            readers.shutdown(wait=False, cancel_futures=True)
             if isinstance(error, Exception):
                 raise DownloadFailed(f"{type(error).__name__}: {error}") from error
             raise

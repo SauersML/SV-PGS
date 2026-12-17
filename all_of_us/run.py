@@ -143,9 +143,8 @@ class Disk:
     def within(self, prefix: str) -> Disk:
         return Disk(self.root / prefix)
 
-    def sizes(self, prefix: str) -> dict[str, int]:
-        folder = self.root / prefix
-        return {path.relative_to(self.root).as_posix(): path.stat().st_size for path in folder.rglob("*") if path.is_file()} if folder.is_dir() else {}
+    def objects(self, prefix: str) -> list[str]:
+        return [path.relative_to(self.root).as_posix() for path in (self.root / prefix).rglob("*") if path.is_file()]
 
     def read(self, name: str) -> bytes | None:
         path = self.root / name
@@ -184,16 +183,16 @@ def fetch_step(remote: Remote, step: str, record: bytes, run_directory: Path) ->
     aside.mkdir()
     for directory in json.loads(remote.read(f"{step}{DIRECTORIES}") or "[]"):
         (aside / directory).mkdir(parents=True, exist_ok=True)
-    held = remote.sizes(f"{step}/")
+    held = remote.objects(f"{step}/")
     paths = [aside / name.removeprefix(f"{step}/") for name in held]
-    digests = download([(remote, name, path, size) for (name, size), path in zip(held.items(), paths)], hashed=True)
-    # The record goes first where a step is taken away or written again, so with the same one before and after, all of it is one step.
-    if f"{step}/{COMPLETE_FILE}" not in held or remote.read(f"{step}/{COMPLETE_FILE}") != record:
+    digests = download([(remote, name, path, listed) for (name, listed), path in zip(held.items(), paths)])
+    # The record goes first where a step is taken away or written again, so where it came as it was listed, all that was listed is one step.
+    if None in digests or f"{step}/{COMPLETE_FILE}" not in held or (aside / COMPLETE_FILE).read_bytes() != record:
         raise DownloadFailed(f"{step} changed at {remote.url} after this run found it there; start the run again.")
     # Each file's digest as its bytes were written, so a digest of this step's store reads none of them again.
-    record_restored((path, digest) for path, digest in zip(paths, digests) if digest is not None)
+    record_restored(zip(paths, digests))
     os.rename(aside, run_directory / step)
-    timing("fetch", time.perf_counter() - started, step=step, files=len(held), gb=sum(held.values()) / GB)
+    timing("fetch", time.perf_counter() - started, step=step, files=len(held), gb=sum(listed.size for listed in held.values()) / GB)
     LOGGER.info("workspace pipeline: brought %s here from %s", step, remote.url)
 
 

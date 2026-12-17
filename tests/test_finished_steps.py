@@ -192,7 +192,7 @@ def test_the_key_of_a_finished_step_is_its_record_s(finished, first_made, tmp_pa
         copy = DirectoryRemote(tmp_path / "own")
         for _time in range(2):
             push(held, copy)
-            assert {name.split("/")[0] for name in copy.sizes("") if name.endswith(f"/{COMPLETE_FILE}") and name.count("/") == 1} == set(STEP_NAMES)
+            assert {name.split("/")[0] for name in copy.objects("") if name.endswith(f"/{COMPLETE_FILE}") and name.count("/") == 1} == set(STEP_NAMES)
             shutil.rmtree(tmp_path / "own" / "store" / "store", ignore_errors=True)
         assert first_made(mirror=copy) is None
 
@@ -232,9 +232,9 @@ def test_a_step_that_changes_while_it_is_brought_here_is_not_taken(tmp_path: Pat
     _write(mirror / "cohort" / COMPLETE_FILE, record)
 
     class Changing(DirectoryRemote):
-        def download(self, name: str, path: Path) -> str | None:
+        def download_range(self, name: str, *place) -> bool:
             self.write(f"cohort/{COMPLETE_FILE}", b'{"key": "b", "summary": {}}')
-            return super().download(name, path)
+            return super().download_range(name, *place)
 
     (tmp_path / "run").mkdir()
     with pytest.raises(DownloadFailed, match="cohort changed at"):
@@ -283,10 +283,10 @@ def test_a_chromosome_that_another_job_converted_comes_with_its_record_last(tmp_
     store = tmp_path / "chr1" / "store"
 
     class Cut(DirectoryRemote):
-        def download(self, name: str, path: Path) -> str | None:
+        def download_range(self, name: str, *place) -> bool:
             if name.endswith("chr10.npy"):
                 raise ConnectionError("cut off")
-            return super().download(name, path)
+            return super().download_range(name, *place)
 
     with pytest.raises(DownloadFailed, match="cut off"):
         fetch_units(Cut(tmp_path / "mirror"), store, "storekey", ARMS)
@@ -305,13 +305,13 @@ def test_a_job_of_other_code_or_config_writes_nothing_into_a_run_that_another_ma
         _write(tmp_path / job / "fit" / KEY_FILE, key)
     _model(tmp_path / "first" / "fit", ARMS[0], "the first job's")
     push(tmp_path / "first", mirror)
-    held = {name: mirror.read(name) for name in mirror.sizes("")}
+    held = {name: mirror.read(name) for name in mirror.objects("")}
     with pytest.raises(PushIncomplete, match="another job makes this run"):
         push(tmp_path / "second", mirror)
     _write(tmp_path / "second" / "fit" / COMPLETE_FILE, '{"key": "another key"}')
     with pytest.raises(PushIncomplete, match="another job makes this run"):
         push(tmp_path / "second", mirror)
-    assert {name: mirror.read(name) for name in mirror.sizes("")} == held
+    assert {name: mirror.read(name) for name in mirror.objects("")} == held
 
 
 def test_a_stopped_fit_s_restart_units_come_only_for_the_arm_that_goes_on(tmp_path: Path) -> None:

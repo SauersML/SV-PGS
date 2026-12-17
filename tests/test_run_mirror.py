@@ -11,6 +11,7 @@ import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import call, create_autospec
 
 import numpy as np
@@ -18,7 +19,7 @@ import pytest
 
 from all_of_us import bucket, run as study_run
 from all_of_us.bucket import DownloadFailed, GcsRemote
-from all_of_us.mirror import PushIncomplete, bases_of, push, supersede
+from all_of_us.mirror import PushIncomplete, bases_of, fetch_units, push, supersede
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, key_at, superseded
 from sv_pgs.units import RECORD, Unit, discard, facts
 from tests.directory_remote import DirectoryRemote, bring
@@ -244,10 +245,10 @@ class _FailingRemote(DirectoryRemote):
         super().__init__(root)
         self.failing = failing
 
-    def download(self, name: str, path: Path) -> None:
+    def download_range(self, name: str, *place) -> bool:
         if name.endswith(self.failing):
             raise ConnectionError("preempted")
-        super().download(name, path)
+        return super().download_range(name, *place)
 
 
 def test_an_interrupted_download_leaves_no_step_directory(tmp_path: Path) -> None:
@@ -285,7 +286,7 @@ class _GcsOverDirectory(GcsRemote):
 
     def __init__(self, url: str, directory: DirectoryRemote) -> None:
         self._url = url
-        self.sizes, self.read, self.version = directory.sizes, directory.read, directory.version
+        self.objects, self.read = directory.objects, directory.read
         _SERVED[url] = directory
 
 
@@ -317,8 +318,8 @@ def test_a_step_s_objects_are_read_by_one_pool_the_largest_first(tmp_path: Path,
     push(run, local)
     bring(tmp_path / "restored", _GcsOverDirectory("gs://ops/run", local))
     contexts, calls = spawned
-    sizes = local.sizes("")
-    assert contexts == ["spawn"] and {method for method, _name in calls} == {"download"} and len(calls) > 3
+    sizes = {name: listed.size for name, listed in local.objects("").items()}
+    assert contexts == ["spawn"] and {method for method, _name in calls} == {"download_range"} and len(calls) > 3
     assert [sizes[name] for _method, name in calls] == sorted((sizes[name] for _method, name in calls), reverse=True)
     assert _tree(tmp_path / "restored") == _tree(run) and (tmp_path / "restored/store/store/loci").is_dir()
 
@@ -349,24 +350,19 @@ def test_a_piece_is_a_download_s_bytes_over_its_workers_squared_and_at_least_the
     assert bucket._piece_bytes(10**6, 24) == transfer_manager.TM_DEFAULT_CHUNK_SIZE
 
 
-def test_a_large_file_comes_in_pieces_queued_by_their_place_in_it_and_hashed_as_written(tmp_path: Path, monkeypatch) -> None:
-    """Files over one piece are read in ranges, the first of every file first and then by their place in their file,
-    so all of them grow together; each is hashed in file order and its digest recorded like a whole download's."""
+def test_a_large_file_comes_in_pieces_in_their_order_and_every_file_is_hashed(tmp_path: Path, monkeypatch) -> None:
+    """The largest file first, each in ranges of one piece. Every file is hashed in its own order and its digest recorded."""
     run, mirror = _pieced_run(tmp_path / "run"), tmp_path / "mirror"
     push(run, DirectoryRemote(mirror))
     monkeypatch.setattr(bucket, "_piece_bytes", lambda _total, _workers: 100)
     # One worker, so the pieces are read in the order they were queued.
     monkeypatch.setattr(bucket.os, "sched_getaffinity", lambda _pid: {0})
-    ranges, whole, receipts = [], [], {}
+    ranges, receipts = [], {}
 
     class Recording(DirectoryRemote):
         def download_range(self, name, path, start, stop, generation):
-            ranges.append((name.split("/")[4], start, stop, generation))
-            super().download_range(name, path, start, stop, generation)
-
-        def download(self, name, path):
-            whole.append(name)
-            return super().download(name, path)
+            ranges.append((name.split("/")[-4] if "/dosage/" in name else name, start, stop))
+            return super().download_range(name, path, start, stop, generation)
 
     def record(pairs):
         # Recorded before the step's rename, at its place aside.
@@ -377,12 +373,8 @@ def test_a_large_file_comes_in_pieces_queued_by_their_place_in_it_and_hashed_as_
     bring(tmp_path / "restored", Recording(mirror))
     assert _tree(tmp_path / "restored") == _tree(run)
     assert receipts == {name.removeprefix("store/"): hashlib.sha256(content).hexdigest() for name, content in _tree(run).items()}
-    assert not any("/dosage/" in name and "/chr22/" not in name for name in whole)
-    assert [(chromosome, start) for chromosome, start, _stop, _generation in ranges] == [
-        ("chr2", 0), ("chr1", 0), ("chr2", 100), ("chr2", 200), ("chr1", 100), ("chr2", 300), ("chr2", 400), ("chr2", 500),
-        ("chr1", 200), ("chr2", 600), ("chr2", 700), ("chr2", 800), ("chr1", 300), ("chr2", 900),
-    ]
-    assert all(stop == min(start + 100, {"chr1": 350, "chr2": 1000}[chromosome]) and generation is None for chromosome, start, stop, generation in ranges)
+    pieced = [("chr2", start, start + 100) for start in range(0, 1000, 100)] + [("chr1", start, min(start + 100, 350)) for start in range(0, 350, 100)]
+    assert ranges[:14] == pieced and all(start == 0 and stop <= 100 for _name, start, stop in ranges[14:]) and len(ranges) == 12 + len(receipts)
 
 
 def test_a_piece_whose_bytes_differ_from_the_object_stops_the_download_before_the_step_is_there(tmp_path: Path, monkeypatch) -> None:
@@ -392,57 +384,81 @@ def test_a_piece_whose_bytes_differ_from_the_object_stops_the_download_before_th
 
     class Damaging(DirectoryRemote):
         def download_range(self, name, path, start, stop, generation):
-            super().download_range(name, path, start, stop, generation)
+            came = super().download_range(name, path, start, stop, generation)
             if "/chr1/" in name and start == 200:
                 with open(path, "r+b") as handle:
                     handle.seek(start + 7)
                     handle.write(bytes([(path.read_bytes()[start + 7] + 1) % 256]))
+            return came
 
     with pytest.raises(DownloadFailed, match="CRC32C"):
         bring(tmp_path / "restored", Damaging(mirror))
     assert not (tmp_path / "restored" / "store").exists()
-    # A unit's files are checked alike, without the SHA-256 that nothing reads.
-    (name, size), = [(name, size) for name, size in DirectoryRemote(mirror).sizes("store/").items() if "/chr1/" in name and size > 100]
-    with pytest.raises(DownloadFailed, match="CRC32C"):
-        bucket.download([(Damaging(mirror), name, tmp_path / "unit", size)], hashed=False)
-    assert bucket.download([(DirectoryRemote(mirror), name, tmp_path / "unit", size)], hashed=False) == [None]
-    assert (tmp_path / "unit").read_bytes() == (mirror / name).read_bytes()
 
 
-def test_a_gcs_range_is_read_from_its_listed_generation_at_its_own_offsets_and_must_fill_its_range(tmp_path: Path) -> None:
+@pytest.mark.parametrize("at, count", [(99, 1), (100, 100), (249, 1), (250, 1)])
+def test_a_piece_that_comes_short_or_too_long_stops_the_download(tmp_path: Path, monkeypatch, at: int, count: int) -> None:
+    """Bytes that did not come, where the file holds zeros, and one past the object's end."""
+    mirror = DirectoryRemote(tmp_path / "mirror")
+    mirror.write("codes", np.random.default_rng(3).integers(1, 256, 250, dtype=np.uint8).tobytes())
+    listed = mirror.objects("")["codes"]
+    monkeypatch.setattr(bucket, "_piece_bytes", lambda _total, _workers: 100)
+
+    class Wrong(DirectoryRemote):
+        def download_range(self, name, path, start, stop, generation):
+            came = super().download_range(name, path, start, stop, generation)
+            if start == min(at // 100 * 100, 200):
+                with open(path, "r+b") as handle:
+                    handle.seek(at)
+                    handle.write(bytes(count))
+            return came
+
+    with pytest.raises(DownloadFailed, match="CRC32C and size"):
+        bucket.download([(Wrong(tmp_path / "mirror"), "codes", tmp_path / "wrong", listed)])
+    assert bucket.download([(mirror, "codes", tmp_path / "whole", listed)]) == [hashlib.sha256(mirror.read("codes")).hexdigest()]
+    assert (tmp_path / "whole").read_bytes() == mirror.read("codes")
+
+
+def test_an_object_written_again_or_removed_since_it_was_listed_does_not_come(tmp_path: Path) -> None:
+    mirror = DirectoryRemote(tmp_path / "mirror")
+    for name in ("again", "gone", "kept"):
+        mirror.write(name, b"listed")
+    mirror.write("empty", b"")
+    listed = mirror.objects("")
+    mirror.write("again", b"newer.")
+    mirror.delete(["gone"])
+    names = ("again", "gone", "kept", "empty")
+    digests = bucket.download([(mirror, name, tmp_path / "disk" / name, listed[name]) for name in names])
+    assert digests == [None, None, hashlib.sha256(b"listed").hexdigest(), hashlib.sha256(b"").hexdigest()]
+
+
+def test_a_gcs_range_is_read_from_its_listed_generation_at_its_own_offsets(tmp_path: Path) -> None:
+    exceptions = pytest.importorskip("google.api_core.exceptions")
     calls = []
-
-    class Blob:
-        def __init__(self, name: str, generation: int | None = None) -> None:
-            self.name, self.generation = name, generation
-
-        def download_to_file(self, handle, **options) -> None:
-            calls.append((self.name, self.generation, options))
-            # A transcoded read starts again from the range's first byte; then it writes the whole range.
-            handle.write(b"xx")
-            handle.seek(0)
-            handle.write(b"cod")
-            handle.write(b"es" if options["end"] == 6 else b"e")
 
     class Bucket:
         def blob(self, name, generation=None):
-            return Blob(name, generation)
+            def download_to_file(handle, **options) -> None:
+                calls.append((name, generation, options))
+                if generation != 1712:
+                    raise exceptions.NotFound("no such generation")
+                # A resumed read writes on from the last byte written.
+                handle.write(b"cod")
+                handle.write(b"es")
 
-        def get_blob(self, name):
-            blob = Blob(name, 1712)
-            blob.size, blob.crc32c = 10, "AAAAKg=="
-            return blob
+            return SimpleNamespace(download_to_file=download_to_file)
 
+    listing = [SimpleNamespace(name="svpgs/run/store/chr1", size="10", generation="1712", crc32c="AAAAKg==")]
     remote = GcsRemote.__new__(GcsRemote)
     remote._bucket, remote._root, remote._url = Bucket(), "svpgs/run/", "gs://ops/svpgs/run"
-    assert remote.version("store/chr1") == bucket.Version(10, 1712, bytes([0, 0, 0, 42]))
+    remote._client = SimpleNamespace(list_blobs=lambda _bucket, prefix: [blob for blob in listing if blob.name.startswith(prefix)])
+    assert remote.objects("store/") == {"store/chr1": bucket.Object(10, 1712, bytes([0, 0, 0, 42]))} and remote.objects("fit/") == {}
     target = _write(tmp_path / "chr1", b"0123456789")
-    remote.download_range("store/chr1", target, 2, 7, 1712)
+    assert remote.download_range("store/chr1", target, 2, 7, 1712) is True
     (name, generation, options), = calls
     assert name == "svpgs/run/store/chr1" and generation == 1712 and target.read_bytes() == b"01codes789"
     assert options["start"] == 2 and options["end"] == 6 and options["checksum"] is None and options["retry"].timeout == bucket.DOWNLOAD_SECONDS
-    with pytest.raises(OSError, match="4 of 5 bytes"):
-        remote.download_range("store/chr1", target, 3, 8, 1712)
+    assert remote.download_range("store/chr1", target, 0, 5, 1711) is False and target.read_bytes() == b"01codes789"
 
 
 def test_gcs_pieces_are_read_in_spawned_processes_through_each_process_s_client(tmp_path: Path, monkeypatch, spawned) -> None:
@@ -453,8 +469,8 @@ def test_gcs_pieces_are_read_in_spawned_processes_through_each_process_s_client(
     assert _tree(tmp_path / "restored") == _tree(run)
     # The small files and the pieces share one spawned pool.
     contexts, calls = spawned
-    methods = [method for method, _name in calls]
-    assert contexts == ["spawn"] and methods.count("download_range") == 14 and set(methods) == {"download", "download_range"}
+    assert contexts == ["spawn"] and {method for method, _name in calls} == {"download_range"}
+    assert sum("/chr1/" in name or "/chr2/" in name for _method, name in calls) == 14
 
 
 def test_the_first_failed_download_ends_the_others(tmp_path: Path, monkeypatch) -> None:
@@ -473,46 +489,12 @@ def test_the_first_failed_download_ends_the_others(tmp_path: Path, monkeypatch) 
             if failing.is_set():
                 time.sleep(0.05)
             read.append((name, start))
-            super().download_range(name, path, start, stop, generation)
+            return super().download_range(name, path, start, stop, generation)
 
     with pytest.raises(DownloadFailed, match="preempted"):
         bring(tmp_path / "restored", Failing(mirror))
+    # chr2's ten pieces come before chr1's first; of the four other files at most what was under way.
     assert len(read) < 12 and not (tmp_path / "restored" / "store").exists()
-
-
-def test_a_gcs_download_retries_a_broken_read_for_an_hour_and_hashes_the_bytes_it_writes(tmp_path: Path) -> None:
-    calls = []
-
-    class Blob:
-        def __init__(self, name: str) -> None:
-            self.name = name
-
-        def download_to_file(self, handle, **options) -> None:
-            calls.append((self.name, options))
-            # A resumed read writes on from the last byte written.
-            handle.write(b"chr1 ")
-            handle.write(b"codes")
-
-    remote = GcsRemote.__new__(GcsRemote)
-    remote._bucket, remote._root = type("Bucket", (), {"blob": lambda self, name: Blob(name)})(), "svpgs/run/"
-    digest = remote.download("store/chr1.codes", tmp_path / "chr1.codes")
-    (name, options), = calls
-    assert name == "svpgs/run/store/chr1.codes" and (tmp_path / "chr1.codes").read_bytes() == b"chr1 codes"
-    assert options["retry"].timeout == bucket.DOWNLOAD_SECONDS and digest == hashlib.sha256(b"chr1 codes").hexdigest()
-
-
-def test_a_download_started_again_from_its_first_byte_is_hashed_again_and_any_other_seek_is_not_hashed(tmp_path: Path) -> None:
-    with open(tmp_path / "codes", "wb") as handle:
-        written = bucket._HashingFile(handle)
-        written.write(b"transcoded once")
-        written.seek(0)
-        written.write(b"codes")
-    assert (tmp_path / "codes").read_bytes() == b"codes" and written.hexdigest() == hashlib.sha256(b"codes").hexdigest()
-    with open(tmp_path / "codes", "wb") as handle:
-        written = bucket._HashingFile(handle)
-        written.write(b"codes")
-        written.seek(2)
-    assert written.hexdigest() is None
 
 
 def test_a_download_keeps_the_digest_of_every_byte_it_wrote_so_the_store_digest_reads_none_of_them(tmp_path: Path, monkeypatch) -> None:
@@ -741,14 +723,14 @@ def test_a_released_unit_leaves_the_mirror_and_never_another_arm_s(tmp_path: Pat
     _unit(job, "snv_indel/models/0")
     discard(job / "restart" / "snv_indel" / "model0")
     push(job, remote, arms=["snv_indel"])
-    assert {name.rsplit("/", 1)[0] for name in remote.sizes("") if name.endswith(RECORD)} == {"restart/snv_indel/models/0", f"restart/{STAGE0}"}
-    assert not remote.sizes("restart/snv_indel/model0/")
+    assert {name.rsplit("/", 1)[0] for name in remote.objects("") if name.endswith(RECORD)} == {"restart/snv_indel/models/0", f"restart/{STAGE0}"}
+    assert not remote.objects("restart/snv_indel/model0/")
     # A unit released before it was ever pushed leaves nothing to remove, and one of an emptied arm goes.
     _unit(sv, "with_sv/model3/stage0")
     discard(sv / "restart" / "with_sv" / "model3")
     discard(sv / "restart" / "with_sv" / "model0")
     push(sv, remote, arms=["with_sv"])
-    assert not remote.sizes("restart/with_sv/")
+    assert not remote.objects("restart/with_sv/")
 
 
 def test_a_disk_whose_downloads_were_cut_off_removes_nothing_from_the_mirror(tmp_path: Path) -> None:
@@ -759,10 +741,10 @@ def test_a_disk_whose_downloads_were_cut_off_removes_nothing_from_the_mirror(tmp
     pushed = _tree(mirror)
 
     class CutOff(DirectoryRemote):
-        def download(self, name: str, path: Path) -> str | None:
+        def download_range(self, name: str, *place) -> bool:
             if "/stage0/" in name:
                 raise ConnectionError("cut off")
-            return super().download(name, path)
+            return super().download_range(name, *place)
 
     disk = tmp_path / "disk"
     with pytest.raises(DownloadFailed, match="cut off"):
@@ -782,10 +764,10 @@ def test_a_unit_changed_on_the_mirror_while_it_is_downloaded_is_left_behind(tmp_
     _unit(tmp_path / "origin", STAGE0, payload=b"GRAM")
 
     class Changing(DirectoryRemote):
-        def download(self, name: str, path: Path) -> str | None:
+        def download_range(self, name: str, *place) -> bool:
             if name == f"restart/{STAGE0}/ld/gram.f32":
                 push(tmp_path / "origin", DirectoryRemote(mirror))
-            return super().download(name, path)
+            return super().download_range(name, *place)
 
     # One worker: nothing else of the unit is read while it is replaced.
     monkeypatch.setattr(bucket.os, "sched_getaffinity", lambda _pid: {0})
@@ -798,12 +780,12 @@ def test_a_region_s_restart_units_mirror_in_its_directory(tmp_path: Path) -> Non
     job, later = tmp_path / "job", tmp_path / "later"
     _unit(job / "regions" / "apoe", STAGE0)
     push(job, remote)
-    assert f"regions/apoe/restart/{STAGE0}/{RECORD}" in remote.sizes("")
+    assert f"regions/apoe/restart/{STAGE0}/{RECORD}" in remote.objects("")
     bring(later, remote)
     assert _here(later / "regions" / "apoe", STAGE0)
     discard(later / "regions" / "apoe" / "restart" / STAGE0)
     push(later, remote)
-    assert not remote.sizes("regions/apoe/restart/")
+    assert not remote.objects("regions/apoe/restart/")
 
 
 def test_a_direct_sv_chromosome_comes_only_with_its_rows(tmp_path: Path) -> None:
@@ -830,11 +812,11 @@ def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: 
     _complete(run / "report", "old")
 
     class Replacing(DirectoryRemote):
-        def sizes(self, prefix: str) -> dict[str, int]:
+        def objects(self, prefix: str) -> dict[str, bucket.Object]:
             if prefix == "report/":
                 _write(run / "report" / "b.tsv", "new")
                 _complete(run / "report", "new")
-            return super().sizes(prefix)
+            return super().objects(prefix)
 
     push(run, Replacing(mirror))
     assert not (mirror / "report" / COMPLETE_FILE).exists()
@@ -870,7 +852,7 @@ def test_a_step_that_is_set_aside_in_the_mirror_is_whole_under_one_of_its_names_
     _complete(run / "cohort", "old")
     (run / "cohort" / "empty").mkdir()
     push(run, DirectoryRemote(tmp_path / "whole"))
-    whole = {name.removeprefix("cohort"): (tmp_path / "whole" / name).read_bytes() for name in DirectoryRemote(tmp_path / "whole").sizes("cohort")}
+    whole = {name.removeprefix("cohort"): (tmp_path / "whole" / name).read_bytes() for name in DirectoryRemote(tmp_path / "whole").objects("cohort")}
 
     class Cut(DirectoryRemote):
         left = 0
@@ -895,10 +877,10 @@ def test_a_step_that_is_set_aside_in_the_mirror_is_whole_under_one_of_its_names_
         for Cut.left in (before, steps):
             with contextlib.suppress(ConnectionError):
                 supersede(Cut(mirror), "cohort", "old")
-            held = {name: (mirror / name).read_bytes() for name in DirectoryRemote(mirror).sizes("")}
+            held = {name: (mirror / name).read_bytes() for name in DirectoryRemote(mirror).objects("")}
             assert {f"{aside}{name}": content for name, content in whole.items()}.items() <= held.items() or (
                 {f"cohort{name}": content for name, content in whole.items()}.items() <= held.items())
-            assert key_at(DirectoryRemote(mirror), "cohort") == "old" or not DirectoryRemote(mirror).sizes("cohort/")
+            assert key_at(DirectoryRemote(mirror), "cohort") == "old" or not DirectoryRemote(mirror).objects("cohort/")
         assert key_at(DirectoryRemote(mirror), "cohort") is None
 
 
@@ -924,8 +906,8 @@ def test_two_jobs_that_set_a_step_aside_at_once_leave_the_new_one_whole_and_the_
                 faster(self._root)
             Overtaken.waits -= 1
 
-        def generations(self, prefix: str) -> dict[str, int]:
-            found = super().generations(prefix)
+        def objects(self, prefix: str) -> dict[str, bucket.Object]:
+            found = super().objects(prefix)
             self._meanwhile()
             return found
 
@@ -946,6 +928,41 @@ def test_two_jobs_that_set_a_step_aside_at_once_leave_the_new_one_whole_and_the_
         assert Overtaken.waits < 0
         assert _tree(mirror / "cohort") == _tree(new / "cohort") and (mirror / "cohort.directories.json").read_bytes() == b'["empty"]'
         assert _tree(mirror / superseded("cohort", "old")) == before
+
+
+def test_a_step_whose_renaming_was_cut_off_offers_no_chromosome_that_lacks_a_file(tmp_path: Path, monkeypatch) -> None:
+    run = tmp_path / "run"
+    chromosomes = {f"chr{number}": (f"rows/chr{number}.npz", f"store/dosage/half0/chr{number}/c") for number in (1, 2)}
+    for chromosome, names in chromosomes.items():
+        for name in (*names, f"chromosomes/{chromosome}.json"):
+            _write(run / "direct_sv" / name, name)
+    _complete(run / "direct_sv", "old")
+    monkeypatch.setattr(bucket.os, "sched_getaffinity", lambda _pid: {0})
+
+    class CutOff(DirectoryRemote):
+        removals = 0
+
+        def remove(self, name: str, generation: int) -> None:
+            if CutOff.removals == 0:
+                raise ConnectionError("cut off")
+            CutOff.removals -= 1
+            super().remove(name, generation)
+
+    found = []
+    for removals in range(9):
+        mirror, here = DirectoryRemote(tmp_path / f"mirror{removals}"), tmp_path / f"disk{removals}" / "direct_sv"
+        push(run, mirror)
+        CutOff.removals = removals
+        with pytest.raises(ConnectionError):
+            supersede(CutOff(tmp_path / f"mirror{removals}"), "direct_sv", "old")
+        _write(here / KEY_FILE, "old")
+        fetch_units(mirror, here, "old", ())
+        came = [chromosome for chromosome in chromosomes if (here / "chromosomes" / f"{chromosome}.json").is_file()]
+        assert all((here / name).read_text() == name for chromosome in came for name in chromosomes[chromosome])
+        found.append(len(came))
+        supersede(mirror, "direct_sv", "old")
+        assert not mirror.objects("direct_sv/") and _tree(tmp_path / f"mirror{removals}" / superseded("direct_sv", "old")) == _tree(run / "direct_sv")
+    assert found == [2, 2, 1] + [0] * 6
 
 
 def test_a_finished_step_kept_aside_is_not_mixed_with_a_later_making_of_it_under_the_same_key(tmp_path: Path) -> None:
@@ -976,7 +993,7 @@ def test_a_push_that_another_job_s_step_overtakes_writes_no_record_over_it(tmp_p
         def upload(self, path: Path, name: str) -> None:
             super().upload(path, name)
             if path.name in ("rows.npy", "chr1.npz"):
-                self.delete(self.sizes(f"{step}/"))
+                self.delete(self.objects(f"{step}/"))
                 self.write(f"{step}/{KEY_FILE}", b"new")
 
     # Set aside, and not begun again yet: no record is written either.
@@ -984,7 +1001,7 @@ def test_a_push_that_another_job_s_step_overtakes_writes_no_record_over_it(tmp_p
         def upload(self, path: Path, name: str) -> None:
             super().upload(path, name)
             if path.name in ("rows.npy", "chr1.npz"):
-                self.delete(self.sizes(f"{step}/"))
+                self.delete(self.objects(f"{step}/"))
 
     with pytest.raises(PushIncomplete, match="under no key"):
         push(run, SetAside(tmp_path / "gone"))
@@ -1143,7 +1160,7 @@ def test_a_released_unit_stays_on_the_mirror_while_what_replaced_it_moves_during
     bring(tmp_path / "between", DirectoryRemote(mirror))
     assert _here(tmp_path / "between", STAGE0) and not (tmp_path / "between" / "fit" / COMPLETE_FILE).exists()
     push(run, DirectoryRemote(mirror))
-    assert (mirror / "fit" / COMPLETE_FILE).is_file() and not DirectoryRemote(mirror).sizes("restart/")
+    assert (mirror / "fit" / COMPLETE_FILE).is_file() and not DirectoryRemote(mirror).objects("restart/")
 
 
 @pytest.mark.parametrize("refused", [f"restart/{MODEL}/", "fit/models/"])

@@ -1886,7 +1886,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
 
     mirror = DirectoryRemote(tmp_path / "mirror")
     push(run, mirror)
-    held = mirror.sizes("")
+    held = mirror.objects("")
     for name in windows:
         prefix = f"{REGIONS_DIRECTORY}/{name}/"
         assert all(f"{prefix}{step}/{COMPLETE_FILE}" in held for step in own)

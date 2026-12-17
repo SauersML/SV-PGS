@@ -133,7 +133,7 @@ def test_the_later_job_finishes_the_run_with_one_job_s_tables(fitting, tmp_path:
     later.push()
     assert study.finished() == set(STEP_NAMES) - set(pipeline.CARRIED) and study.fits == {"": 2, SNV: 1, SV: 1}
     # The finished steps hold what the arms' parts were for.
-    assert not [name for name in study.mirror.sizes("") if "/batches/" in name or name.startswith("restart/")]
+    assert not [name for name in study.mirror.objects("") if "/batches/" in name or name.startswith("restart/")]
 
     # Whatever job looks again finds the run finished, and leaves nothing to anyone.
     for arms in ((SNV,), (SV,), ()):
@@ -163,7 +163,7 @@ def test_two_jobs_that_end_at_the_same_moment_finish_the_run_once(study: _Study,
     assert f"fit_left-to-{second}" in study.events(first)
     for job in jobs.values():
         job.push()
-    assert study.finished() >= {"fit", "score", "report", "effects", "export"} and len(study.mirror.sizes(f"{FINISHERS}/")) == 1
+    assert study.finished() >= {"fit", "score", "report", "effects", "export"} and len(study.mirror.objects(f"{FINISHERS}/")) == 1
     marked = Counter(study.events(first) + study.events(second))
     assert marked["report_completed"] == marked["effects_completed"] == marked["export_completed"] == 1
 
@@ -177,8 +177,8 @@ def test_two_jobs_that_each_make_the_measurement_step_fit_with_the_same_or_the_s
         job.push()
     assert jobs[1].drive() and study.fits == {SNV: 1, SV: 1}
     # Another machine's rounding, seen before the second fit and not after it.
-    (offsets,) = study.mirror.sizes(f"{OFFSETS}/")
-    study.mirror.delete(study.mirror.sizes("fit/"))
+    (offsets,) = study.mirror.objects(f"{OFFSETS}/")
+    study.mirror.delete(study.mirror.objects("fit/"))
     study.mirror.delete([offsets])
     study.mirror.write(offsets, b"of another machine")
     with pytest.raises(ValueError, match="other job fits with other record offsets.*Nothing was fitted here"):
@@ -231,7 +231,7 @@ def test_an_arm_that_fails_leaves_its_run_unfinished_and_a_job_of_the_whole_run_
     failing.push()
     assert not study.job(SNV).run()
     assert "fit_failed-ValueError" in study.events(SV) and f"fit_left-to-{SV}" in study.events(SNV)
-    assert not study.finished() and not study.mirror.sizes(f"{FINISHERS}/")
+    assert not study.finished() and not study.mirror.objects(f"{FINISHERS}/")
     assert study.job().run() and study.finished() >= {"report", "export"} and study.fits == {SNV: 1, "": 1}
 
 
@@ -246,7 +246,7 @@ def test_an_arm_s_part_counts_only_once_all_of_it_was_sent(study: _Study) -> Non
     assert not job.drive()
     with pytest.raises(PushIncomplete, match="403 Forbidden"):
         job.push()
-    assert not study.mirror.sizes(f"effects/batches/{SNV}/{ARM_DONE}/") and study.mirror.sizes(f"fit/models/{SNV}/")
+    assert not study.mirror.objects(f"effects/batches/{SNV}/{ARM_DONE}/") and study.mirror.objects(f"fit/models/{SNV}/")
     assert not study.job(SV).run() and f"fit_left-to-{SNV}" in study.events(SV)
     job.mirror = study.mirror
     job.push()
@@ -268,5 +268,5 @@ def test_what_an_arm_released_leaves_the_mirror_and_the_other_arm_s_stays(study:
         job.drive()
         shutil.rmtree(job.config.run_directory / "restart", ignore_errors=True)
         job.push()
-    held = {name.split("/")[2] for name in study.mirror.sizes("fit/models/")}
+    held = {name.split("/")[2] for name in study.mirror.objects("fit/models/")}
     assert held == set(ARMS)

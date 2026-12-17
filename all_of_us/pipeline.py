@@ -119,10 +119,10 @@ def _stop_before_repeating(run: Run, step: Step) -> None:
         if not reads and any(json.loads(record).get("versions") == step_versions(kept, run.config) for record in records):
             continue
         for place in places:
-            regions = sorted({name.split("/")[1] for name in place.sizes(f"{REGIONS_DIRECTORY}/")})
+            regions = sorted({name.split("/")[1] for name in place.objects(f"{REGIONS_DIRECTORY}/")})
             for held in (place, *(place.within(f"{REGIONS_DIRECTORY}/{region}/") for region in regions)):
                 here, record = f"{held.url.rstrip('/')}/{kept.name}", held.read(f"{kept.name}/{COMPLETE_FILE}")
-                models = [name for name in held.sizes(f"{kept.name}/models/") if name.endswith(f"/{RECORD}")]
+                models = [name for name in held.objects(f"{kept.name}/models/") if name.endswith(f"/{RECORD}")]
                 if record is not None:
                     found = f"{here} holds a finished {kept.name} ({_finished_as(json.loads(record).get('versions'))})"
                 elif models:

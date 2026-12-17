@@ -45,7 +45,7 @@ def test_only_whole_batches_are_mirrored_and_completion_drops_the_batch_copies(t
         with batch.make() as folder:
             (folder / "values").write_bytes(b"half")
             push(run, remote)
-            assert not any("/batches/" in name for name in remote.sizes(""))
+            assert not any("/batches/" in name for name in remote.objects(""))
             raise RuntimeError("preempted")
     _commit(batch)
     push(run, remote)
@@ -56,7 +56,7 @@ def test_only_whole_batches_are_mirrored_and_completion_drops_the_batch_copies(t
     (directory / "output").write_bytes(b"assembled")
     (directory / COMPLETE_FILE).write_text('{"key": "step"}')
     push(run, remote)
-    assert not remote.sizes(f"{step}/batches/")
+    assert not remote.objects(f"{step}/batches/")
     bring(tmp_path / "completed", remote)
     assert (tmp_path / "completed" / step / "output").read_bytes() == b"assembled"
 
@@ -101,7 +101,7 @@ def test_a_batch_replaced_during_its_upload_is_never_mirrored_mixed(tmp_path: Pa
 
     # push leaves the replaced batch for the next time.
     push(run, ReplacingRemote(mirror))
-    assert not [name for name in DirectoryRemote(mirror).sizes("") if name.endswith(RECORD)]
+    assert not [name for name in DirectoryRemote(mirror).objects("") if name.endswith(RECORD)]
     push(run, DirectoryRemote(mirror))
     bring(tmp_path / "restored", DirectoryRemote(mirror))
     assert _of(tmp_path / "restored" / "score").record() == batch.record()
@@ -114,7 +114,7 @@ def test_a_new_step_key_replaces_every_mirrored_batch_of_the_previous_step(tmp_p
     push(run, remote)
     # The driver takes the step of another key away before it begins its own (``pipeline._give_up_others``).
     shutil.rmtree(directory)
-    remote.delete(list(remote.sizes("effects/")))
+    remote.delete(list(remote.objects("effects/")))
     current = _of(directory, key="new inputs")
     _commit(current)
     push(run, remote)

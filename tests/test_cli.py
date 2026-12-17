@@ -58,4 +58,4 @@ def test_a_run_reads_the_bases_it_is_given_and_those_its_mirror_names_and_says_w
         for name in (KEY_FILE, COMPLETE_FILE):
             (where / "store" / name).write_text('{"key": "store"}')
     assert study_cli.main(["push", *arguments]) == 0
-    assert sorted(opened[own].sizes("")) == [".bases/ops/svpgs/base/run"]
+    assert sorted(opened[own].objects("")) == [".bases/ops/svpgs/base/run"]

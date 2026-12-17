@@ -21,7 +21,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from sv_pgs.units import RECORD, discard, places, read_record, sync, write_record
-from all_of_us.bucket import GcsRemote, Remote, cpus, crc32c, download
+from all_of_us.bucket import GcsRemote, Object, Remote, cpus, crc32c, download
 from all_of_us.config import ARMS, REGIONS_DIRECTORY
 from all_of_us.run import (
     ARM_DONE,
@@ -46,8 +46,12 @@ STORE_CHROMOSOME_FILES = ("fill", "reported", "rows")
 store/, a chromosome's files are those under a directory named for it."""
 
 
+def _is_there(held: Mapping[str, Object], name: str, size: int) -> bool:
+    return name in held and held[name].size == size
+
+
 def _send(
-    remote: Remote, held: Mapping[str, int], name: str, directory: Path, files: Collection[str], record: str, content: bytes, parts: bool = False,
+    remote: Remote, held: Mapping[str, Object], name: str, directory: Path, files: Collection[str], record: str, content: bytes, parts: bool = False,
     key: str | None = None,
 ) -> int:
     """Send the unit of ``files`` under ``directory`` to ``name``/ on the mirror, which lists ``held``, unless it is whole there;
@@ -55,14 +59,14 @@ def _send(
     stopped. The ``record`` there is removed first and written last, with the ``content`` it had here beside ``files``, unless
     another took its place meanwhile, on this disk or, of a step made under ``key``, on the mirror. With ``parts``, files go one after
     another, each in parts."""
-    alike = {file for file in files if held.get(f"{name}/{file}") == (directory / file).stat().st_size}
+    alike = {file for file in files if _is_there(held, f"{name}/{file}", (directory / file).stat().st_size)}
     if f"{name}/{record}" in held:
         if len(alike) == len(files) and remote.read(f"{name}/{record}") == content:
             return 0
         remote.delete([f"{name}/{record}"])
 
     def there(file: str) -> bool:
-        return file in alike and remote.version(f"{name}/{file}").crc32c == crc32c(directory / file)
+        return file in alike and held[f"{name}/{file}"].crc32c == crc32c(directory / file)
 
     with ThreadPoolExecutor(max_workers=cpus()) as pool:
         sent = [file for file, found in zip(files, pool.map(there, files)) if not found]
@@ -103,7 +107,7 @@ def bases_of(remote: Remote, urls: Iterable[str], opened: Callable[[str], Remote
     then those each of them names in turn, whose steps that one does not hold itself. So a run need be given its base only until
     it has found a step there, and a run based on another based run reads both."""
     def named(mirror: Remote) -> list[str]:
-        return ["gs://" + name.removeprefix(f"{BASES}/") for name in sorted(mirror.sizes(f"{BASES}/"))]
+        return ["gs://" + name.removeprefix(f"{BASES}/") for name in sorted(mirror.objects(f"{BASES}/"))]
 
     found: dict[str, Remote] = {}
     pending = [*urls, *named(remote)]
@@ -136,31 +140,33 @@ def _chromosomes(step: str, names: Collection[str]) -> dict[str, list[str]]:
 
 def supersede(remote: Remote, step: str, key: str) -> None:
     """Rename ``step``, which the mirror holds under ``key``, as ``run.set_aside`` does on the disk: all of it is copied, its record last,
-    and then removed, its record first and its key last. Cut off anywhere, it is whole under one of the two names, and what is left under
-    its own is neither finished nor another key's, so the next driver removes the rest.
+    and then removed, its record first, then those of its parts, and its key last. Cut off anywhere, it is whole under one of the two
+    names, and what is left under its own is neither finished nor another key's, so the next driver removes the rest.
 
     Each object is copied and removed only at the generation listed here, so what the run's other job, which may do the same at the same
     time, has since made there stays. A whole copy that is there already is this very step, set aside before, and is kept."""
     aside, record, own_key = superseded(step, key), f"{step}/{COMPLETE_FILE}", f"{step}/{KEY_FILE}"
-    listed = {**remote.generations(f"{step}/"), **remote.generations(f"{step}{DIRECTORIES}")}
+    listed = {**remote.objects(f"{step}/"), **remote.objects(f"{step}{DIRECTORIES}")}
     if key_at(remote, step) != key:  # after the listing: the other job has already made way, and what is listed may be its own
         return
 
     def copy(name: str) -> None:
         if name in listed:
-            remote.copy(name, listed[name], aside + name.removeprefix(step))
+            remote.copy(name, listed[name].generation, aside + name.removeprefix(step))
 
     def remove(name: str) -> None:
         if name in listed:
-            remote.remove(name, listed[name])
+            remote.remove(name, listed[name].generation)
 
     others = [name for name in listed if name not in (record, own_key)]
+    marks = [name for name in others if name.endswith(f"/{RECORD}") or name.startswith(f"{step}/chromosomes/")]
     with ThreadPoolExecutor(max_workers=cpus()) as pool:
         if remote.read(f"{aside}/{COMPLETE_FILE}") is None:
             list(pool.map(copy, (*others, own_key)))
             copy(record)
         remove(record)
-        list(pool.map(remove, others))
+        list(pool.map(remove, marks))
+        list(pool.map(remove, set(others).difference(marks)))
         remove(own_key)
     LOGGER.info("run mirror: %s was made from other inputs; kept as %s", step, aside)
 
@@ -196,7 +202,7 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
     key = json.loads(content)["key"]
     _refuse_other(remote, name, key)
 
-    held = remote.sizes(f"{name}/")
+    held = remote.objects(f"{name}/")
     if f"{name}/{COMPLETE_FILE}" in held and all(f"{name}/{file}" in held for file in sizes):
         remote.delete([file for file in sorted(held) if file.startswith(f"{name}/{BATCHES}/")])
         return
@@ -207,11 +213,11 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
     LOGGER.info("run mirror: pushed %s, %d files of %s", name, sent, _gigabytes(sizes.values()))
 
 
-def _push_begun(remote: Remote, place: Path, push_units: Callable[[Path, str, Mapping[str, int]], None]) -> None:
+def _push_begun(remote: Remote, place: Path, push_units: Callable[[Path, str, Mapping[str, Object]], None]) -> None:
     """Send what a step that is not complete has finished, unless the mirror holds the step complete under the same key."""
     key = (place / KEY_FILE).read_text()
     _refuse_other(remote, place.name, key)
-    held = remote.sizes(f"{place.name}/")
+    held = remote.objects(f"{place.name}/")
     if f"{place.name}/{COMPLETE_FILE}" in held:
         return
     if f"{place.name}/{KEY_FILE}" not in held:
@@ -250,7 +256,7 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
         LOGGER.warning("run mirror: %s was not pushed (%s: %s); the push goes on", name, type(error).__name__, error)
         failed.append((name, error))
 
-    def push_units(folder: Path, prefix: str, held: Mapping[str, int]) -> None:
+    def push_units(folder: Path, prefix: str, held: Mapping[str, Object]) -> None:
         mirrored = _records(remote, _named(held), held)
         # A finished model first: it is the fit's newest state, and Stage 0's LD store takes minutes to send.
         for place in sorted(places(folder), key=lambda place: (place.name == ARM_DONE, place.parent.name != "models", place)):
@@ -266,7 +272,7 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
                 failing(name, error)
 
     folders = {f"{RESTART_DIRECTORY}/{arm}": folder for arm in arms or ARMS if (folder := run_directory / RESTART_DIRECTORY / arm).is_dir()}
-    names = {prefix: remote.sizes(f"{prefix}/") for prefix in folders}
+    names = {prefix: remote.objects(f"{prefix}/") for prefix in folders}
     left = _left(run_directory, [name for held in names.values() for name in held])
     for prefix, folder in folders.items():
         push_units(folder, prefix, names[prefix])
@@ -309,30 +315,29 @@ def _named(held: Iterable[str]) -> list[str]:
     return [name.removesuffix(f"/{RECORD}") for name in held if name.endswith(f"/{RECORD}")]
 
 
-def _records(remote: Remote, units: Iterable[str], held: Mapping[str, int]) -> dict[str, bytes]:
+def _records(remote: Remote, units: Iterable[str], held: Mapping[str, Object]) -> dict[str, bytes]:
     """The record of each of ``units`` that is whole on the mirror, which lists ``held``."""
     named = [name for name in units if f"{name}/{RECORD}" in held]
     with ThreadPoolExecutor(max_workers=cpus()) as pool:
         found = zip(named, pool.map(lambda name: remote.read(f"{name}/{RECORD}"), named))
         return {
             name: raw for name, raw in found
-            if raw is not None and all(held.get(f"{name}/{file}") == size for file, size in json.loads(raw)["files"].items())
+            if raw is not None and all(_is_there(held, f"{name}/{file}", size) for file, size in json.loads(raw)["files"].items())
         }
 
 
-def _fetch(remote: Remote, held: Mapping[str, int], wanted: Mapping[str, Path]) -> set[str]:
-    """Bring the units ``wanted`` names on the mirror, which lists ``held``, each to its place, and return the names of those that came.
-    Each is downloaded aside and renamed into place. One that is not whole there, or changed meanwhile, does not come."""
+def _fetch(remote: Remote, held: Mapping[str, Object], wanted: Mapping[str, Path]) -> None:
+    """Bring the units ``wanted`` names on the mirror, which lists ``held``, each to its place.
+    Each is downloaded aside and renamed into place. One that is not whole there, or changed since it was listed, does not come."""
     before = _records(remote, wanted, held)
     asides = {name: wanted[name].with_name(f".{wanted[name].name}{RESTORING}") for name in before}
     for aside in asides.values():
         if aside.exists():
             shutil.rmtree(aside)
         aside.mkdir(parents=True)
-    files = {name: json.loads(raw)["files"] for name, raw in before.items()}
-    download([(remote, f"{name}/{file}", asides[name] / file, size) for name in before for file, size in files[name].items()], hashed=False)
-    after = _records(remote, before, held)
-    came = {name for name, raw in before.items() if after.get(name) == raw}
+    files = [(name, file) for name, raw in before.items() for file in json.loads(raw)["files"]]
+    digests = download([(remote, f"{name}/{file}", asides[name] / file, held[f"{name}/{file}"]) for name, file in files])
+    came = before.keys() - {name for (name, _file), digest in zip(files, digests) if digest is None}
     for name, aside in asides.items():
         if name not in came:
             LOGGER.info("run mirror: %s changed on the mirror while it was brought here", name)
@@ -343,8 +348,7 @@ def _fetch(remote: Remote, held: Mapping[str, int], wanted: Mapping[str, Path]) 
             discard(wanted[name])
         os.rename(aside, wanted[name])
     if came:
-        LOGGER.info("run mirror: brought %d units of %s", len(came), _gigabytes(size for name in came for size in files[name].values()))
-    return came
+        LOGGER.info("run mirror: brought %d units of %s", len(came), _gigabytes(held[f"{name}/{file}"].size for name, file in files if name in came))
 
 
 def _left(run_directory: Path, names: Iterable[str]) -> list[str]:
@@ -352,7 +356,7 @@ def _left(run_directory: Path, names: Iterable[str]) -> list[str]:
     return sorted((name for name in names if not (run_directory / name).parent.is_dir()), key=lambda name: not name.endswith(f"/{RECORD}"))
 
 
-def _push_unit(remote: Remote, place: Path, name: str, held: Mapping[str, int], mirrored: bytes | None) -> None:
+def _push_unit(remote: Remote, place: Path, name: str, held: Mapping[str, Object], mirrored: bytes | None) -> None:
     """Send the unit at ``place`` to ``name`` on the mirror, whose whole unit there has the record ``mirrored``, unless it is the same."""
     raw = (place / RECORD).read_bytes()
     record = read_record(place)
@@ -369,7 +373,7 @@ def fetch_restart(remote: Remote, run_directory: Path, arm: str) -> None:
     """The restart folder of ``arm``, with the mirror's whole units, where this disk does not have it. It is made aside and renamed
     into place at the end, so the folder is here only when all of it is. A unit that changed meanwhile is made again."""
     prefix, folder = f"{RESTART_DIRECTORY}/{arm}/", run_directory / RESTART_DIRECTORY / arm
-    held = {} if folder.exists() else remote.sizes(prefix)
+    held = {} if folder.exists() else remote.objects(prefix)
     if not held:
         return
     aside = folder.with_name(f".{arm}{RESTORING}")
@@ -387,20 +391,21 @@ def fetch_units(remote: Remote, place: Path, key: str, arms: Sequence[str]) -> N
     step = place.name
     if key_at(remote, step) != key:
         return
-    held = remote.sizes(f"{step}/")
+    held = remote.objects(f"{step}/")
     units = {unit: place / unit.removeprefix(f"{step}/") for unit in _named(held) if unit != step and unit.split("/")[2] in arms}
     _fetch(remote, held, {unit: here for unit, here in units.items() if read_record(here) is None})
     chromosomes = _chromosomes(step, [name.removeprefix(f"{step}/") for name in held])
     lacking = {record: files for record, files in chromosomes.items() if not (place / record).is_file()}
     before = {record: remote.read(f"{step}/{record}") for record in lacking}
-    download([(remote, f"{step}/{file}", place / file, held[f"{step}/{file}"]) for files in lacking.values() for file in files], hashed=False)
+    names = [file for files in lacking.values() for file in files]
+    came = dict(zip(names, download([(remote, f"{step}/{file}", place / file, held[f"{step}/{file}"]) for file in names])))
     for record, files in lacking.items():
         raw = before[record]
-        if raw is None or remote.read(f"{step}/{record}") != raw:
+        if raw is None or any(came[file] is None for file in files):
             LOGGER.info("run mirror: %s/%s changed on the mirror while it was brought here; it is made again", step, record)
             continue
         sync(*(place / file for file in files))
         (place / record).parent.mkdir(exist_ok=True)
         (aside := place / f".{Path(record).name}").write_bytes(raw)
         os.replace(aside, place / record)
-        LOGGER.info("run mirror: brought %s/%s here, %d files of %s", step, record, len(files), _gigabytes(held[f"{step}/{file}"] for file in files))
+        LOGGER.info("run mirror: brought %s/%s here, %d files of %s", step, record, len(files), _gigabytes(held[f"{step}/{file}"].size for file in files))
