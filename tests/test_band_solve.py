@@ -228,7 +228,7 @@ def test_a_binary_model_s_curvature_is_the_dual_route_s(tmp_path: Path) -> None:
     for name in ("dual", "banded"):
         (tmp_path / name).mkdir()
         _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(tmp_path / name, 5)
-        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+        oracle = _FullDataMeanField(gaussian, statistics, [prior], DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
         if name == "banded":
             oracle.solver_band = GramBand(statistics, 1 << 22)
         curvatures.append(_curvature(oracle, initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance), prior))

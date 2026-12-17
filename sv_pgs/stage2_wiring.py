@@ -55,7 +55,7 @@ from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, density_past_top, extended_lattice, halved_lattice, lattice_check, scale_mixture_prior, transfer_hyperparameters
+from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, on_lattice, scale_mixture_prior
 from sv_pgs.store_block_source import CodeCache, StoreGenotypeBlockSource
 from sv_pgs.training_codes import CodeTee, TrainingCodes
 from sv_pgs.units import Unit, clean, discard, facts
@@ -63,16 +63,6 @@ from sv_pgs import warm_seeds
 from sv_pgs.warm_seeds import Seed
 
 _EPSILON = float(np.finfo(np.float64).eps)
-
-
-def _move_lattice(
-    prior: ScaleMixturePrior, hyperparameters: Sequence[MixtureHyperparameters],
-    move: Callable[[ScaleMixturePrior, MixtureHyperparameters], tuple[ScaleMixturePrior, MixtureHyperparameters]],
-    transfer: Callable[[ScaleMixturePrior, ScaleMixturePrior, MixtureHyperparameters], MixtureHyperparameters],
-) -> tuple[ScaleMixturePrior, list[MixtureHyperparameters]]:
-    """Move a group's shared prior once, each other model's own coefficients by ``transfer``, ``move``'s own."""
-    moved, first = move(prior, hyperparameters[0])
-    return moved, [first, *(transfer(prior, moved, item) for item in hyperparameters[1:])]
 
 
 @dataclass(frozen=True)
@@ -379,22 +369,6 @@ def _model_certificate(certificate: FitCertificate, model: int, joint: str) -> F
     return FitCertificate(**values)
 
 
-def _covering_lattice(lattices: Sequence[tuple[F64Array, float, float]]) -> tuple[F64Array, float, float]:
-    """One start lattice for a group's models from each one's (``stage0_lattice``): every one has the spacing
-    ``derived_lattice`` sets from the member count and the tolerance, which the group's models share, so the
-    lowest-starting one continued at that spacing past the highest end covers each one's nodes. Its floor is the lowest
-    (below a model's floor every kernel is flat, so below a lower one too) and its top the highest; the lattice check
-    then tests it at each model's fitted state. A single model's lattice is its own."""
-    nodes = min((entry[0] for entry in lattices), key=lambda values: float(values[0]))
-    spacing = float(nodes[1] - nodes[0])
-    beyond = int(np.ceil((max(float(entry[0][-1]) for entry in lattices) - float(nodes[-1])) / spacing))
-    return (
-        np.concatenate([nodes, nodes[-1] + spacing * np.arange(1, beyond + 1)]),
-        min(float(entry[1]) for entry in lattices),
-        max(float(entry[2]) for entry in lattices),
-    )
-
-
 class _TargetLd:
     """Stage 0's LD store (``genotype_statistics.LdGramStore``) seen with only some of its targets: each block's
     projected scores are those targets' columns, and everything else is the store's own."""
@@ -422,14 +396,18 @@ def _target_view(statistics: GenotypeSufficientStatistics, targets: Sequence[int
     )
 
 
-def _quarantine_codes(fit: _ModelFit) -> list[str]:
-    """The fatal issues ``model_acceptance.acceptance`` finds in one model's fit: empty where it would be accepted."""
+SEARCH_TERMS = frozenset({"outer_criterion_met", "remaining_gain", "prediction_move"})
+"""The fatal issues (``model_acceptance``) of a search for the prior that stays open. Every route runs the same search."""
+
+
+def _route_faults(fit: _ModelFit) -> list[str]:
+    """The fatal issues ``model_acceptance.acceptance`` finds in one model's fit that another route may be free of."""
     certificate = fit.certificate
     terms = {
         field.name: np.asarray(getattr(certificate, field.name)) for field in dataclasses.fields(FitCertificate)
         if not isinstance(getattr(certificate, field.name), tuple) and np.ndim(getattr(certificate, field.name)) > 0
     }
-    return [issue["code"] for issue in acceptance(terms, certificate.refusals)["issues"] if issue["severity"] == "fatal"]
+    return [issue["code"] for issue in acceptance(terms, certificate.refusals)["issues"] if issue["severity"] == "fatal" and issue["code"] not in SEARCH_TERMS]
 
 
 def stage2_source(
@@ -563,9 +541,9 @@ def _fit_group(
     model.
 
     On the band route, taken where a pass over the band is the cheaper (``pass_costs``), the band's fit is where the
-    samples' starts. A group whose joint fit has no certified start is fitted model by model, and a model whose band
-    fit has none, or would be quarantined (``model_acceptance``), again alone from the prior on the samples. A model with
-    no fit on any route is quarantined alone. Its refusals say why.
+    samples' starts. A group whose joint fit fails is fitted model by model, and a model whose band
+    fit has none, or a fault of that route (``_route_faults``), again alone from the prior on the samples. A fit whose
+    search for the prior stays open is kept. A model with no fit on any route is quarantined alone. Its refusals say why.
 
     A binary model passes the separation check first. Stage 0 then runs on the sites at the training prevalence
     p (every weight p (1 - p)), where the lattice and the start of the empirical Bayes are exact.
@@ -668,11 +646,13 @@ def _fit_group(
     # A binary model's start is the equal-weight problem, whose noise is 1 / (p (1 - p)) at training prevalence p.
     start_noise = np.array([1.0 / entry.weights[0] for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
-    nodes, floor, top = _covering_lattice([stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance) for target in range(count)])
+    # Each model's lattice is its own, so its fit doesn't depend on which others share its group.
+    lattices = [stage0_lattice(statistics, target, float(start_noise[target]), offsets, tolerance) for target in range(count)]
     seeded = seeds is not None and not binary
     if seeded:
-        nodes = warm_seeds.seed_lattice([seeds[model] for model in genetic], nodes)
-    prior = scale_mixture_prior(
+        lattices = [(warm_seeds.seed_lattice(seeds[model], nodes), floor, top) for model, (nodes, floor, top) in zip(genetic, lattices)]
+    nodes, floor, top = lattices[0]
+    shared = scale_mixture_prior(
         class_index=class_index.astype(np.int64),
         log_variance_offset=offsets,
         annotation_design=annotations.design,
@@ -681,13 +661,14 @@ def _fit_group(
         floor=floor,
         top=top,
     )
+    priors = [on_lattice(shared, *lattice) for lattice in lattices]
     # Each genetic model's start from its seed, where it has one (``warm_seeds.warm_start``).
     warm: list[warm_seeds.WarmStart | None] = [None] * count
     if seeded:
         warm = [
             None if seeds[model] is None
             else warm_seeds.warm_start(seeds[model], prior, member_rows, np.asarray(statistics.scales, dtype=np.float64), table.variant_class)
-            for model in genetic
+            for model, prior in zip(genetic, priors)
         ]
     # The block source's read workspace and the fit's dense per-block jobs are live together: each gets half.
     share = budget.working_bytes // 2
@@ -797,16 +778,17 @@ def _fit_group(
         # A refusal of the joint fit names the models fitted together; its "model k" is the k-th of them.
         joint = f"joint fit of models {', '.join(str(int(models[genetic[column]])) for column in columns)}: " if len(columns) > 1 else ""
 
-        def finish(fit: FullDataFit, fitted_prior: ScaleMixturePrior, finished: Sequence[int], open_checks: dict[int, str]) -> None:
-            """The models ``finished`` from ``fit`` on ``fitted_prior``'s lattice: their scoring models, noise,
+        def finish(fit: FullDataFit, fitted_priors: Sequence[ScaleMixturePrior], finished: Sequence[int], open_checks: dict[int, str]) -> None:
+            """The models ``finished`` from ``fit``, each on its own lattice of ``fitted_priors``: their scoring models, noise,
             hyperparameters, certificates (with the lattice check each one's fit left open) and prior digest."""
-            scoring = scoring_models(fit, fitted_prior, view, [trait_type] * len(columns), draw_count, seed=_seed(seed, 2))
-            digest = _prior_schema_digest(
-                nodes=fitted_prior.log_variance_grid, floor=np.array([fitted_prior.kernel_floor]), top=np.array([fitted_prior.kernel_top]),
-                class_index=class_index.astype(np.int64), offsets=offsets, rows=member_rows, annotations=annotations.design,
-                annotation_names=annotations.names, codes_per_unit=codes_per_unit, log_reliability=member_reliability,
-            )
+            scoring = scoring_models(fit, fitted_priors, view, [trait_type] * len(columns), draw_count, seed=_seed(seed, 2))
             for model in finished:
+                prior = fitted_priors[model]
+                digest = _prior_schema_digest(
+                    nodes=prior.log_variance_grid, floor=np.array([prior.kernel_floor]), top=np.array([prior.kernel_top]),
+                    class_index=class_index.astype(np.int64), offsets=offsets, rows=member_rows, annotations=annotations.design,
+                    annotation_names=annotations.names, codes_per_unit=codes_per_unit, log_reliability=member_reliability,
+                )
                 certificate = _model_certificate(fit.certificate, model, joint)
                 certificate = dataclasses.replace(certificate, refusals=(*certificate.refusals, *notes, *seed_notes.get(model, ())))
                 if model in open_checks:
@@ -820,16 +802,16 @@ def _fit_group(
                 # with its length.
                 for name in LOG_SCALE_ANNOTATIONS:
                     record = smooth_shift_record(
-                        fitted_prior.scale_design, fitted_prior.annotation_groups,
-                        np.asarray(fit.hyperparameters[model].coefficients)[fitted_prior.coefficient_size - fitted_prior.scale_size :], name,
+                        prior.scale_design, prior.annotation_groups,
+                        np.asarray(fit.hyperparameters[model].coefficients)[prior.coefficient_size - prior.scale_size :], name,
                         class_index, member_annotations[name], class_labels,
                     ) if name in member_annotations else ""
                     if record:
                         log(f"stage2 wiring: model {int(models[genetic[columns[model]]])}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
 
-        def solve(fit_prior: ScaleMixturePrior, on_band: bool, **start) -> EmpiricalBayesFit:
+        def solve(fit_priors: Sequence[ScaleMixturePrior], on_band: bool, **start) -> EmpiricalBayesFit:
             problem = dict(
-                gaussian=gaussian, statistics=view, prior=fit_prior, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
+                gaussian=gaussian, statistics=view, priors=fit_priors, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1),
                 sites=fit_sites, band=None, solver_band=fit_band, mode_orders=mode_orders,
             )
             if on_band:
@@ -837,9 +819,6 @@ def _fit_group(
                 # fit reported convergence with held-out scores that correlated 0.951 with the sample route's), so its fit
                 # is only where the sample route's starts.
                 fit = fit_empirical_bayes(**(problem | {"band": fit_band} | start))
-                if not np.any(fit.certified):
-                    # Nothing to go on from: the gate has each model fitted again alone, from the prior on the samples.
-                    return fit
                 start = start | fit.continuation()
                 del fit
                 fit_band.release()
@@ -848,13 +827,13 @@ def _fit_group(
 
         # The quadrature at the fitted state (``scale_mixture_ep.lattice_check``): the start lattice is
         # derived from the start's single-variant likelihoods only. Each model whose check passes has its modes searched
-        # there and is finished; where any model's fitted normalizers or moments move on the refined or the extended lattice, the
-        # models are fitted again on the lattice moved for them, and those are checked there.
-        fit_prior = prior
+        # there and is finished; a model whose fitted normalizers or moments move on the refined or the extended lattice is
+        # fitted again on its own lattice moved so, and checked there.
+        fit_priors = [priors[column] for column in columns]
         modes = {name: value for name, value in continuation.items() if name == "mixture_start"}
         try:
             try:
-                fit = solve(fit_prior, on_band, **continuation)
+                fit = solve(fit_priors, on_band, **continuation)
             except (FloatingPointError, np.linalg.LinAlgError) as error:
                 if not seed_notes:
                     raise
@@ -866,53 +845,63 @@ def _fit_group(
                 }
                 # The seeded search keeps its mode starts.
                 modes = {} if mode_orders is None else modes
-                fit = solve(fit_prior, on_band, **modes)
+                fit = solve(fit_priors, on_band, **modes)
             pending = list(range(len(columns)))
             while pending:
                 # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
                 # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
                 gc.collect()
                 checks = {model: lattice_check(
-                    fit_prior, fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), share, draw_count,
+                    fit_priors[model], fit.hyperparameters[model], Cavity(precision=fit.cavity_precision[:, model], shift=fit.cavity_shift[:, model]), share, draw_count,
                 ) for model in pending}
                 for model, check in checks.items():
-                    log(f"stage2 wiring: lattice check of model {int(models[genetic[columns[model]]])} on {fit_prior.grid_size} nodes: {check.record()}")
+                    log(f"stage2 wiring: lattice check of model {int(models[genetic[columns[model]]])} on {fit_priors[model].grid_size} nodes: {check.record()}")
                 moving = [model for model in pending if checks[model].refine or checks[model].extend]
                 passed = [model for model in pending if model not in moving]
                 if passed:
-                    finish(fit.search(passed), fit_prior, passed, {})
+                    finish(fit.search(passed), fit_priors, passed, {})
                 if not moving:
                     break
-                moved, moved_hyperparameters = fit_prior, list(fit.hyperparameters)
-                if any(checks[model].extend for model in moving):
-                    moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, extended_lattice, density_past_top)
-                if any(checks[model].refine for model in moving):
-                    moved, moved_hyperparameters = _move_lattice(moved, moved_hyperparameters, halved_lattice, transfer_hyperparameters)
+                moved, moved_hyperparameters = list(fit_priors), list(fit.hyperparameters)
+                for model in moving:
+                    if checks[model].extend:
+                        moved[model], moved_hyperparameters[model] = extended_lattice(moved[model], moved_hyperparameters[model])
+                    if checks[model].refine:
+                        moved[model], moved_hyperparameters[model] = halved_lattice(moved[model], moved_hyperparameters[model])
                 try:
                     # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
                     # penalty weight is another weight: nothing has tried it yet.
-                    courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
+                    courses = [dataclasses.replace(course, tried=set(), refused=set()) if model in moving else course for model, course in enumerate(fit.courses)]
                     refit = solve(moved, False, **(modes | fit.continuation() | {"starts": moved_hyperparameters, "courses": courses}))
                 except (FloatingPointError, np.linalg.LinAlgError, MemoryError) as error:
+                    if len(columns) > 1:
+                        # One model's failure, or the group's size: each of them is fitted alone.
+                        raise FloatingPointError(f"the refit on moved lattices failed: {error}") from error
                     # No fit on the moved lattice, or no room for one beside the fit it continues: these models keep the
                     # fit they have, and each certificate says the quadrature check that fit failed was never resolved, so
                     # the artifact never reads as a passed check.
-                    finish(fit.search(moving), fit_prior, moving, {
-                        model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}"
+                    finish(fit.search(moving), fit_priors, moving, {
+                        model: f"lattice check unresolved ({checks[model].record()}): the fit on {fit_priors[model].grid_size} nodes stands; the refit on {moved[model].grid_size} nodes failed: {error}"
                         for model in moving
                     })
                     break
-                # An uncertified refit keeps the fit it continued, whether or not that fit certified. Rechecking
-                # both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
+                # Neither lattice is certified for a model whose refit isn't, so its certificate says so whichever fit it keeps: the
+                # one with the higher V, or with the higher bound where either search ended without one. Each lattice's prior is a
+                # finite mixture, so both are evidences of the same data. Rechecking both uncertified walks doubled the lattice
+                # repeatedly [real: 138 -> 275 -> 549 nodes].
                 kept = [model for model in moving if not refit.certified[model]]
-                if kept:
-                    finish(fit.search(kept), fit_prior, kept, {
-                        model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {fit_prior.grid_size} nodes stands"
-                        + ("" if fit.certified[model] else ", uncertified as well, and the lattice is not moved again")
-                        for model in kept
-                    })
+                rises = np.where(np.isnan(refit.evidence - fit.evidence), refit.bound - fit.bound, refit.evidence - fit.evidence)
+                for candidate, candidate_priors, higher in ((fit, fit_priors, False), (refit, moved, True)):
+                    chosen = [model for model in kept if bool(rises[model] > 0.0) == higher]
+                    if chosen:
+                        finish(candidate.search(chosen), candidate_priors, chosen, {
+                            model: f"lattice check unresolved ({checks[model].record()}): the refit on {moved[model].grid_size} nodes did not meet its outer criterion; "
+                            f"the fit on {candidate_priors[model].grid_size} nodes stands, its evidence the higher by {abs(rises[model]):.3g} nats"
+                            + ("" if fit.certified[model] else "; the fit it continued was uncertified as well, and the lattice is not moved again")
+                            for model in chosen
+                        })
                 pending = [model for model in moving if model not in kept]
-                fit_prior, fit = moved, refit
+                fit_priors, fit = moved, refit
         finally:
             if fit_band is not None and fit_band is not band:
                 fit_band.release()
@@ -949,16 +938,16 @@ def _fit_group(
             note = f"the {'sample' if band is None else 'band'} route's fit had no certified start{'' if band is None else ', so it was fitted on the sample route'}: {error}"
             routes = routes[1:]
         else:
-            note = f"the joint fit of models {', '.join(str(int(models[model])) for model in genetic)} had no certified start, so each was fitted on its own: {error}"
+            note = f"the joint fit of models {', '.join(str(int(models[model])) for model in genetic)} failed, so each was fitted on its own: {error}"
         log(f"stage2 wiring: {note}")
         for column in everyone:
             alone(column, routes, (note,))
     if band is not None:
-        # The band route answers for a fit only where the release gate would accept it: a model it would quarantine is
-        # fitted again alone on the sample route, the reference route both compute.
+        # The band route answers for a fit only where it left no fault of its own: a model with one is fitted again alone
+        # on the sample route, the reference route both compute.
         band.release()
         for column in sorted(banded):
-            codes = _quarantine_codes(results[genetic[column]])
+            codes = _route_faults(results[genetic[column]])
             if codes:
                 log(f"stage2 wiring: model {int(models[genetic[column]])}: its band-route fit would be quarantined ({', '.join(codes)}); fitted again alone on the sample route")
                 try:

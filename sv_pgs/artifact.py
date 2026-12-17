@@ -230,7 +230,7 @@ class FittedModel:
                 continue
             LOGGER.warning("%s %s", self.model_names[index], "; ".join((
                 "converged at the place it reached" if converged
-                else "DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution", *notes,
+                else "DID NOT CONVERGE: the fit stopped before it could show that nothing was left to gain. Its effects and scores are the best state it reached, and the scores have no variances", *notes,
             )))
 
 

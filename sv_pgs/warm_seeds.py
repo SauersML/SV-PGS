@@ -53,6 +53,7 @@ from sv_pgs.scale_mixture_ep import (
     _components,
     class_log_density,
     log_scale,
+    on_lattice,
     scale_mixture_prior,
     transfer_hyperparameters,
 )
@@ -276,17 +277,14 @@ def _class_labels(rows: I64Array, class_index: I64Array, class_count: int, varia
     return tuple(int(variant_class[rows[np.flatnonzero(class_index == position)[0]]]) for position in range(class_count))
 
 
-def seed_lattice(seeds: list[Seed | None], nodes: F64Array) -> F64Array:
-    """The lattice a group whose every model has a seed fits on: the seeds' one lattice where they share it and it
-    covers ``nodes`` (the derived start lattice) at no wider a spacing, so the quadrature the seeds' fits refined or
-    extended to is not made again; else ``nodes``. A lattice the start's covers and refines is checked at the fitted
-    state like any other (``scale_mixture_ep.lattice_check``)."""
+def seed_lattice(seed: Seed | None, nodes: F64Array) -> F64Array:
+    """The lattice a model fits on: its seed's where that covers ``nodes`` (the derived start lattice) at no wider a spacing, so
+    the quadrature the seed's fit refined or extended to is not made again; else ``nodes``. A lattice the start's covers and
+    refines is checked at the fitted state like any other (``scale_mixture_ep.lattice_check``)."""
     start = np.asarray(nodes, dtype=np.float64)
-    if not seeds or any(seed is None for seed in seeds):
+    if seed is None:
         return start
-    grid = seeds[0].log_variance_grid
-    if any(not np.array_equal(seed.log_variance_grid, grid) for seed in seeds):
-        return start
+    grid = seed.log_variance_grid
     spacing, start_spacing = float(grid[1] - grid[0]), float(start[1] - start[0])
     covered = float(grid[0]) <= float(start[0]) + _ROUNDING * start_spacing and float(grid[-1]) >= float(start[-1]) - _ROUNDING * start_spacing
     if not covered or spacing > start_spacing * (1.0 + _ROUNDING):
@@ -299,11 +297,7 @@ def _schema_prior(prior: ScaleMixturePrior, grid: F64Array) -> ScaleMixturePrior
     if np.array_equal(grid, prior.log_variance_grid):
         return prior
     try:
-        return scale_mixture_prior(
-            class_index=prior.class_index, log_variance_offset=prior.log_variance_offset,
-            annotation_design=prior.scale_design[:, : prior.scale_size - prior.level_size], annotation_groups=prior.annotation_groups,
-            offset_groups=prior.offset_groups, nodes=grid, floor=prior.kernel_floor, top=prior.kernel_top,
-        )
+        return on_lattice(prior, grid, prior.kernel_floor, prior.kernel_top)
     except ValueError:
         return None
 
