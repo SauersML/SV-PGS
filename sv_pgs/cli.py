@@ -13,7 +13,7 @@ from pathlib import Path
 from sv_pgs.artifact import write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.data import InputError
-from sv_pgs.fit_model import memory_report, write_model
+from sv_pgs.fit_model import cohort_request, memory_report, write_model
 from sv_pgs.function_annotations import TABLES, annotate_store
 from sv_pgs.gpu_guard import is_cuda_error
 
@@ -103,7 +103,8 @@ def _main_impl(argv: list[str] | None = None) -> int:
                 annotate_store(args.store, args.sites, args.tables, args.genes)
                 print("genes\t" + str(args.genes))
             elif args.command == "memory":
-                print(memory_report(args.store, args.cohort, detect_compute_budget()))
+                budget = detect_compute_budget()
+                print(memory_report(cohort_request(args.store, args.cohort, Path(), budget), budget.host_bytes))
             elif args.command == "fit":
                 failed = write_model(args.store, args.cohort, args.model, detect_compute_budget())
                 print("model\t" + str(args.model))

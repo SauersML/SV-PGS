@@ -420,8 +420,15 @@ def request_size(
     return fit_size(store, np.sort(np.asarray(store_columns, dtype=np.int64)[widest]), int(np.sum(covariate_columns, axis=1).max()), log_reliability, budget)
 
 
-def _require_on_a_card(size: FitSize, free: int) -> None:
-    """TooLittleMemory where the host can't hold what fits on a card leave to it: the genotypes, one model's state and two pieces on their way to the card."""
+def require_memory(size: FitSize | None, models: int, orders: int, budget: ComputeBudget) -> None:
+    """TooLittleMemory where the machine doesn't hold ``models`` fits of ``size`` (``fit_size``). On a card the host has to hold the genotypes, one model's
+    state and two pieces on their way to the card."""
+    if size is None:
+        return
+    if budget.device_kind == "cpu":
+        require(size, models, orders, budget.host_bytes)
+        return
+    free = budget.host_bytes
     needed = size.genotypes + state_bytes(size.people, size.records, size.covariates) + 2 * 2 * size.people * min(size.records, PIECE)  # a person of a piece takes less than 2 bytes
     if needed > free:
         raise TooLittleMemory(f"{size.people:,} people and {size.records:,} records need {needed / GB:.1f} GB of the host's memory beside the card, and {free / GB:.1f} GB are free")
@@ -803,10 +810,7 @@ def fit_models(
     # Before anything is made that takes long: whether the machine holds the fits that are left, those with the most people first.
     left = [group for group in groups if identity is None or any(Unit(restart / "models" / str(int(model)), identity).record() is None for model in group)]
     size = request_size(store, store_columns, covariate_columns, training, left, log_reliability, budget) if left else None
-    if size is not None and budget.device_kind == "cpu":
-        require(size, training.shape[1], draw_count if mode_orders is None else mode_orders, budget.host_bytes)
-    elif size is not None:
-        _require_on_a_card(size, budget.host_bytes)
+    require_memory(size, training.shape[1], draw_count if mode_orders is None else mode_orders, budget)
     fits: list[_ModelFit | None] = [None] * training.shape[1]
     for index, group in enumerate(groups):
         first = int(group[0])
