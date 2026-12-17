@@ -1,6 +1,9 @@
 """The hunt for traits where the package loses (``benchmarks/hunt.py``): its studies, where it looks next, and its table."""
+import contextlib
+import gzip
 import json
 import math
+import pickle
 
 import numpy as np
 import pytest
@@ -8,6 +11,7 @@ from scipy.optimize import check_grad, minimize
 
 from benchmarks import drivers, hunt
 from benchmarks.summarize import table_text
+from sv_pgs.data import InputError
 from tests.test_drivers import haplotypes  # noqa: F401  a fixture
 
 SMALL = hunt.MIDDLE | {"people": 1_000, "records": 500, "causal": 0.5}
@@ -108,7 +112,7 @@ def test_the_aims_and_the_table(tmp_path):
 
 
 def test_a_run_keeps_its_row_and_says_which_fit_had_no_end(tmp_path, monkeypatch, capsys):
-    row = {name: [{"r2": 0.25, "slope": 1.0}] for name in hunt.RIVALS} | {"engines": {"main": [{"r2": 0.5, "slope": 1.0, "seconds": 3.0}], "other": [{"r2": 0.0, "slope": math.nan, "why": "Stopped"}]}}
+    row = {name: [{"r2": 0.25, "slope": 1.0}] for name in hunt.RIVALS} | {"engines": {"main": [{"r2": 0.5, "slope": 1.0, "seconds": 3.0, "converged": "yes"}], "other": [{"r2": 0.0, "slope": math.nan, "why": "Stopped"}]}}
     monkeypatch.setattr(hunt.os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
     monkeypatch.setattr(hunt.drivers, "provenance", lambda: {"commit": "c", "python": "3.12"})
     monkeypatch.setattr(hunt.subprocess, "run", lambda *_, **__: hunt.subprocess.CompletedProcess([], 0, json.dumps(row), ""))
@@ -116,3 +120,30 @@ def test_a_run_keeps_its_row_and_says_which_fit_had_no_end(tmp_path, monkeypatch
     runner(hunt.MIDDLE, 5, {"setting": "middle"})
     kept, = hunt.read(tmp_path / "confirm.0.jsonl")
     assert kept["setting"] == "middle" and kept["cores"] == 2 and "'main': [0.5], 'other': ['no end']" in capsys.readouterr().out
+
+
+def test_a_failed_trait_has_its_reason_and_costs_no_other_and_a_stopped_one_has_no_score(haplotypes, tmp_path, monkeypatch, capsys):  # noqa: F811
+    study = hunt.simulate(SMALL, 3)
+    path = tmp_path / "study"
+    path.write_bytes(pickle.dumps(study))
+
+    def package(one, _hidden, keep):
+        trait = int(np.flatnonzero((study.traits == one.traits).all(axis=0))[0])
+        keep.with_suffix(".log.gz").write_bytes(gzip.compress(b"a line"))
+        if trait:
+            raise InputError("Model cannot be scored: no certified start")
+        return [{"r2": 0.5, "slope": 1.0, "converged": "yes", "seconds": 1.0}]
+
+    monkeypatch.setattr(hunt.drivers, "package", package)
+    monkeypatch.setattr(hunt.drivers, "at_most", lambda _seconds: contextlib.nullcontext())
+    hunt.engine(path, 60, False)
+    good, failed = json.loads(capsys.readouterr().out)
+    assert good["r2"] == 0.5 and failed["converged"] == "failed" and failed["r2"] == 0 and "no certified start" in failed["refusals"][0] and hunt.scored(failed)
+
+    def stopped(*_):
+        (tmp_path / "kept.log.gz").write_bytes(gzip.compress(b"a line"))
+        raise hunt.drivers.Stopped("at the limit")
+
+    monkeypatch.setattr(hunt.drivers, "package", stopped)
+    ended = hunt.fitted(hunt.alone(study, 0), tmp_path / "kept.npz", 60, False)
+    assert not hunt.scored(ended) and ended["why"] == "Stopped: at the limit" and ended["last"] == ["a line"]
