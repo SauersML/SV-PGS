@@ -1,6 +1,6 @@
 """A law of the effects learned from samples of them, with no bound: steps along the exact log evidence's slope.
 
-    python -m benchmarks.averages.learn_law COHORT OUT TRAIT... [--starts few many wide] [--take 1] [--rounds 60] [--sweeps 40]
+    python -m benchmarks.averages.learn_law COHORT OUT TRAIT... [--starts few many wide] [--take 1] [--rounds 60 64/8] [--sweeps 40]
 
     python -m benchmarks.averages.learn_law COHORT OUT TRAIT... --walk true,-17.1@3,-21.4@4.2
 
@@ -17,7 +17,10 @@ scatter, and the sum of their products is the information about the numbers. For
 error out of it. Slope and information make a quadratic, and a step goes towards the numbers' mean under it and the prior. A column either hardly matters or it does, and then its two numbers
 have a normal prior around 0 of some width. That mean is over every column's width and over the share of columns that matter, so none is switched off, and none is held at a width that one round
 happened to like. The numbers at the end, their intervals and each column's chance to matter come from one such posterior, whose quadratic is the average over the second half of the rounds.
-The prior is the same for every start. The noise is what the effects leave of the trait. With ``--take`` the law is learned on every so many-th stretch alone, and the others stay in the noise."""
+The prior is the same for every start. The noise is what the effects leave of the trait. With ``--take`` the law is learned on every so many-th stretch alone, and the others stay in the noise.
+
+``--rounds 64/8``: after the first round, which moves every stretch, a round moves one in eight, others each time. The rest stay at their draws and are taken off, so with the law held it is still a chain
+of all effects, in another order; and their last slopes count until they move again. Several schedules are learned one after another and judged with the same chains."""
 from __future__ import annotations
 
 import argparse
@@ -26,6 +29,7 @@ import os
 import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import product
 from pathlib import Path
 
 import numpy as np
@@ -249,14 +253,19 @@ class Products:
             links += float((own[np.ix_(there, there)] / diagonal[rows][there]).sum(axis=1) @ (1.0 / diagonal[rows][there])) * self.people / noise
         return max(above, 1.0) / links
 
+    def noise(self, explained: np.ndarray) -> float:
+        """What the effects leave of the trait's variance, from what each stretch's explain of its square."""
+        variance = self.square / self.people
+        return float(np.clip(variance - explained.sum() / self.people, 0.05 * variance, variance))
 
-def swept(products: Products, law: Law, effect: np.ndarray, noise: float, burn: int, sweeps: int, seed: int, pool: ThreadPoolExecutor) -> tuple[list[np.ndarray], np.ndarray, float]:
-    """One round: moves ``effect`` and gives each stretch's slopes by record, the effects' means and the noise that the effects leave."""
+
+def swept(products: Products, law: Law, effect: np.ndarray, explained: np.ndarray, burn: int, sweeps: int, seed: int, pool: ThreadPoolExecutor, share: int = 1, first: int = 0) -> tuple[list[np.ndarray], np.ndarray]:
+    """One round of the stretches ``first``, ``first`` + ``share`` and so on: moves ``effect`` and what they ``explained``, and gives their slopes by record and their effects' means."""
     gram, (chance, middle, width, small) = products.gram, law
     plain = np.diag(gram).astype(np.float64)
     per_deviation = np.where(plain > 0.0, -np.log(np.maximum(plain, 1.0) / products.people), 0.0)
     diagonal = np.maximum(plain, 1e-9)  # a record that is the same in everybody keeps its law and says nothing
-    explained, means = np.zeros(len(products.stretches)), np.zeros(len(gram))
+    noise, means = products.noise(explained), np.zeros(len(gram))
 
     def one(at: int, held: np.ndarray) -> np.ndarray:
         rows = products.stretches[at]
@@ -268,47 +277,53 @@ def swept(products: Products, law: Law, effect: np.ndarray, noise: float, burn: 
         explained[at] = mine @ (products.scores[here] + noise * field)
         return slopes
 
-    found: list[np.ndarray] = [np.zeros(0)] * len(products.stretches)
-    for first in range(SIDE_BY_SIDE):
-        group = list(range(first, len(products.stretches), SIDE_BY_SIDE))
-        for at, slopes in zip(group, pool.map(one, group, [effect.astype(np.float32)] * len(group))):
-            found[at] = slopes
-    variance = products.square / products.people
-    return found, means, float(np.clip(variance - explained.sum() / products.people, 0.05 * variance, variance))
+    moving, turns = range(first, len(products.stretches), share), -(-SIDE_BY_SIDE // share)
+    found: dict[int, np.ndarray] = {}
+    for turn in range(turns):
+        group = moving[turn::turns]
+        found.update(zip(group, pool.map(one, group, [effect.astype(np.float32)] * len(group))))
+    return [found[at] for at in moving], means
 
 
 def means_of(products: Products, law: Law, rounds: int, seed: int, pool: ThreadPoolExecutor, start: np.ndarray | None = None) -> np.ndarray:
     """The effects' means with the law held, per code; ``start`` holds the first effects, none if not given."""
-    effect, noise, total = np.zeros(len(products.gram)) if start is None else start.astype(np.float64), products.square / products.people, np.zeros(len(products.gram))
+    effect, explained, total = np.zeros(len(products.gram)) if start is None else start.astype(np.float64), np.zeros(len(products.stretches)), np.zeros(len(products.gram))
     for turn in range(rounds):
-        _slopes, means, noise = swept(products, law, effect, noise, 0, 10, seed + 1000 * turn, pool)
+        _slopes, means = swept(products, law, effect, explained, 0, 10, seed + 1000 * turn, pool)
         if turn >= rounds // 5:
             total += means
     return total / (rounds - rounds // 5)
 
 
-def learn(products: Products, columns: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int) -> dict:
-    """The numbers' posterior, the noise and the way there. ``moved``: how far the numbers' mean over the last quarter of the rounds is from that over the quarter before, in standard errors."""
+def learn(products: Products, columns: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int, share: int = 1) -> dict:
+    """The numbers' posterior, the noise and the way there. ``moved``: how far the numbers' mean over the last quarter of the rounds is from that over the quarter before, in standard errors.
+    After the first round one stretch in ``share`` moves a round. Between two visits a stretch counts with its last slopes, as the quadratic carries them to today's numbers, but only while none
+    of these is further than one step from where they were taken."""
     began, count, mean = time.perf_counter(), columns.shape[1], products.level()
-    numbers, noise, effect = start(name, mean, count), products.square / products.people, np.zeros(len(products.gram))
+    numbers, effect, stretches = start(name, mean, count), np.zeros(len(products.gram)), len(products.stretches)
+    explained, last, stood = np.zeros(stretches), [np.zeros(0)] * stretches, np.zeros((stretches, numbers.size))
     # One acting record in 100, with a log-normal of width 1 and all of the expected variance: the same for every start.
     centre = np.concatenate([[np.log(0.01 / 0.99), np.log(mean / 0.01) - 0.5, 0.0, np.log(0.05 * mean)], np.zeros(2 * count)])
-    pieces = max(PIECES, int(np.ceil(ENOUGH / len(products.stretches))))
+    pieces = max(PIECES, int(np.ceil(ENOUGH / stretches)))
     matrix, late, way = None, [], []
     for turn in range(rounds):
-        parts, _means, noise = swept(products, each(numbers, columns), effect, noise, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool)
-        slopes = [slopes_of(own, columns[rows], pieces) for own, rows in zip(parts, products.stretches)]
-        fresh, slope = information(slopes), sum(part.sum(axis=1).mean(axis=0) for part in slopes)
+        moving = (1, 0) if turn == 0 else (share, turn % share)
+        parts, _means = swept(products, each(numbers, columns), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, *moving)
+        for own, at in zip(parts, range(moving[1], stretches, moving[0])):
+            last[at], stood[at] = slopes_of(own, columns[products.stretches[at]], pieces), numbers
+        near = np.flatnonzero(np.abs(stood - numbers).max(axis=1) <= 1.0)
+        slopes, place = [last[at] for at in near], stood[near].mean(axis=0)
+        fresh, slope = stretches / near.size * information(slopes), stretches / near.size * sum(part.sum(axis=1).mean(axis=0) for part in slopes)
         matrix = fresh if matrix is None else 0.7 * matrix + 0.3 * fresh
         whole = positive(matrix)
-        step = posterior(whole, slope + whole @ numbers, centre, 60, seed + turn).mean - numbers
-        gain = float(slope @ step - 0.5 * step @ whole @ step)
+        step = posterior(whole, slope + whole @ place, centre, 60, seed + turn).mean - numbers
+        gain = float((slope + whole @ (place - numbers)) @ step - 0.5 * step @ whole @ step)
         if turn >= rounds // 2:
-            late.append((numbers, slope, fresh))
+            late.append((place, slope, fresh))
             step *= 0.5
         numbers = numbers + step * min(1.0, 1.0 / np.abs(step).max())
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
-            way.append({"round": turn, "promised": round(gain, 2), "noise": round(noise, 5), "numbers": np.round(numbers[:4], 2).tolist()})
+            way.append({"round": turn, "promised": round(gain, 2), "noise": round(products.noise(explained), 5), "numbers": np.round(numbers[:4], 2).tolist()})
     where, slopes_late, matrices = (np.stack(values) for values in zip(*late))
     whole = positive(matrices.mean(axis=0))
     found = posterior(whole, slopes_late.mean(axis=0) + whole @ where.mean(axis=0), centre, 2000, seed)
@@ -351,12 +366,12 @@ def walk(stops: list[Law]) -> tuple[list[Law], list[int]]:
 def heights(products: Products, laws: list[Law], rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int) -> tuple[np.ndarray, list[np.ndarray], list[float]]:
     """The exact log evidence of all records together at each law less that at the first, as [laws, halves of the rounds, stretches]: from one to the next it changes by the numbers' change times the slopes'
     average over both. And the effects' means at each law, and the noise. A fifth of the rounds at a law comes before what counts."""
-    effect, noise, borders = np.zeros(len(products.gram)), products.square / products.people, [rows[0] for rows in products.stretches]
+    effect, explained, borders = np.zeros(len(products.gram)), np.zeros(len(products.stretches)), [rows[0] for rows in products.stretches]
     found, before, means, noises = [np.zeros((2, len(borders)))], None, [], []
     for at, law in enumerate(laws):
         slopes, total, kept = np.zeros((2, 4, effect.size)), np.zeros(effect.size), rounds - rounds // 5
         for turn in range(rounds):
-            parts, mean, noise = swept(products, law, effect, noise, 0, sweeps, seed + 1000 * (at * rounds + turn), pool)
+            parts, mean = swept(products, law, effect, explained, 0, sweeps, seed + 1000 * (at * rounds + turn), pool)
             if turn >= rounds // 5:
                 slopes[2 * (turn - rounds // 5) // kept] += np.concatenate([own.mean(axis=0) for own in parts], axis=1) * 2.0 / kept
                 total += mean / kept
@@ -365,7 +380,7 @@ def heights(products: Products, laws: list[Law], rounds: int, sweeps: int, pool:
             found.append(found[-1] + np.add.reduceat(gains, borders, axis=1))
         before = slopes
         means.append(total)
-        noises.append(noise)
+        noises.append(products.noise(explained))
     return np.stack(found), means, noises
 
 
@@ -416,13 +431,18 @@ def write(path: Path, found: dict, columns: np.ndarray, people: int, diagonal: n
               names=np.array(NAMES), low=ends[0], high=ends[1])
 
 
+def schedule(asked: str) -> tuple[int, int]:
+    rounds, _slash, share = asked.partition("/")
+    return int(rounds), int(share or 1)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cohort", type=Path)
     parser.add_argument("out", type=Path)
     parser.add_argument("traits", nargs="+")
     parser.add_argument("--take", type=int, default=1)
-    parser.add_argument("--rounds", type=int, default=60)
+    parser.add_argument("--rounds", type=schedule, nargs="+", default=[(60, 1)], help="ROUNDS, or ROUNDS/SHARE")
     parser.add_argument("--sweeps", type=int, default=40)
     parser.add_argument("--last", type=int, default=100)
     parser.add_argument("--starts", nargs="+", default=["few", "many", "wide"])
@@ -457,7 +477,7 @@ def main() -> None:
                         print("STOP", name, word, "expected variance in all", round(float((stops[-1][0] * np.exp(stops[-1][1] + 0.5 * stops[-1][2] ** 2)).sum()), 5), "middle", round(float(np.mean(stops[-1][1] - offset)), 2), flush=True)
                     for way in ("there", "back"):
                         laws, places = walk(stops if way == "there" else stops[::-1])
-                        found, means, noises = heights(products, laws, given.rounds, given.sweeps, pool, 11 + 1_000_000 * number + (0 if way == "there" else 500_000))
+                        found, means, noises = heights(products, laws, given.rounds[0][0], given.sweeps, pool, 11 + 1_000_000 * number + (0 if way == "there" else 500_000))
                         found = found - (found[0] if way == "there" else found[-1])
                         for word, at in zip(words if way == "there" else words[::-1], places):
                             print("WALK", name, way, word, json.dumps({"evidence, error, sampling": summed(found[at]), "r2": round(trait.judged(means[at].astype(np.float32) @ held)[0], 5), "noise": round(noises[at], 5)}),
@@ -473,12 +493,13 @@ def main() -> None:
 
             truth = judged(true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products))
             print("TRUE", name, json.dumps({"r2, lost, chains": truth, "noise": round(trait.noise, 5)}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
-            for begin in given.starts:
-                found = learn(learned_on, columns, begin, given.rounds, given.sweeps, pool, 11)
-                own = judged(each(found["numbers"], columns))
-                write(given.out / f"{name}.{begin}.npz", found, columns, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else ""), own[0])
-                print("LEARNED", name, begin, json.dumps({"r2, lost, chains": own, "less the truth": round(own[0] - truth[0], 5), "seconds": found["seconds"], **told(found, list(NAMES)), "way": found["way"]}),
-                      f"[{time.perf_counter() - began:.0f} s]", flush=True)
+            for begin, (rounds, share) in product(given.starts, given.rounds):
+                found = learn(learned_on, columns, begin, rounds, given.sweeps, pool, 11, share)
+                own, passes = judged(each(found["numbers"], columns)), round(1 + (rounds - 1) / share, 1)
+                kept = given.out / (f"{name}.{begin}.npz" if len(given.rounds) == 1 else f"{name}.{begin}.{rounds}of{share}.npz")
+                write(kept, found, columns, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else ""), own[0])
+                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": round(own[0] - truth[0], 5), "seconds": found["seconds"],
+                                                          **told(found, list(NAMES)), "way": found["way"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
 
 if __name__ == "__main__":
