@@ -174,7 +174,7 @@ was 4 trials and the walks that never certified ran 35-38 [sim]; twice the first
 take longer: the normal-means fixture from smoothing weights 2.0 walks 17 trials before its first certified rise [sim],
 and its test raises the budget. It is also the number of polished places in a row that a search may plan from while V
 stays within their errors of the place it last rose to."""
-PLAN_PASSES = 20_000
+PLAN_PASSES = 50_000
 """The passes over the records, each the objective at one x, that a model may take between two fixed points. Every loop of a
 plan ends in exact arithmetic, most of them because each round has to gain more than the tolerance or the rounding, but nothing
 says after how many rounds: plans have run until their job ended. A plan that spends this ends the model's empirical Bayes where
