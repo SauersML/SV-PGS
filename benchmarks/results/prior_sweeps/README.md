@@ -1,7 +1,7 @@
 # Does the score get better when Gibbs sweeps follow the fit?
 
 **Answer.** Not everywhere, so they stay out. With 100 sweeps, r2 falls by .009 (standard error .006) on traits with few large effects, and the rule
-allowed .002. It rises by .022 (.004) in strong LD with many causal variants and by .014 (.006) on traits with 20% cases.
+allowed .002. It rises by .022 (.004) in strong LD with many causal variants and by .014 (.006) on traits with 20% cases; with 5% cases nothing is certain.
 
 ## The question
 
@@ -28,7 +28,7 @@ Every trait is fitted once and every method starts from that fit, so each differ
 |---|---|
 | `infinitesimal`, `sparse`, `annotated`, `wrong` | many small effects; few large ones; effects that follow the annotations; effects from another family than the prior's |
 | `null` | no effects at all, whatever `heritability` says |
-| `binary_20` | yes or no, with 20% cases |
+| `binary_20`, `binary_5` | yes or no, with 20% and with 5% cases |
 | `dense_ld_10pct_causal` | 10% of 1,800 variants in strong LD are causal; the six seeds are those whose exact answer was known |
 
 For a method with sweeps, `converged` is that of the fit it starts from. `seconds` is the time of the sweeps alone, and for `package` that of the fit. Two
@@ -46,6 +46,12 @@ The sweeps replace the average only if all of these hold:
 The last one failed. The second was first judged in mixed units, see below. In log odds the mean slope went from 1.71 to 1.76 with 100 sweeps, so the
 sweeps didn't bring it nearer to 1. The rule was written before the runs, but in working notes and not in a commit, so this repository can't show its date.
 
+## Few cases
+
+The five traits with 5% cases were fitted later and had no part in the decision. With 100 sweeps r2 goes from .073 to .079, by .006 (.008): one trait gains
+.035, one loses .007, and in the three whose scores are almost worthless nothing changes. Sweeps don't repair a fit that learned a wrong prior; what goes
+wrong in those three is on the page `prior_parts`.
+
 ## What this can't show
 
 - That sweeps harm traits with few large effects. The loss is one and a half standard errors, from five traits.
@@ -54,15 +60,16 @@ sweeps didn't bring it nearer to 1. The rule was written before the runs, but in
   there the learned prior costs about as much as the average over solutions.
 - How costly the sweeps are. Several traits ran at once, and where the whole prior moves each of them took threads for all processors. Alone on 5 cores the
   1600 sweeps of `effects_noise_prior_1600` took 7 seconds in place of the 593 in the table. The processor was not recorded.
-- The r2 of `effects_noise_prior_*` to better than about .01. Somebody else repeated the trait with seed 11 in strong LD: 14 of its 16 rows agree in all six
-  digits, but `effects_noise_prior_400` gave .608 in place of .616, and `effects_noise_prior_1600` .638 in place of .637.
+- Differences of less than about .011 between rows of `effects_noise_prior_*`. Somebody else made 54 rows of three traits again (`repeated.tsv`): 50 agree in
+  all six digits, and the four others are all of this method. Its r2 depends on the type of processor. On an EPYC 9534 it is the published one, for the
+  sparse trait with seed 1 and for strong LD with seed 11, there with 1, 3 and 5 threads alike. On an EPYC 7763 it differs by up to .011.
 - Anything about 100,000 people, other chromosomes or real traits. The people are mosaics of public haplotypes, and the traits are simulated.
 
 The mean `slope` of `wrong` says nothing: in the trait with seed 1 the score is almost zero.
 
-The traits of `binary_20` are drawn on the liability scale and their scores are log odds. Until 16 December 2026 their `slope` compared the two as they
-were, and a value near 1 looked right by chance. It now counts one unit of liability as 1.795 in log odds, the best logistic slope of the drawn risk. The
-package's five traits have 1.29, 4.43, 0.98, 0.86 and 1.01: right in most, and far too small a score in the trait with seed 1. `coverage` had the same
+The yes/no traits are drawn on the liability scale and their scores are log odds. Until 16 December 2026 their `slope` compared the two as they
+were, and a value near 1 looked right by chance. It now counts one unit of liability as 1.795 in log odds for 20% cases and as 2.182 for 5%, the best
+logistic slope of the drawn risk. The package's five traits with 20% cases have 1.29, 4.43, 0.98, 0.86 and 1.01: right in most, and far too small a score in the trait with seed 1. `coverage` had the same
 fault and is empty for these traits. r2 has no unit and stays.
 
 ## Do it again
@@ -82,6 +89,8 @@ Then the fits of these traits:
     export ACC_LONG=0
     uv run python benchmarks/sweeps_after_fit/after_fit.py COHORT/small 5000 0.05 infinitesimal,sparse,annotated,wrong,null 0,1,2,3,4 OUT 4
     uv run python benchmarks/sweeps_after_fit/ladder.py COHORT/small 10000 0.05 binary_20 0,1,2,3,4 OUT 4 learned
+
+The same command makes `binary_5`, with the tag `experiment/prior_parts/77ccc7f5` in place of this one.
 
 And those in strong LD, which need no files:
 

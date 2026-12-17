@@ -12,7 +12,7 @@ and scoring):
 - ``exact_oracle``: that prior without the engine: its exact posterior by Gibbs sampling (``gibbs``), the noise given too.
 - ``svs_given``: the SVs' true prior given, everything else learned as in ``one_density``. For the traits whose truth
   tells only SVs from other records (``traits.SV_SCENARIOS``).
-- ``full_sparse_start``: ``full`` begun far from its own start, at a density of a few large effects. A fit that has
+- ``full_sparse_start``: ``full`` begun far from the one variance it learns first, at a density of a few large effects. A fit that has
   converged gives the same answer from both.
 - ``full_near_start``: ``full`` begun at one narrow bell with the variance that ``exact_gaussian`` learns from the same people.
 
@@ -37,7 +37,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -267,6 +267,19 @@ def svs_given(log_effect: Callable[[], np.ndarray], causal: float) -> Iterator[N
         yield
 
 
+def begun_at(start: Callable) -> Callable:
+    """The engine's first stage (``fit_place``) with ``start(prior, mean variance)`` in place of the one variance it learns."""
+    def place(prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: Callable, _working_bytes: int, _tolerance: float) -> list:
+        starts = [start(prior, value) for value in mean_variances]
+        for point in fixed_points(starts):
+            if point is None:
+                raise FloatingPointError("this arm's start has no certified fixed point")
+            if point.restore is not None:
+                point.restore()
+        return starts
+    return place
+
+
 @contextlib.contextmanager
 def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, near: float | None = None) -> Iterator[None]:
     """The engine with ``arm``'s prior in place of the production one. ``near``: the summed prior variance of ``full_near_start``."""
@@ -274,11 +287,11 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, models: int, ne
         yield
         return
     if arm == "full_sparse_start":
-        with replaced(full_data_fit, initial_hyperparameters=sparse_start):
+        with replaced(full_data_fit, fit_place=begun_at(sparse_start)):
             yield
         return
     if arm == "full_near_start":
-        with replaced(full_data_fit, initial_hyperparameters=lambda prior, _mean_variance: near_start(prior, near)):
+        with replaced(full_data_fit, fit_place=begun_at(lambda prior, _mean_variance: near_start(prior, near))):
             yield
         return
     if arm == "one_density":

@@ -2,93 +2,129 @@ scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	pred
 50% cases	0.23	all	5000	all	all	r2	binary 0a85245a	4	0.20938	0.0054627		622.5	0.5	0		0a85245a
 50% cases	0.23	all	5000	all	all	slope	binary 0a85245a	4	1.336	0.030312		622.5	0.5	0		0a85245a
 50% cases	0.23	all	5000	all	all	seconds	binary 0a85245a	4	563.92	91.151		622.5	0.5	0		0a85245a
+50% cases	0.23	all	5000	all	all	peak_gb	binary 0a85245a	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 50% cases	0.23	all	5000	all	all	auc	binary 0a85245a	4	0.61655	0.0036721		622.5	0.5	0		0a85245a
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary 0a85245a	4	0.079257	0.0016401		622.5	0.5	0		0a85245a
 50% cases	0.23	all	5000	all	all	learned_variance	binary 0a85245a	4	0.35885	0.029315		622.5	0.5	0		0a85245a
 50% cases	0.23	all	5000	all	all	r2	binary 1541bc38	4	0.21115	0.0053971		466.85	0.25	0		1541bc38
 50% cases	0.23	all	5000	all	all	slope	binary 1541bc38	4	1.1315	0.034219		466.85	0.25	0		1541bc38
 50% cases	0.23	all	5000	all	all	seconds	binary 1541bc38	4	435.62	75.999		466.85	0.25	0		1541bc38
+50% cases	0.23	all	5000	all	all	peak_gb	binary 1541bc38	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	all	auc	binary 1541bc38	4	0.62102	0.0036358		466.85	0.25	0		1541bc38
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary 1541bc38	4	0.07658	0.001637		466.85	0.25	0		1541bc38
 50% cases	0.23	all	5000	all	all	learned_variance	binary 1541bc38	4	0.58565	0.064483		466.85	0.25	0		1541bc38
 50% cases	0.23	all	5000	all	all	r2	quantitative 1541bc38	4	0.2144	0.0043835		551.85	0.25	0		1541bc38
 50% cases	0.23	all	5000	all	all	slope	quantitative 1541bc38	4	1.0065	0.060971		551.85	0.25	0		1541bc38
 50% cases	0.23	all	5000	all	all	seconds	quantitative 1541bc38	4	480.55	93.991		551.85	0.25	0		1541bc38
+50% cases	0.23	all	5000	all	all	peak_gb	quantitative 1541bc38	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	all	auc	quantitative 1541bc38	4	0.6218	0.0036083		551.85	0.25	0		1541bc38
 50% cases	0.23	all	5000	all	all	excess_log_loss	quantitative 1541bc38	4	0.076525	0.0015413		551.85	0.25	0		1541bc38
 50% cases	0.23	all	5000	all	all	learned_variance	quantitative 1541bc38	4	0.027475	0.0020408		551.85	0.25	0		1541bc38
 50% cases	0.23	all	5000	all	all	r2	ridge	4	0.23075	0.0043348		9.649		0		1541bc38
 50% cases	0.23	all	5000	all	all	slope	ridge	4	0.8799	0.021139		9.649		0		1541bc38
 50% cases	0.23	all	5000	all	all	seconds	ridge	4	9.2963	0.81419		9.649		0		1541bc38
+50% cases	0.23	all	5000	all	all	peak_gb	ridge	0						4	4 not measured	
 50% cases	0.23	all	5000	all	all	auc	ridge	4	0.62695	0.0029571		9.649		0		1541bc38
 50% cases	0.23	all	5000	all	all	excess_log_loss	ridge	4	0.07437	0.00099929		9.649		0		1541bc38
 50% cases	0.23	all	5000	all	all	learned_variance	ridge	0						4	4 not measured	
 50% cases	0.23	all	5000	all	all	r2	binary c125e488	4	0.21113	0.005377		184.35	0.25	0		c125e488
 50% cases	0.23	all	5000	all	all	slope	binary c125e488	4	1.1335	0.03336		184.35	0.25	0		c125e488
 50% cases	0.23	all	5000	all	all	seconds	binary c125e488	4	168.75	24.663		184.35	0.25	0		c125e488
+50% cases	0.23	all	5000	all	all	peak_gb	binary c125e488	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	all	auc	binary c125e488	4	0.621	0.0036169		184.35	0.25	0		c125e488
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary c125e488	4	0.0766	0.0016429		184.35	0.25	0		c125e488
 50% cases	0.23	all	5000	all	all	learned_variance	binary c125e488	4	0.58262	0.061798		184.35	0.25	0		c125e488
 50% cases	0.23	all	5000	all	all	r2	binary 62a031c8	4	0.21705	0.0075391		425.95	0	0		62a031c8
 50% cases	0.23	all	5000	all	all	slope	binary 62a031c8	4	0.89905	0.031784		425.95	0	0		62a031c8
 50% cases	0.23	all	5000	all	all	seconds	binary 62a031c8	4	451.7	46.011		425.95	0	0		62a031c8
+50% cases	0.23	all	5000	all	all	peak_gb	binary 62a031c8	0						4	4 not confirmed on the finer grid; the reason was not stored	
 50% cases	0.23	all	5000	all	all	auc	binary 62a031c8	4	0.62417	0.0039567		425.95	0	0		62a031c8
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary 62a031c8	4	0.0754	0.0013287		425.95	0	0		62a031c8
 50% cases	0.23	all	5000	all	all	learned_variance	binary 62a031c8	4	1.0455	0.14225		425.95	0	0		62a031c8
 50% cases	0.23	all	5000	all	all	r2	binary b5ba8d11	4	0.21115	0.0053971		92.25	0.25	0		b5ba8d11
 50% cases	0.23	all	5000	all	all	slope	binary b5ba8d11	4	1.1318	0.033883		92.25	0.25	0		b5ba8d11
 50% cases	0.23	all	5000	all	all	seconds	binary b5ba8d11	4	134.29	57.504		92.25	0.25	0		b5ba8d11
+50% cases	0.23	all	5000	all	all	peak_gb	binary b5ba8d11	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	all	auc	binary b5ba8d11	4	0.621	0.0036572		92.25	0.25	0		b5ba8d11
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary b5ba8d11	4	0.076577	0.0016458		92.25	0.25	0		b5ba8d11
 50% cases	0.23	all	5000	all	all	learned_variance	binary b5ba8d11	4	0.58325	0.064427		92.25	0.25	0		b5ba8d11
 50% cases	0.23	all	5000	all	all	r2	quantitative b5ba8d11	4	0.21453	0.0043872		182.4	0.25	0		b5ba8d11
 50% cases	0.23	all	5000	all	all	slope	quantitative b5ba8d11	4	1.0068	0.060906		182.4	0.25	0		b5ba8d11
 50% cases	0.23	all	5000	all	all	seconds	quantitative b5ba8d11	4	161.81	31.771		182.4	0.25	0		b5ba8d11
+50% cases	0.23	all	5000	all	all	peak_gb	quantitative b5ba8d11	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	all	auc	quantitative b5ba8d11	4	0.6218	0.003609		182.4	0.25	0		b5ba8d11
 50% cases	0.23	all	5000	all	all	excess_log_loss	quantitative b5ba8d11	4	0.076512	0.0015449		182.4	0.25	0		b5ba8d11
 50% cases	0.23	all	5000	all	all	learned_variance	quantitative b5ba8d11	4	0.027342	0.0020387		182.4	0.25	0		b5ba8d11
 50% cases	0.23	all	5000	all	all	r2	binary b22106ef	4	0.2178	0.0036908		303.5	0.25	0		b22106ef
 50% cases	0.23	all	5000	all	all	slope	binary b22106ef	4	0.91178	0.039189		303.5	0.25	0		b22106ef
 50% cases	0.23	all	5000	all	all	seconds	binary b22106ef	4	308.57	81.662		303.5	0.25	0		b22106ef
+50% cases	0.23	all	5000	all	all	peak_gb	binary b22106ef	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	all	auc	binary b22106ef	4	0.62413	0.0032089		303.5	0.25	0		b22106ef
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary b22106ef	4	0.075468	0.0016137		303.5	0.25	0		b22106ef
 50% cases	0.23	all	5000	all	all	learned_variance	binary b22106ef	4	1.0023	0.10736		303.5	0.25	0		b22106ef
 50% cases	0.23	all	5000	all	all	r2	quantitative b22106ef	4	0.2178	0.0036908		254.85	0.25	0		b22106ef
 50% cases	0.23	all	5000	all	all	slope	quantitative b22106ef	4	1.0083	0.057299		254.85	0.25	0		b22106ef
 50% cases	0.23	all	5000	all	all	seconds	quantitative b22106ef	4	313.52	113.78		254.85	0.25	0		b22106ef
+50% cases	0.23	all	5000	all	all	peak_gb	quantitative b22106ef	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	all	auc	quantitative b22106ef	4	0.6241	0.0031538		254.85	0.25	0		b22106ef
 50% cases	0.23	all	5000	all	all	excess_log_loss	quantitative b22106ef	4	0.07557	0.0015427		254.85	0.25	0		b22106ef
 50% cases	0.23	all	5000	all	all	learned_variance	quantitative b22106ef	4	0.041078	0.0032059		254.85	0.25	0		b22106ef
 50% cases	0.23	all	5000	all	all	r2	binary ecc5f118	4	0.21702	0.0076233		542.3	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	slope	binary ecc5f118	4	0.91278	0.03202		542.3	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	seconds	binary ecc5f118	4	486.18	95.919		542.3	0.25	0		ecc5f118
+50% cases	0.23	all	5000	all	all	peak_gb	binary ecc5f118	0						4	1 the refit on 140 nodes did not meet its outer criterion; the fit on 70 nodes stands (polished state's joint trial refused); 1 the refit on 264 nodes did not meet its outer criterion; the fit on 132 nodes stands (polished state's joint trial refused); 1 not measured; 1 the refit on 136 nodes did not meet its outer criterion; the fit on 68 nodes stands (fixed point unmoved outside every basin)	
 50% cases	0.23	all	5000	all	all	auc	binary ecc5f118	4	0.62425	0.0039947		542.3	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary ecc5f118	4	0.075285	0.0013086		542.3	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118	4	1.0089	0.13143		542.3	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	r2	binary ecc5f118 40 trials	4	0.21702	0.0076233		468	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	slope	binary ecc5f118 40 trials	4	0.91278	0.03202		468	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	seconds	binary ecc5f118 40 trials	4	445.12	111.64		468	0.25	0		ecc5f118
+50% cases	0.23	all	5000	all	all	peak_gb	binary ecc5f118 40 trials	0						4	1 EB_STALL_TRIALS = 40; the refit on 140 nodes did not meet its outer criterion; the fit on 70 nodes stands (polished state's joint trial refused); 1 EB_STALL_TRIALS = 40; the refit on 264 nodes did not meet its outer criterion; the fit on 132 nodes stands (polished state's joint trial refused); 1 EB_STALL_TRIALS = 40; 1 EB_STALL_TRIALS = 40; the refit on 136 nodes did not meet its outer criterion; the fit on 68 nodes stands (fixed point unmoved outside every basin)	
 50% cases	0.23	all	5000	all	all	auc	binary ecc5f118 40 trials	4	0.62425	0.0039947		468	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary ecc5f118 40 trials	4	0.075285	0.0013086		468	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118 40 trials	4	1.0089	0.13143		468	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	r2	binary ecc5f118 Cooperlake	4	0.2178	0.0036908		364.55	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	slope	binary ecc5f118 Cooperlake	4	0.91178	0.039189		364.55	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	seconds	binary ecc5f118 Cooperlake	4	386.55	89.864		364.55	0.25	0		ecc5f118
+50% cases	0.23	all	5000	all	all	peak_gb	binary ecc5f118 Cooperlake	0						4	1 the refit on 140 nodes did not meet its outer criterion; the fit on 70 nodes stands (polished state's joint trial refused); 1 the refit on 132 nodes did not meet its outer criterion; the fit on 66 nodes stands (planned twice from one state); 1 not measured; 1 the refit on 272 nodes did not meet its outer criterion; the fit on 136 nodes stands (fixed point unmoved outside every basin)	
 50% cases	0.23	all	5000	all	all	auc	binary ecc5f118 Cooperlake	4	0.62413	0.0032089		364.55	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary ecc5f118 Cooperlake	4	0.075468	0.0016137		364.55	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118 Cooperlake	4	1.0023	0.10736		364.55	0.25	0		ecc5f118
 50% cases	0.23	all	5000	all	all	r2	binary ecc5f118 Nehalem	2	0.21465	0.01025		664.6	0	0		ecc5f118
 50% cases	0.23	all	5000	all	all	slope	binary ecc5f118 Nehalem	2	0.9063	0.0776		664.6	0	0		ecc5f118
 50% cases	0.23	all	5000	all	all	seconds	binary ecc5f118 Nehalem	2	664.6	164.8		664.6	0	0		ecc5f118
+50% cases	0.23	all	5000	all	all	peak_gb	binary ecc5f118 Nehalem	0						2	1 the refit on 132 nodes did not meet its outer criterion; the fit on 66 nodes stands (fixed point unmoved outside every basin); 1 the refit on 136 nodes did not meet its outer criterion; the fit on 68 nodes stands (planned twice from one state)	
 50% cases	0.23	all	5000	all	all	auc	binary ecc5f118 Nehalem	2	0.6265	0.0038		664.6	0	0		ecc5f118
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary ecc5f118 Nehalem	2	0.07727	0.00144		664.6	0	0		ecc5f118
 50% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118 Nehalem	2	1.0662	0.2328		664.6	0	0		ecc5f118
 50% cases	0.23	all	5000	all	all	r2	binary ecc5f118 Sandybridge	2	0.21465	0.01025		512.6	0	0		ecc5f118
 50% cases	0.23	all	5000	all	all	slope	binary ecc5f118 Sandybridge	2	0.90635	0.07755		512.6	0	0		ecc5f118
 50% cases	0.23	all	5000	all	all	seconds	binary ecc5f118 Sandybridge	2	512.6	108.8		512.6	0	0		ecc5f118
+50% cases	0.23	all	5000	all	all	peak_gb	binary ecc5f118 Sandybridge	0						2	1 the refit on 132 nodes did not meet its outer criterion; the fit on 66 nodes stands (planned twice from one state); 1 the refit on 136 nodes did not meet its outer criterion; the fit on 68 nodes stands (reason not stored)	
 50% cases	0.23	all	5000	all	all	auc	binary ecc5f118 Sandybridge	2	0.6265	0.0038		512.6	0	0		ecc5f118
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary ecc5f118 Sandybridge	2	0.07727	0.00144		512.6	0	0		ecc5f118
 50% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118 Sandybridge	2	1.0657	0.2323		512.6	0	0		ecc5f118
+50% cases	0.23	all	5000	all	all	r2	ridge, repeated	1	0.2212			10.69		0		b5ba8d11
+50% cases	0.23	all	5000	all	all	slope	ridge, repeated	1	0.8829			10.69		0		b5ba8d11
+50% cases	0.23	all	5000	all	all	seconds	ridge, repeated	1	10.69			10.69		0		b5ba8d11
+50% cases	0.23	all	5000	all	all	peak_gb	ridge, repeated	1	1.584			10.69		0		b5ba8d11
+50% cases	0.23	all	5000	all	all	auc	ridge, repeated	1	0.6265			10.69		0		b5ba8d11
+50% cases	0.23	all	5000	all	all	excess_log_loss	ridge, repeated	1	0.07471			10.69		0		b5ba8d11
+50% cases	0.23	all	5000	all	all	learned_variance	ridge, repeated	0						1	1 not measured	
+50% cases	0.23	all	5000	all	all	r2	binary b5ba8d11, repeated	1	0.2016			217.1	0	0		b5ba8d11
+50% cases	0.23	all	5000	all	all	slope	binary b5ba8d11, repeated	1	1.215			217.1	0	0		b5ba8d11
+50% cases	0.23	all	5000	all	all	seconds	binary b5ba8d11, repeated	1	217.1			217.1	0	0		b5ba8d11
+50% cases	0.23	all	5000	all	all	peak_gb	binary b5ba8d11, repeated	1	1.768			217.1	0	0		b5ba8d11
+50% cases	0.23	all	5000	all	all	auc	binary b5ba8d11, repeated	1	0.6204			217.1	0	0		b5ba8d11
+50% cases	0.23	all	5000	all	all	excess_log_loss	binary b5ba8d11, repeated	1	0.07745			217.1	0	0		b5ba8d11
+50% cases	0.23	all	5000	all	all	learned_variance	binary b5ba8d11, repeated	1	0.4916			217.1	0	0		b5ba8d11
+50% cases	0.23	all	5000	all	all	r2	binary ecc5f118, repeated	1	0.2044			1092	0	0		ecc5f118
+50% cases	0.23	all	5000	all	all	slope	binary ecc5f118, repeated	1	0.9839			1092	0	0		ecc5f118
+50% cases	0.23	all	5000	all	all	seconds	binary ecc5f118, repeated	1	1092			1092	0	0		ecc5f118
+50% cases	0.23	all	5000	all	all	peak_gb	binary ecc5f118, repeated	1	1.763			1092	0	0		ecc5f118
+50% cases	0.23	all	5000	all	all	auc	binary ecc5f118, repeated	1	0.6227			1092	0	0		ecc5f118
+50% cases	0.23	all	5000	all	all	excess_log_loss	binary ecc5f118, repeated	1	0.07583			1092	0	0		ecc5f118
+50% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118, repeated	1	0.8334			1092	0	0		ecc5f118
 50% cases	0.23	all	5000	all	all	auc	binary 1541bc38 - binary 0a85245a	4	0.004475	0.00023229				0		1541bc38 0a85245a
 50% cases	0.23	all	5000	all	all	excess_log_loss	binary 1541bc38 - binary 0a85245a	4	-0.0026775	0.00017385				0		1541bc38 0a85245a
 50% cases	0.23	all	5000	all	all	learned_variance	binary 1541bc38 - binary 0a85245a	4	0.2268	0.035477				0		1541bc38 0a85245a
@@ -115,90 +151,124 @@ scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	pred
 50% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118 Nehalem - binary ecc5f118	2	-0.04	0.04				2	2 binary ecc5f118 Nehalem: not run	ecc5f118
 50% cases	0.23	all	5000	all	all	r2	binary ecc5f118 40 trials - binary ecc5f118	4	0	0				0		ecc5f118
 50% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118 40 trials - binary ecc5f118	4	0	0				0		ecc5f118
+50% cases	0.23	all	5000	all	all	r2	ridge, repeated - ridge	1	0					0		b5ba8d11 1541bc38
+50% cases	0.23	all	5000	all	all	seconds	ridge, repeated - ridge	1	1.572					0		b5ba8d11 1541bc38
+50% cases	0.23	all	5000	all	all	r2	binary b5ba8d11, repeated - binary b5ba8d11	1	0					0		b5ba8d11
+50% cases	0.23	all	5000	all	all	seconds	binary b5ba8d11, repeated - binary b5ba8d11	1	122.19					0		b5ba8d11
+50% cases	0.23	all	5000	all	all	r2	binary ecc5f118, repeated - binary ecc5f118	1	0					0		ecc5f118
+50% cases	0.23	all	5000	all	all	seconds	binary ecc5f118, repeated - binary ecc5f118	1	446.4					0		ecc5f118
 50% cases	0.23	all	5000	all	converged	r2	binary 0a85245a	2	0.2005	0.0009		448.25	1	2	2 not converged	0a85245a
 50% cases	0.23	all	5000	all	converged	slope	binary 0a85245a	2	1.3555	0.0395		448.25	1	2	2 not converged	0a85245a
 50% cases	0.23	all	5000	all	converged	seconds	binary 0a85245a	2	448.25	148.65		448.25	1	2	2 not converged	0a85245a
+50% cases	0.23	all	5000	all	converged	peak_gb	binary 0a85245a	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 50% cases	0.23	all	5000	all	converged	auc	binary 0a85245a	2	0.61165	0.00425		448.25	1	2	2 not converged	0a85245a
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary 0a85245a	2	0.08078	0.00056		448.25	1	2	2 not converged	0a85245a
 50% cases	0.23	all	5000	all	converged	learned_variance	binary 0a85245a	2	0.31595	0.00215		448.25	1	2	2 not converged	0a85245a
 50% cases	0.23	all	5000	all	converged	r2	binary 1541bc38	1	0.203			228	1	3	3 not converged	1541bc38
 50% cases	0.23	all	5000	all	converged	slope	binary 1541bc38	1	1.159			228	1	3	3 not converged	1541bc38
 50% cases	0.23	all	5000	all	converged	seconds	binary 1541bc38	1	228			228	1	3	3 not converged	1541bc38
+50% cases	0.23	all	5000	all	converged	peak_gb	binary 1541bc38	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	converged	auc	binary 1541bc38	1	0.6117			228	1	3	3 not converged	1541bc38
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary 1541bc38	1	0.0791			228	1	3	3 not converged	1541bc38
 50% cases	0.23	all	5000	all	converged	learned_variance	binary 1541bc38	1	0.4796			228	1	3	3 not converged	1541bc38
 50% cases	0.23	all	5000	all	converged	r2	quantitative 1541bc38	1	0.2029			203.2	1	3	3 not converged	1541bc38
 50% cases	0.23	all	5000	all	converged	slope	quantitative 1541bc38	1	0.8535			203.2	1	3	3 not converged	1541bc38
 50% cases	0.23	all	5000	all	converged	seconds	quantitative 1541bc38	1	203.2			203.2	1	3	3 not converged	1541bc38
+50% cases	0.23	all	5000	all	converged	peak_gb	quantitative 1541bc38	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	converged	auc	quantitative 1541bc38	1	0.612			203.2	1	3	3 not converged	1541bc38
 50% cases	0.23	all	5000	all	converged	excess_log_loss	quantitative 1541bc38	1	0.07952			203.2	1	3	3 not converged	1541bc38
 50% cases	0.23	all	5000	all	converged	learned_variance	quantitative 1541bc38	1	0.02422			203.2	1	3	3 not converged	1541bc38
 50% cases	0.23	all	5000	all	converged	r2	binary c125e488	1	0.203			100.2	1	3	3 not converged	c125e488
 50% cases	0.23	all	5000	all	converged	slope	binary c125e488	1	1.159			100.2	1	3	3 not converged	c125e488
 50% cases	0.23	all	5000	all	converged	seconds	binary c125e488	1	100.2			100.2	1	3	3 not converged	c125e488
+50% cases	0.23	all	5000	all	converged	peak_gb	binary c125e488	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	converged	auc	binary c125e488	1	0.6117			100.2	1	3	3 not converged	c125e488
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary c125e488	1	0.0791			100.2	1	3	3 not converged	c125e488
 50% cases	0.23	all	5000	all	converged	learned_variance	binary c125e488	1	0.4796			100.2	1	3	3 not converged	c125e488
 50% cases	0.23	all	5000	all	converged	r2	binary 62a031c8	0						4	4 not converged	
 50% cases	0.23	all	5000	all	converged	slope	binary 62a031c8	0						4	4 not converged	
 50% cases	0.23	all	5000	all	converged	seconds	binary 62a031c8	0						4	4 not converged	
+50% cases	0.23	all	5000	all	converged	peak_gb	binary 62a031c8	0						4	4 not confirmed on the finer grid; the reason was not stored	
 50% cases	0.23	all	5000	all	converged	auc	binary 62a031c8	0						4	4 not converged	
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary 62a031c8	0						4	4 not converged	
 50% cases	0.23	all	5000	all	converged	learned_variance	binary 62a031c8	0						4	4 not converged	
 50% cases	0.23	all	5000	all	converged	r2	binary b5ba8d11	1	0.203			48.67	1	3	3 not converged	b5ba8d11
 50% cases	0.23	all	5000	all	converged	slope	binary b5ba8d11	1	1.158			48.67	1	3	3 not converged	b5ba8d11
 50% cases	0.23	all	5000	all	converged	seconds	binary b5ba8d11	1	48.67			48.67	1	3	3 not converged	b5ba8d11
+50% cases	0.23	all	5000	all	converged	peak_gb	binary b5ba8d11	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	converged	auc	binary b5ba8d11	1	0.6116			48.67	1	3	3 not converged	b5ba8d11
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary b5ba8d11	1	0.07911			48.67	1	3	3 not converged	b5ba8d11
 50% cases	0.23	all	5000	all	converged	learned_variance	binary b5ba8d11	1	0.4779			48.67	1	3	3 not converged	b5ba8d11
 50% cases	0.23	all	5000	all	converged	r2	quantitative b5ba8d11	1	0.2029			69.33	1	3	3 not converged	b5ba8d11
 50% cases	0.23	all	5000	all	converged	slope	quantitative b5ba8d11	1	0.8535			69.33	1	3	3 not converged	b5ba8d11
 50% cases	0.23	all	5000	all	converged	seconds	quantitative b5ba8d11	1	69.33			69.33	1	3	3 not converged	b5ba8d11
+50% cases	0.23	all	5000	all	converged	peak_gb	quantitative b5ba8d11	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	converged	auc	quantitative b5ba8d11	1	0.612			69.33	1	3	3 not converged	b5ba8d11
 50% cases	0.23	all	5000	all	converged	excess_log_loss	quantitative b5ba8d11	1	0.07952			69.33	1	3	3 not converged	b5ba8d11
 50% cases	0.23	all	5000	all	converged	learned_variance	quantitative b5ba8d11	1	0.02408			69.33	1	3	3 not converged	b5ba8d11
 50% cases	0.23	all	5000	all	converged	r2	binary b22106ef	1	0.2076			115.5	1	3	3 not converged	b22106ef
 50% cases	0.23	all	5000	all	converged	slope	binary b22106ef	1	0.9492			115.5	1	3	3 not converged	b22106ef
 50% cases	0.23	all	5000	all	converged	seconds	binary b22106ef	1	115.5			115.5	1	3	3 not converged	b22106ef
+50% cases	0.23	all	5000	all	converged	peak_gb	binary b22106ef	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	converged	auc	binary b22106ef	1	0.6152			115.5	1	3	3 not converged	b22106ef
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary b22106ef	1	0.07734			115.5	1	3	3 not converged	b22106ef
 50% cases	0.23	all	5000	all	converged	learned_variance	binary b22106ef	1	0.8102			115.5	1	3	3 not converged	b22106ef
 50% cases	0.23	all	5000	all	converged	r2	quantitative b22106ef	1	0.2076			106.5	1	3	3 not converged	b22106ef
 50% cases	0.23	all	5000	all	converged	slope	quantitative b22106ef	1	0.8731			106.5	1	3	3 not converged	b22106ef
 50% cases	0.23	all	5000	all	converged	seconds	quantitative b22106ef	1	106.5			106.5	1	3	3 not converged	b22106ef
+50% cases	0.23	all	5000	all	converged	peak_gb	quantitative b22106ef	0						4	3 not confirmed on the finer grid; the reason was not stored; 1 not measured	
 50% cases	0.23	all	5000	all	converged	auc	quantitative b22106ef	1	0.6153			106.5	1	3	3 not converged	b22106ef
 50% cases	0.23	all	5000	all	converged	excess_log_loss	quantitative b22106ef	1	0.07803			106.5	1	3	3 not converged	b22106ef
 50% cases	0.23	all	5000	all	converged	learned_variance	quantitative b22106ef	1	0.03557			106.5	1	3	3 not converged	b22106ef
 50% cases	0.23	all	5000	all	converged	r2	binary ecc5f118	1	0.2076			214.5	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	slope	binary ecc5f118	1	0.9492			214.5	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	seconds	binary ecc5f118	1	214.5			214.5	1	3	3 not converged	ecc5f118
+50% cases	0.23	all	5000	all	converged	peak_gb	binary ecc5f118	0						4	1 the refit on 140 nodes did not meet its outer criterion; the fit on 70 nodes stands (polished state's joint trial refused); 1 the refit on 264 nodes did not meet its outer criterion; the fit on 132 nodes stands (polished state's joint trial refused); 1 not measured; 1 the refit on 136 nodes did not meet its outer criterion; the fit on 68 nodes stands (fixed point unmoved outside every basin)	
 50% cases	0.23	all	5000	all	converged	auc	binary ecc5f118	1	0.6152			214.5	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary ecc5f118	1	0.07734			214.5	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118	1	0.8102			214.5	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	r2	binary ecc5f118 40 trials	1	0.2076			164.9	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	slope	binary ecc5f118 40 trials	1	0.9492			164.9	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	seconds	binary ecc5f118 40 trials	1	164.9			164.9	1	3	3 not converged	ecc5f118
+50% cases	0.23	all	5000	all	converged	peak_gb	binary ecc5f118 40 trials	0						4	1 EB_STALL_TRIALS = 40; the refit on 140 nodes did not meet its outer criterion; the fit on 70 nodes stands (polished state's joint trial refused); 1 EB_STALL_TRIALS = 40; the refit on 264 nodes did not meet its outer criterion; the fit on 132 nodes stands (polished state's joint trial refused); 1 EB_STALL_TRIALS = 40; 1 EB_STALL_TRIALS = 40; the refit on 136 nodes did not meet its outer criterion; the fit on 68 nodes stands (fixed point unmoved outside every basin)	
 50% cases	0.23	all	5000	all	converged	auc	binary ecc5f118 40 trials	1	0.6152			164.9	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary ecc5f118 40 trials	1	0.07734			164.9	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118 40 trials	1	0.8102			164.9	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	r2	binary ecc5f118 Cooperlake	1	0.2076			191.5	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	slope	binary ecc5f118 Cooperlake	1	0.9492			191.5	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	seconds	binary ecc5f118 Cooperlake	1	191.5			191.5	1	3	3 not converged	ecc5f118
+50% cases	0.23	all	5000	all	converged	peak_gb	binary ecc5f118 Cooperlake	0						4	1 the refit on 140 nodes did not meet its outer criterion; the fit on 70 nodes stands (polished state's joint trial refused); 1 the refit on 132 nodes did not meet its outer criterion; the fit on 66 nodes stands (planned twice from one state); 1 not measured; 1 the refit on 272 nodes did not meet its outer criterion; the fit on 136 nodes stands (fixed point unmoved outside every basin)	
 50% cases	0.23	all	5000	all	converged	auc	binary ecc5f118 Cooperlake	1	0.6152			191.5	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary ecc5f118 Cooperlake	1	0.07734			191.5	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118 Cooperlake	1	0.8102			191.5	1	3	3 not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	r2	binary ecc5f118 Nehalem	0						2	2 not converged	
 50% cases	0.23	all	5000	all	converged	slope	binary ecc5f118 Nehalem	0						2	2 not converged	
 50% cases	0.23	all	5000	all	converged	seconds	binary ecc5f118 Nehalem	0						2	2 not converged	
+50% cases	0.23	all	5000	all	converged	peak_gb	binary ecc5f118 Nehalem	0						2	1 the refit on 132 nodes did not meet its outer criterion; the fit on 66 nodes stands (fixed point unmoved outside every basin); 1 the refit on 136 nodes did not meet its outer criterion; the fit on 68 nodes stands (planned twice from one state)	
 50% cases	0.23	all	5000	all	converged	auc	binary ecc5f118 Nehalem	0						2	2 not converged	
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary ecc5f118 Nehalem	0						2	2 not converged	
 50% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118 Nehalem	0						2	2 not converged	
 50% cases	0.23	all	5000	all	converged	r2	binary ecc5f118 Sandybridge	0						2	2 not converged	
 50% cases	0.23	all	5000	all	converged	slope	binary ecc5f118 Sandybridge	0						2	2 not converged	
 50% cases	0.23	all	5000	all	converged	seconds	binary ecc5f118 Sandybridge	0						2	2 not converged	
+50% cases	0.23	all	5000	all	converged	peak_gb	binary ecc5f118 Sandybridge	0						2	1 the refit on 132 nodes did not meet its outer criterion; the fit on 66 nodes stands (planned twice from one state); 1 the refit on 136 nodes did not meet its outer criterion; the fit on 68 nodes stands (reason not stored)	
 50% cases	0.23	all	5000	all	converged	auc	binary ecc5f118 Sandybridge	0						2	2 not converged	
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary ecc5f118 Sandybridge	0						2	2 not converged	
 50% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118 Sandybridge	0						2	2 not converged	
+50% cases	0.23	all	5000	all	converged	r2	binary b5ba8d11, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	slope	binary b5ba8d11, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	seconds	binary b5ba8d11, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	peak_gb	binary b5ba8d11, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	auc	binary b5ba8d11, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	excess_log_loss	binary b5ba8d11, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	learned_variance	binary b5ba8d11, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	r2	binary ecc5f118, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	slope	binary ecc5f118, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	seconds	binary ecc5f118, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	peak_gb	binary ecc5f118, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	auc	binary ecc5f118, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	excess_log_loss	binary ecc5f118, repeated	0						1	1 not converged	
+50% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118, repeated	0						1	1 not converged	
 50% cases	0.23	all	5000	all	converged	auc	binary 1541bc38 - binary 0a85245a	1	0.0043					3	2 binary 1541bc38: not converged and binary 0a85245a: not converged; 1 binary 1541bc38: not converged	1541bc38 0a85245a
 50% cases	0.23	all	5000	all	converged	excess_log_loss	binary 1541bc38 - binary 0a85245a	1	-0.00224					3	2 binary 1541bc38: not converged and binary 0a85245a: not converged; 1 binary 1541bc38: not converged	1541bc38 0a85245a
 50% cases	0.23	all	5000	all	converged	learned_variance	binary 1541bc38 - binary 0a85245a	1	0.1615					3	2 binary 1541bc38: not converged and binary 0a85245a: not converged; 1 binary 1541bc38: not converged	1541bc38 0a85245a
@@ -225,81 +295,98 @@ scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	pred
 50% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118 Nehalem - binary ecc5f118	0						4	2 binary ecc5f118 Nehalem: not converged and binary ecc5f118: not converged; 1 binary ecc5f118 Nehalem: not run and binary ecc5f118: not converged; 1 binary ecc5f118 Nehalem: not run	
 50% cases	0.23	all	5000	all	converged	r2	binary ecc5f118 40 trials - binary ecc5f118	1	0					3	3 binary ecc5f118 40 trials: not converged and binary ecc5f118: not converged	ecc5f118
 50% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118 40 trials - binary ecc5f118	1	0					3	3 binary ecc5f118 40 trials: not converged and binary ecc5f118: not converged	ecc5f118
+50% cases	0.23	all	5000	all	converged	r2	binary b5ba8d11, repeated - binary b5ba8d11	0						1	1 binary b5ba8d11, repeated: not converged and binary b5ba8d11: not converged	
+50% cases	0.23	all	5000	all	converged	seconds	binary b5ba8d11, repeated - binary b5ba8d11	0						1	1 binary b5ba8d11, repeated: not converged and binary b5ba8d11: not converged	
+50% cases	0.23	all	5000	all	converged	r2	binary ecc5f118, repeated - binary ecc5f118	0						1	1 binary ecc5f118, repeated: not converged and binary ecc5f118: not converged	
+50% cases	0.23	all	5000	all	converged	seconds	binary ecc5f118, repeated - binary ecc5f118	0						1	1 binary ecc5f118, repeated: not converged and binary ecc5f118: not converged	
 10% cases	0.23	all	5000	all	all	r2	binary 0a85245a	1	0.0981			367.9	1	3	3 Stopped at the limit of 1200 s	0a85245a
 10% cases	0.23	all	5000	all	all	slope	binary 0a85245a	1	1.091			367.9	1	3	3 Stopped at the limit of 1200 s	0a85245a
 10% cases	0.23	all	5000	all	all	seconds	binary 0a85245a	4	992.73	208.28		1201	0.25	0		0a85245a
+10% cases	0.23	all	5000	all	all	peak_gb	binary 0a85245a	0						4	3 Stopped at the limit of 1200 s; 1 not measured	
 10% cases	0.23	all	5000	all	all	auc	binary 0a85245a	1	0.583			367.9	1	3	3 Stopped at the limit of 1200 s	0a85245a
 10% cases	0.23	all	5000	all	all	excess_log_loss	binary 0a85245a	1	0.0426			367.9	1	3	3 Stopped at the limit of 1200 s	0a85245a
 10% cases	0.23	all	5000	all	all	learned_variance	binary 0a85245a	1	1.878e-07			367.9	1	3	3 Stopped at the limit of 1200 s	0a85245a
 10% cases	0.23	all	5000	all	all	r2	binary 1541bc38	4	0.10175	0.0014262		362.25	0.75	0		1541bc38
 10% cases	0.23	all	5000	all	all	slope	binary 1541bc38	4	1.2945	0.13073		362.25	0.75	0		1541bc38
 10% cases	0.23	all	5000	all	all	seconds	binary 1541bc38	4	330.23	40.516		362.25	0.75	0		1541bc38
+10% cases	0.23	all	5000	all	all	peak_gb	binary 1541bc38	0						4	3 not measured; 1 not confirmed on the finer grid; the reason was not stored	
 10% cases	0.23	all	5000	all	all	auc	binary 1541bc38	4	0.6081	0.0068591		362.25	0.75	0		1541bc38
 10% cases	0.23	all	5000	all	all	excess_log_loss	binary 1541bc38	4	0.036298	0.001047		362.25	0.75	0		1541bc38
 10% cases	0.23	all	5000	all	all	learned_variance	binary 1541bc38	4	0.44298	0.072817		362.25	0.75	0		1541bc38
 10% cases	0.23	all	5000	all	all	r2	quantitative 1541bc38	4	0.10197	0.0013592		300.9	0.5	0		1541bc38
 10% cases	0.23	all	5000	all	all	slope	quantitative 1541bc38	4	1.0251	0.054238		300.9	0.5	0		1541bc38
 10% cases	0.23	all	5000	all	all	seconds	quantitative 1541bc38	4	327.98	77.567		300.9	0.5	0		1541bc38
+10% cases	0.23	all	5000	all	all	peak_gb	quantitative 1541bc38	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 10% cases	0.23	all	5000	all	all	auc	quantitative 1541bc38	4	0.6094	0.006613		300.9	0.5	0		1541bc38
 10% cases	0.23	all	5000	all	all	excess_log_loss	quantitative 1541bc38	4	0.03597	0.0011965		300.9	0.5	0		1541bc38
 10% cases	0.23	all	5000	all	all	learned_variance	quantitative 1541bc38	4	0.0039085	0.00057582		300.9	0.5	0		1541bc38
 10% cases	0.23	all	5000	all	all	r2	ridge	4	0.11328	0.0010773		9.83		0		1541bc38
 10% cases	0.23	all	5000	all	all	slope	ridge	4	0.97645	0.0527		9.83		0		1541bc38
 10% cases	0.23	all	5000	all	all	seconds	ridge	4	9.7508	1.1182		9.83		0		1541bc38
+10% cases	0.23	all	5000	all	all	peak_gb	ridge	0						4	4 not measured	
 10% cases	0.23	all	5000	all	all	auc	ridge	4	0.612	0.0058891		9.83		0		1541bc38
 10% cases	0.23	all	5000	all	all	excess_log_loss	ridge	4	0.035375	0.00096174		9.83		0		1541bc38
 10% cases	0.23	all	5000	all	all	learned_variance	ridge	0						4	4 not measured	
 10% cases	0.23	all	5000	all	all	r2	binary c125e488	4	0.10178	0.0014232		117.4	1	0		c125e488
 10% cases	0.23	all	5000	all	all	slope	binary c125e488	4	1.2948	0.13067		117.4	1	0		c125e488
 10% cases	0.23	all	5000	all	all	seconds	binary c125e488	4	109.12	14.307		117.4	1	0		c125e488
+10% cases	0.23	all	5000	all	all	peak_gb	binary c125e488	0						4	4 not measured	
 10% cases	0.23	all	5000	all	all	auc	binary c125e488	4	0.60825	0.0067549		117.4	1	0		c125e488
 10% cases	0.23	all	5000	all	all	excess_log_loss	binary c125e488	4	0.036278	0.0010462		117.4	1	0		c125e488
 10% cases	0.23	all	5000	all	all	learned_variance	binary c125e488	4	0.44612	0.070382		117.4	1	0		c125e488
 10% cases	0.23	all	5000	all	all	r2	binary 62a031c8	4	0.1022	0.0014405		296.4	0.5	0		62a031c8
 10% cases	0.23	all	5000	all	all	slope	binary 62a031c8	4	1.1101	0.11106		296.4	0.5	0		62a031c8
 10% cases	0.23	all	5000	all	all	seconds	binary 62a031c8	4	352.55	92.317		296.4	0.5	0		62a031c8
+10% cases	0.23	all	5000	all	all	peak_gb	binary 62a031c8	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 10% cases	0.23	all	5000	all	all	auc	binary 62a031c8	4	0.61082	0.0057874		296.4	0.5	0		62a031c8
 10% cases	0.23	all	5000	all	all	excess_log_loss	binary 62a031c8	4	0.035723	0.0010423		296.4	0.5	0		62a031c8
 10% cases	0.23	all	5000	all	all	learned_variance	binary 62a031c8	4	0.77438	0.117		296.4	0.5	0		62a031c8
 10% cases	0.23	all	5000	all	all	r2	binary b5ba8d11	4	0.10178	0.0014232		56.45	1	0		b5ba8d11
 10% cases	0.23	all	5000	all	all	slope	binary b5ba8d11	4	1.2953	0.12671		56.45	1	0		b5ba8d11
 10% cases	0.23	all	5000	all	all	seconds	binary b5ba8d11	4	65.28	13.039		56.45	1	0		b5ba8d11
+10% cases	0.23	all	5000	all	all	peak_gb	binary b5ba8d11	0						4	4 not measured	
 10% cases	0.23	all	5000	all	all	auc	binary b5ba8d11	4	0.60837	0.00687		56.45	1	0		b5ba8d11
 10% cases	0.23	all	5000	all	all	excess_log_loss	binary b5ba8d11	4	0.03626	0.0010226		56.45	1	0		b5ba8d11
 10% cases	0.23	all	5000	all	all	learned_variance	binary b5ba8d11	4	0.4443	0.069713		56.45	1	0		b5ba8d11
 10% cases	0.23	all	5000	all	all	r2	quantitative b5ba8d11	4	0.10197	0.0013592		91.525	0.75	0		b5ba8d11
 10% cases	0.23	all	5000	all	all	slope	quantitative b5ba8d11	4	1.0251	0.054238		91.525	0.75	0		b5ba8d11
 10% cases	0.23	all	5000	all	all	seconds	quantitative b5ba8d11	4	102.27	26.063		91.525	0.75	0		b5ba8d11
+10% cases	0.23	all	5000	all	all	peak_gb	quantitative b5ba8d11	0						4	3 not measured; 1 not confirmed on the finer grid; the reason was not stored	
 10% cases	0.23	all	5000	all	all	auc	quantitative b5ba8d11	4	0.6094	0.006613		91.525	0.75	0		b5ba8d11
 10% cases	0.23	all	5000	all	all	excess_log_loss	quantitative b5ba8d11	4	0.035972	0.0011956		91.525	0.75	0		b5ba8d11
 10% cases	0.23	all	5000	all	all	learned_variance	quantitative b5ba8d11	4	0.0038848	0.00057401		91.525	0.75	0		b5ba8d11
 10% cases	0.23	all	5000	all	all	r2	binary b22106ef	4	0.10223	0.0014401		198.9	0.5	0		b22106ef
 10% cases	0.23	all	5000	all	all	slope	binary b22106ef	4	1.1106	0.10897		198.9	0.5	0		b22106ef
 10% cases	0.23	all	5000	all	all	seconds	binary b22106ef	4	242.97	66.454		198.9	0.5	0		b22106ef
+10% cases	0.23	all	5000	all	all	peak_gb	binary b22106ef	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 10% cases	0.23	all	5000	all	all	auc	binary b22106ef	4	0.6109	0.0062487		198.9	0.5	0		b22106ef
 10% cases	0.23	all	5000	all	all	excess_log_loss	binary b22106ef	4	0.03571	0.00099063		198.9	0.5	0		b22106ef
 10% cases	0.23	all	5000	all	all	learned_variance	binary b22106ef	4	0.76872	0.11616		198.9	0.5	0		b22106ef
 10% cases	0.23	all	5000	all	all	r2	quantitative b22106ef	4	0.1024	0.0013335		155.8	0.5	0		b22106ef
 10% cases	0.23	all	5000	all	all	slope	quantitative b22106ef	4	1.0458	0.052982		155.8	0.5	0		b22106ef
 10% cases	0.23	all	5000	all	all	seconds	quantitative b22106ef	4	191.67	52.976		155.8	0.5	0		b22106ef
+10% cases	0.23	all	5000	all	all	peak_gb	quantitative b22106ef	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 10% cases	0.23	all	5000	all	all	auc	quantitative b22106ef	4	0.61123	0.0059026		155.8	0.5	0		b22106ef
 10% cases	0.23	all	5000	all	all	excess_log_loss	quantitative b22106ef	4	0.035765	0.0012224		155.8	0.5	0		b22106ef
 10% cases	0.23	all	5000	all	all	learned_variance	quantitative b22106ef	4	0.006017	0.0008938		155.8	0.5	0		b22106ef
 10% cases	0.23	all	5000	all	all	r2	binary ecc5f118	4	0.10223	0.0014401		306.8	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	slope	binary ecc5f118	4	1.1106	0.10897		306.8	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	seconds	binary ecc5f118	4	441.07	150.52		306.8	0.5	0		ecc5f118
+10% cases	0.23	all	5000	all	all	peak_gb	binary ecc5f118	0						4	1 the refit on 134 nodes did not meet its outer criterion; the fit on 67 nodes stands (polished state's joint trial refused); 2 not measured; 1 the refit on 128 nodes did not meet its outer criterion; the fit on 64 nodes stands (planned twice from one state)	
 10% cases	0.23	all	5000	all	all	auc	binary ecc5f118	4	0.61092	0.0062618		306.8	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	excess_log_loss	binary ecc5f118	4	0.035713	0.00099082		306.8	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118	4	0.7687	0.11618		306.8	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	r2	binary ecc5f118 40 trials	4	0.10223	0.0014401		253.45	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	slope	binary ecc5f118 40 trials	4	1.1106	0.10897		253.45	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	seconds	binary ecc5f118 40 trials	4	356.18	109.28		253.45	0.5	0		ecc5f118
+10% cases	0.23	all	5000	all	all	peak_gb	binary ecc5f118 40 trials	0						4	1 EB_STALL_TRIALS = 40; the refit on 134 nodes did not meet its outer criterion; the fit on 67 nodes stands (polished state's joint trial refused); 2 EB_STALL_TRIALS = 40; 1 EB_STALL_TRIALS = 40; the refit on 128 nodes did not meet its outer criterion; the fit on 64 nodes stands (planned twice from one state)	
 10% cases	0.23	all	5000	all	all	auc	binary ecc5f118 40 trials	4	0.61092	0.0062618		253.45	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	excess_log_loss	binary ecc5f118 40 trials	4	0.035713	0.00099082		253.45	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118 40 trials	4	0.7687	0.11618		253.45	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	r2	binary ecc5f118 Cooperlake	4	0.10223	0.0014401		195.55	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	slope	binary ecc5f118 Cooperlake	4	1.1106	0.10897		195.55	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	seconds	binary ecc5f118 Cooperlake	4	253.3	70.69		195.55	0.5	0		ecc5f118
+10% cases	0.23	all	5000	all	all	peak_gb	binary ecc5f118 Cooperlake	0						4	1 the refit on 134 nodes did not meet its outer criterion; the fit on 67 nodes stands (polished state's joint trial refused); 2 not measured; 1 the refit on 128 nodes did not meet its outer criterion; the fit on 64 nodes stands (planned twice from one state)	
 10% cases	0.23	all	5000	all	all	auc	binary ecc5f118 Cooperlake	4	0.6109	0.0062487		195.55	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	excess_log_loss	binary ecc5f118 Cooperlake	4	0.03571	0.00099063		195.55	0.5	0		ecc5f118
 10% cases	0.23	all	5000	all	all	learned_variance	binary ecc5f118 Cooperlake	4	0.76872	0.11616		195.55	0.5	0		ecc5f118
@@ -328,60 +415,70 @@ scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	pred
 10% cases	0.23	all	5000	all	converged	r2	binary 0a85245a	1	0.0981			367.9	1	3	3 Stopped at the limit of 1200 s	0a85245a
 10% cases	0.23	all	5000	all	converged	slope	binary 0a85245a	1	1.091			367.9	1	3	3 Stopped at the limit of 1200 s	0a85245a
 10% cases	0.23	all	5000	all	converged	seconds	binary 0a85245a	1	367.9			367.9	1	3	3 not converged	0a85245a
+10% cases	0.23	all	5000	all	converged	peak_gb	binary 0a85245a	0						4	3 Stopped at the limit of 1200 s; 1 not measured	
 10% cases	0.23	all	5000	all	converged	auc	binary 0a85245a	1	0.583			367.9	1	3	3 Stopped at the limit of 1200 s	0a85245a
 10% cases	0.23	all	5000	all	converged	excess_log_loss	binary 0a85245a	1	0.0426			367.9	1	3	3 Stopped at the limit of 1200 s	0a85245a
 10% cases	0.23	all	5000	all	converged	learned_variance	binary 0a85245a	1	1.878e-07			367.9	1	3	3 Stopped at the limit of 1200 s	0a85245a
 10% cases	0.23	all	5000	all	converged	r2	binary 1541bc38	3	0.10193	0.0020003		363.3	1	1	1 not converged	1541bc38
 10% cases	0.23	all	5000	all	converged	slope	binary 1541bc38	3	1.3233	0.18033		363.3	1	1	1 not converged	1541bc38
 10% cases	0.23	all	5000	all	converged	seconds	binary 1541bc38	3	370.33	8.106		363.3	1	1	1 not converged	1541bc38
+10% cases	0.23	all	5000	all	converged	peak_gb	binary 1541bc38	0						4	3 not measured; 1 not confirmed on the finer grid; the reason was not stored	
 10% cases	0.23	all	5000	all	converged	auc	binary 1541bc38	3	0.6129	0.0069292		363.3	1	1	1 not converged	1541bc38
 10% cases	0.23	all	5000	all	converged	excess_log_loss	binary 1541bc38	3	0.03612	0.0014593		363.3	1	1	1 not converged	1541bc38
 10% cases	0.23	all	5000	all	converged	learned_variance	binary 1541bc38	3	0.5006	0.062956		363.3	1	1	1 not converged	1541bc38
 10% cases	0.23	all	5000	all	converged	r2	quantitative 1541bc38	2	0.10125	0.00065		199.25	1	2	2 not converged	1541bc38
 10% cases	0.23	all	5000	all	converged	slope	quantitative 1541bc38	2	0.9679	0.0501		199.25	1	2	2 not converged	1541bc38
 10% cases	0.23	all	5000	all	converged	seconds	quantitative 1541bc38	2	199.25	0.25		199.25	1	2	2 not converged	1541bc38
+10% cases	0.23	all	5000	all	converged	peak_gb	quantitative 1541bc38	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 10% cases	0.23	all	5000	all	converged	auc	quantitative 1541bc38	2	0.59805	0.00185		199.25	1	2	2 not converged	1541bc38
 10% cases	0.23	all	5000	all	converged	excess_log_loss	quantitative 1541bc38	2	0.035025	0.001345		199.25	1	2	2 not converged	1541bc38
 10% cases	0.23	all	5000	all	converged	learned_variance	quantitative 1541bc38	2	0.003613	0.001127		199.25	1	2	2 not converged	1541bc38
 10% cases	0.23	all	5000	all	converged	r2	binary 62a031c8	2	0.10125	0.00085		248.45	1	2	2 not converged	62a031c8
 10% cases	0.23	all	5000	all	converged	slope	binary 62a031c8	2	1.0229	0.1331		248.45	1	2	2 not converged	62a031c8
 10% cases	0.23	all	5000	all	converged	seconds	binary 62a031c8	2	248.45	51.45		248.45	1	2	2 not converged	62a031c8
+10% cases	0.23	all	5000	all	converged	peak_gb	binary 62a031c8	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 10% cases	0.23	all	5000	all	converged	auc	binary 62a031c8	2	0.60085	5e-05		248.45	1	2	2 not converged	62a031c8
 10% cases	0.23	all	5000	all	converged	excess_log_loss	binary 62a031c8	2	0.03472	0.00115		248.45	1	2	2 not converged	62a031c8
 10% cases	0.23	all	5000	all	converged	learned_variance	binary 62a031c8	2	0.72175	0.20935		248.45	1	2	2 not converged	62a031c8
 10% cases	0.23	all	5000	all	converged	r2	quantitative b5ba8d11	3	0.10277	0.0015624		86.38	1	1	1 not converged	b5ba8d11
 10% cases	0.23	all	5000	all	converged	slope	quantitative b5ba8d11	3	1.0369	0.074848		86.38	1	1	1 not converged	b5ba8d11
 10% cases	0.23	all	5000	all	converged	seconds	quantitative b5ba8d11	3	78.087	13.763		86.38	1	1	1 not converged	b5ba8d11
+10% cases	0.23	all	5000	all	converged	peak_gb	quantitative b5ba8d11	0						4	3 not measured; 1 not confirmed on the finer grid; the reason was not stored	
 10% cases	0.23	all	5000	all	converged	auc	quantitative b5ba8d11	3	0.606	0.0080214		86.38	1	1	1 not converged	b5ba8d11
 10% cases	0.23	all	5000	all	converged	excess_log_loss	quantitative b5ba8d11	3	0.034913	0.00078452		86.38	1	1	1 not converged	b5ba8d11
 10% cases	0.23	all	5000	all	converged	learned_variance	quantitative b5ba8d11	3	0.0035453	0.00065465		86.38	1	1	1 not converged	b5ba8d11
 10% cases	0.23	all	5000	all	converged	r2	binary b22106ef	2	0.1013	0.0009		154.5	1	2	2 not converged	b22106ef
 10% cases	0.23	all	5000	all	converged	slope	binary b22106ef	2	1.0202	0.13285		154.5	1	2	2 not converged	b22106ef
 10% cases	0.23	all	5000	all	converged	seconds	binary b22106ef	2	154.5	14.9		154.5	1	2	2 not converged	b22106ef
+10% cases	0.23	all	5000	all	converged	peak_gb	binary b22106ef	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 10% cases	0.23	all	5000	all	converged	auc	binary b22106ef	2	0.6001	0		154.5	1	2	2 not converged	b22106ef
 10% cases	0.23	all	5000	all	converged	excess_log_loss	binary b22106ef	2	0.034775	0.001155		154.5	1	2	2 not converged	b22106ef
 10% cases	0.23	all	5000	all	converged	learned_variance	binary b22106ef	2	0.71775	0.21195		154.5	1	2	2 not converged	b22106ef
 10% cases	0.23	all	5000	all	converged	r2	quantitative b22106ef	2	0.1015	0.0008		123.05	1	2	2 not converged	b22106ef
 10% cases	0.23	all	5000	all	converged	slope	quantitative b22106ef	2	0.9822	0.0458		123.05	1	2	2 not converged	b22106ef
 10% cases	0.23	all	5000	all	converged	seconds	quantitative b22106ef	2	123.05	13.35		123.05	1	2	2 not converged	b22106ef
+10% cases	0.23	all	5000	all	converged	peak_gb	quantitative b22106ef	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 10% cases	0.23	all	5000	all	converged	auc	quantitative b22106ef	2	0.60105	0.00015		123.05	1	2	2 not converged	b22106ef
 10% cases	0.23	all	5000	all	converged	excess_log_loss	quantitative b22106ef	2	0.03463	0.00107		123.05	1	2	2 not converged	b22106ef
 10% cases	0.23	all	5000	all	converged	learned_variance	quantitative b22106ef	2	0.0056265	0.0017585		123.05	1	2	2 not converged	b22106ef
 10% cases	0.23	all	5000	all	converged	r2	binary ecc5f118	2	0.1013	0.0009		275.35	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	slope	binary ecc5f118	2	1.0202	0.13285		275.35	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	seconds	binary ecc5f118	2	275.35	15.65		275.35	1	2	2 not converged	ecc5f118
+10% cases	0.23	all	5000	all	converged	peak_gb	binary ecc5f118	0						4	1 the refit on 134 nodes did not meet its outer criterion; the fit on 67 nodes stands (polished state's joint trial refused); 2 not measured; 1 the refit on 128 nodes did not meet its outer criterion; the fit on 64 nodes stands (planned twice from one state)	
 10% cases	0.23	all	5000	all	converged	auc	binary ecc5f118	2	0.6001	0		275.35	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	excess_log_loss	binary ecc5f118	2	0.03478	0.00116		275.35	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118	2	0.7177	0.212		275.35	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	r2	binary ecc5f118 40 trials	2	0.1013	0.0009		235.6	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	slope	binary ecc5f118 40 trials	2	1.0202	0.13285		235.6	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	seconds	binary ecc5f118 40 trials	2	235.6	0.9		235.6	1	2	2 not converged	ecc5f118
+10% cases	0.23	all	5000	all	converged	peak_gb	binary ecc5f118 40 trials	0						4	1 EB_STALL_TRIALS = 40; the refit on 134 nodes did not meet its outer criterion; the fit on 67 nodes stands (polished state's joint trial refused); 2 EB_STALL_TRIALS = 40; 1 EB_STALL_TRIALS = 40; the refit on 128 nodes did not meet its outer criterion; the fit on 64 nodes stands (planned twice from one state)	
 10% cases	0.23	all	5000	all	converged	auc	binary ecc5f118 40 trials	2	0.6001	0		235.6	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	excess_log_loss	binary ecc5f118 40 trials	2	0.03478	0.00116		235.6	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118 40 trials	2	0.7177	0.212		235.6	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	r2	binary ecc5f118 Cooperlake	2	0.1013	0.0009		169.85	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	slope	binary ecc5f118 Cooperlake	2	1.0202	0.13285		169.85	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	seconds	binary ecc5f118 Cooperlake	2	169.85	10.75		169.85	1	2	2 not converged	ecc5f118
+10% cases	0.23	all	5000	all	converged	peak_gb	binary ecc5f118 Cooperlake	0						4	1 the refit on 134 nodes did not meet its outer criterion; the fit on 67 nodes stands (polished state's joint trial refused); 2 not measured; 1 the refit on 128 nodes did not meet its outer criterion; the fit on 64 nodes stands (planned twice from one state)	
 10% cases	0.23	all	5000	all	converged	auc	binary ecc5f118 Cooperlake	2	0.6001	0		169.85	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	excess_log_loss	binary ecc5f118 Cooperlake	2	0.034775	0.001155		169.85	1	2	2 not converged	ecc5f118
 10% cases	0.23	all	5000	all	converged	learned_variance	binary ecc5f118 Cooperlake	2	0.71775	0.21195		169.85	1	2	2 not converged	ecc5f118
@@ -408,24 +505,28 @@ scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	pred
 1% cases	0.23	all	5000	all	all	r2	binary 0a85245a	3	0.011867	0.0013691		538.7	1	1	1 Stopped at the limit of 1200 s	0a85245a
 1% cases	0.23	all	5000	all	all	slope	binary 0a85245a	3	1.0346	0.3989		538.7	1	1	1 Stopped at the limit of 1200 s	0a85245a
 1% cases	0.23	all	5000	all	all	seconds	binary 0a85245a	4	609.45	220.02		550.15	0.75	0		0a85245a
+1% cases	0.23	all	5000	all	all	peak_gb	binary 0a85245a	0						4	3 not measured; 1 Stopped at the limit of 1200 s	
 1% cases	0.23	all	5000	all	all	auc	binary 0a85245a	3	0.56217	0.015888		538.7	1	1	1 Stopped at the limit of 1200 s	0a85245a
 1% cases	0.23	all	5000	all	all	excess_log_loss	binary 0a85245a	3	0.004385	0.00073543		538.7	1	1	1 Stopped at the limit of 1200 s	0a85245a
 1% cases	0.23	all	5000	all	all	learned_variance	binary 0a85245a	3	4.67e-06	1.3987e-07		538.7	1	1	1 Stopped at the limit of 1200 s	0a85245a
 1% cases	0.23	all	5000	all	all	r2	binary 1541bc38	4	0.005825	0.0022496		289.35	0.5	0		1541bc38
 1% cases	0.23	all	5000	all	all	slope	binary 1541bc38	4	0.8203	0.27316		289.35	0.5	0		1541bc38
 1% cases	0.23	all	5000	all	all	seconds	binary 1541bc38	4	390.2	152.94		289.35	0.5	0		1541bc38
+1% cases	0.23	all	5000	all	all	peak_gb	binary 1541bc38	0						4	2 not measured; 2 not confirmed on the finer grid; the reason was not stored	
 1% cases	0.23	all	5000	all	all	auc	binary 1541bc38	4	0.5608	0.012962		289.35	0.5	0		1541bc38
 1% cases	0.23	all	5000	all	all	excess_log_loss	binary 1541bc38	4	0.004115	0.00057105		289.35	0.5	0		1541bc38
 1% cases	0.23	all	5000	all	all	learned_variance	binary 1541bc38	4	0.10841	0.1084		289.35	0.5	0		1541bc38
 1% cases	0.23	all	5000	all	all	r2	quantitative 1541bc38	4	0.005775	0.0021152		160.5	1	0		1541bc38
 1% cases	0.23	all	5000	all	all	slope	quantitative 1541bc38	4	0.99693	0.44743		160.5	1	0		1541bc38
 1% cases	0.23	all	5000	all	all	seconds	quantitative 1541bc38	4	161.53	15.375		160.5	1	0		1541bc38
+1% cases	0.23	all	5000	all	all	peak_gb	quantitative 1541bc38	0						4	2 not confirmed on the finer grid; the reason was not stored; 2 not measured	
 1% cases	0.23	all	5000	all	all	auc	quantitative 1541bc38	4	0.56167	0.016247		160.5	1	0		1541bc38
 1% cases	0.23	all	5000	all	all	excess_log_loss	quantitative 1541bc38	4	0.0041785	0.00062347		160.5	1	0		1541bc38
 1% cases	0.23	all	5000	all	all	learned_variance	quantitative 1541bc38	4	3.4036e-05	2.5557e-05		160.5	1	0		1541bc38
 1% cases	0.23	all	5000	all	all	r2	ridge	4	0.0144	0.001391		9.0585		0		1541bc38
 1% cases	0.23	all	5000	all	all	slope	ridge	4	0.70332	0.18192		9.0585		0		1541bc38
 1% cases	0.23	all	5000	all	all	seconds	ridge	4	9.343	1.0522		9.0585		0		1541bc38
+1% cases	0.23	all	5000	all	all	peak_gb	ridge	0						4	4 not measured	
 1% cases	0.23	all	5000	all	all	auc	ridge	4	0.5589	0.010738		9.0585		0		1541bc38
 1% cases	0.23	all	5000	all	all	excess_log_loss	ridge	4	0.0041093	0.00050066		9.0585		0		1541bc38
 1% cases	0.23	all	5000	all	all	learned_variance	ridge	0						4	4 not measured	
@@ -435,12 +536,14 @@ scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	pred
 1% cases	0.23	all	5000	all	converged	r2	binary 0a85245a	3	0.011867	0.0013691		538.7	1	1	1 Stopped at the limit of 1200 s	0a85245a
 1% cases	0.23	all	5000	all	converged	slope	binary 0a85245a	3	1.0346	0.3989		538.7	1	1	1 Stopped at the limit of 1200 s	0a85245a
 1% cases	0.23	all	5000	all	converged	seconds	binary 0a85245a	3	412.27	138.04		538.7	1	1	1 not converged	0a85245a
+1% cases	0.23	all	5000	all	converged	peak_gb	binary 0a85245a	0						4	3 not measured; 1 Stopped at the limit of 1200 s	
 1% cases	0.23	all	5000	all	converged	auc	binary 0a85245a	3	0.56217	0.015888		538.7	1	1	1 Stopped at the limit of 1200 s	0a85245a
 1% cases	0.23	all	5000	all	converged	excess_log_loss	binary 0a85245a	3	0.004385	0.00073543		538.7	1	1	1 Stopped at the limit of 1200 s	0a85245a
 1% cases	0.23	all	5000	all	converged	learned_variance	binary 0a85245a	3	4.67e-06	1.3987e-07		538.7	1	1	1 Stopped at the limit of 1200 s	0a85245a
 1% cases	0.23	all	5000	all	converged	r2	binary 1541bc38	2	0.008	0.003		171.95	1	2	2 not converged	1541bc38
 1% cases	0.23	all	5000	all	converged	slope	binary 1541bc38	2	0.87075	0.59525		171.95	1	2	2 not converged	1541bc38
 1% cases	0.23	all	5000	all	converged	seconds	binary 1541bc38	2	171.95	10.35		171.95	1	2	2 not converged	1541bc38
+1% cases	0.23	all	5000	all	converged	peak_gb	binary 1541bc38	0						4	2 not measured; 2 not confirmed on the finer grid; the reason was not stored	
 1% cases	0.23	all	5000	all	converged	auc	binary 1541bc38	2	0.56105	0.02745		171.95	1	2	2 not converged	1541bc38
 1% cases	0.23	all	5000	all	converged	excess_log_loss	binary 1541bc38	2	0.003981	0.001069		171.95	1	2	2 not converged	1541bc38
 1% cases	0.23	all	5000	all	converged	learned_variance	binary 1541bc38	2	1.0661e-05	9.469e-06		171.95	1	2	2 not converged	1541bc38

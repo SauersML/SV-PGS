@@ -123,7 +123,7 @@ from sv_pgs import engine_kernels
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.condensed_records import condense
 from sv_pgs.host_kernels import _block_side, row_kernel
-from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool
+from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, current_broker, device_pool, grantable, to_host
 from sv_pgs.progress import log
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -253,6 +253,22 @@ class ScaleMixturePrior:
     @property
     def coefficient_size(self) -> int:
         return int(self.coefficient_map.shape[1])
+
+    @functools.cached_property
+    def penalized_directions(self) -> F64Array:
+        return _null_complement(self.null_basis)
+
+    @functools.cached_property
+    def stacked_factors(self) -> F64Array:
+        """The blocks' factors R_i one below the other, over the ``penalized_directions``."""
+        directions = self.penalized_directions
+        return np.vstack([np.zeros((0, directions.shape[1])), *(block.factor @ directions[block.coordinates] for block in self.smoothing_blocks)])
+
+    @functools.cached_property
+    def stacked_log_determinant(self) -> float:
+        """log|M'M| of square ``stacked_factors`` M, each row at unit length: the rows' own scales can be far apart."""
+        lengths = np.linalg.norm(self.stacked_factors, axis=1)
+        return 2.0 * float(np.linalg.slogdet(self.stacked_factors / lengths[:, None])[1] + np.sum(np.log(lengths)))
 
 
 @dataclass(frozen=True)
@@ -1117,43 +1133,10 @@ _DEVICE: contextvars.ContextVar[ModuleType] = contextvars.ContextVar("scale_mixt
 solve_key: contextvars.ContextVar[bytes | None] = contextvars.ContextVar("scale_mixture_ep_solve_key", default=None)
 
 
-def _host(values):
-    """A host array for ``values`` (a device array's copy, a host array itself)."""
-    return values.get() if hasattr(values, "get") else values
-
-
-def _device_budget(working_bytes: int) -> int:
-    """The bytes a pass may allocate at once on the fit's device: ``working_bytes`` (sized for the host) bounded by
-    what the current ledger's device pool can still grant (``memory_broker``: its remainder plus its idle caches), so
-    a device chunk is sized from the device's memory, not the host's; ``working_bytes`` itself on the host or outside
-    a ledger's scope. A device allocation past the ledger's capacity is refused by its allocator (``MemoryError``):
-    on bench-sim chr22 [sim, 466k columns] the line integrals' chunks, sized from the host's budget, were refused at
-    41.6 GB of an A100-40GB."""
-    xp = _DEVICE.get()
-    if xp is np:
-        return int(working_bytes)
-    broker = current_broker()
-    if broker is None:
-        return int(working_bytes)
-    pool = device_pool(int(xp.cuda.Device().id))
-    if pool not in broker.capacities:
-        return int(working_bytes)
-    return max(1, min(int(working_bytes), int(broker.reclaimable(pool))))
-
-
 def _device_room(working_bytes: int) -> int:
-    """The bytes a pass may allocate without evicting a cache, measured after returning the pool's free blocks.
-    Line logs asked for 6.97 GB with 35.6 GB held, and kernel rows for 1.04 GB with 41.29 GB held on a 41.79 GB
-    device [real, hyperlipidemia and aou-wh5 hypertension]. Each pass reads the room again; a refused piece halves.
-    On the host or without a device ledger the caller's budget applies."""
-    xp = _DEVICE.get()
-    broker = current_broker()
-    if xp is np or broker is None:
-        return int(working_bytes)
-    pool = device_pool(int(xp.cuda.Device().id))
-    if pool not in broker.capacities:
-        return int(working_bytes)
-    return max(1, min(int(working_bytes), int(broker.remaining(pool))))
+    """The bytes a pass may allocate on the fit's device without evicting a cache (``grantable``). Each pass asks again;
+    a refused piece halves."""
+    return max(1, grantable(_DEVICE.get(), working_bytes, evicting=False))
 
 
 def _kernel_pieces() -> Callable:
@@ -1263,7 +1246,7 @@ def _kernel_chunks(
 
     def form(rows: I64Array) -> _KernelRows:
         # On the fit's device (``device_scope``): the rows' kernel and every per-node quantity live there, and each
-        # consumer takes host copies of its row-wise results at its own boundary (``_host``).
+        # consumer takes host copies of its row-wise results at its own boundary (``to_host``).
         return _KernelRows(
             xp.asarray(scales[rows]), xp.asarray(prior.log_variance_grid), xp.asarray(cavity.precision[rows]), xp.asarray(cavity.shift[rows])
         )
@@ -1654,7 +1637,7 @@ def _data_value(
             array_module, prior.class_index, log_density, device_scales, prior.log_variance_grid, precision, shift, working_bytes, check=False,
         )
         # The value and the improper flag in one transfer (each read is a sync; this is a trial's evaluation).
-        total, flag = _host(array_module.stack([log_normalizer.sum(), improper[0].astype(array_module.float64)]))
+        total, flag = to_host(array_module.stack([log_normalizer.sum(), improper[0].astype(array_module.float64)]))
         engine_kernels._raise_if_improper(np.array([flag]))
         return float(total)
     if prior.scale_size:
@@ -2366,11 +2349,7 @@ def _derivative_chunk(working_bytes: int, grid_size: int, largest_class: int) ->
     floor = max(1, min(largest_class, wave, (int(working_bytes) - overhead) // row_bytes))
     broker = current_broker()
     pool = device_pool(int(xp.cuda.Device().id))
-    available = _device_budget(working_bytes)
-    if broker is None or pool not in broker.capacities:
-        free, _total = xp.cuda.runtime.memGetInfo()
-        available = min(available, int(free) + int(xp.get_default_memory_pool().free_bytes()))
-    budget = max(overhead + floor * row_bytes, available)
+    budget = max(overhead + floor * row_bytes, grantable(xp, working_bytes))
     chunk = max(floor, min(largest_class, (budget - overhead) // row_bytes))
     if broker is not None and pool in broker.capacities:
         broker.make_room(pool, overhead + chunk * row_bytes, "EB derivative chunk")
@@ -2428,10 +2407,10 @@ def _variant_derivatives(prior: ScaleMixturePrior, coefficients: F64Array, cavit
                     by_mean.get(out=mean_by_density[destination], blocking=False)
                     by_second.get(out=second_by_density[destination], blocking=False)
                 else:
-                    fields[rows] = _host(values)
-                    mean_by_density[rows] = _host(by_mean)
-                    second_by_density[rows] = _host(by_second)
-                engine_kernels._raise_if_improper(_host(improper))
+                    fields[rows] = to_host(values)
+                    mean_by_density[rows] = to_host(by_mean)
+                    second_by_density[rows] = to_host(by_second)
+                engine_kernels._raise_if_improper(to_host(improper))
                 del values, by_mean, by_second, improper
     else:
         for class_position, rows in enumerate(prior.class_rows):
@@ -2579,8 +2558,8 @@ def _curvature_trace_gradient(
             + 2.0 * np.sum((density_row + first * scale_scale[:, None]) * weighted_second, axis=1)
             + scale_scale * np.sum(weights * third, axis=1)
         )
-        density_gradient[class_position] -= _host(weighted_inner.sum(axis=0))
-        gradient_z[scale_span] -= _host(design.T @ scale_gradient)
+        density_gradient[class_position] -= to_host(weighted_inner.sum(axis=0))
+        gradient_z[scale_span] -= to_host(design.T @ scale_gradient)
     density = np.exp(class_log_density(prior, coefficients))
     for class_position, class_rows in enumerate(prior.class_rows):
         span = slice(class_position * grid_size, (class_position + 1) * grid_size)
@@ -2758,7 +2737,7 @@ def _moving_line_sum(
     count = steps.shape[0]
     rows = log_scale_rows.shape[0]
     xp = _DEVICE.get() if array_module is None else array_module
-    budget = int(working_bytes) if xp is np else _device_budget(working_bytes)
+    budget = grantable(xp, working_bytes)
     # Per row and step: the device's inputs, its copies of them (``engine_kernels.tilted_moments``) and three outputs
     # (the host's one output is less).
     chunk = max(1, budget // (max(count, 1) * (2 * engine_kernels._tilted_row_bytes() + 3 * np.dtype(np.float64).itemsize)))
@@ -2773,7 +2752,7 @@ def _moving_line_sum(
                 xp, xp.tile(xp.arange(count, dtype=xp.int64), size), class_density, scales, grid,
                 xp.repeat(xp.asarray(precision[start:stop]), count), xp.repeat(xp.asarray(shift[start:stop]), count), budget,
             )
-            total += _host(log_normalizer.reshape(size, count).sum(axis=0))
+            total += to_host(log_normalizer.reshape(size, count).sum(axis=0))
             continue
         out = np.empty((stop - start, count))
         if row_kernel(_moving_line_rows, (stop - start) * count * grid.size, np.ascontiguousarray(class_density), log_scale_rows[start:stop], slopes[start:stop], steps, grid, precision[start:stop],
@@ -2998,7 +2977,7 @@ def _lines(
         def piece_sums(exponentials, peak, kernel_rows, scaled, device_density, density_peak, start: int, stop: int) -> list:
             # One piece's addends to its class's sums, in the order the pass adds them: its peaks, then its logs.
             products = exponentials[start:stop] @ scaled
-            addends = [float(_host(peak[start:stop].sum()))]
+            addends = [float(to_host(peak[start:stop].sum()))]
             if xp is np:
                 # One log per running product, not per variant and step: the logs were 55% of a pass, 22
                 # ns each on the host [real, ENSG00000204859.13 on an EPYC 7702].
@@ -3017,7 +2996,7 @@ def _lines(
                     _log_sum_exp(kernel_rows[start + row_index] + device_density[step_index], axis=1)
                     - peak[start + row_index] - xp.asarray(density_peak)[step_index]
                 )
-            return [*addends, _host(logs.sum(axis=0))]
+            return [*addends, to_host(logs.sum(axis=0))]
 
         for key, members in groups.items():
             columns = [column for column in members if column in steps_of]
@@ -3429,17 +3408,24 @@ def _corrected(
     )
 
 
-def _penalty_determinant(prior: ScaleMixturePrior, log_smoothing: F64Array, complement: F64Array) -> tuple[float, F64Array]:
-    """log|S|_+ and its rho-gradient, lambda_i tr(S^+ S_i) per weight, on S's range, the null space's ``complement``.
+def _penalty_determinant(prior: ScaleMixturePrior, log_smoothing: F64Array) -> tuple[float, F64Array]:
+    """log|S|_+ and its rho-gradient, lambda_i tr(S^+ S_i) per weight, on S's range, the ``penalized_directions``.
 
-    With the stacked factors sqrt(lambda_i) R_i = Q T, S = T'T there, and block i's rows of Q have the squared norm
-    lambda_i tr(S^+ S_i). S itself loses a weight below eps times another on the same coordinates; the stack, its rows
-    sorted by size and its columns pivoted, keeps each row's own relative accuracy (Cox and Higham 1998)."""
-    blocks = prior.smoothing_blocks
-    if not complement.shape[1]:
+    S = M'LM there, with M the blocks' ``stacked_factors`` and L each row's weight. Where M is square, |S| = |M'M| prod L: a
+    weight's slope is its number of rows, and only the product moves with the weights. That is so wherever no direction is
+    penalized twice over: every prior ``scale_mixture_prior`` makes whose annotation groups share no column, and each of its views.
+
+    Otherwise, with the stack L^1/2 M = Q T, S = T'T, and block i's rows of Q have the squared norm lambda_i tr(S^+ S_i). S itself
+    loses a weight below eps times another on the same coordinates; the stack, its rows sorted by size and its columns
+    pivoted, keeps each row's own relative accuracy (Cox and Higham 1998)."""
+    blocks, stack = prior.smoothing_blocks, prior.stacked_factors
+    counts = np.array([block.factor.shape[0] for block in blocks], dtype=np.int64)
+    if not stack.shape[1]:
         return 0.0, np.zeros(len(blocks))
-    stack = np.vstack([np.exp(0.5 * weight) * (block.factor @ complement[block.coordinates]) for block, weight in zip(blocks, log_smoothing)])
-    owner = np.repeat(np.arange(len(blocks)), [block.factor.shape[0] for block in blocks])
+    if stack.shape[0] == stack.shape[1]:
+        return prior.stacked_log_determinant + float(counts @ log_smoothing), counts.astype(np.float64)
+    stack = np.repeat(np.exp(0.5 * np.asarray(log_smoothing)), counts)[:, None] * stack
+    owner = np.repeat(np.arange(len(blocks)), counts)
     order = np.argsort(-np.max(np.abs(stack), axis=1), kind="stable")
     rows, triangle, _columns = qr(stack[order], mode="economic", pivoting=True)
     shares = np.bincount(owner[order], weights=np.sum(rows * rows, axis=1), minlength=len(blocks))
@@ -3556,7 +3542,7 @@ def _evidence_once(
     """
     penalty = _penalty_matrix(prior, log_smoothing)
     null_basis = prior.null_basis
-    complement = _null_complement(null_basis)
+    complement = prior.penalized_directions
     # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
     # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
     # from such a point runs outwards without end: it is left there. The point is refused below either way, so this only
@@ -3600,7 +3586,7 @@ def _evidence_once(
         # Never below the objective's rounding: a decrement under it is unresolvable, and the maximizer asked for one
         # ran 425 iterations to a tolerance of 4e-14 on ENSG00000274602.5 [real] (6.7 s a start) before its own stops.
         inner_tolerance = max(2.0 * tolerance * tolerance / sensitivity, rounding)
-    penalty_log_determinant, penalty_shares = _penalty_determinant(prior, log_smoothing, complement)
+    penalty_log_determinant, penalty_shares = _penalty_determinant(prior, log_smoothing)
     # B + S at x_rho: the fixed-cavity A + S there plus the cavities' response held at the fixed point; a relative residual
     # e of that response moves 1/2 log|B + S| by about D e / 2, charged below at the residual the solve reached
     # (``CurvatureCorrection.resolution``: its rounding where the posterior is exact, 0 for a correction given whole).

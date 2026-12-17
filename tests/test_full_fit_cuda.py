@@ -50,5 +50,7 @@ def test_a_fit_on_cuda_devices_gives_the_host_s_scores(
     assert "resident genotype codes are held on every device" in log and "store_read" not in log and "evicted" not in log
     assert np.all(host.means.std(axis=0) > 0.0)
     # A difference counts against what the fit itself leaves open: the posterior standard deviation of a person's score.
-    assert np.max(np.abs(device.means - host.means) / np.sqrt(host.variances)) < 1e-3
-    np.testing.assert_allclose(device.variances, host.variances, rtol=1e-2)
+    # On two Tesla V100 the largest was 4.4e-8 of it, and 3.4e-8 of a variance, with one device and two, over both routes.
+    # Both came from the binary trait. The bounds leave 200 times that for other devices and libraries.
+    assert np.max(np.abs(device.means - host.means) / np.sqrt(host.variances)) < 1e-5
+    np.testing.assert_allclose(device.variances, host.variances, rtol=1e-5)
