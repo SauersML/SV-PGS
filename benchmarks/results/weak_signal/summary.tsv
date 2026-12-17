@@ -1,7 +1,0 @@
-commit	people	records	traits	method	fits	converged	found_nothing	found_nothing_but_exact_did	found_nothing_but_last_stage_certified	cut_off	without_a_result
-bf1e0094	5000	10000	with a signal	exact_oracle	9	9	0	0	0	0	0
-bf1e0094	5000	10000	with a signal	oracle	9	9	0	0	0	0	0
-bf1e0094	5000	10000	with a signal	full	9	4	5	5	0	0	0
-bf1e0094	5000	10000	with a signal	full_near_start	9	3	5	5	0	0	0
-bf1e0094	5000	10000	with a signal	one_gaussian	9	9	0	0	0	0	0
-bf1e0094	5000	10000	with a signal	exact_gaussian	9	9	0	0	0	0	0

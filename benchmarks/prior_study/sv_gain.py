@@ -7,9 +7,9 @@ for all records (``one_density``) and the true prior (``oracle``). Written is wh
 
 - ``fits.tsv``: a row per fit and group of held-out people that is scored, all of them or one ancestry group. ``variants`` is
   ``arms``' ``--measurement``: ``all`` for ``truth``, ``without SVs`` for ``without_svs``. ``r2`` and ``slope`` are against the true
-  genetic value, of a yes/no trait in log odds, as its scores are. ``error`` is the variance of the score's error over that of
-  the genetic value: r2 forgives a wrong scale, the error doesn't. ``sv_share`` is the SVs' share of the genetic variance in the
-  scored people, ``sv_share_beyond_snps`` the part of it that the other records don't predict, ``strength_per_causal`` people x variance per causal record in the training group,
+  genetic value. ``error`` is the variance of the score's error over that of the genetic value: r2 forgives a wrong scale, the
+  error doesn't. ``sv_share`` is the SVs' share of the genetic variance in the scored people, ``sv_share_beyond_snps`` the part of
+  it that the other records don't predict, ``strength_per_causal`` people x variance per causal record in the training group,
   the scale on which studies of different sizes compare. ``note`` names the penalty weights of the prior that the fit's search never tried.
 - ``svs.tsv``: a row per causal SV and scored group: its frequency and its share of the genetic variance there, and what
   the other records predict of it there, by weights learned in the training group (``r2_trained``) and in all groups
@@ -51,8 +51,8 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks.prior_study.arms import ALL, Cohort, cases_of, truth_of
-from benchmarks.prior_study.traits import information
+from benchmarks.prior_study.arms import ALL, Cohort
+from benchmarks.prior_study.traits import PREVALENCE, information
 
 ARMS = "full", "one_density", "oracle"
 VARIANTS = {"truth": "all", "without_svs": "without SVs"}
@@ -143,10 +143,10 @@ class Trait:
     def __init__(self, cohort: Cohort, rows: np.ndarray, predicted: np.ndarray | None, predicted_all: np.ndarray | None, group: str, name: str):
         case, seed = name.rsplit("_s", 1)
         self.key = [*case.rsplit("_h", 1), int(seed), group, cohort.training.size]
-        truth, self.covariates, cases = truth_of(cohort.root / "study" / name), cohort.covariates[cohort.test], cases_of(self.key[0])
+        truth, self.covariates = dict(np.load(cohort.root / "study" / name / "truth.npz")), cohort.covariates[cohort.test]
         self.genetic_value = truth["genetic_value"][cohort.test]
         _shared, causal, place = np.intersect1d(truth["causal"], rows, assume_unique=True, return_indices=True)
-        dosages, effects, people = cohort.dosages(rows[place], cohort.test).T.astype(np.float64), truth["per_allele"][causal], cohort.training.size * (information(cases) if cases else 1) / truth["unit"] ** 2
+        dosages, effects, people = cohort.dosages(rows[place], cohort.test).T.astype(np.float64), truth["per_allele"][causal], cohort.training.size * (information(PREVALENCE[self.key[0]]) if self.key[0] in PREVALENCE else 1)
         self.svs, self.groups, self.carried = [], {}, {}
         for scored, held in held_out_groups(cohort).items():
             values = [self.beyond(dosages[held], held) * effects]

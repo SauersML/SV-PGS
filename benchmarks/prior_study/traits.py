@@ -88,12 +88,6 @@ ABSENT = 0.15
 """``--measured``: the share of records of at least 50 bp that no one measured."""
 
 
-def covariate_part(samples: dict) -> np.ndarray:
-    """What sex and age add to every person's trait, or liability."""
-    age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
-    return COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
-
-
 def information(cases: float) -> float:
     """How many people with a measured liability tell as much about small effects on it as one person of whom only the yes or
     no is known, where a share ``cases`` says yes."""
@@ -286,7 +280,8 @@ def main() -> None:
     noise = np.random.default_rng(STUDY_SEED)
     # The fits' ancestry covariates: every person's proportions as principal components would give them, not exactly.
     save(args.cohort / "pcs_truth.npz", pcs=ancestry[:, :4] + 0.03 * noise.standard_normal((people, 4)))
-    fixed = covariate_part(samples)
+    age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
+    fixed = COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
     for column, ((scenario, heritability, seed), truth) in enumerate(zip(keys, truths)):
         rng = np.random.default_rng([STUDY_SEED, stream(scenario), seed, 1])
         liability = genetic[:, column] + np.sqrt(1.0 - heritability) * rng.standard_normal(people)

@@ -106,7 +106,7 @@ import weakref
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import ModuleType
-from typing import Callable, Generator, Iterator, Sequence
+from typing import Any, Callable, Generator, Iterator, Sequence
 
 import math
 import time
@@ -116,7 +116,7 @@ import numpy as np
 from scipy import sparse
 from scipy.interpolate import make_interp_spline
 from scipy.linalg import qr, solve_triangular
-from scipy.optimize import brentq
+from scipy.optimize import brentq, linear_sum_assignment, minimize_scalar
 from scipy.special import log_ndtr
 
 from sv_pgs import engine_kernels
@@ -166,6 +166,19 @@ _FIRST_STEPS = np.concatenate([1.0 + _KRONROD_NODES[:-1], 1.0 - _KRONROD_NODES[:
 _FIRST_LOG_MASSES = log_ndtr(-np.append(_FIRST_STEPS[1:], 0.0))
 _FIRST_LOG_MASSES += np.log1p(-np.exp(log_ndtr(-_FIRST_STEPS) - _FIRST_LOG_MASSES))
 _FIRST_WIDTHS = -np.diff(_FIRST_STEPS, append=0.0)
+# On an interval of length 1, a third cumulant is at most 1 / (6 sqrt 3), and so is s (1 - s)(1 - 2 s) for s in [0, 1].
+_THIRD_CUMULANT = 1.0 / (6.0 * np.sqrt(3.0))
+
+
+def _cubic_shift(third: F64Array) -> F64Array:
+    """The most the log of a line's integral differs from the unit Gaussian's: a line with its maximum at 0, curvature -1 there and a
+    third derivative of at most M = ``third`` is -t^2 / 2 + r with |r| <= M |t|^3 / 6. By Jensen's inequality the log is at least
+    -E|r| = -M E|t|^3 / 6. Up to |t| = 1 / M, |r| is at most t^2 / 6, so exp(r) <= 1 + |r| + r^2 exp(t^2 / 6) / 2, and the log is at
+    most M E|t|^3 / 6 + M^2 E[t^6 exp(t^2 / 6)] / 72 = M E|t|^3 / 6 + M^2 15 (3 / 2)^(7 / 2) / 72. At 1 / M the line has fallen by at least
+    1 / (3 M^2), 2,000 nats at a bound of .003; a second hill beyond it is taken to be none, as the rules with points take it."""
+    return third * (np.sqrt(2.0 / np.pi) / 3.0 + 15.0 * 1.5**3.5 / 72.0 * third)
+
+
 EB_STALL_TRIALS = 8
 """The trials (fixed points of a joint or inner step) a model's empirical Bayes may take in a row with no certified rise
 of V (no step accepted into a certified state: ``fit_hyperparameters``) before it ends where it is, uncertified. The
@@ -261,15 +274,24 @@ class ScaleMixturePrior:
 
     @functools.cached_property
     def stacked_factors(self) -> F64Array:
-        """The blocks' factors R_i one below the other, over the ``penalized_directions``."""
-        directions = self.penalized_directions
-        return np.vstack([np.zeros((0, directions.shape[1])), *(block.factor @ directions[block.coordinates] for block in self.smoothing_blocks)])
+        """The blocks' factors R_i over x, one below the other."""
+        stack = np.zeros((self.factor_blocks.shape[0], self.coefficient_size))
+        for position, block in enumerate(self.smoothing_blocks):
+            stack[np.ix_(self.factor_blocks == position, block.coordinates)] = block.factor
+        return stack
 
     @functools.cached_property
-    def stacked_log_determinant(self) -> float:
-        """log|M'M| of square ``stacked_factors`` M, each row at unit length: the rows' own scales can be far apart."""
-        lengths = np.linalg.norm(self.stacked_factors, axis=1)
-        return 2.0 * float(np.linalg.slogdet(self.stacked_factors / lengths[:, None])[1] + np.sum(np.log(lengths)))
+    def factor_blocks(self) -> I64Array:
+        """The block each row of ``stacked_factors`` belongs to."""
+        return np.repeat(np.arange(len(self.smoothing_blocks)), np.array([block.factor.shape[0] for block in self.smoothing_blocks], dtype=np.int64))
+
+    @functools.cached_property
+    def factors_inverse(self) -> F64Array:
+        """(R C)^-1, with R the ``stacked_factors`` and C the ``penalized_directions``, where R C is square. Its rows are
+        first brought to unit length: their own scales can be far apart."""
+        square = self.stacked_factors @ self.penalized_directions
+        lengths = np.linalg.norm(square, axis=1)
+        return np.linalg.inv(square / lengths[:, None]) / lengths
 
 
 @dataclass(frozen=True)
@@ -505,6 +527,30 @@ def scale_mixture_prior(
         # its group's row of H, gathered. The prior's consumers read ``scale_design`` as one dense array, so the level
         # columns are stored dense there (variants x (G - 1)); nothing variant x G is formed on the way.
         design = np.column_stack([design, _sum_to_zero_rows(group_of_row, group_count)])
+    return ScaleMixturePrior(
+        class_index=classes,
+        class_count=class_count,
+        class_rows=class_rows,
+        log_variance_offset=np.asarray(log_variance_offset, dtype=np.float64),
+        scale_design=design,
+        annotation_groups=tuple(annotation_groups),
+        offset_groups=groups,
+        **_on_nodes(nodes, floor, top, class_count, annotation_groups, annotation_size, design.shape[1] - annotation_size),
+    )
+
+
+def on_lattice(prior: ScaleMixturePrior, nodes: F64Array, floor: float, top: float) -> ScaleMixturePrior:
+    """``prior`` on other nodes and another kernel range. The two share every array over the variants, so a lattice for each
+    trait of a group costs no copy of the annotation design."""
+    annotation_size = prior.scale_size - prior.level_size
+    return replace(prior, **_on_nodes(nodes, floor, top, prior.class_count, prior.annotation_groups, annotation_size, prior.level_size))
+
+
+def _on_nodes(
+    nodes: F64Array, floor: float, top: float, class_count: int, annotation_groups: Sequence[AnnotationGroup], annotation_size: int, level_size: int,
+) -> dict[str, Any]:
+    """The parts of a ``ScaleMixturePrior`` that its lattice sets: M, the penalties and the directions they leave free."""
+    scale_size = annotation_size + level_size
     lattice = np.asarray(nodes, dtype=np.float64)
     spacing = np.diff(lattice)
     if lattice.shape[0] <= ROUGHNESS_ORDER or spacing[0] <= 0.0 or not np.allclose(spacing, spacing[0], rtol=_HALF_PRECISION, atol=0.0):
@@ -516,15 +562,15 @@ def scale_mixture_prior(
     pooled_size = grid_size - 1
     deviation_count = class_count if class_count > 1 else 0
     deviation_size = deviation_count * pooled_size
-    coefficient_size = pooled_size + deviation_size + design.shape[1]
-    coefficient_map = np.zeros((class_count * grid_size + design.shape[1], coefficient_size))
+    coefficient_size = pooled_size + deviation_size + scale_size
+    coefficient_map = np.zeros((class_count * grid_size + scale_size, coefficient_size))
     for class_position in range(class_count):
         rows = slice(class_position * grid_size, (class_position + 1) * grid_size)
         coefficient_map[rows, :pooled_size] = basis
         if deviation_count:
             start = pooled_size + class_position * pooled_size
             coefficient_map[rows, start : start + pooled_size] = basis
-    coefficient_map[class_count * grid_size :, pooled_size + deviation_size :] = np.eye(design.shape[1])
+    coefficient_map[class_count * grid_size :, pooled_size + deviation_size :] = np.eye(scale_size)
     pooled = np.arange(pooled_size)
     blocks = [SmoothingBlock("pooled roughness", pooled, roughness)]
     for class_position in range(deviation_count):
@@ -556,7 +602,6 @@ def scale_mixture_prior(
             # direction, falls without bound as the precision does, so the weight has a maximum or its lambda = infinity
             # edge, where the term is removed (the start, as for every block).
             blocks.append(SmoothingBlock(f"{name} null space", coordinates, eigenvectors[:, ~kept].T))
-    level_size = design.shape[1] - annotation_size
     if level_size:
         blocks.append(SmoothingBlock("offset group levels", annotation_start + annotation_size + np.arange(level_size), np.eye(level_size)))
     # Only the pooled polynomial of degree < ROUGHNESS_ORDER is unpenalized: deviations have their location/width
@@ -570,13 +615,7 @@ def scale_mixture_prior(
     pooled_null, _ = np.linalg.qr(basis.T @ polynomials, mode="reduced")
     null_basis = np.zeros((coefficient_size, ROUGHNESS_ORDER - 1))
     null_basis[:pooled_size] = pooled_null
-    return ScaleMixturePrior(
-        class_index=classes,
-        class_count=class_count,
-        class_rows=class_rows,
-        log_variance_offset=np.asarray(log_variance_offset, dtype=np.float64),
-        scale_design=design,
-        annotation_groups=tuple(annotation_groups),
+    return dict(
         log_variance_grid=lattice,
         kernel_floor=float(floor),
         kernel_top=float(top),
@@ -584,7 +623,6 @@ def scale_mixture_prior(
         smoothing_blocks=tuple(blocks),
         pooled_size=pooled_size,
         null_basis=null_basis,
-        offset_groups=groups,
     )
 
 
@@ -775,28 +813,14 @@ def relattice(
     functionals to their quadrature, whose residual the least change in x removes here rather than silently in
     the edge view's projection.
     """
-    new_nodes = np.asarray(nodes, dtype=np.float64)
-    moved = scale_mixture_prior(
-        class_index=prior.class_index,
-        log_variance_offset=prior.log_variance_offset,
-        annotation_design=prior.scale_design[:, : prior.scale_size - prior.level_size],
-        annotation_groups=prior.annotation_groups,
-        offset_groups=prior.offset_groups,
-        nodes=new_nodes,
-        floor=floor,
-        top=top,
-    )
+    moved = on_lattice(prior, nodes, floor, top)
     return moved, transfer_hyperparameters(prior, moved, hyperparameters)
 
 
 def transfer_hyperparameters(
     prior: ScaleMixturePrior, moved: ScaleMixturePrior, hyperparameters: MixtureHyperparameters,
 ) -> MixtureHyperparameters:
-    """Transfer one model to an already constructed relattice of its prior.
-
-    A jointly fitted group's models share the lattice and penalty matrices. Constructing these dense matrices once
-    per model needlessly multiplies their quadratic memory cost; only the transferred coefficients are model-specific.
-    ``moved`` must be the same schema as ``prior`` on the requested new lattice, as constructed by ``relattice``.
+    """``hyperparameters`` on ``moved``, ``prior`` on another lattice (``on_lattice``).
     """
     old_nodes, new_nodes = prior.log_variance_grid, moved.log_variance_grid
     old_basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
@@ -1397,170 +1421,143 @@ def _node_terms(log_scale_value, node, precision, shift_square, tiny):
     return retained, ratio_retained, conditional, signal, log_root, ratio <= -1.0
 
 
-@compiled(error_model="numpy", inline="always")
-def _objective_row_exact(row, log_density, density, grid, scale_value, cavity_precision, shift_square, tiny, deviations, centred, log_normalizer, curvature):
-    """One row of ``_objective_rows`` in log terms, with the device's running log-sum-exp and weighted Welford updates;
-    returns whether some 1 + v P <= 0."""
-    nodes = grid.shape[0]
-    bad = False
-    peak, total, first_mean, first_square, second_mean = -np.inf, 0.0, 0.0, 0.0, 0.0
-    for node in range(nodes):
-        retained, ratio_retained, _conditional, signal, log_root, improper = _node_terms(scale_value, grid[node], cavity_precision, shift_square, tiny)
-        if improper:
-            bad = True
-        exponent = log_density[node] + 0.5 * signal + log_root
-        first = 0.5 * (retained * signal - ratio_retained)
-        second = 0.5 * signal * retained * (2.0 * retained - 1.0) - 0.5 * ratio_retained * retained
-        if np.isinf(exponent) or np.isnan(exponent):
-            continue
-        if exponent > peak:
-            rescale = np.exp(peak - exponent)
-            total *= rescale
-            first_square *= rescale
-            peak = exponent
-            weight = 1.0
-        else:
-            weight = np.exp(exponent - peak)
-        updated = total + weight
-        share = weight / updated
-        deviation = first - first_mean
-        step = deviation * share
-        first_mean += step
-        first_square += total * deviation * step
-        second_mean += (second - second_mean) * share
-        total = updated
-    inverse_total = 1.0 / total
-    for node in range(nodes):
-        retained, ratio_retained, _conditional, signal, log_root, _improper = _node_terms(scale_value, grid[node], cavity_precision, shift_square, tiny)
-        exponent = log_density[node] + 0.5 * signal + log_root
-        first = 0.5 * (retained * signal - ratio_retained)
-        responsibility = 0.0 if (np.isinf(exponent) or np.isnan(exponent)) else np.exp(exponent - peak) * inverse_total
-        deviations[row, node] = responsibility - density[node]
-        centred[row, node] = responsibility * (first - first_mean)
-    deviations[row, nodes] = 1.0
-    centred[row, nodes] = first_mean
-    log_normalizer[row] = peak + np.log(total)
-    curvature[row] = first_square / total + second_mean
-    return bad
+# The records an annotated pass takes together, whose products are one sum of eight terms an entry, and the most parts it sums apart. Both only set
+# the speed; the parts are as many whatever the threads, and so is the result.
+_ROWS_TOGETHER = 8
+_RECORD_PARTS = 64
+
+
+@compiled(error_model="numpy")
+def _responses(position, log_density, density, grid, exp_grid, log_scale_value, P, h2, terms, powers, firsts, seconds, thirds):
+    """One record of class ``position``: its responsibilities r in ``terms``, the derivatives of its nodes' log terms in log u
+    (``_components``), and (log Z, whether some 1 + v P <= 0). Summed in linear terms as ``_moving_line_rows`` sums a row, or by
+    ``_moving_exact`` where that cannot."""
+    base = np.exp(log_scale_value)
+    low, top = base * exp_grid[0], base * exp_grid[-1]
+    for k in range(exp_grid.shape[0]):
+        # The limits where a variance leaves the normal range, as in ``_kernel_terms``.
+        variance = base * exp_grid[k]
+        ratio = variance * P
+        retained, gone, signal = 1.0 / (1.0 + ratio), 1.0 / (1.0 + 1.0 / ratio), h2 / (1.0 / variance + P)
+        firsts[k] = 0.5 * (retained * signal - gone)
+        seconds[k] = 0.5 * signal * retained * (2.0 * retained - 1.0) - 0.5 * gone * retained
+        thirds[k] = 0.5 * signal * retained * (6.0 * retained * retained - 6.0 * retained + 1.0) - 0.5 * gone * retained * (2.0 * retained - 1.0)
+    if base > 0.0 and low > 0.0 and np.isfinite(top) and np.isfinite(top * P) and 1.0 + top * P > 0.0 and 1.0 + low * P > 0.0:
+        m = 0.5 * h2 * (top / (1.0 + top * P))
+        _moving_node_terms(density[position], exp_grid, base, P, h2, m, terms, powers)
+        total = _moving_node_sum(terms, powers, powers.view(np.int64))
+        if total >= _LOST_BELOW and np.isfinite(total):
+            for k in range(terms.shape[0]):
+                terms[k] *= powers[k] / total
+            return np.log(total) + m, False
+    value, improper = _moving_exact(log_density, position, log_scale_value, grid, P, h2, terms)
+    for k in range(terms.shape[0]):
+        terms[k] = np.exp(terms[k] - value)
+    return value, improper
+
+
+@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
+def _dot(left, right):
+    total = 0.0
+    for k in range(left.shape[0]):
+        total += left[k] * right[k]
+    return total
+
+
+@compiled(error_model="numpy", fastmath={"contract"})
+def _add_products(left, right, out, symmetric):
+    """out += left' right over ``_ROWS_TOGETHER`` rows; its lower triangle alone where it is ``symmetric``."""
+    a, b, c, d, e, f, g, h = right
+    for i in range(left.shape[1]):
+        q, r, s, t, u, v, w, x = left[:, i]
+        into = out[i]
+        for j in range(i + 1 if symmetric else right.shape[1]):
+            into[j] += q * a[j] + r * b[j] + s * c[j] + t * d[j] + u * e[j] + v * f[j] + w * g[j] + x * h[j]
 
 
 @compiled(parallel=True, error_model="numpy")
-def _objective_rows(log_density, density, grid, log_scale_rows, precision, shift, deviations, centred, log_normalizer, curvature):
-    """The host twin of ``engine_kernels``' objective_rows, one row per iteration, no row's terms held past its two
-    passes: per row log Z and Var_r(d1) + E_r[d2] (``curvature``), and per node its deviation D = r - pi and centred
-    G = r (d1 - mean d1), with a last column of ones under D and mean d1 under G (the Grams D'[D 1] and G'S then
-    carry sum D and the scale gradient). Returns whether some 1 + v P <= 0.
-
-    A row is summed in linear terms, pi_k sqrt(r_k) exp(h^2 c_k / 2 - m) with r = 1 / (1 + v P), c = v r, the node
-    variances v_k = u e^(g_k) from one exponential per row and m the largest h^2 c_k / 2 (the top node's: c grows with
-    v): one exponential and one square root a node, held for the second pass, in place of the log form's two
-    exponentials and a log in each of two passes (the whole kernel was 0.45 s a call, 40% of ENSG00000223725.6's fit
-    [real, loso/SAS, 30,788 variants]). The mean and variance of d1 are two-pass sums over the held weights. Where the
-    row's scales leave the normal range, or its sum falls below tiny / eps (where subnormal terms could matter), the
-    row is taken in log terms with the device's running log-sum-exp and Welford updates (``_objective_row_exact``)."""
-    rows, nodes = log_scale_rows.shape[0], grid.shape[0]
-    tiny = np.finfo(np.float64).tiny
-    lost_below = tiny / np.finfo(np.float64).eps
+def _objective_sums(position, log_density, density, grid, rows, log_scales, precision, shift, design, hessian_too):
+    """Over the records ``rows`` of class ``position``, with D = r - pi and G = r (d1 - mean d1) a record's rows over the nodes, S its design
+    row and c = Var_r(d1) + E_r[d2]: the sums of log Z, of its size, of D, of D'D (the lower triangle), of G'S, of S mean d1 and of
+    S'c S; and whether some 1 + v P <= 0. No array of records x nodes is formed: at 100,000 records and 135 nodes those were 220 MB a call,
+    and their pages, not the arithmetic, took most of the time."""
+    count, nodes, columns = rows.shape[0], grid.shape[0], design.shape[1]
+    parts = min(_RECORD_PARTS, count // _ROWS_TOGETHER + 1)
     exp_grid = np.exp(grid)
-    bad = np.zeros(rows, dtype=np.bool_)
-    for row in numba.prange(rows):
-        scale_value, cavity_precision = log_scale_rows[row], precision[row]
-        shift_square = shift[row] * shift[row]
-        base = np.exp(scale_value)
-        low, top = base * exp_grid[0], base * exp_grid[nodes - 1]
-        if base > 0.0 and low > 0.0 and np.isfinite(top * cavity_precision) and np.isfinite(top) and 1.0 + low * cavity_precision > 0.0 and 1.0 + top * cavity_precision > 0.0:
-            weights = np.empty(nodes)
-            firsts = np.empty(nodes)
-            m = 0.5 * shift_square * (top / (1.0 + top * cavity_precision))
-            total = 0.0
-            for node in range(nodes):
-                retained, ratio_retained, _conditional, signal = _variance_terms(base * exp_grid[node], cavity_precision, shift_square, tiny)
-                weight = density[node] * np.exp(0.5 * signal - m) * np.sqrt(retained)
-                weights[node] = weight
-                firsts[node] = 0.5 * (retained * signal - ratio_retained)
-                total += weight
-            if total >= lost_below and np.isfinite(total):
-                inverse_total = 1.0 / total
-                first_mean = 0.0
-                for node in range(nodes):
-                    first_mean += weights[node] * firsts[node]
-                first_mean *= inverse_total
-                first_square, second_mean = 0.0, 0.0
-                for node in range(nodes):
-                    retained, ratio_retained, _conditional, signal = _variance_terms(base * exp_grid[node], cavity_precision, shift_square, tiny)
-                    second = 0.5 * signal * retained * (2.0 * retained - 1.0) - 0.5 * ratio_retained * retained
-                    responsibility = weights[node] * inverse_total
-                    deviation = firsts[node] - first_mean
-                    first_square += responsibility * deviation * deviation
-                    second_mean += responsibility * second
-                    deviations[row, node] = responsibility - density[node]
-                    centred[row, node] = responsibility * deviation
-                deviations[row, nodes] = 1.0
-                centred[row, nodes] = first_mean
-                log_normalizer[row] = np.log(total) + m
-                curvature[row] = first_square + second_mean
-                continue
-        if _objective_row_exact(row, log_density, density, grid, scale_value, cavity_precision, shift_square, tiny, deviations, centred, log_normalizer, curvature):
-            bad[row] = True
-    improper = False
-    for row in range(rows):
-        if bad[row]:
-            improper = True
-    return improper
+    squares = nodes if hessian_too else 0
+    values, summed, slope = np.zeros((parts, 2)), np.zeros((parts, nodes)), np.zeros((parts, columns))
+    outer, cross, curve = np.zeros((parts, squares, nodes)), np.zeros((parts, squares, columns)), np.zeros((parts, columns, columns))
+    bad = np.zeros(parts, dtype=np.bool_)
+    for part in numba.prange(parts):
+        terms, powers, firsts, seconds, thirds = np.empty(nodes), np.empty(nodes), np.empty(nodes), np.empty(nodes), np.empty(nodes)
+        deviations, centred = np.zeros((_ROWS_TOGETHER, nodes)), np.zeros((_ROWS_TOGETHER, nodes))
+        designs, curved = np.zeros((_ROWS_TOGETHER, columns)), np.zeros((_ROWS_TOGETHER, columns))
+        start, stop = count * part // parts, count * (part + 1) // parts
+        for first in range(start, stop, _ROWS_TOGETHER):
+            here = min(_ROWS_TOGETHER, stop - first)
+            for unused in range(here, _ROWS_TOGETHER):
+                deviations[unused], centred[unused], designs[unused], curved[unused] = 0.0, 0.0, 0.0, 0.0
+            for i in range(here):
+                row = rows[first + i]
+                value, improper = _responses(position, log_density, density, grid, exp_grid, log_scales[row], precision[row], shift[row] * shift[row], terms, powers, firsts, seconds, thirds)
+                if improper:
+                    bad[part] = True
+                values[part, 0] += value
+                values[part, 1] += abs(value)
+                mean = _dot(terms, firsts)
+                for k in range(nodes):
+                    firsts[k] -= mean
+                    deviations[i, k] = terms[k] - density[position, k]
+                    centred[i, k] = terms[k] * firsts[k]
+                    summed[part, k] += deviations[i, k]
+                curvature = _dot(centred[i], firsts) + _dot(terms, seconds)
+                for column in range(columns):
+                    designs[i, column] = design[row, column]
+                    curved[i, column] = curvature * designs[i, column]
+                    slope[part, column] += mean * designs[i, column]
+            if hessian_too:
+                _add_products(deviations, deviations, outer[part], True)
+                _add_products(centred, designs, cross[part], False)
+                _add_products(designs, curved, curve[part], False)
+    for part in range(1, parts):
+        values[0] += values[part]
+        summed[0] += summed[part]
+        slope[0] += slope[part]
+        outer[0] += outer[part]
+        cross[0] += cross[part]
+        curve[0] += curve[part]
+        bad[0] = bad[0] or bad[part]
+    return values[0, 0], values[0, 1], summed[0], outer[0], cross[0], slope[0], curve[0], bad[0]
 
 
-def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, working_bytes: int, hessian_too: bool) -> _Objective:
-    """``_data_objective`` on the host by one fused pass per row (``_objective_rows``) where the log scales move with
-    x (an annotation scale design): the held kernel rows (``_kernel_chunks``) are keyed by the scales, so every
-    evaluation inside a maximization formed them afresh, 13.5% of an annotated fit plus the derivatives' 14%
-    [real, ENSG00000105612.9]. Chunks' D and G are (rows x (K + 1)), sized by ``working_bytes``, and the Grams are
-    BLAS products, as the device kernel's (``engine_kernels.objective_statistics``); so is the rounding bound."""
+def _host_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, hessian_too: bool) -> _Objective:
+    """``_data_objective`` on the host where the log scales move with x (an annotation scale design): one pass over the
+    records of each class (``_objective_sums``). The held kernel rows (``_kernel_chunks``) are keyed by the scales, so
+    every evaluation inside a maximization formed them afresh. So is the rounding bound the device kernel's."""
     grid_size = prior.grid_size
-    scale_size = prior.scale_size
-    scale_span = slice(prior.density_size, prior.density_size + scale_size)
-    dimension = prior.density_size + scale_size
+    dimension = prior.density_size + prior.scale_size
+    scale_span = slice(prior.density_size, dimension)
     log_density = class_log_density(prior, coefficients)
     density = np.exp(log_density)
     scales = log_scale(prior, coefficients)
-    gradient = np.zeros(dimension)
-    hessian = np.zeros((dimension, dimension))
+    gradient, hessian = np.zeros(dimension), np.zeros((dimension, dimension))
     value = magnitude = 0.0
-    # Per row: D and G (K + 1 each), the design row and its curvature-scaled copy, and the two outputs.
-    row_bytes = np.dtype(np.float64).itemsize * (2 * (grid_size + 1) + 2 * scale_size + 2)
-    chunk = max(1, int(working_bytes) // row_bytes)
-    for class_position, class_rows in enumerate(prior.class_rows):
-        mass = density[class_position]
-        summed = np.zeros(grid_size)
-        outer = np.zeros((grid_size, grid_size))
-        cross = np.zeros((grid_size, scale_size))
-        for start in range(0, class_rows.shape[0], chunk):
-            rows = class_rows[start : start + chunk]
-            count = rows.shape[0]
-            deviations = np.empty((count, grid_size + 1))
-            centred = np.empty((count, grid_size + 1))
-            log_normalizer = np.empty(count)
-            curvature = np.empty(count)
-            if row_kernel(_objective_rows, count * grid_size, log_density[class_position], mass, prior.log_variance_grid, scales[rows], cavity.precision[rows], cavity.shift[rows],
-                               deviations, centred, log_normalizer, curvature):
-                raise FloatingPointError("a cavity is improper on the lattice: 1 + v P <= 0")
-            value += float(np.sum(log_normalizer))
-            magnitude += float(np.sum(np.abs(log_normalizer)))
-            summed += deviations[:, :grid_size].sum(axis=0)
-            if scale_size:
-                design = prior.scale_design[rows]
-                products = centred.T @ design
-                gradient[scale_span] += products[grid_size]
-                if hessian_too:
-                    cross += products[:grid_size]
-                    hessian[scale_span, scale_span] += design.T @ (curvature[:, None] * design)
-            if hessian_too:
-                outer += deviations[:, :grid_size].T @ deviations[:, :grid_size]
-        span = slice(class_position * grid_size, (class_position + 1) * grid_size)
+    for class_position, rows in enumerate(prior.class_rows):
+        total, size, summed, outer, cross, slope, curve, improper = row_kernel(
+            _objective_sums, rows.shape[0] * grid_size, class_position, log_density, density, prior.log_variance_grid, rows, scales,
+            cavity.precision, cavity.shift, prior.scale_design, hessian_too,
+        )
+        if improper:
+            raise FloatingPointError("a cavity is improper on the lattice: 1 + v P <= 0")
+        value, magnitude = value + float(total), magnitude + float(size)
+        span, mass = slice(class_position * grid_size, (class_position + 1) * grid_size), density[class_position]
         gradient[span] = summed
+        gradient[scale_span] += slope
         if hessian_too:
-            hessian[span, span] = np.diag(summed) - outer - np.outer(summed, mass) - np.outer(mass, summed)
+            hessian[span, span] = np.diag(summed) - np.tril(outer) - np.tril(outer, -1).T - np.outer(summed, mass) - np.outer(mass, summed)
             hessian[span, scale_span] = cross
             hessian[scale_span, span] = cross.T
+            hessian[scale_span, scale_span] += curve
     return _Objective(
         value=value, gradient=gradient, hessian=hessian, magnitude=magnitude,
         rounding=(grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
@@ -1592,7 +1589,7 @@ def _data_objective(
             rounding=(prior.grid_size + 1 + prior.variant_count) * _EPSILON * magnitude,
         )
     elif prior.scale_size:
-        found = _host_objective(prior, coefficients, cavity, working_bytes, hessian_too)
+        found = _host_objective(prior, coefficients, cavity, hessian_too)
     else:
         found = _held_rows_objective(prior, coefficients, cavity, working_bytes, hessian_too)
     _balance(prior, coefficients, found)
@@ -1703,13 +1700,58 @@ def _penalized(
 ) -> tuple[float, F64Array, F64Array]:
     """The penalized objective, its gradient and Hessian in x, less the local model's C term where the prior has an
     anchor (``_Anchor``; ``penalty`` stays S alone)."""
-    mapping = prior.coefficient_map
     penalty_value, penalty_gradient = _penalty_value(prior, log_smoothing, coefficients)
     anchor_value, anchor_gradient = _anchor_value(prior, coefficients)
-    hessian = mapping.T @ objective.hessian @ mapping - penalty
-    if prior.anchor is not None:
-        hessian = hessian - prior.anchor.matrix
-    return objective.value - penalty_value - anchor_value, mapping.T @ objective.gradient - penalty_gradient - anchor_gradient, hessian
+    gradient = prior.coefficient_map.T @ objective.gradient - penalty_gradient - anchor_gradient
+    return objective.value - penalty_value - anchor_value, gradient, -_unpenalized_curvature(prior, objective) - penalty
+
+
+def _unpenalized_curvature(prior: ScaleMixturePrior, objective: _Objective) -> F64Array:
+    """-H in x without the penalty: the data's part, and the local model's C where the prior has an anchor (``_Anchor``)."""
+    curvature = -(prior.coefficient_map.T @ objective.hessian @ prior.coefficient_map)
+    return curvature if prior.anchor is None else curvature + prior.anchor.matrix
+
+
+def _curvature_rounding(prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, objective: _Objective, weight: F64Array) -> float:
+    """What the rounding of the data's curvature moves log|B + S| - log|N'BN| by, to first order: sum_ij |W_ij| e_ij, W the ``weight``
+    of ``_Profiled`` on the log densities and the scales, e_ij the error of the Hessian's entry. An estimate of its size, not a strict
+    bound: each sum counts as known to eps of its terms' sizes, without the growth with their number.
+
+    Between two nodes of a class of n variants the entry is n g_i g_j - sum_v r_vi r_vj, g the class's masses and r the variants' own: two
+    sums of positive terms, known to eps |log g_i| more for each mass they hold. A diagonal entry is the negative sum of its
+    row's others (``_balance``), and so is the heaviest node's with a scale: they have those entries' errors, summed.
+
+    With a scale, the entry of node k is sum_v r_vk (f_vk - f_v) d_v, f the slope of the variant's log kernel in its log scale, f_v its mean
+    and d the scale's design. |f| is at most A_v = 1/2 (1 + h_v^2 / (4 P_v)), so the terms sum to at most 2 sum_v r_vk A_v |d_v|, which
+    the largest A_v |d_v| and Cauchy and Schwarz each bound from sum_v r_vk alone. Two scales' entry holds f's variance and its slope's
+    mean, at most 2 A_v^2 + A_v."""
+    scales = slice(prior.density_size, prior.density_size + prior.scale_size)
+    errors = np.zeros_like(objective.hessian)
+    if prior.scale_size:
+        design, steepest = np.abs(prior.scale_design), np.empty(prior.variant_count)
+        positive = cavity.precision > 0.0
+        steepest[positive] = 0.5 + 0.5 * np.square(0.5 * cavity.shift[positive]) / cavity.precision[positive]
+        # Where a cavity's precision is not positive, |f| grows with the variance and is largest at the top node, as its slope's factor is.
+        top = np.exp(log_scale(prior, coefficients)[~positive] + prior.log_variance_grid[-1])
+        ratio = top * cavity.precision[~positive]
+        steepest[~positive] = 0.5 * (np.square(cavity.shift[~positive] / (1.0 + ratio)) * top + np.abs(ratio / (1.0 + ratio))) * (2.0 / (1.0 + ratio) - 1.0)
+        errors[scales, scales] = design.T @ ((steepest * (2.0 * steepest + 1.0))[:, None] * design)
+    for class_position, (rows, log_masses) in enumerate(zip(prior.class_rows, class_log_density(prior, coefficients))):
+        span = slice(class_position * prior.grid_size, (class_position + 1) * prior.grid_size)
+        masses, logs = np.exp(log_masses), np.abs(log_masses)
+        between = (2.0 * rows.shape[0] * np.outer(masses, masses) - objective.hessian[span, span]) * (1.0 + np.add.outer(logs, logs))
+        np.fill_diagonal(between, 0.0)
+        np.fill_diagonal(between, np.sum(between, axis=1))
+        errors[span, span] = between
+        if prior.scale_size:
+            held = np.maximum(objective.gradient[span] + rows.shape[0] * masses, 0.0)[:, None]
+            slopes = steepest[rows, None] * design[rows]
+            beside = 2.0 * (1.0 + logs)[:, None] * np.minimum(held * np.max(slopes, axis=0, initial=0.0), np.sqrt(held * np.sum(np.square(slopes), axis=0)))
+            heaviest = int(np.argmax(log_masses))
+            beside[heaviest] = 0.0
+            beside[heaviest] = np.sum(beside, axis=0)
+            errors[span, scales], errors[scales, span] = beside, beside.T
+    return _EPSILON * float(np.sum(np.abs(prior.coefficient_map @ weight @ prior.coefficient_map.T) * errors))
 
 
 def _resolved_spectrum(spectrum: tuple[F64Array, F64Array]) -> tuple[F64Array, F64Array]:
@@ -2538,6 +2580,70 @@ def _total_curvature_columns(
 # ------------------------------------------------------- the Laplace evidence for the weights
 
 
+@compiled(error_model="numpy", fastmath={"reassoc", "contract"})
+def _apply_to_rows(matrix, weights, out):
+    """out[k, i] = matrix[k] . weights[i] over ``_ROWS_TOGETHER`` rows."""
+    a, b, c, d, e, f, g, h = weights
+    for k in range(matrix.shape[0]):
+        row = matrix[k]
+        q = r = s = t = u = v = w = x = 0.0
+        for j in range(row.shape[0]):
+            q += row[j] * a[j]
+            r += row[j] * b[j]
+            s += row[j] * c[j]
+            t += row[j] * d[j]
+            u += row[j] * e[j]
+            v += row[j] * f[j]
+            w += row[j] * g[j]
+            x += row[j] * h[j]
+        out[k] = q, r, s, t, u, v, w, x
+
+
+@compiled(parallel=True, error_model="numpy")
+def _trace_sums(position, log_density, density, grid, rows, log_scales, precision, shift, design, density_density, density_scale, scale_scale):
+    """The sums over class ``position``'s records in ``_curvature_trace_gradient``, for the density and for the scales, from Sigma_z's blocks."""
+    count, nodes, columns = rows.shape[0], grid.shape[0], design.shape[1]
+    parts = min(_RECORD_PARTS, count // _ROWS_TOGETHER + 1)
+    exp_grid, diagonal = np.exp(grid), np.diag(density_density).copy()
+    by_density, by_scale = np.zeros((parts, nodes)), np.zeros((parts, columns))
+    for part in numba.prange(parts):
+        powers, along, inner = np.empty(nodes), np.empty(nodes), np.empty(nodes)
+        weights, applied = np.zeros((_ROWS_TOGETHER, nodes)), np.empty((nodes, _ROWS_TOGETHER))
+        firsts, seconds, thirds = np.empty((_ROWS_TOGETHER, nodes)), np.empty((_ROWS_TOGETHER, nodes)), np.empty((_ROWS_TOGETHER, nodes))
+        start, stop = count * part // parts, count * (part + 1) // parts
+        for first in range(start, stop, _ROWS_TOGETHER):
+            here = min(_ROWS_TOGETHER, stop - first)
+            for i in range(here):
+                row = rows[first + i]
+                _responses(position, log_density, density, grid, exp_grid, log_scales[row], precision[row], shift[row] * shift[row], weights[i], powers, firsts[i], seconds[i], thirds[i])
+            _apply_to_rows(density_density, weights, applied)
+            for i in range(here):
+                own, weight, one, two = design[rows[first + i]], weights[i], firsts[i], seconds[i]
+                size = 0.0
+                for column in range(columns):
+                    size += own[column] * _dot(scale_scale[column], own)
+                for k in range(nodes):
+                    along[k] = _dot(density_scale[k], own)
+                mean_one, mean_two, mean_along = _dot(weight, one), _dot(weight, two), _dot(weight, along)
+                for k in range(nodes):
+                    inner[k] = (
+                        diagonal[k] + 2.0 * along[k] * one[k] + size * one[k] * one[k] + size * two[k]
+                        - 2.0 * (applied[k, i] + along[k] * mean_one + one[k] * mean_along + size * one[k] * mean_one)
+                    )
+                mean_inner = _dot(weight, inner)
+                scale = size * _dot(weight, thirds[i])
+                for k in range(nodes):
+                    moved = weight[k] * (inner[k] - mean_inner)
+                    by_density[part, k] -= moved
+                    scale += one[k] * moved + 2.0 * (along[k] + one[k] * size) * weight[k] * (two[k] - mean_two)
+                for column in range(columns):
+                    by_scale[part, column] -= scale * own[column]
+    for part in range(1, parts):
+        by_density[0] += by_density[part]
+        by_scale[0] += by_scale[part]
+    return by_density[0], by_scale[0]
+
+
 def _curvature_trace_gradient(
     prior: ScaleMixturePrior, coefficients: F64Array, cavity: Cavity, weight: F64Array, working_bytes: int
 ) -> F64Array:
@@ -2560,7 +2666,19 @@ def _curvature_trace_gradient(
     gradient_z = np.zeros(covariance_z.shape[0])
     density_gradient = np.zeros((prior.class_count, grid_size))
     xp = _DEVICE.get()
-    if not prior.scale_size:
+    log_density = class_log_density(prior, coefficients)
+    density = np.exp(log_density)
+    if prior.scale_size and xp is np:
+        scales = log_scale(prior, coefficients)
+        for class_position, rows in enumerate(prior.class_rows):
+            span = slice(class_position * grid_size, (class_position + 1) * grid_size)
+            blocks = (np.ascontiguousarray(block) for block in (covariance_z[span, span], covariance_z[span, scale_span], scale_covariance))
+            density_gradient[class_position], by_scale = row_kernel(
+                _trace_sums, rows.shape[0] * grid_size, class_position, log_density, density, prior.log_variance_grid, rows, scales,
+                cavity.precision, cavity.shift, prior.scale_design, *blocks,
+            )
+            gradient_z[scale_span] += by_scale
+    elif not prior.scale_size:
         # Without a scale design every scale term is zero: the eta gradient is Q [diag N - 2 N w] alone, with N = Sigma_eta.
         records, few_cavity, record_weights = _condensed(prior, coefficients, cavity)
         with device_scope(np):
@@ -2570,35 +2688,35 @@ def _curvature_trace_gradient(
                 inner = np.diag(covariance_z[span, span])[None, :] - 2.0 * (weights @ covariance_z[span, span])
                 inner -= np.sum(weights * inner, axis=1)[:, None]
                 density_gradient[class_position] -= record_weights[rows] @ (weights * inner)
-    for class_position, rows, terms in _class_terms(prior, coefficients, cavity, working_bytes) if prior.scale_size else ():
-        span = slice(class_position * grid_size, (class_position + 1) * grid_size)
-        density_density = xp.asarray(covariance_z[span, span])
-        weights = terms.responsibility
-        density_scale = xp.asarray(covariance_z[span, scale_span])
-        first, second, third = terms.first, terms.second, terms.third
-        design = xp.asarray(prior.scale_design[rows])
-        scale_scale = np.sum((design @ xp.asarray(scale_covariance)) * design, axis=1)
-        density_row = design @ density_scale.T
-        first_dot_weights = np.sum(first * weights, axis=1)
-        density_row_dot_weights = np.sum(density_row * weights, axis=1)
-        diagonal = np.diag(density_density)[None, :] + 2.0 * density_row * first + scale_scale[:, None] * np.square(first)
-        applied = (
-            weights @ density_density
-            + density_row * first_dot_weights[:, None]
-            + first * density_row_dot_weights[:, None]
-            + scale_scale[:, None] * first * first_dot_weights[:, None]
-        )
-        inner = diagonal - 2.0 * applied + scale_scale[:, None] * second
-        weighted_inner = weights * (inner - np.sum(weights * inner, axis=1)[:, None])
-        weighted_second = weights * (second - np.sum(weights * second, axis=1)[:, None])
-        scale_gradient = (
-            np.sum(first * weighted_inner, axis=1)
-            + 2.0 * np.sum((density_row + first * scale_scale[:, None]) * weighted_second, axis=1)
-            + scale_scale * np.sum(weights * third, axis=1)
-        )
-        density_gradient[class_position] -= to_host(weighted_inner.sum(axis=0))
-        gradient_z[scale_span] -= to_host(design.T @ scale_gradient)
-    density = np.exp(class_log_density(prior, coefficients))
+    else:
+        for class_position, rows, terms in _class_terms(prior, coefficients, cavity, working_bytes):
+            span = slice(class_position * grid_size, (class_position + 1) * grid_size)
+            density_density = xp.asarray(covariance_z[span, span])
+            weights = terms.responsibility
+            density_scale = xp.asarray(covariance_z[span, scale_span])
+            first, second, third = terms.first, terms.second, terms.third
+            design = xp.asarray(prior.scale_design[rows])
+            scale_scale = np.sum((design @ xp.asarray(scale_covariance)) * design, axis=1)
+            density_row = design @ density_scale.T
+            first_dot_weights = np.sum(first * weights, axis=1)
+            density_row_dot_weights = np.sum(density_row * weights, axis=1)
+            diagonal = np.diag(density_density)[None, :] + 2.0 * density_row * first + scale_scale[:, None] * np.square(first)
+            applied = (
+                weights @ density_density
+                + density_row * first_dot_weights[:, None]
+                + first * density_row_dot_weights[:, None]
+                + scale_scale[:, None] * first * first_dot_weights[:, None]
+            )
+            inner = diagonal - 2.0 * applied + scale_scale[:, None] * second
+            weighted_inner = weights * (inner - np.sum(weights * inner, axis=1)[:, None])
+            weighted_second = weights * (second - np.sum(weights * second, axis=1)[:, None])
+            scale_gradient = (
+                np.sum(first * weighted_inner, axis=1)
+                + 2.0 * np.sum((density_row + first * scale_scale[:, None]) * weighted_second, axis=1)
+                + scale_scale * np.sum(weights * third, axis=1)
+            )
+            density_gradient[class_position] -= to_host(weighted_inner.sum(axis=0))
+            gradient_z[scale_span] -= to_host(design.T @ scale_gradient)
     for class_position, class_rows in enumerate(prior.class_rows):
         span = slice(class_position * grid_size, (class_position + 1) * grid_size)
         density_density = covariance_z[span, span]
@@ -3081,18 +3199,65 @@ def _lines(
     return values
 
 
+def _third_derivative_bounds(prior: ScaleMixturePrior, directions: F64Array, cavity: Cavity) -> F64Array:
+    """Per direction b (a column), what the third derivative of F(x + t b) in t is at most, at every x and t. It costs no
+    evaluation of F: P is quadratic in t, and F's rests on how far b moves the class densities and the log scales.
+
+    A record's log Z is log sum_k exp(f_k) less log sum_k exp(eta_k), where eta_k moves by b's own entries, whose range in the
+    class is w, and f_k = eta_k - log(1 + y) / 2 + a y / (1 + y) / 2 with a = h^2 / P and log y = log(u P) moving at the rate s. In
+    log y the last two terms have first derivatives in [-1/2, a / 8], second ones in a range of 1/8 + a q and third ones of
+    at most q / 2 + a / 16, q = 1 / (6 sqrt 3). The third derivative of log sum_k exp(f_k) is the third cumulant of the f_k's
+    first derivatives plus three covariances of those with the second ones plus the mean of the third ones: at most
+    q r^3 + 3 r r2 / 4 + r3 for ranges r and r2 and a largest third one r3. The class's normalizer adds q w^3.
+    Not a number where a cavity's precision is not positive."""
+    moved = prior.coefficient_map @ directions
+    spans = np.ptp(moved[: prior.density_size].reshape(prior.class_count, prior.grid_size, directions.shape[1]), axis=1)
+    if not prior.scale_size:
+        return 2.0 * _THIRD_CUMULANT * (np.bincount(prior.class_index, minlength=prior.class_count) @ spans**3)
+    signal = np.where(cavity.precision > 0.0, np.square(cavity.shift), np.nan) / cavity.precision
+    bounds = np.empty(directions.shape[1])
+    for column in range(directions.shape[1]):
+        span, rate = spans[prior.class_index, column], np.abs(prior.scale_design @ moved[prior.density_size :, column])
+        first = span + rate * (0.5 + 0.125 * signal)
+        second = np.square(rate) * (0.125 + _THIRD_CUMULANT * signal)
+        third = rate**3 * (0.5 * _THIRD_CUMULANT + 0.0625 * signal)
+        bounds[column] = np.sum(_THIRD_CUMULANT * (first**3 + span**3) + 0.75 * first * second + third)
+    return bounds
+
+
 def _line_log_integrals(
     prior: ScaleMixturePrior, log_smoothing: F64Array, origin: F64Array, directions: F64Array, value: float, cavity: Cavity, working_bytes: int, share: float
 ) -> tuple[F64Array, F64Array, list[tuple[F64Array, F64Array]]]:
     """For each standardized direction b (a column, unit curvature at the maximum x): the log of the line integral
-    of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log,
-    and the error it reached.
+    of exp(F - P - value) over its Laplace term sqrt(2 pi), each to ``share`` in its log, and the error it reached.
+    Returned with them, per direction: the nodes t its integral settled on and, over them, the weights of two rules (two
+    rows), the second one's difference showing the first one's error.
+
+    A line is the unit Gaussian exp(-t^2 / 2) but for what F's third derivative adds. Where the most that can be
+    (``_third_derivative_bounds``) moves the log by less than ``share``, the log is 0 to that error and no point is evaluated.
+    The other lines are integrated adaptively (``_adaptive_integrals``)."""
+    tolerance = max(share, _HALF_PRECISION)
+    logs, reached = np.zeros(directions.shape[1]), _cubic_shift(_third_derivative_bounds(prior, directions, cavity))
+    rules = [(np.zeros(0), np.zeros((2, 0)))] * directions.shape[1]
+    curved = np.flatnonzero(~(reached <= tolerance))
+    if not curved.size:
+        return logs, reached, rules
+    lines = _lines(prior, log_smoothing, origin, directions[:, curved], cavity, working_bytes)
+    found = _adaptive_integrals(lines, list(range(curved.size)), value, tolerance, prior.density_size, working_bytes)
+    for column, (log_integral, error, rule) in found.items():
+        logs[curved[column]], reached[curved[column]], rules[curved[column]] = log_integral, error, rule
+    return logs, reached, rules
+
+
+def _adaptive_integrals(
+    lines: Callable[[dict[int, F64Array]], dict[int, F64Array]], columns: list[int], value: float, tolerance: float, density_size: int, working_bytes: int,
+) -> dict[int, tuple[float, float, tuple[F64Array, F64Array]]]:
+    """``_line_log_integrals`` for the ``columns`` of ``lines`` that need it: each one's log, its error and its rule.
 
     Most of these lines are close to the unit Gaussian exp(-t^2 / 2), whose integral is known, so only the integrand's
-    difference from it is integrated, and the error to settle is the difference's. Returned with them, per direction: the
-    nodes t its integral settled on and, over them, Kronrod's weights and the embedded Gauss rule's (two rows). The first round is judged on both
-    half-lines at once, whose nodes are the same. It assumes that the integrand at t plus that at -t, in which a line's
-    skew cancels, is monotone between two nodes, and so is its ratio to the Gaussian: each bounds the integral over the
+    difference from it is integrated, and the error to settle is the difference's. The rule returned is Kronrod's with the
+    embedded Gauss rule. The first round is judged on both half-lines at once, whose nodes are the same. It assumes that
+    the integrand at t plus that at -t, in which a line's skew cancels, is monotone between two nodes, and so is its ratio to the Gaussian: each bounds the integral over the
     cell between them, by the cell's width and by the Gaussian's mass in it, and the tighter bound counts (the ratio's is
     useless in the outermost cell, from 38 to 233, where a skew of .001 makes it exp(2000)). A cliff in a cell shows
     wherever in the cell it is, where the rule's own estimate can vanish by accident (at 30 nodes it missed .057 nats at
@@ -3104,7 +3269,7 @@ def _line_log_integrals(
     its embedded 7-point Gauss rule and QUADPACK's own error estimate (Piessens et al. 1983). Every round evaluates the
     nodes of every open interval of every direction in one pass over the variants (``_lines``), subdivides the
     intervals whose error is over their share of the target by width, and stops a direction once its errors sum to
-    ``share`` of its integral (or to half of double precision when rounding is what stops it). It raises when an
+    ``tolerance`` of its integral. It raises when an
     interval can no longer be halved, as QUADPACK reports a failure. (QUADPACK's epsilon extrapolation is not used:
     the integrands are analytic, and subdivision alone meets the tolerance.)
 
@@ -3121,21 +3286,15 @@ def _line_log_integrals(
     Fixed Gauss-Hermite rules cannot certify these integrals: at such a cliff consecutive rules agree to the share at
     values up to 560 shares from the integral, in over a tenth of the cases [sim-only].
     """
-    count = directions.shape[1]
-    if not count:
-        return np.zeros(0), np.zeros(0), []
-    lines = _lines(prior, log_smoothing, origin, directions, cavity, working_bytes)
-    tolerance = max(share, _HALF_PRECISION)
     nodes = np.concatenate([-_KRONROD_NODES[:-1], _KRONROD_NODES[::-1]])
     kronrod = np.concatenate([_KRONROD_WEIGHTS[:-1], _KRONROD_WEIGHTS[::-1]])
     gauss = np.concatenate([_GAUSS_WEIGHTS[:-1], _GAUSS_WEIGHTS[::-1]])
     # Per direction: the open intervals' ends in u and the half-line each is on (+1: t >= 0, -1: t <= 0). The two
     # half-lines' u ranges have total width 2, which an interval's share of the target is taken of.
-    intervals = [(np.zeros(2), np.ones(2), np.array([1.0, -1.0])) for _column in range(count)]
-    done_value, done_error = np.full(count, _GAUSSIAN_INTEGRAL), np.zeros(count)
-    logs, reached = np.full(count, np.nan), np.zeros(count)
-    settled_rules: list[list[tuple[F64Array, F64Array]]] = [[] for _column in range(count)]
-    open_, first_round = list(range(count)), True
+    intervals = {column: (np.zeros(2), np.ones(2), np.array([1.0, -1.0])) for column in columns}
+    done_value, done_error = dict.fromkeys(columns, _GAUSSIAN_INTEGRAL), dict.fromkeys(columns, 0.0)
+    settled_rules: dict[int, list[tuple[F64Array, F64Array]]] = {column: [] for column in columns}
+    found, open_, first_round = {}, columns, True
     while open_:
         points_of, steps_of = {}, {}
         for column in open_:
@@ -3187,7 +3346,8 @@ def _line_log_integrals(
             node_steps = steps_of[column].reshape(points.shape)
             if total_error <= target:
                 settled_rules[column].append((node_steps.ravel(), node_weights.reshape(2, -1)))
-                logs[column], reached[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total
+                steps, weights = zip(*settled_rules[column])
+                found[column] = float(np.log(total) - 0.5 * np.log(2.0 * np.pi)), total_error / total, (np.concatenate(steps), np.concatenate(weights, axis=1))
                 continue
             settled = (error <= 0.5 * target * (highs - lows)) & (not first_round)
             if np.all(settled):
@@ -3215,7 +3375,7 @@ def _line_log_integrals(
                 pieces_high.append(cuts[1:])
                 pieces_sign.append(np.full(cuts.shape[0] - 1, signs[index]))
             intervals[column] = (np.concatenate(pieces_low), np.concatenate(pieces_high), np.concatenate(pieces_sign))
-            if 2 * intervals[column][0].shape[0] * nodes.shape[0] * prior.density_size * np.dtype(np.float64).itemsize > working_bytes:
+            if 2 * intervals[column][0].shape[0] * nodes.shape[0] * density_size * np.dtype(np.float64).itemsize > working_bytes:
                 # The next round's pass would not fit the working budget: ``_lines`` holds every step's class log
                 # densities at once (C x K each, the raw and the normalized), its variants in pieces that fit the
                 # budget, so the integrand is not resolved to the share within what the budget can evaluate, and
@@ -3227,7 +3387,7 @@ def _line_log_integrals(
                 raise FloatingPointError("the exact integral along a direction did not converge within the working budget")
             still_open.append(column)
         open_, first_round = still_open, False
-    return logs, reached, [(np.concatenate([steps for steps, _ in rule]), np.concatenate([rows for _, rows in rule], axis=1)) for rule in settled_rules]
+    return found
 
 
 # One hyper step's exact repeats are answered once: the structural starts of each basin search land in one basin, and
@@ -3297,8 +3457,8 @@ def _line_corrections(
     prior: ScaleMixturePrior, log_smoothing: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int, share: float
 ) -> tuple[F64Array, F64Array]:
     """Per standardized direction at x (``_standardized``), the log of its exact line integral over its Laplace term, to
-    ``share``, and the error it reached; the limit covers a density collapsing to a point. Every direction is integrated
-    whatever the share, so V is one function of the place. It raises where x is not inside a basin or an integral fails.
+    ``share``, and the error it reached; the limit covers a density collapsing to a point. It raises where x is not inside a
+    basin or an integral fails.
 
     What stays uncertified: the integrals are one-dimensional, so the mixed cumulants between directions are not
     represented (-x^2/2 - y^2 - x^2 y^2 has exact Gaussian slices and a joint correction of -0.24)."""
@@ -3430,10 +3590,10 @@ def _correction_slopes(
     The lines are integrated once, at the evidence's own place; both sides keep the nodes those integrals settled on. The
     rule is then one smooth function of rho, so its error's slope is left and not its error over h: the sides are known to
     rounding, e (eps times the objective's magnitude a line), and the step h = (3 e / s)^(1/3) balances the truncation
-    h^2 s / 6 against e / h (s the scale of V's derivatives). The slope the rule leaves is estimated by the embedded Gauss
-    rule's at the same nodes, and the lines are integrated finer while that misses ``targets`` (the slope error the
-    certificate can carry, ``_stationarity``) and falls. Where a side leaves the basin (the Schur complement is not
-    positive definite there), the step halves. The error estimate is a posteriori; it is not a bound.
+    h^2 s / 6 against e / h (s the scale of V's derivatives). The slope the rule leaves is estimated by the second rule's at
+    the same nodes, and by s times their error for the lines that needed no node. The lines are integrated finer while that
+    misses ``targets`` (the slope error the certificate can carry, ``_stationarity``) and falls. Where a side leaves the basin
+    (the Schur complement is not positive definite there), the step halves. The error estimate is a posteriori; it is not a bound.
     """
     count_weights = weights.shape[0]
     slopes, second = np.zeros(count_weights), np.zeros(count_weights)
@@ -3454,32 +3614,37 @@ def _correction_slopes(
     if base is None:
         return slopes, errors, second
 
-    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]]) -> F64Array | None:
-        """The corrections' sum a step ``length`` along one weight, by the base's nodes: Kronrod's, then Gauss's."""
+    def total(position: int, length: float, rules: list[tuple[F64Array, F64Array]], seen: I64Array) -> F64Array | None:
+        """The corrections' sum a step ``length`` along one weight, by the base's nodes and each of their two rules."""
         at, coefficients = weights.copy(), evidence.coefficients + length * evidence.responses[:, position]
         at[position] += length
         try:
             moved = _standardized(view, at, coefficients, cavity, working_bytes)
             if moved is None:
                 return None
-            # An eigenvector comes with either sign, and the two half-lines have their own nodes.
-            directions = np.where(np.sum(moved[1] * (evidence.precision @ base[1]), axis=0) < 0.0, -moved[1], moved[1])
-            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: steps for column, (steps, _rule) in enumerate(rules)})
+            # A line keeps its nodes, so each direction is paired with the base's it came from: eigenvectors come with either
+            # sign, and two eigenvalues that pass each other change places.
+            overlaps = base[1].T @ evidence.precision @ moved[1]
+            partners = linear_sum_assignment(np.abs(overlaps), maximize=True)[1][seen]
+            directions = np.where(overlaps[seen, partners] < 0.0, -moved[1][:, partners], moved[1][:, partners])
+            heights = _lines(view, at, coefficients, directions, cavity, working_bytes)({column: rules[of][0] for column, of in enumerate(seen)}) if seen.size else {}
         except FloatingPointError:
             return None
         with np.errstate(over="ignore", invalid="ignore", divide="ignore"):
-            sums = sum(
-                np.log1p(rule @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(steps))) / _GAUSSIAN_INTEGRAL)
-                for column, (steps, rule) in enumerate(rules)
-            )
+            sums = sum((
+                np.log1p(rules[of][1] @ (np.exp(heights[column] - moved[0]) - np.exp(-0.5 * np.square(rules[of][0]))) / _GAUSSIAN_INTEGRAL)
+                for column, of in enumerate(seen)
+            ), np.zeros(2))
         return sums if np.all(np.isfinite(sums)) else None
 
     missed = np.inf
     while True:
         share = max(share, floor)
         try:
-            rules = _line_log_integrals(view, weights, evidence.coefficients, base[1], base[0], cavity, working_bytes, share)[2]
-            centre = total(inside[0], 0.0, rules)
+            _logs, reached, rules = _line_log_integrals(view, weights, evidence.coefficients, base[1], base[0], cavity, working_bytes, share)
+            evaluated = np.array([steps.size > 0 for steps, _rule in rules])
+            seen, unseen = np.flatnonzero(evaluated), float(np.sum(reached[~evaluated]))
+            centre = total(inside[0], 0.0, rules, seen)
         except FloatingPointError:
             break
         if centre is None:
@@ -3488,10 +3653,10 @@ def _correction_slopes(
         for position in inside:
             step = max(float((3.0 * count * floor / scale[position]) ** (1.0 / 3.0)), limit)
             while True:
-                ends = [total(position, side * step, rules) for side in (1.0, -1.0)]
+                ends = [total(position, side * step, rules, seen) for side in (1.0, -1.0)]
                 if ends[0] is not None and ends[1] is not None:
                     slope, by_gauss = (ends[0] - ends[1]) / (2.0 * step)
-                    slopes[position], left[position] = slope, abs(slope - by_gauss)
+                    slopes[position], left[position] = slope, abs(slope - by_gauss) + unseen * scale[position]
                     errors[position] = left[position] + step**2 * scale[position] / 6.0 + count * floor / step
                     second[position] = (ends[0][0] - 2.0 * centre[0] + ends[1][0]) / step**2
                     break
@@ -3536,48 +3701,81 @@ def _corrected(
     )
 
 
-def _penalty_determinant(prior: ScaleMixturePrior, log_smoothing: F64Array) -> tuple[float, F64Array]:
-    """log|S|_+ and its rho-gradient, lambda_i tr(S^+ S_i) per weight, on S's range, the ``penalized_directions``.
+@dataclass(frozen=True)
+class _UnitPenalty:
+    """The penalty S in coordinates where it is the identity: ``directions`` T with T'ST = I, spanning with the null space
+    N all of x.
 
-    S = M'LM there, with M the blocks' ``stacked_factors`` and L each row's weight. Where M is square, |S| = |M'M| prod L: a
-    weight's slope is its number of rows, and only the product moves with the weights. That is so wherever no direction is
-    penalized twice over: every prior ``scale_mixture_prior`` makes whose annotation groups share no column, and each of its views.
+    With ``weighted`` = L^1/2 R, L the rows' weights and R the ``stacked_factors``, S is weighted'weighted, and ``rows`` =
+    weighted T has orthonormal columns. Block i's part of T'ST is rows_i'rows_i: rows_i's squared norm is
+    lambda_i tr(S^+ S_i), the slope of log|S|_+ in rho_i."""
 
-    Otherwise, with the stack L^1/2 M = Q T, S = T'T, and block i's rows of Q have the squared norm lambda_i tr(S^+ S_i). S itself
-    loses a weight below eps times another on the same coordinates; the stack, its rows sorted by size and its columns
-    pivoted, keeps each row's own relative accuracy (Cox and Higham 1998)."""
-    blocks, stack = prior.smoothing_blocks, prior.stacked_factors
-    counts = np.array([block.factor.shape[0] for block in blocks], dtype=np.int64)
-    if not stack.shape[1]:
-        return 0.0, np.zeros(len(blocks))
-    if stack.shape[0] == stack.shape[1]:
-        return prior.stacked_log_determinant + float(counts @ log_smoothing), counts.astype(np.float64)
-    stack = np.repeat(np.exp(0.5 * np.asarray(log_smoothing)), counts)[:, None] * stack
-    owner = np.repeat(np.arange(len(blocks)), counts)
-    order = np.argsort(-np.max(np.abs(stack), axis=1), kind="stable")
-    rows, triangle, _columns = qr(stack[order], mode="economic", pivoting=True)
-    shares = np.bincount(owner[order], weights=np.sum(rows * rows, axis=1), minlength=len(blocks))
-    return 2.0 * float(np.sum(np.log(np.abs(np.diag(triangle))))), shares
+    directions: F64Array
+    rows: F64Array
+    weighted: F64Array
+
+    def leak(self, null_basis: F64Array) -> F64Array:
+        """What rounding leaves of S outside the identity, at most: |rows' weighted [N, T] - [0, I]|, entry by entry."""
+        basis = np.hstack([null_basis, self.directions])
+        left = self.rows.T @ (self.weighted @ basis)
+        left[:, null_basis.shape[1] :] -= np.eye(self.directions.shape[1])
+        # Two products over at most x's coordinates and the rows: that many roundings of the terms' sizes.
+        return np.abs(left) + _EPSILON * sum(self.weighted.shape) * (np.abs(self.rows.T) @ (np.abs(self.weighted) @ np.abs(basis)))
+
+    def shares(self, prior: ScaleMixturePrior, weight: F64Array) -> F64Array:
+        """lambda_i tr(T'S_i T ``weight``) for each block i: the trace of the block's penalty against a matrix over T."""
+        return np.bincount(prior.factor_blocks, weights=np.sum((self.rows @ weight) * self.rows, axis=1), minlength=len(prior.smoothing_blocks))
+
+
+def _unit_penalty(prior: ScaleMixturePrior, log_smoothing: F64Array) -> _UnitPenalty:
+    """``_UnitPenalty`` at the weights exp(``log_smoothing``).
+
+    With C the ``penalized_directions``, T = C (R C)^-1 L^-1/2 where R C is square, and only the lengths move with the weights.
+    That is so wherever no direction is penalized twice over: every prior ``scale_mixture_prior`` makes whose annotation
+    groups share no column, and each of its views. Otherwise L^1/2 R C = Q U and T = C U^-1. S itself loses a weight below
+    eps times another on the same coordinates; the stack, its rows sorted by size and its columns pivoted, keeps each
+    row's own relative accuracy (Cox and Higham 1998)."""
+    complement = prior.penalized_directions
+    lengths = np.exp(0.5 * np.asarray(log_smoothing))[prior.factor_blocks]
+    weighted = lengths[:, None] * prior.stacked_factors
+    if weighted.shape[0] == complement.shape[1]:
+        rows, solved = np.eye(weighted.shape[0]), prior.factors_inverse / lengths
+    else:
+        stack = weighted @ complement
+        order = np.argsort(-np.max(np.abs(stack), axis=1), kind="stable")
+        orthonormal, triangle, columns = qr(stack[order], mode="economic", pivoting=True)
+        rows, solved = np.empty_like(orthonormal), np.empty_like(triangle)
+        rows[order] = orthonormal
+        solved[columns] = solve_triangular(triangle, np.eye(triangle.shape[0]))
+    return _UnitPenalty(directions=complement @ solved, rows=rows, weighted=weighted)
 
 
 @dataclass(frozen=True)
 class _Profiled:
-    """A positive definite M with the null space N profiled, from one Cholesky factor in the basis [N, C]:
-    ``schur_log_determinant`` = log|M| - log|N'MN|, ``weight`` W = M^-1 - N (N'MN)^-1 N', ``inverse`` M^-1, and
-    ``rounding``, a bound on the Schur log-determinant's rounding error.
+    """B + S with the null space N of S profiled, from one Cholesky factor in the basis Q = [N, T] in which S is [0, I]
+    (``_UnitPenalty``): ``log_determinant`` = log|B + S| - log|N'BN| - log|S|_+, ``weight`` W = (B + S)^-1 - N (N'BN)^-1 N',
+    ``penalized_weight`` W over T, ``data_share`` I - W there, ``inverse`` (B + S)^-1, and ``rounding``, a bound on the
+    log-determinant's rounding error.
 
-    With Q'MQ = L L' (Q = [N, C]), the Schur complement's factor is L's trailing block, and L^-1's trailing rows
-    G give W = Q G'G Q': the N block cancels by structure, never by subtracting two inverses. So a direction of N
-    that the data barely curve (the profiled location and width where the density's mass has no kernel to see it)
-    costs nothing: rounding reaches the complement only through M_CN M_NN^-1 M_NC, at second order.
-    The computed factor is exact for M + E with |E_ij| <= (n + 1) eps sqrt(M_ii M_jj) in the basis it is computed in
-    (Demmel 1989, componentwise, since each row of L has norm sqrt(M_ii)), which moves the Schur log-determinant by
-    |tr(W E)| <= (n + 1) eps sum_ij |W_ij| sqrt(M_ii M_jj): that is ``rounding``. It follows the scaled condition
-    number, so penalties of disparate scale on different coordinates cost nothing.
+    Only B is formed in Q; the identity is added to it exactly. So a weight that outgrows the data by more than double
+    precision holds, B's own digits are never added to S's, and the log-determinant falls to 0 with B's share of the
+    direction as a weight goes to infinity. With Q'(B + S)Q = L L', the Schur complement's factor is L's trailing block,
+    and L^-1's trailing rows G give W = Q G'G Q': the N block cancels by structure, never by subtracting two inverses.
+    ``data_share`` is W_TT C, C = B_TT - B_TN B_NN^-1 B_NT: under a strong penalty W_TT is the identity to rounding, and C is not.
+    So a direction of N that the data barely curve (the profiled location and width where the density's mass has no
+    kernel to see it) costs nothing: rounding reaches the complement only through its products with N, at second order.
+
+    An error E of Q'(B + S)Q moves the log-determinant by tr(Q^-1 W Q'^-1 E) at first order. ``rounding`` sums it over
+    three errors, entry by entry: the factor's, (n + 1) eps sqrt(M_ii M_jj) for M = Q'(B + S)Q (Demmel 1989: each row of L has
+    norm sqrt(M_ii)); the two products' that form Q'BQ, 2 n eps |Q|'|B||Q|; and S's leak F out of the identity, which acts
+    as the basis Q (I - F) would. The last is 2 tr(W Q'BQ F), less the tr((I - W_TT) F_TT) that log|S|_+ takes along, and W Q'BQ,
+    whose two factors mostly cancel, is taken as what it is: -(N'BN)^-1 N'BT over I, times ``data_share``. B's own error is not in it (``_curvature_rounding``).
     """
 
-    schur_log_determinant: float
+    log_determinant: float
     weight: F64Array
+    penalized_weight: F64Array
+    data_share: F64Array
     inverse: F64Array
     rounding: float
 
@@ -3597,33 +3795,44 @@ def _null_complement(null_basis: F64Array) -> F64Array:
     return complement
 
 
-def _profiled_factor(matrix: F64Array, null_basis: F64Array, complement: F64Array) -> _Profiled:
-    """``_Profiled`` for M; raises LinAlgError when M is not resolvably positive definite: an eigenvalue within the
-    eigendecomposition's rounding of zero (eps times the dimension times the largest magnitude) is a direction flat
-    to double precision, whose sign the factorization cannot resolve (on a weak-data verification case it sat at
-    +-1e-14 and V came out as a value or None by its coin toss), and a point with one is not a strict maximum."""
-    basis = np.hstack([null_basis, complement])
-    rotated = basis.T @ matrix @ basis
-    symmetric = 0.5 * (rotated + rotated.T)
-    if not np.all(np.isfinite(symmetric)):
+def _profiled_factor(curvature: F64Array, null_basis: F64Array, penalty: _UnitPenalty) -> _Profiled:
+    """``_Profiled`` for B = ``curvature``; raises LinAlgError when B + S is not resolvably positive definite: with every
+    coordinate of Q at unit curvature, an eigenvalue within the eigendecomposition's rounding of zero (eps times the
+    dimension times the largest) is a direction flat to double precision, whose sign the factorization cannot resolve
+    (on a weak-data verification case it sat at +-1e-14 and V came out as a value or None by its coin toss), and a point
+    with one is not a strict maximum."""
+    basis = np.hstack([null_basis, penalty.directions])
+    size, profiled = basis.shape[1], null_basis.shape[1]
+    data = basis.T @ curvature @ basis
+    data = 0.5 * (data + data.T)
+    if not np.all(np.isfinite(data)):
         # eigvalsh and cholesky pass a nan through without raising, and the test below is False for a nan eigenvalue
         # [sim-only, grid-window low_heritability n10000 replicate 1, sample-route refit]
         raise np.linalg.LinAlgError("the profiled curvature is not finite")
-    eigenvalues = np.linalg.eigvalsh(symmetric)
-    if float(eigenvalues[0]) <= _EPSILON * eigenvalues.shape[0] * max(float(np.max(np.abs(eigenvalues))), np.finfo(np.float64).tiny):
+    total = data + np.diag(np.repeat([0.0, 1.0], [profiled, size - profiled]))
+    if float(np.min(np.diag(total))) <= 0.0:
+        raise np.linalg.LinAlgError("the profiled curvature is not positive definite")
+    root = np.sqrt(np.diag(total))
+    scales = np.outer(root, root)
+    eigenvalues = np.linalg.eigvalsh(total / scales)
+    if float(eigenvalues[0]) <= _EPSILON * size * float(eigenvalues[-1]):
         raise np.linalg.LinAlgError("the profiled curvature is not resolvably positive definite: a direction is flat to rounding")
-    factor = np.linalg.cholesky(symmetric)
-    inverse_factor = solve_triangular(factor, np.eye(factor.shape[0]), lower=True)
-    profiled = null_basis.shape[1]
+    factor = np.linalg.cholesky(total)
+    inverse_factor = solve_triangular(factor, np.eye(size), lower=True)
     trailing = inverse_factor[profiled:]
-    rotated_weight = trailing.T @ trailing
-    weight = basis @ rotated_weight @ basis.T
-    root = np.sqrt(np.diag(rotated))
+    weight = trailing.T @ trailing
+    beside = factor[profiled:, :profiled]
+    share = weight[profiled:, profiled:] @ (data[profiled:, profiled:] - beside @ beside.T)
+    # A leak between N and T enters twice, one within T once.
+    moved = np.vstack([2.0 * solve_triangular(factor[:profiled, :profiled], beside.T, lower=True, trans="T"), np.eye(size - profiled)]) @ share
+    errors = _EPSILON * ((size + 1) * scales + 2 * basis.shape[0] * (np.abs(basis.T) @ np.abs(curvature) @ np.abs(basis)))
     return _Profiled(
-        schur_log_determinant=2.0 * float(np.sum(np.log(np.diag(factor)[profiled:]))),
-        weight=weight,
+        log_determinant=2.0 * float(np.sum(np.log(np.diag(factor)[profiled:]))),
+        weight=basis @ weight @ basis.T,
+        penalized_weight=weight[profiled:, profiled:],
+        data_share=share,
         inverse=basis @ (inverse_factor.T @ inverse_factor) @ basis.T,
-        rounding=_EPSILON * (matrix.shape[0] + 1) * float(np.sum(np.abs(rotated_weight) * np.outer(root, root))),
+        rounding=float(np.sum(np.abs(weight) * errors) + np.sum(np.abs(moved) * penalty.leak(null_basis).T)),
     )
 
 
@@ -3669,7 +3878,7 @@ def _evidence_once(
     envelope). Every step is still accepted on V itself.
     """
     penalty = _penalty_matrix(prior, log_smoothing)
-    complement = prior.penalized_directions
+    unit_penalty = _unit_penalty(prior, log_smoothing)
     # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
     # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
     # from such a point runs outwards without end: it is left there. The point is refused below either way, so this only
@@ -3700,7 +3909,7 @@ def _evidence_once(
         if not np.isfinite(beyond):
             return None
         try:
-            fixed = _profiled_factor(-hessian, null_basis, complement)
+            fixed = _profiled_factor(_unpenalized_curvature(prior, objective), null_basis, unit_penalty)
         except np.linalg.LinAlgError:
             narrowed = _narrowed(prior, log_smoothing, coefficients, -hessian, value, rounding, reached, cavity, working_bytes) if maximize else None
             if narrowed is None:
@@ -3725,7 +3934,6 @@ def _evidence_once(
         # Never below the objective's rounding: a decrement under it is unresolvable, and the maximizer asked for one
         # ran 425 iterations to a tolerance of 4e-14 on ENSG00000274602.5 [real] (6.7 s a start) before its own stops.
         inner_tolerance = max(2.0 * tolerance * tolerance / sensitivity, rounding)
-    penalty_log_determinant, penalty_shares = _penalty_determinant(prior, log_smoothing)
     # B + S at x_rho: the fixed-cavity A + S there plus the cavities' response held at the fixed point; a relative residual
     # e of that response moves 1/2 log|B + S| by about D e / 2, charged below at the residual the solve reached
     # (``CurvatureCorrection.resolution``: its rounding where the posterior is exact, 0 for a correction given whole).
@@ -3738,12 +3946,14 @@ def _evidence_once(
         profiled_total = fixed
     else:
         try:
-            profiled_total = _profiled_factor(-hessian + correction.on(prior.coefficient_map), null_basis, complement)
+            profiled_total = _profiled_factor(_unpenalized_curvature(prior, objective) + correction.on(prior.coefficient_map), null_basis, unit_penalty)
         except np.linalg.LinAlgError:
             return None
-    # V is certified to ``tolerance`` only where its determinant is resolved (``_Profiled.rounding``); where that
-    # bound exceeds the tolerance (B + S near-singular off the profiled space), the point is not a certified maximum.
-    if tolerance > 0.0 and 0.5 * profiled_total.rounding > tolerance:
+    # V is certified to ``tolerance`` only where its determinant is resolved, as a calculation (``_Profiled.rounding``) and in what
+    # the data's curvature is known to; where that bound exceeds the tolerance (B + S near-singular off the profiled space), the
+    # point is not a certified maximum.
+    determinant_error = 0.5 * (profiled_total.rounding + _curvature_rounding(prior, coefficients, cavity, objective, profiled_total.weight))
+    if tolerance > 0.0 and determinant_error > tolerance:
         return None
     if prior.anchor is not None:
         # The local model's C term is a second-order model of E about x_k, and E itself is bounded above by the data
@@ -3755,7 +3965,7 @@ def _evidence_once(
         if abs(_anchor_value(prior, coefficients)[0]) > refused - objective.value:
             return None
     total_covariance = profiled_total.inverse
-    evidence_value = value + 0.5 * penalty_log_determinant - 0.5 * profiled_total.schur_log_determinant
+    evidence_value = value - 0.5 * profiled_total.log_determinant
     if screen is not None and evidence_value <= screen:
         return None
     # V's own rho-gradient: W_B = (B + S)^-1 - N (N'(B + S)N)^-1 N' carries both determinants' dependence on rho,
@@ -3767,7 +3977,10 @@ def _evidence_once(
         _curvature_trace_gradient(prior, coefficients, cavity, total_weight, working_bytes) if prior.smoothing_blocks else np.zeros(coefficients.shape[0])
     )
     evidence_gradient = np.empty(len(prior.smoothing_blocks))
-    effective_degrees = np.empty(len(prior.smoothing_blocks))
+    # N'S_i = 0, so tr((B + S)^-1 S_i) = tr(W_B S_i). It and log|S|_+'s slope are both taken where S is the identity: in x a
+    # weight far above the data's curvature multiplies W_B's rounding.
+    effective_degrees = unit_penalty.shares(prior, profiled_total.penalized_weight)
+    determinant_slopes = unit_penalty.shares(prior, profiled_total.data_share)
     penalty_sizes = np.empty(len(prior.smoothing_blocks))
     responses = np.empty((coefficients.shape[0], len(prior.smoothing_blocks)))
     for position, (block, log_weight) in enumerate(zip(prior.smoothing_blocks, log_smoothing)):
@@ -3778,20 +3991,17 @@ def _evidence_once(
         pull[coordinates] = lambda_weight * (block.factor.T @ residual)
         # dx/drho_i = -(-H)^-1 pull, so -1/2 d tr through x is +1/2 grad . (-H)^-1 pull; N' S_i N = 0.
         responses[:, position] = -(covariance @ pull)
-        # N' S_i = 0, so tr((B + S)^-1 S_i) = tr(W_B S_i), which the profiled factor resolves.
-        effective_degrees[position] = lambda_weight * float(np.sum(profiled_total.weight[np.ix_(coordinates, coordinates)] * block.matrix))
         penalty_sizes[position] = lambda_weight * float(residual @ residual)
         evidence_gradient[position] = (
             -0.5 * lambda_weight * float(residual @ residual)
-            + 0.5 * penalty_shares[position]
-            - 0.5 * lambda_weight * float(np.sum(total_weight[np.ix_(coordinates, coordinates)] * block.matrix))
+            + 0.5 * determinant_slopes[position]
             + 0.5 * float(total_curvature_gradient @ (covariance @ pull))
         )
     return _Evidence(
         value=evidence_value,
         laplace_value=evidence_value,
         # The inner maximizer, the determinant's rounding, and B's response at the residual its solve reached.
-        error=inner_error + 0.5 * profiled_total.rounding + 0.5 * coefficients.shape[0] * correction.resolution,
+        error=inner_error + determinant_error + 0.5 * coefficients.shape[0] * correction.resolution,
         gradient=evidence_gradient,
         coefficients=coefficients,
         responses=responses,
@@ -4038,6 +4248,100 @@ def _edge_evidence(
     return None if evidence is None else (allowed, evidence)
 
 
+def _promised_gains(
+    prior: ScaleMixturePrior, weights: F64Array, infinite: frozenset[int], asked: Sequence[int], coefficients: F64Array, cavity: Cavity, working_bytes: int,
+    lower: F64Array, upper: F64Array,
+) -> list[float]:
+    """How much freeing each weight in ``asked``, all of them at infinity, promises to raise V. ``coefficients`` is the certified maximum
+    with ``infinite`` at infinity, the other weights at ``weights``.
+
+    The quadratic model of the objective there gives V over the weight's whole range in closed form, and one evaluation serves every
+    weight. Let B and g be the objective's curvature and gradient on the block's penalized directions with all that stays free profiled
+    out, in coordinates where the block's penalty is lambda I, and b_k and c_k B's eigenvalues and g along its axes. Then
+        V(lambda) - V(infinity) = 1/2 sum_k c_k^2 / (b_k + lambda) - 1/2 sum_k log(1 + b_k / lambda).
+    Where some b_k < -lambda inside the range, the model has no maximum and promises an infinite gain.
+
+    It decides which weights need no trial, not what a trial finds: a density's x moves far beyond where the model holds. Without LD (412
+    weights in 144 problems of 600 records, V at 17 places over each range [sim-only]) V rose by more than 1/128 nat somewhere for 239
+    weights. The model promised no more than that for 16 of them, whose V rose by .016 at most, and for 123 of the 173 others."""
+    finite = [position for position in range(weights.shape[0]) if position not in infinite]
+    free = replace(prior, smoothing_blocks=tuple(prior.smoothing_blocks[position] for position in finite))
+    objective = _data_objective(prior, coefficients, cavity, working_bytes)
+    _value, gradient, hessian = _penalized(free, objective, weights[finite], _penalty_matrix(free, weights[finite]), coefficients)
+    # The entries of the data's curvature are differences of sums as large as a class, and a unit direction adds up at most
+    # one per node of them. Where the density stands on one node, nothing but their rounding is left.
+    rounding = _EPSILON * prior.variant_count * prior.grid_size
+    promises = []
+    for position in asked:
+        view, allowed = _restricted_prior(prior, infinite - {position})
+        block = view.smoothing_blocks[sum(other < position for other in finite)]
+        curvature, slope = -(allowed.T @ hessian @ allowed), allowed.T @ gradient
+        _left, sizes, right = np.linalg.svd(block.factor)
+        rank = int(np.sum(sizes > _EPSILON * max(block.factor.shape) * sizes[0]))
+        penalized, kept = right[:rank].T / sizes[:rank], right[rank:].T
+        # The free directions follow the penalized ones, but for those that only rounding curves.
+        curvatures, directions = np.linalg.eigh(kept.T @ curvature @ kept)
+        followed = kept @ directions[:, curvatures > rounding]
+        moves = penalized - (followed / curvatures[curvatures > rounding]) @ (followed.T @ curvature @ penalized)
+        values, axes = np.linalg.eigh(moves.T @ curvature @ moves)
+        slopes, lengths = axes.T @ (moves.T @ slope), np.linalg.norm(moves @ axes, axis=0)
+        values[np.abs(values) <= rounding * np.square(lengths)] = 0.0
+        squares = np.where(np.abs(slopes) <= rounding * lengths, 0.0, np.square(slopes))
+
+        def gain(log_weight: float) -> float:
+            total = values + np.exp(log_weight)
+            return 0.5 * float(np.sum(squares / total) - np.sum(np.log(total) - log_weight)) if np.all(total > 0.0) else -np.inf
+
+        # One unit of a log weight is a factor of e, the scale on which each term changes; between two of them the maximum is searched.
+        places = np.append(np.arange(upper[position], lower[position], -1.0), lower[position])
+        gains = [gain(place) for place in places]
+        best = int(np.argmax(gains))
+        promised = gains[best]
+        if gains[-1] == -np.inf:
+            promised = np.inf
+        else:
+            around = minimize_scalar(lambda log_weight: -gain(log_weight), bounds=(places[min(best + 1, len(places) - 1)], places[max(best - 1, 0)]), method="bounded")
+            promised = max(promised, -float(around.fun))
+        promises.append(promised)
+    return promises
+
+
+def _edge_promises(
+    view: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, correction: CurvatureCorrection, working_bytes: int,
+) -> list[float]:
+    """For each weight of ``view`` what V's Laplace form gains if it goes to infinity, with x where the quadratic model of the objective at
+    ``coefficients`` has its maximum there. ``coefficients`` is a certified maximum at ``weights``.
+
+    With y = lambda^1/2 R x the block's penalized part, C = lambda R (B + S)^-1 R' and E = lambda R S^+ R' (the identity where no
+    direction is penalized twice over),
+        V(infinity) - V(lambda) = 1/2 log|E| - 1/2 log|C| - 1/2 y' C^-1 y,
+    the determinants' gain less what the objective loses where R x = 0. The model has the loss wrong where x moves far, so it only says where
+    x goes, and the loss is the objective's own there: one value a weight. A search from that x can only lose less, and B changes on the way.
+    Of 85 comparisons in 11 fits [sim-only] three gained more than 1/128 nat; the promise left out 78 of them, with 95 % of their seconds,
+    and among these one that gained .025."""
+    objective = _data_objective(view, coefficients, cavity, working_bytes)
+    data, unit = _unpenalized_curvature(view, objective), _unit_penalty(view, weights)
+    null_basis = _split_null(view, coefficients, data + _penalty_matrix(view, weights))[0]
+    fixed = _profiled_factor(data, null_basis, unit)
+    total = fixed if view.anchor is not None else _profiled_factor(data + correction.on(view.coefficient_map), null_basis, unit)
+
+    def less_penalties(value: float, place: F64Array) -> float:
+        return value - _penalty_value(view, weights, place)[0] - _anchor_value(view, place)[0]
+
+    here, promises = less_penalties(objective.value, coefficients), []
+    for position in range(len(view.smoothing_blocks)):
+        own = view.factor_blocks == position
+        rows, pull = unit.rows[own], unit.weighted[own]
+        penalized = pull @ coefficients
+        there = coefficients - fixed.inverse @ (pull.T @ np.linalg.solve(rows @ fixed.penalized_weight @ rows.T, penalized))
+        determinants = 0.5 * float(np.linalg.slogdet(rows @ rows.T)[1] - np.linalg.slogdet(rows @ total.penalized_weight @ rows.T)[1])
+        try:
+            promises.append(determinants + less_penalties(_data_value(view, there, cavity, working_bytes), there) - here)
+        except FloatingPointError:
+            promises.append(np.inf)  # a cavity is improper at the model's x, which says nothing about the edge
+    return promises
+
+
 def _maximize_evidence(
     prior: ScaleMixturePrior,
     start_weights: F64Array,
@@ -4115,12 +4419,14 @@ def _maximize_evidence(
         current_value = evidence.value
         moved = False
         # Every finite weight is compared with its infinity edge, not only one the gradient points to: the certified V
-        # can prefer an edge the Laplace gradient does not see. The best edge that raises V past the tolerance is taken.
+        # can prefer an edge the Laplace gradient does not see. The best edge that raises V past the tolerance is taken. A weight is
+        # passed over where its promise (``_edge_promises``) and the line integrals' whole loss here, which may be this block's, together
+        # stay within the tolerance.
         best_edge = None
-        for position in (int(index) for index in finite):
-            if position in held_finite:
-                # The outer loop measured this block's move to its edge at its own fixed point and it lost.
-                continue
+        # A held block's move to its edge lost at its own fixed point, where the outer loop measured it.
+        compared = [index for index, position in enumerate(finite) if int(position) not in held_finite]
+        promises = _edge_promises(view, finite_weights, evidence.coefficients, cavity, correction, working_bytes) if compared else []
+        for position in (int(finite[index]) for index in compared if not promises[index] + max(evidence.laplace_value - evidence.value, 0.0) <= tolerance):
             trial_infinite = infinite | {position}
             trial = _edge_evidence(prior, weights, trial_infinite, [coefficients, flat, log_normal], cavity, correction, working_bytes, tolerance)
             if trial is not None and trial[1].value > current_value + tolerance and (best_edge is None or trial[1].value > best_edge[1][1].value):
@@ -4143,9 +4449,10 @@ def _maximize_evidence(
             # lowering elsewhere), so a trial whose Laplace V sits within such a correction below
             # the edge is missed, and the fit ends at the edge with its certificate as a local one. What the screen
             # buys: on ENSG00000274602.5 [real] the corrections are 59% of a 412 s fit.
-            for position in sorted(edges):
-                if position in released_once:
-                    continue
+            # A weight whose release the quadratic model at the edge promises no more than the tolerance for isn't tried.
+            asked = sorted(edges - released_once)
+            promises = _promised_gains(prior, weights, infinite, asked, coefficients, cavity, working_bytes, lower, upper) if asked else []
+            for position in (position for position, promised in zip(asked, promises) if promised > tolerance):
                 trial_infinite = infinite - {position}
                 trial_weights = weights.copy()
                 trial_weights[position] = 0.5 * (lower[position] + upper[position])
@@ -5144,98 +5451,110 @@ def _uphill(place: float, lowest: float, highest: float, step: float, tolerance:
 def _over_range(lowest: float, highest: float, step: float, tolerance: float) -> Generator[float, tuple[float, float], None]:
     """``_uphill`` from the highest of the places at most ``step`` apart over [lowest, highest], for a function with more than one maximum: the first
     slope at one end says nothing about a rise that begins further on. Two maxima less than a step apart can still be taken for one."""
-    highest_yet = (-np.inf, lowest)
+    best = (-np.inf, lowest)
     for place in np.linspace(lowest, highest, 1 + int(np.ceil((highest - lowest) / step))):
         value, _slope = yield float(place)
-        highest_yet = max(highest_yet, (value, float(place)))
-    yield from _uphill(highest_yet[1], lowest, highest, 0.5 * step, tolerance)
+        best = max(best, (value, float(place)))
+    yield from _uphill(best[1], lowest, highest, 0.5 * step, tolerance)
+
+
+def _log_normal_search(
+    lattice: F64Array, mean_variance: float, tolerance: float
+) -> Generator[tuple[float, float, F64Array], tuple[float, float] | None, None]:
+    """One model's search in ``fit_place``: it yields a log-normal's centre, its width and d eta along the number it is searching, and is sent the
+    evidence there and its slope, or None where there is no fixed point, which ends the search over that number."""
+    spacing, span = float(lattice[1] - lattice[0]), float(lattice[-1] - lattice[0])
+
+    def highest(
+        search: Generator[float, tuple[float, float], None], log_normal: Callable[[float], tuple[float, float, F64Array]]
+    ) -> Generator[tuple[float, float, F64Array], tuple[float, float] | None, float]:
+        asked = next(search)
+        best = (-np.inf, asked)
+        while (answer := (yield log_normal(asked))) is not None:
+            if answer[0] > best[0]:
+                best = (answer[0], asked)
+            try:
+                asked = search.send(answer)
+            except StopIteration:
+                break
+        return best[1]
+
+    def placed(centre: float) -> tuple[float, float, F64Array]:
+        return centre, spacing, (lattice - centre) / (spacing * spacing)
+
+    def widened(log_width: float) -> tuple[float, float, F64Array]:
+        width = float(np.exp(log_width))
+        centre = log_mean - 0.5 * width * width
+        away = lattice - centre
+        return centre, width, np.square(away / width) - away
+
+    # A log-normal's mean is exp(centre + width^2 / 2).
+    start = float(np.clip(np.log(mean_variance) - 0.5 * spacing * spacing, lattice[0], lattice[-1]))
+    log_mean = 0.5 * spacing * spacing + (yield from highest(_uphill(start, float(lattice[0]), float(lattice[-1]), spacing, tolerance), placed))
+    yield from highest(_over_range(float(np.log(spacing)), float(np.log(span)), float(np.log(2.0)), tolerance), widened)
 
 
 def fit_place(
-    prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
+    priors: Sequence[ScaleMixturePrior], mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float
 ) -> list[MixtureHyperparameters]:
-    """Each model's empirical Bayes over the two numbers of one log-normal that every class has: first its place, one lattice spacing wide,
-    from the place whose mean of e^t is ``mean_variances``' (``initial_hyperparameters``); then its width, over the whole range with that mean
-    held. The oracle is left at the fixed points of what is returned.
+    """Each model's empirical Bayes over the two numbers of one log-normal that every class has: first its place, one spacing of its lattice wide,
+    from the place whose mean of e^t is ``mean_variances``'; then its width, over the whole lattice with that mean held. The highest asked for
+    is returned, and the oracle is left at its fixed points.
 
     One spacing wide it is one Gaussian prior for every effect as nearly as the lattice holds it: a sum over the nodes doesn't depend
     on where between them the centre lies (to 2 exp(-2 pi^2) of itself), and a narrower one snaps to a node. Where a wider density has
     more evidence, ``fit_hyperparameters`` can't start there: x is as large as 1 / width^2 and the evidence is smooth in width^2, so it
     curves upwards along the width, V has no value, and without one no penalty weight is freed.
 
-    Every penalty weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point. Its slope is the
-    fixed-cavity gradient along the move of eta = -((t - centre) / width)^2 / 2 (the envelope theorem, as in ``fit_hyperparameters``). A
-    place at the lattice's lower end is no effect. The highest log-normal asked for is returned; the place's search ends within ``tolerance`` of
-    the maximum next to its start (``_uphill``), and another one is looked for along the width only (``_over_range``)."""
-    lattice = prior.log_variance_grid
-    spacing, span = float(lattice[1] - lattice[0]), float(lattice[-1] - lattice[0])
-    pooled = prior.coefficient_map[:, : prior.pooled_size]
-    # A log-normal's mean is exp(centre + width^2 / 2).
-    centres = np.clip(np.log(mean_variances) - 0.5 * spacing * spacing, lattice[0], lattice[-1])
+    Every penalty weight is at infinity, where nothing is penalized, so V is the evidence at the fixed point, and its slope is the
+    fixed-cavity gradient along d eta (the envelope theorem, as in ``fit_hyperparameters``). Every solve is warm from the highest so far,
+    never from another place that was asked for (``FixedPoint.restore``). A place at the lattice's lower end is no effect."""
+    searches = [_log_normal_search(prior.log_variance_grid, mean, tolerance) for prior, mean in zip(priors, mean_variances, strict=True)]
+    asked = [next(search) for search in searches]
     # Per model, the highest log-normal so far: its evidence, centre, width, hyperparameters and fixed point.
-    highest: list[tuple[float, float, float, MixtureHyperparameters, FixedPoint] | None] = [None] * len(centres)
-    solves = [0] * len(centres)
-
-    def climb(searches: list[Generator[float, tuple[float, float], None]], log_normal: Callable[[int, float], tuple[float, float, F64Array]]) -> None:
-        """Every model's search to its end, all in one oracle; ``log_normal`` gives a model's centre and width at a number asked for, and d eta."""
-        asked = [log_normal(model, next(search)) for model, search in enumerate(searches)]
-        running = list(range(len(searches)))
-        while running:
-            trials = [log_normal_hyperparameters(prior, centre, width) for centre, width, _move in asked]
-            for model, kept in enumerate(highest):
-                if kept is not None and model not in running:
-                    trials[model] = kept[3]
-            points = fixed_points(trials)
-            for model in list(running):
-                (centre, width, move), point = asked[model], points[model]
-                solves[model] += 1
-                if point is not None:
-                    objective = _data_objective(prior, trials[model].coefficients, point.cavity, working_bytes, hessian_too=False)
-                    value = objective.value + float(point.evidence_offset)
-                    kept = highest[model]
-                    if kept is None or value > kept[0]:
-                        highest[model] = value, centre, width, trials[model], point
-                    slope = float(objective.gradient @ (pooled @ (pooled[: prior.grid_size].T @ (move - move.mean()))))
-                    try:
-                        asked[model] = log_normal(model, searches[model].send((value, slope)))
-                        continue
-                    except StopIteration:
-                        pass
-                kept = highest[model]
-                if kept is None:
-                    raise FloatingPointError("a starting point has no certified fixed point")
+    highest: list[tuple[float, float, float, MixtureHyperparameters, FixedPoint] | None] = [None] * len(searches)
+    solves = [0] * len(searches)
+    running = list(range(len(searches)))
+    while running:
+        trials = [
+            kept[3] if kept is not None and model not in running else log_normal_hyperparameters(priors[model], *asked[model][:2])
+            for model, kept in enumerate(highest)
+        ]
+        points = fixed_points(trials)
+        for model in list(running):
+            prior, (centre, width, move), point, kept = priors[model], asked[model], points[model], highest[model]
+            answer: tuple[float, float] | None = None
+            solves[model] += 1
+            if point is not None:
+                objective = _data_objective(prior, trials[model].coefficients, point.cavity, working_bytes, hessian_too=False)
+                pooled = prior.coefficient_map[:, : prior.pooled_size]
+                slope = float(objective.gradient @ (pooled @ (pooled[: prior.grid_size].T @ (move - move.mean()))))
+                answer = (objective.value + float(point.evidence_offset), slope)
+                if kept is None or answer[0] > kept[0]:
+                    kept = highest[model] = (answer[0], centre, width, trials[model], point)
+            if kept is None:
+                raise FloatingPointError("a starting point has no certified fixed point")
+            if kept[4] is not point and kept[4].restore is not None:
+                kept[4].restore()
+            try:
+                asked[model] = searches[model].send(answer)
+            except StopIteration:
                 running.remove(model)
-                if kept[4].restore is not None:
-                    kept[4].restore()
+                lattice = prior.log_variance_grid
                 log(
-                    f"eb place: model {model}: one log-normal at {kept[1]:.4g} (from {centres[model]:.4g}, lattice {lattice[0]:.4g} to {lattice[-1]:.4g}), "
-                    f"{kept[2]:.4g} wide, evidence {kept[0]:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else "")
+                    f"eb place: model {model}: one log-normal at {kept[1]:.4g}, {kept[2]:.4g} wide (lattice {lattice[0]:.4g} to {lattice[-1]:.4g}), "
+                    f"evidence {kept[0]:.6f}, {solves[model]} fixed points" + (", the last refused" if point is None else "")
                 )
-
-    climb(
-        [_uphill(float(centre), float(lattice[0]), float(lattice[-1]), spacing, tolerance) for centre in centres],
-        lambda _model, centre: (centre, spacing, (lattice - centre) / (spacing * spacing)),
-    )
-    means = [kept[1] + 0.5 * spacing * spacing for kept in highest if kept is not None]
-
-    def widened(model: int, log_width: float) -> tuple[float, float, F64Array]:
-        width = float(np.exp(log_width))
-        centre = means[model] - 0.5 * width * width
-        away = lattice - centre
-        return centre, width, np.square(away / width) - away
-
-    narrowest, widest = float(np.log(spacing)), float(np.log(span))
-    climb([_over_range(narrowest, widest, float(np.log(2.0)), tolerance) for _centre in centres], widened)
     return [kept[3] for kept in highest if kept is not None]
 
 
 @_step_scoped
 def fit_hyperparameters(
-    prior: ScaleMixturePrior, starts: Sequence[MixtureHyperparameters], fixed_points: FixedPoints, working_bytes: int, tolerance: float,
+    priors: Sequence[ScaleMixturePrior], starts: Sequence[MixtureHyperparameters], fixed_points: FixedPoints, working_bytes: int, tolerance: float,
     courses: Sequence[Course] = (),
 ) -> list[OuterFit]:
-    """Every model's empirical Bayes at its fixed point, run until its remaining gain on the computed V is within
-    ``tolerance`` nats (Newton-B, never plain EM), as the ascent of one function: V(rho), the
+    """Every model's empirical Bayes, each on its own of ``priors`` (one schema, any lattices), at its fixed point, run until its
+    remaining gain on the computed V is within ``tolerance`` nats (Newton-B, never plain EM), as the ascent of one function: V(rho), the
     Laplace evidence of the weights with its line-integral corrections, with x its inner solve.
     The tolerance is a numerical convergence criterion on that computed V, not a bound on its error
     against the exact evidence (``_line_corrections``).
@@ -5287,7 +5606,7 @@ def fit_hyperparameters(
     """
     count = len(starts)
     courses = courses or [Course() for _model in range(count)]
-    names = [block.name for block in prior.smoothing_blocks]
+    names = [block.name for block in priors[0].smoothing_blocks]
     # The highest V each model has certified, less its error, in units that compare fixed points.
     heights = [-np.inf] * count
     hyperparameters = list(starts)
@@ -5295,15 +5614,15 @@ def fit_hyperparameters(
     if any(point is None for point in points):
         raise FloatingPointError("a starting point has no certified fixed point")
 
-    def solve_state(trial: MixtureHyperparameters, point: FixedPoint) -> tuple[CurvatureCorrection, _State | None]:
-        correction = curvature_correction(prior, trial.coefficients, point.cavity, point.posterior, working_bytes, tolerance)
-        state = _outer_state(prior, trial, point, correction, working_bytes, tolerance)
+    def solve_state(model: int, trial: MixtureHyperparameters, point: FixedPoint) -> tuple[CurvatureCorrection, _State | None]:
+        correction = curvature_correction(priors[model], trial.coefficients, point.cavity, point.posterior, working_bytes, tolerance)
+        state = _outer_state(priors[model], trial, point, correction, working_bytes, tolerance)
         if state is not None and not (np.isfinite(state.value) and np.isfinite(state.error)):
             state = None
         return correction, state
 
     try:
-        solved = [solve_state(start, point) for start, point in zip(hyperparameters, points)]
+        solved = [solve_state(model, start, point) for model, (start, point) in enumerate(zip(hyperparameters, points))]
     except NoResponse as error:
         raise FloatingPointError(f"a starting point's fixed point has no response: {error}") from error
     corrections = [correction for correction, _state in solved]
@@ -5397,7 +5716,7 @@ def fit_hyperparameters(
         that error, so below it no halving can be accepted."""
         if not np.isfinite(gain):
             return np.inf
-        newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
+        newton = _newton_b(priors[model], hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
         slope = float(newton.gradient @ (newton.allowed.T @ segment))
         if slope <= 0.0:
             # No ascent at the state along the segment: a positive gain here is past what the model reads, so the
@@ -5423,7 +5742,7 @@ def fit_hyperparameters(
         step from a state of error 3.75 (its decrement) predicted 4.964 and had no certified value; its half step
         realized 3.684 and was refused on that error, 31 of the fit's minutes in one fixed point and its curvature,
         after which x polished as it does here at once."""
-        newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
+        newton = _newton_b(priors[model], hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
         return _halved_reach(float(newton.gradient @ (newton.allowed.T @ segment)), predicted, fraction)
 
     def refuse_release(model: int, freed: MixtureHyperparameters, promised: float) -> None:
@@ -5485,7 +5804,7 @@ def fit_hyperparameters(
 
     def inner(model: int, step: HyperStep | None, remaining: float, polishes: bool) -> _OuterTrial | None:
         try:
-            newton = _newton_b(prior, hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
+            newton = _newton_b(priors[model], hyperparameters[model].log_smoothing, hyperparameters[model].coefficients, points[model], corrections[model], working_bytes)
         except (FloatingPointError, np.linalg.LinAlgError) as error:
             end_walk(model, step, np.inf, f"no quadratic model of the evidence at x: {error}")
             return None
@@ -5550,10 +5869,10 @@ def fit_hyperparameters(
         if state.tail > 0.0:
             polish_tolerances[model] = min(polish_tolerances[model], theta * state.tail)
         if state.decrement <= theta * state.error:
-            corrections[model] = corrections[model].tightened(theta * min(state.error, step.evidence_error) / prior.coefficient_size)
+            corrections[model] = corrections[model].tightened(theta * min(state.error, step.evidence_error) / priors[model].coefficient_size)
         if state.error > 0.0:
             share = theta * state.error
-            resolved_state = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, share)
+            resolved_state = _outer_state(priors[model], hyperparameters[model], points[model], corrections[model], working_bytes, share)
             if resolved_state is not None:
                 # Re-certified at the same x: x's polish, its contraction and whether it ended below x's resolution
                 # stand (a state that dropped ``at_resolution`` here re-opened its polish at the radius that had just
@@ -5597,7 +5916,7 @@ def fit_hyperparameters(
             held = held | frozenset(int(position) for position in np.flatnonzero(hyperparameters[model].log_smoothing == np.inf))
         try:
             step = hyper_step(
-                prior, hyperparameters[model], points[model].cavity, corrections[model], working_bytes, planned, held_edges=held,
+                priors[model], hyperparameters[model], points[model].cavity, corrections[model], working_bytes, planned, held_edges=held,
                 held_finite=frozenset(refused_edges[model]), release_provisional=True,
             )
         except np.linalg.LinAlgError as error:
@@ -5615,10 +5934,10 @@ def fit_hyperparameters(
         if state is None:
             histories[model].append(np.inf)
             start, trial = hyperparameters[model], step.hyperparameters
-            rise, response = _entering_gain(prior, start, trial, points[model].cavity, corrections[model], working_bytes)
+            rise, response = _entering_gain(priors[model], start, trial, points[model].cavity, corrections[model], working_bytes)
             log(
                 f"eb outer: model {model} trial from a place without V: |x| {np.linalg.norm(start.coefficients):.4g} to {np.linalg.norm(trial.coefficients):.4g}, "
-                f"largest log scale {np.max(log_scale(prior, trial.coefficients)):.4g}, expected of F - P {rise:+.4g} and of the cavities' response {response:+.4g}"
+                f"largest log scale {np.max(log_scale(priors[model], trial.coefficients)):.4g}, expected of F - P {rise:+.4g} and of the cavities' response {response:+.4g}"
             )
             return _OuterTrial(trial, step, np.inf, False, enters=True)
         current = hyperparameters[model]
@@ -5785,7 +6104,7 @@ def fit_hyperparameters(
         which no step could be planned: either way the trial is refused."""
         if point is not None:
             try:
-                return point, *solve_state(trial, point)
+                return point, *solve_state(model, trial, point)
             except NoResponse:
                 pass
         unresolved[model] += 1
@@ -5844,7 +6163,7 @@ def fit_hyperparameters(
                 assert entry.step is not None
                 trial_state = None
                 if trial_point is not None and _enters_lower(
-                    prior, hyperparameters[model], points[model], trial, trial_point, working_bytes, tolerance,
+                    priors[model], hyperparameters[model], points[model], trial, trial_point, working_bytes, tolerance,
                 ):
                     log(f"eb outer: model {model} first step refused: the start stands higher at the trial's weights")
                 else:
@@ -5923,7 +6242,7 @@ def fit_hyperparameters(
                         no_value = True
                         report("no certified value")
                     if trial_state is not None:
-                        gain, resolution = _path_gain(prior, state, trial_state, trial.coefficients - hyperparameters[model].coefficients)
+                        gain, resolution = _path_gain(priors[model], state, trial_state, trial.coefficients - hyperparameters[model].coefficients)
                         if entry.fraction == 1.0:
                             remainders[model] = abs(gain - entry.predicted)
                         rises = _rises(gain, resolution, trial_state, tolerance)
@@ -6144,7 +6463,7 @@ def fit_hyperparameters(
                 previous_state = states[model]
                 inner_gain = np.nan
                 if previous_state is not None and trial_state is not None:
-                    inner_gain, _resolution = _path_gain(prior, previous_state, trial_state, trial.coefficients - hyperparameters[model].coefficients)
+                    inner_gain, _resolution = _path_gain(priors[model], previous_state, trial_state, trial.coefficients - hyperparameters[model].coefficients)
                 # A step from a certified state to one outside every basin (no certified V at the trial), or to one
                 # whose path gain has no value, is refused and shortened as a descent is: V at the trial has no value
                 # to rise by, and the walk out there is blind. On the repository's grouped Gram fixture a polish from a

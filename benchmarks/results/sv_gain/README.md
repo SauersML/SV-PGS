@@ -27,8 +27,8 @@ error 0.06, 14 traits).
   `learned.tsv` are made from the others; the last one says whether what is learned of an SV holds in other ancestries.
 - The columns are explained in `benchmarks/prior_study/sv_gain.py`.
 
-**Again,** from a clean checkout of the commit in `fits.tsv`. `FITS` and `TAGS` are folders of your own. `COHORT` is the cohort `wide`: on
-the main branch `uv run python -m benchmarks.prior_study.cohort wide FOLDER` makes it from the public files, in `FOLDER/wide`.
+**Again,** from a clean checkout of the commit in `fits.tsv`. `COHORT` is the cohort `wide`, `FITS` and `TAGS` are folders of your own.
+*Still missing:* the page `benchmarks/prior_study/README.md` with the commands that make `COHORT` from the public files.
 
 ```
 uv run python -m benchmarks.prior_study.traits --cohort COHORT --seeds 32 --scenarios sv_10 sv_10_often --heritabilities 0.05
