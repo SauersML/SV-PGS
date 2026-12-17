@@ -1,0 +1,22 @@
+first	second	measure	per
+one_density	one_density, without SVs	r2	sv_share
+one_density, SVs misread to r2 0.95	one_density, without SVs	r2	sv_share
+one_density, SVs misread to r2 0.8	one_density, without SVs	r2	sv_share
+one_density, SVs misread to r2 0.5	one_density, without SVs	r2	sv_share
+one_density, SVs misread to r2 0.2	one_density, without SVs	r2	sv_share
+one_density, SV alleles missed to r2 0.8	one_density, without SVs	r2	sv_share
+one_density, SV alleles missed to r2 0.5	one_density, without SVs	r2	sv_share
+one_density, SVs misread to r2 0.95	one_density	r2	sv_share
+one_density, SVs misread to r2 0.8	one_density	r2	sv_share
+one_density, SVs misread to r2 0.5	one_density	r2	sv_share
+one_density, SVs misread to r2 0.2	one_density	r2	sv_share
+one_density, SV alleles missed to r2 0.8	one_density	r2	sv_share
+one_density, SV alleles missed to r2 0.5	one_density	r2	sv_share
+one_density, SVs misread to r2 0.8	one_density, SV alleles missed to r2 0.8	r2	sv_share
+one_density, SVs misread to r2 0.5	one_density, SV alleles missed to r2 0.5	r2	sv_share
+one_density, each SV with a tag of r2 0.5	one_density, each SV with a tag of r2 0	r2	
+one_density, each SV with a tag of r2 0.8	one_density, each SV with a tag of r2 0	r2	
+one_density, each SV with a tag of r2 0.9	one_density, each SV with a tag of r2 0	r2	
+one_density, each SV with a tag of r2 0.95	one_density, each SV with a tag of r2 0	r2	
+one_density, each SV with a tag of r2 0.99	one_density, each SV with a tag of r2 0	r2	
+one_density, each SV with a tag of r2 1	one_density, each SV with a tag of r2 0	r2	
