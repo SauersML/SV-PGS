@@ -35,13 +35,11 @@ from sv_pgs.scale_mixture_ep import (
     _data_value,
     _corrected,
     _ascend_evidence,
-    _best_certified,
     _laplace_corrections,
     _lines,
     _column_log_sums,
     _kernel_terms,
     _moving_line_rows,
-    _log_normal_start,
     _maximize_coefficients,
     _penalized,
     _penalty_matrix,
@@ -617,21 +615,19 @@ def _log_normal_problem(seed: int):
     return prior, Cavity(precision=precision, shift=shift)
 
 
-def test_the_global_log_normal_start_reaches_the_null_models_maximum():
-    prior, cavity = _log_normal_problem(31)
-    view, allowed = _restricted_prior(prior, frozenset({0}))
-    start = _log_normal_start(prior, initial_hyperparameters(prior).coefficients, cavity, _WORKING_BYTES)
-    coefficients, objective = _maximize_coefficients(view, np.zeros(0), allowed.T @ start, cavity, _WORKING_BYTES, 0.0)
-    nodes = prior.log_variance_grid
-    basis = prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
-    brute = -np.inf
+def _best_log_normal(prior, cavity):
+    """x of the log-normal density of most evidence, over a grid of places and widths."""
+    nodes, basis = prior.log_variance_grid, prior.coefficient_map[: prior.grid_size, : prior.pooled_size]
+    best, highest = None, -np.inf
     for centre in np.linspace(prior.kernel_floor, prior.kernel_top, 60):
         for width in np.exp(np.linspace(np.log(nodes[1] - nodes[0]), np.log(prior.kernel_top - prior.kernel_floor), 40)):
             log_density = -0.5 * np.square((nodes - centre) / width)
             candidate = np.zeros(prior.coefficient_size)
             candidate[: prior.pooled_size] = basis.T @ (log_density - log_density.mean())
-            brute = max(brute, _data_value(prior, candidate, cavity, _WORKING_BYTES))
-    assert objective.value >= brute - 1e-6
+            value = _data_value(prior, candidate, cavity, _WORKING_BYTES)
+            if value > highest:
+                best, highest = candidate, value
+    return best
 
 
 @pytest.mark.slow
@@ -639,7 +635,7 @@ def test_the_hyper_steps_evidence_is_at_least_the_exact_infinity_edges():
     prior, cavity = _log_normal_problem(33)
     step = hyper_step(prior, initial_hyperparameters(prior), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     view, allowed = _restricted_prior(prior, frozenset({0}))
-    start = _log_normal_start(prior, initial_hyperparameters(prior).coefficients, cavity, _WORKING_BYTES)
+    start = _best_log_normal(prior, cavity)
     correction = INDEPENDENT_EFFECTS
     edge = _corrected(
         view, np.zeros(0), _evidence(view, np.zeros(0), allowed.T @ start, cavity, correction, _WORKING_BYTES, _EVIDENCE_TOLERANCE), cavity, correction,
@@ -892,20 +888,6 @@ def test_a_square_stack_of_penalties_has_the_determinant_and_slopes_of_the_pivot
     assert determinant == pytest.approx(reference, rel=1e-11)
     np.testing.assert_allclose(slopes, reference_slopes[:-1], rtol=1e-9)
     assert reference_slopes[-1] == 0.0
-
-
-def test_starts_that_find_one_basin_are_corrected_once(monkeypatch):
-    prior, cavity = _problem(variant_count=60, seed=39, node_count=12)
-    hyperparameters = _hyperparameters(prior, 40, log_smoothing=2.0)
-    posterior = INDEPENDENT_EFFECTS
-    nearby = hyperparameters.coefficients + 1e-3 * np.random.default_rng(41).standard_normal(prior.coefficient_size)
-    calls = []
-    corrected = engine._corrected
-    monkeypatch.setattr(engine, "_corrected", lambda *arguments: calls.append(None) or corrected(*arguments))
-    best = _best_certified(
-        prior, hyperparameters.log_smoothing, [hyperparameters.coefficients, nearby], cavity, posterior, _WORKING_BYTES, _EVIDENCE_TOLERANCE
-    )
-    assert best is not None and len(calls) == 1
 
 
 def test_a_trait_with_no_effect_above_the_noise_still_gets_a_lattice_and_a_fit_start():
@@ -2570,7 +2552,7 @@ def test_the_weights_search_ends_where_v_has_two_values_at_one_place(monkeypatch
     monkeypatch.setattr(engine, "_smoothing_bounds", lambda *arguments: [(-2.0, 2.0)] * count)
     monkeypatch.setattr(engine, "_maximize_evidence", lambda *arguments: (here.copy(), start.coefficients, reading(0.0), {}))
     monkeypatch.setattr(engine, "_stationarity", stationarity)
-    monkeypatch.setattr(engine, "_best_certified", lambda *arguments: reading(1.0))
+    monkeypatch.setattr(engine, "_certified_evidence", lambda *arguments: reading(1.0))
     monkeypatch.setattr(engine, "_evidence", lambda *arguments: None)
     monkeypatch.setattr(engine, "_corrected", lambda *arguments: reading(0.0))
     step = hyper_step(prior, start, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
@@ -3132,7 +3114,7 @@ def test_a_nan_trust_radius_ends_the_local_ascent(monkeypatch, search):
         evidence = SimpleNamespace(gradient=np.full(1, np.nan), magnitude=1.0)
         weights, returned = engine._ascend_evidence(
             prior, np.zeros(1), evidence, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES,
-            np.full(1, -np.inf), np.full(1, np.inf), _EVIDENCE_TOLERANCE, start.coefficients,
+            np.full(1, -np.inf), np.full(1, np.inf), _EVIDENCE_TOLERANCE,
         )
         np.testing.assert_array_equal(weights, np.zeros(1))
         assert returned is evidence
@@ -3160,7 +3142,6 @@ def test_a_climb_crosses_a_flat_stretch_and_ends_where_its_trials_fail(monkeypat
     monkeypatch.setattr(engine, "_certified_evidence", trial)
     weights, evidence = engine._ascend_evidence(
         prior, np.zeros(1), at(np.zeros(1)), cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, np.full(1, -1000.0), np.full(1, 1000.0), _EVIDENCE_TOLERANCE,
-        np.zeros(1),
     )
     if certified:
         assert evidence.value > 20.0 - _EVIDENCE_TOLERANCE
@@ -3190,7 +3171,6 @@ def test_the_fits_plan_opens_one_weight_at_a_time(monkeypatch, first_release):
 
     monkeypatch.setattr(engine, "_edge_evidence", edge)
     monkeypatch.setattr(engine, "_ascend_evidence", climb)
-    monkeypatch.setattr(engine, "_best_certified", lambda *arguments, **keywords: None)
     weights, _, evidence, _ = engine._maximize_evidence(
         prior, np.full(count, np.inf), start.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, [(-2.0, 2.0)] * count, _EVIDENCE_TOLERANCE,
         first_release=first_release,
