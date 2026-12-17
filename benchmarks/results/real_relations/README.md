@@ -40,37 +40,9 @@ Mean r2 of the four rarest kinds, .58 to .1 % cases:
 3. **Honest scores:** the slope of the whole score, the sum over the thirty parts, is between .9 and 1.1 for every kind. (`shared_effects` took the mean of the parts' own slopes; that is reported too.) This also tests the repair of the weights that `shared_effects` led to.
 4. **Ours or known:** if the better of `wmt` and `mtag`, without being told the correlations, reaches the mean r2 of `relatives` in the four rarest kinds or comes within 5 % of it, the known way is taken over and named.
 
-## The data first
-
-*Added after MTAG had been read on `share_50`, before any part here was read and before the first fit of this way.*
-
-On `share_50` MTAG was not better than `relatives` for the rarest traits, .056 against .114 at .1 % cases. But told the true correlations it had .238, nearly the ceiling's .253. So the data should be added up
-before anything is shrunk, as MTAG does, and what fails is finding out who is related. That is what finished scores are good at. `data_first` puts the two together:
-
-1. The first round is one fit per trait. The finished scores say how the effects of every two traits correlate, as in [`related_diseases`](../related_diseases).
-2. With these correlations MTAG's weights add up the data of all traits, and each sum is fitted like one trait.
-3. MTAG counts the relatives' own effects in a sum as noise. But they lie in the LD like effects, and a fit takes them for the trait's: on `share_50` the scores come out 1.3 to 1.8 times too large
-   below 5 % cases (slopes .57 to .76). So here a fit gets the sum's chance error alone and the variance of its effects, and its result is multiplied by the regression of the trait's effects on the sum's.
-
-`data_first_told` is the same with the true correlations.
-
-Guesses for the mean r2 of the four rarest kinds:
-
-| | `relatives` | `data_first` | `data_first_told` | `told` |
-|---|---|---|---|---|
-| `share_50` | .121 (known) | .19 | .24 | .254 (known) |
-| real relations | .07 | .09 | .14 | .17 |
-
-**Bar.** The second round of fits is worth its time if all of these hold:
-
-1. The four rarest kinds have at least 1.25 times the mean r2 of `relatives`, in `share_50` and here.
-2. In `share_0` and here no kind of trait loses more than .001 of r2 against `nothing`.
-3. The slope of the whole score is between .9 and 1.1 for every kind, in all three.
-
 ## Again
 
     python -m benchmarks.prior_study.real_relations table --downloads FOLDER
     python -m benchmarks.prior_study.real_relations part --cohort COHORT --parts PARTS --seeds 0 1 2
     python -m benchmarks.prior_study.real_relations known --cohort COHORT --parts PARTS --seeds 0 1 2
-    python -m benchmarks.prior_study.real_relations data_first --cohort COHORT --parts PARTS --seeds 0 1 2
     python -m benchmarks.prior_study.real_relations join --parts PARTS --out fits.tsv

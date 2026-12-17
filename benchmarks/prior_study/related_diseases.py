@@ -372,8 +372,8 @@ def joined(folder: Path, name: str, related: np.ndarray, kinds: list[tuple[str, 
            further: Callable[[list[dict[str, np.ndarray]]], dict[str, np.ndarray]] = lambda _parts: {}) -> list[dict[str, object]]:
     """The rows of one scenario in every part: each disease by itself (``nothing``), ``told``, and the finished effects added up with weights
     from all parts (``relatives``), from this one alone (``relatives_part``) and with the new traits of the second round among them (``pooled``). ``further`` gives other arms' weights
-    from all parts, and the folders ``known`` and ``data_first`` have the finished scores of other arms."""
-    first, second, others_scores, rows = parts_of(folder, name), parts_of(folder / "again", name), [parts_of(folder / way, name) for way in ("known", "data_first")], []
+    from all parts, and the folder ``known`` has the finished scores of other arms."""
+    first, second, known_ways, rows = parts_of(folder, name), parts_of(folder / "again", name), parts_of(folder / "known", name), []
     if not first:
         return rows
     weights = {}
@@ -401,9 +401,8 @@ def joined(folder: Path, name: str, related: np.ndarray, kinds: list[tuple[str, 
             rows += added("pooled", seed, second[seed], weights["pooled"])
         for arm, weight in others_weights.items():
             rows += added(arm, seed, values, weight)
-        for way in others_scores:
-            for arm in [key.removesuffix("_scores") for key in way.get(seed, {}) if key.endswith("_scores")]:
-                rows += rows_of(kinds, name, seed, arm, np.diag(way[seed][f"{arm}_scores"]), np.diag(way[seed][f"{arm}_truth"]), values["genetic"], commit)
+        for arm in [key.removesuffix("_scores") for key in known_ways.get(seed, {}) if key.endswith("_scores")]:
+            rows += rows_of(kinds, name, seed, arm, np.diag(known_ways[seed][f"{arm}_scores"]), np.diag(known_ways[seed][f"{arm}_truth"]), values["genetic"], commit)
     return rows
 
 

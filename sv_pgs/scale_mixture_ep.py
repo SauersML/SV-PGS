@@ -5086,7 +5086,8 @@ def fit_hyperparameters(
       After a refused joint trial they polish x at rho_k until a step halves to double precision, and the state is
       planned once more; where ``hyper_step`` finds no certified maximum (a saddle), one accepted inner step leads to
       a new plan.
-    A model is certified when its state is inside a basin, the predicted gain plus the weights' remaining stationarity
+    A model is certified when its state is inside a basin and was polished, or has no weight at infinity left to release
+    (a plan from any other state holds those weights), the predicted gain plus the weights' remaining stationarity
     gain and the prediction's measured error (the model's realized remainder at its last whole joint trial and both
     values' own errors) is at most ``tolerance``, and the joint trial then moves q's mean by at most 1 / K in q's
     posterior metric, KL(q || q') <= 1 / (2K) nats (the certificate includes the prediction change; in
@@ -5418,6 +5419,13 @@ def fit_hyperparameters(
         predicted = step.evidence - state.value
         return state, step, predicted, _remaining_gain(predicted, fixed, state, step, tolerance)
 
+    def asked(model: int) -> bool:
+        """Whether this state's plan was free to release every weight at infinity, but for those whose release was taken
+        back: only a polished state's plan is (``plan``)."""
+        state = states[model]
+        infinite = {int(position) for position in np.flatnonzero(hyperparameters[model].log_smoothing == np.inf)}
+        return (state is not None and state.polished) or infinite <= frozenset().union(*refused_releases[model])
+
     def plan(model: int) -> _OuterTrial | None:
         state = states[model]
         planned = weight_tolerances[model]
@@ -5544,6 +5552,11 @@ def fit_hyperparameters(
             # at 1/128) 51 of 60 such trials were refused, against 6 of 64 from unpolished states whose prediction
             # cleared the state's error. A state whose polish already ended below x's resolution is not asked again.
             log(f"eb outer: model {model} polishes before its trial: predicted {predicted:.4g} + remainder {remainders[model]:.3g} within the state's error {state.error:.3g}")
+            return inner(model, step, remaining, True)
+        if remaining <= tolerance and not asked(model):
+            # Nothing is left to gain with the weights at infinity held there, and no plan from here was free to move
+            # them: x is polished, and the polished state's plan asks them. An annotated search begins where the
+            # search before it ended, so without this its first plan certified the fit with every annotation unseen.
             return inner(model, step, remaining, True)
         entry = _OuterTrial(step.hyperparameters, step, remaining, remaining <= tolerance, predicted=predicted, weights_tolerance=planned)
         if not released or entry.certifying:
@@ -5780,6 +5793,9 @@ def fit_hyperparameters(
                             progressed(model)
                             continue
                         measured = _remaining_gain(entry.predicted, remainders[model] + unjudged[model], state, entry.step, tolerance)
+                        if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance and not asked(model):
+                            pending[model] = inner(model, entry.step, float(measured), True)
+                            continue
                         if entry.fraction == 1.0 and not entry.certifying and measured <= tolerance:
                             # The plan could not certify only because the model's remainder was unmeasured, and this whole
                             # trial measured it: with it the certificate holds at the state (the predicted gain, the
