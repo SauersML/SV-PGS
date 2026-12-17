@@ -9,7 +9,6 @@ from __future__ import annotations
 from typing import Callable, Generator
 
 import numpy as np
-from scipy.interpolate import PchipInterpolator
 from scipy.special import ndtr, ndtri
 
 from sv_pgs._typing import F64Array
@@ -24,7 +23,6 @@ the integral is of the order exp(-pi^2 / step), and sharing a record between two
 HERITABILITY_MEDIAN_ODDS = 0.1
 """The median of h / (1 - h) under the prior on a trait's heritability h (``heritability_prior``). An even prior on h has nine tenths of its mass
 above .1 and lost more in simulated yes/no traits with few cases."""
-
 
 
 def heritability_prior(log_odds: float) -> float:
@@ -83,12 +81,12 @@ def size_prior(prior: ScaleMixturePrior, coefficients: F64Array, own: OwnPlaces 
     while 0.5 * (odds[-1] - middle) < -reach:
         places.append(places[-1] + 1.0)
         odds.append(log_odds(places[-1]))
-    curve = PchipInterpolator(places, odds, extrapolate=False)
-    slope = curve.derivative()
+    slopes, beyond = np.log(np.gradient(odds, places)), np.subtract(odds, places)
 
     def log_density(place: float) -> float:
-        rises = float(slope(place)) if places[0] < place < places[-1] else 0.0
-        return float(np.log(rises) - 0.5 * np.square(0.5 * (curve(place) - middle))) if rises > 0.0 else -np.inf
+        # Past the ends, where next to nothing is, the odds go on as the factor does.
+        spread = 0.5 * (place + np.interp(place, places, beyond) - middle)
+        return float(np.interp(place, places, slopes) - 0.5 * spread * spread)
 
     return log_density
 
