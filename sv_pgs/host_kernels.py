@@ -607,15 +607,14 @@ def _complement(values, root, models, covariates, factors, before, after, rows, 
 
 
 @compiled(parallel=True, nogil=True)
-def _promoted(matrix, values, sizes, transposed, rows, span, out, magnitude):
-    """``promoted_product``: each task's rows of the result, a cache-sized block of the matrix at a time; ``magnitude`` without rows is not formed."""
+def _promoted(matrix, values, transposed, rows, span, out):
+    """``promoted_product``: each task's rows of the result, a cache-sized block of the matrix at a time."""
     depth, columns = values.shape
     for task in numba.prange(-(-out.shape[0] // rows)):
         first = np.int64(task) * rows
         last = min(out.shape[0], first + rows)
         height = last - first
         total, part, held = np.zeros((height, columns)), np.empty((height, columns)), np.empty(height * span)
-        absolute = np.zeros((height if magnitude.shape[0] else 0, columns))
         for start in range(0, depth, span):
             stop = min(depth, start + span)
             if transposed:
@@ -631,17 +630,7 @@ def _promoted(matrix, values, sizes, transposed, rows, span, out, magnitude):
                         along[i, j] = matrix[first + i, start + j]
                 np.dot(along, values[start:stop], part)
             total += part
-            if absolute.shape[0]:
-                for t in range(height * (stop - start)):
-                    held[t] = abs(held[t])
-                if transposed:
-                    np.dot(across.T, sizes[start:stop], part)
-                else:
-                    np.dot(along, sizes[start:stop], part)
-                absolute += part
         out[first:last] = total
-        if absolute.shape[0]:
-            magnitude[first:last] = absolute
 
 
 @compiled(nogil=True)
@@ -737,18 +726,16 @@ def complement(
     return out
 
 
-def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool = False, absolute: bool = False) -> Any:
-    """matrix values in float64 for a stored float32 matrix and ``values`` [., K], or matrix' values where ``transposed``; with ``absolute``
-    also |matrix| |values|."""
+def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool = False) -> NDArray[np.float64]:
+    """matrix values in float64 for a stored float32 matrix and ``values`` [., K], or matrix' values where ``transposed``."""
     matrix, values = np.asarray(matrix), np.ascontiguousarray(values, dtype=np.float64)
     depth, height = matrix.shape if transposed else matrix.shape[::-1]
     if values.ndim != 2 or values.shape[0] != depth:
         raise ValueError(f"the operand must be [{depth}, K]")
     out, side = np.empty((height, values.shape[1])), _block_side()
-    magnitude = np.empty((height if absolute else 0, values.shape[1]))
     with workers_for(matrix.size * values.shape[1]):
-        _launch_blas(_promoted, matrix, values, np.abs(values), transposed, _task_rows(height, side), side, out, magnitude)
-    return (out, magnitude) if absolute else out
+        _launch_blas(_promoted, matrix, values, transposed, _task_rows(height, side), side, out)
+    return out
 
 
 def solve_lower(lower: NDArray[np.float32], values: NDArray[np.float64], transposed: bool = False) -> None:

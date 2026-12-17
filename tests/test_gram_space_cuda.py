@@ -1,9 +1,4 @@
-"""``gram_space`` on a CUDA device: the band's sweep (``device_sweep``'s panel kernel on the band's panels) and its
-products agree with the host's, and its reads stay within the device ledger's budget.
-
-The sweep's two sides differ only in summation order: each member's field is s_g less a product over the band
-(<= band width terms, float64), and its node sums run over the lattice (``dense_sweep.sweep``'s own terms), so each
-coordinate agrees to a small multiple of the band's summation rounding, carried through the sweeps it takes."""
+"""``gram_space`` on a CUDA device: the band's products agree with the exact ones, and its reads stay within the device ledger's budget."""
 from __future__ import annotations
 
 import numpy as np
@@ -12,47 +7,10 @@ import pytest
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.memory_broker import device_pool, memory_scope, transient_device_arrays
 from tests.budgets import cuda_budget
-from tests.test_gram_space import _band, _banded_design, _prior_arrays
+from tests.test_gram_space import _band, _banded_design, band_product
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
-
-_EPSILON = float(np.finfo(np.float64).eps)
-
-
-def _traits_band(generator: np.random.Generator, widths: list[int], working_bytes: int):
-    design = _banded_design(generator, widths, 40)
-    outcome = design @ (generator.normal(size=design.shape[1]) * 0.3) + generator.normal(size=design.shape[0])
-    return _band(design, outcome, widths, working_bytes), design
-
-
-def test_device_band_sweep_is_the_host_band_sweep() -> None:
-    generator = np.random.default_rng(11)
-    # Blocks wider than a panel (32), so a block takes several panels and a tie shares one.
-    widths = [70, 45, 90]
-    band, _design = _traits_band(generator, widths, 1 << 22)
-    count = band.group_count
-    groups = np.concatenate([np.arange(count), [3, 3]])
-    signs = np.concatenate([np.ones(count), [1.0, -1.0]])
-    grid, log_density, scales = _prior_arrays(generator, groups.shape[0])
-    block_of_group = np.searchsorted(band.starts, groups, side="right") - 1
-    member_blocks = tuple(generator.permutation(np.flatnonzero(block_of_group == b)) for b in range(len(widths)))
-    class_index = np.zeros(groups.shape[0], dtype=np.int64)
-    states = {side: [np.zeros(groups.shape[0]) for _ in range(5)] for side in ("host", "device")}
-    for _sweep in range(3):
-        results = {}
-        for side, xp in (("host", np), ("device", cupy)):
-            state = states[side]
-            results[side] = band.sweep(
-                xp, member_blocks=member_blocks, group=groups, sign=signs, class_index=class_index, log_density=log_density, scales=scales,
-                grid=grid, noise=0.9, mean=state[0], variance=state[1], shift=state[2], third=state[3], fourth=state[4],
-            )
-        bound = 256 * band.band_width * _EPSILON
-        scale = max(float(np.max(np.abs(states["host"][0]))), 1.0)
-        np.testing.assert_allclose(states["device"][0], states["host"][0], rtol=0, atol=bound * scale)
-        np.testing.assert_allclose(states["device"][1], states["host"][1], rtol=bound)
-        np.testing.assert_allclose(results["device"].residual_square, results["host"].residual_square, rtol=0, atol=bound * results["host"].residual_size)
-        np.testing.assert_allclose(results["device"].divergence, results["host"].divergence, rtol=bound)
 
 
 class _ReservedPeak(cupy.cuda.memory_hook.MemoryHook if cupy is not None else object):
@@ -68,7 +26,7 @@ class _ReservedPeak(cupy.cuda.memory_hook.MemoryHook if cupy is not None else ob
 
 
 def _capped_product(generator_seed: int, device_bytes: int | None, keep: bool = True):
-    """Two device reads of the band (``GramBand.product``, the second able to read the blocks the first left cached)
+    """Two device reads of the band (``band_product``, the second able to read the blocks the first left cached)
     inside a scope of ``device_bytes`` beyond what the pool holds at its start (None: the device's own), its Gram blocks
     cached where ``keep``; returns (the product, the exact one, the ledger's peak, the pool's reserved peak, the pool at
     the start, the blocks the ledger did not keep)."""
@@ -92,12 +50,14 @@ def _capped_product(generator_seed: int, device_bytes: int | None, keep: bool = 
 
         broker.admit = counted
         # Blocks wide enough that the device's page rounding of each reservation (2 MiB) is small beside them.
-        band, design = _traits_band(generator, [3000, 4000, 3500], 1 << 30)
+        widths = [3000, 4000, 3500]
+        design = _banded_design(generator, widths, 40)
+        band = _band(design, widths, 1 << 30)
         if not keep:
             band._keep = lambda *_arguments, **_keywords: None
         right = generator.normal(size=(band.group_count, 3))
         for _read in range(2):
-            solution = cupy.asnumpy(band.product(cupy.asarray(right), cupy))
+            solution = cupy.asnumpy(band_product(band, cupy.asarray(right), cupy))
         peak = broker.peak(device_pool(0))
         band.release()
     return solution, design.T @ (design @ right), peak, hook.peak, start, dropped.count("a cached Stage 0 Gram block")

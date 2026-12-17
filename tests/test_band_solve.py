@@ -31,7 +31,7 @@ def test_the_form_is_the_dense_one_however_much_ld_the_band_leaves_out(samples: 
     for column in range(1, count):
         design[:, column] = 0.95 * design[:, column - 1] + np.sqrt(1.0 - 0.95**2) * design[:, column]
     gram, noise = design.T @ design, 1.0 - share
-    band = _band(design, np.zeros(samples), [width] * blocks, 1 << 20)
+    band = _band(design, [width] * blocks, 1 << 20)
     precision = count / share * np.exp(generator.normal(size=count))
     omega = np.diagonal(gram) / noise
     pairs = (np.arange(wider) * 7 * width // 4)[:, None] + np.arange(2)
@@ -92,12 +92,12 @@ def test_the_factor_solves_a_block_without_columns() -> None:
     """The second pass over a new block has none left where the columns add no direction to the blocks before."""
     design = np.eye(9, 6)
     design[:3, 3:] = 0.2
-    band = _band(design, np.zeros(9), [3, 3], 1 << 20)
+    band = _band(design, [3, 3], 1 << 20)
     assert BandFactor(band, np.full(6, 2.0), np.full(6, 0.5)).solve(np.zeros((6, 0))).shape == (6, 0)
 
 
 def test_a_diagonal_that_is_not_positive_has_no_factor() -> None:
-    band = _band(np.eye(9, 3), np.zeros(9), [3], 1 << 20)
+    band = _band(np.eye(9, 3), [3], 1 << 20)
     for bad in (np.nan, -1.0):
         with pytest.raises(np.linalg.LinAlgError):
             BandFactor(band, np.array([1.0, bad, 1.0]), np.full(3, 0.5))
