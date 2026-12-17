@@ -53,7 +53,7 @@ def _host_steps(letter: str) -> tuple[Callable, Callable, Callable]:
 
     @numba.njit(parallel=True, nogil=True)
     def form(directions, roots, out):
-        size, records = np.array([out.shape[1]], dtype=np.int32), np.array([directions.shape[1]], dtype=np.int32)
+        size, records = np.full(1, out.shape[1], np.int32), np.full(1, directions.shape[1], np.int32)  # Numba fails on two np.array([...]) in one function
         one, zero = np.ones(1, dtype=out.dtype), np.zeros(1, dtype=out.dtype)
         for block in numba.prange(out.shape[0]):
             given, target = directions[block % directions.shape[0]], out[block]
@@ -69,7 +69,7 @@ def _host_steps(letter: str) -> tuple[Callable, Callable, Callable]:
 
     @numba.njit(parallel=True, nogil=True)
     def factor(matrices, out):
-        size = np.array([out.shape[1]], dtype=np.int32)
+        size = np.full(1, out.shape[1], np.int32)
         failed = 0
         for block in numba.prange(out.shape[0]):
             target, info = out[block], np.zeros(1, dtype=np.int32)
@@ -80,7 +80,7 @@ def _host_steps(letter: str) -> tuple[Callable, Callable, Callable]:
 
     @numba.njit(parallel=True, nogil=True)
     def solve(factors, right, out):
-        size, columns = np.array([out.shape[2]], dtype=np.int32), np.array([out.shape[1]], dtype=np.int32)
+        size, columns = np.full(1, out.shape[2], np.int32), np.full(1, out.shape[1], np.int32)
         failed = 0
         for block in numba.prange(out.shape[0]):
             target, held, info = out[block], factors[block], np.zeros(1, dtype=np.int32)
@@ -132,7 +132,8 @@ class _Host:
 
 
 class _Card:
-    """The steps on the first CUDA card, with the numbers already there."""
+    """The steps on the first CUDA card, with the numbers already there. The solves go one block after the other in both
+    ways: CuPy's triangular solve takes one matrix."""
 
     def __init__(self, xp: Any, dtype: Any, batched: bool) -> None:
         self.xp, self.dtype, self.batched, self.way = xp, dtype, batched, "batched" if batched else "one after the other"
@@ -165,13 +166,9 @@ class _Card:
     def solve(self, columns: int) -> None:
         from cupyx.scipy.linalg import solve_triangular
 
-        if self.batched:
-            half = solve_triangular(self.factors, self.right[:, :, :columns], lower=True)
-            self.solved = solve_triangular(self.factors, half, lower=True, trans=1)
-        else:
-            # A factor is row-major: its transpose is the column-major triangle the card takes without a copy.
-            halves = (solve_triangular(factor.T, right[:, :columns], trans=1) for factor, right in zip(self.factors, self.right))
-            self.solved = [solve_triangular(factor.T, half) for factor, half in zip(self.factors, halves)]
+        # A factor is row-major: its transpose is the column-major triangle the card takes without a copy.
+        halves = (solve_triangular(factor.T, right[:, :columns], trans=1) for factor, right in zip(self.factors, self.right))
+        self.solved = [solve_triangular(factor.T, half) for factor, half in zip(self.factors, halves)]
 
     def wait(self) -> None:
         self.xp.cuda.get_current_stream().synchronize()
