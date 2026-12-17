@@ -17,10 +17,11 @@ times after a first round that isn't counted, and the sides take turns.
 The card is used only if it is at least three times faster than the processors over all steps together, at size 1,000 in float64. Below that the code
 stays simpler without it.
 
-*Added on 16 December 2026 at 19:19, with the processors' times known and no card's:* the rule didn't say how many processors. It means 16 cores, one of
-them left free, because a fit on a card is also judged against a machine with 16 cores ([`card_fits`](../card_fits)). This choice decides something. For 500
-matrices the steps took 3.24 s on 15 processors of an EPYC 9534 and 1.27 s on 63 (sums of the steps' medians over three rounds), so three times faster is
-1.08 s or 0.42 s. Forming the 500 matrices takes a V100 0.57 s at its peak rate, so against 64 cores the answer would be no without a measurement.
+*Added on 16 December 2026, with the processors' times known and no card's:* the rule didn't say how many processors. At 19:19 it was set to 16 cores, and at
+19:25 to equal cost, as in [`card_fits`](../card_fits): a machine with a V100 costs as much an hour as 36 cores. For 500 matrices the steps took 3.24 s on 15
+processors of an EPYC 9534 and 1.27 s on 63 (sums of the steps' medians over three rounds), so 36 should take between 1.4 and 2.2 s and are measured
+too. The card then needs a third of that. At its peak rate a V100 takes 0.61 s for the same arithmetic, 0.57 s of it for forming the matrices.
+If a third of the 36 processors' time is less, the answer is no without a card.
 
 ## What was expected
 
