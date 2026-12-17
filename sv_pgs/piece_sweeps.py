@@ -425,7 +425,7 @@ class Part:
     """Some models between two sweeps, on the first axis of every array: ``masks`` W^1/2 and ``residuals`` W^1/2 (z - X m - C g) [M, n], a model's ``columns`` of
     the covariates, its C, and ``factors`` F [k, k] with F F' = (C'W C)^+, each member's prior ``classes`` [M, members], ``log_density`` and ``grid`` [M, classes, nodes], of which the first ``node_counts`` are a model's own, ``log_scale`` and
     ``squares`` ||x_j||^2 [M, members], the laws ``held`` [M, quantity, members], and how many members of a piece go ``together`` [M, pieces]. The members are in
-    the order of their ``pieces``, one ``Pieces`` a model."""
+    the order of their ``pieces``, one ``Pieces`` a model. A tuple has one entry a model (``_joined``)."""
 
     pieces: tuple[Pieces, ...]
     masks: np.ndarray

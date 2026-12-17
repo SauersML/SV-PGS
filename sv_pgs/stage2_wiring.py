@@ -790,7 +790,9 @@ def model_groups(targets: F64Array, training: BoolArray, trait_types: Sequence[T
     order of their first models: the models of one trait type, whatever their people and covariates.
     A model's likelihood has a weight for every row, zero for one that doesn't count for it. A row without a target
     (NaN) only doesn't count: the model's group may train on it. One with a target that the model doesn't train on is held out:
-    nothing of it is read for the model, so no model of its group trains on it."""
+    nothing of it is read for the model, so no model of its group trains on it.
+    The people of a group are the rows that none of its models holds out. So a model has the same bits alone and beside others where the request holds out the
+    same rows from all models of a fold, also from those for which such a row has no target."""
     kinds: dict[TraitType, list[tuple[list[int], BoolArray, BoolArray]]] = {}
     for model, trait_type in enumerate(trait_types):
         trained = np.array(training[:, model], dtype=bool)

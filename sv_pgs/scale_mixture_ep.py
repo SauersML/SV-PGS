@@ -731,8 +731,6 @@ def over_more_records(prior: ScaleMixturePrior, places: I64Array, kinds: I64Arra
     """``prior`` over the records of a group of traits, its own at ``places`` among them, each with a class label (``kinds``) and an offset. The data say
     nothing about the trait's effect of another record: its normalizer is 0 and its posterior the prior, whatever that is, so it has no part in what is learned.
     It has no annotation, and the class its label has here, or the first where none of the trait's own records has that label."""
-    if places.shape[0] == kinds.shape[0]:
-        return prior
     class_of = np.zeros(int(kinds.max()) + 1, dtype=np.int64)
     class_of[kinds[places]] = prior.class_index
     class_index, design = class_of[kinds], np.zeros((kinds.shape[0], prior.scale_design.shape[1]))

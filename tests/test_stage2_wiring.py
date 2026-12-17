@@ -445,6 +445,30 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
             np.testing.assert_array_equal(expected.alpha != 0.0, chosen[model])
 
 
+def test_a_trait_s_prior_is_in_the_scale_of_the_group_also_where_all_its_records_vary_among_its_people(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The prior variance of an effect in the group's scale is the one in the trait's own times the squared ratio of the two scales."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    codes, generator, seen = store.read_codes(0, store.n_variants).astype(np.float64), np.random.default_rng(6), []
+    varying = np.ptp(codes, axis=1) > 0
+    counted = generator.random(store.n_samples) < 0.6
+    for record in np.flatnonzero(varying & (np.ptp(codes[:, counted], axis=1) == 0)):
+        counted[np.flatnonzero(codes[record] != codes[record, np.flatnonzero(counted)[0]])[0]] = True
+
+    def watched(**arguments):
+        seen.append((arguments["prior"], arguments["own"][1]))
+        raise MemoryError("seen (stub)")
+
+    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", watched)
+    _fit(store, covariate, np.where(counted, trait, np.nan)[:, None], counted[:, None], tmp_path / "work", 5)
+    (prior, own), = seen
+    assert prior.log_variance_offset.shape == own.log_variance_offset.shape == (np.count_nonzero(varying),)
+    wide, narrow = (np.std(values[varying], axis=1) for values in (codes, codes[:, counted]))
+    assert np.max(np.abs(np.log(wide / narrow))) > 0.05
+    np.testing.assert_allclose(prior.log_variance_offset - own.log_variance_offset, 2.0 * np.log(wide / narrow), atol=1e-9)
+    np.testing.assert_array_equal(prior.scale_design, own.scale_design)
+    np.testing.assert_array_equal(prior.class_index, own.class_index)
+
+
 def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:
     codes = SimpleNamespace(nbytes=3 << 30)
     assert stage2_wiring._share(cpu_budget(4 << 30), codes, 0) == 1 << 29
