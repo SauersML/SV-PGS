@@ -11,6 +11,9 @@ traits take the shares given in turn. ``apart`` is how far the trait's scores in
 (FIRST, 1), if that was run before, as a share of their spread. ``sweeps`` times one mean-field sweep of
 so many models over made-up codes on the host, all cores: a row for each number of models, with the median seconds of five
 sweeps after the one that forms the panels' Grams.
+
+r2, slope and ``apart`` are about the scores beyond the covariates. What the scores say about the difference between two populations the data
+hardly tell, because the covariates explain it as well.
 """
 from __future__ import annotations
 
@@ -28,8 +31,8 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks import profile_log
-from benchmarks.compare_commits import REPOSITORY, Unfinished, git, measured
-from benchmarks.contest import processor
+from benchmarks.compare_commits import REPOSITORY, Unfinished, beyond, git, measured, score_beyond
+from benchmarks.contest import processor, slope_of_the_log_odds
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
 from benchmarks.summarize import FITS, table_text
 
@@ -105,11 +108,26 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
     }))
 
 
+def accuracy(work: Path, trait: int, scores: np.ndarray, alone: np.ndarray | None) -> dict[str, float | None]:
+    """How good a trait's scores in the new people are, and how far from those of its fit ``alone``, all beyond the covariates."""
+    people, table = np.load(work / "people.npz"), np.load(work / "many.npz")
+    new = ~people["training"]
+    covariates = people["covariates"][new]
+    score, truth = score_beyond(covariates, scores), beyond(covariates, table["genetic"][new, trait])
+    square, along = float(score @ score), float(score @ truth)
+    found = {"r2": along * abs(along) / (square * float(truth @ truth)) if square else 0.0,
+             "slope": slope_of_the_log_odds(covariates, score, table["labels"][new, trait]) if square else None}
+    if alone is not None:
+        other = score_beyond(covariates, alone)
+        found["apart"] = float(np.linalg.norm(score - other) / np.linalg.norm(other))
+    return found
+
+
 def fits(work: Path, first: int, count: int, shares: Sequence[float], minutes: float) -> None:
     """A row for each trait of one job, also where it failed or its time was over."""
     commit, folder = git("rev-parse", "HEAD"), work / f"fits_{first}_{count}"
     folder.mkdir()
-    table, training, cores = np.load(work / "many.npz"), np.load(work / "people.npz")["training"], len(os.sched_getaffinity(0))
+    cases, training, cores = np.load(work / "many.npz")["cases"], np.load(work / "people.npz")["training"], len(os.sched_getaffinity(0))
     job: dict[str, object] = {
         "heritability": HERITABILITY, "trained": "all", "people": int(training.sum()), "records": np.load(work / "codes.npy", mmap_mode="r").shape[0],
         "variants": "all", "method": "alone" if count == 1 else f"{count} at once", "scored": "all", "cores": cores, "commit": commit, "python": platform.python_version(),
@@ -128,17 +146,13 @@ def fits(work: Path, first: int, count: int, shares: Sequence[float], minutes: f
     done, rows = (folder / "found.json").exists(), []
     found, scores = (json.loads((folder / "found.json").read_text()), np.load(folder / "scores.npy")) if done else ({}, None)
     for number in range(count):
-        trait, truth = first + number, table["genetic"][~training, first + number]
-        row = job | {"scenario": f"yes/no, {table['cases'][trait]:.0%} cases" + (f", {missing_share(trait, shares):.0%} missing" if any(shares) else ""), "seed": trait}
+        trait = first + number
+        row = job | {"scenario": f"yes/no, {cases[trait]:.0%} cases" + (f", {missing_share(trait, shares):.0%} missing" if any(shares) else ""), "seed": trait}
         if done:
             row |= {"converged": found["converged"][number], "issues": found["issues"][number]}
         if done and found["converged"][number] != "failed":
-            score, truth, alone = scores[:, number] - scores[:, number].mean(), truth - truth.mean(), work / f"fits_{trait}_1" / "scores.npy"
-            along, square = float(score @ truth), float(score @ score)
-            row |= {"r2": along**2 / (square * float(truth @ truth)) if square else 0.0, "slope": along / square if square else None}
-            if count > 1 and alone.exists():
-                other = np.load(alone)[:, 0]
-                row["apart"] = float(np.sqrt(np.mean((score - other + other.mean()) ** 2)) / other.std())
+            alone = work / f"fits_{trait}_1" / "scores.npy"
+            row |= accuracy(work, trait, scores[:, number], np.load(alone)[:, 0] if count > 1 and alone.exists() else None)
         rows.append(row)
     print(table_text((*FITS, *OWN), rows), end="", flush=True)
 

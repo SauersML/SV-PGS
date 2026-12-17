@@ -1,6 +1,8 @@
 # Are many yes/no traits of the same people as good when fitted at once, and how much cheaper?
 
-*The first fits are running. Everything on this page was written before any of them was read.*
+*The first fits are running. This page was written before any of them was read, except for how r2, slope and `apart` are measured: after the first
+lone fits, that was changed to the scores beyond the covariates, as everywhere else in these results. Before, two populations' difference, about which
+the data say little, counted too. The rows made before are measured again from their saved scores.*
 
 **Question.** A biobank has the same people's genotypes for hundreds of diseases. Fitted one after another, each disease reads all genotypes again
 and again for itself. As one job, each still has its own fit, with its own weights and its own missing people, but the fits wait for each other before
@@ -13,7 +15,7 @@ people.
 
 ## How it will be judged
 
-1. Each trait's scores differ from those of its fit alone by at most 1/8 of their spread (`apart`, root mean square over the new people).
+1. Each trait's scores differ from those of its fit alone by at most 1/8 of their spread (`apart`, root mean square over the new people, both beyond the covariates).
 2. r2 is not lower by more than .001 on average over the eight traits.
 3. One failed trait stops no other and is named as failed.
 4. The cost is `core_hours_a_trait`. Fits are compared only on the same processor and the same commit.
