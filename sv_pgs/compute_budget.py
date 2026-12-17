@@ -15,6 +15,7 @@ import importlib.util
 import os
 import re
 import resource
+import sys
 import tempfile
 from dataclasses import dataclass
 from functools import cache
@@ -217,8 +218,9 @@ def exposed_device_count() -> int:
     return sum(re.fullmatch(r"nvidia\d+", path.name) is not None for path in Path("/dev").glob("nvidia*"))
 
 
-def detect_compute_budget() -> ComputeBudget:
-    """This process's budget as it stands: every CUDA device CuPy can compute on that has room for a fit, else the host's processors."""
+def detect_compute_budget(command: bool = False) -> ComputeBudget:
+    """This process's budget as it stands: every CUDA device CuPy can compute on that has room for a fit, else the host's processors. Where only the first has
+    none, a process that is nothing but a ``command``, which has done nothing yet, begins again and sees the others alone."""
     from sv_pgs.memory_broker import DEVICE_PIECE_BYTES  # it imports this module
 
     cupy = _try_import_cupy()
@@ -239,8 +241,12 @@ def detect_compute_budget() -> ComputeBudget:
     asked_for = "CUDA_VISIBLE_DEVICES" in os.environ
     if cards and cards[0][0] != 0:
         # What a fit keeps on one card is on CuPy's current one, the first. Among cards asked for, CuPy's numbers are not the user's.
-        others = "" if asked_for else f": CUDA_VISIBLE_DEVICES={','.join(str(card[0]) for card in cards)} leaves it out"
-        in_the_way.append(f"a fit cannot do without the first of its cards{others}")
+        others = ",".join(str(card[0]) for card in cards)
+        if command and not asked_for:
+            log(f"{'; '.join(in_the_way)}. The command begins again without it, with CUDA_VISIBLE_DEVICES={others}")
+            os.environ["CUDA_VISIBLE_DEVICES"] = others
+            os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
+        in_the_way.append(f"a fit cannot do without the first of its cards{'' if asked_for else f': CUDA_VISIBLE_DEVICES={others} leaves it out'}")
         cards = []
     if in_the_way:
         why = f"{len(cards)} of {exposed} graphics cards can be used: {'; '.join(in_the_way)}"
