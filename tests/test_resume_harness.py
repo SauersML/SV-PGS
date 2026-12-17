@@ -84,7 +84,7 @@ def _assert_same(actual: dict[str, object], expected: dict[str, object]) -> None
 STOPS = [
     ("samples", "kinship_folds", 0, False),
     ("store", "_convert_chromosome", 1, True),
-    ("phenotypes", "prepare_sample_table", 1, False),
+    ("phenotypes", "prepare_sample_table", 1, True),
     ("cohort", "development_calibration", 0, False),
     ("measurement", "bindings.group_measurement_model", 1, False),
     ("direct_sv", "_direct_chromosome", 1, True),
