@@ -1,10 +1,12 @@
 """Host kernels: scheduling preserves results and the caller's mask; code products equal exact integer arithmetic."""
+import os
 import threading
 from fractions import Fraction
 
 import numba
 import numpy as np
 import pytest
+from scipy.linalg import lapack
 
 from sv_pgs import host_kernels
 from sv_pgs.host_kernels import HostCodes, row_kernel
@@ -38,6 +40,52 @@ def test_kernel_schedule_is_measured_cached_and_restores_worker_mask(monkeypatch
     with pytest.raises(ValueError, match="test failure"):
         row_kernel(fail, 1)
     assert numba.get_num_threads() == workers
+
+
+@pytest.mark.parametrize("processors, asked, threads", [(16, 16, 15), (4, 4, 3), (3, 3, 3), (1, 1, 1), (16, 2, 2)])
+def test_a_fit_leaves_one_processor_free_from_four_up(monkeypatch, processors, asked, threads):
+    """Never more threads than were asked for, and the caller's number again afterwards, whatever happens inside."""
+    given = []
+    monkeypatch.setattr(host_kernels.os, "sched_getaffinity", lambda _process: set(range(processors)), raising=False)
+    monkeypatch.setattr(host_kernels.numba, "get_num_threads", lambda: asked)
+    monkeypatch.setattr(host_kernels.numba, "set_num_threads", given.append)
+    with pytest.raises(ValueError, match="test failure"), host_kernels.one_processor_free():
+        assert given == [threads]
+        raise ValueError("test failure")
+    assert given == [threads, asked]
+
+
+def _places() -> dict[int, set[int]]:
+    """The processors each thread of this process may use."""
+    return {int(thread): os.sched_getaffinity(int(thread)) for thread in os.listdir("/proc/self/task")}
+
+
+@pytest.mark.parametrize("spare", [0, 1, 2])
+def test_blas_threads_have_a_processor_each_during_a_factor_and_none_afterwards(monkeypatch, spare):
+    """Where they leave at most one free; the factor is the same to the last bit as from threads that move."""
+    processors = os.sched_getaffinity(0)
+    if (workers := len(processors) - spare) < 2:
+        pytest.skip("two threads need two processors")
+    monkeypatch.setattr(host_kernels.numba, "get_num_threads", lambda: workers)
+    square = np.random.default_rng(3).standard_normal((700, 700), dtype=np.float32)
+    matrix = np.asfortranarray(square @ square.T + 700.0 * np.eye(700, dtype=np.float32))
+    with host_kernels._blas().limit(limits=workers, user_api="blas"):
+        free, _failed = lapack.spotrf(matrix, lower=1)
+        before = _places()
+    with pytest.raises(ValueError, match="test failure"), host_kernels.blas_on_every_worker():
+        during = _places()
+        held, _failed = lapack.spotrf(matrix, lower=1)
+        raise ValueError("test failure")
+    assert _places() == before
+    np.testing.assert_array_equal(held, free)
+    if spare == 2:
+        assert during == before
+        return
+    libraries = [library for library in host_kernels._blas().lib_controllers if hasattr(library.dynlib, "openblas_setaffinity")]
+    assert libraries, "the locked NumPy and SciPy bring an OpenBLAS that can place its threads"
+    alone = {thread: places for thread, places in during.items() if len(places) == 1}
+    assert len(alone) == 1 + len(libraries) * (workers - 1)
+    assert len(set.union(*alone.values())) == workers and set.union(*alone.values()) <= processors
 
 
 @pytest.mark.parametrize("rows", [16, 600])
@@ -159,6 +207,11 @@ def _assert_products_are_exact(monkeypatch, shape, columns, side):
     # a deviation's own rounding is relative to the codes, not to it, so the bound carries the codes' size
     assert np.all(np.abs(block.back_squared(weights) - exact) <= (samples + 8) * unit * (np.square(size) @ weights))
 
+    weights = rng.uniform(0.0, 1.0, variants) * 2.0 ** rng.integers(-60, 61)
+    ratio = np.array([int(Fraction(float(value)) / Fraction(float(scale)) ** 2 * 2**_POINT) for value, scale in zip(weights, scales)], dtype=object)
+    exact = _nearest((deviations * deviations).T @ ratio, 3 * _POINT)
+    assert np.all(np.abs(block.row_squares(weights) - exact) <= (variants + 8) * unit * (np.square(size).T @ weights))
+
     right = _operand(rng, variants, columns)
     ratio = np.array([[int(Fraction(float(value)) / Fraction(float(scale)) * 2**_POINT) for value in row] for row, scale in zip(right, scales)], dtype=object)
     exact = _nearest(((codes.T @ ratio) << _POINT) - means @ ratio, 2 * _POINT)
@@ -202,6 +255,8 @@ def test_operands_of_the_wrong_length_are_refused():
             block.accumulate(np.zeros((7, columns)), np.zeros((40, columns)))
         with pytest.raises(ValueError, match="image"):
             block.accumulate(np.zeros((6, columns)), np.zeros((39, columns)))
+    with pytest.raises(ValueError, match="operand"):
+        block.row_squares(np.zeros(7))
     for variant in (-1, 6):
         with pytest.raises(IndexError):
             block.columns([variant])
@@ -281,3 +336,25 @@ def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, trans
     bound = wide.shape[1] * np.finfo(float).eps * (np.abs(wide) @ np.abs(values))
     assert product.shape == size.shape == bound.shape
     assert np.all(np.abs(product - wide @ values) <= bound) and np.all(np.abs(size - np.abs(wide) @ np.abs(values)) <= bound)
+
+
+@pytest.mark.parametrize("size, columns", [(1, 1), (63, 3), (64, 1), (200, 13)])
+def test_a_solve_with_a_stored_factor_is_the_substitution_s(monkeypatch, size, columns):
+    """In both directions, over corners of 64, with a factor as LAPACK leaves it: what lies above its diagonal isn't read."""
+    monkeypatch.setattr(host_kernels, "_block_side", lambda: 64)
+    rng = np.random.default_rng([size, columns])
+    stored = np.asfortranarray(rng.standard_normal((size, size)), dtype=np.float32)
+    stored[np.arange(size), np.arange(size)] = 2.0 * np.sqrt(size)
+    exact, right = np.tril(stored).astype(np.float64), rng.standard_normal((size, columns))
+    for transposed in (False, True):
+        found, matrix = right.copy(), exact.T if transposed else exact
+        host_kernels.solve_lower(stored, found, transposed)
+        # the backward error of a substitution: size eps |L| |x|
+        assert np.all(np.abs(matrix @ found - right) <= 4 * size * np.finfo(float).eps * (np.abs(matrix) @ np.abs(found) + np.abs(right)))
+
+
+def test_dense_products_without_columns_are_zero_or_empty():
+    some, none = np.ones((5, 2)), np.empty((5, 0))
+    assert host_kernels.cross(some, none).shape == (2, 0) and host_kernels.cross(none, some).shape == (0, 2)
+    assert host_kernels.product(some, np.empty((2, 0))).shape == (5, 0)
+    np.testing.assert_array_equal(host_kernels.product(none, np.empty((0, 3))), np.zeros((5, 3)))

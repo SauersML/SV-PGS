@@ -23,11 +23,11 @@ fixed point (`binary_likelihood`).
 
 ## Prior
 
-$$\beta_j\sim\int g_{c(j)}(t)\,N(0,u_je^t)\,dt,\qquad \log u_j=o_j+d_j'\theta,\qquad o_j=\log\big(\kappa_j^2\,\mathrm{Var}D_j\big).$$
+$$\beta_j\sim\int g_{c(j)}(t)\,N(0,u_je^t)\,dt,\qquad \log u_j=o_j+d_j'\theta,\qquad o_j=\log\mathrm{Var}D_j.$$
 
-- $o_j$ puts the prior on the effect per unit of the true genotype ($\kappa_j$: calibration slope, 1 for a calibrated dosage). Its
-  coefficient is exactly 1. Imputation reliability is already in $\mathrm{Var}D_j$; it enters again only through
-  $\log\mathrm{Var}G_j=\log(\kappa_j^2\mathrm{Var}D_j/r_j^2)$, an annotation (`imputation_reliability`).
+- $o_j$ puts the prior on the effect per unit of the true genotype, of which $D_j$ is taken as a calibrated mean
+  (`measurement_model`). Its coefficient is exactly 1. Imputation reliability is already in $\mathrm{Var}D_j$; it enters again
+  only through $\log\mathrm{Var}G_j=\log(\mathrm{Var}D_j/r_j^2)$, an annotation (`imputation_reliability`).
 - Each variant class $c$ has its own density, $\log g_c=\bar\eta+\delta_c$, held on a uniform lattice of spacing $h$ whose weights sum
   to 1. Penalty: $\tfrac12\lambda h^{-5}\lVert D^3\eta\rVert^2$, one $\lambda$ for $\bar\eta$ and one per $\delta_c$. As $\lambda\to\infty$ the
   density becomes log-normal. A deviation's location and width have a Gaussian pooling prior with a learned precision.
@@ -46,7 +46,7 @@ $$Z_j(P,h)=\sum_k\frac{\pi_{ck}}{\sqrt{1+v_{jk}P}}\exp\frac{h^2v_{jk}}{2(1+v_{jk
 
 $m_j,v_j,\mu_{3j},\mu_{4j}$ are the mixture's mean and central moments.
 
-**Mean field** (`mean_field`, `full_data_fit`; every production fit). $q=\prod_jq_j$, with $q_j$ the mixture above at
+**Mean field** (`mean_field`, `full_data_fit`). $q=\prod_jq_j$, with $q_j$ the mixture above at
 $P_j=s_j/\sigma^2$, $h_j=x_{Pj}'(r+x_{Pj}m_j)/\sigma^2$, $r=y_P-X_Pm$. Each update raises
 
 $$\mathrm{ELBO}=-\tfrac{n-k}2\log2\pi\sigma^2-\frac{\lVert r\rVert^2+\sum_js_jv_j}{2\sigma^2}-\sum_j\Big[h_jm_j-\tfrac12P_j(m_j^2+v_j)-\log Z_j\Big].$$
@@ -91,5 +91,4 @@ $c'\hat\alpha+x'E\beta$ with $\hat\alpha=(C'C)^+C'(y-XE\beta)$. Over draws $b_d$
 $$\mathrm{Var}(\eta)=\tfrac1K\sum_d\big(c'(\alpha_d-\hat\alpha)+x'(b_d-E\beta)\big)^2+\sigma^2c'(C'C)^+c .$$
 
 A quantitative trait's predictive variance adds $\sigma^2$. A binary trait's risk is
-$E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian with those moments; $a$ matches the training prevalence and, for case-control
-data, adds $\mathrm{logit}\,K_{\rm pop}-\mathrm{logit}\,K_{\rm sample}$ (`fast_scoring`, `artifact`).
+$E\,\mathrm{logit}^{-1}(\eta+a)$, $\eta$ Gaussian with those moments; $a$ matches the training prevalence (`fast_scoring`, `artifact`).

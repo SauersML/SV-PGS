@@ -8,13 +8,16 @@ device's is what is free once the CUDA context and the cuBLAS and cuSOLVER works
 ``memory_broker``'s ledger."""
 from __future__ import annotations
 
-from contextlib import contextmanager
+from contextlib import AbstractContextManager, nullcontext
+import ctypes
+import importlib.util
 import os
 import re
 import resource
 from dataclasses import dataclass
+from functools import cache
 from pathlib import Path
-from typing import Any, Iterator, Literal
+from typing import Any, Literal
 
 from sv_pgs.progress import log
 
@@ -35,49 +38,41 @@ def _detect_available_host_ram_bytes() -> int:
     raise RuntimeError("/proc/meminfo has no MemAvailable line (Linux 3.14+ is required)")
 
 
-def _cupy_runtime_error_classes(cupy: Any) -> tuple[type[BaseException], ...]:
-    runtime = getattr(getattr(cupy, "cuda", None), "runtime", None)
-    cuda_error = getattr(runtime, "CUDARuntimeError", None)
-    classes: list[type[BaseException]] = [
-        AttributeError,
-        OSError,
-        RuntimeError,
-        TypeError,
-        ValueError,
-    ]
-    if isinstance(cuda_error, type) and issubclass(cuda_error, BaseException) and cuda_error not in classes:
-        classes.append(cuda_error)
-    return tuple(classes)
+_CUDA_LIBRARIES = ("cudart", "nvJitLink", "nvrtc-builtins", "nvrtc", "cublasLt", "cublas", "cusparse", "cusolver", "curand")
+"""What CuPy opens by name, each after those it needs."""
 
 
-def _cupy_runtime_usable(cupy: Any) -> bool:
+def _load_cuda_wheels() -> None:
+    """Load the CUDA libraries of the ``gpu`` extra's nvidia-* wheels, where they are installed: CuPy 13 looks for them on the
+    system's library path only, where a machine with just the driver has none, and finds one that is loaded already."""
+    wheels = importlib.util.find_spec("nvidia")
+    for folder in wheels.submodule_search_locations or () if wheels is not None else ():
+        for name in _CUDA_LIBRARIES:
+            for library in Path(folder).glob(f"*/lib/lib{name}.so.*"):
+                ctypes.CDLL(str(library), mode=ctypes.RTLD_GLOBAL)
+
+
+@cache
+def _cupy() -> tuple[Any | None, str]:
+    """CuPy where it sees a CUDA device, else None and what is in the way."""
     try:
-        return int(cupy.cuda.runtime.getDeviceCount()) > 0
-    except _cupy_runtime_error_classes(cupy):
-        return False
+        _load_cuda_wheels()
+        import cupy
+
+        devices = int(cupy.cuda.runtime.getDeviceCount())
+    except (ImportError, OSError, RuntimeError, AttributeError) as error:  # not installed, or without a library or driver it needs
+        return None, f"{type(error).__name__}: {error}"
+    return (cupy, "") if devices else (None, f"CuPy {cupy.__version__} sees no device")
 
 
-def _cupy_runtime_diagnostic() -> str:
-    try:
-        import cupy  # type: ignore[import-not-found]
-    except (ImportError, OSError, RuntimeError) as exc:
-        return f"cupy_import_error={exc.__class__.__name__}: {exc}"
-    parts = [f"cupy={getattr(cupy, '__version__', '<unknown>')}"]
-    try:
-        device_count = max(int(cupy.cuda.runtime.getDeviceCount()), 0)
-    except _cupy_runtime_error_classes(cupy) as exc:
-        return " ".join(parts + [f"cupy_runtime_error={exc.__class__.__name__}: {exc}"])
-    parts.append(f"cupy_cuda_devices={device_count}")
-    for device_id in range(device_count):
-        try:
-            with cupy.cuda.Device(device_id):
-                free, total = cupy.cuda.runtime.memGetInfo()
-            parts.append(
-                f"device{device_id}={free / 1e9:.1f}GB_free/{total / 1e9:.1f}GB_total"
-            )
-        except _cupy_runtime_error_classes(cupy) as exc:
-            parts.append(f"device{device_id}_error={exc.__class__.__name__}: {exc}")
-    return " ".join(parts)
+def _try_import_cupy() -> Any | None:
+    """CuPy, or None when it is missing or sees no CUDA device."""
+    return _cupy()[0]
+
+
+def _cupy_device_context(cupy: Any, device_id: int) -> AbstractContextManager[Any]:
+    """``device_id`` as CuPy's current device; nothing where NumPy stands in for CuPy (a layout over devices checked on the host)."""
+    return cupy.cuda.Device(int(device_id)) if hasattr(cupy, "cuda") else nullcontext()
 
 
 def _nvidia_driver_diagnostic() -> str:
@@ -87,50 +82,6 @@ def _nvidia_driver_diagnostic() -> str:
     if not driver_version.exists():
         return f"nvidia_driver=not_loaded /dev={device_files}"
     return "nvidia_driver=" + driver_version.read_text(encoding="utf-8").strip().replace("\n", " | ") + f" /dev={device_files}"
-
-
-_cupy_module = None
-_cupy_checked = False
-
-
-def _try_import_cupy() -> Any | None:
-    """CuPy, imported once, or None when it is missing or sees no CUDA device."""
-    global _cupy_module, _cupy_checked
-    if _cupy_checked:
-        return _cupy_module
-    _cupy_checked = True
-    try:
-        import cupy
-        if _cupy_runtime_usable(cupy):
-            _cupy_module = cupy
-            return cupy
-    except (ImportError, OSError, RuntimeError):
-        pass
-    _cupy_module = None
-    return None
-
-
-@contextmanager
-def _cupy_device_context(cupy: Any, device_id: int) -> Iterator[None]:
-    device_factory = getattr(getattr(cupy, "cuda", None), "Device", None)
-    if device_factory is None:
-        yield
-        return
-    try:
-        device = device_factory(int(device_id))
-    except TypeError:
-        device = device_factory()
-    enter = getattr(device, "__enter__", None)
-    exit_method = getattr(device, "__exit__", None)
-    if enter is None or exit_method is None:
-        device.use()
-        yield
-        return
-    enter()
-    try:
-        yield
-    finally:
-        exit_method(None, None, None)
 
 
 @dataclass(frozen=True, slots=True)
@@ -295,7 +246,7 @@ def detect_compute_budget() -> ComputeBudget:
         if exposed_device_count():
             raise RuntimeError(
                 "NVIDIA devices are exposed to this process but CuPy cannot use them: "
-                + _cupy_runtime_diagnostic()
+                + _cupy()[1]
                 + " | "
                 + _nvidia_driver_diagnostic()
             )

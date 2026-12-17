@@ -23,10 +23,14 @@ Scenarios, fixed before any fit (ALPHA: log s_j falls with log 2p(1 - p), per-al
   oscillates with log length, which the spline of a few knots cannot follow.
 - ``structured``: ``annotated``, plus an ancestry effect on the trait worth 5% of its variance.
 - ``binary_5`` and ``binary_20``: ``annotated`` on the liability scale, with 5% and 20% cases.
+- ``sparse_binary_0.5`` to ``infinitesimal_binary_5``: ``sparse`` and ``infinitesimal`` on the liability scale, with 0.5, 1, 2 and
+  5% cases. A seed has the same effects and noise as in the quantitative trait, so only the cases differ.
 - ``null``: no genetic effect at all, whatever heritability the folder names. A fit must find nothing.
 - ``sv_0``, ``sv_1``, ``sv_3``, ``sv_10``, ``sv_30``: 1% causal, with ALPHA; a causal SV (a record of at least 50 bp) has
   that many times another record's variance. ``sv_10_often``: 10% of the SVs are causal. A seed has the same causal
   records, draws and noise in all of them; the heritability stays the same, so more for the SVs is less for the rest.
+- ``cases_50``, ``cases_10``, ``cases_2``: ``annotated`` on the liability scale, with that many percent cases. A seed has the
+  same liability in all three, and only the threshold differs.
 
     python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 5
     python -m benchmarks.prior_study.traits --cohort <cohort/chr22> --seeds 32 --scenarios sv_0 sv_10 --heritabilities 0.0008 0.05
@@ -39,6 +43,7 @@ import argparse
 from pathlib import Path
 
 import numpy as np
+from scipy.stats import norm
 
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
@@ -49,11 +54,14 @@ from sv_pgs.variant_typing import (
 
 STUDY_SEED = 20261215
 CONTEST = ("infinitesimal", "sparse", "classes", "sv_per_record", "sv_per_base", "annotated", "wrong", "structured", "binary_5", "binary_20")
-OPEN_SEEDS = {*range(10), *range(20, 30)}
+OPEN_SEEDS = {*range(10), *range(20, 30), *range(40, 64), *range(300, 312)}
 """Every other seed of these scenarios is kept for a final table of the contest (benchmarks/CONTEST.md)."""
 SV_SCENARIOS = {"sv_0": (0.0, 0.01), "sv_1": (1.0, 0.01), "sv_3": (3.0, 0.01), "sv_10": (10.0, 0.01), "sv_30": (30.0, 0.01), "sv_10_often": (10.0, 0.1)}
 """A causal SV's variance relative to another causal record's, and the share of SVs that are causal."""
-SCENARIOS = (*CONTEST, "null", *SV_SCENARIOS)
+CASE_SCENARIOS = {"cases_50": 0.5, "cases_10": 0.1, "cases_2": 0.02}
+FEW_CASES = {f"{scenario}_binary_{share}": (scenario, float(share) / 100) for scenario in ("sparse", "infinitesimal") for share in ("0.5", "1", "2", "5")}
+"""The quantitative scenario behind each, and the share of cases."""
+SCENARIOS = (*CONTEST, "null", *SV_SCENARIOS, *CASE_SCENARIOS, *FEW_CASES)
 HERITABILITIES = (0.007, 0.05)
 """Chromosome 22 carries about 1/70 of a genome's heritability: 0.7% of the variance for a trait of heritability 0.5.
 5% is the stronger setting."""
@@ -68,7 +76,7 @@ ZERO_NODE = -40.0
 """The log variance, relative to a causal record's, that stands for no effect."""
 TAIL_FREEDOM = 2.5
 ANCESTRY_VARIANCE = 0.05
-PREVALENCE = {"binary_5": 0.05, "binary_20": 0.2}
+PREVALENCE = {"binary_5": 0.05, "binary_20": 0.2, **CASE_SCENARIOS, **{name: share for name, (_, share) in FEW_CASES.items()}}
 COVARIATE_EFFECTS = {"sex": 0.2, "age": 0.15}
 BLOCK = 2048
 RELIABILITY = {"str_vntr_repeat": (6.0, 2.0), "long": (3.0, 2.0)}
@@ -89,6 +97,7 @@ def architecture(name: str, table: dict) -> tuple[np.ndarray, np.ndarray, np.nda
     """(nodes [K], weights [classes, K], log scale [records], class [records]) of a scenario, before the heritability sets
     the level. The classes are the truth's own: the store's, or in SV_SCENARIOS other records and SVs. The nodes are
     evenly spaced, so the oracle can use them as the fit's lattice."""
+    name = FEW_CASES[name][0] if name in FEW_CASES else name
     labels, classes = table["class_labels"], table["class_index"]
     length, frequency = np.log(table["sv_length"].astype(np.float64)), table["frequency"]
     log_variance = np.log(2.0 * frequency * (1.0 - frequency))
@@ -113,7 +122,7 @@ def architecture(name: str, table: dict) -> tuple[np.ndarray, np.ndarray, np.nda
         scale += np.log(20.0) * (table["sv_length"] >= 50)
     elif name == "sv_per_base":
         scale += 0.5 * length
-    elif name in ("annotated", "structured", "binary_5", "binary_20"):
+    elif name in ("annotated", "structured", *PREVALENCE):
         scale += 2.5 * np.exp(-0.5 * np.square((length - np.log(1000.0)) / 2.0)) - 0.3 * (table["log_tss_distance"] - np.log(10_000.0)) + 1.5 * table["in_exon"]
     elif name == "wrong":
         scale += 1.5 * np.sin(2.0 * length) + 2.0 * (table["log_tss_distance"] < np.log(5_000.0))
@@ -159,8 +168,11 @@ FIT_ANNOTATIONS = ("sv_length", "in_exon", "in_gene", "log_tss_distance", "noise
 
 
 def stream(scenario: str) -> int:
-    """The number a scenario's random draws are seeded with: one for all of SV_SCENARIOS."""
-    return SCENARIOS.index(next(iter(SV_SCENARIOS)) if scenario in SV_SCENARIOS else scenario)
+    """The number a scenario's random draws are seeded with: one for all of SV_SCENARIOS, one for all of CASE_SCENARIOS, and
+    in FEW_CASES that of the quantitative trait behind it."""
+    if scenario in FEW_CASES:
+        scenario = FEW_CASES[scenario][0]
+    return SCENARIOS.index(next((next(iter(group)) for group in (SV_SCENARIOS, CASE_SCENARIOS) if scenario in group), scenario))
 
 
 def draw_effects(scenario: str, seed: int, table: dict, genotype_variance: np.ndarray, heritability: float) -> dict:
@@ -229,7 +241,7 @@ def main() -> None:
     parser.add_argument("--measured", action="store_true", help="only write the codes with repeats and SVs measured with error, after the traits")
     args = parser.parse_args()
     seeds = range(args.first, args.first + args.seeds)
-    if not args.final and (kept := sorted(set(seeds) - OPEN_SEEDS)) and set(args.scenarios) & set(CONTEST):
+    if not args.final and (kept := sorted(set(seeds) - OPEN_SEEDS)) and set(args.scenarios) & {*CONTEST, *FEW_CASES}:
         parser.error(f"seeds {', '.join(map(str, kept))} of the contest's scenarios are kept for its final tables (CONTEST.md) and need --final")
     if args.measured:
         write_measured(args.cohort)
@@ -268,13 +280,16 @@ def main() -> None:
             levels = ancestry @ rng.standard_normal(ancestry.shape[1])
             liability += np.sqrt(ANCESTRY_VARIANCE) * (levels - levels.mean()) / levels.std()
         phenotype = fixed + liability
+        risk = {}
         if scenario in PREVALENCE:
-            phenotype = (phenotype > np.quantile(phenotype, 1.0 - PREVALENCE[scenario])).astype(np.float64)
+            threshold = np.quantile(phenotype, 1.0 - PREVALENCE[scenario])
+            risk = {"risk": norm.cdf((fixed + genetic[:, column] - threshold) / np.sqrt(1.0 - heritability))}  # what the genetic value and the covariates say
+            phenotype = (phenotype > threshold).astype(np.float64)
         out = args.cohort / "study" / f"{scenario}_h{heritability}_s{seed}"
         out.mkdir(parents=True, exist_ok=True)
         causal = np.flatnonzero(truth["effects"])
         save(
-            out / "truth.npz", genetic_value=genetic[:, column], phenotype=phenotype, causal=causal, per_allele=truth["effects"][causal],
+            out / "truth.npz", genetic_value=genetic[:, column], phenotype=phenotype, **risk, causal=causal, per_allele=truth["effects"][causal],
             genotype_means=mean[causal], nodes=truth["nodes"], weights=truth["weights"], log_scale=truth["log_scale"], class_index=truth["class_index"],
         )
         print(scenario, heritability, seed, causal.size, round(float(genetic[:, column].var()), 5), flush=True)

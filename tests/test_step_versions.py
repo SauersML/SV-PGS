@@ -10,7 +10,7 @@ import pytest
 from all_of_us import direct_sv, pipeline, samples, store as store_step
 from all_of_us.config import WorkspaceConfig
 from all_of_us.pipeline import _STEPS, run_pipeline
-from all_of_us.run import COMPLETE_FILE, STEP_NAMES, STEP_VERSIONS, step_key, step_versions
+from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES, STEP_VERSIONS, step_key, step_versions
 from tests.test_workspace_pipeline import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
 
 TRUTH: dict[str, object] = {"truth_calls": "/truth/{chromosome}.vcf.gz"}
@@ -27,7 +27,7 @@ def _config(monkeypatch: pytest.MonkeyPatch, lists: str, **changes) -> Workspace
     return WorkspaceConfig.from_mapping({
         "run_directory": "/run", "marker_directory": "/markers", "chromosomes": ["chr21", "chr22"],
         "imputed_halves": [{"label": "A", "batches": ["001", "002"], "batch_path": "/a/{chromosome}.{batch}.bcf"}],
-        "truth_calls": None, "imputation_reference_ids": None, "strata_directory": "/strata",
+        "truth_calls": None, "strata_directory": "/strata",
         "bubble_split": "/bubbles/{chromosome}.vcf.gz", "genetic_map": "/maps/{chromosome}.map", "tandem_repeats": "/repeats.bed.gz",
         "gene_annotation": "/genes.gtf.gz", "crosswalk": "/crosswalk.tsv", "crosswalk_columns": ["research_id", "sequencing_id"],
         "ancestry": "/ancestry.tsv", "relatedness": "/relatedness.tsv", "relatedness_columns": ["i.s", "j.s", "kin"],
@@ -112,6 +112,15 @@ def test_a_raised_version_makes_the_step_and_those_that_read_it_again(fitting, m
     with pytest.raises(RuntimeError, match="store holds a finished store.*the store step.*move it away"):
         _finish(config, client)
     assert {name: (config.run_directory / name / COMPLETE_FILE).read_bytes() for name in BEFORE_FIT} == second
+
+
+def test_a_finished_step_counts_under_the_key_in_its_record(fitting) -> None:  # noqa: F811
+    """A store that a person checked and gave today's key in its record is kept, whatever key it was begun under."""
+    synthetic, client = fitting
+    config = WorkspaceConfig.from_mapping(synthetic.raw)
+    first = _finish(config, client)
+    (config.run_directory / "store" / KEY_FILE).write_text("of other code")
+    assert _finish(config, client) == first and _set_aside(config) == set()
 
 
 def test_a_store_whose_record_names_no_version_stops_the_run_and_stays(fitting) -> None:  # noqa: F811

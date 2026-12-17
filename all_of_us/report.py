@@ -37,7 +37,6 @@ from sv_pgs.held_out_comparison import PairedComparison, auc_components, paired_
 from sv_pgs.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 
 
-
 def fold_weighted(values: Sequence[tuple[int, float]]) -> float:
     """The n-weighted mean of per-fold values: each fold's own model on its own fold, never one pooled correlation of
     the K folds' differently scaled predictors (``held_out_comparison``)."""
@@ -102,7 +101,7 @@ class _Reading:
 
 def _metrics(binary: bool, calibrated: bool) -> tuple[tuple[str, ...], tuple[str, ...]]:
     """The metrics of accuracy.tsv and of comparison.tsv; those of a disease's frozen probabilities where the run is ``calibrated``.
-    A disease's pgs_partial_r2 is a quantitative trait's, so each compares with LDpred2 (bench_real/aou_ldpred2.py) on one scale."""
+    A disease's pgs_partial_r2 is a quantitative trait's, so each compares with LDpred2 (bench_real/aou_rivals.py) on one scale."""
     if not binary:
         return ("r2", "pgs_partial_r2"), ("delta_pgs_partial_r2",)
     ranked, compared = ("auc", "pgs_auc", "pgs_partial_r2"), ("delta_auc", "delta_pgs_auc")

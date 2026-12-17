@@ -1,0 +1,69 @@
+# Do structural variants help to predict gene expression?
+
+*The fits are running. Everything on this page but the table of `svs.tsv` was written before anyone had looked at a score.*
+
+**Question.** In real people and with a real outcome: does SV-PGS predict better when it also gets the structural variants (SVs, 50 bp or more)?
+For which genes, and is it where the other records predict the SV badly?
+
+**Compared.** The expression of genes of chromosome 22 in the 730 people of MAGE, all of them in the public 1000 Genomes panel. A gene's records
+are those within 1 Mb of its transcription start. Each gene is held out in about 145 people and trained on the other 585, families whole, with
+MAGE's 66 covariates (`benchmarks/expression.py`). Each gene is fitted twice with one commit of SV-PGS: with all records, and without the SVs.
+Repeats and small indels are in both.
+
+**Which genes.** 369 of the 419 in `expression.py`. The other fifty are kept for the final comparison of `CONTEST.md` and stay
+out. The 369 are fitted in an order fixed by a hash of their names, so whatever is finished is a fair sample. For half an hour this page
+said that only the first 192 would be fitted, because an older version of SV-PGS was slower. Nobody had looked at a score when either was written.
+
+**In two steps.** The first 192 genes of that order are read first. What they lead to expect of the other 177 is then added to `predicted.tsv`, before anyone
+looks at those. The answer is the one on all 369, by the rules below. This too was written before anyone had looked at a score.
+
+**Answer.** Not known yet.
+
+## How it will be judged
+
+The measure is the share of the expression's variance beyond the covariates that is explained in the held-out people: 1 less the squared error
+over that of the covariates alone. The contest's r2 is given beside it.
+
+1. SVs help on average if the 95% interval of the mean gain over the genes lies above 0, and harm if it lies below. Otherwise nothing is shown.
+   The interval draws families and stretches of 2 Mb again, because neighbouring genes share SVs and genes share held-out people.
+2. A gene gains or loses if its own test passes a false discovery rate of 10%. The test swaps the two fits at random within families.
+   Genes beyond ±0.01 are counted too, beside the number that chance alone gives.
+3. In the training people the fitted part of the SVs is split into what the other records predict of it and what they don't. The gain is
+   regressed on both. The theory says a slope near 1 on the second and near 0 on the first.
+4. Kinds of SV are described, not tested.
+5. A fit that fails or takes more than 40 minutes is named, and its gene is left out of the means. A fit that ends without having converged counts
+   with the scores it gave, and the table says so.
+
+## What was expected
+
+`predicted.tsv`. For most genes nothing should change, and more than half of the whole gain of all 369 should come
+from fewer than twenty genes.
+
+## What so few people can't show
+
+- Whether one single gene gains 0.02: with 145 held-out people the standard error is about that large.
+- Anything about SVs under 1% frequency, with fewer than 12 copies to learn from. An average gain of 0.001 may stay inside the interval too.
+- Other tissues, imputed SVs, or traits made of thousands of small effects.
+
+## How to repeat it
+
+```
+PANEL=DATA/1kGP_high_coverage_Illumina.chr22.filtered.SNV_INDEL_SV_phased_panel.vcf.gz
+PED=DATA/20130606_g1k_3202_samples_ped_population.txt
+alias run='uv run --with msprime python -m'
+run benchmarks.fetch DATA
+run benchmarks.bench_real.fetch_mage MAGE
+run benchmarks.expression --mage MAGE --vcf $PANEL --ped $PED --repeats DATA/simpleRepeat.txt.gz --refseq DATA/ncbiRefSeqCurated.txt.gz --chrom chr22 --out COHORTS
+run benchmarks.expression_tagging --svs benchmarks/results/expression/svs.tsv --cohorts COHORTS --mage MAGE --vcf $PANEL --ped $PED
+```
+
+The first two fetch the public files and check them against the ones used here. The last writes `svs.tsv`: every SV near one of the 419 genes, with
+its kind, length, frequency and how well the other records predict it.
+
+```
+run benchmarks.contest fit --cohort $(run benchmarks.expression_gain genes COHORTS) --methods svpgs --commit COMMIT --traits 'expression_s*' --limit 2400 --workers 4 --out FITS
+run benchmarks.expression_gain read COHORTS FITS --mage MAGE --vcf $PANEL --ped $PED
+```
+
+The first makes the two fits of every gene, with the commit that `fits.tsv` names; it can be stopped and started again. The second writes `fits.tsv`
+(one row for each fit), `genes.tsv` (the SVs' fitted part in the training people) and `errors.tsv` (squared errors in the held-out people, by family).

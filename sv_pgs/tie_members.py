@@ -20,6 +20,7 @@ import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.data import TieMap
+from sv_pgs.host_kernels import cross, row_sums
 
 
 @dataclass(frozen=True)
@@ -48,6 +49,11 @@ class TieGroups:
         """Whether each member shares its group with another."""
         return np.bincount(self.group, minlength=self.group_count)[self.group] > 1
 
+    def sums(self, weight: F64Array, values: F64Array) -> F64Array:
+        """sum_j weight_j values_j over each group's members, for values (p_members, ...)."""
+        rest = values.shape[1:]
+        return row_sums(self.group, weight, values.reshape(values.shape[0], int(np.prod(rest))), self.group_count).reshape((self.group_count, *rest))
+
 
 class MemberSplit:
     """How every tie group's members share their signed sum at one model's sites t (p_members,): the signed shares
@@ -58,9 +64,9 @@ class MemberSplit:
     C_rr = D_r (1 - w_r) then cancels every digit; it is w_r sum_(k != r) D_k, which also holds for a flat site (t_r = 0,
     w_r = 1): one flat member takes whatever the others leave of the sum.
 
-    They are the block elimination of diag(t) + B'KB, exact for any signs with D_g not zero and at most one flat member: mean
-    field's sites t_j = 1/v_j - omega_j are a linear response's, not a Gaussian's, and are negative wherever a scale-mixture
-    posterior is wider than its likelihood."""
+    The sites may have any signs, as the block elimination of diag(t) + B'KB takes them: the mean-field route's
+    t_j = 1/v_j - omega_j are a linear response's, not a Gaussian's, and are negative wherever a scale-mixture posterior is
+    wider than its likelihood. Two flat members in one group, or variances D_j that sum to zero, raise LinAlgError."""
 
     def __init__(self, ties: TieGroups, precision: F64Array) -> None:
         precision = np.asarray(precision, dtype=np.float64)
@@ -95,15 +101,23 @@ class MemberSplit:
         """Each tied member's group total of ``values`` (tied members, ...)."""
         return np.add.reduceat(values, self._starts, axis=0)[self._position] if values.shape[0] else values
 
+    def _coupled(self, values: F64Array) -> F64Array:
+        """sum_(k != j) D_j D_k / D_g values_k (tied members x columns): D_j w_k off the reference, w_r D_k on it."""
+        reference, share, variance = (entry[:, None] for entry in (self._reference, self._share, self._variance))
+        shared = share * values
+        return np.where(reference, share * self._sum(variance * values), variance * (self._sum(shared) - shared))
+
     def conditional(self, values: F64Array) -> F64Array:
         """C values, for values (p_members, columns)."""
         result = np.zeros_like(values)
-        reference, sign, share, variance, spread = (entry[:, None] for entry in (self._reference, self._sign, self._share, self._variance, self._spread))
-        signed = sign * values[self._members]
-        # sum_(k != j) D_j D_k / D_g signed_k: D_j w_k off the reference, w_r D_k on it.
-        coupled = np.where(reference, share * self._sum(variance * signed), variance * (self._sum(share * signed) - share * signed))
-        result[self._members] = sign * (spread * signed - coupled)
+        signed = self._sign[:, None] * values[self._members]
+        result[self._members] = self._sign[:, None] * (self._spread[:, None] * signed - self._coupled(signed))
         return result
+
+    def conditional_form(self, values: F64Array) -> F64Array:
+        """values' C values, for values (p_members, columns): only tied members have a part in it."""
+        signed = self._sign[:, None] * values[self._members]
+        return cross(signed, self._spread[:, None] * signed - self._coupled(signed))
 
     def conditional_variance(self) -> F64Array:
         """diag(C) (p_members,)."""

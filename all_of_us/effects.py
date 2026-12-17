@@ -15,15 +15,15 @@ from scipy import special, stats
 
 from all_of_us.config import ARMS
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES
-from all_of_us.fit import checked_trait_model, fitted_model_directory, structural_lengths
+from all_of_us.fit import checked_trait_model, saved_model, structural_lengths
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import KEY_FILE, Run, StepPart, write_json
+from all_of_us.run import Run, StepPart, write_json
 from all_of_us.score import ARM_SCORES, arm_scores, batch_unit, opened_store, read_scores, score_batch, scored_traits
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.all_of_us import MINIMUM_REPORTED_PARTICIPANTS
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, MAXIMUM_CODE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
-from sv_pgs.draw_laws import ProductMixtureDraws, tile_rows
+from sv_pgs.draw_laws import tile_rows
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.model_acceptance import require_scorable
 from sv_pgs.output_tables import (
@@ -50,6 +50,8 @@ SHORT_RECORDS = "<50"
 """The length bin of every record shorter than a structural variant."""
 UNKNOWN_LENGTH = "unknown"
 """The length bin of a record whose length the call set does not state."""
+CONFIDENCE_LEVEL = 0.95
+"""The two-sided level of every interval the partial r^2 tables and the prior summaries give."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -77,7 +79,7 @@ class VariantEffects:
 
 
 def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -> VariantEffects:
-    """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows, reading its draws a tile of rows
+    """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows, reading its draw law a tile of rows
     at a time within ``working_bytes``."""
     rows, coefficients = np.asarray(scoring.store_rows, dtype=np.int64), np.asarray(scoring.coefficients, dtype=np.float64)
     unit = np.asarray(codes_per_unit, dtype=np.float64)[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
@@ -87,12 +89,7 @@ def variant_effects(scoring: Any, codes_per_unit: NDArray, working_bytes: int) -
     for start in range(0, count, step):
         stop = min(start + step, count)
         tile, mean = slice(start, stop), coefficients[start:stop]
-        if isinstance(law, ProductMixtureDraws):
-            variance[tile], positive[tile], negative[tile] = law.marginal_summary(start, stop, mean, include_negative=True)
-        else:
-            draws = law.tile(start, stop)
-            variance[tile] = np.mean((draws - mean[:, None]) ** 2, axis=1)
-            positive[tile], negative[tile] = np.mean(draws > 0.0, axis=1), np.mean(draws < 0.0, axis=1)
+        variance[tile], positive[tile], negative[tile] = law.marginal_summary(start, stop, mean)
     return VariantEffects(rows, coefficients * unit, np.sqrt(variance) * unit, positive, negative, unit)
 
 
@@ -115,14 +112,12 @@ class PriorMoments:
     absolute_effect: F64Array
 
 
-def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments | None:
-    """The prior at each of ``scoring``'s records from its mean-field draw law, ``unit`` its units per standardized genotype. The
+def prior_moments(scoring: Any, unit: F64Array) -> PriorMoments:
+    """The prior at each of ``scoring``'s records from its draw law, ``unit`` its units per standardized genotype. The
     law holds log u_j = o_j + d_j' theta and its class's masses pi_ck on the nodes t_k, so beta_j ~ sum_k pi_ck N(0, u_j e^t_k)
     has the variance u_j sum_k pi_ck e^t_k and the mean absolute value sqrt(2 / pi) sqrt(u_j) sum_k pi_ck e^(t_k / 2), both
-    given per unit. None for dense draws, which hold no prior."""
+    given per unit."""
     law = scoring.posterior_draws
-    if not isinstance(law, ProductMixtureDraws):
-        return None
     grid = np.asarray(law.log_variance_grid, dtype=np.float64)
     density = np.asarray(law.log_density, dtype=np.float64)
     classes = np.asarray(law.class_index, dtype=np.int64)
@@ -263,10 +258,10 @@ def _prior_values(parts: _RecordParts, prior: PriorMoments, second: F64Array) ->
 
 
 def effect_summaries(
-    trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, prior: PriorMoments | None, frequency: F64Array,
+    trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, prior: PriorMoments, frequency: F64Array,
 ) -> dict[str, Rows]:
     """One model's rows of EFFECTS_BY_CLASS, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT and ``frequency_dependence``'s tables, by file name,
-    from its records in store order; without a learned ``prior``, no prior rows and blank prior columns."""
+    from its records in store order."""
     parts, second = _RecordParts.of(classes, lengths), effects.second_moment
 
     def signs_and_sizes(member: BoolArray) -> Sequence[Any]:
@@ -278,16 +273,16 @@ def effect_summaries(
             effects.probability_negative[member].sum(), absolute.mean(), np.median(absolute), np.sqrt(second[member].mean()),
         )
 
-    lines: dict[str, Rows] = {table.name: [] for table in (EFFECTS_BY_CLASS, PRIOR_BY_LENGTH, PRIOR_ENRICHMENT)}
-    by_length, per_allele = {EFFECTS_BY_CLASS: signs_and_sizes}, None
-    if prior is not None:
-        by_length[PRIOR_BY_LENGTH], of_class = _prior_values(parts, prior, effects.standardized_second_moment)
-        per_allele = prior.variance * effects.unit * effects.unit
-        lines[PRIOR_ENRICHMENT.name] = [PRIOR_ENRICHMENT.row(trait, arm, name, *_counted(member, hidden, of_class)) for name, member, hidden in parts.class_rows()]
-    for name, level, member, hidden in parts.length_rows(bins):
-        for table, values in by_length.items():
-            lines[table.name].append(table.row(trait, arm, name, level, *_counted(member, hidden, values)))
-    return {**lines, **frequency_dependence(trait, arm, classes, lengths, frequency, second, per_allele)}
+    of_bin, of_class = _prior_values(parts, prior, effects.standardized_second_moment)
+    by_length = list(parts.length_rows(bins))
+    return {
+        **{
+            table.name: [table.row(trait, arm, name, level, *_counted(member, hidden, values)) for name, level, member, hidden in by_length]
+            for table, values in ((EFFECTS_BY_CLASS, signs_and_sizes), (PRIOR_BY_LENGTH, of_bin))
+        },
+        PRIOR_ENRICHMENT.name: [PRIOR_ENRICHMENT.row(trait, arm, name, *_counted(member, hidden, of_class)) for name, member, hidden in parts.class_rows()],
+        **frequency_dependence(trait, arm, classes, lengths, frequency, second, prior.variance * effects.unit * effects.unit),
+    }
 
 
 FREQUENCY_EDGES = (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
@@ -314,7 +309,7 @@ def frequency_alpha(heterozygosity: F64Array, variance: F64Array, counts: F64Arr
 
 
 def frequency_dependence(
-    trait: str, arm: str, classes: NDArray, lengths: F64Array, frequency: F64Array, second: F64Array, prior: F64Array | None,
+    trait: str, arm: str, classes: NDArray, lengths: F64Array, frequency: F64Array, second: F64Array, prior: F64Array,
 ) -> dict[str, Rows]:
     """One model's rows of EFFECT_BY_FREQUENCY and FREQUENCY_ALPHA from its records in store order: ``frequency`` is the counted
     allele's, ``second`` and ``prior`` one allele's posterior second moment and prior variance. The rows are PRIOR_ENRICHMENT's
@@ -330,7 +325,7 @@ def frequency_dependence(
     level = np.searchsorted(FREQUENCY_EDGES[1:-1], np.minimum(frequency, 1.0 - frequency), side="left")
 
     def moments(member: BoolArray) -> Sequence[Any]:
-        return heterozygosity[member].mean(), "" if prior is None else prior[member].mean(), second[member].mean()
+        return heterozygosity[member].mean(), prior[member].mean(), second[member].mean()
 
     by_frequency: Rows = []
     readable = np.zeros(classes.shape[0], dtype=bool)
@@ -358,7 +353,7 @@ def frequency_dependence(
         counts, mixed, moment = sums(np.ones(classes.shape[0])), sums(heterozygosity), sums(second)
         whole = float(frequency_alpha(mixed.sum(axis=0), moment.sum(axis=0), counts.sum(axis=0)))
         deleted = frequency_alpha(mixed.sum(axis=0) - mixed, moment.sum(axis=0) - moment, counts.sum(axis=0) - counts)
-        return np.nan if prior is None else float(frequency_alpha(mixed.sum(axis=0), sums(prior).sum(axis=0), counts.sum(axis=0))), whole, deleted
+        return float(frequency_alpha(mixed.sum(axis=0), sums(prior).sum(axis=0), counts.sum(axis=0))), whole, deleted
 
     snvs = next((member for name, member, hidden in rows if name == PRIOR_REFERENCE_CLASS and not hidden), None)
     _prior, snv_alpha, snv_deleted = (np.nan, np.nan, np.nan) if snvs is None else alphas(snvs & readable)
@@ -497,14 +492,14 @@ class _StoreRecords:
 
 
 HANDOFF = "handoff.json"
-"""An arm's handoff in the effects step's partial (``arm_handoff``)."""
+"""An arm's handoff in the effects step (``arm_handoff``)."""
 
 
 def arm_handoff(directory: Path, step_key: str, arm: str) -> Unit:
     """The handoff of one arm's parts (ARM_PARTS) in the effects step's ``directory``, keyed by the
-    step and the arm. The arm's run writes it last, once the arm's models, scores and effects are all in their partials, and it
+    step and the arm. The arm's run writes it last, once the arm's models, scores and effects are all in their steps, and it
     names them for a run holding the other arm to adopt (``all_of_us.mirror.adopt``): the traits whose models and records are the
-    arm's in the fit's partial, and the arm's batch directories in the score step's partial and in this step's."""
+    arm's in the fit step, and the arm's batch directories in the score step and in this one."""
     return batch_unit(directory, step_key, handoff=arm)
 
 
@@ -513,7 +508,6 @@ def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffect
     probabilities. ``binary``: the trait is a disease, whose effects are log odds or, from a Gaussian fit, on its status."""
     table, rows = records.table, effects.store_rows
     logistic = scoring.trait_type == TraitType.BINARY
-    analytic = isinstance(scoring.posterior_draws, ProductMixtureDraws)
     codes_per_unit = records.codes_per_unit[rows]
     return pd.DataFrame({
         "chromosome": np.asarray(table.chromosome)[rows].astype(np.int64),
@@ -527,9 +521,6 @@ def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffect
         "posterior_sd": effects.standard_deviation,
         "likelihood": "bernoulli" if logistic else "gaussian",
         "effect_scale": "log_odds" if logistic else "observed_status" if binary else "trait_units",
-        "sign_method": "analytic_represented_mixture" if analytic else "monte_carlo",
-        "sign_draw_count": 0 if analytic else scoring.draw_count,
-        "sign_probability_resolution": 0.0 if analytic else 1.0 / scoring.draw_count,
         "probability_positive": effects.probability_positive,
         "probability_negative": effects.probability_negative,
     })
@@ -539,7 +530,7 @@ def _effects_batch(
     run: Run, directory: Path, step_key: str, cohort: Cohort, loci: Sequence[Mapping[str, Any]], read_records: Callable[[str], _StoreRecords],
     arm: str, trait: int,
 ) -> Path:
-    """The effects step's batch of one arm and trait, made where the partial in ``directory`` does not hold it whole: its
+    """The effects step's batch of one arm and trait, made where ``directory`` does not hold it whole: its
     per-record table and its already formatted summary rows, committed together."""
     trait_name = cohort.trait_names[trait]
     table_name = f"{trait_name}.{arm}.tsv.gz"
@@ -549,7 +540,7 @@ def _effects_batch(
     records = read_records(f"the {arm} effects of {trait_name}")
     table = records.table
     with unit.make() as folder:
-        fitted = checked_trait_model(run, cohort, arm, trait, fitted_model_directory(run, arm, trait_name))
+        fitted = checked_trait_model(run, cohort, arm, trait, saved_model(run, arm, trait_name).place)
         require_scorable(fitted)
         scoring = fitted.scoring[list(fitted.model_names).index(cohort.model_names[cohort.all_rows_model(trait)])]
         effects = variant_effects(scoring, records.codes_per_unit, run.budget.host_bytes // 2)
@@ -560,16 +551,15 @@ def _effects_batch(
             compression={"method": "gzip", "compresslevel": 1},
         )
         classes, bins = records.classes[rows], records.bins[rows]
-        prior = prior_moments(scoring, effects.unit)
         frequency = np.asarray(table.sum_code, dtype=np.float64)[rows] / (2.0 * CODES_PER_DOSAGE * records.sample_count)
-        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, prior, frequency)
+        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, prior_moments(scoring, effects.unit), frequency)
         if loci:
             trained = int(cohort.training[:, cohort.all_rows_model(trait)].sum())
             tables[LOCUS_VARIANCE.name] = locus_variance(
                 trait_name, arm, loci, np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
                 locus_classes(classes, bins), effects.standardized_second_moment, trained * fewest_carriers(table, rows, records.sample_count),
             )
-        write_json(folder / "summary.json", {"tables": tables, "prior": prior is not None})
+        write_json(folder / "summary.json", tables)
     return unit.place
 
 
@@ -578,12 +568,12 @@ def _hand_off_effects(run: Run, directory: Path, step_key: str, cohort: Cohort, 
     handoff = arm_handoff(directory, step_key, arm)
     if handoff.record() is not None:
         return
-    score_directory, score_key = run.output("score.partial"), run.keys["score"]
+    score_directory, score_key = run.output("score"), run.keys["score"]
     traits = scored_traits(run, cohort, arm)
     shape = (cohort.store_columns.shape[0], len(cohort.model_names))
     recorded = arm_scores(score_directory, score_key, arm, [cohort.trait_names[trait] for trait in traits], shape)
     if recorded.record() is None:
-        raise ValueError(f"the score step's partial holds no record of the {arm} scores.")
+        raise ValueError(f"the score step holds no record of the {arm} scores.")
     plan = json.loads((recorded.place / ARM_SCORES).read_text(encoding="utf-8"))
     made = [batch(arm, trait) for trait in traits if cohort.trait_names[trait] not in plan["invalid_predictions"]]
     scored = [score_batch(score_directory, score_key, cohort, arm, [cohort.trait_names.index(name) for name in names]).place for names in plan["batches"]]
@@ -598,7 +588,7 @@ def effects_step(run: Run, directory: Path) -> dict[str, Any]:
     """Both arms' all-rows model of each reported trait: a table of every record's effect (``_effects_batch``), which stays in the
     workspace, summaries by class, length and frequency, and the structural records' share of the score's variance. A run with the
     parts of some arms makes theirs, hands them off and stops there (StepPart)."""
-    step_key = (directory / KEY_FILE).read_text(encoding="utf-8")
+    step_key = run.keys["effects"]
     cohort = read_cohort(run)
     loci = [] if run.config.locus_panel is None else read_locus_panel(run.config.locus_panel)
     stored: list[_StoreRecords] = []
@@ -632,24 +622,16 @@ def effects_step(run: Run, directory: Path) -> dict[str, Any]:
             scores.genetic_mean[ARMS.index("with_sv"), observed, cohort.all_rows_model(trait)], scores.structural_genetic[observed, trait]
         )
         summaries[GENETIC_VARIANCE.name].extend(genetic_variance_lines(trait_name, cohort.folds[observed], decomposition))
-    priors = 0
     for arm in ARMS:
         for trait, trait_name in reported:
             table_name = f"{trait_name}.{arm}.tsv.gz"
             saved = batch(arm, trait)
-            record = json.loads((saved / "summary.json").read_text(encoding="utf-8"))
-            for name, lines in record["tables"].items():
+            for name, lines in json.loads((saved / "summary.json").read_text(encoding="utf-8")).items():
                 summaries[name].extend(lines)
-            priors += bool(record["prior"])
             output = directory / table_name
             output.unlink(missing_ok=True)
             os.link(saved / table_name, output)
     return {
         **write_tables(directory, summaries),
         "variant_tables": f"{len(ARMS) * len(reported)} per-record effect tables, kept in the workspace",
-        "prior": f"the learned prior read from {priors} of {len(ARMS) * len(reported)} models' draw laws (the full-data fit's mean-field law holds it; a dense law has none)",
     }
-
-
-CONFIDENCE_LEVEL = 0.95
-"""The two-sided level of every interval the partial r^2 tables and the prior summaries give."""

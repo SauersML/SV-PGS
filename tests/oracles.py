@@ -13,13 +13,14 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs.code_products import DIGIT_BITS
-from sv_pgs.dosage_store import encode_dosage_milli
 from sv_pgs.draw_laws import ProductMixtureDraws
 from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds, sequential_map_reduce
 from sv_pgs.phenotype_measurement import OccasionModelFit, Occasions, _Model, _result, _State
 from sv_pgs.scale_mixture_ep import (
+    AnnotationGroup,
     Cavity,
     CurvatureCorrection,
+    FixedPoint,
     GaussianPosterior,
     MixtureHyperparameters,
     ScaleMixturePrior,
@@ -31,19 +32,9 @@ from sv_pgs.scale_mixture_ep import (
     _total_curvature_columns,
     class_log_density,
     log_scale,
+    scale_mixture_prior,
     tilted_moments,
 )
-
-
-def recalibrated_codes(codes, groups, scales):
-    """The codes of D* = mu_g + kappa (DS - mu_g), written out on whole arrays of dosage thousandths."""
-    milli = (codes.astype(np.int64) * 2000 + 127) // 254
-    recalibrated = np.empty_like(milli)
-    for group in np.unique(groups):
-        members = groups == group
-        mean = milli[:, members].mean(axis=1, keepdims=True)
-        recalibrated[:, members] = np.clip(np.floor(mean + scales[:, group : group + 1] * (milli[:, members] - mean) + 0.5), 0, 2000)
-    return encode_dosage_milli(recalibrated)
 
 
 def reassociation_bound(block_images: Sequence[Any], array_module: Any) -> Any:
@@ -81,8 +72,8 @@ def level_posterior_at(
     outside the fit, and the exactness checks. ``prior`` supplies the lattice of ``hyperparameters``."""
     model = _Model(occasions, exponent, working_bytes)
     state = _State(np.asarray(fixed_effects, dtype=np.float64), float(level_variance), prior, hyperparameters)
-    expectation = model.expectation(state, louis=False)
-    return _result(model, state, expectation, expectation.log_likelihood)
+    expectation = model.expectation(state, False, None)
+    return _result(model, state, expectation, model.log_likelihood(expectation))
 
 
 INDEPENDENT_EFFECTS = CurvatureCorrection()
@@ -126,6 +117,34 @@ def diagonal_posterior(variance: NDArray[np.float64]) -> GaussianPosterior:
     """The posterior of independent effects (orthogonal design, normal means), whatever their ``variance``: the
     cavities do not move with the prior, so B equals the fixed-cavity curvature."""
     return GaussianPosterior(cavity_response=lambda mean, second, _relative_tolerance: (np.zeros_like(mean), np.zeros_like(second)), exact=True)
+
+
+def normal_means_point(prior: ScaleMixturePrior, cavity: Cavity, hyperparameters: MixtureHyperparameters, working_bytes: int) -> FixedPoint:
+    """The exact fixed point of independent effects: each one's cavity is its own likelihood whatever the prior, so q is the
+    tilted law itself."""
+    moments = tilted_moments(prior, hyperparameters, cavity, working_bytes)
+    return FixedPoint(
+        cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+        precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
+        effective_effects=float(np.sum(cavity.precision * moments.variance)),
+    )
+
+
+def annotated_problem(seed: int, effect: float = 1.0) -> tuple[ScaleMixturePrior, Cavity]:
+    """One class, ten nodes and one annotation column whose effect on the log variances is ``effect``."""
+    generator = np.random.default_rng(seed)
+    variant_count = 80
+    nodes = np.linspace(np.log(1e-5), np.log(1.0), 10)
+    position = generator.uniform(-1.0, 1.0, variant_count)
+    offset = np.log(generator.uniform(0.2, 1.0, variant_count))
+    prior = scale_mixture_prior(
+        class_index=np.zeros(variant_count, np.int64), log_variance_offset=offset, annotation_design=position[:, None],
+        annotation_groups=(AnnotationGroup(columns=np.array([0]), penalty=np.eye(1)),), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
+    )
+    precision = generator.uniform(50.0, 400.0, variant_count)
+    effects = np.where(generator.random(variant_count) < 0.4, generator.normal(0.0, 0.25, variant_count), 0.0) * np.exp(0.5 * effect * position)
+    shift = precision * (effects + generator.standard_normal(variant_count) / np.sqrt(precision))
+    return prior, Cavity(precision=precision, shift=shift)
 
 
 def dense_mean_field(
@@ -175,7 +194,7 @@ def _total_curvature(
 ) -> NDArray[np.float64]:
     """B in x: M' B_z M (``_total_curvature_columns`` on every direction)."""
     directions = prior.coefficient_map
-    total = directions.T @ _total_curvature_columns(prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions)
+    total = directions.T @ _total_curvature_columns(prior, coefficients, cavity, posterior, working_bytes, relative_tolerance, directions)[0]
     return 0.5 * (total + total.T)
 
 
@@ -191,7 +210,7 @@ def _line_log_integral(
     prior: ScaleMixturePrior, log_smoothing: NDArray[np.float64], origin: NDArray[np.float64], direction: NDArray[np.float64], value: float, cavity: Cavity, working_bytes: int, share: float
 ) -> float:
     """``_line_log_integrals`` for one direction."""
-    return float(_line_log_integrals(prior, log_smoothing, origin, direction[:, None], value, cavity, working_bytes, share, np.zeros(1), np.inf)[0][0])
+    return float(_line_log_integrals(prior, log_smoothing, origin, direction[:, None], value, cavity, working_bytes, share)[0][0])
 
 
 def rounded_operand(values: Any, relative_error: float, array_module: Any) -> Any:
@@ -237,6 +256,9 @@ class DenseDualTile:
 
     def weighted_column_squares(self, weights: Any) -> Any:
         return (self.values * self.values).T @ weights
+
+    def weighted_row_squares(self, weights: Any) -> Any:
+        return (self.values * self.values) @ weights
 
     def columns(self, local: Any) -> Any:
         return self.values[:, local]

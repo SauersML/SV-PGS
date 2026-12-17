@@ -1,6 +1,6 @@
 # The contest: SV-PGS against other polygenic score methods
 
-This plan is fixed before the first comparison. A later change is a new commit that says why.
+This plan is fixed before the first comparison. A later change is a new commit that says why. The results so far, fit by fit, are in `results/contest/`; `results/contest_fresh/` waits for the fresh traits.
 
 ## Question
 
@@ -18,12 +18,13 @@ In people no method has seen, how much of the reachable accuracy does each metho
 | `lasso` | bigstatsr's penalized regression | individuals | none |
 | `ridge` | ridge regression, one prior variance per allele (VanRaden's GBLUP) | individuals | none |
 | `gblup` | the same, one prior variance per standard deviation (GCTA's GBLUP) | individuals | 1% |
+| `logistic_ridge` | the prior of `ridge` for the log odds of a yes/no trait, its variance by Laplace's approximation of the restricted likelihood; only for yes/no traits, and only in the part on few cases | individuals | none |
 | `sbayesrc`, `sbayesrc_plain` | SBayesRC with and without annotations | summary statistics | 1% |
 | `megaprs`, `megaprs_annotated` | MegaPRS, BayesR prior | summary statistics | 0.5% |
 | `ldpred2` | LDpred2-auto | summary statistics | 1% |
 | `prscs` | PRS-CS | summary statistics | 1% |
 
-Settings are the authors' recommendations and are listed at the top of `methods.py` and `rivals.py`. Versions are pinned in `rivals_environment.sh` and `r_environment.sh`. Summary-statistic methods get the training people's own linkage disequilibrium. The traits have causal records below every floor in the table.
+Settings are the authors' recommendations and are listed at the top of `methods.py` and `rivals.py`. Versions are pinned in `rivals_environment.sh` and `r_environment.sh`. Summary-statistic methods get the training people's own linkage disequilibrium. On yes/no traits LDpred2 gets effects on the log odds and the effective number of people, as its authors advise, in the fresh traits and in the part on few cases; in the working table it got the trait as 0 and 1 and all people. MegaPRS and BayesR get 0 and 1: for MegaPRS we found no other advice of its authors, and LDAK's page names speed as the reason for the linear regression. The traits have causal records below every floor in the table.
 
 Not run, and therefore not beaten: BOLT-LMM, REGENIE, Quickdraws, SBayesR of GCTB.
 
@@ -57,14 +58,38 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
   - `sbayesrc_plain`, the same: its default, 0.383, with 8 such scores; **0.9, 0.05, 0.03, 0.01 and 0.01, 0.403**, with 6. A starting heritability of 5% was tried too, though this plan had not listed it. It helped neither, with either set of shares. Two of the `sbayesrc` fits with it failed, one with each set of shares, and are counted as 0.
   - `prscs`, the global scale: learned, 0.4663; 0.01, 0.373; **0.0001, 0.4664**. With 100,000 people it is learned, as its authors advise for large samples.
 
-  `contest_tuning.csv` has the value of every setting on every tuning trait. The command was `python -m benchmarks.contest fit --cohort COHORT --out OUT --traits '*_h0.05_s5' '*_h0.05_s6' --methods METHOD --limit 3600`, with the setting's option in that method's call in `rivals.py` or `methods.R`. The programs were the versions that `rivals_environment.sh` and `r_environment.sh` install.
+  `results/contest/tuning.csv` has the value of every setting on every tuning trait. The command was `python -m benchmarks.contest fit --cohort COHORT --out OUT --traits '*_h0.05_s5' '*_h0.05_s6' --methods METHOD --limit 3600`, with the setting's option in that method's call in `rivals.py` or `methods.R`. The programs were the versions that `rivals_environment.sh` and `r_environment.sh` install.
 - **0 to 4** give the working table. SV-PGS's prior was developed on them and may be changed because of it, so that table is no evidence of a win.
-- **20 to 29** decide the scenarios that end close. That is a scenario of the working table in which the 95% interval of SV-PGS against the best other method, the one with the highest mean, includes zero. There SV-PGS, that method and the next best get these ten seeds, on the commit of the working table. The verdict rests on the ten new seeds alone, because the first five chose the scenario. No scenario is extended a second time.
-
-  The verdict: for each of the two others, its `genetic_r2` less SV-PGS's on the same seed, averaged over the ten seeds, with a 95% t interval (nine degrees of freedom). If either interval lies above zero, SV-PGS loses the scenario. If both lie below zero, it wins. Otherwise the scenario is level, and is called that and nothing else. A fit of SV-PGS that fails or does not finish loses the scenario. A fit of another method that does not is left out as a pair and named. The medians and the single differences are shown beside it and decide nothing. This paragraph was written before any of these seeds was drawn.
-
-  The rule for choosing the scenarios was written on 16 December 2026, when `binary_20` was complete, and `annotated` on an older commit and two seeds of `binary_5` had been seen.
+- **40 to 63** give the fresh traits, and **64 to 87** a second set for a later version (both below).
+- **20 to 29** exist for `binary_5` and `binary_20` alone and stay closed. They are kept for one question: how do these two scenarios end once the repair of SV-PGS's yes/no fits that is under way is finished? It takes one commit of SV-PGS, written here before its first fit on them; until then the repair is judged on seeds 0 to 4. Not chosen yet. Some fits of an older commit exist there, from a run that was stopped. Nobody has read a score of them, and they do not count.
 - **10 to 14** give the final table. They are drawn and fitted once, for every method, after SV-PGS's commit is fixed; `fit` and `prior_study/traits.py` refuse them without `--final`. If SV-PGS changes after that, the next final table takes seeds 30 to 34, and so on; every seed not named above is refused in the same way. Every final table that was drawn is reported, the lost ones too.
+
+## Fresh traits
+
+Written on 16 December 2026, when the working table was complete, and before any trait of seeds 40 to 63 was drawn.
+
+- **What:** 24 traits for each of the ten scenarios, at heritability 5% with 10,000 training people, true genotypes, every method. They are seeds 40 to 63. All fits of one trait run on the same type of machine.
+- **Why:** with five seeds the interval against the best other method included zero in eight scenarios. The rule before gave such scenarios ten new traits, with SV-PGS and two other methods. Now all scenarios get the new traits, so none is chosen by its result, and every method is fitted, so none is chosen either.
+- **One commit of SV-PGS** for a scenario's 24 traits, written here before its first fit on them. Whatever it gives is the result; a later commit needs seeds that have never been fitted. It is the same for all ten scenarios: `main` as it stands at noon (US Central) on 17 December 2026, whatever is in it by then. Its hash follows here before the first fit.
+- **A second set** is kept for the version that repairs a known fault: SV-PGS learns too little variance where the signal is weak, which is why it loses `infinitesimal`. When that repair is in `main`, 24 more traits for each scenario, seeds 64 to 87, are drawn, its commit is written here before the first fit, and every method is fitted to them. The first set is then used up for SV-PGS and stays in the table as it came out.
+- **A scenario's verdict:** each method's `genetic_r2` less SV-PGS's on the same trait, averaged, with a 95% t interval. SV-PGS is ahead if every method that ran properly in this scenario (below) lies below zero with its whole interval, behind if one lies above zero with its whole interval, and level otherwise. A fit of SV-PGS that fails or does not finish loses the scenario. With thirteen methods, one of them can look better by chance, and that counts against SV-PGS. `verdicts.tsv` applies this rule.
+- **Over all ten scenarios** the words of the final comparison hold (below). The final comparison keeps its own seeds.
+- **Expected** is in `results/contest_fresh/predicted.tsv`, written at the same time.
+
+## Few cases and weak power
+
+Written on 16 December 2026, before any of these traits was drawn. The aim is that SV-PGS is as accurate as the best other method where there is little to learn from.
+
+- **Traits:** the effects of `sparse` and of `infinitesimal`. Yes/no traits have 0.5, 1, 2 and 5% cases, about 50, 100, 200 and 500 among 10,000 training people, at heritability 0.05 and 0.008 on the liability scale (`sparse_binary_0.5` and so on). Quantitative ones have 0.05, 0.008 and 0.0036; the last carries as much information as 100 cases at 0.05. A seed has the same effects and noise in all of them, but for the scale. That is 22 cells.
+- **People and records:** 10,000 train and 20,001 are held out, in the cohort of `sv_10`, with 10,000 records.
+- **Seeds:** 300 to 311 are for development, open to everybody who works on SV-PGS. 312 to 323 are the final test. They are neither drawn nor fitted before one commit of SV-PGS is written here for it; `fit` and `traits.py` refuse them without `--final`.
+- **Methods:** `ridge`, `logistic_ridge`, `ldpred2`, `bayesr`, `megaprs`, `lasso` (for yes/no traits penalized logistic regression) and SV-PGS from `main`.
+- **Measures:** `r2` with the true genetic value, and for yes/no traits log loss and the slope of the genetic score on the log odds as well, because `r2` does not see a score of the wrong size. A slope is better the nearer it is to one. AUC is shown. AUC, log loss and slope are taken against each person's true risk, which the genetic value and the covariates give: with 100 held-out cases the drawn outcomes hide what we look for. The values from the drawn outcomes stand beside them. MegaPRS's score has no scale, so it has no log loss and no slope. A method that fits 0 and 1 gets its probabilities from the covariates' own logistic regression plus its score divided by K (1 - K), where K is the share of cases. No method gets a calibration step afterwards: every probability is judged as the fit gives it, since with few cases nobody has others left to calibrate on.
+- **No score:** beside each verdict the table counts, for every method, the traits on which it failed or its score says nothing: beyond the covariates it varies less than a hundredth as much as the true genetic value, on the log odds for yes/no traits. For MegaPRS, whose score has no scale, only a score that is the same for everyone counts. SV-PGS's among them are counted once more where ridge regression's score has an `r2` of at least 0.01.
+- **Verdict:** for each of the two kinds of effects and each heritability, over the four case shares together, with one value for each seed; and for each quantitative cell. SV-PGS has *failed* if a method that ran properly is better with its whole 95% interval in any of the measures it is judged by, or if a fit of SV-PGS failed or did not finish. It has *passed* if it has not failed and for every such method the interval excludes a loss of a tenth or more of the best method's `r2`, and of what it saves in log loss. That is counted from the covariates alone: sex and age say more than the genes at heritability 0.008, so counted from the same risk for everybody a tenth would let a fit pass that found nothing. Everything else is *open*: too few traits to say. The tenth was chosen before the first fit. Single case shares are shown by the same rule and decide nothing.
+- **Final test:** it runs once, for the version of SV-PGS that has passed on the development traits. The best other method in each measure is picked on the development traits and named here first. On the closed traits SV-PGS is compared with that one, not with the luckiest of six.
+- **Cost:** the other methods need about 17 minutes on 8 cores for a trait, so about 600 core-hours for the 264 open traits. SV-PGS needs about as much for each version that is tried, and the final test the same again for both.
+- **Expected** is in `results/contest_few_cases/predicted.tsv`.
 
 ## Sizes
 

@@ -43,7 +43,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.model_acceptance import acceptance, ending_notes, require_scorable, subset_refusals
+from sv_pgs.model_acceptance import acceptance, ending_notes, failures, found_nothing, require_scorable, subset_refusals
 from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
@@ -219,10 +219,19 @@ class FittedModel:
         model is the best state it reached."""
         return np.asarray(self.certificate["outer_criterion_met"], dtype=bool)
 
+    @property
+    def failed(self) -> dict[str, str]:
+        """The models without a fit, each with the reason. Such a model has no effects and is never scored."""
+        return {name: reason for name, reason in zip(self.model_names, failures(self.refusals, len(self.model_names))) if reason}
+
     def warn_endings(self) -> None:
-        """One warning for each model that did not converge, with the fit's own reasons, or that converged with something
-        left to say (``ending_notes``)."""
+        """One warning for each model whose fit failed or did not converge, with the fit's own reasons, or that converged
+        with something left to say (``ending_notes``)."""
+        failed = self.failed
         for index, converged in enumerate(self.converged):
+            if self.model_names[index] in failed:
+                LOGGER.error("%s FAILED: it has no effects and is never scored; %s", self.model_names[index], failed[self.model_names[index]])
+                continue
             own, notes = f"model {index}: ", ending_notes(self.certificate, index)
             if not converged:
                 notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
@@ -294,9 +303,9 @@ def _staging(target: Path) -> Iterator[Path]:
 
 
 def save_model(path: str | Path, model: FittedModel) -> None:
-    """Write ``model`` to the new directory ``path``, atomically."""
+    """Write ``model`` to ``path``, a new directory or an empty one, atomically."""
     target = Path(path)
-    if target.exists():
+    if target.exists() and any(target.iterdir()):
         raise FileExistsError(f"{target} exists; a model is never overwritten.")
     arrays: dict[str, np.ndarray] = {"noise_variance": model.noise_variance, "covariate_columns": np.asarray(model.covariate_columns)}
     for index, scoring in enumerate(model.scoring):
@@ -501,7 +510,9 @@ def predict_models(
 def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
     """Score ``model`` on the store columns ``sample_indices``, distinct and in any order, whose covariates are
     ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model that
-    did not converge has no variances (NaN): its draws spread about the state its fit stopped at, not about its solution."""
+    did not converge has no variances (NaN): its draws spread about the state its fit stopped at, not about its solution. One
+    that found nothing (``found_nothing``) has none of its genetic scores, near 0 and no measure of what it missed; its
+    predictive variance stands, since what a fit does not explain is in its noise."""
     _checked_store([model], store)
     samples, values = _checked_people(store, sample_indices, covariates, model.covariate_names)
     drawless = [name for name, scoring in zip(model.model_names, model.scoring) if not scoring.draw_count]
@@ -529,7 +540,8 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
             predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
-    genetic.variances[:, ~model.converged] = predictive_variance[:, ~model.converged] = np.nan
+    genetic.variances[:, ~model.converged | found_nothing(model.certificate)] = np.nan
+    predictive_variance[:, ~model.converged] = np.nan
     given = np.argsort(order)
     return Prediction(
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],
@@ -540,7 +552,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
     """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
-    any order; write an NPZ of ``model_names``, whether each model ``converged``, how many of its ``penalty_weights`` were
+    any order; write an NPZ of ``model_names``, those whose fit did not fail, whether each model ``converged``, how many of its ``penalty_weights`` were
     ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
     existing output is never overwritten."""
     output = Path(output_path)
@@ -548,6 +560,8 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
     model.warn_endings()
+    if 0 < len(model.failed) < len(model.model_names):
+        model = model_subset(model, [name for name in model.model_names if name not in model.failed])
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(

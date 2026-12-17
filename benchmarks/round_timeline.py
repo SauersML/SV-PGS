@@ -1,44 +1,14 @@
-"""A run's step-by-step timeline from its progress log, and the round's end-to-end gate on a CPU fixture.
+"""A run's timeline, step by step, from its progress log; and the whole pipeline on a small fixture, on the CPU.
 
     python3 benchmarks/round_timeline.py progress-task0.full.log [--baseline BASE.json] [--save SIGNATURE.json]
     python -m benchmarks.round_timeline --fixture DIRECTORY [--baseline BASE.json] [--save SIGNATURE.json]
 
-The log is a driver's progress log (launcher/workspace/run_step.sh's progress-task<i>.full.log, or the fixture's). Each
-pipeline step ends with one line ``timing: step_<name> <seconds> s state=<reused|computed|part|failed>``
-(``all_of_us.pipeline._run_step``), and the phases inside a step end with their own timing lines (sv_pgs/phase_timer.py),
-which benchmarks/profile_log.py reads. A line belongs to the step whose line follows it: one driver writes its log in
-order, so everything between one step's line and the next is the next step's work (a log of several drivers at once,
-interleaved, cannot be read this way). It prints:
-1. each step: its state, its start as an offset from the log's start (never a clock time), its seconds, the phases
-   inside it with their counts and seconds, and its unattributed seconds, the part of the step no phase line covers
-   (a fit's set-up before its first Stage 0 that fit_open and fit_request do not cover);
-2. every phase's count and seconds over the log, with its sweeps, rounds or models where the phase has them;
-3. the problems: a driver run (``Timeline.drivers``) with a step missing between its first and its last, a step that
-   failed, a phase no rule here knows, an engine phase outside the fit, a scoring batch outside the score step or a
-   step's key line in another step, a reused step that did work beyond its key, a fitted group (a ``stage2 wiring:
-   group i of G`` line) without its own Stage 0, far field and summary band line or without a solve and an empirical
-   Bayes loop, a computed fit that filtered an arm for the fitter and fitted or resumed no group, and a computed score
-   step with neither a scoring batch nor an arm's scores (a run joining arms scored in their own runs reads only the
-   latter). A phase silently skipped is one of these: its work happened, or had to, and its line
-   is missing.
-With --save the log's signature, its steps' states and each phase's count, sweeps, rounds and models (the counts of the
-run's own work, which a deterministic fixture repeats exactly) and seconds, goes to a JSON file; with --baseline each is
-printed beside an earlier signature's, so a change's claim (fewer sweeps, a digest gone, a faster phase) is read
-against the same fixture before and after it.
+It prints each step's state, seconds and phases, every phase's count, work and seconds, and what is wrong: a step missing or
+failed, a phase in the wrong step or without a rule, a fitted group without one of its phases. --save keeps the counts and seconds,
+and --baseline prints an earlier file's beside them. Of a line's other text nothing is printed, so no count of people.
 
---fixture runs the whole pipeline, samples to export, with the production measurement model, engine, artifacts and
-scorer on the CPU (``all_of_us.config.workspace_bindings``), on the synthetic workspace inputs of
-tests/test_workspace_pipeline.py (two chromosomes of popped batches in two imputation halves, long-read truth calls, a
-GATK-SV call set, a disease and a lab trait), as the round fits them: one model per trait and arm (cross_fit false),
-both arms, each trait on its own panel weight. It is deterministic: one CPU thread, the inputs' and the fit's seeds
-fixed, and the fit's route pinned (``FIXTURE_ROUTE``), which the engine otherwise picks by timing a pass on each. It
-then runs the pipeline again on the same run directory, where every step is reused. It reads the repository's tests
-package, so it runs from the repository root; the log's analysis needs only the standard library (Python 3.8 or
-later, the workspace app's).
-
-Only durations, step names and states, phase names and the counts of the run's own work are printed, never a line's
-other text: no count of people (a group line's training rows are not read).
-"""
+A log has to be one driver's: what stands between two steps' lines is the second one's work. Reading one needs only the standard
+library (Python 3.8 or later). --fixture needs the repository's root as the working folder, for its tests package."""
 from __future__ import annotations
 
 import argparse
@@ -47,7 +17,7 @@ import io
 import json
 import re
 import sys
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 try:
@@ -59,7 +29,7 @@ STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct
 """``all_of_us.run.STEP_NAMES``, in order (tests/test_round_timeline.py checks they agree); the log's analysis does
 not import sv_pgs."""
 ARM_PARTS = ("score", "effects")
-"""``all_of_us.run.ARM_PARTS``: after an arm's partial fit, the only steps its run passes, each doing its arm's part
+"""``all_of_us.run.ARM_PARTS``: after a fit of its own arm, the only steps its run passes, each doing its arm's part
 (the report is the finishing run's)."""
 STEP = "step_"
 """A step line's phase prefix: ``step_<name>``."""
@@ -69,9 +39,9 @@ GROUP_PHASES = ("stage0", "far_field", "summary_band")
 LOOP_PHASES = ("mean_field_solve", "eb")
 """The phases each fitted group runs at least once: a mean-field solve and an empirical Bayes loop."""
 CURVATURE_PHASES = ("curvature_form", "response_solve", "response_products")
-"""An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the mean-field oracle's dual
-iterate, the response's posterior solves and its genotype products."""
-ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES)
+"""An empirical Bayes curvature call's parts, inside its eb_iteration (``full_data_fit``): the band route's form, the
+response's posterior solves, the factor's among them, and its genotype products."""
+ENGINE_PHASES = (*GROUP_PHASES, "resident_fill", "store_read", "mean_field_solve", "residual_check", "eb_iteration", "eb", *CURVATURE_PHASES, "mode_search", "variance_average", "closing")
 """The engine's phases, which belong inside the fit step; the resident fill and the streamed store reads are the device
 route's, so a CPU run has none."""
 FIT_PHASES = ("fit_open", "fit_request")
@@ -109,13 +79,9 @@ class Step:
     @property
     def unattributed(self) -> float:
         """The step's seconds no phase inside it covers (the union of their spans, clipped to the step's)."""
-        spans = sorted((max(phase.start, self.phase.start), min(phase.end, self.phase.end)) for phase in self.inside)
-        covered, reach = 0.0, self.phase.start
-        for start, end in spans:
-            if end > reach:
-                covered += end - max(start, reach)
-                reach = end
-        return max(self.phase.seconds - covered, 0.0)
+        clipped = [replace(phase, end=min(phase.end, self.phase.end), seconds=min(phase.end, self.phase.end) - max(phase.start, self.phase.start))
+                   for phase in self.inside]
+        return max(self.phase.seconds - profile_log.covered(clipped), 0.0)
 
 
 @dataclass
@@ -169,7 +135,7 @@ def read(lines) -> Timeline:
 
 
 def problems(timeline: Timeline) -> list:
-    """What the log says went unlogged or wrong (the module's list 3); empty for a whole, clean run."""
+    """What the log shows to be wrong, or done without its line: work that was skipped in silence has none. Empty for a whole, clean run."""
     found = []
     for run in timeline.drivers():
         names = [step.name for step in run]
@@ -279,7 +245,9 @@ def report(timeline: Timeline, baseline: dict | None = None) -> str:
 
 
 def run_fixture(directory: Path) -> str:
-    """The fixture (the module's --fixture) in ``directory``, run twice on one run directory; its progress log."""
+    """The pipeline from samples to export, run twice in ``directory``, the second time reusing every step; its progress log. The
+    measurement model, engine and scorer are the real ones and the inputs tests/test_workspace_pipeline.py's, with one model per trait
+    and arm. It repeats exactly: one thread, fixed seeds and a pinned route (``FIXTURE_ROUTE``)."""
     import dataclasses
     import os
 

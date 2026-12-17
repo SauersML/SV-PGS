@@ -1,0 +1,152 @@
+"""The SVs that two genotype sources both call: which pairs of records may be one event.
+
+The imputed panel (sequence-resolved, at most 10 kb) and a GATK-SV call set overlap for deletions, duplications and
+insertions of about 1 to 10 kb. ``candidate_pairs`` applies GATK-SV's own clustering rules to positions and sizes; whether a
+candidate is one event is then read off the genotypes (``gatksv_store_rows``).
+
+Coordinates: ``starts`` is the first affected base (an insertion's point, the base after its anchor), ``ends`` is exclusive
+(``start + 1`` for insertions), ``sizes`` the affected span or inserted length. A sequence-resolved source writes a tandem
+duplication as an inserted copy, so its DUP is a point like an insertion; a GATK-SV DUP is the duplicated interval, and an
+inserted copy can sit at either of its ends.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+import numpy as np
+
+from sv_pgs._typing import F64Array, I64Array, NDArray
+from sv_pgs.variant_typing import sequence_resolved_kind_and_length, trimmed_allele_cores
+
+MINIMUM_SIZE_RATIO = 0.5
+MINIMUM_RECIPROCAL_OVERLAP = 0.5
+MAXIMUM_BREAKPOINT_DISTANCE = 100
+# (kind in the first source, kind in the second) that may describe one event.
+COMPATIBLE_KINDS = frozenset(
+    {
+        ("DEL", "DEL"),
+        ("CPX", "CPX"),
+        ("INS", "INS"),
+        ("INS", "DUP"),
+        ("DUP", "DUP"),
+        ("DUP", "INS"),
+    }
+)
+
+
+@dataclass(frozen=True, slots=True)
+class SvSites:
+    """SV records of one source, one row per record, on the common coordinates."""
+
+    chromosomes: NDArray
+    starts: I64Array
+    ends: I64Array
+    sizes: I64Array | F64Array
+    kinds: NDArray
+    duplications_are_insertions: bool
+
+    def __post_init__(self) -> None:
+        lengths = {len(self.chromosomes), len(self.starts), len(self.ends), len(self.sizes), len(self.kinds)}
+        if len(lengths) != 1:
+            raise ValueError("every SvSites column needs one row per record.")
+        if np.any(self.ends <= self.starts) or np.any(self.sizes < 1):
+            raise ValueError("SvSites need end > start and size >= 1.")
+
+
+def sequence_resolved_sites(chromosomes: NDArray, positions: I64Array, refs: list[str], alts: list[str]) -> SvSites:
+    """Sites of sequence-resolved SV alleles (an imputed panel) on the common coordinates, the kind (DEL, INS or CPX) and size
+    from ``sequence_resolved_kind_and_length``. The first affected base is POS plus the shared prefix, so a deletion spans its
+    deleted core and an insertion is the point where its core goes in."""
+    starts = np.empty(len(refs), dtype=np.int64)
+    ends = np.empty(len(refs), dtype=np.int64)
+    sizes = np.empty(len(refs), dtype=np.int64)
+    kinds = []
+    for row, (position, ref, alt) in enumerate(zip(np.asarray(positions).tolist(), refs, alts)):
+        prefix, ref_core, _ = trimmed_allele_cores(ref, alt)
+        kind, length = sequence_resolved_kind_and_length(ref, alt)
+        starts[row] = position + prefix
+        ends[row] = starts[row] + (1 if kind == "INS" else max(ref_core, 1))
+        sizes[row] = max(int(round(length)), 1)
+        kinds.append(kind)
+    return SvSites(
+        chromosomes=np.asarray(chromosomes),
+        starts=starts,
+        ends=ends,
+        sizes=sizes,
+        kinds=np.asarray(kinds),
+        duplications_are_insertions=True,
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class SvCandidatePairs:
+    """Record pairs that may be one event: row indices into each source's SvSites."""
+
+    first_rows: I64Array
+    second_rows: I64Array
+
+
+def _is_point(sites: SvSites, kind: str) -> bool:
+    return kind == "INS" or (kind == "DUP" and sites.duplications_are_insertions)
+
+
+def _may_be_one_event(first: SvSites, first_row: int, second: SvSites, second_row: int) -> bool:
+    """Compatible kinds, sizes within a factor of two, and either intervals that overlap reciprocally by half or, where one of
+    the two is a point, breakpoints within 100 bp."""
+    first_kind = str(first.kinds[first_row])
+    second_kind = str(second.kinds[second_row])
+    if (first_kind, second_kind) not in COMPATIBLE_KINDS:
+        return False
+    sizes = first.sizes[first_row], second.sizes[second_row]
+    if min(sizes) / max(sizes) < MINIMUM_SIZE_RATIO:
+        return False
+    first_point = _is_point(first, first_kind)
+    second_point = _is_point(second, second_kind)
+    if not first_point and not second_point:
+        overlap = min(first.ends[first_row], second.ends[second_row]) - max(first.starts[first_row], second.starts[second_row])
+        longer = max(first.ends[first_row] - first.starts[first_row], second.ends[second_row] - second.starts[second_row])
+        return bool(overlap / longer >= MINIMUM_RECIPROCAL_OVERLAP)
+    distance = abs(first.starts[first_row] - second.starts[second_row])
+    # A copy inserted next to the duplicated interval sits at either end.
+    if not second_point:
+        distance = min(distance, abs(first.starts[first_row] - second.ends[second_row]))
+    if not first_point:
+        distance = min(distance, abs(second.starts[second_row] - first.ends[first_row]))
+    return bool(distance <= MAXIMUM_BREAKPOINT_DISTANCE)
+
+
+def candidate_pairs(first: SvSites, second: SvSites) -> SvCandidatePairs:
+    """All record pairs of two sources that pass the size and position rules."""
+    first_rows: list[int] = []
+    second_rows: list[int] = []
+    for chromosome in np.intersect1d(np.unique(first.chromosomes), np.unique(second.chromosomes)):
+        first_on = np.flatnonzero(first.chromosomes == chromosome)
+        order = first_on[np.argsort(first.starts[first_on], kind="stable")]
+        sorted_starts = first.starts[order]
+        # Any first-source record that can pair with a second-source record
+        # starts within its longest span (plus the breakpoint slack) of it.
+        reach = int((first.ends[first_on] - first.starts[first_on]).max()) + MAXIMUM_BREAKPOINT_DISTANCE
+        for second_row in np.flatnonzero(second.chromosomes == chromosome):
+            low = np.searchsorted(sorted_starts, second.starts[second_row] - reach, side="left")
+            high = np.searchsorted(sorted_starts, second.ends[second_row] + reach, side="right")
+            for first_row in order[low:high]:
+                if _may_be_one_event(first, int(first_row), second, int(second_row)):
+                    first_rows.append(int(first_row))
+                    second_rows.append(int(second_row))
+    return SvCandidatePairs(
+        first_rows=np.asarray(first_rows, dtype=np.int64),
+        second_rows=np.asarray(second_rows, dtype=np.int64),
+    )
+
+
+MINIMUM_PAIRING_Z = 5.0
+"""A candidate pair is one event where the Fisher z of its two genotypes' correlation reaches this."""
+# Fisher's z needs n > 3 for its standard error 1 / sqrt(n - 3).
+MINIMUM_CORRELATION_SAMPLES = 4
+
+
+def _fisher_z(correlation: float, sample_count: int) -> float:
+    # Rounding can put a perfect correlation a hair past 1; |r| = 1 is infinite evidence.
+    with np.errstate(divide="ignore"):
+        return float(np.arctanh(np.clip(correlation, -1.0, 1.0)) * np.sqrt(sample_count - 3))

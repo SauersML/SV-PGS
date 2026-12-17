@@ -28,10 +28,10 @@ from collections.abc import Mapping
 from dataclasses import dataclass
 
 import numpy as np
-import numba
 from scipy.special import ndtri
 
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.compiled import compiled
 
 _FLOAT64_BYTES = np.dtype(np.float64).itemsize
 
@@ -52,9 +52,10 @@ _OPEN_UNIFORM_UPPER = float(np.nextafter(1.0, 0.0))
 
 MEMBER_STREAM = 0
 COMPONENT_STREAM = 1
+WEIGHT_STREAM = 2
 
 
-@numba.njit(cache=True, nogil=True)
+@compiled(nogil=True)
 def _uniforms(ids: np.ndarray, draws: np.ndarray, stream: int, key: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
     """Two uniforms per (id, draw) of a stream, from Philox4x32-10's output words 0 and 1, on [0, 1), and 2 and 3, on
     (0, 1): shifted by half their spacing, and below 1 where the largest midpoint rounds up to it (ndtri(1) is infinite).
@@ -155,8 +156,8 @@ class ProductMixtureDraws:
         grid = int(np.shape(self.log_variance_grid)[0])
         return _FLOAT64_BYTES * (_ROW_INTERMEDIATES * grid + len(_DRAW_INTERMEDIATES) * int(self.draw_count))
 
-    def marginal_summary(self, start: int, stop: int, center: F64Array, *, include_negative: bool = False):
-        """Analytic E[(beta-center)^2] and P(beta>0) of the represented mixture.
+    def marginal_summary(self, start: int, stop: int, center: F64Array) -> tuple[F64Array, F64Array, F64Array]:
+        """Analytic E[(beta-center)^2], P(beta>0) and P(beta<0) of the represented mixture.
 
         Integrates every mixture component and lattice node, including components too
         rare to appear among K draws. This is exact for the represented approximate law,
@@ -187,7 +188,7 @@ class ProductMixtureDraws:
                 positive[local] += weight * np.sum(terms.responsibility * probability, axis=1)
                 probability_negative = np.where(conditional > 0, ndtr(-shift[:, None] * np.sqrt(conditional)), 0.0)
                 negative[local] += weight * np.sum(terms.responsibility * probability_negative, axis=1)
-        return (variance, positive, negative) if include_negative else (variance, positive)
+        return variance, positive, negative
 
     def tile(self, start: int, stop: int) -> F64Array:
         """Rows start..stop-1 of every draw: per component present among the draws and per class present in the rows,
@@ -223,6 +224,13 @@ class ProductMixtureDraws:
                 values[members] = shift[members][:, None] * conditional + np.sqrt(conditional) * normal[members]
             out[:, draws] = values
         return out
+
+    def random_weights(self, start: int, stop: int) -> F64Array:
+        """A weight for each of the rows start..stop-1 in every draw, exponential with mean 1 and independent of the effects: a Bayesian
+        bootstrap over the rows (Rubin 1981)."""
+        rows = np.arange(int(start), int(stop), dtype=np.int64)
+        ids = (rows if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
+        return -np.log1p(-_uniforms(ids, np.arange(int(self.draw_count), dtype=np.uint64), WEIGHT_STREAM, self.key)[0])
 
     def arrays(self) -> dict[str, np.ndarray]:
         """The law's parameters, by name (``artifact``)."""

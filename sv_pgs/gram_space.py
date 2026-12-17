@@ -45,13 +45,14 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-import numba
 import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
-from sv_pgs.host_kernels import promoted_product
-from sv_pgs.mean_field import tilted_law
-from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, transient_device_arrays
+from sv_pgs.column_space import column_space
+from sv_pgs.compiled import compiled
+from sv_pgs.host_kernels import promoted_product, row_kernel
+from sv_pgs.mean_field import law_moments, node_terms
+from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, to_host, transient_device_arrays
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader
@@ -60,19 +61,15 @@ _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
 
-def _host(values: Any) -> np.ndarray:
-    return values.get() if hasattr(values, "get") else np.asarray(values)
-
-
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
-def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_variance, log_node_variance, log_weights, conditional):
-    """The shift of member ``member``'s coordinate update under the proximal term -(kappa / 2) (m_j - target)^2 on its
-    mean m_j = E_q b_j (``GramBand.sweep``'s): q_j is then its law at shift h - kappa (m_j - target), so m_j solves
-    m = M(h - kappa (m - target)), M the law's mean as a function of its shift. g(m) = m - M(...) rises with slope at
-    least one (M rises with the shift, by the law's variance), so its root lies within |g(m)| of any m: Newton's steps
-    inside that bracket, halving it where a step leaves it, until no double lies strictly inside it."""
+@compiled(fastmath={"reassoc", "contract"})
+def _proximal_shift(h, kappa, target, base, conditional, weights):
+    """The shift of a member's coordinate update under the proximal term -(kappa / 2) (m_j - target)^2 on its mean m_j = E_q b_j
+    (``GramBand.sweep``'s), ``base`` and ``conditional`` its nodes' terms (``mean_field.node_terms``): q_j is then its law at shift
+    h - kappa (m_j - target), so m_j solves m = M(h - kappa (m - target)), M the law's mean as a function of its shift.
+    g(m) = m - M(...) rises with slope at least one (M rises with the shift, by the law's variance), so its root lies within |g(m)|
+    of any m: Newton's steps inside that bracket, halving it where a step leaves it, until no double lies strictly inside it."""
     mean = target
-    moments = tilted_law(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
+    moments = law_moments(h - kappa * (mean - target), base, conditional, weights)
     gap = mean - moments[1]
     lower, upper = (mean - gap, mean) if gap > 0.0 else (mean, mean - gap)
     while gap != 0.0:
@@ -82,7 +79,7 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
         if not lower < candidate < upper:  # also where the shift, and so the gap, is NaN
             break
         mean = candidate
-        moments = tilted_law(h - kappa * (mean - target), omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional)
+        moments = law_moments(h - kappa * (mean - target), base, conditional, weights)
         gap = mean - moments[1]
         if gap > 0.0:
             upper = mean
@@ -91,45 +88,36 @@ def _proximal_shift(h, omega, kappa, target, row, member, log_density, node_vari
     return h - kappa * (mean - target)
 
 
-@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+@compiled(fastmath={"reassoc", "contract"})
 def _gram_sweep(
-    gram, field, groups, signs, squares, class_index, log_density, node_variance, log_node_variance, noise, mean, variance, shift, third, fourth,
-    moved, proximal, anchor,
+    gram, field, groups, signs, squares, base, conditional, noise, mean, variance, shift, third, fourth, moved, proximal, anchor,
 ):
     """One block's coordinate ascent in Gram space, in place, the members in the order given.
 
     ``gram`` is the block's Gram R_b (w x w, float32 as Stage 0 stores it, or float64), ``field`` c_b = x_g' r over the
     block's groups (w), ``groups[j]`` member j's group within the block and ``signs[j]`` its tie sign, ``squares`` the
-    groups' ||x_g||^2 (R_b's diagonal), the per-member arrays (class, node variances and moments) in sweep order, and
-    ``moved`` (w) receives each group's signed mean change. Member j's update is ``mean_field.sweep``'s, with its
+    groups' ||x_g||^2 (R_b's diagonal), the per-member arrays (``node_terms``' two and the moments) in sweep order, and
+    ``moved`` (w) receives each group's signed mean change. Member j's update is the panel sweeps' (``device_sweep``), with its
     projection x_j'r = s_j c_g; after it, c -= R_b[g, :] s_j dm_j over the block (R_b symmetric, so its row g is its
     column g). With ``proximal`` lambda > 0 each update ascends the ELBO less (lambda / 2 sigma^2) ||mbar - a||^2 on the
     groups' signed mean sums, ``anchor`` a - mbar at the block's start per group (``_proximal_shift``). Returns
     (sum_j KL(q_j || p_j), sum_j ||x_j||^2 v_j, the KL terms' pieces' sizes)."""
     width = field.shape[0]
     member_count = groups.shape[0]
-    node_count = node_variance.shape[1]
     divergence = 0.0
     weighted_variance = 0.0
     sizes = 0.0
-    log_weights = np.empty(node_count)
-    conditional = np.empty(node_count)
+    weights = np.empty(base.shape[1])
     for member in range(member_count):
         group = groups[member]
         sign = signs[member]
         omega = squares[group] / noise
         old_mean = mean[member]
         h = (sign * field[group] + squares[group] * old_mean) / noise
-        row = class_index[member]
         if proximal > 0.0:
             # The member's mean that puts its group's sum at the anchor, the others' held: the term's target.
-            h = _proximal_shift(
-                h, omega, proximal / noise, old_mean + sign * (anchor[group] - moved[group]), row, member, log_density, node_variance,
-                log_node_variance, log_weights, conditional,
-            )
-        log_normalizer, new_mean, new_variance, new_third, new_fourth = tilted_law(
-            h, omega, row, member, log_density, node_variance, log_node_variance, log_weights, conditional,
-        )
+            h = _proximal_shift(h, proximal / noise, old_mean + sign * (anchor[group] - moved[group]), base[member], conditional[member], weights)
+        log_normalizer, new_mean, new_variance, new_third, new_fourth = law_moments(h, base[member], conditional[member], weights)
         step = new_mean - old_mean
         if step != 0.0:
             signed_step = sign * step
@@ -151,7 +139,7 @@ def _gram_sweep(
 
 @dataclass
 class SweepResult:
-    """A Gram-space sweep's ELBO pieces: as ``mean_field.sweep``'s, with ``residual_size`` the size of the residual
+    """A Gram-space sweep's ELBO pieces: as ``_FullDataMeanField._sweeps``', with ``residual_size`` the size of the residual
     square's own terms, y'Py + 2 |mbar|'|s| + |mbar|'|G_band||mbar| (its rounding bound's scale)."""
 
     divergence: float
@@ -163,9 +151,8 @@ class SweepResult:
 
 class GramBand:
     """Stage 0's banded Gram, read block by block on demand: R_b within each block and R_{b,b+1} between genome-adjacent
-    blocks (float32, as stored), the groups' squares ||x_g||^2 (R's diagonal, float32-exact) and the covariates'
-    cross-products X'C, which every target of Stage 0 shares, and per target (a column each) the projected scores s
-    (float64, groups x targets), y'Py and C'y for the covariate coefficients.
+    blocks (float32, as stored) and the groups' squares ||x_g||^2 (R's diagonal, float32-exact), which every target of
+    Stage 0 shares, and per target (a column each) the projected scores s (float64, groups x targets) and y'Py.
 
     ``working_bytes`` sizes the float64 row chunks a stored block is promoted in for a product. Each block read is
     charged to the shared ledger once, for as long as its array lives, and kept on the host for later passes until the ledger evicts
@@ -173,7 +160,7 @@ class GramBand:
 
     def __init__(self, statistics: Any, working_bytes: int, store: Any = None) -> None:
         # The Grams from ``store`` where given (a ``BandStore``: the summary band's parts, in the reduced columns' order),
-        # else Stage 0's own blocks; the scores, squares and covariate products are Stage 0's either way.
+        # else Stage 0's own blocks; the scores and squares are Stage 0's either way.
         ld = statistics.ld
         grams = ld if store is None else store
         self.ld = grams
@@ -189,17 +176,15 @@ class GramBand:
         blocks = [ld.block(block) for block in range(int(ld.block_count))]
         target_count = int(np.shape(statistics.target_gram)[0])
         self.scores = np.concatenate([np.asarray(block.projected_score, dtype=np.float64) for block in blocks]) if blocks else np.zeros((0, target_count))
-        self.covariate_cross = np.concatenate([np.asarray(block.covariate_cross, dtype=np.float64) for block in blocks], axis=0)
         del blocks
         # R_jj stored in float32, kept as R_jj / n in float64: n times it rounds back to the stored float32 exactly (its
         # relative error, two float64 roundings, is far below float32's half unit).
         self.squares = (np.asarray(ld.ld_diagonal(), dtype=np.float64) * statistics.sample_count).astype(np.float32).astype(np.float64)
         covariate_target = np.asarray(statistics.covariate_target, dtype=np.float64)
-        self.covariate_target = covariate_target
-        self.covariate_pseudo_inverse = np.asarray(statistics.covariate_gram_pseudo_inverse, dtype=np.float64)
+        pseudo_inverse = np.asarray(statistics.covariate_gram_pseudo_inverse, dtype=np.float64)
         target_gram = np.asarray(statistics.target_gram, dtype=np.float64)
         self.target_square = np.array([
-            float(target_gram[target, target] - covariate_target[:, target] @ self.covariate_pseudo_inverse @ covariate_target[:, target])
+            float(target_gram[target, target] - covariate_target[:, target] @ pseudo_inverse @ covariate_target[:, target])
             for target in range(target_count)
         ])
         self.band_width = max(
@@ -207,48 +192,11 @@ class GramBand:
              + (int(widths[block + 1]) if block + 1 < self.block_count and self.linked[block] else 0)
              for block in range(self.block_count)), default=0,
         )
-        self._arrays: dict | None = None
         self._broker = current_broker()
         self._cache: dict[tuple, tuple[Any, Any]] = {}
         self.read_bytes = 0
         # Chance's own 1/n per pair, until ``far_field_scale`` measures the store's.
         self.far_scale = 1.0
-
-    @classmethod
-    def from_arrays(
-        cls, within: list, cross: list, scores: F64Array, target_square: float, sample_count: int, residual_dimension: float, working_bytes: int,
-        covariate_cross: F64Array | None = None, covariate_target: F64Array | None = None, covariate_pseudo_inverse: F64Array | None = None,
-    ) -> "GramBand":
-        """A band held in memory: ``within[b]`` R_b and ``cross[b]`` R_{b,b+1} (None where no Gram links the blocks),
-        the rest as ``__init__`` reads it from Stage 0 for one target (tests, and callers with their own Grams)."""
-        band = cls.__new__(cls)
-        widths = np.array([np.shape(values)[0] for values in within], dtype=np.int64)
-        band.ld = None
-        band.block_count = len(within)
-        band.starts = np.concatenate([[0], np.cumsum(widths)]).astype(np.int64)
-        band.group_count = int(band.starts[-1])
-        band.linked = np.array([values is not None for values in cross], dtype=bool)
-        band.sample_count = int(sample_count)
-        band.residual_dimension = float(residual_dimension)
-        band.working_bytes = int(working_bytes)
-        band.scores = np.asarray(scores, dtype=np.float64)[:, None]
-        band.squares = np.concatenate([np.asarray(_host(values.diagonal()), dtype=np.float64) for values in within])
-        band.target_square = np.array([target_square], dtype=np.float64)
-        band.covariate_cross = np.zeros((band.group_count, 0)) if covariate_cross is None else np.asarray(covariate_cross, dtype=np.float64)
-        band.covariate_target = np.zeros((0, 1)) if covariate_target is None else np.asarray(covariate_target, dtype=np.float64)[:, None]
-        band.covariate_pseudo_inverse = np.zeros((0, 0)) if covariate_pseudo_inverse is None else np.asarray(covariate_pseudo_inverse, dtype=np.float64)
-        band.band_width = max(
-            (int(widths[block]) + (int(widths[block - 1]) if block and band.linked[block - 1] else 0)
-             + (int(widths[block + 1]) if block + 1 < band.block_count and band.linked[block] else 0)
-             for block in range(band.block_count)), default=0,
-        )
-        band._arrays = {("within", block): values for block, values in enumerate(within)}
-        band._arrays.update({("cross", block): values for block, values in enumerate(cross) if values is not None})
-        band._broker = current_broker()
-        band._cache = {}
-        band.read_bytes = 0
-        band.far_scale = 1.0
-        return band
 
     # blocks
 
@@ -266,8 +214,6 @@ class GramBand:
         return self._block(("cross", block), array_module)
 
     def _read(self, key: tuple) -> np.ndarray:
-        if self._arrays is not None:
-            return self._arrays[key]
         values, lease = _charged_block(self.ld, *key)
         self.read_bytes += int(values.nbytes)
         if lease is not None:
@@ -307,18 +253,6 @@ class GramBand:
 
     # products
 
-    def _chunk_rows(self, columns: int, xp: Any, copies: int) -> int:
-        """Rows of a stored block promoted at once on a device: ``copies`` float64 copies of them (the rows, and with the
-        magnitudes their absolute values) within the fit's working set and within what the ledger can grant there
-        (``memory_broker``: its capacity less every byte the device holds, with the idle caches counted as reclaimable,
-        since the allocator evicts them before it refuses)."""
-        available = self.working_bytes
-        if self._broker is not None:
-            pool = device_pool(int(xp.cuda.runtime.getDevice()))
-            if pool in self._broker.meters:
-                available = min(available, self._broker.reclaimable(pool))
-        return max(1, available // max(1, _FLOAT_BYTES * columns * copies))
-
     def _times(self, matrix: Any, values: Any, xp: Any, transposed: bool = False, absolute: bool = False) -> Any:
         """matrix @ values (or matrix' @ values) in float64, the stored float32 promoted a row chunk at a time; with
         ``absolute``, also |matrix| @ |values|."""
@@ -327,7 +261,8 @@ class GramBand:
         rows, columns = int(matrix.shape[0]), int(matrix.shape[1])
         out = xp.zeros((columns if transposed else rows,) + tuple(values.shape[1:]))
         magnitude = xp.zeros_like(out) if absolute else None
-        step = self._chunk_rows(columns, xp, 2 if absolute else 1)
+        # As many rows as the fit's working set and the device hold in float64, with their magnitudes where those are read.
+        step = max(1, grantable(xp, self.working_bytes) // max(1, _FLOAT_BYTES * columns * (2 if absolute else 1)))
         for first in range(0, rows, step):
             last = min(first + step, rows)
             # The promoted rows (and their magnitudes) are transient: reserved on their own and returned when freed.
@@ -413,14 +348,14 @@ class GramBand:
         own = self.span(block)
         values = grouped[own][:, None]
         image, magnitude = self._times(within, values, xp, absolute=True)
-        total = float(_host(values[:, 0] @ image[:, 0]))
-        size = float(_host(xp.abs(values[:, 0]) @ magnitude[:, 0]))
+        total = float(to_host(values[:, 0] @ image[:, 0]))
+        size = float(to_host(xp.abs(values[:, 0]) @ magnitude[:, 0]))
         previous = self.cross(block - 1, xp)
         if previous is not None:
             before = grouped[self.span(block - 1)][:, None]
             image, magnitude = self._times(previous, values, xp, absolute=True)
-            total += 2.0 * float(_host(before[:, 0] @ image[:, 0]))
-            size += 2.0 * float(_host(xp.abs(before[:, 0]) @ magnitude[:, 0]))
+            total += 2.0 * float(to_host(before[:, 0] @ image[:, 0]))
+            size += 2.0 * float(to_host(xp.abs(before[:, 0]) @ magnitude[:, 0]))
         return total, size
 
     def _finish(self, divergence: float, weighted_variance: float, sizes: float, grouped: np.ndarray, quadratic: float, quadratic_size: float) -> SweepResult:
@@ -437,16 +372,17 @@ class GramBand:
             own = self.span(block)
             within = self.within(block)
             field = self._block_field(block, grouped, np, within)
-            log_node_variance = np.ascontiguousarray(scales[members][:, None] + grid[None, :])
-            with np.errstate(over="ignore"):
-                node_variance = np.exp(log_node_variance)
+            base, conditional = np.empty((2, members.shape[0], grid.shape[0]))
+            row_kernel(
+                node_terms, base.size, np.ascontiguousarray(scales[members]), np.ascontiguousarray(grid), self.squares[group[members]] / noise,
+                np.ascontiguousarray(class_index[members]), log_density, base, conditional,
+            )
             state = [np.ascontiguousarray(values[members]) for values in (mean, variance, shift, third, fourth)]
             moved = np.zeros(own.stop - own.start)
             # A block's groups are its own, so their sums at its start are the sweep's start's (``offsets``).
             part = _gram_sweep(
                 within, field, np.ascontiguousarray(group[members] - own.start), np.ascontiguousarray(sign[members]),
-                np.ascontiguousarray(self.squares[own]), np.ascontiguousarray(class_index[members]), log_density, node_variance,
-                log_node_variance, float(noise), *state, moved, float(proximal), np.ascontiguousarray(offsets[own]),
+                np.ascontiguousarray(self.squares[own]), base, conditional, float(noise), *state, moved, float(proximal), np.ascontiguousarray(offsets[own]),
             )
             for values, piece in zip((mean, variance, shift, third, fourth), state):
                 values[members] = piece
@@ -853,8 +789,7 @@ def far_field_scale(
         read = StoreRowReader(store, columns).read(rows)
     values = np.array(read.T, dtype=np.float64, order="C")
     design = np.asarray(covariates, dtype=np.float64)
-    left, singular, _ = np.linalg.svd(design, full_matrices=False)
-    basis = left[:, singular > max(design.shape) * np.finfo(np.float64).eps * singular[0]]
+    basis = column_space(design)[0]
     values -= basis @ (basis.T @ values)
     norms = np.linalg.norm(values, axis=0)
     values = values[:, norms > 0.0] / norms[norms > 0.0]
