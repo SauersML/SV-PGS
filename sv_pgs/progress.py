@@ -51,31 +51,20 @@ def log(message: str) -> None:
         _watch.start()
 
 
-def _places_at_work() -> list[str]:
-    """Where each other thread at work in this package is: its frames here, innermost first, and the innermost frame wherever it is.
-    Only text leaves this function: a frame that the sleeping watch kept would keep the arrays and open files of a step that has ended."""
-    frames = sys._current_frames()
-    del frames[threading.get_ident()]
-    places = []
-    for frame in frames.values():
-        stack = traceback.extract_stack(frame)
-        shown = [entry for entry in stack if Path(entry.filename).resolve().is_relative_to(_PACKAGE)]
-        if not shown:
-            continue
-        if shown[-1] is not stack[-1]:
-            shown.append(stack[-1])
-        places.append(" < ".join(f"{Path(entry.filename).name}:{entry.lineno} {entry.name}" for entry in reversed(shown)))
-    return places
-
-
 def _name_long_steps() -> None:
-    """After every ``_QUIET_SECONDS`` without a progress line, log ``_places_at_work``. A process that is not in the package writes
-    nothing."""
+    """After every ``_QUIET_SECONDS`` without a progress line, log where each thread at work in this package is: its frames
+    here, innermost first, and the innermost frame wherever it is. A process that is not in the package writes nothing."""
     global _last_line
     while True:
         time.sleep(max(_last_line + _QUIET_SECONDS - time.monotonic(), 0.0))
         if time.monotonic() - _last_line < _QUIET_SECONDS:
             continue
         _last_line = time.monotonic()
-        for place in _places_at_work():
-            log(f"still at {place}")
+        for thread, frame in sys._current_frames().items():
+            stack = traceback.extract_stack(frame)
+            shown = [entry for entry in stack if Path(entry.filename).resolve().is_relative_to(_PACKAGE)]
+            if thread == threading.get_ident() or not shown:
+                continue
+            if shown[-1] is not stack[-1]:
+                shown.append(stack[-1])
+            log("still at " + " < ".join(f"{Path(entry.filename).name}:{entry.lineno} {entry.name}" for entry in reversed(shown)))
