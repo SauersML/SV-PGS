@@ -3,9 +3,11 @@ from __future__ import annotations
 
 import importlib
 import itertools
+import os
 import sys
 from pathlib import Path
 
+import numba
 import numba.core.caching
 import pytest
 from numba.core.dispatcher import Dispatcher
@@ -34,15 +36,15 @@ def inner(value):
 
 @pytest.fixture
 def modules(tmp_path, monkeypatch):
-    """Writes the called module, imports both modules as a new process does and returns the calling kernel."""
-    monkeypatch.syspath_prepend(str(tmp_path))
+    """Writes both modules into a folder where they aren't there yet, imports them as a new process does and returns the calling kernel."""
     monkeypatch.setattr(sys, "dont_write_bytecode", True)
-    (tmp_path / "caller.py").write_text(CALLER)
 
-    def start(constant: int, factor: int) -> Dispatcher:
-        source = CALLED.format(constant=constant, factor=factor)
-        if not (tmp_path / "called.py").exists() or (tmp_path / "called.py").read_text() != source:
-            (tmp_path / "called.py").write_text(source)
+    def start(constant: int, factor: int, folder: Path = tmp_path) -> Dispatcher:
+        folder.mkdir(exist_ok=True)
+        monkeypatch.syspath_prepend(str(folder))
+        for name, source in (("caller.py", CALLER), ("called.py", CALLED.format(constant=constant, factor=factor))):
+            if not (folder / name).exists() or (folder / name).read_text() != source:
+                (folder / name).write_text(source)
         for name in ("caller", "called"):
             sys.modules.pop(name, None)
         importlib.invalidate_caches()
@@ -68,6 +70,21 @@ def test_a_kernel_is_compiled_anew_when_what_it_calls_changes(modules):
     assert modules(1, 10)(2) == 21
     assert modules(1, 100)(2) == 201  # the called kernel, in a file that is not the caller's
     assert modules(5, 100)(2) == 205  # a constant from there
+
+
+def test_checkouts_share_a_folder_and_each_version_finds_its_own(modules, tmp_path, monkeypatch):
+    monkeypatch.setattr(numba.config, "CACHE_DIR", str(tmp_path / "kept"))
+    first = modules(1, 10, tmp_path / "one")
+    assert first(2) == 21 and sum(first.stats.cache_misses.values()) == 1
+    os.utime(tmp_path / "one" / "caller.py", (1, 1))
+    for folder in ("one", "two"):  # the same text at another time, then in another place
+        same = modules(1, 10, tmp_path / folder)
+        assert same(2) == 21 and not sum(same.stats.cache_misses.values())
+    # Another text of the same length is another version, and the first one's files stay.
+    changed = modules(1, 90, tmp_path / "two")
+    assert changed(2) == 181 and sum(changed.stats.cache_misses.values()) == 1
+    back = modules(1, 10, tmp_path / "one")
+    assert back(2) == 21 and not sum(back.stats.cache_misses.values())
 
 
 @pytest.mark.parametrize("damage", [lambda content: b"", lambda content: content[:-100], lambda content: content[:100] + bytes(len(content) - 100)])
