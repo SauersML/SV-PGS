@@ -369,7 +369,7 @@ def stage2_source(
     on the one device or the host."""
     if budget.device_kind == "cuda" and len(budget.device_ids) > 1:
         return ShardedDualSource.from_statistics(codes, statistics, budget, workspace_bytes)
-    return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, budget, workspace_bytes), fits)
+    return StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, statistics, budget, workspace_bytes))
 
 
 def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:

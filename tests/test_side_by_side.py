@@ -1,6 +1,7 @@
 """Fits side by side on one source (``side_by_side``): what they ask for runs together, and each gets its own answer."""
 from __future__ import annotations
 
+import contextlib
 import threading
 from pathlib import Path
 
@@ -49,6 +50,25 @@ def test_what_the_fits_ask_for_runs_together_and_each_has_its_own_answer() -> No
         assert source.reads == [4] * 4 + [3] * 2 + [1] * 2
         for job in range(3):
             np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
+
+
+def test_one_of_several_jobs_has_as_many_threads_alone_as_beside_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    here, seen = threading.local(), {}
+
+    @contextlib.contextmanager
+    def one_free():
+        here.free = True
+        try:
+            yield
+        finally:
+            here.free = False
+
+    monkeypatch.setattr("sv_pgs.side_by_side.one_processor_free", one_free)
+    source = _Counted()
+    cases = {"beside others": (source, 3, 3), "one at a time": (source, 3, 1), "the last one left": (source.shared(), 1, 1), "the only one": (source, 1, 1)}
+    for name, (own, jobs, seats) in cases.items():
+        side_by_side(own, range(jobs), seats, lambda _job, _source: seen.setdefault(name, set()).add(getattr(here, "free", False)))
+    assert seen == {"beside others": {True}, "one at a time": {True}, "the last one left": {True}, "the only one": {False}}
 
 
 def test_a_free_seat_takes_the_next_job() -> None:
