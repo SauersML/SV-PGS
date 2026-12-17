@@ -6,8 +6,8 @@ written last. The key is a digest of the config and files the step reads, the ke
 
 Before it makes a step, a run looks for one with that key: on this disk, in the run's mirror in the workspace bucket, and in the
 mirrors of the runs it is based on (``Run.find``). It brings a finished step to this disk only when something reads its files, and
-goes on from what a stopped run finished of a step. A step under another key is moved aside as ``<step>.superseded-<key>`` and
-leaves the mirror, but the run stops first where that would repeat a finished step that no run makes again unasked
+goes on from what a stopped run finished of a step. A step under another key is set aside as ``<step>.superseded-<key>``, on this
+disk and in the mirror, but the run stops first where that would repeat a finished step that no run makes again unasked
 (``Step.if_finished``).
 
 The two arms can be fitted by two jobs of one run at once, each on its own machine. Each makes its arm's part of the fit, the scores
@@ -33,7 +33,7 @@ from all_of_us.direct_sv import direct_sv_inputs, direct_sv_step
 from all_of_us.effects import CONFIDENCE_LEVEL, JACKKNIFE_BLOCKS, arm_done, effects_step
 from all_of_us.fit import fit_step
 from all_of_us.measurement import measurement_step
-from all_of_us.mirror import fetch_units
+from all_of_us.mirror import fetch_units, supersede
 from all_of_us.people import cohort_step
 from all_of_us.report import report_inputs, report_step
 from all_of_us.run import (
@@ -106,22 +106,22 @@ def _stop_before_repeating(run: Run, step: Step) -> None:
     """Called before ``step``, of which there is something under another key, is made: stops the run where a finished step with
     ``Step.if_finished``, of the run or of one of its regions, is ``step`` or reads it, so that it would be made again. A fit is
     finished from its first saved model. Of a step in its ``key_reads`` a finished one need not mind that it is made again, for
-    only what it reads there is in its key; one of another version is lost all the same, and the run stops before it changes that
-    step too."""
+    only what it reads there is in its key. Where none of this version is finished, all there are are lost all the same, and the run
+    stops before it changes that step too."""
     for kept in _STEPS:
-        reads = step.name in {kept.name, *_steps_read(kept.name)}
+        reads, places = step.name in {kept.name, *_steps_read(kept.name)}, run.places(kept.name)
         if kept.if_finished is None or kept.name in run.repeats or not (reads or step.name in kept.key_reads):
             continue
-        for place in run.places(kept.name):
+        records = [record for place in places if (record := place.read(f"{kept.name}/{COMPLETE_FILE}")) is not None]
+        if not reads and any(json.loads(record).get("versions") == step_versions(kept, run.config) for record in records):
+            continue
+        for place in places:
             regions = sorted({name.split("/")[1] for name in place.sizes(f"{REGIONS_DIRECTORY}/")})
             for held in (place, *(place.within(f"{REGIONS_DIRECTORY}/{region}/") for region in regions)):
                 here, record = f"{held.url.rstrip('/')}/{kept.name}", held.read(f"{kept.name}/{COMPLETE_FILE}")
                 models = [name for name in held.sizes(f"{kept.name}/models/") if name.endswith(f"/{RECORD}")]
-                versions = None if record is None else json.loads(record).get("versions")
-                if not reads and (record is None or versions == step_versions(kept, run.config)):
-                    continue
                 if record is not None:
-                    found = f"{here} holds a finished {kept.name} ({_finished_as(versions)})"
+                    found = f"{here} holds a finished {kept.name} ({_finished_as(json.loads(record).get('versions'))})"
                 elif models:
                     found = f"{here} holds an unfinished {kept.name} with {len(models)} saved models (one an arm and trait)"
                 else:
@@ -130,9 +130,9 @@ def _stop_before_repeating(run: Run, step: Step) -> None:
 
 
 def _give_up_others(run: Run, step: Step, key: str) -> None:
-    """Make way for ``step`` under ``key``: what is there of it under another key is set aside on this disk and removed from the
-    mirror, unless that would repeat finished work (``_stop_before_repeating``). Only the driver removes it: a push that finds
-    another key in the mirror refuses to write there."""
+    """Make way for ``step`` under ``key``: what is there of it under another key is set aside, on this disk and in the mirror, unless that
+    would repeat finished work (``_stop_before_repeating``). Only the driver does this: a push that finds another key in the mirror
+    refuses to write there."""
     others = [(place, held) for place in run.places(step.name) if (held := key_at(place, step.name)) not in (None, key)]
     if others:
         _stop_before_repeating(run, step)
@@ -140,9 +140,7 @@ def _give_up_others(run: Run, step: Step, key: str) -> None:
         if isinstance(place, Disk):
             set_aside(place.root / step.name, held)
         elif place is run.mirror and key_at(place, step.name) == held:
-            # Its record goes first, then its key: cut off here, what is left of it is not taken for a step.
-            first = [f"{step.name}/{COMPLETE_FILE}", f"{step.name}/{KEY_FILE}"]
-            place.delete(sorted(place.sizes(f"{step.name}/"), key=lambda name: first.index(name) if name in first else len(first)))
+            supersede(place, step.name, held)
 
 
 def _run_step(run: Run, step: Step) -> dict[str, Any] | None:

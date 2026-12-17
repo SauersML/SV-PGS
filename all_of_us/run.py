@@ -107,8 +107,13 @@ def write_marker(config: WorkspaceConfig, step: str, event: str) -> None:
         LOGGER.warning("workspace pipeline: marker %s_%s not written: %s", step, event, error)
 
 
+def superseded(step: str, key: str) -> str:
+    """The name that ``step`` gets where it was made under ``key`` and this run makes it under another."""
+    return f"{step}.superseded-{key[:16]}"
+
+
 def set_aside(directory: Path, key: str) -> None:
-    target = directory.with_name(f"{directory.name}.superseded-{key[:16]}")
+    target = directory.with_name(superseded(directory.name, key))
     if target.exists():
         target = directory.with_name(f"{target.name}-{utc()}")
     LOGGER.info("workspace pipeline: %s was made from other inputs; kept as %s", directory.name, target.name)

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import contextlib
 import hashlib
 import json
 import multiprocessing
@@ -16,8 +17,8 @@ import pytest
 
 from all_of_us import bucket, run as study_run
 from all_of_us.bucket import DownloadFailed, GcsRemote
-from all_of_us.mirror import PushIncomplete, bases_of, push
-from all_of_us.run import COMPLETE_FILE, KEY_FILE
+from all_of_us.mirror import PushIncomplete, bases_of, push, supersede
+from all_of_us.run import COMPLETE_FILE, KEY_FILE, key_at, superseded
 from sv_pgs.units import RECORD, Unit, discard, facts
 from tests.directory_remote import DirectoryRemote, bring
 
@@ -863,6 +864,44 @@ def test_a_finished_step_s_key_on_the_mirror_is_its_record_s(tmp_path: Path) -> 
     assert _tree(mirror) == pushed
 
 
+def test_a_step_that_is_set_aside_in_the_mirror_is_whole_under_one_of_its_names_wherever_that_is_cut_off(tmp_path: Path) -> None:
+    run = tmp_path / "run"
+    _complete(run / "cohort", "old")
+    (run / "cohort" / "empty").mkdir()
+    push(run, DirectoryRemote(tmp_path / "whole"))
+    whole = {name.removeprefix("cohort"): (tmp_path / "whole" / name).read_bytes() for name in DirectoryRemote(tmp_path / "whole").sizes("cohort")}
+
+    class Cut(DirectoryRemote):
+        left = 0
+
+        def copy(self, name: str, to: str) -> None:
+            self._spend()
+            super().copy(name, to)
+
+        def delete(self, names) -> None:
+            for name in names:
+                self._spend()
+                super().delete([name])
+
+        def _spend(self) -> None:
+            if Cut.left == 0:
+                raise ConnectionError("cut off")
+            Cut.left -= 1
+
+    aside, steps = superseded("cohort", "old"), 2 * len(whole)
+    for before in range(steps + 1):
+        mirror = tmp_path / f"mirror{before}"
+        shutil.copytree(tmp_path / "whole", mirror)
+        for Cut.left in (before, steps):
+            with contextlib.suppress(ConnectionError):
+                supersede(Cut(mirror), "cohort", "old")
+            held = {name: (mirror / name).read_bytes() for name in DirectoryRemote(mirror).sizes("")}
+            assert {f"{aside}{name}": content for name, content in whole.items()}.items() <= held.items() or (
+                {f"cohort{name}": content for name, content in whole.items()}.items() <= held.items())
+            assert key_at(DirectoryRemote(mirror), "cohort") == "old" or not DirectoryRemote(mirror).sizes("cohort/")
+        assert key_at(DirectoryRemote(mirror), "cohort") is None
+
+
 def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: Path) -> None:
     run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
     remote = DirectoryRemote(mirror)
@@ -903,7 +942,7 @@ def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(t
         def blob(self, name: str) -> Blob:
             return Blob(name)
 
-        def delete_blobs(self, blobs) -> None:
+        def delete_blobs(self, blobs, on_error=None) -> None:
             for blob in blobs:
                 deleted.append(blob.name)
                 del objects[blob.name]

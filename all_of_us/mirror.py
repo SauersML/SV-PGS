@@ -35,6 +35,7 @@ from all_of_us.run import (
     RESTORING,
     STEP_NAMES,
     key_at,
+    superseded,
 )
 
 LOGGER = logging.getLogger(__name__)
@@ -129,8 +130,20 @@ def _chromosomes(step: str, names: Collection[str]) -> dict[str, list[str]]:
     }
 
 
+def supersede(remote: Remote, step: str, key: str) -> None:
+    """Rename ``step``, which the mirror holds under ``key``, as ``run.set_aside`` does on the disk. All of it is copied before any of it
+    is removed, its record first and its key last: cut off anywhere, it is whole under one of the two names, and what is left under its
+    own is neither finished nor another key's, so the next driver removes the rest."""
+    aside = superseded(step, key)
+    names = sorted((*remote.sizes(f"{step}/"), f"{step}{DIRECTORIES}"), key=lambda name: (name != f"{step}/{COMPLETE_FILE}", name == f"{step}/{KEY_FILE}"))
+    with ThreadPoolExecutor(max_workers=cpus()) as pool:
+        list(pool.map(lambda name: remote.copy(name, aside + name.removeprefix(step)), names))
+    remote.delete(names)
+    LOGGER.info("run mirror: %s was made from other inputs; kept as %s", step, aside)
+
+
 def _refuse_other(remote: Remote, step: str, key: str) -> None:
-    """Raise where the mirror holds ``step`` under another key. This run's driver removed what it replaces before it began the step
+    """Raise where the mirror holds ``step`` under another key. This run's driver set aside what it replaces before it began the step
     (``pipeline._give_up_others``), so another job makes this run from other code or another config, and one of the two has to stop:
     writing over each other's work, neither would keep any."""
     other = key_at(remote, step)

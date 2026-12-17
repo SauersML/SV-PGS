@@ -50,7 +50,8 @@ The workspace's own settings come from the environment (`WORKSPACE_ENVIRONMENT`)
 checks its copy against them before it runs anything.
 
 **Base runs.** A job takes the steps before the fit from the base run's mirror, where they were made by the commit's versions
-and from the same inputs. Nothing is copied, so a base has to be kept as long as the runs that name it.
+and from the same inputs. Nothing is copied, so a base has to be kept as long as the runs that name it. A finished step that a run
+makes again, from other inputs or in a new version, stays in its mirror as `<step>.superseded-<key>` until a person deletes it.
 
 **Two arms, one run.** A trait's run, `<run_prefix>-<code>`, has a job for each arm, and both work in the same mirror. A job makes its
 arm's models, scores and effects, sends them, and then looks: where the other arm's are there too, it finishes the run, and otherwise

@@ -73,8 +73,12 @@ class Remote(Protocol):
     def download_range(self, name: str, path: Path, start: int, stop: int, generation: int | None) -> None:
         """Bytes ``start`` to ``stop`` of the object, at the same offsets of the file at ``path``, which is there already."""
 
+    def copy(self, name: str, to: str) -> None:
+        """Copy the object inside the mirror, if it is still there."""
+
     def delete(self, names: Iterable[str]) -> None:
-        """Remove the objects one after another, in the order given: a record named first is gone before the files it lists."""
+        """Remove the objects one after another, in the order given: a record named first is gone before the files it lists. One that
+        is gone already is no error."""
 
 
 class GcsRemote:
@@ -191,10 +195,17 @@ class GcsRemote:
             )
             written.close()
 
+    def copy(self, name: str, to: str) -> None:
+        from google.api_core.exceptions import NotFound
+        from google.cloud.storage.retry import DEFAULT_RETRY
+
+        with contextlib.suppress(NotFound):
+            self._bucket.copy_blob(self._bucket.blob(self._root + name), self._bucket, self._root + to, retry=DEFAULT_RETRY)
+
     def delete(self, names: Iterable[str]) -> None:
         blobs = [self._bucket.blob(self._root + name) for name in names]
         if blobs:
-            self._bucket.delete_blobs(blobs)
+            self._bucket.delete_blobs(blobs, on_error=lambda gone: None)
 
 
 @lru_cache(maxsize=None)

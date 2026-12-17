@@ -94,6 +94,11 @@ class DirectoryRemote:
             written.write(source.read(stop - start))
             written.close()
 
+    def copy(self, name: str, to: str) -> None:
+        content = self.read(name)
+        if content is not None:
+            self.write(to, content)
+
     def delete(self, names: Iterable[str]) -> None:
         for name in names:
             path = self._root / name

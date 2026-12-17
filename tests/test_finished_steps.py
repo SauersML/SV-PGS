@@ -145,8 +145,13 @@ def test_a_step_of_another_key_is_not_this_run_s_and_a_finished_store_or_fit_is_
             assert (held / f"{step}.superseded-of other inputs" / COMPLETE_FILE).is_file()
             shutil.rmtree(held / f"{step}.superseded-of other inputs")
         else:
-            # What this run makes again leaves its own mirror, and never that of the run it is based on.
+            # What this run makes again is set aside in its own mirror, and stays as it is in that of the run it is based on.
             assert (held / step).exists() == (where == "base")
+            if where == "mirror":
+                aside = held / f"{step}.superseded-of other inputs"
+                assert json.loads((aside / COMPLETE_FILE).read_text())["key"] == "of other inputs"
+                assert {path.relative_to(aside) for path in aside.rglob("*")} == {path.relative_to(finished.mirror / step) for path in (finished.mirror / step).rglob("*")}
+                shutil.rmtree(aside)
             shutil.rmtree(tmp_path / "run")
         shutil.rmtree(held / step, ignore_errors=True)
         shutil.copytree((finished.disk if where == "disk" else finished.mirror) / step, held / step)
@@ -166,6 +171,11 @@ def test_nothing_changes_beside_a_finished_store_of_another_version(finished, fi
     with pytest.raises(RuntimeError, match=r"holds a finished store \(finished before steps had versions\)"):
         first_made(**places)
     assert {path: path.read_bytes() for path in held.rglob("*") if path.is_file()} == everything
+    if where == "base":
+        # One of this version in another place is one to keep.
+        shutil.copytree(finished.mirror / "store", tmp_path / "third" / "store")
+        assert first_made(**{**places, "bases": [*places["bases"], DirectoryRemote(tmp_path / "third")]}) == "samples"
+        return
     store.write_bytes(record)
     assert first_made(**places) == "samples"
 
