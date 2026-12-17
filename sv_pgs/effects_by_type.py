@@ -25,7 +25,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, VariantTable
-from sv_pgs.draw_laws import _FLOAT64_BYTES, ProductMixtureDraws, tile_rows
+from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, tile_rows
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
@@ -293,7 +293,7 @@ def finding(quantity: str, draws: F64Array) -> Finding:
 
 
 def drawn(
-    law: ProductMixtureDraws, unit: F64Array, layout: Layout, genotypes: Callable[[int, int], NDArray], people: int, working_bytes: int, workers: int,
+    law: SampledDraws, unit: F64Array, layout: Layout, genotypes: Callable[[int, int], NDArray], people: int, working_bytes: int, workers: int,
 ) -> tuple[Tally, F64Array]:
     """What ``quantities`` and ``covariances`` read, in every draw of ``law``: the sums over records, and the genetic values [types, people, draws] that each type
     gives the people. ``unit`` turns an effect of a standardized genotype into one per allele, and ``genotypes(start, stop)`` gives the

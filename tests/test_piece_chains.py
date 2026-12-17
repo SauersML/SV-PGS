@@ -12,6 +12,7 @@ from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Part, Pieces
+from sv_pgs.posterior_chains import _factor, rescaled
 from sv_pgs.shared_covariates import Adjusted, shared_covariates
 from tests.test_piece_sweeps import Source, made, part_of
 
@@ -116,6 +117,43 @@ def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
         wanted, error = (evidence[0] - evidence[1]) / (2.0 * far), slopes[:, number].std(ddof=1) / np.sqrt(count)
         assert abs(slopes[:, number].mean() - wanted) <= 5.0 * error + 1e-4, (number, slopes[:, number].mean(), wanted, error)
         assert error < 0.03, (number, error)
+
+
+def test_the_overall_size_is_drawn_with_the_effects() -> None:
+    """After every read all of a chain's effects and their variances go by a factor (``posterior_chains.rescaled``): the effects then have the posterior averaged over sizes."""
+    problem, count = linked_problem(1), 16
+    pieces, noise, random = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], count), np.random.default_rng(3)
+    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], [0], sets=range(count), passes=2, seed=5)
+
+    def prior(size: float) -> float:
+        return -0.5 * ((size - 1.0) / 1.2) ** 2
+
+    sizes = []
+    for turn in range(3_100):
+        if turn == 100:
+            chains.restart()
+        read(chains, problem, noise)
+        rescaled(chains, problem["residuals"][:1], float(np.sum(np.square(problem["residuals"][0]))), noise, noise, prior, random)
+        if turn >= 100:
+            sizes.append(chains.sizes.copy())
+    places = np.linspace(-6.0, 8.0, 57)
+    exactly = [exact(problem | {"log_scale": problem["log_scale"] + place}) for place in places]
+    weight = np.array([evidence + prior(place - np.log(problem["noise"][0])) for place, (evidence, _moments) in zip(places, exactly)])
+    weight = np.exp(weight - np.logaddexp.reduce(weight))
+    of, own = dict(zip(SUMS, np.moveaxis(chains.averages(), 1, 0))), np.mean(sizes, axis=0)
+    found = {"mean": of["mean"], "second moment": of["variance"] + of["square of the mean"], "size": own[:, None]}
+    wanted = {name: (weight @ np.array([moments[name] for _evidence, moments in exactly])) for name in ("mean", "second moment")} | {"size": np.array([weight @ places])}
+    for name, values in found.items():
+        error = values.std(axis=0, ddof=1) / np.sqrt(count)
+        assert np.all(np.abs(values.mean(axis=0) - wanted[name]) <= 5.0 * error + 2e-3 * np.max(np.abs(wanted[name]))), (name, values.mean(axis=0), wanted[name], error)
+        assert np.max(error) < 0.1 * np.max(np.abs(wanted[name])), (name, error)
+
+
+def test_a_size_without_a_density_ends_the_draw() -> None:
+    """A comparison with NaN is never true, so the draw would go on for ever."""
+    for nothing in (np.nan, -np.inf):
+        with pytest.raises(FloatingPointError, match="log density"):
+            _factor(lambda _size: nothing, np.random.default_rng(1))
 
 
 def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -> None:
@@ -229,13 +267,13 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     assert not np.array_equal(chains.effect[0], chains.effect[1])
     # Only some pieces move.
     chains.restart()
-    before, moved = chains.states(), np.isin(np.arange(pieces.members.size), np.concatenate([pieces.members[slice(*pieces.bounds[own : own + 2])] for own in (1, 4)]))
+    before, moved = chains.states().copy(), np.isin(np.arange(pieces.members.size), np.concatenate([pieces.members[slice(*pieces.bounds[own : own + 2])] for own in (1, 4)]))
     assert_residuals(problem, models, chains, read(chains, problem, problem["noise"][models], [1, 4]))
     np.testing.assert_array_equal(chains.effect[:, ~moved], before[:, ~moved])
     assert np.all(chains.effect[:, moved] != before[:, moved])
     assert np.isnan(chains.averages()[..., ~moved]).all() and np.isfinite(chains.averages()[..., moved]).all()
     # All effects at once by a factor.
-    before = chains.states()
+    before = chains.states().copy()
     chains.resize(np.linspace(0.5, 2.0, 6), problem["residuals"])
     np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
     residuals = chains.residuals()

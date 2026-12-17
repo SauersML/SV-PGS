@@ -261,7 +261,7 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
         failed = bool(unscorable_codes(acceptance(own.certificate, own.refusals)))
         row |= {"outcome": "failed" if failed else "score", "note": " | ".join(own.refusals)[:300]}
         genetic, _linear = _scores([own], store, scored, data.covariates[scored], budget, None)
-        row |= {"r2": squared_correlation(genetic.means[:, 0], data.genetic[scored, index]), "modes": own.scoring[0].posterior_draws.weights.shape[0]}
+        row |= {"r2": squared_correlation(genetic.means[:, 0], data.genetic[scored, index]), "modes": int(own.certificate["mixture_components"][0])}
         row["collapse"] = "yes" if row["ridge_r2"] - row["r2"] > max(CLEARLY, 0.2 * row["ridge_r2"]) else "no"
         rows.append(row)
     return rows

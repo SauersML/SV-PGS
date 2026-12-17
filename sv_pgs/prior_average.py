@@ -9,7 +9,7 @@ from __future__ import annotations
 from typing import Callable, Generator
 
 import numpy as np
-from scipy.special import ndtr
+from scipy.special import ndtr, ndtri
 
 from sv_pgs._typing import F64Array
 from sv_pgs.scale_mixture import OwnPlaces, ScaleMixturePrior, _density_and_scale, class_log_density
@@ -47,6 +47,8 @@ def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array, own:
         scales = prior.log_variance_offset + scales
     else:
         scales, classes = own.offsets + scales[own.places], classes[own.places]
+    if not (scales.size and np.all(np.isfinite(scales))):
+        raise FloatingPointError(f"no heritability is expected of {scales.size} records, {np.count_nonzero(~np.isfinite(scales))} of them without a finite prior variance.")
     # The records of each class by their log scale, each shared by the two nearest of values one step apart.
     place = (scales - scales.min()) / HERITABILITY_STEP
     left = place.astype(np.int64)
@@ -66,6 +68,29 @@ def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array, own:
         return float(np.log(-(weights @ np.expm1(logs))) - np.log(weights @ np.exp(logs)))
 
     return log_odds
+
+
+
+def size_prior(prior: ScaleMixturePrior, coefficients: F64Array, own: OwnPlaces | None = None) -> Callable[[float], float]:
+    """The log density that ``heritability_prior`` gives the log factor on a prior's variances, less the log of the noise variance (``expected_heritability``), but for a constant.
+    From a table over factors of e, out to where the last digits of its share are lost: the heritability's log odds are smooth in the factor."""
+    log_odds, middle = expected_heritability(prior, coefficients, own), float(np.log(HERITABILITY_MEDIAN_ODDS))
+    places = [0.0]
+    odds, reach = [log_odds(places[0])], float(ndtri(_EPSILON))
+    while 0.5 * (odds[0] - middle) > reach:
+        places.insert(0, places[0] - 1.0)
+        odds.insert(0, log_odds(places[0]))
+    while 0.5 * (odds[-1] - middle) < -reach:
+        places.append(places[-1] + 1.0)
+        odds.append(log_odds(places[-1]))
+    slopes, beyond = np.log(np.gradient(odds, places)), np.subtract(odds, places)
+
+    def log_density(place: float) -> float:
+        # Past the ends, where next to nothing is, the odds go on as the factor does.
+        spread = 0.5 * (place + np.interp(place, places, beyond) - middle)
+        return float(np.interp(place, places, slopes) - 0.5 * spread * spread)
+
+    return log_density
 
 
 def _prior_masses(log_odds: F64Array, step: float) -> F64Array:

@@ -11,7 +11,7 @@ import pytest
 
 from sv_pgs import dual_solve, full_data_fit
 from sv_pgs.device_sweep import MOMENTS
-from sv_pgs.draw_laws import ProductMixtureDraws
+from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.full_data_fit import _back_and_there, _products, _times, _transposed_products, _transposed_times, _weighed_columns
 from sv_pgs.memory_broker import HOST, memory_scope
@@ -362,11 +362,9 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
     weighted, factor = [generator.normal(size=(source.sample_count, width)) for width in widths], [generator.normal(size=(width, width)) for width in widths]
     records = source.variant_count
     ties, laws = TieGroups(np.arange(records), np.arange(records), generator.choice([-1.0, 1.0], records)), [
-        ProductMixtureDraws(
-            class_index=np.zeros(records, dtype=np.int64), log_scale=np.zeros(records), log_density=np.log([[0.5, 0.5]]), log_variance_grid=np.array([-2.0, 0.0]),
-            shift=generator.normal(size=(2, records)), omega=np.ones((2, records)), weights=np.array([[0.4], [0.6]]),
-            place=np.zeros(records, dtype=np.int64), key=(1, seed), draw_count=draws,
-        ) for seed, draws in enumerate((4, 7))
+        SampledDraws(
+            effects=generator.normal(size=(records, draws)).astype(np.float32), **{name: np.zeros(records) for name in ("mean", "variance", "positive", "prior_variance")}, key=(1, 1),
+        ) for draws in (4, 7)
     ]
     wanted = {
         full_data_fit._products: rights,

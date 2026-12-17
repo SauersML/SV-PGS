@@ -123,7 +123,6 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
      lambda value: value is None or isinstance(value, Mapping) and set(value) == {"batches", "batch_path"} and _are_texts(value["batches"])
      and len(value["batches"]) > 0 and _is_text(value["batch_path"]),
      lambda value: None if value is None else HalfInput(CALLED_SOURCE, tuple(value["batches"]), value["batch_path"]), ("called_genotypes",)),
-    ("a list of saved-model path patterns over {arm} and {trait}", _are_texts, tuple, ("mode_seed_models",)),
     ("'raw' or 'zstd'", lambda value: value in ("raw", "zstd"), _unchanged, ("codec",)),
     ("bernoulli or gaussian_working", lambda value: value in ("bernoulli", "gaussian_working"), _unchanged, ("disease_likelihood",)),
     ("a genome build's name", _is_text, _unchanged, ("genome_build",)),
@@ -278,12 +277,8 @@ class WorkspaceConfig:
     locus_panel: str | None = None
     """A panel of genome windows (benchmarks/bench_real/locus_panel.json's format) whose genetic variance the effects step reports
     per trait, arm and class (``locus_variance``), or None."""
-    mode_seed_models: tuple[str, ...] = ()
-    """Saved models whose mode mixtures start every fit's mode search (``_mode_seeds``), as ``glob`` patterns over ``{arm}`` and
-    ``{trait}`` that each name their arm. Needs ``mode_orders``; in the fit's key. Name runs that no longer change, or a
-    restarted fit can find another start."""
     mode_orders: int | None = None
-    """The random orders of every fit's mode search after its seeds' components and the ridge start, 0 to fit_model.DRAW_COUNT.
+    """The random orders of every yes/no fit's mode search after the ridge start, 0 to fit_model.DRAW_COUNT.
     None: as many as ``full_data_fit.MODE_ORDERS``. In the fit's key."""
     called_genotypes: HalfInput | None = None
     """The genotypes of a run without imputation: calls (FORMAT/GT) of biallelic records, the same in every batch of people, who are
@@ -343,8 +338,6 @@ class WorkspaceConfig:
             values["fit_region"] = _fit_window(values["fit_region"], numbers, "fit_region")
         if values["fit_regions"] is not None:
             values["fit_regions"] = _named_fit_windows(values["fit_regions"], numbers)
-        if values["mode_seed_models"] and values["mode_orders"] is None:
-            raise ValueError("mode_seed_models needs mode_orders (the seeded search's random orders)")
         values["panel"] = PanelInputs.from_mapping(values["panel"], phenotypes, values["fold_count"])
         return cls(**values)
 

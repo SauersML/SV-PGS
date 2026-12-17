@@ -89,7 +89,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             "noise_gain": np.array([0.0, 0.003]),
             "outer_iterations": np.array([4, 6]),
             "outer_criterion_met": np.array([True, True]),
-            "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.zeros(2, dtype=np.int64), "untried_weights": np.array(["", ""]), "prior_settled": np.array([True, True]), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
+            "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.zeros(2, dtype=np.int64), "untried_weights": np.array(["", ""]), "prior_settled": np.array([True, True]), "sampled": np.zeros(2, dtype=bool), "chains_error": np.full(2, np.nan), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
             "effective_effects": np.array([5.0, 0.4]), "draw_tolerance": np.full(2, 1.0 / _DRAWS),
         },
         fit_counts={"refreshes": 3, "passes": 41},
@@ -138,26 +138,16 @@ def test_a_saved_model_loads_back_exactly(tmp_path: Path, store_root: Path) -> N
         np.testing.assert_array_equal(loaded.certificate[name], values)
 
 
-def test_a_draw_law_is_saved_as_its_parameters_and_draws_the_same_numbers(tmp_path: Path, store_root: Path) -> None:
-    """The artifact holds a law's O(components x rows) parameters, never its rows x K draws, and the loaded law draws
-    exactly what the saved one draws."""
-    from sv_pgs.draw_laws import ProductMixtureDraws
-
+def test_a_model_s_draws_are_saved_in_single_precision_and_come_back_to_the_bit(tmp_path: Path, store_root: Path) -> None:
     model = _model(np.random.default_rng(3), store_root)
-    first = model.scoring[0]
-    rows, draws = first.store_rows.shape[0], first.draw_count
-    generator = np.random.default_rng(5)
-    law = ProductMixtureDraws(
-        class_index=np.zeros(rows, dtype=np.int64), log_scale=generator.normal(-3.0, 0.5, rows), omega=generator.uniform(50.0, 100.0, (2, rows)),
-        log_density=np.log(np.full((1, 7), 1.0 / 7.0)), log_variance_grid=np.linspace(-6.0, 2.0, 7),
-        shift=generator.normal(size=(2, rows)), weights=np.array([[0.7, 0.1], [0.3, 0.9]]), place=np.arange(rows) % 2, key=(11, 12), draw_count=draws,
-    )
-    model = replace(model, scoring=(replace(first, posterior_draws=law), *model.scoring[1:]))
+    draws = model.scoring[0].posterior_draws
     save_model(tmp_path / "model", model)
     with np.load(tmp_path / "model" / "arrays.npz") as archive:
-        assert not any(archive[name].size >= rows * draws for name in archive.files if name.startswith("scoring/0/draw_law/"))
+        assert archive["scoring/0/draw_law/effects"].dtype == np.float32
     loaded = load_model(tmp_path / "model").scoring[0].posterior_draws
-    np.testing.assert_array_equal(loaded.tile(0, rows), law.tile(0, rows))
+    for name, values in draws.arrays().items():
+        np.testing.assert_array_equal(loaded.arrays()[name], values)
+    np.testing.assert_array_equal(loaded.random_weights(0, 3), draws.random_weights(0, 3))
 
 
 def test_a_loaded_model_is_a_map_of_its_file(tmp_path: Path, store_root: Path) -> None:
@@ -455,13 +445,14 @@ def test_a_model_without_covariates_needs_no_covariate_names(tmp_path: Path, sto
         assert main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.scores.npz")]) == 0
 
 
+@pytest.mark.parametrize("sampled", [False, True])
 @pytest.mark.parametrize("untried", [False, True])
-def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path, caplog, untried: bool) -> None:
+def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path, caplog, untried: bool, sampled: bool) -> None:
     """The first model's search settled and the second's stopped at a limit. With two weights ``untried`` the first has not converged either, and keeps its scores
-    and their variances: what it says of itself changes, not what it predicts."""
+    and their variances: what it says of itself changes, not what it predicts. The second has variances only where its posterior was ``sampled``."""
     generator = np.random.default_rng(9)
     model = _model(generator, store_root)
-    ended = {"outer_criterion_met": np.array([not untried, False]), "prior_settled": np.array([True, False])}
+    ended = {"outer_criterion_met": np.array([not untried, False]), "prior_settled": np.array([True, False]), "sampled": np.array([False, sampled])}
     if untried:
         ended |= {"never_tried": np.array([2, 0]), "untried_weights": np.array(["length, pooled roughness", ""])}
     model = replace(model, certificate={**model.certificate, **ended}, refusals=("model 1: stopped at a limit",))
@@ -478,7 +469,8 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         for name in ("genetic_variance", "predictive_variance"):
-            assert np.all(scores[name][:, 0] > 0.0) and np.all(np.isnan(scores[name][:, 1])), name
+            assert np.all(scores[name][:, 0] > 0.0), name
+            assert np.all(scores[name][:, 1] > 0.0) if sampled else np.all(np.isnan(scores[name][:, 1])), name
     *first, warning = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
     assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
     assert f"its prior still promised a gain of 0.02 nats, and {0.5 / _DRAWS:.2g} is where a fit has converged" in warning

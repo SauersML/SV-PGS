@@ -263,7 +263,7 @@ def test_effect_summaries_give_the_posterior_by_class_and_length_and_hide_what_w
 
 def test_a_model_with_no_genetic_column_has_no_line_in_any_table() -> None:
     fit = null_fit.null_genetic_model(null_fit.covariate_least_squares(np.ones((9, 1)), np.arange(9.0)), 64, "nothing varies")
-    effects = variant_effects(fit.scoring, np.zeros(0), 1 << 20)
+    effects = variant_effects(fit.scoring, np.zeros(0))
     no_names, none = np.zeros(0, dtype=object), np.zeros(0)
     tables = effect_summaries("ldl", "with_sv", no_names, length_bins(none), none, effects, none)
     assert len(tables) == 5 and not any(tables.values())

@@ -323,11 +323,11 @@ def test_each_draws_covariates_are_those_of_its_effects_in_the_fit_s_metric(tmp_
 
     fit = fit_empirical_bayes(gaussian=gaussian, statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 25, seed=13, sites=[sites]).search([0])
     reads = len(gaussian.count.records)
-    model, = scoring_models(fit, prior, statistics, [TraitType.BINARY], DRAWS, seed=12)
+    assert not fit.certificate.sampled[0] and np.isnan(fit.certificate.chains_error[0])
+    model, = scoring_models(fit, statistics, [TraitType.BINARY], seed=12)
     assert [label for label, _columns in gaussian.count.records[reads:]] == ["draws"]
-    law = model.posterior_draws
-    effects = law.tile(0, statistics.active_rows.shape[0])
-    assert np.unique(law.components_of_draws(np.arange(law.weights.shape[1]))).shape[0] > 1
+    effects = model.posterior_draws.tile(0, statistics.active_rows.shape[0])
+    assert fit.certificate.mixture_components[0] > 1
     average, = fit.binary_components
     for draw in range(DRAWS):
         np.testing.assert_allclose(model.covariate_draws[:, draw], fitted(average, effects[:, draw]), rtol=1e-9)

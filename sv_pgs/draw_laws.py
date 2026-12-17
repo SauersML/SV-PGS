@@ -1,8 +1,8 @@
-"""The law a scoring model's K posterior draws come from, read a tile of rows at a time.
+"""The K posterior draws of a scoring model, and the mixture that a yes/no trait's come from.
 
-A model's draws would be its largest array as a rows x K matrix, and the scorer needs one block's rows at a time. So they
-are held as the law itself (``ProductMixtureDraws``): prod_b sum_c w_cb prod_{j in b} q_cj over the genome's places b, q_cj the
-prior's scale mixture tilted by the pseudo-likelihood (omega_cj, h_cj), and a tile's draws are generated when asked. Draw k takes
+A model keeps its draws as numbers (``SampledDraws``): the states that a measured trait's chains left (``posterior_chains``), or draws of the
+mixture that a yes/no trait's posterior is (``ProductMixtureDraws``), made once at the end of its fit. That law is prod_b sum_c w_cb prod_{j in b} q_cj
+over the genome's places b, q_cj the prior's scale mixture tilted by the pseudo-likelihood (omega_cj, h_cj). Draw k takes
 a component for each place from its weights, then every member's lattice node by its responsibilities and N(h c_node, c_node),
 c_node the node's conditional variance.
 
@@ -13,11 +13,11 @@ for the node and two for the normal by its inverse CDF."""
 
 from __future__ import annotations
 
-from collections.abc import Callable, Mapping
-from dataclasses import dataclass
+from collections.abc import Mapping
+from dataclasses import dataclass, replace
 
 import numpy as np
-from scipy.special import ndtri
+from scipy.special import ndtr, ndtri
 
 from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.compiled import compiled
@@ -109,9 +109,6 @@ class ProductMixtureDraws:
     place: I64Array
     key: tuple[int, int]
     draw_count: int
-    # Each row's member number for its counters (None: row j is member j), so a subset of the rows draws the very
-    # numbers the whole law draws for them (``subset``).
-    row_ids: I64Array | None = None
     prior: I64Array | None = None
     shares: F64Array | None = None
 
@@ -163,12 +160,6 @@ class ProductMixtureDraws:
         place = np.asarray(self.place, dtype=np.int64)
         return [(1.0, place)] if self.shares is None else list(zip(np.asarray(self.shares, dtype=np.float64).tolist(), place))
 
-    def over_priors(self, value: Callable[[F64Array, F64Array], F64Array]) -> F64Array:
-        """``value`` of a prior's (log u_j per member, log density per class and node), averaged over the priors."""
-        if self.shares is None:
-            return value(*self.prior_of(0))
-        return sum(share * value(scales, density) for share, scales, density in zip(np.asarray(self.shares).tolist(), self.log_scale, self.log_density))
-
     def priors_of_draws(self) -> I64Array:
         """The prior of each draw, by inverse CDF of its counter's uniform."""
         if self.shares is None:
@@ -197,48 +188,23 @@ class ProductMixtureDraws:
         grid = int(np.shape(self.log_variance_grid)[0])
         return _FLOAT64_BYTES * (_ROW_INTERMEDIATES * grid + len(_DRAW_INTERMEDIATES) * int(self.draw_count))
 
-    def marginal_summary(self, start: int, stop: int, center: F64Array) -> tuple[F64Array, F64Array, F64Array]:
-        """E[(beta - center)^2], P(beta > 0) and P(beta < 0) of the law itself, over every component and node."""
-        from scipy.special import ndtr
+    def marginals(self, start: int, stop: int, center: F64Array) -> tuple[F64Array, F64Array]:
+        """E[(beta - center)^2] and P(beta > 0) of the law itself, over every component and node."""
         from sv_pgs.tilted_laws import _components
 
-        rows = np.arange(start, stop, dtype=np.int64)
-        center = np.asarray(center, dtype=np.float64)
-        if center.shape != rows.shape:
-            raise ValueError("center must have one value per requested row")
-        variance, positive, negative = np.zeros(rows.size), np.zeros(rows.size), np.zeros(rows.size)
-        classes = np.asarray(self.class_index)[rows]
-        weights = sum(share * np.asarray(self.weights)[:, place[rows]] for share, place in self.priors())
-        for component, own in enumerate(weights):
+        rows, center = np.arange(start, stop, dtype=np.int64), np.asarray(center, dtype=np.float64)
+        variance, positive, classes = np.zeros(rows.size), np.zeros(rows.size), np.asarray(self.class_index)[rows]
+        for component, own in enumerate(sum(share * np.asarray(self.weights)[:, place[rows]] for share, place in self.priors())):
             scales, density = self.prior_of(component)
             for cls in np.unique(classes[own > 0.0]):
                 local = np.flatnonzero((classes == cls) & (own > 0.0))
                 members, weight = rows[local], own[local]
                 shift, omega = self._law(component, members)
                 terms = _components(density[cls], scales[members], np.asarray(self.log_variance_grid), omega, shift)
-                conditional = terms.conditional_variance
-                means = shift[:, None] * conditional
-                variance[local] += weight * np.sum(terms.responsibility * (conditional + (means - center[local, None]) ** 2), axis=1)
-                probability = np.where(conditional > 0, ndtr(shift[:, None] * np.sqrt(conditional)), 0.0)
-                positive[local] += weight * np.sum(terms.responsibility * probability, axis=1)
-                probability_negative = np.where(conditional > 0, ndtr(-shift[:, None] * np.sqrt(conditional)), 0.0)
-                negative[local] += weight * np.sum(terms.responsibility * probability_negative, axis=1)
-        return variance, positive, negative
-
-    def means(self, start: int, stop: int) -> F64Array:
-        """E[beta] of the law itself."""
-        from sv_pgs.tilted_laws import _components
-
-        rows = np.arange(start, stop, dtype=np.int64)
-        mean, classes, grid = np.zeros(rows.size), np.asarray(self.class_index)[rows], np.asarray(self.log_variance_grid)
-        for component, own in enumerate(sum(share * np.asarray(self.weights)[:, place[rows]] for share, place in self.priors())):
-            scales, density = self.prior_of(component)
-            for cls in np.unique(classes[own > 0.0]):
-                local = np.flatnonzero((classes == cls) & (own > 0.0))
-                shift, omega = self._law(component, rows[local])
-                terms = _components(density[cls], scales[rows[local]], grid, omega, shift)
-                mean[local] += own[local] * shift * np.sum(terms.responsibility * terms.conditional_variance, axis=1)
-        return mean
+                means = shift[:, None] * terms.conditional_variance
+                variance[local] += weight * np.sum(terms.responsibility * (terms.conditional_variance + (means - center[local, None]) ** 2), axis=1)
+                positive[local] += weight * np.sum(terms.responsibility * ndtr(shift[:, None] * np.sqrt(terms.conditional_variance)), axis=1)
+        return variance, positive
 
     def tile(self, start: int, stop: int) -> F64Array:
         """Rows start..stop-1 of every draw: per place, component present among its draws and class present in its rows,
@@ -252,7 +218,7 @@ class ProductMixtureDraws:
         out = np.empty((rows.shape[0], count))
         if not rows.size or not count:
             return out
-        ids = (rows if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
+        ids = rows.astype(np.uint64)
         grid = np.asarray(self.log_variance_grid, dtype=np.float64)
         classes = np.asarray(self.class_index)[rows]
         chosen = self.priors_of_draws()
@@ -280,44 +246,71 @@ class ProductMixtureDraws:
                     out[np.ix_(here[members], draws)] = shift[members][:, None] * conditional + np.sqrt(conditional) * normal[members]
         return out
 
+
+@dataclass(frozen=True)
+class SampledDraws:
+    """K draws of a posterior: ``effects`` [members, K], each draw all members together, and over the whole posterior each member's ``mean``, ``variance`` and how often it is
+    ``positive``. ``prior_variance`` is what the learned prior expects of its square. ``key`` makes the weights of ``random_weights``."""
+
+    effects: F32Array
+    mean: F64Array
+    variance: F64Array
+    positive: F64Array
+    prior_variance: F64Array
+    key: tuple[int, int]
+    # Each row's member number for its weights (None: row j is member j), so a subset of the rows has the weights they have among all (``subset``).
+    row_ids: I64Array | None = None
+
+    def __post_init__(self) -> None:
+        if np.ndim(self.effects) != 2 or not np.all(np.isfinite(self.effects)):
+            raise ValueError("the effects drawn must be finite [members, draws].")
+        if any(np.shape(getattr(self, name)) != (self.shape[0],) for name in _BY_MEMBER[1:]):
+            raise ValueError(f"{', '.join(_BY_MEMBER[1:])} need one entry per member.")
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        members, draws = np.shape(self.effects)
+        return int(members), int(draws)
+
+    @property
+    def draw_count(self) -> int:
+        return self.shape[1]
+
+    def tile(self, start: int, stop: int) -> F64Array:
+        """Rows start..stop-1 of every draw."""
+        return np.asarray(self.effects[int(start) : int(stop)], dtype=np.float64)
+
     def random_weights(self, start: int, stop: int) -> F64Array:
         """A weight for each of the rows start..stop-1 in every draw, exponential with mean 1 and independent of the effects: a Bayesian
         bootstrap over the rows (Rubin 1981)."""
         rows = np.arange(int(start), int(stop), dtype=np.int64)
         ids = (rows if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
-        return -np.log1p(-_uniforms(ids, np.arange(int(self.draw_count), dtype=np.uint64), WEIGHT_STREAM, self.key)[0])
+        return -np.log1p(-_uniforms(ids, np.arange(self.draw_count, dtype=np.uint64), WEIGHT_STREAM, self.key)[0])
 
     def arrays(self) -> dict[str, np.ndarray]:
-        """The law's parameters, by name (``artifact``)."""
-        several = {} if self.shares is None else {"prior": np.asarray(self.prior, dtype=np.int64), "shares": np.asarray(self.shares, dtype=np.float64)}
-        return several | {
-            "class_index": np.asarray(self.class_index, dtype=np.int64), "log_scale": np.asarray(self.log_scale, dtype=np.float64),
-            "omega": np.asarray(self.omega), "log_density": np.asarray(self.log_density, dtype=np.float64),
-            "log_variance_grid": np.asarray(self.log_variance_grid, dtype=np.float64), "shift": np.asarray(self.shift),
-            "weights": np.asarray(self.weights, dtype=np.float64), "place": np.asarray(self.place, dtype=np.int64),
-            "key": np.asarray(self.key, dtype=np.uint64), "draw_count": np.asarray(int(self.draw_count), dtype=np.int64),
-            "row_ids": np.arange(self.shape[0], dtype=np.int64) if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64),
+        """All of it by name (``artifact``)."""
+        return {name: np.asarray(getattr(self, name)) for name in _BY_MEMBER} | {
+            "key": np.asarray(self.key, dtype=np.uint64), "row_ids": np.arange(self.shape[0], dtype=np.int64) if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64),
         }
 
     @classmethod
-    def from_arrays(cls, arrays: Mapping[str, np.ndarray]) -> "ProductMixtureDraws":
-        """The law whose ``arrays`` these are."""
+    def from_arrays(cls, arrays: Mapping[str, np.ndarray]) -> SampledDraws:
+        """The draws whose ``arrays`` these are."""
         first, second = arrays["key"]
-        return cls(**(dict(arrays) | {"key": (int(first), int(second)), "draw_count": int(arrays["draw_count"])}))
+        return cls(**(dict(arrays) | {"key": (int(first), int(second))}))
 
-    def subset(self, rows: np.ndarray) -> "ProductMixtureDraws":
-        """The law of ``rows`` (indices or a mask), drawing for each the numbers the whole law draws for it."""
+    def subset(self, rows: np.ndarray) -> SampledDraws:
+        """The draws of ``rows`` (indices or a mask), each with the weights it has among all."""
         selected = np.arange(self.shape[0], dtype=np.int64)[rows]
-        ids = selected if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[selected]
-        return ProductMixtureDraws(
-            class_index=np.asarray(self.class_index)[selected], log_scale=np.asarray(self.log_scale)[..., selected],
-            omega=np.asarray(self.omega)[:, selected], log_density=self.log_density, log_variance_grid=self.log_variance_grid,
-            shift=np.asarray(self.shift)[:, selected], weights=self.weights, place=np.asarray(self.place)[..., selected], key=self.key, draw_count=self.draw_count, row_ids=ids,
-            prior=self.prior, shares=self.shares,
+        return replace(
+            self, **{name: np.asarray(getattr(self, name))[selected] for name in _BY_MEMBER}, row_ids=selected if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[selected],
         )
 
 
-def tile_rows(law: ProductMixtureDraws, working_bytes: int) -> int:
-    """Rows per tile whose draws and working intermediates fit ``working_bytes`` (at least one)."""
-    per_row = law.tile_row_bytes() + _FLOAT64_BYTES * law.shape[1]
-    return max(1, int(working_bytes) // max(per_row, 1))
+_BY_MEMBER = ("effects", "mean", "variance", "positive", "prior_variance")
+"""What ``SampledDraws`` has an entry of for each member."""
+
+
+def tile_rows(draws: SampledDraws, working_bytes: int) -> int:
+    """Rows per tile whose draws fit ``working_bytes`` (at least one)."""
+    return max(1, int(working_bytes) // max(_FLOAT64_BYTES * draws.draw_count, 1))

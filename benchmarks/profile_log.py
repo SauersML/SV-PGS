@@ -228,7 +228,7 @@ def row(text: str) -> dict:
         return sum(found) if found else None
 
     rounds = [entry.phase for entry in profile.rounds]
-    searches = named("mode_search") or profile.searches
+    searches = named("mode_search", "posterior_chains") or profile.searches
     averages = named("variance_average")
     data = covered(phase for phase in named(*DATA) if not inside(phase, [*rounds, *searches, *averages]))
     curvature = sum(entry.curvature for entry in profile.rounds)

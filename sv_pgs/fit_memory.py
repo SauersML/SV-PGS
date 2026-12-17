@@ -2,7 +2,7 @@
 
 What grows with the people or the records is counted from the names of the arrays, which stand beside the code that makes them. The rest is measured:
 what a process takes for itself, and the most that a curvature's solve has held. The peak comes in the search for the priors, where one model at a time
-has a curvature, or in the mode search, where every model has all its solutions and its orders side by side. ``benchmarks.held_memory`` measures it.
+has a curvature, or in the mode search of a yes/no trait, where every model has all its solutions and its orders side by side. ``benchmarks.held_memory`` measures it.
 
 ``on_card`` it is what the host holds beside one card: its sweeps and solves are there, and a curvature waits with its columns
 (``full_data_fit.turn_bytes``)."""
@@ -20,7 +20,9 @@ from sv_pgs.dosage_store import VariantTable
 from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
+from sv_pgs.piece_chains import explained_bytes
 from sv_pgs.piece_sweeps import PIECE, look_bytes, table_bytes
+from sv_pgs.posterior_chains import sampling_bytes
 from sv_pgs.shared_rows import sums_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
@@ -30,6 +32,9 @@ PROCESS_BYTES = 1 << 30
 
 OWN_PROCESS_BYTES = 1 << 28
 """What the process of a search for a prior takes whatever its data (``own_process``): Python, the libraries and the kernels it uses."""
+
+NODES = 1 << 8
+"""The nodes of a prior's lattice that the sampler is counted with, as many as a byte can name: a trait's has fewer."""
 
 CURVATURE_COLUMNS = 189
 """The most columns that one of 2,449 curvatures was solved for."""
@@ -136,11 +141,10 @@ def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
 
 
 def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
-    """What a model holds while its modes are searched by ``orders``, ``beside`` at a time."""
-    return (
-        fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
-        + (beside - 1) * order_bytes(size.records, size.people, _covariates(size, on_card), on_card)
-    )
+    """What a model holds while its posterior is sampled, or a yes/no trait's modes are searched by ``orders``, ``beside`` at a time, whichever is more."""
+    searched = fit_bytes(size.records, size.people, _covariates(size, on_card), 2 + orders, on_card) + (beside - 1) * order_bytes(size.records, size.people, _covariates(size, on_card), on_card)
+    sampled = fit_bytes(size.records, size.people, _covariates(size, on_card), 1, on_card) + sampling_bytes(size.records, size.people, NODES) + explained_bytes(size.records, size.covariates)
+    return max(searched, sampled) + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
 
 
 def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_card: bool = False) -> int:

@@ -23,6 +23,7 @@ import numba
 import numpy as np
 
 from sv_pgs.compiled import compiled
+from sv_pgs.dual_solve import BlockWork
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes
@@ -540,7 +541,24 @@ def chain_bytes(members: int, samples: int, nodes: int) -> int:
     return np.dtype(np.float32).itemsize * members + len(("weights", "image", "carried")) * np.dtype(np.float32).itemsize * samples + of_piece
 
 
+def explained_bytes(members: int, covariates: int) -> int:
+    """The host's bytes of what one set of ``covariates`` explains of each member (``_loads``), the loads filled up to whole lanes."""
+    return members * (np.dtype(np.float32).itemsize * -(-covariates // _LANES) * _LANES + np.dtype(np.float64).itemsize)
+
+
 _HELD = ("effect", "sums", "sizes", "visits")
+
+
+def one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> BlockWork:
+    """A sweep of each of ``wanted`` at its noise, all in one read of the genotypes."""
+    for sweeps, noise in wanted:
+        sweeps.begin(noise)
+
+    def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
+        for sweeps, _noise in wanted:
+            sweeps.step(start, tile)
+
+    return BlockWork(block=block, answers=lambda: [sweeps.end() for sweeps, _noise in wanted], in_order=True)
 
 
 class PieceChains(PieceSweeps):
@@ -557,6 +575,7 @@ class PieceChains(PieceSweeps):
         before: int = 0, numbers: int = 0, yes_no: Mapping[int, Reference] | None = None,
     ) -> None:
         super().__init__(source, group, sign, adjusted[0].values, parts)
+        self._source = source
         self._names, self._sets = np.asarray(names, dtype=np.int64), np.asarray(sets, dtype=np.int64)
         if self._names.shape != (self.model_count, 2) or self._sets.shape != (self.model_count,) or np.unique(self._names, axis=0).shape[0] != self.model_count:
             raise ValueError(f"{self.model_count} chains need a name of their own and a set of sums each")
@@ -584,7 +603,7 @@ class PieceChains(PieceSweeps):
         self._lanes, broker = np.array([-(-own.shape[1] // _LANES) * _LANES for own in self._directions], dtype=np.int64), current_broker()
         lanes = int(self._lanes.max())
         if broker is not None:
-            broker.reserve(HOST, shape[0] * shape[1] * (np.dtype(np.float32).itemsize * lanes + np.dtype(np.float64).itemsize), "what covariates explain of each record").release_with(self)
+            broker.reserve(HOST, shape[0] * explained_bytes(shape[1], lanes), "what covariates explain of each record").release_with(self)
         self._load, self._left = np.zeros((*shape, lanes), dtype=np.float32), np.empty(shape)
         self._about, members = dict(yes_no or {}), self.effect.shape[1]
         self._told = {trait: set[int]() for trait in self._about}  # the pieces whose records have said what they have to about it
@@ -650,8 +669,18 @@ class PieceChains(PieceSweeps):
         return [range(first, pieces, share) for first in range(min(share, max(pieces, 1)))]
 
     def states(self) -> np.ndarray:
-        """Every chain's effects as they stand [chains, members]."""
-        return self.effect.copy()
+        """Every chain's effects as they stand until the next read [chains, members]."""
+        states = self.effect.view()
+        states.flags.writeable = False
+        return states
+
+    def above(self) -> np.ndarray:
+        """How many chains have each effect above 0 [members]."""
+        return np.count_nonzero(self.effect > 0.0, axis=0)
+
+    def read(self, noise: np.ndarray) -> np.ndarray:
+        """One read of all genotypes, each chain at its ``noise``: the residuals [chains, n]."""
+        return self._source.together(one_read, (self, noise))
 
     def held(self) -> dict[str, np.ndarray]:
         """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit."""
