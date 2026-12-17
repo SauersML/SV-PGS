@@ -5739,7 +5739,7 @@ def fit_hyperparameters(
 
     def penalized_evidence(model: int, place: MixtureHyperparameters, point: FixedPoint) -> float:
         weights = np.where(place.log_smoothing < np.inf, place.log_smoothing, -np.inf)  # x has no roughness at an infinite weight
-        return _penalized_evidence(priors[model], weights, place.coefficients, point, working_bytes)
+        return _penalized_evidence(prior, weights, place.coefficients, point, working_bytes)
 
     def refuse_release(model: int, freed: MixtureHyperparameters, promised: float) -> None:
         """The model returns to the state its release left, and these blocks are not freed again; ``promised`` is the
