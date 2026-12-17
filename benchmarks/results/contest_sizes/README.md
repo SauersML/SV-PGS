@@ -19,6 +19,27 @@
   what the score saves in log loss, against each person's true risk.
 - **Failed fits count as 0,** in `r2` and in log loss saved, for every tool and for SV-PGS alike: a fit that stops, reaches the limit or gives everybody the same score.
 
+## The tools, fixed beforehand
+
+One version and one setting each, for all sizes and traits. No setting is chosen on these seeds. The open options were settled on other traits (`CONTEST.md`, seeds 5 and 6).
+
+| Tool | Version | Setting |
+|---|---|---|
+| LDpred2-auto | bigsnpr 1.12.21 | its tutorial's: 3 cM windows, 30 chains, the chain filter; records from 1% frequency; yes/no traits on the log odds with the effective number of people |
+| BayesR | GMRM f561d2c4 | one group, two chains of 5,000 iterations, the last 2,000 averaged, records pruned at r2 0.8 |
+| Elastic net | LDAK 7.01 | defaults, all records |
+| MegaPRS | LDAK 7.01 | default BayesR prior, Gibbs sampler, one of each pair above r2 0.98, scale estimated |
+| Lasso | bigstatsr 1.6.2 | defaults, all records; logistic for yes/no traits |
+| gVAMP | 44117e98 | its README's, 23 Gaussians, 2 inner steps, the same pruned records as BayesR |
+| Ridge, logistic ridge | this repository | variance by restricted likelihood, all records |
+
+Two more rows stand beside the tools in `gaps.tsv`. The bar uses neither.
+
+- **Named beforehand:** for each kind of trait one tool, fixed in `named.tsv` from other seeds (300 to 311, 10,000 people) before a fit of these seeds was read:
+  the highest mean `r2`. 0.1% cases take the tool of 0.5%, and 50% that of 5%, because those shares were not drawn there. The elastic net and gVAMP did not run on those seeds. In the
+  working table (seeds 0 to 4), where they did, the same tools lead for the two measured traits: ridge regression and LDpred2.
+- **Best run per trait, picked afterwards:** on each single trait whichever tool came out best. That favours the tools, because luck picks the winner.
+
 ## The bar
 
 `benchmarks/sizes.py` computes it, for each size by itself. The unit over several kinds of trait is the seed, because a seed's five traits share
