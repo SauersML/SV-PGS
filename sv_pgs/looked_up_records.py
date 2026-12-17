@@ -56,13 +56,15 @@ _FRACTION_BITS = 52
 _EXPONENT_BIAS = 1023.0
 _TO_LOWEST_BITS = 2.0**_FRACTION_BITS + _EXPONENT_BIAS
 # What the second pass over the records gives: the slope in theta; the slope's weights V and the curvature in theta; the trace gradient's sums.
-_SLOPE, _CURVATURE, _TRACE = 1, 2, 3
+_SLOPE = 1
+_CURVATURE = 2
+_TRACE = 3
 
 
 @dataclass(frozen=True)
 class _Stretch:
     """Records of one class whose a lie together: their range, and for each width in s that their cells may have, a cell's points in s and in a
-    and the operations for each record and for each cell (``_operations``)."""
+    and the operations they take (``_operations``)."""
 
     records: I64Array
     signal_range: tuple[float, float]
@@ -74,8 +76,10 @@ class _Stretch:
 
 
 def _operations(records, extent, widths: F64Array, costs: F64Array) -> F64Array:
-    """The operations of one value and one curvature with cells of each width, where so many ``records`` span ``extent`` in s."""
-    return records * costs[..., 0] + (np.floor(extent / widths) + 1.0) * costs[..., 1]
+    """The operations of one value and one curvature with cells of each width, where so many ``records`` span ``extent`` in s: those for each
+    record, for each cell that can hold one, and for each cell of the range."""
+    cells = np.floor(extent / widths) + 1.0
+    return records * costs[..., 0] + np.minimum(records, cells) * costs[..., 1] + cells * costs[..., 2]
 
 
 def _kept(in_scale: int, in_signal: int) -> I64Array:
@@ -105,7 +109,8 @@ def _stretch(place: F64Array, signal: F64Array, records: I64Array, tolerance: fl
         a_point = nodes * (nodes + 2.0 * columns + 2.0 * 2.0 * _EXP_TAYLOR.shape[0])
         widths.append(width)
         orders.append((in_scale, in_signal))
-        costs.append((a_record, in_scale * in_signal * a_point))
+        # a cell without records costs its sums' zeros
+        costs.append((a_record, in_scale * in_signal * a_point, in_scale * in_signal))
         width *= 0.5
     operations = _operations(records.shape[0], float(s.max() - s.min()), np.array(widths), np.array(costs))
     return _Stretch(records, (low, high), wide, np.array(widths), np.array(orders), np.array(costs), float(operations.min()))
@@ -229,11 +234,12 @@ def _add_weights(full, m, kept, own, basis, near, sums, at_sum):
 def _weigh(parts, stretch_of, offset, design, level, thetas, width, in_scale, in_signal, kept, lowest, highest, cell_room, sum_room, counts, sums):
     """The first pass over the records, for many ``thetas`` at once. For each part and theta, over its cells from ``lowest`` to ``highest``: the records
     in each (``counts``), and their ``sums`` against the cell's kept Chebyshev polynomials in s and in a, which are the weights W seen from the coefficients.
-    Here and in ``_derive`` the design's columns count as filled with zeros to a multiple of ``_ROWS``, everywhere but in ``design`` itself."""
+    Here and in ``_derive`` the design's columns count as filled with zeros to a multiple of ``_ROWS``, everywhere but in ``design`` itself, and a
+    batch's columns lie a cache line further apart than a power of 2, or they would all compete for the same places in the cache."""
     places, stretches = lowest.shape[1], in_scale.shape[0] // lowest.shape[1]
     for part in numba.prange(parts.shape[0] - 1):
         basis, near = np.empty((1, max(2, in_scale.max()), _TOGETHER)), np.empty((max(2, in_signal.max()), _TOGETHER))
-        columns, moved, order = np.zeros((thetas.shape[1], _NEAR)), np.empty((1, _NEAR)), np.empty(_NEAR, dtype=np.int64)
+        columns, moved, order = np.zeros((thetas.shape[1], _NEAR + _ROWS)), np.empty((1, _NEAR)), np.empty(_NEAR, dtype=np.int64)
         for start in range(parts[part], parts[part + 1], _NEAR):
             count = min(_NEAR, parts[part + 1] - start)
             for i in range(count):
@@ -492,7 +498,7 @@ def _derive(
         own = stretch_of[part]
         n, m = in_scale[own], in_signal[own]
         basis, near = np.empty((wanted + 1, max(2, n), _TOGETHER)), np.empty((max(2, m), _TOGETHER))
-        columns, moved, order = np.zeros((size, _NEAR)), np.empty((1, _NEAR)), np.empty(_NEAR, dtype=np.int64)
+        columns, moved, order = np.zeros((size, _NEAR + _ROWS)), np.empty((1, _NEAR)), np.empty(_NEAR, dtype=np.int64)
         near_columns, work = np.empty((size, _TOGETHER)), np.empty((3, _TOGETHER))
         for start in range(parts[part], parts[part + 1], _NEAR):
             records = min(_NEAR, parts[part + 1] - start)
@@ -679,7 +685,7 @@ class LookedUpRecords:
         stretches = [piece for _position, piece in found]
         self.class_of = np.array([position for position, _piece in found])
         self.counts, options = np.array([piece.records.shape[0] for piece in stretches]), max(piece.widths.shape[0] for piece in stretches)
-        self.widths, self.costs = np.ones((len(stretches), options)), np.full((len(stretches), options, 2), np.inf)
+        self.widths, self.costs = np.ones((len(stretches), options)), np.full((len(stretches), options, 3), np.inf)
         self.in_scale, self.in_signal = (np.zeros((len(stretches), options), dtype=np.int64) for _axis in range(2))
         self.kept = np.zeros((len(stretches), options, max(int(piece.orders[:, 1].max()) for piece in stretches)), dtype=np.int64)
         for t, piece in enumerate(stretches):
