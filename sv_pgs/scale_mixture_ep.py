@@ -3549,13 +3549,21 @@ class _UnitPenalty:
     """The penalty S in coordinates where it is the identity: ``directions`` T with T'ST = I, spanning with the null space
     N all of x.
 
-    With L the rows' weights and R the ``stacked_factors``, ``rows`` = L^1/2 R T has orthonormal columns, and block i's
-    part of T'ST is rows_i'rows_i: rows_i's squared norm is lambda_i tr(S^+ S_i), the slope of log|S|_+ in rho_i.
-    ``leak`` bounds what rounding leaves of S elsewhere, |rows' L^1/2 R [N, T] - [0, I]| entry by entry."""
+    With ``weighted`` = L^1/2 R, L the rows' weights and R the ``stacked_factors``, S is weighted'weighted, and ``rows`` =
+    weighted T has orthonormal columns. Block i's part of T'ST is rows_i'rows_i: rows_i's squared norm is
+    lambda_i tr(S^+ S_i), the slope of log|S|_+ in rho_i."""
 
     directions: F64Array
     rows: F64Array
-    leak: F64Array
+    weighted: F64Array
+
+    def leak(self, null_basis: F64Array) -> F64Array:
+        """What rounding leaves of S outside the identity, at most: |rows' weighted [N, T] - [0, I]|, entry by entry."""
+        basis = np.hstack([null_basis, self.directions])
+        left = self.rows.T @ (self.weighted @ basis)
+        left[:, null_basis.shape[1] :] -= np.eye(self.directions.shape[1])
+        # Two products over at most x's coordinates and the rows: that many roundings of the terms' sizes.
+        return np.abs(left) + _EPSILON * sum(self.weighted.shape) * (np.abs(self.rows.T) @ (np.abs(self.weighted) @ np.abs(basis)))
 
     def shares(self, prior: ScaleMixturePrior, weight: F64Array) -> F64Array:
         """lambda_i tr(T'S_i T ``weight``) for each block i: the trace of the block's penalty against a matrix over T."""
@@ -3582,13 +3590,7 @@ def _unit_penalty(prior: ScaleMixturePrior, log_smoothing: F64Array) -> _UnitPen
         rows, solved = np.empty_like(orthonormal), np.empty_like(triangle)
         rows[order] = orthonormal
         solved[columns] = solve_triangular(triangle, np.eye(triangle.shape[0]))
-    directions = complement @ solved
-    basis = np.hstack([prior.null_basis, directions])
-    left = rows.T @ (weighted @ basis)
-    left[:, prior.null_basis.shape[1] :] -= np.eye(directions.shape[1])
-    # Two products of at most x's length: each entry is off by at most that many roundings of its terms' sizes.
-    lost = _EPSILON * (basis.shape[0] + rows.shape[0]) * (np.abs(rows.T) @ (np.abs(weighted) @ np.abs(basis)))
-    return _UnitPenalty(directions=directions, rows=rows, leak=np.abs(left) + lost)
+    return _UnitPenalty(directions=complement @ solved, rows=rows, weighted=weighted)
 
 
 @dataclass(frozen=True)
@@ -3607,7 +3609,8 @@ class _Profiled:
     An error E of Q'(B + S)Q moves the log-determinant by tr(Q^-1 W Q'^-1 E) at first order. ``rounding`` sums it over
     three errors, entry by entry: the factor's, (n + 1) eps sqrt(M_ii M_jj) for M = Q'(B + S)Q (Demmel 1989: each row of L has
     norm sqrt(M_ii)); the two products' that form Q'BQ, 2 n eps |Q|'|B||Q|; and S's leak F out of the identity, which acts
-    as the basis Q (I - F) would, |Q'BQ| F and its transpose. B's own error is not in it.
+    as the basis Q (I - F) would. The last is 2 tr(W Q'BQ F), and W Q'BQ, whose two factors mostly cancel, is taken as what it
+    is: -(N'BN)^-1 N'BT over I, times B's share I - W_TT of T. B's own error is not in it (``_curvature_rounding``).
     """
 
     log_determinant: float
@@ -3658,14 +3661,15 @@ def _profiled_factor(curvature: F64Array, null_basis: F64Array, penalty: _UnitPe
     inverse_factor = solve_triangular(factor, np.eye(size), lower=True)
     trailing = inverse_factor[profiled:]
     weight = trailing.T @ trailing
-    leaked = np.abs(data[:, profiled:]) @ penalty.leak
-    errors = _EPSILON * ((size + 1) * scales + 2 * size * (np.abs(basis.T) @ np.abs(curvature) @ np.abs(basis))) + leaked + leaked.T
+    share = np.eye(size - profiled) - weight[profiled:, profiled:]
+    moved = np.vstack([-np.linalg.solve(data[:profiled, :profiled], data[:profiled, profiled:]), np.eye(size - profiled)]) @ share
+    errors = _EPSILON * ((size + 1) * scales + 2 * basis.shape[0] * (np.abs(basis.T) @ np.abs(curvature) @ np.abs(basis)))
     return _Profiled(
         log_determinant=2.0 * float(np.sum(np.log(np.diag(factor)[profiled:]))),
         weight=basis @ weight @ basis.T,
         penalized_weight=weight[profiled:, profiled:],
         inverse=basis @ (inverse_factor.T @ inverse_factor) @ basis.T,
-        rounding=float(np.sum(np.abs(weight) * errors)),
+        rounding=float(np.sum(np.abs(weight) * errors) + 2.0 * np.sum(np.abs(moved) * penalty.leak(null_basis).T)),
     )
 
 
