@@ -163,7 +163,7 @@ uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl --
 
 ```
 uv run python -m benchmarks.panel_people FOLDER --workers 8
-uv run --with msprime python -m benchmarks.drivers --points 0 128 --methods package without_svs --panel FOLDER/panel --workers 8 --keep KEPT --out real.jsonl
+uv run --with msprime python -m benchmarks.drivers --points 0 128 --methods reference package without_svs --panel FOLDER/panel --workers 8 --keep KEPT --out real.jsonl
 uv run --with msprime python -m benchmarks.variant_effects KEPT drivers.jsonl real.jsonl --panel FOLDER/panel --out benchmarks/results/variant_effects --workers 8
 ```
 

@@ -230,8 +230,8 @@ class BernoulliSites:
     key: bytes = field(init=False, compare=False)
 
     def __post_init__(self) -> None:
-        if not np.all(self.weights[self.training] > 0.0) or not np.all(np.isfinite(self.pull)) or not np.all(np.isfinite(self.intercept)):
-            raise FloatingPointError("a binary model's sites are not finite with positive weights: its linear predictor diverged.")
+        if not all(np.all(np.isfinite(values)) for values in (self.weights, self.pull, self.intercept)):
+            raise FloatingPointError("a binary model's sites are not finite: its linear predictor diverged.")
         # Names the weighted metric and its response for every cache that holds one.
         object.__setattr__(self, "key", hashlib.sha256(self.training.tobytes() + self.weights.tobytes() + self.pull.tobytes()).digest())
 
@@ -277,7 +277,7 @@ class BernoulliSites:
 
     @property
     def response(self) -> F64Array:
-        """z_i = b_i / omega_i on the training rows, 0 elsewhere."""
+        """z_i = b_i / omega_i on the training rows, 0 elsewhere, where every training row has weight."""
         return np.divide(self.pull, self.weights, out=np.zeros_like(self.pull), where=self.training)
 
     def constant(self) -> float:
@@ -287,6 +287,12 @@ class BernoulliSites:
     def constant_size(self) -> float:
         """The sum of the constant's terms' magnitudes, for the objective's rounding bound."""
         return float(np.sum(np.abs(self.intercept) + 0.5 * self.pull * self.response))
+
+    def rounding(self) -> float:
+        """The constant's rounding bound: without bound where a row has no weight, as a predictor some 745 from zero leaves none."""
+        if not np.all(self.weights[self.training] > 0.0):
+            return np.inf
+        return (self.labels.shape[0] + 1) * _EPSILON * self.constant_size()
 
     def updated(self, mean: F64Array, variance: F64Array) -> tuple["BernoulliSites", F64Array, float]:
         """(the sites at these moments, l_i less this site's quadratic there, a bound on what the new sites can gain). The new
@@ -300,6 +306,8 @@ class BernoulliSites:
         slope = new.pull - self.pull - change * center
         correction = new.intercept - self.intercept + (new.pull - self.pull) * center - 0.5 * change * (center * center + spread)
         weights = new.weights[rows]
+        if not np.all(weights > 0.0):
+            return new, correction, np.inf
         pending = float(np.sum(0.5 * slope[rows] ** 2 / weights + 0.25 * change[rows] ** 2 / weights * spread[rows]))
         return new, correction, pending
 
@@ -321,7 +329,11 @@ class SiteAscent:
     A step of length t whose quadratic objective ends P higher has slope 2 P / t in L at its start. The parabola with that slope
     and L's realized rise D bends c = 2 / t - D / P times as much as the sites' quadratic, so the next step's length is 1 / c, at
     most one (a longer one could leave a weight negative), and the full step's gain, at most the new sites' bound and P / t^2, is
-    1 / c of L's own. c is measured along one direction, so ``pending`` can be below what is left."""
+    1 / c of L's own. c is measured along one direction, so ``pending`` can be below what is left.
+
+    A solver that stops with up to ``remaining`` still to gain leaves D and P uncertain by as much, and a short step's P falls with
+    t^2, its D with t. So c is read only where P is above that, a step counts as an overshoot only where L fell by more, and after one
+    too short to tell the next is twice as long: a length once cut can't stay short by the solver's own remainder."""
 
     tolerance: float
     bound: float = -np.inf
@@ -329,6 +341,7 @@ class SiteAscent:
     _taken: tuple[Any, BernoulliSites, BernoulliSites, F64Array] | None = None
     _length: float = 1.0
     _curvature: float = 1.0
+    _remaining: float = 0.0
 
     def advance(
         self, sites: BernoulliSites, value: float, rounding: float, moments: tuple[F64Array, F64Array], remaining: float,
@@ -342,20 +355,44 @@ class SiteAscent:
         if not np.isfinite(bound):
             raise FloatingPointError("a binary model's objective is not finite.")
         predicted, rise = value - self.bound, bound - self.bound
+        unsure = rounding + remaining + self._remaining
         if self._taken is not None:
-            self._curvature = 2.0 / self._length - rise / max(predicted, rounding)
-        self.pending = min(gain, max(predicted, 0.0) / self._length**2) / min(1.0, self._curvature) if self._curvature > 0.0 else np.inf
-        if remaining + self.pending <= self.tolerance and rise >= -rounding:
+            if predicted > unsure or rise < -unsure:
+                self._curvature = 2.0 / self._length - rise / max(predicted, rounding)
+            else:
+                self._curvature *= 0.5 if self._curvature > 1.0 else 1.0
+        self.pending = min(gain, (max(predicted, 0.0) + remaining) / self._length**2) / min(1.0, self._curvature) if self._curvature > 0.0 else np.inf
+        if remaining + self.pending <= self.tolerance and rise >= -unsure:
             self.bound = bound
             return None
         self._length = 1.0 / max(1.0, self._curvature)
-        if rise > 0.0:
-            self.bound, self._taken = bound, (snapshot(), sites, proposal, correction)
-        elif self._taken is None or not self._length > _EPSILON:
-            raise FloatingPointError("no length of a binary model's site update raises its objective.")
+        if proposal.rounding() > max(self.tolerance, 2.0 * sites.rounding()):
+            # The full step's objective has no digits left for the tolerance. Half of one leaves every weight at least half of what it was.
+            self._length = min(self._length, 0.5)
+        if rise >= -unsure:
+            self.bound, self._remaining, self._taken = bound, remaining, (snapshot(), sites, proposal, correction)
         else:
-            restore(self._taken[0])
-        _state, base, proposal, correction = self._taken
+            return self._retaken(restore)
+        return sites.toward(proposal, correction, self._length)
+
+    def overshot(self, value: float, ceiling: float, restore: Callable[[Any], None]) -> BernoulliSites | None:
+        """The sites to solve at instead where an unfinished solve, its quadratic objective at ``value`` and rising, is known to overshoot; else None.
+
+        No L is above ``ceiling``, so D is at most ceiling - ``bound`` and c at least 2 / t less that over P. Once P is twice as much the next
+        length is at most 1 / (2 / t - 1 / 2) < t, however the solve would end; and where the sites promise millions of nats, it would hardly end.
+        A solve's first step has no ``bound`` to be compared with."""
+        if self._taken is None or not value - self.bound > 2.0 * (ceiling - self.bound):
+            return None
+        self._curvature = 2.0 / self._length - (ceiling - self.bound) / (value - self.bound)
+        self._length = 1.0 / self._curvature
+        return self._retaken(restore)
+
+    def _retaken(self, restore: Callable[[Any], None]) -> BernoulliSites:
+        """The last step from where it began, at the present length."""
+        if self._taken is None or not self._length > _EPSILON:
+            raise FloatingPointError("no length of a binary model's site update raises its objective.")
+        state, base, proposal, correction = self._taken
+        restore(state)
         return base.toward(proposal, correction, self._length)
 
 
@@ -375,7 +412,7 @@ def bernoulli_ascent(step: Callable[[BernoulliSites], GaussianStep], sites: Bern
     ascent = SiteAscent(tolerance)
     while True:
         state = step(sites)
-        rounding = state.rounding + (sites.labels.shape[0] + 1) * _EPSILON * sites.constant_size()
+        rounding = state.rounding + sites.rounding()
         following = ascent.advance(
             sites, state.value + sites.constant(), rounding, (state.mean, state.variance), 0.0, lambda: None, lambda _state: None,
         )
