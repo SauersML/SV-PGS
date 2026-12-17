@@ -449,7 +449,14 @@ def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
     assert np.all(np.isfinite(columns))
     of = dict(zip(names, columns.T))
     np.testing.assert_allclose(of["tissue missing"], np.isin(np.arange(count), (5, 13)) - 2.0 / count)
-    np.testing.assert_allclose(of["distance"], np.nan_to_num(distance - np.nanmean(distance)), atol=1e-6)
+    # A quantity counts in standard deviations of its known values, so its unit doesn't matter. A yes or no stays as it is, however rare.
+    np.testing.assert_allclose(of["distance"], np.nan_to_num((distance - np.nanmean(distance)) / np.nanstd(distance)), atol=1e-12)
+    place = names.index("distance")
+    np.testing.assert_allclose([law.means[place], law.spreads[place]], [np.nanmean(distance), np.nanstd(distance)])
+    np.testing.assert_array_equal(np.delete(law.spreads, place), 1.0)
+    np.testing.assert_allclose(of["coding"], (np.arange(count) == 1) - 1.0 / count)
+    in_megabases = LawColumns.of(variance, np.zeros(count), structural, lengths, {**annotations, "distance": 1e-6 * distance}, legends)
+    np.testing.assert_allclose(in_megabases.at(slice(None), variance)[0], columns, atol=1e-12)
     np.testing.assert_allclose(of["distance missing"], np.isnan(distance) - 3.0 / count)
     assert len(names) <= most_law_columns(annotations, {"tissue": ("brain", "liver", "skin", "gut")})
     # All levels and missing values that can be are there.
