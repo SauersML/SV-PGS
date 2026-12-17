@@ -25,8 +25,8 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 2, "store": 3, "store of truth_calls": 2, "phenotypes of diseases": 3, "phenotypes of traits": 5, "cohort": 2,
-    "measurement": 3, "direct_sv": 5, "fit": 82, "score": 2, "report": 5, "effects": 6, "export": 2,
+    "samples": 2, "store": 3, "store of truth_calls": 2, "store of called_genotypes": 1, "phenotypes of diseases": 3, "phenotypes of traits": 5,
+    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 91, "score": 2, "report": 5, "effects": 6, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -209,6 +209,8 @@ class Run:
     """The chromosomes this run's store step converts, or None for every one (``run_pipeline``'s ``store_shard``)."""
     arms: tuple[str, ...] = ARMS
     """The arms this driver makes. With only some of them it makes their parts of the steps of ARM_PARTS and finishes none."""
+    first_traits: tuple[str, ...] = ()
+    """The diseases and traits whose models the fit step makes before it ends, the others' left to a later run; empty: every one's."""
     repeats: frozenset[str] = frozenset()
     """The finished steps a person lets this run set aside and make again (``run_pipeline``'s ``refit``: the fit)."""
     store: DosageStore | None = None

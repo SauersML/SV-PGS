@@ -25,6 +25,7 @@ from sv_pgs.store_converter import (
     PlainExpectedSites,
     core_spans,
     decode_batch,
+    decode_called_batch,
     decode_plain_batch,
     info_sv_length,
     plain_batch_fields,
@@ -554,24 +555,26 @@ def popped_chromosome_sites(popped: PoppedSidecars, config: WorkspaceConfig, chr
 
 
 def plain_chromosome_sites(config: WorkspaceConfig, chromosome: str) -> ChromosomeSites:
-    """The plain site list: the first half's first batch's records (``read_plain_sites``), each its own single path, once every
-    batch's header declares DS and one r^2 field (``plain_batch_fields``)."""
-    first_half = config.imputed_halves[0]
+    """The plain site list: the first half's first batch's records (``read_plain_sites``), each its own single path. The header of
+    every imputed batch declares DS and one r^2 field (``plain_batch_fields``); called genotypes have neither."""
+    first_half = config.batched_halves()[0]
     path = first_half.path(chromosome, first_half.batches[0])
     listed = read_plain_sites(path, chromosome)
+    if config.called_genotypes is not None and "*" in listed.records.alts:
+        raise ValueError(f"{path}: a record's ALT is '*', a base that another record deletes: leave such records out (bcftools view -e 'ALT=\"*\"').")
     fields = [plain_batch_fields(half.path(chromosome, batch)) for half in config.imputed_halves for batch in half.batches]
     centimorgans, source = _genetic_positions(config, chromosome, path, listed.expected.positions, listed.records.genetic_position_cm)
     return ChromosomeSites(
         expected=listed.expected,
         sites_md5=listed.sites_md5,
-        decoder=decode_plain_batch,
+        decoder=decode_plain_batch if config.called_genotypes is None else decode_called_batch,
         records=replace(listed.records, genetic_position_cm=centimorgans),
         bubble=np.full(centimorgans.shape[0], -1, dtype=np.int64),
         annotations={},
         annotation_legends={},
         facts={
             "genetic_position": source,
-            "reported_r2_aggregation": "sample_weighted_batch_quality_not_pooled_INFO",
+            "reported_r2_aggregation": "sample_weighted_batch_quality_not_pooled_INFO" if config.called_genotypes is None else "share_of_the_people_called",
             "reported_r2_fields": sorted({batch.reported_r2 for batch in fields}),
             "probability_checked_batches": sum(batch.probabilities for batch in fields),
             "imputed_batches": len(fields),

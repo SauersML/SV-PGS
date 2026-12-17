@@ -35,6 +35,7 @@ This simulates 2,000 people with 500 variants, learns a score from four fifths o
 
 ```bash
 uv run python examples/simulate.py                         # writes store, cohort.npz and people.npz
+uv run sv-pgs memory store cohort.npz                      # how much memory the next line takes
 uv run sv-pgs fit   store cohort.npz model
 uv run sv-pgs score model store people.npz scores.npz
 ```
@@ -88,7 +89,7 @@ A fit goes through the library in this order:
 
 ## The biobank pipeline
 
-`all-of-us workspace-run --config run_config.json` goes from imputed VCF or BCF batches to held-out accuracy. It was
+`all-of-us workspace-run --config run_config.json` goes from VCF or BCF batches of imputed or called genotypes to held-out accuracy. It was
 written for the All of Us Researcher Workbench and expects that programme's phenotype tables, ancestry predictions
 and sample crosswalk. It converts the genotypes to a store, builds phenotypes and family-aware folds, can add people with
 long-read calls and directly called structural variants, fits every trait with and without structural variants, and

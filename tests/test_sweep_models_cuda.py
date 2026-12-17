@@ -120,19 +120,21 @@ def _store_oracles(tmp_path: Path, budget):
         "cuda": stage2_source(codes, statistics, budget, WORKSPACE_BYTES),
     }
 
-    def oracle(kind: str) -> _FullDataMeanField:
+    def oracle(kind: str, order_seed: int | None = None) -> _FullDataMeanField:
         gaussian = DualGaussian(
             source=sources[kind], training=mask, targets=traits, covariates=covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise)
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise, order_seed)
 
     return oracle, starts
 
 
 @pytest.mark.parametrize("devices", [1, pytest.param(2, marks=pytest.mark.cuda(2))])
-def test_the_oracle_s_batched_sweeps_and_calls_on_held_codes_are_the_host_oracle_s(tmp_path: Path, devices: int) -> None:
+def test_the_oracle_s_batched_sweeps_and_calls_on_held_codes_are_the_host_oracle_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, devices: int) -> None:
+    from sv_pgs import full_data_fit
     from sv_pgs.memory_broker import memory_scope
 
+    monkeypatch.setattr(full_data_fit, "card_codes", lambda *_given: None)  # in panels on one card, too
     budget = _cuda_budget(devices)
     # Inside the fit's ledger, as the fits run: the panel Grams are admitted to each device's own pool.
     with memory_scope(budget):
