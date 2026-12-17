@@ -128,7 +128,7 @@ def test_windows_that_move_together_are_held_back_by_their_links(monkeypatch: py
     windows, generator = _windows_of(_far_reaching(300, reach, 11))[0], np.random.default_rng(13)
     starts, count = windows.starts, windows.ranks.size
     own = [slice(starts[1][window], starts[1][window + 1]) for window in range(count)]
-    beside = [windows.beside[starts[2][window]:starts[2][window + 1]].reshape(windows.joined[window], -1).astype(np.float64) for window in range(count)]
+    beside = [windows.beside[starts[2][window]:starts[2][window + 1]].reshape(windows.joined[window], windows.ranks[window]).astype(np.float64) for window in range(count)]
     joint = np.eye(int(windows.ranks.sum()))
     for first in range(count):
         between = np.eye(windows.ranks[first])
