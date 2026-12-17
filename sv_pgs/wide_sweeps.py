@@ -17,7 +17,7 @@ import numpy as np
 from sv_pgs.card_genotypes import GROUP, CardGenotypes, People
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.column_space import column_space
-from sv_pgs.device_plan import block_devices, native_blocks
+from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS
 from sv_pgs.memory_broker import to_host
 
@@ -55,8 +55,8 @@ class CardCodes:
         exact = cupy.asarray(basis)
         covariates[:, :people] = exact
         position, expected = 0, []
-        with contextlib.closing(native_blocks(source, cupy)) as tiles:
-            for members, (start, _stop, tile, _device) in zip(self.member_blocks, tiles, strict=True):
+        with contextlib.closing(source.blocks()) as tiles:
+            for members, (start, _stop, tile) in zip(self.member_blocks, tiles, strict=True):
                 for first in range(0, members.shape[0], WIDTH):
                     own = members[first : first + WIDTH]
                     rows, sign = cupy.asarray(self._group[own] - start), self._sign[own]

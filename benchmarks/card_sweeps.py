@@ -130,7 +130,10 @@ def main() -> None:
         )
 
         def sweep(noise: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-            left, totals = kept.sweep(((*bound, tile, 0) for bound, tile in zip(bounds, tiles)), noise)
+            kept.begin(noise)
+            for (start, _stop), tile in zip(bounds, tiles, strict=True):
+                kept.step(start, tile)
+            left, totals = kept.end()
             return np.einsum("ij,ij->i", left, left), totals
 
         return sweep
