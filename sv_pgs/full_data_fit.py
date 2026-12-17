@@ -35,6 +35,7 @@ import time
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.column_space import covariance_root
 from sv_pgs.config import TraitType
 from sv_pgs.band_solve import ThinPreparation, inverse_form, mean_field_curvature
 from sv_pgs.device_plan import block_devices
@@ -45,7 +46,7 @@ from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_blo
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.host_kernels import launch, row_sums
 from sv_pgs.mean_field import tilted_laws
-from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
+from sv_pgs.memory_broker import HOST, Lease, TooLittleMemory, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, part, timing
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, swept_bytes
@@ -78,6 +79,7 @@ from sv_pgs.scale_mixture_ep import (
     log_scale,
     moment_start,
     noise_gain,
+    tilted_moments,
 )
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -634,6 +636,9 @@ def _begun_in_pieces(source: Any, asked: list[tuple["_FullDataMeanField", dict[i
     return held
 
 
+_SOLVING_BLOCKS = ("the right side", "by groups", "the image", "the remainder", "orthogonal to the blocks", "of length one", "solved", "solved at length one")
+"""What a curvature's solve holds at once in blocks of its columns, beside those it keeps (``band_solve.inverse_form``)."""
+
 _ORDER_STATES = ("where it began", "where it ended")
 
 
@@ -1076,6 +1081,10 @@ class _FullDataMeanField:
         return [self.projected_targets[model] - image for model, image in zip(models, images.T, strict=True)]
 
     @part("curvature")
+    def _reserved(self, nbytes: int, purpose: str) -> contextlib.AbstractContextManager[Any]:
+        """``nbytes`` of the host asked for while the context lasts."""
+        return contextlib.nullcontext() if self._broker is None else self._broker.reserve(HOST, nbytes, purpose)
+
     def _inverse_form(self, right: F64Array, split: MemberSplit, omega: F64Array, noise: float, model: int, metric: tuple, tolerance: float) -> tuple[F64Array, float]:
         """T'R^-1 T and its relative error for member columns T, R = diag(1/v - omega) + Xp'Xp / sigma^2 (``band_solve.inverse_form``): the members given
         their groups' sums, and the groups' form over the samples."""
@@ -1094,6 +1103,8 @@ class _FullDataMeanField:
         factored = time.perf_counter()
         leases: list[Lease] = []
         weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
+        if self._broker is not None:
+            leases.append(self._broker.reserve(HOST, len(_SOLVING_BLOCKS) * grouped.nbytes, "the curvature solve's working blocks"))
 
         def timed(entry: int, work: Callable[[F64Array], F64Array]) -> Callable[[F64Array], F64Array]:
             def call(values: F64Array) -> F64Array:
@@ -1606,8 +1617,9 @@ class _FullDataMeanField:
 
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                # Its solve keeps a dense block for every product, in all more than anything else in the fit.
-                with self.gaussian.source.turn():
+                # Its solve keeps a dense block for every product, in all more than anything else in the fit. The derivatives stay until its end.
+                derivatives = 2 * _FLOAT_BYTES * self.prior.variant_count * self.prior.grid_size
+                with self.gaussian.source.turn(), self._reserved(derivatives, "the derivatives of the records' laws"):
                     noise_response = None if known_noise else (
                         float(self.residual_dimension[model]), *self._higher_moments(hyperparameters.coefficients, omega, state.shift),
                     )
@@ -1615,11 +1627,11 @@ class _FullDataMeanField:
                         moves, count, omega, (state.mean, variance, state.shift), noise_response,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                     )
-            except (np.linalg.LinAlgError, MemoryError) as error:
-                # What has no room is a trial refused, but for the first points, which have nothing to fall back to.
-                if isinstance(error, MemoryError) and self.refreshes == 1:
-                    raise
-                raise self._unanswered(state, model, f"the curvature has no {'room' if isinstance(error, MemoryError) else 'solution'} at q's sites: {error}") from error
+            except MemoryError as error:
+                # The memory that is free never chooses between two results, so this refuses no trial.
+                raise TooLittleMemory(f"{error}. What would fit: fewer traits in one run, or a machine with more memory; finished traits are kept") from error
+            except np.linalg.LinAlgError as error:
+                raise self._unanswered(state, model, f"the curvature has no solution at q's sites: {error}") from error
             self._responds(model, state.version)
             return answer
 
@@ -1635,9 +1647,29 @@ class _FullDataMeanField:
             self._restore_state(state, model)
             self._held[model] = (hyperparameters, state, point)
 
+        held_value = float(self.elbo[model]) - offset
+
+        def rise(other: MixtureHyperparameters) -> float:
+            """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: one product, no solve.
+
+            With the cavities held every effect moves alone, its mean by D_j, and sum_j log Z_j by F. The data see the moves together: with O the part
+            of Xp'Xp / sigma^2 off its diagonal and o = D'OD, E at the moved laws stands F - o / 2 higher. Where o > 0 the effects give way: of
+            quadratics of precision 1 / v_j the best share of the moves loses o a / 2 (a + o), a = sum_j D_j^2 / v_j."""
+            with np.errstate(over="ignore", invalid="ignore"):
+                moved = tilted_moments(self.prior, other, cavity, self.working_bytes)
+                move = moved.mean - state.mean
+                image = self._image(move[:, None], model, metric)
+                self.gaussian.count.note(1, "expected-rise")
+                self.passes += 1
+                self.model_passes[model] += 1
+                together = float(np.sum(np.square(image))) / noise - float(omega @ np.square(move))
+                alone = float(np.sum(np.divide(np.square(move), moved.variance, out=np.zeros_like(move), where=moved.variance > 0.0)))
+                gives = alone / (alone + together) if together > 0.0 else 1.0
+                return float(np.sum(moved.log_normalizer)) - held_value - 0.5 * together * gives
+
         point = FixedPoint(
             cavity=cavity, curvature=curvature, mean=state.mean, precision_norm=norm, effective_effects=float(self.effective[model]),
-            restore=restore, evidence_offset=offset,
+            restore=restore, evidence_offset=offset, rise=rise,
         )
         self._held[model], self._at[model] = (hyperparameters, state, point), state
         return point
@@ -2306,13 +2338,13 @@ def scoring_models(
                 columns, component = chosen == index, binary[index]
                 loaded[:, columns] = component.covariance @ ((component.weights[:, None] * covariates).T @ predictors[:, columns])
             model_alpha, covariate_draws, covariate_covariance, shift_value = mixture_covariates(binary, weights, chosen, loaded)
+            covariate_spread = covariance_root(covariate_covariance)
         else:
             factor = np.asarray(to_host(fit.gaussian.unit_factor[model]), dtype=np.float64)
-            covariance = factor @ factor.T
             weighted = fit.gaussian.training[:, model : model + 1] * fit.gaussian.covariates
             moved = fit.gaussian.source.together(_draw_covariates, (law, ties, mean[:, model], weighted, fit.working_bytes))
             fit.gaussian.count.note(weighted.shape[1], "draws")
-            covariate_draws, covariate_covariance = alpha[:, model, None] - covariance @ moved, fit.noise_variance[model] * covariance
+            covariate_draws, covariate_spread = alpha[:, model, None] - factor @ (factor.T @ moved), np.sqrt(fit.noise_variance[model]) * factor
         models.append(ScoringModel(
             store_rows=np.asarray(statistics.active_rows, dtype=np.int64),
             signed_means=np.asarray(statistics.means, dtype=np.float64),
@@ -2323,6 +2355,6 @@ def scoring_models(
             trait_type=trait_type,
             predictive_intercept_shift=shift_value,
             covariate_draws=covariate_draws,
-            covariate_covariance=covariate_covariance,
+            covariate_spread=covariate_spread,
         ))
     return models

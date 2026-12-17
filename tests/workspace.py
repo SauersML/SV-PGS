@@ -24,7 +24,7 @@ import pytest
 
 from all_of_us import measurement_model
 from all_of_us.config import WorkspaceBindings, WorkspaceConfig
-from all_of_us.phenotypes import MEASUREMENT_EXCLUSION_REASONS, measurement_sql
+from all_of_us.phenotypes import MEASUREMENT_EXCLUSION_REASONS, diagnosis_codes_sql, measurement_sql
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
 from sv_pgs import artifact, fit_model
@@ -93,7 +93,7 @@ GATKSV_ABSENT = ("5001", "5045")
 
 GATKSV_QUALITY = 30
 
-BUDGET = cpu_budget(1 << 29, 1)
+BUDGET = cpu_budget(1 << 32, 1)
 
 
 def _identifier(chromosome: str, record: int) -> str:
@@ -308,12 +308,15 @@ def _write_inputs(root: Path) -> _Synthetic:
         "codec": "zstd",
         "export": ["accuracy.tsv", "comparison.tsv", "effects_by_class.tsv", "genetic_variance.tsv"],
         "direct_sv": None,
-        "fit_memory_gb": {"host": 0.5, "card": 0.5},
+        "fit_memory_gb": {"host": 3.0, "card": 0.5},
     }
     gatksv_calls = _write_gatksv(root, persons, genotypes, rng)
     return _Synthetic(
         root=root, raw=raw, genotypes=genotypes, dosages=dosages, gatksv_calls=gatksv_calls, gatksv_pattern=str(root / "gatksv" / "{chromosome}.vcf"),
     )
+
+
+UNKNOWN_CODE = "999999999"
 
 
 def _omop_rows(persons: list[str]) -> tuple[list[dict], list[dict]]:
@@ -353,6 +356,8 @@ def _omop_rows(persons: list[str]) -> tuple[list[dict], list[dict]]:
 
 
 class _FakeBigQuery:
+    """Every disease's rows are the same, and the CDR has a concept of every code but UNKNOWN_CODE."""
+
     project = "billing-project"
 
     def __init__(self, disease: list[dict], measurement: list[dict]) -> None:
@@ -360,6 +365,9 @@ class _FakeBigQuery:
 
     def query(self, sql: str, job_config):
         rows = self.measurement if sql == measurement_sql() else self.disease
+        if sql == diagnosis_codes_sql():
+            (codes,) = job_config.query_parameters
+            rows = [{"concept_code": code} for code in codes.values if code != UNKNOWN_CODE]
         return SimpleNamespace(result=lambda: [SimpleNamespace(items=row.items) for row in rows])
 
 

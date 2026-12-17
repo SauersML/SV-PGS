@@ -28,6 +28,22 @@ def test_mtag_weighs_the_same_trait_by_what_each_study_knows() -> None:
     assert weights @ (slope * curvature) == pytest.approx(precision, rel=1e-3)
 
 
+def test_added_data_with_their_own_variance_give_the_posterior_mean_from_all_traits() -> None:
+    """Independent records of one gram ``size`` and normal effects: with what the sums really are, one fit of each is exact."""
+    rng = np.random.default_rng(2)
+    loads = rng.normal(size=(6, 2))
+    correlation = known_ways.positive(loads @ loads.T + np.diag(rng.uniform(0.5, 2.0, 6)))
+    curvature, slope, size, variance = np.array([0.001, 0.002, 0.01, 0.05, 0.1, 0.16]), np.array([3.4, 3.2, 2.7, 2.1, 1.9, 1.75]), 5_000.0, 2e-3
+    shared = known_ways.positive(np.eye(6) + 0.3 * (1.0 - np.eye(6)))
+    errors = shared * np.sqrt(np.outer(curvature, curvature))
+    weights, precision = known_ways.added_associations(correlation, errors, slope, size * variance)
+    noise, spread, passed = known_ways.of_the_sum(correlation, errors, slope, weights, precision)
+    ours = (passed * variance * spread * precision / (noise + variance * spread * size * precision**2))[:, None] * weights
+    reach = size * curvature * slope
+    among = variance * correlation * np.outer(reach, reach) + size * errors
+    assert ours == pytest.approx(np.linalg.solve(among, (variance * correlation * reach).T).T, rel=1e-6)
+
+
 def test_index_weights_solve_the_normal_equations_of_scores_without_shared_errors() -> None:
     correlation, own, whole = np.array([[1.0, 0.5], [0.5, 1.0]]), np.array([0.02, 0.2]), 0.5
     weights = known_ways.index_weights(correlation, own, whole)

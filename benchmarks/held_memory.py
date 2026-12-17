@@ -1,7 +1,7 @@
 """Which arrays hold the memory of a fit of many yes/no traits, and how much is that for each trait?
 
     uv run python -m benchmarks.held_memory COHORT OUT [--people 100000] [--records 100000] [--traits 1 5 10] [--orders 16]
-        [--told 400] [--sweeps 60] [--plans 400] [--minutes 60]
+        [--told 400] [--sweeps 60] [--plans 400] [--minutes 60] [--plain]
 
 COHORT is a folder of ``benchmarks.panel_cohort``: ``cohort`` with the people and traits, ``store`` with the genotypes. Each number of
 traits is a fit in a process of its own, on the first ``--records`` of the store, told that the machine has ``--told`` GB. ``--sweeps`` and
@@ -10,10 +10,13 @@ fit holds doesn't depend on how long it searches, but its scores do, so these fi
 ``--minutes`` is ended, and what was seen until then counts.
 
 A thread beside the fit reads twice a second what NumPy has allocated (``tracemalloc``) and what the process holds. Where that is
-the most so far in a stage it notes every array by the line of the package that made it. The stages are ``before`` (genotypes and Stage 0), ``prior`` (the
-search for the prior), ``modes`` (the mode search) and ``law`` (the law that is scored); traits side by side can be in several. ``OUT/held.tsv`` has a row for
+the most so far in a stage it notes every array by the line of the package that made it. The stages are ``stage0``, ``directions``, ``prior`` (the
+search for the prior), ``modes`` (the mode search) and ``law`` (the law that is scored), and ``before`` is every other moment; traits side by side can be in several. ``OUT/held.tsv`` has a row for
 each such line at a stage's highest moment, ``OUT/fits.tsv`` one for each stage of each fit: ``live`` is NumPy's highest sum, ``resident`` the process's, which
 also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment.
+
+``--plain`` leaves NumPy's allocations alone, whose notes take memory themselves: then only ``resident`` and ``counted`` are filled in, twenty times a second,
+and they are those of an ordinary fit.
 """
 from __future__ import annotations
 
@@ -82,20 +85,31 @@ class Watch(threading.Thread):
         return run
 
     def run(self) -> None:
-        while not self.ended.wait(0.5):
+        while not self.ended.wait(0.5 if tracemalloc.is_tracing() else 0.05):
             self.look()
         self.write()
 
     def look(self) -> None:
+        if not tracemalloc.is_tracing():
+            highest, now = self.stage(), resident()
+            if now > highest.resident:
+                highest.resident, highest.leases = now, self.ledger()
+            if time.monotonic() - self.last > 10.0:
+                self.last = time.monotonic()
+                self.write()
+            return
         now, peak = tracemalloc.get_traced_memory()
         tracemalloc.reset_peak()
-        highest = self.stages["+".join(sorted(stage for stage, count in dict(self.active).items() if count)) or "before"]
+        highest = self.stage()
         highest.missed, highest.resident = max(highest.missed, peak), max(highest.resident, resident())
         # A note takes seconds: only where it says something new.
         if now > 1.03 * highest.live and time.monotonic() - self.last > 10.0:
             highest.live, highest.arrays, highest.leases = now, self.owners(), self.ledger()
             self.last = time.monotonic()
             self.write()
+
+    def stage(self) -> Highest:
+        return self.stages["+".join(sorted(stage for stage, count in dict(self.active).items() if count)) or "before"]
 
     def write(self) -> None:
         aside = self.place.with_suffix(".part")
@@ -119,9 +133,10 @@ class Watch(threading.Thread):
         return dict(found)
 
 
-def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: int, sweeps: int, plans: int) -> None:
+def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: int, sweeps: int, plans: int, plain: int) -> None:
     """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen."""
-    tracemalloc.start(FRAMES)
+    if not plain:
+        tracemalloc.start(FRAMES)
     from sv_pgs import full_data_fit, memory_broker, scale_mixture_ep, stage2_wiring
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
@@ -133,6 +148,8 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     if plans:
         scale_mixture_ep.PLAN_PASSES = plans
     watch = Watch(Path(memory_broker.__file__).parent, out / "found.json")
+    stage2_wiring._stage0 = watch.within("stage0", stage2_wiring._stage0)
+    stage2_wiring.fitted_directions = watch.within("directions", stage2_wiring.fitted_directions)
     stage2_wiring.fit_empirical_bayes = watch.within("prior", stage2_wiring.fit_empirical_bayes)
     full_data_fit._mode_mixture = watch.within("modes", full_data_fit._mode_mixture)
     stage2_wiring.scoring_models = watch.within("law", stage2_wiring.scoring_models)
@@ -169,7 +186,7 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
     for count in given.traits:
         folder = out / f"traits_{count}"
         folder.mkdir(parents=True)
-        sizes = [given.people, given.records, count, given.orders, given.sweeps, given.plans]
+        sizes = [given.people, given.records, count, given.orders, given.sweeps, given.plans, int(given.plain)]
         environment = dict(os.environ) | {"RUNQ_MEM_BYTES": str(int(given.told * GB))}
         with (folder / "fit.log").open("w") as text:
             running = subprocess.Popen([sys.executable, "-m", "benchmarks.held_memory", "--one", *map(str, (cohort, folder, *sizes))], env=environment, stderr=text)
@@ -211,6 +228,7 @@ def main() -> None:
     parser.add_argument("--sweeps", type=int, default=60)
     parser.add_argument("--plans", type=int, default=400)
     parser.add_argument("--minutes", type=float, default=60.0)
+    parser.add_argument("--plain", action="store_true")
     if sys.argv[1:2] == ["--one"]:
         one(Path(sys.argv[2]), Path(sys.argv[3]), *map(int, sys.argv[4:]))
         return

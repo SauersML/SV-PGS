@@ -130,11 +130,11 @@ The two versions with one way to fit, without and with the slope. Both runs were
 - **Another series of simulations finds a gain,** in smaller studies outside strong LD, and no loss on a few hundred yes/no traits. It isn't on a page of its own yet, so it is only mentioned here.
 - **All versions compared here share a fault:** the criterion V can come out far too high in places, and a search that finds such a place stays there. It was found after these fits.
 
-So the slope is compared again once V is repaired, by the rule below.
+So the slope is compared again, by the rule below.
 
 ## The comparison that decides
 
-*Written on the morning of 17 December 2026, before any of its fits.* Two versions of the package with the repaired V, without and with the learned slope, on 456 traits on which no version with the learned slope has been fitted
+*Written on the morning of 17 December 2026, before any of its fits.* Two versions of the package, without and with the learned slope, on 456 traits on which no version with the learned slope has been fitted
 (10,000 people, 10,000 records, heritability .05):
 
 | Group | Traits | Seeds |
@@ -167,6 +167,14 @@ measured ones alone: first the reason is looked for.
 **Can the rule be met?** With the spread of the fits so far (.012 for a measured trait's change, .055 for a yes/no trait's), condition 1 holds with probability .80 if measured traits truly gain .003, .47 if .002 and .02 if
 nothing. Condition 2 holds with .92 if yes/no traits don't change, and with .02 if they lose .01. All seven together hold with about .55 at a true gain of .003 for measured traits and none for yes/no traits, and about .7 at .005
 (taking them as independent).
+
+**Which versions** *(added later that morning, still before any of its fits).* This comparison was to wait until V is repaired. It no longer does. Both versions have a check before every solve instead: a step is solved only
+where the evidence is expected to rise, which refuses the places a wrong V would lead to. V itself can still be too high. The rule above is unchanged.
+
+**Large single losses are counted apart** *(added at the same time).* The slope is learned as if every record acted. Exact calculations with one learned number of this kind, not published yet, show that its stated error is
+honest then, but too small where few records act: at a heritability of .2 the squared error is 2.4 times what is stated with one in twenty acting. So for every trait that changes by more than .05 in r2, down or up, it
+is said how large the change is, what share of the records acts, and which slope was learned. Expected: more losses above .05 where .5 to 1% of the records act than in the three `infinitesimal_binary` kinds and
+`infinitesimal`, where all do. This count decides nothing here; a correction for it would be another version, with a rule of its own.
 
 A third version, which learns more numbers in the same step (what an SV's own variance is, and what annotations add), may be fitted on the same traits. Its rule will be written here before its first fit, and it doesn't change this one.
 

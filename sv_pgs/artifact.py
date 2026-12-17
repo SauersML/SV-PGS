@@ -48,10 +48,10 @@ from sv_pgs.scale_mixture_ep import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v6"
+MODEL_FORMAT = "svpgs-model v7"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
-_SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_covariance")
+_SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
 _DRAW_LAW_PREFIX = "draw_law"
 """Each scoring model's draw law is saved as its parameters (``ProductMixtureDraws.arrays``) under this name: O(components
 x rows) numbers, never its rows x K draws."""
@@ -497,7 +497,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
         scoring = model.scoring[index]
         deviations += (scoring.covariate_draws - scoring.alpha[:, None]).T @ design.T
         variances[:, index] = np.einsum("ki,ki->i", deviations, deviations) / deviations.shape[0]
-        variances[:, index] += np.einsum("ij,jk,ik->i", design, scoring.covariate_covariance, design)
+        variances[:, index] += np.sum(np.square(design @ scoring.covariate_spread), axis=1)
 
     genetic, linear_predictor = _scores([model], store, samples, values, budget, linear_variance)
     if not np.all(np.isfinite(variances)):
