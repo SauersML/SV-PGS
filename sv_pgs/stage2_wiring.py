@@ -391,6 +391,12 @@ def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array,
         raise MemoryError(f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free")
 
 
+def _share(budget: ComputeBudget, codes: TrainingCodes) -> int:
+    """The bytes for the block source's workspace, and for the fit's dense per-block jobs, which are live together: half each of what the
+    genotypes leave. Those are in the host's memory; a card's own copy of them gives way to what a fit needs there."""
+    return (budget.working_bytes - (codes.nbytes if budget.device_kind == "cpu" else 0)) // 2
+
+
 def _stage0(
     store: DosageStore, codes: TrainingCodes, covariates: F64Array, targets: F64Array, units: Path, store_key: str, seed: int,
 ) -> Unit:
@@ -535,8 +541,7 @@ def _fit_group(
     start_noise = np.array([1.0 / entry.weights.max() for entry in model_sites]) if binary else covariate_residual_variance(store_targets, mask, covariates)
     tolerance = 0.5 / draw_count
     highest = 2.0 * float(np.log(LARGEST_LOG_ODDS)) if binary else np.inf
-    # Beside the genotypes, the block source's workspace and the fit's dense per-block jobs are live together: each gets half.
-    share = (budget.working_bytes - codes.nbytes) // 2
+    share = _share(budget, codes)
     source = stage2_source(codes, statistics, budget, share, fits=count)
     # The devices' resident codes filled now: the fit's first pass is then a device pass.
     _fill_resident(source)
