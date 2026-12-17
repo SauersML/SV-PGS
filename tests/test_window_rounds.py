@@ -197,7 +197,7 @@ def _reach_the_top(records: np.ndarray, prior: float, together: bool = True) -> 
         work = wide_rows(None, [(windows, covariates, missing)])
         work.block(0, count, tile, {}, {})
         windows.remainders.update(work.answers()[0])
-        end, moved, _visits = swept(windows, members, problem, laws, products, tolerance)
+        end, moved, _visits = swept(windows, members, problem, laws, products, tolerance, climb)
         image = records @ moved
         climb = climbed(problem, members, laws, end, products, records.T @ (residual - image), residual, image, tolerance, climb if together else None)
         laws, residual = climb.laws, climb.residual

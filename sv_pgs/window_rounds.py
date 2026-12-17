@@ -33,7 +33,7 @@ from sv_pgs.dual_solve import BlockWork, covariate_whitener
 from sv_pgs.host_kernels import launch
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import to_host
-from sv_pgs.phase_timer import timing
+from sv_pgs.phase_timer import GB, timing
 
 WINDOW = 1024
 """Records of a window at most."""
@@ -167,7 +167,7 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
     )
     timing(
         "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size, crowding=float(crowding.mean()), crowded=int(np.count_nonzero(crowding > 1.0)), most=float(crowding.max()),
-        gb=(loadings.nbytes + windows.beside.nbytes) / 1e9,
+        gb=(loadings.nbytes + windows.beside.nbytes) / GB,
     )
     return windows
 
@@ -263,10 +263,11 @@ def _law(h, omega, log_scale, grid, log_density, base, conditional):
 @compiled(nogil=True, error_model="numpy")
 def _visit(
     first, order, record, sign, loadings, directions, around, remainders, place, root, left, squares, noise, log_density, grid, log_scale, classes,
-    products, moved, pushed, shift, mean, variance, third, fourth, there, here, held_back,
+    products, moved, pushed, shift, mean, variance, third, fourth, there, here, held_back, stood, anchor,
 ):
     """Passes over one window's members in order; the steps' part in its directions is added to ``directions``. The first pass's gain. In the directions a step counts
-    ``held_back`` times for the window's own members, as if the windows that move at the same time took the same one.
+    ``held_back`` times for the window's own members, as if the windows that move at the same time took the same one. ``anchor`` times its own x'x more weighs on a member's
+    way from ``stood``, its mean where the round began (``Climb.anchor``).
 
     ``there`` and ``here`` are the members' shifts and means now, ``shift`` to ``fourth`` the law each was last calculated at. While a member's shift is near that place its
     mean follows from the law's own moments, dm = v d + mu_3 d^2 / 2 + (mu_4 - 3 v^2) d^3 / 6: a law costs its nodes' exponentials, as much as all the member's directions."""
@@ -289,7 +290,8 @@ def _visit(
             more = (held_back - 1.0) * (1.0 - left[own]) * omega
             more = more if more * variance[member] > _SETTLED else 0.0
             # The member's own step counts held_back times too, so its best shift solves h + more m(h) = goal; the left side rises at least as h does.
-            goal = (sign[member] * (products[own] - taken) + square * held) / noise + more * held
+            goal = (sign[member] * (products[own] - taken) + square * held) / noise + more * held + anchor * omega * stood[member]
+            more += anchor * omega
             low, high, before, last, far = -np.inf, np.inf, np.inf, np.inf, 0.0
             for _step in range(_STEPS):
                 excess = fourth[member] - 3.0 * variance[member] * variance[member]
@@ -361,7 +363,7 @@ def _messages(chains, ranks, joined, direction_starts, beside_starts, beside, di
 @compiled(nogil=True, parallel=True, error_model="numpy")
 def _sweep(
     colour, edges, ranks, loading_starts, direction_starts, loadings, crowding, order, begins, record, sign, remainders, place, root, left,
-    squares, noise, log_density, grid, log_scale, classes, products, directions, around, moved, pushed, shift, mean, variance, third, fourth, there, here, gained,
+    squares, noise, log_density, grid, log_scale, classes, products, directions, around, moved, pushed, shift, mean, variance, third, fourth, there, here, stood, anchor, gained,
 ):
     """The windows ``colour``, ``colour`` + 2, ... side by side, each given what all others took before (``_messages``).
 
@@ -373,7 +375,7 @@ def _sweep(
         gained[window] = _visit(
             first, order[begins[window] : begins[window + 1]], record, sign,
             loadings[loading_starts[window] : loading_starts[window + 1]].reshape((last - first, ranks[window])), directions[own], around[own], remainders, place, root, left,
-            squares, noise, log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, there, here, 1.0 + crowding[window],
+            squares, noise, log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, there, here, 1.0 + crowding[window], stood, anchor,
         )
 
 
@@ -437,9 +439,11 @@ def wide_records(windows: CohortWindows, members: Members, problem: Problem, law
     return np.flatnonzero(spread * problem.squares * windows.left > _WIDE * problem.noise)
 
 
-def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws, products: F64Array, tolerance: float) -> tuple[Laws, F64Array, int]:
-    """The visits between two reads, from ``laws``, those of ``problem`` at their means, with every record's product ``products`` there: the new laws, each record's
-    move, and how many visits."""
+def swept(
+    windows: CohortWindows, members: Members, problem: Problem, laws: Laws, products: F64Array, tolerance: float, last: Climb | None = None,
+) -> tuple[Laws, F64Array, int]:
+    """The visits between two reads, from ``laws``, those of ``problem`` at their means, with every record's product ``products`` there, anchored as the ``last`` round
+    says: the new laws, each record's move, and how many visits."""
     count, root = windows.squares.shape[0], np.sqrt(np.divide(problem.squares, windows.squares, out=np.zeros_like(problem.squares), where=windows.squares > 0.0))
     loading_starts, direction_starts, beside_starts = windows.starts
     moved, pushed, directions, around = np.zeros(count), np.zeros(count), np.zeros(int(direction_starts[-1])), np.zeros(int(direction_starts[-1]))
@@ -456,14 +460,14 @@ def swept(windows: CohortWindows, members: Members, problem: Problem, laws: Laws
             launch(
                 _sweep, colour, windows.edges, windows.ranks, loading_starts, direction_starts, windows.loadings, windows.crowding, members.order, members.begins,
                 members.record, members.sign, remainders, place, root, windows.left, problem.squares, problem.noise, problem.log_density, problem.grid,
-                problem.log_scale, problem.classes, products, directions, around, moved, pushed, *known, there, here, gained,
+                problem.log_scale, problem.classes, products, directions, around, moved, pushed, *known, there, here, laws.mean, 0.0 if last is None else last.anchor, gained,
             )
         # How windows share what they have in common can settle a thousandth at a visit: a small gain says nothing by itself, only with the one before it.
         gains.append(float(gained.sum()))
         rate = gains[-1] / gains[-2] if visit > 1 and gains[-2] > 0.0 else float(gains[-1] > 0.0)
         if not gains[-1] <= gains[0] or rate < 1.0 and gains[-1] * rate / (1.0 - rate) <= _SETTLED * max(sum(gains), tolerance):
             break
-    found = np.empty((6, there.shape[0]))
+    found = np.empty((len(Laws._fields), there.shape[0]))
     launch(_laws_of_shifts, there, members.record, problem.squares, problem.noise, problem.log_density, problem.grid, problem.log_scale, problem.classes, found)
     return Laws(*found), np.bincount(members.record, weights=members.sign * (found[1] - laws.mean), minlength=count), visit
 
@@ -503,7 +507,7 @@ def open_gains(problem: Problem, members: Members, laws: Laws, products: F64Arra
 
 def laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array) -> Laws:
     """The laws whose means are ``mean``, looked for from the shifts ``guess``."""
-    found = np.empty((6, mean.shape[0]))
+    found = np.empty((len(Laws._fields), mean.shape[0]))
     launch(
         _laws_of_means, mean, guess, members.record, problem.squares, problem.noise, problem.log_density, problem.grid, problem.log_scale, problem.classes, found,
     )
@@ -516,7 +520,12 @@ def laws_at(problem: Problem, members: Members, mean: F64Array, guess: F64Array)
 
 class Climb(NamedTuple):
     """Where a round ended, and what the next one builds on: the direction it went by member, what that takes from the residual and from the records' products, the
-    ELBO's slope by member where it began, and how fast the round's own move rose there."""
+    ELBO's slope by member where it began, and how fast the round's own move rose there. ``anchor`` is for the next round's visits: 0 after a round that rose.
+
+    The visits only ever raise the bound of the windows' form, but its end can lie behind a valley, as where one of two near copies takes over from the other, and the exact
+    bound be lower there. Such a round ends where it began, and the same visits would lead there again. With s the move, C the links in the windows' form and D its diagonal,
+    visits that take a D s's / 2 off the bound for an ``anchor`` a end with slope's >= s'(C + a D)s / 2 at the start, which is positive from a = 1 on where the form is
+    positive definite, and from some a on in any case: so the anchor doubles until a round rises."""
 
     share: float
     kept: float
@@ -528,6 +537,7 @@ class Climb(NamedTuple):
     fall: F64Array
     slope: F64Array
     rise: float
+    anchor: float
 
 
 def climbed(
@@ -550,7 +560,8 @@ def climbed(
             step, image, fall = step + kept * last.step, image + kept * last.image, fall + kept * last.fall
             end = laws_at(problem, members, begin.mean + step, end.shift)
     share, laws = _top_along(problem, members, begin, end, step, before, fall, float(residual @ image), float(image @ image), tolerance)
-    return Climb(share, kept, laws, residual - share * image, before - share * fall, step, image, fall, slope, rise)
+    anchor = 0.0 if share > 0.0 else max(2.0 * last.anchor, 1.0) if last is not None else 1.0
+    return Climb(share, kept, laws, residual - share * image, before - share * fall, step, image, fall, slope, rise, anchor)
 
 
 class _Place(NamedTuple):
@@ -568,9 +579,8 @@ def _top_along(
     """How far to go from ``begin`` along ``step``, and the laws there: to ``end``, a whole step away, where the bound is no lower and hardly rises any more, further where it does,
     or else to the first place found where its slope turns, which is never below the start.
 
-    The bound isn't concave along the line: a law can have two modes, and a move from one to the other goes through a valley to a higher end. A round's own move whose end is no
-    higher rises at the start, since every record's own step goes towards the best mean it can have there; where it doesn't, by more than ``tolerance``, the windows'
-    form of the LD is wrong for these laws, and that is an error."""
+    The bound isn't concave along the line: a law can have two modes, and a move from one to the other goes through a valley to a higher end. Where the end is no higher and the
+    line doesn't rise at the start either, the round stays there (``Climb.anchor``)."""
     record, sign, square = members.record, members.sign, problem.squares[members.record]
 
     def place(share: float, laws: Laws) -> _Place:
@@ -583,8 +593,8 @@ def _top_along(
 
     low, high = place(0.0, begin), place(1.0, end)
     begun, rounding = low, _ROUNDING * divergence(problem, begin, record)[2]
-    if high.value < low.value - rounding and low.slope < -tolerance:
-        raise FloatingPointError(f"a round's move leads down from where it began: {low.slope:.3g} nats at the start's slope")
+    if high.value < low.value - rounding and low.slope <= 0.0:
+        return 0.0, begin
     while high.value >= low.value - rounding and high.slope > 0.0:
         bent = (low.slope - high.slope) / (high.share - low.share)
         ahead = min(high.slope / bent, high.share) if bent > 0.0 else high.share  # to where a straight slope would be 0, at most as far again
