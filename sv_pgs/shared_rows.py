@@ -19,7 +19,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs.compiled import compiled
-from sv_pgs.host_kernels import launch, workers_for
+from sv_pgs.host_kernels import _standardize, launch, workers_for
 
 RUN = 32
 """The variants of a run. A person's place in its table is 2 bytes, a list entry 3."""
@@ -122,7 +122,7 @@ def _list(codes, place, samples, in_run, base, person, code, counts, ends):
                 if value != (_whole(value) if in_run[v] else base[v]):
                     person[found], code[found] = i - b * _PEOPLE, value
                     found += 1
-            counts[v, b] = found - before
+            counts[b, v] = found - before
         ends[b] = found
 
 
@@ -192,9 +192,9 @@ def _back_group(form, g, squared, left, column, out, lanes):
     """out[variant] = its codes, or their squares, counted from its base, times the columns of ``left`` from ``column`` on, for the group ``g``."""
     near, first, split, spot, rows, few, table, edges, slot, runs, person, code, counts, begin, in_run, base = form
     n, width, low, before = left.shape[0], len(lanes), g * _GROUP, few[runs[g]]
-    total = np.zeros((min(_GROUP, counts.shape[0] - low), width))
+    total = np.zeros((min(_GROUP, counts.shape[1] - low), width))
     sums, held, tile = np.zeros((few[runs[g + 1]] - before, width)), np.empty((_PEOPLE, width)), np.zeros((_PEOPLE, width))
-    for b in range(counts.shape[1]):
+    for b in range(counts.shape[0]):
         start, stop = b * _PEOPLE, min(n, (b + 1) * _PEOPLE)
         for i in range(stop - start):
             for k in range(min(width, left.shape[1] - column)):
@@ -206,7 +206,7 @@ def _back_group(form, g, squared, left, column, out, lanes):
             _to_parts(held, split[first[u] :], here, sums[few[u] - before :], lanes)
         e = begin[g, b]
         for v in range(total.shape[0]):
-            end = e + np.int64(counts[low + v, b])
+            end = e + np.int64(counts[b, low + v])
             _add_list(person[e:end], code[e:end], in_run[low + v], base[low + v], squared, tile, total[v], lanes)
             e = end
     for u in range(runs[g], runs[g + 1]):
@@ -251,8 +251,8 @@ def _forward_block(form, b, squared, right, column, values, image, lanes):
             _from_parts(values[few[u] :], split[first[u] :], rows[(spot[u, b]) : spot[u, b + 1]], held, lanes)
             _take(tile, near[u, start:stop], held, lanes)
         e = begin[g, b]
-        for v in range(g * _GROUP, min(counts.shape[0], (g + 1) * _GROUP)):
-            end = e + np.int64(counts[v, b])
+        for v in range(g * _GROUP, min(counts.shape[1], (g + 1) * _GROUP)):
+            end = e + np.int64(counts[b, v])
             if end > e:
                 for k in range(columns):
                     value[k] = right[v, column + k]
@@ -298,7 +298,7 @@ def _values(form, squared, right, wide, at, values):
 
 @compiled(parallel=True, nogil=True)
 def _forward(form, squared, right, wide, at, values, image):
-    for task in numba.prange(form[12].shape[1] * wide.shape[0]):
+    for task in numba.prange(form[12].shape[0] * wide.shape[0]):
         b, c = np.int64(task) // wide.shape[0], np.int64(task) % wide.shape[0]
         column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
         if width == 64:
@@ -311,21 +311,36 @@ def _forward(form, squared, right, wide, at, values, image):
             _forward_block(form, b, squared, right, column, held.reshape((-1, 1)), image, _L1)
 
 
+@compiled(nogil=True)
+def stretch(form, seat, variant, start, stop, out):
+    """The codes of the people start to stop, in ``out``. The few rows of a block of people are looked up once, not once a person."""
+    near, first, split, spot, rows, few, table, _, _, _, person, code, counts, begin, _, base = form
+    g, u, j, value = variant // _GROUP, seat[variant] // RUN, seat[variant] % RUN, np.empty(_PEOPLE, np.int8)
+    for b in range(start // _PEOPLE, -(-stop // _PEOPLE)):
+        zero = b * _PEOPLE
+        low, high, e = max(start, zero), min(stop, zero + _PEOPLE), begin[g, b]
+        part = out[low - start : high - start]
+        if seat[variant] < 0:
+            part[:] = base[variant]
+        else:
+            here, place = rows[(spot[u, b]) : spot[u, b + 1]], near[u, low:high]
+            for t in range(here.shape[0]):
+                value[t] = table[few[u] + np.int64(split[first[u] + np.int64(here[t]), j // _PART]), j % _PART]
+            for i in range(part.shape[0]):
+                part[i] = value[np.int64(place[i])]
+        before = counts[b, g * _GROUP : variant]
+        for other in range(before.shape[0]):
+            e += np.int64(before[other])
+        for at in range(e, e + np.int64(counts[b, variant])):
+            who = zero + np.int64(person[at])
+            if low <= who < high:
+                out[who - start] = code[at]
+
+
 @compiled(parallel=True, nogil=True)
 def _decode(form, seat, variants, out):
-    near, first, split, spot, rows, few, table, _, _, _, person, code, counts, begin, _, base = form
     for task in numba.prange(variants.shape[0]):
-        v, row = variants[task], out[task]
-        g, u, j = v // _GROUP, seat[v] // RUN, seat[v] % RUN
-        for b in range(counts.shape[1]):
-            start = b * _PEOPLE
-            for i in range(start, min(row.shape[0], start + _PEOPLE)):
-                row[i] = base[v] if seat[v] < 0 else table[few[u] + np.int64(split[first[u] + np.int64(rows[spot[u, b] + np.int64(near[u, i])]), j // _PART]), j % _PART]
-            e = begin[g, b]
-            for other in range(g * _GROUP, v):
-                e += np.int64(counts[other, b])
-            for at in range(e, e + np.int64(counts[v, b])):
-                row[start + np.int64(person[at])] = code[at]
+        stretch(form, seat, variants[task], 0, out.shape[1], out[task])
 
 
 def _run(codes: NDArray[np.int8], place: NDArray[np.int64], samples: int, blocks: int) -> tuple[NDArray[Any], ...]:
@@ -392,7 +407,7 @@ class SharedRows:
         launch(_tally, codes, place, self.samples, base, others, between)
         in_run = others - between >= self.samples / RUN
         base[in_run] = 0
-        entries, counts = np.where(in_run, between, others), np.empty((place.size, blocks), np.uint16)
+        entries, counts = np.where(in_run, between, others), np.empty((blocks, place.size), np.uint16)
         lows = range(0, place.size, _GROUP)
         members = [low + np.flatnonzero(in_run[low : low + _GROUP]) for low in lows]
         runs = [each[at : at + RUN] for each in members for at in range(0, each.size, RUN)]
@@ -400,7 +415,7 @@ class SharedRows:
         def lists(low: int) -> tuple[NDArray[Any], ...]:
             group = slice(low, low + _GROUP)
             person, code, ends = np.empty(entries[group].sum(), np.uint16), np.empty(entries[group].sum(), np.int8), np.empty(blocks, np.int64)
-            _list(codes, place[group], self.samples, in_run[group], base[group], person, code, counts[group], ends)
+            _list(codes, place[group], self.samples, in_run[group], base[group], person, code, counts[:, group], ends)
             return person, code, ends
 
         with ThreadPoolExecutor(numba.get_num_threads()) as pool:
@@ -492,10 +507,14 @@ class SharedRows:
         if index.size and not 0 <= index.min() <= index.max() < self.means.shape[0]:
             raise IndexError(f"variants must lie in [0, {self.means.shape[0]})")
         out = np.empty((index.size, self.samples), np.int8)
-        launch(_decode, self._form, self._seat, index, out)
+        with workers_for(out.size):
+            launch(_decode, self._form, self._seat, index, out)
         return out
 
     def columns(self, variants: Any) -> NDArray[np.float64]:
         """The standardized columns X[:, variants], dense [n, len(variants)] and F-ordered."""
         index = np.asarray(variants, dtype=np.int64)
-        return ((self.codes(index) - self.means[index, None]) / self.scales[index, None]).T
+        out = np.empty((index.size, self.samples))
+        with workers_for(out.size):
+            launch(_standardize, self.codes(index), np.arange(index.size), self.means[index], self.scales[index], out)
+        return out.T
