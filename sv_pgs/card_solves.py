@@ -8,12 +8,15 @@ import numpy as np
 from sv_pgs._typing import F64Array
 from sv_pgs.card_genotypes import CardGenotypes, People
 from sv_pgs.cuda import kernel
+from sv_pgs.memory_broker import grantable
 from sv_pgs.small_matrices import TILE, SmallMatrices
 
 _THREADS = 256
 _TOGETHER = 8
 _NUMBERS = 11
 """A column's numbers in ``solves.cu``, and the places of those read here."""
+_VECTORS = 7
+"""The vectors that a column needs only while it is solved."""
 _LEFT = 5
 _START = 8
 _LEAST = 9
@@ -89,12 +92,32 @@ class CardSolves:
     def forms(self, right: Any, owner: np.ndarray, tolerance: float) -> tuple[list[F64Array], int, F64Array]:
         """T'R^-1 T of every disease of ``prepare`` whose columns T ``right`` [column][record] holds one after the other, by ``owner`` [column], and
         the products it took, and each column's estimated error. The form is T'Y + Y'(T - R Y), whose error is E'R E for solutions Y with error
-        E: a column stops where that is below ``tolerance`` of its own entry, or where products bring it no closer."""
+        E: a column stops where that is below ``tolerance`` of its own entry, or where products bring it no closer.
+
+        As many columns are solved at a time as the ledger has room for beside the genotypes: no column's result depends on it."""
+        cupy, columns = self.cupy, right.shape[0]
+        solution, residual, errors, products = cupy.zeros(right.shape), right.copy(), np.zeros(columns), 0
+        each = _VECTORS * right.shape[1] * right.itemsize
+        held = max(1, grantable(cupy, columns * each, evicting=False) // each)
+        for start in range(0, columns, held):
+            here = slice(start, start + held)
+            errors[here], taken = self._solve(right[here], owner[here], tolerance, solution[here], residual[here])
+            products += taken
+        forms = []
+        for disease in range(int(self.root.shape[0])):
+            own = np.flatnonzero(owner == disease)
+            part = slice(int(own[0]), int(own[-1]) + 1) if own.size else slice(0, 0)
+            form = (right[part] @ solution[part].T + solution[part] @ residual[part].T).get()
+            forms.append(0.5 * (form + form.T))
+        return forms, products, errors
+
+    def _solve(self, right: Any, owner: np.ndarray, tolerance: float, solution: Any, residual: Any) -> tuple[F64Array, int]:
+        """Y and T - R Y for the columns T ``right``, into ``solution`` from 0 and ``residual`` from T: the estimated errors and the products."""
         cupy, (columns, records) = self.cupy, right.shape
         count, diseases = np.int32(records), np.int32(self.root.shape[0])
         owners, everyone = cupy.asarray(owner, dtype=np.int32), cupy.arange(columns, dtype=np.int32)
-        newer, residual = right.copy(), right.copy()
-        older, last, oldest, solution = (cupy.zeros(right.shape) for _ in range(4))
+        newer = right.copy()
+        older, last, oldest = (cupy.zeros(right.shape) for _ in range(3))
         z, directions, images = (cupy.empty(right.shape) for _ in range(3))
         numbers, products = cupy.empty((columns, _NUMBERS)), 0
         self._apply(owners, everyone, newer, z)
@@ -117,10 +140,4 @@ class CardSolves:
             # One product can leave a residual as it is where R has negative directions, two only where nothing more is to be had.
             closer = products <= 2 or lefts[-1][working] < (1.0 - np.finfo(np.float32).eps) * lefts[-3][working]
             working = working[(errors[working] > tolerance) & closer]
-        forms = []
-        for disease in range(int(diseases)):
-            own = np.flatnonzero(owner == disease)
-            part = slice(int(own[0]), int(own[-1]) + 1) if own.size else slice(0, 0)
-            form = (right[part] @ solution[part].T + solution[part] @ residual[part].T).get()
-            forms.append(0.5 * (form + form.T))
-        return forms, products, errors
+        return errors, products

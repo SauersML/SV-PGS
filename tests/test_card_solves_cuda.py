@@ -4,6 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from sv_pgs import card_solves
 from sv_pgs.card_genotypes import CardGenotypes, People
 from sv_pgs.card_solves import CardSolves
 from sv_pgs.compute_budget import _try_import_cupy
@@ -98,6 +99,19 @@ def test_the_forms_are_the_dense_ones() -> None:
             wanted = own @ np.linalg.solve(total, own.T)
             assert np.linalg.norm(form - wanted) <= 1e-5 * np.linalg.norm(wanted)
     assert found[0] < found[1], found
+
+
+def test_columns_solved_in_portions_give_the_same_forms(monkeypatch: pytest.MonkeyPatch) -> None:
+    card, state, _grams, precision, squares, noise, loadings, middles, _weights = _problem()
+    owner = np.array([0, 0, 1, 1, 1, 2, 2])
+    right = cupy.asarray(np.random.default_rng(3).standard_normal((owner.size, BLOCKS * WIDTH)))
+    solves = CardSolves(cupy, card, loadings, middles)
+    solves.prepare(state, cupy.asarray(precision), cupy.asarray(squares), cupy.asarray(noise))
+    whole, _products, _errors = solves.forms(right, owner, 1e-7)
+    monkeypatch.setattr(card_solves, "grantable", lambda _cupy, nbytes, evicting: 3 * nbytes // owner.size)
+    portions, _products, _errors = solves.forms(right, owner, 1e-7)
+    for one, other in zip(whole, portions, strict=True):
+        np.testing.assert_allclose(other, one, atol=1e-12 * np.abs(one).max())
 
 
 def test_a_singular_precision_ends_and_says_how_far_it_came() -> None:
