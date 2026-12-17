@@ -99,9 +99,7 @@ def test_with_everybody_in_the_model_a_sweep_is_the_dense_one(samples: int, coll
             moments = sweeps.moments(slice(model, model + 1))
             for name in MOMENTS if collinear == 0.0 else ():  # how two records that are nearly the same share an effect goes by the table's last bit
                 expected = states[model][name]
-                # a third or fourth moment of a law near the edge between two nodes moves many times as far as its mean
-                within = 1e-2 if name in MOMENTS[3:] else 1e-4
-                np.testing.assert_allclose(moments[name][order, 0], expected, rtol=1e-3, atol=within * np.max(np.abs(expected)), err_msg=name)
+                np.testing.assert_allclose(moments[name][order, 0], expected, rtol=1e-3, atol=1e-4 * np.max(np.abs(expected)), err_msg=name)
             np.testing.assert_allclose(residuals[model], dense_residuals[model], atol=1e-4 * np.linalg.norm(dense_residuals[model]))
             assert totals[model] == pytest.approx([divergence, weighted_variance, sizes], rel=1e-4)
 
@@ -167,7 +165,7 @@ def test_a_law_is_found_by_its_mean(size: float) -> None:
     for j, kind in enumerate(problem["classes"]):
         omega = problem["squares"][j, 1] / problem["noise"][1]
         piece_sweeps._nodes(omega, problem["log_scale"][j, 1], problem["log_density"][1, kind], problem["grid"][1, kind], scratch)
-        _normalizer, own, variance, _third, _fourth = piece_sweeps._law(found["shift"][j, 0], omega, scratch)
+        _normalizer, own, variance = piece_sweeps._law(found["shift"][j, 0], omega, scratch)
         assert abs(own - mean[j]) <= 1e-10 * (abs(mean[j]) + np.sqrt(variance)) and variance == pytest.approx(found["variance"][j, 0])
 
 

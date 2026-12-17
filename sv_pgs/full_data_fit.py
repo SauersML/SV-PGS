@@ -43,7 +43,8 @@ from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent, SiteAscent
 from sv_pgs.draw_laws import ProductMixtureDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, mean_right_hand_side, shares, whitened_regressions
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.host_kernels import row_sums
+from sv_pgs.host_kernels import launch, row_sums
+from sv_pgs.mean_field import tilted_laws
 from sv_pgs.memory_broker import HOST, Lease, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.phase_timer import TimedOracle, part, timing
@@ -474,8 +475,6 @@ class _ModelState:
     mean: F64Array
     variance: F64Array
     shift: F64Array
-    third: F64Array
-    fourth: F64Array
     residual: F64Array
     noise: float
     effective: float
@@ -491,7 +490,7 @@ class _ModelState:
         return sum(int(getattr(self, name).nbytes) for name in _MODEL_STATE_ARRAYS)
 
 
-_MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "third", "fourth", "residual")
+_MODEL_STATE_ARRAYS = ("mean", "variance", "shift", "residual")
 # The oracle's own live arrays per model beyond a model state's: over the members, the metric's column squares (per
 # member, per group, and the training mask's); over the samples, the metric's weights, root weights and targets, the
 # training targets, the projected target and the cold start's residual.
@@ -650,11 +649,11 @@ class _FullDataMeanField:
     follow by conditioning on the sum (``MemberSplit``).
 
     Memory (p members, n samples, M models; float64). Live for the oracle's life, charged to the shared ledger
-    (``memory_broker``) when the oracle is built: the state, five p x M arrays (mean, variance, shift, third and fourth
-    central moments) and the n x M residuals; the metric's member arrays (``_ORACLE_MEMBER_ARRAYS``); and
+    (``memory_broker``) when the oracle is built: the state, three p x M arrays (mean, variance and
+    shift) and the n x M residuals; the metric's member arrays (``_ORACLE_MEMBER_ARRAYS``); and
     the metric's sample arrays (``_ORACLE_SAMPLE_ARRAYS``: a binary model's weights and working response go through
     the ledger with them). The cold start is a recipe, not a copy: zero moments or the caller's start means (held by
-    reference), the start's sites, and the residual they leave. A snapshot is one model's state (``_ModelState``: five
+    reference), the start's sites, and the residual they leave. A snapshot is one model's state (``_ModelState``: three
     p-vectors, its residual and its sites), never every model's arrays: the entry state of a call (M of them, dropped
     when the call returns), each start's solved state per model (at most two per model, dropped with the call), the
     best state per model (kept), and each returned fixed point's restore point, whose arrays are the ones its
@@ -722,12 +721,10 @@ class _FullDataMeanField:
         self.noise = np.array(noise, dtype=np.float64, copy=True)
         self.noise[[model for model, model_sites in enumerate(self.sites) if model_sites is not None]] = 1.0
         count = prior.variant_count
-        # These five and the residuals are out of date for the models in ``_swept``: ``_fetch_moments`` before reading or moving them.
+        # These three and the residuals are out of date for the models in ``_swept``: ``_fetch_moments`` before reading or moving them.
         self.mean = np.zeros((count, model_count))
         self.variance = np.zeros((count, model_count))
         self.shift = np.zeros((count, model_count))
-        self.third = np.zeros((count, model_count))
-        self.fourth = np.zeros((count, model_count))
         self.residual = [self.projected_targets[model].copy() for model in range(model_count)]
         self.effective = np.full(model_count, float(count))
         self.mean_move = np.full(model_count, np.inf)
@@ -946,8 +943,7 @@ class _FullDataMeanField:
         self.version += 1
         return self._charged(_ModelState(
             mean=self.mean[:, model].copy(), variance=self.variance[:, model].copy(), shift=self.shift[:, model].copy(),
-            third=self.third[:, model].copy(), fourth=self.fourth[:, model].copy(), residual=self.residual[model].copy(),
-            noise=float(self.noise[model]), effective=float(self.effective[model]), mean_move=float(self.mean_move[model]),
+            residual=self.residual[model].copy(), noise=float(self.noise[model]), effective=float(self.effective[model]), mean_move=float(self.mean_move[model]),
             noise_gain=float(self.noise_gain[model]), site_rate=float(self.site_rate[model]), elbo=float(self.elbo[model]),
             version=self.version, sites=self.sites[model],
         ))
@@ -963,7 +959,7 @@ class _FullDataMeanField:
         """Model ``model`` back at the cold start (the recipe: zero moments or the start means, the start's sites, and
         their residual)."""
         self._move_sites(model, self._cold_sites[model])
-        for name in ("variance", "shift", "third", "fourth"):
+        for name in ("variance", "shift"):
             getattr(self, name)[:, model] = 0.0
         self.mean[:, model] = 0.0 if self._cold_mean is None else self._cold_mean[:, model]
         self.residual[model] = self._cold_residual[model].copy()
@@ -1001,6 +997,21 @@ class _FullDataMeanField:
         return NoResponse(reason)
 
     # the design, streamed
+
+    def _higher_moments(self, coefficients: F64Array, omega: F64Array, shift: F64Array) -> tuple[F64Array, F64Array]:
+        """The third and fourth central moments of the members' laws at the precisions ``omega`` and these shifts. Nothing but the curvature of a model whose
+        noise is fitted reads them, so they are made there."""
+        density, scales, grid = class_log_density(self.prior, coefficients), log_scale(self.prior, coefficients), self.prior.log_variance_grid
+        third, fourth = np.empty(shift.shape[0]), np.empty(shift.shape[0])
+        row_bytes = _FLOAT_BYTES * (2 * grid.shape[0] + len(("log normalizer", "mean", "variance", "third", "fourth")))
+        step = piece_rows(np, row_bytes, shift.shape[0], self.working_bytes)
+        for start in range(0, shift.shape[0], step):
+            rows = slice(start, start + step)
+            log_variance = scales[rows, None] + grid
+            with np.errstate(over="ignore"):
+                laws = launch(tilted_laws, shift[rows], omega[rows], self.class_index[rows], density, np.exp(log_variance), log_variance)
+            *_lower, third[rows], fourth[rows] = laws.T
+        return third, fourth
 
     def _group_values(self, values: F64Array) -> F64Array:
         """sum_j s_j v_j per group, for member values (p_members x r)."""
@@ -1558,7 +1569,7 @@ class _FullDataMeanField:
         # log-determinant and decrement read it. Against central differences of the profiled gradient on the binary CPU
         # fixtures B differs by 0.05-0.2% and 1/2 log|B + S| by at most 0.02 nats at genetic scale 0.5, below the 1% by which a
         # quantitative fixture's B, whose response is exact, differs from its own differences [sim].
-        residual_dimension = float(self.residual_dimension[model]) if self.sites[model] is None else None
+        known_noise = self.sites[model] is not None
         split = MemberSplit(self.ties, tau)
 
         def norm(direction: F64Array) -> float:
@@ -1571,8 +1582,11 @@ class _FullDataMeanField:
             try:
                 # Its solve keeps two dense blocks for every product, in all more than anything else in the fit.
                 with self.gaussian.source.turn():
+                    noise_response = None if known_noise else (
+                        float(self.residual_dimension[model]), *self._higher_moments(hyperparameters.coefficients, omega, state.shift),
+                    )
                     answer = mean_field_curvature(
-                        moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
+                        moves, count, omega, (state.mean, variance, state.shift), noise_response,
                         lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
                     )
             except (np.linalg.LinAlgError, MemoryError) as error:

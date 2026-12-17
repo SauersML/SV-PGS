@@ -186,7 +186,7 @@ def host_reference(problem, model, order, state, residual):
     return sweep(
         np.asfortranarray(problem["projected"][model][:, order]), np.ascontiguousarray(problem["squares"][order, model]), np.arange(order.shape[0]),
         problem["classes"][order], problem["log_density"][model], np.exp(log_node_variance), log_node_variance, float(problem["noise"][model]),
-        state["mean"], residual, state["variance"], state["shift"], state["third"], state["fourth"], np.arange(order.shape[0], dtype=np.int64),
+        state["mean"], residual, state["variance"], state["shift"], *np.empty((2, order.shape[0])), np.arange(order.shape[0], dtype=np.int64),
     )
 
 
@@ -359,7 +359,7 @@ def test_a_wrong_moment_at_a_right_shift_ends_the_fit(tmp_path: Path, monkeypatc
 
     def faulty(**arrays) -> None:
         moments_of(**arrays)
-        if quantity in MOMENTS:
+        if quantity in arrays:
             arrays[quantity][arrays["first"] + 1, 1] *= factor
         elif quantity is not None:
             arrays["pieces"][arrays["first"] + 1, 1, ("divergence", "weighted variance", "sizes").index(quantity)] *= factor
