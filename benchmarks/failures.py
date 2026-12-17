@@ -17,8 +17,9 @@ of its own that can be killed, so a crash, a hang and a dead process are results
   of ridge's generalized cross-validation over the fit's, n |y - f|^2 / (n - tr df/dy)^2: positive where the fit predicts a person
   it hasn't seen better than ridge does. A fit's f has df/dy = X R^-1 X' / s with R = diag(1 / v - omega) + X'X / s, v the
   posterior variances (``full_data_fit``), and what its modes' weights add (``divergence``).
-- ``sweeps``: the passes over the records in the fit's solves; ``plans``, ``most_values``: how often the search planned its prior,
-  and the most evaluations of the evidence one plan took. Both say where a loop needs a bound.
+- ``sweeps``: the passes over the records in the fit's solves; ``plans``: how often the search planned its prior; ``most_values``,
+  ``most_passes``, ``most_lines``: the most evaluations of the evidence, of the objective and of its line integrals that one plan
+  took. They say where a loop needs a bound.
 """
 from __future__ import annotations
 
@@ -47,8 +48,9 @@ from scipy.stats import norm
 
 SCORED = 500
 CLEARLY = 0.02
+COUNTED = {"most_values": ("_evidence_once",), "most_passes": ("_data_objective", "_data_value"), "most_lines": ("_line_log_integrals",)}
 COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2", "moment_r2",
-           "left_out", "modes", "seconds", "sweeps", "plans", "most_values", "commit", "note")
+           "left_out", "modes", "seconds", "sweeps", "plans", *COUNTED, "commit", "note")
 
 
 @dataclass
@@ -318,27 +320,34 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
     return rows
 
 
-def counted() -> list[int]:
-    """The evaluations of the evidence in each plan of the prior's search from now on, one number a plan."""
+def counted() -> list[dict[str, int]]:
+    """How often each plan of the prior's search from now on calls the functions of ``COUNTED``, one record a plan."""
     from sv_pgs import scale_mixture_ep
 
-    values: list[int] = []
-    plan, evaluate = scale_mixture_ep.hyper_step, scale_mixture_ep._evidence_once
+    plans: list[dict[str, int]] = []
+
+    def counting(function, column):
+        def call(*arguments, **options):
+            if plans:
+                plans[-1][column] += 1
+            return function(*arguments, **options)
+
+        return call
+
+    for column, names in COUNTED.items():
+        for name in names:
+            setattr(scale_mixture_ep, name, counting(getattr(scale_mixture_ep, name), column))
+    plan = scale_mixture_ep.hyper_step
 
     def planned(*arguments, **options):
-        values.append(0)
+        plans.append(dict.fromkeys(COUNTED, 0))
         return plan(*arguments, **options)
 
-    def evaluated(*arguments, **options):
-        if values:
-            values[-1] += 1
-        return evaluate(*arguments, **options)
-
-    scale_mixture_ep.hyper_step, scale_mixture_ep._evidence_once = planned, evaluated
-    return values
+    scale_mixture_ep.hyper_step = planned
+    return plans
 
 
-def fit(seed: int, scratch: Path, plans: list[int]) -> list[dict[str, object]]:
+def fit(seed: int, scratch: Path, plans: list[dict[str, int]]) -> list[dict[str, object]]:
     """The rows of one data set. ``plans`` is ``counted``'s list."""
     from sv_pgs import fit_model
     from sv_pgs.config import TraitType
@@ -369,7 +378,7 @@ def fit(seed: int, scratch: Path, plans: list[int]) -> list[dict[str, object]]:
         place = f"{Path(frames[-1].filename).name}:{frames[-1].lineno} {frames[-1].name}: " if frames else ""
         note = f"{place}{type(error).__name__}: {' '.join(str(error).split())}"[:300]
         rows = [{"outcome": "refused" if isinstance(error, InputError) else "crash", "note": note} for _kind in data.kinds]
-    return [described(data, seed, index) | row | {"seconds": seconds, "plans": len(plans), "most_values": max(plans, default=0)} for index, row in enumerate(rows)]
+    return [described(data, seed, index) | row | {"seconds": seconds, "plans": len(plans), **{column: max((plan[column] for plan in plans), default=0) for column in COUNTED}} for index, row in enumerate(rows)]
 
 
 def described(data: Data, seed: int, index: int) -> dict[str, object]:
