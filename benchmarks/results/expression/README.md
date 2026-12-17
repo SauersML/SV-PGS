@@ -150,4 +150,6 @@ run benchmarks.expression_gain read COHORTS FITS --mage MAGE --vcf $PANEL --ped 
 The first makes the two fits of every gene, with the commit that `fits.tsv` names; it can be stopped and started again. The second writes `fits.tsv`
 (one row for each fit), `genes.tsv` (the SVs' fitted part in the training people) and `errors.tsv` (squared errors in the held-out people, by family).
 
-The other tools come from the first command with `--methods bayesr ldpred2 --commit 7c62ecaa`, on the forty genes of `other_tools.tsv`. `benchmarks/rivals_environment.sh` installs them.
+The other tools come from the first command with `--methods bayesr ldpred2 --workers 4 --limit 2400` on 16 cores, so 4 for
+each fit, on the forty genes of `other_tools.tsv`. A first run at 9a89e2ec was cut off after two hours, and a second at 7c62ecaa fitted the rest; neither tool changed between them.
+`benchmarks/rivals_environment.sh` installs them.
