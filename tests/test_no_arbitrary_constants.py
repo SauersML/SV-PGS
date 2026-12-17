@@ -183,7 +183,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('piece_sweeps.py', '(_KL, _SIZE, _MEAN, _VARIANCE, _SHIFT, _LEFT)'): ('definitional', frozenset({6}), 'the six quantities named'),
     ('piece_sweeps.py', '_law_with_mean'): ('derived', frozenset({4.0}), 'the roundings in a shift that a Newton step can no longer tell apart: the shift, the mean, the variance and their quotient, one each'),
     ('piece_sweeps.py', 'PieceSweeps._advance'): ('definitional', frozenset({4}), 'the sums of a walk: C, S, Q~ and the size of the terms of C'),
-    ('fit_memory.py', 'NODES'): ('derived', frozenset({8}), 'the bits of the byte that names an effect\'s node; a longer lattice would add a byte a record and chain to the count, and nothing to a fit'),
     ('piece_chains.py', 'LINKED'): ('derived', frozenset({0.3}), 'which trades are proposed. The chains have the same posterior with any value; it changes how soon they cross between linked records'),
     ('piece_chains.py', '_LANES'): ('derived', frozenset({8}), 'the single-precision numbers in the 256-bit registers of AVX2; it changes the time, and which of equal nodes a random number picks'),
     ('single_precision.py', '_ROUNDS'): ('definitional', frozenset({1.5, 23}), 'the bits of a single-precision number after its first (IEEE 754): from 2^23 on they are whole numbers'),
