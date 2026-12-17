@@ -223,25 +223,30 @@ def cross_validation(residual: np.ndarray, divergence: float) -> float:
 
 
 def divergence(scoring, noise: float, codes: np.ndarray, basis: np.ndarray) -> float:
-    """tr df/dy of a quantitative fit on its training people, whose ``codes`` [people, records] these are: each mode's own by its
-    weight, and the modes' variance about their mean over the noise."""
+    """tr df/dy of a quantitative fit on its training people, whose ``codes`` [people, records] these are: each mode's own, record by
+    record at its weight there, and at every place the modes' variance about their mean over the noise."""
     law = scoring.posterior_draws
     columns = codes / scoring.signed_scales
     columns -= basis @ (basis.T @ columns)
     prior = np.exp(-law.log_variance_grid[None, :] - law.log_scale[:, None])
-    total, fitted = 0.0, []
-    for shift, omega, weight in zip(law.shift, law.omega, law.weights):
+    own = law.weights[:, law.place]
+    total, means = float(basis.shape[1]), []
+    for shift, omega, weight in zip(law.shift, law.omega, own):
         spread = 1.0 / (omega[:, None] + prior)
         chance = law.log_density[law.class_index] + 0.5 * np.log(spread * prior) + 0.5 * shift[:, None] ** 2 * spread
         chance = np.exp(chance - chance.max(axis=1, keepdims=True))
         chance /= chance.sum(axis=1, keepdims=True)
         mean = shift * np.sum(chance * spread, axis=1)
         variance = np.sum(chance * (spread + (shift[:, None] * spread) ** 2), axis=1) - mean**2
-        system = np.eye(codes.shape[0]) + (columns * (variance / (1.0 - omega * variance))) @ columns.T / noise
-        total += weight * (codes.shape[0] - np.trace(np.linalg.inv(system)) + basis.shape[1])
-        fitted.append(columns @ mean)
-    about = np.array(fitted) - law.weights @ np.array(fitted)
-    return total + float(law.weights @ np.sum(about**2, axis=1)) / noise
+        gained = variance / (1.0 - omega * variance) / noise
+        system = np.eye(codes.shape[0]) + (columns * gained) @ columns.T
+        total += float(weight * gained @ np.sum(columns * np.linalg.solve(system, columns), axis=0))
+        means.append(mean)
+    about = np.array(means) - np.sum(own * means, axis=0)
+    for place, weights in enumerate(law.weights.T):
+        here = law.place == place
+        total += float(weights @ np.sum((about[:, here] @ columns[:, here].T) ** 2, axis=1)) / noise
+    return total
 
 
 def ridge(data: Data, index: int) -> tuple[np.ndarray, float]:
@@ -295,7 +300,7 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
         training, scoring = np.flatnonzero(data.training[:, index]), own.scoring[0]
         people = np.concatenate([training, scored])
         genetic, linear = _scores([own], store, people, data.covariates[people], budget, None)
-        row |= {"r2": squared_correlation(genetic.means[training.size:, 0], data.genetic[scored, index]), "modes": scoring.posterior_draws.weights.size}
+        row |= {"r2": squared_correlation(genetic.means[training.size:, 0], data.genetic[scored, index]), "modes": scoring.posterior_draws.weights.shape[0]}
         if data.kinds[index] == "quantitative" and np.isfinite(ridge_error) and not failed:
             codes = np.asarray(store.read_codes(0, store.n_variants), dtype=np.float64)[scoring.store_rows][:, training].T
             spent = divergence(scoring, float(own.noise_variance[0]), codes, free(training.size, data.covariates[training]))
@@ -307,7 +312,8 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
 
 def counted() -> list[dict[str, int]]:
     """How often each plan of the prior's search from now on calls the functions of ``COUNTED``, one record a plan."""
-    from sv_pgs import scale_mixture_ep
+    from benchmarks.engine_modules import ENGINE
+    from sv_pgs import prior_search
 
     plans: list[dict[str, int]] = []
 
@@ -321,14 +327,16 @@ def counted() -> list[dict[str, int]]:
 
     for column, names in COUNTED.items():
         for name in names:
-            setattr(scale_mixture_ep, name, counting(getattr(scale_mixture_ep, name), column))
-    plan = scale_mixture_ep.hyper_step
+            for module in ENGINE:
+                if hasattr(module, name):
+                    setattr(module, name, counting(getattr(module, name), column))
+    plan = prior_search.hyper_step
 
     def planned(*arguments, **options):
         plans.append(dict.fromkeys(COUNTED, 0))
         return plan(*arguments, **options)
 
-    scale_mixture_ep.hyper_step = planned
+    prior_search.hyper_step = planned
     return plans
 
 

@@ -8,8 +8,8 @@ import pytest
 from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.saved_fit import load_fit, save_fit
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from sv_pgs.saved_fit import ModelFit, load_fit, save_fit
+from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.test_draw_laws import _law
 from tests.test_fit_model import _certificate
@@ -21,7 +21,7 @@ def _fit(seed):
         np.arange(3), np.zeros(3), np.ones(3), rng.normal(size=3), _law(rng, rows=3, draws=8),
         np.zeros(1), TraitType.BINARY, 0.3, np.zeros((1, 8)), np.zeros((1, 1)),
     )
-    return stage2_wiring._ModelFit(
+    return ModelFit(
         scoring, 1.0, MixtureHyperparameters(np.zeros(2), np.zeros(1)), _certificate(1, rng), "prior",
     )
 
@@ -47,6 +47,9 @@ def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
     save_fit(tmp_path, fit)
     loaded = load_fit(tmp_path)
     _equal(fit, loaded)
+    # Held in its file, not in memory, and nobody can write there.
+    law = loaded.scoring.posterior_draws
+    assert not any(array.flags.owndata or array.flags.writeable for array in (law.shift, law.omega, loaded.scoring.coefficients))
 
 
 def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):

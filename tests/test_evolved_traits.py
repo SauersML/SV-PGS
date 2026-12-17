@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 
 from benchmarks.evolve import GROUPS, SAMPLE, power_of, shape
-from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, bar_rows, by_type, finished, law_of
+from benchmarks.evolved_traits import FREQUENCY_BINS, Design, People, Relation, bar_rows, by_type, finished, law_of, relation_of
 
 
 def test_power_of_finds_the_power_of_the_effects_it_was_given():
@@ -98,3 +98,22 @@ def test_fits_of_earlier_runs_are_found_by_plan_and_region(tmp_path):
     path.write_text("".join(json.dumps(dict(zip(("plan", "region", "trait", "method"), line))) + "\n" for line in lines))
     assert finished([path], "main", "weak_1") == {("some_evolved", "svpgs")}
     assert finished([], "main", "weak_1") == set()
+
+
+def test_the_relation_of_drawn_effects_is_the_one_they_were_drawn_from(tmp_path):
+    rng = np.random.default_rng(5)
+    for seed in range(3):
+        (tmp_path / f"weak_{seed}").mkdir()
+        kind = np.repeat([0, 4], [40_000, 8_000])
+        copies = np.tile(rng.integers(3_000, 35_000, kind.size)[:, None], (1, len(GROUPS)))
+        np.savez(tmp_path / f"weak_{seed}" / "sites.npz", kind=kind, copies=copies, some=np.zeros(kind.size))
+    relation = Relation.of(sorted(tmp_path.iterdir()), *relation_of("drawn", True))
+    rows = relation.at({"kind": np.array([0, 4]), "frequency": np.array([0.3, 0.3])})
+    acting, variance = 1 - relation.weights[rows, 0], relation.weights[rows, 1:] @ relation.variances(1.0)
+    np.testing.assert_allclose(acting, [0.01, 0.1], rtol=0.1)
+    np.testing.assert_allclose(variance, [0.01 * 0.42**-0.38, 0.1 * 10 * 0.42**-0.38], rtol=0.2)
+
+
+def test_dealt_out_effects_follow_the_relation_without_frequency():
+    assert relation_of("few_shuffled", True) == relation_of("few_evolved", False) == ("few", False)
+    assert relation_of("few_evolved", True) == ("few", True)

@@ -15,8 +15,9 @@ allele at every frequency, and ``law:flat`` has none of the three parts. All exp
 ``mixture:SHARE`` is ``law:flat`` with SHARE of the records acting, at the same variance explained. ``law:PART:again`` has other random orders. What a part of the law is worth in r2 is the step between two of them.
 
 FORM is how the prior is learned: ``package`` as the package does, ``open`` with the annotated search begun at the weight OPEN for the classes' own
-place and width and for each annotation's linear part, where the package begins with all of them switched off. A package that learns plain numbers for its
-columns first (``first_numbers``) has them learned on the sample as well, and they are part of the prior that is held.
+place and width and for each annotation's linear part, where the package begins with all of them switched off. The two numbers a fit starts from, the slope
+over frequency and the structural variants' own variance, are learned on the sample as well, and they are part of the prior that is held. The given laws
+start from neither, but ``normal`` keeps the slope over frequency that both are learned around.
 
 Learning on a sample is the package's own fit of the sampled records alone, without its search for other solutions. The annotations' columns, their
 centring and the lattice are those of all records (``Whole``), so the learned coefficients mean the same in both. The noise is learned with the prior,
@@ -37,7 +38,6 @@ import traceback
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
 
 import numpy as np
 
@@ -54,15 +54,10 @@ from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.fit_model import DRAW_COUNT
-from sv_pgs.scale_mixture_ep import (
-    MixtureHyperparameters,
-    ScaleMixturePrior,
-    class_log_density,
-    log_normal_hyperparameters,
-    log_scale,
-    prior_second_moment,
-    scale_mixture_prior,
-    transfer_hyperparameters,
+from sv_pgs.prior_search import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
+from sv_pgs.scale_mixture import (
+    MixtureHyperparameters, ScaleMixturePrior, class_log_density, log_normal_hyperparameters, log_scale,
+    prior_second_moment, scale_mixture_prior, transfer_hyperparameters,
 )
 from sv_pgs.store_rows import StoreRowReader
 
@@ -73,7 +68,8 @@ SEED = 20261217
 STRUCTURAL = 4
 """The first structural class of ``simulate.CLASSES``."""
 ZERO_CODE = 127.0
-NUMBERED = hasattr(stage2_wiring, "first_numbers")
+NUMBERS = ("frequency", "structural")
+"""What a fit learns a plain number for before its density (``stage2_wiring.learned_shift``), in this order."""
 NO_EFFECT = -16.0
 """The log variance of a record without an effect, from that of one with an effect, in the arms ``law``."""
 UNMOVED = SimpleNamespace(refine=False, extend=False, record=lambda: "the lattice is that of all records")
@@ -190,8 +186,8 @@ class Whole:
     rows: np.ndarray
     deviations: np.ndarray
     """Each record's standard deviation in the training people, in alleles."""
-    columns: Any = None
-    """What a package with ``first_numbers`` learns plain numbers for (its ``FirstColumns``), over all records."""
+    columns: np.ndarray | None = None
+    """The two columns of NUMBERS over all records; None where the prior is given."""
 
     def place(self, rows: np.ndarray) -> np.ndarray:
         place = np.searchsorted(self.rows, rows)
@@ -207,9 +203,9 @@ class Whole:
         ))
 
     def with_numbers(self, numbers: np.ndarray, rows: np.ndarray, nodes: np.ndarray, floor: float, top: float) -> Whole:
-        """From the log variances that ``numbers`` give all records, on the lattice made for ``rows``. A package counts them from the largest it sees,
+        """From the log variances that ``numbers`` give all records, on the lattice made for ``rows``. A fit counts them from the largest it sees,
         which is another one among all records: the lattice moves by the difference."""
-        offset = self.prior.log_variance_offset + self.columns.design @ numbers
+        offset = self.prior.log_variance_offset + self.columns @ numbers
         further = float(offset.max() - offset[self.place(rows)].max())
         return self.on(offset - offset.max(), nodes + further, floor + further, top + further)
 
@@ -238,6 +234,11 @@ def rows_seen() -> Iterator[dict[str, np.ndarray]]:
         yield seen
 
 
+def number_of(spread: float) -> str:
+    """Which of NUMBERS is being learned: each has its own spread."""
+    return NUMBERS[int(spread == STRUCTURAL_SPREAD)]
+
+
 def whole_prior(problem: Problem, seed: int) -> Whole:
     build, kept = stage2_wiring.scale_mixture_prior, {}
 
@@ -245,16 +246,18 @@ def whole_prior(problem: Problem, seed: int) -> Whole:
         kept["prior"] = build(**arguments)
         raise Seen
 
-    def unnumbered(*, columns, offsets, **_arguments) -> np.ndarray:
-        kept["columns"] = columns
-        return offsets
+    columns = {}
+
+    def unmoved(*, column, spread, **_arguments) -> float:
+        columns[number_of(spread)] = column
+        return 0.0
 
     with (
-        rows_seen() as seen, replaced(stage2_wiring, scale_mixture_prior=built, fitted_directions=lambda *_arguments: None),
-        replaced(stage2_wiring, first_numbers=unnumbered) if NUMBERED else contextlib.nullcontext(), contextlib.suppress(Seen),
+        rows_seen() as seen, replaced(stage2_wiring, scale_mixture_prior=built, learned_shift=unmoved, fitted_directions=lambda *_arguments: None), contextlib.suppress(Seen),
     ):
         problem.fitted(seed)
-    return Whole(kept["prior"], seen["rows"], seen["deviations"], kept.get("columns"))
+    empty = np.zeros(seen["rows"].size)
+    return Whole(kept["prior"], seen["rows"], seen["deviations"], np.column_stack([columns.get(name, empty) for name in NUMBERS]))
 
 
 def true_law(whole: Whole, kind: np.ndarray, in_exon: np.ndarray, frequency: np.ndarray, trait: Trait, scale: float, without: str, acting: float | None = None) -> tuple[Whole, MixtureHyperparameters]:
@@ -334,24 +337,17 @@ def seconds_kept() -> Iterator[dict[str, list[float]]]:
 
 
 @contextlib.contextmanager
-def numbers_kept(whole: Whole, seen: dict[str, np.ndarray]) -> Iterator[dict[str, np.ndarray]]:
-    """The plain numbers a package learns first, over the columns of all records."""
-    kept: dict[str, np.ndarray] = {}
-    if not NUMBERED:
-        yield kept
-        return
-    search = full_data_fit.fit_numbers
+def numbers_kept(whole: Whole, seen: dict[str, np.ndarray]) -> Iterator[np.ndarray]:
+    """The two numbers a fit learns first, as they come. Its columns are those of all records, so that a number means the same there."""
+    learn, found = stage2_wiring.learned_shift, np.zeros(len(NUMBERS))
 
-    def numbers(*arguments) -> np.ndarray:
-        found = search(*arguments)
-        kept["numbers"] = whole.columns.centres + found
-        return found
+    def shift(*, column, spread, **arguments) -> float:
+        index = NUMBERS.index(number_of(spread))
+        found[index] = learn(column=whole.columns[whole.place(seen["rows"]), index], spread=spread, **arguments)
+        return found[index]
 
-    with (
-        replaced(stage2_wiring, first_columns=lambda *_arguments: dataclasses.replace(whole.columns, design=whole.columns.design[whole.place(seen["rows"])])),
-        replaced(full_data_fit, fit_numbers=numbers),
-    ):
-        yield kept
+    with replaced(stage2_wiring, learned_shift=shift):
+        yield found
 
 
 def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: int) -> dict:
@@ -360,7 +356,7 @@ def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: i
 
     def built(*, nodes, floor, top, **_arguments) -> ScaleMixturePrior:
         nonlocal held
-        held = whole.with_numbers(kept["numbers"], seen["rows"], nodes, floor, top) if NUMBERED else whole
+        held = whole.with_numbers(kept, seen["rows"], nodes, floor, top)
         return held.part(seen["rows"])
 
     begun = time.perf_counter()
@@ -378,7 +374,7 @@ def learned(problem: Problem, whole: Whole, rows: np.ndarray, form: str, seed: i
     return {
         "hyperparameters": fit.hyperparameters[0], "whole": held,
         "row": {
-            "numbers": dict(zip(whole.columns.names, kept["numbers"].tolist())) if NUMBERED else {},
+            "numbers": dict(zip(NUMBERS, (kept + [FREQUENCY_SLOPE[0], 0.0]).tolist())),
             "records": int(seen["rows"].size), "structural": int(np.count_nonzero(problem.kind[seen["rows"]] >= STRUCTURAL)), "noise_learning": float(fit.noise_variance[0]),
             "seconds_learning": time.perf_counter() - begun, "seconds_search": loop, "seconds_solves": solves, "seconds_curvature": curvature,
             "seconds_prior": loop - solves - curvature, "phases": {name: [len(values), round(sum(values), 1)] for name, values in seconds.items()},
@@ -395,7 +391,7 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
     """All records with the prior held, and how well the people outside the fit are predicted. ``solution`` gets the prior and the effects:
     a record of class c has the variance exp(log_scale + nodes) with the chances exp(log_density[c]), for its effect per standard deviation in
     the training people; ``mean`` (first solution) and ``mean_averaged`` are the effects in the same unit."""
-    begin, search, single = stage2_wiring.fit_empirical_bayes, full_data_fit._mode_mixture, {}
+    begin, search, lattice_of, single = stage2_wiring.fit_empirical_bayes, full_data_fit._mode_mixture, stage2_wiring.stage0_lattice, {}
 
     def built(*, nodes, **_arguments) -> ScaleMixturePrior:
         nonlocal whole, hyperparameters
@@ -417,9 +413,9 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
         rows_seen() as seen,
         replaced(
             stage2_wiring, scale_mixture_prior=built, lattice_check=lambda *_arguments: UNMOVED, fitted_directions=lambda *_arguments: None,
-            fit_empirical_bayes=lambda **arguments: begin(**(arguments | {"starts": [hyperparameters]})),
+            fit_empirical_bayes=lambda **arguments: begin(**(arguments | {"starts": [hyperparameters]})), learned_shift=lambda **_arguments: 0.0,
+            stage0_lattice=lambda statistics, column, noise, _offsets, *rest: lattice_of(statistics, column, noise, whole.prior.log_variance_offset, *rest),
         ),
-        replaced(stage2_wiring, first_numbers=lambda **_arguments: whole.prior.log_variance_offset) if NUMBERED else contextlib.nullcontext(),
         replaced(full_data_fit, _timed_hyperparameters=given_prior, fitted_directions=lambda *_arguments: None, _mode_mixture=searched),
     ):
         fit = problem.fitted(seed, orders)
@@ -475,7 +471,7 @@ def fit(folder: Path, work: Path, trait: str, form: str, arms: list[str], people
                     hyperparameters = log_normal_hyperparameters(whole.prior, float(draw), float(how[0]))
                 elif "again" in how:
                     kept = np.load(prior_file)
-                    prior = whole.on(kept["offset"], kept["nodes"], float(kept["reach"][0]), float(kept["reach"][1])) if "offset" in kept.files else whole
+                    prior = whole.on(kept["offset"], kept["nodes"], float(kept["reach"][0]), float(kept["reach"][1]))
                     hyperparameters, seed = MixtureHyperparameters(kept["coefficients"], kept["log_smoothing"]), SEED + 1
                 else:
                     rows = np.arange(problem.kind.size) if int(share) == 1 else sampled(problem.kind, int(share), int(draw), "svs" in how)

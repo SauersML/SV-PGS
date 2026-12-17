@@ -24,7 +24,7 @@ from sv_pgs.artifact import _METADATA, FittedModel, load_model
 from sv_pgs.config import TraitType
 from sv_pgs.draw_laws import _FLOAT64_BYTES, ProductMixtureDraws, tile_rows
 from sv_pgs.progress import log
-from sv_pgs.scale_mixture_ep import _ROW_INTERMEDIATES, _components
+from sv_pgs.tilted_laws import _ROW_INTERMEDIATES, _components
 
 
 @dataclass(frozen=True)
@@ -68,23 +68,24 @@ def component_mean(law: ProductMixtureDraws, working_bytes: int, component: int)
     step = tile_rows(law, working_bytes)
     grid = np.asarray(law.log_variance_grid, dtype=np.float64)
     classes = np.asarray(law.class_index)
+    scales, density = law.prior_of(component)
     for start in range(0, count, step):
         rows = np.arange(start, min(start + step, count))
         for position in np.unique(classes[rows]):
             members = rows[classes[rows] == position]
-            shift = np.asarray(law.shift[component], dtype=np.float64)[members]
+            shift = np.asarray(law.shift[component, members], dtype=np.float64)
             terms = _components(
-                np.asarray(law.log_density[position], dtype=np.float64), np.asarray(law.log_scale, dtype=np.float64)[members], grid,
-                np.asarray(law.omega[component], dtype=np.float64)[members], shift,
+                density[position], scales[members], grid,
+                np.asarray(law.omega[component, members], dtype=np.float64), shift,
             )
             means[members] = shift * np.sum(np.asarray(terms.responsibility) * np.asarray(terms.conditional_variance), axis=1)
     return means
 
 
-def component_means(law: ProductMixtureDraws, working_bytes: int, count: int, host_bytes: int = 0, cpu_threads: int = 1) -> F64Array:
-    """``component_mean`` of the law's first ``count`` components [count, members], as many at once as ``host_bytes`` holds of one
+def component_means(law: ProductMixtureDraws, working_bytes: int, host_bytes: int = 0, cpu_threads: int = 1) -> F64Array:
+    """``component_mean`` of each of the law's components [components, members], as many at once as ``host_bytes`` holds of one
     call's arrays over the lattice, at most ``cpu_threads`` and at least one. The bits are the same for any number of threads."""
-    rows = int(law.shape[0])
+    rows, count = int(law.shape[0]), int(law.weights.shape[0])
     per_call = min(rows, tile_rows(law, working_bytes)) * int(np.shape(law.log_variance_grid)[0]) * _ROW_INTERMEDIATES * _FLOAT64_BYTES
     threads = max(1, min(count, int(cpu_threads), int(host_bytes) // max(per_call, 1)))
     if threads == 1 or count <= 1:
@@ -94,34 +95,40 @@ def component_means(law: ProductMixtureDraws, working_bytes: int, count: int, ho
         return np.stack([future.result() for future in futures])
 
 
+def component_shares(law: ProductMixtureDraws) -> F64Array:
+    """Each component's weight, averaged over the members and, where the law has several, over its priors."""
+    members = sum(share * np.bincount(place, minlength=law.weights.shape[1]) for share, place in law.priors())
+    return np.asarray(law.weights, dtype=np.float64) @ members / law.shape[0]
+
+
 def component_noises(law: ProductMixtureDraws, noise: float) -> F64Array:
     """The noise variance sigma_c^2 of each of the law's components, the main fixed point's first, from the mixture's
-    (``noise`` = sum_c w_c sigma_c^2, which a fit returns). A component's omega is its members' squared projected columns
+    (``noise``, taken for sum_c w_c sigma_c^2 with ``component_shares`` as w: exact at a genome of one place, and else but for what
+    the places' weights change in the fit to the samples, which a solve that starts there moves away). A component's omega is its members' squared projected columns
     over its own noise (``full_data_fit._mode_mixture``), so r_c = sigma_c^2 / sigma_0^2 is omega_0 / omega_c at every
     member (the median over the members where both are positive; one where none is), and sigma_0^2 = noise / sum_c w_c r_c."""
-    omega = np.asarray(law.omega, dtype=np.float64)
-    ratios = np.ones(omega.shape[0])
-    for component in range(1, omega.shape[0]):
-        usable = (omega[0] > 0.0) & (omega[component] > 0.0)
+    main = np.asarray(law.omega[0], dtype=np.float64)
+    ratios = np.ones(law.omega.shape[0])
+    for component in range(1, ratios.shape[0]):
+        omega = np.asarray(law.omega[component], dtype=np.float64)
+        usable = (main > 0.0) & (omega > 0.0)
         if usable.any():
-            ratios[component] = np.median(omega[0][usable] / omega[component][usable])
-    return ratios * (float(noise) / float(np.asarray(law.weights, dtype=np.float64) @ ratios))
+            ratios[component] = np.median(main[usable] / omega[usable])
+    return ratios * (float(noise) / float(component_shares(law) @ ratios))
 
 
 def seeds_from_model(model: FittedModel, source: str, digest: str, working_bytes: int, host_bytes: int = 0, cpu_threads: int = 1) -> dict[str, Seed]:
     """Each model of ``model`` that can start another's search, by name: a quantitative one with a member. A binary
     model's fixed point is its sites, which no saved model holds."""
     seeds: dict[str, Seed] = {}
-    # The law pads a group's shorter mixtures with their first component at weight zero.
-    counts = np.asarray(model.certificate["mixture_components"], dtype=np.int64)
-    for name, scoring, noise, count in zip(model.model_names, model.scoring, np.asarray(model.noise_variance), counts.tolist()):
+    for name, scoring, noise in zip(model.model_names, model.scoring, np.asarray(model.noise_variance)):
         law = scoring.posterior_draws
         if scoring.trait_type != TraitType.QUANTITATIVE or scoring.store_rows.shape[0] == 0:
             continue
         seeds[name] = Seed(
             source=source, model_name=name, digest=digest, store_rows=np.asarray(scoring.store_rows, dtype=np.int64),
-            signed_scales=np.asarray(scoring.signed_scales, dtype=np.float64), components=component_means(law, working_bytes, count, host_bytes, cpu_threads),
-            noises=component_noises(law, float(noise))[:count].copy(), weights=np.asarray(law.weights, dtype=np.float64)[:count].copy(),
+            signed_scales=np.asarray(scoring.signed_scales, dtype=np.float64), components=component_means(law, working_bytes, host_bytes, cpu_threads),
+            noises=component_noises(law, float(noise)), weights=component_shares(law),
         )
     return seeds
 

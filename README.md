@@ -80,8 +80,8 @@ A fit goes through the library in this order:
 | Step | Modules |
 |---|---|
 | Check the request, open the genotypes | `fit_model`, `dosage_store` |
-| Read every genotype once, divide the genome into blocks of linked variants | `genotype_statistics`, `ld_partition` |
-| Build the prior and learn it from the data | `annotation_design`, `scale_mixture_ep` |
+| Read every genotype twice for each variant's mean, spread, copies and product with the traits | `product_statistics`, `genotype_statistics` |
+| Build the prior and learn it from the data | `annotation_design`, `scale_mixture`, `prior_search` |
 | Fit the effects under it | `stage2_wiring`, `full_data_fit`, `mean_field`, `dual_solve`, `binary_likelihood` |
 | Save the model, score people | `artifact`, `fast_scoring` |
 
@@ -89,7 +89,7 @@ A fit goes through the library in this order:
 
 ## The biobank pipeline
 
-`all-of-us workspace-run --config run_config.json` goes from imputed VCF or BCF batches to held-out accuracy. It was
+`all-of-us workspace-run --config run_config.json` goes from VCF or BCF batches of imputed or called genotypes to held-out accuracy. It was
 written for the All of Us Researcher Workbench and expects that programme's phenotype tables, ancestry predictions
 and sample crosswalk. It converts the genotypes to a store, builds phenotypes and family-aware folds, can add people with
 long-read calls and directly called structural variants, fits every trait with and without structural variants, and

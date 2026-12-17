@@ -37,7 +37,7 @@ from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, ope
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, what_was_left
-from sv_pgs.scale_mixture_ep import MixtureHyperparameters
+from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store
@@ -149,7 +149,7 @@ def test_a_draw_law_is_saved_as_its_parameters_and_draws_the_same_numbers(tmp_pa
     law = ProductMixtureDraws(
         class_index=np.zeros(rows, dtype=np.int64), log_scale=generator.normal(-3.0, 0.5, rows), omega=generator.uniform(50.0, 100.0, (2, rows)),
         log_density=np.log(np.full((1, 7), 1.0 / 7.0)), log_variance_grid=np.linspace(-6.0, 2.0, 7),
-        shift=generator.normal(size=(2, rows)), weights=np.array([0.7, 0.3]), key=(11, 12), draw_count=draws,
+        shift=generator.normal(size=(2, rows)), weights=np.array([[0.7, 0.1], [0.3, 0.9]]), place=np.arange(rows) % 2, key=(11, 12), draw_count=draws,
     )
     model = replace(model, scoring=(replace(first, posterior_draws=law), *model.scoring[1:]))
     save_model(tmp_path / "model", model)
@@ -157,6 +157,27 @@ def test_a_draw_law_is_saved_as_its_parameters_and_draws_the_same_numbers(tmp_pa
         assert not any(archive[name].size >= rows * draws for name in archive.files if name.startswith("scoring/0/draw_law/"))
     loaded = load_model(tmp_path / "model").scoring[0].posterior_draws
     np.testing.assert_array_equal(loaded.tile(0, rows), law.tile(0, rows))
+
+
+def test_a_loaded_model_is_a_map_of_its_file(tmp_path: Path, store_root: Path) -> None:
+    """Every array lies in the file where a map can use it as it is, NumPy reads the same file, and what is written to an array does not reach it."""
+    from sv_pgs.data import map_archive
+
+    save_model(tmp_path / "model", _model(np.random.default_rng(3), store_root))
+    path = tmp_path / "model" / "arrays.npz"
+    before = path.read_bytes()
+    with np.load(path) as archive:
+        read = dict(archive)
+    mapped = map_archive(path, list(read))
+    for name, values in read.items():
+        base = mapped[name]
+        while isinstance(base, np.ndarray) and not isinstance(base, np.memmap):
+            base = base.base
+        assert isinstance(base, np.memmap) and mapped[name].ctypes.data % np.lib.format.ARRAY_ALIGN == 0, name
+        assert mapped[name].dtype == values.dtype
+        np.testing.assert_array_equal(mapped[name], values)
+    mapped["noise_variance"][0] += 1.0
+    assert path.read_bytes() == before
 
 
 def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: Path, store_root: Path) -> None:
@@ -525,6 +546,31 @@ def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_score
                 weak.warn_endings()
                 said = [message.split()[0] for message in caplog.messages if "it found no genetic variance it can measure" in message]
                 assert said == [model.model_names[index]] * nothing
+
+
+def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:
+    model = _model(np.random.default_rng(9), store_root)
+    model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.zeros(2, dtype=bool), "prior_settled": np.array([True, False])}, refusals=())
+    save_model(tmp_path / "model", model)
+    for name, given in (("people", {}), ("cases", {"prevalence": np.array([np.nan, 0.1])})):
+        np.savez(tmp_path / f"{name}.npz", sample_indices=np.arange(_SAMPLES), **given)
+        assert main(["effects", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.tsv")]) == 0
+    header, *lines = [line.split("\t") for line in (tmp_path / "people.tsv").read_text(encoding="utf-8").splitlines()]
+    rows = [dict(zip(header, line, strict=True)) for line in lines]
+    assert {row["status"] for row in rows} == {"experimental, no interval"} and {row["type"] for row in rows} == {"all", "snv"}
+    shares = {row["model"]: row for row in rows if row["quantity"] == "share"}
+    assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
+    settled, other = (shares[name] for name in model.model_names)
+    assert (float(settled["estimate"]), settled["note"], other["note"]) == (1.0, "", "the search for the prior did not settle") and not {"low", "high"} & set(header)
+    # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
+    sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
+    assert sized == [{model.model_names[0]}, set(model.model_names)]
+    assert main(["effects", str(tmp_path / "model"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "people.tsv")]) == 1
+    # A fit that found nothing would report the shares of its prior.
+    save_model(tmp_path / "empty", replace(model, certificate={**model.certificate, "effective_effects": np.array([0.0, 1.0])}))
+    assert main(["effects", str(tmp_path / "empty"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "empty.tsv")]) == 0
+    empty = [line.split("\t") for line in (tmp_path / "empty.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[0] + "\t")]
+    assert [line[2:] for line in empty] == [["all", "20", "genetic_variance", "nan", "the fit found no genetic variance it can measure"]]
 
 
 def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:

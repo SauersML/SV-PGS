@@ -13,9 +13,10 @@ A **trait** is one of ``evolve.TRAITS`` in one of three forms:
 Every form is scaled to the same heritability in Europeans. The genetic value counts every variant, also those too rare to be given to a method.
 
 The **scores**: SV-PGS as shipped, without the structural variants, and with the true relation of size, frequency and type given
-(``given``); ridge regression; the exact posterior mean under that relation (``best``), and under the same one without frequency
+(``given``), and that once more without the structural variants (``given_without_svs``); ridge regression; the exact posterior mean under that relation (``best``), and under the same one without frequency
 (``best_no_frequency``); LDpred2 and MegaPRS, each as it is usually run, on variants with a frequency of 1% or more, and once on all
-(``ldpred2_rare``, ``megaprs_rare``). The true relation is that of all other seeds' regions together (``Relation``).
+(``ldpred2_rare``, ``megaprs_rare``). The true relation is that of all other seeds' regions together (``Relation``), for ``shuffled`` traits the one
+without frequency.
 """
 from __future__ import annotations
 
@@ -129,9 +130,7 @@ def region(folder: Path, seed: int, train: Mapping[str, int], heritability: floa
             members = np.flatnonzero(record & np.isin(sites["kind"], kinds))
             dealt[members] = dealt[rng.permutation(members)]
         raw[f"{trait}_shuffled"] = dealt
-    causal = record & (rng.random(record.size) < np.where(structural, DRAWN_SV_CAUSAL, DRAWN_CAUSAL))
-    spread = np.where(causal, np.where(structural, DRAWN_SV_RATIO, 1.0) * np.clip(2 * frequency * (1 - frequency), 1e-6, None) ** DRAWN_POWER, 0.0)
-    raw["drawn"] = np.sqrt(spread) * rng.standard_normal(record.size)
+    raw["drawn"] = np.where(record, drawn(structural, frequency, rng), 0.0)
     genetic, effects, scale, unseen = {}, {}, {}, {}
     at_home = group == GROUPS.index(HOME)
     for name, values in raw.items():
@@ -167,6 +166,13 @@ def region(folder: Path, seed: int, train: Mapping[str, int], heritability: floa
     return People(genotypes[record], records, effects, genetic, scale, group, training, covariates, unseen)
 
 
+def drawn(structural: np.ndarray, frequency: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Effects as our other simulations set them."""
+    causal = rng.random(frequency.size) < np.where(structural, DRAWN_SV_CAUSAL, DRAWN_CAUSAL)
+    spread = np.where(causal, np.where(structural, DRAWN_SV_RATIO, 1.0) * np.clip(2 * frequency * (1 - frequency), 1e-6, None) ** DRAWN_POWER, 0.0)
+    return np.sqrt(spread) * rng.standard_normal(frequency.size)
+
+
 def types_of(kind: np.ndarray) -> np.ndarray:
     """Single letters, short indels, and each class of structural variants."""
     return np.select([kind == 0, kind < SVS], [0, 1], kind - 2)
@@ -188,14 +194,14 @@ class Relation:
     @classmethod
     def of(cls, folders: Sequence[Path], trait: str, by_frequency: bool) -> Relation:
         kinds, bins, effects = [], [], []
-        for folder in folders:
+        for number, folder in enumerate(folders):
             with np.load(folder / "sites.npz") as sites:
                 people = 2 * SAMPLE[HOME]
                 copies = sites["copies"][:, GROUPS.index(HOME)]
                 seen = np.minimum(copies, people - copies) >= FEWEST_COPIES / 2
                 kinds.append(sites["kind"][seen])
                 bins.append(bins_of(copies[seen] / people))
-                effects.append(sites[trait][seen])
+                effects.append(sites[trait][seen] if trait in TRAITS else drawn(kinds[-1] >= SVS, copies[seen] / people, np.random.default_rng([SEED, number, 4])))
         kinds, bins, effects = types_of(np.concatenate(kinds)), np.concatenate(bins), np.concatenate(effects)
         top = float(2 * np.log(np.abs(effects).max()))
         nodes = top - SPACING * np.arange(NODES - 1, -1, -1)
@@ -211,6 +217,12 @@ class Relation:
 
     def variances(self, scale: float) -> np.ndarray:
         return np.exp(self.top - SPACING * np.arange(NODES - 1, -1, -1)) * scale**2
+
+
+def relation_of(name: str, by_frequency: bool) -> tuple[str, bool]:
+    """The relation that a trait's effects follow: its key among those of ``fit``. Dealing effects out again took the frequency away."""
+    trait, _, form = name.partition("_")
+    return trait, by_frequency and form != "shuffled"
 
 
 def law_of(effects: np.ndarray, nodes: np.ndarray) -> np.ndarray:
@@ -458,6 +470,12 @@ def by_type(people: People, name: str, per_record: Mapping[str, np.ndarray]) -> 
     return {part: [float(f"{total:.5g}") for total in np.bincount(group, value, len(TYPES) * (len(FREQUENCY_BINS) + 1))] for part, value in values.items()}
 
 
+def measured(people: People, seed: int, name: str, heritability: float) -> np.ndarray:
+    """Each person's trait value: the genetic value, the covariates' part and the rest."""
+    rest = np.sqrt(1 - heritability) * np.random.default_rng([SEED, seed, 3, *name.encode()]).standard_normal(people.group.size)
+    return people.genetic[name].sum(axis=1) + 0.2 * people.covariates[:, 0] + 0.2 * (people.covariates[:, 1] - 0.5) + rest
+
+
 def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Mapping[tuple[str, bool], Relation], keep: Path | None, done: Set[tuple[str, str]] = frozenset()) -> Iterator[dict[str, object]]:
     """Every score of every trait of one region: one line for each, but for the pairs of trait and method in ``done``."""
     from benchmarks.methods import fit_and_score
@@ -473,10 +491,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
         if name not in people.genetic:
             yield about | {"trait": name, "method": None, "failed": "no variance"}
             continue
-        rng = np.random.default_rng([SEED, seed, 3, *name.encode()])
-        rest = np.sqrt(1 - heritability) * rng.standard_normal(people.group.size)
-        outcome = people.genetic[name].sum(axis=1) + 0.2 * people.covariates[:, 0] + 0.2 * (people.covariates[:, 1] - 0.5) + rest
-        trait, _, form = name.partition("_")
+        outcome = measured(people, seed, name, heritability)
         noise, factor = 1 - heritability, 1.0
         if cases:
             level = np.sort(outcome[: people.training])[-cases]
@@ -487,14 +502,13 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             if (name, method) in done:
                 continue
             line, started = about_trait | {"method": method}, time.perf_counter()
-            by_frequency = method != "best_no_frequency"
-            relation = relations.get((trait, by_frequency)) if form == "evolved" else None
-            if relation is None and method in ("given", "best", "best_no_frequency"):
+            relation = relations.get(relation_of(name, method != "best_no_frequency"))
+            if relation is None and method.startswith(("given", "best")):
                 continue
             try:
-                if method in ("svpgs", "without_svs", "given"):
-                    given = None if method != "given" else (relation.weights, relation.at(people.records), relation.variances(people.scale[name] * factor))
-                    found = ours(people, outcome, method == "without_svs", given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz")
+                if method in ("svpgs", "without_svs", "given", "given_without_svs"):
+                    given = None if not method.startswith("given") else (relation.weights, relation.at(people.records), relation.variances(people.scale[name] * factor))
+                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz")
                     per_record = found.pop("effects")
                     effects, line = per_record["mean"], line | found
                 elif method in ("best", "best_no_frequency"):
@@ -532,19 +546,27 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
 
 EVERY = [f"{trait}_evolved" for trait in TRAITS]
 OTHERS = ["ridge", "ldpred2", "ldpred2_rare", "megaprs", "megaprs_rare"]
-FULL = ["svpgs", "without_svs", "given", "best", "best_no_frequency", *OTHERS]
+FULL = ["svpgs", "without_svs", "given", "given_without_svs", "best", "best_no_frequency", *OTHERS]
 OF_100_000, OF_500_000 = 0.0034, 0.0172
 """The region's heritability at which 10,000 people know as much about each variant as 100,000 or 500,000 do in a trait of heritability .5
 over 2,900 megabases: .5 x 2 / 2,900 times ten or fifty."""
 PLANS: dict[str, dict[str, object]] = {
     "main": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": 0, "traits": EVERY, "methods": FULL},
-    "forms": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": 0, "traits": [*(f"{trait}_shuffled" for trait in TRAITS), "drawn"], "methods": ["svpgs", "without_svs", *OTHERS]},
+    "forms": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": 0, "traits": [*(f"{trait}_shuffled" for trait in TRAITS), "drawn"], "methods": ["svpgs", "without_svs", "given", "given_without_svs", *OTHERS]},
     "weak": {"train": {HOME: 10_000}, "heritability": OF_100_000, "cases": 0, "traits": EVERY, "methods": FULL},
     "small": {"train": {HOME: 5_000}, "heritability": OF_500_000, "cases": 0, "traits": ["some_evolved"], "methods": FULL},
     "large": {"train": {HOME: 30_000}, "heritability": OF_500_000, "cases": 0, "traits": ["some_evolved"], "methods": FULL},
     "groups": {"train": {name: 2_500 for name in GROUPS}, "heritability": OF_500_000, "cases": 0, "traits": ["some_evolved"], "methods": FULL},
     **{f"cases_{cases}": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": cases, "traits": ["some_evolved"], "methods": FULL} for cases in (200, 1_000, 5_000)},
 }
+
+
+FAIR = ("weak_2 many", "weak_20 many", "middle_0 many", "middle_19 many", "strong_18 many", "strong_21 many",
+        "middle_13 few", "middle_16 few", "middle_20 few", "middle_21 some", "strong_12 some", "strong_13 few")
+LOST = ("weak_14 many", "middle_4 many", "middle_9 some", "middle_12 some", "middle_14 few", "middle_16 many", "middle_17 few", "middle_17 some", "middle_20 many",
+        "middle_21 many", "strong_1 some", "strong_3 few", "strong_6 some", "strong_6 many", "strong_7 few", "strong_12 many", "strong_18 few")
+"""The traits on which two versions are compared (``results/evolved_traits/README.md``). In ``LOST`` the learned prior had failed, and they were taken for that,
+so nearly any change looks good there. ``FAIR`` weren't taken for a failure: the first six have the mean loss of traits on which many variants act."""
 
 
 def finished(files: Sequence[Path], plan: str, region: str) -> set[tuple[str, str]]:
@@ -560,7 +582,7 @@ def fit(arguments: argparse.Namespace) -> None:
     if arguments.region:
         strength, _, seed = arguments.region.partition("_")
         others = sorted(folder for folder in arguments.genomes.glob(f"{strength}_*") if folder.name != arguments.region and (folder / "sites.npz").exists())
-        relations = {(name.partition("_")[0], by_frequency): Relation.of(others, name.partition("_")[0], by_frequency) for name in job["traits"] if name.endswith("_evolved") for by_frequency in (True, False)} if others else {}
+        relations = {key: Relation.of(others, *key) for key in dict.fromkeys(relation_of(name, by_frequency) for name in job["traits"] for by_frequency in (True, False))} if others else {}
         for line in fit_region(arguments.genomes / arguments.region, int(seed), job, relations, arguments.keep, finished(arguments.done, arguments.plan, arguments.region)):
             print("LINE " + json.dumps(line), flush=True)
         return
@@ -649,6 +671,39 @@ OWN_COLUMNS = ("cases", "r2_svs", "r2_others", "sv_share", "genetic_variance", "
 variance in these people, that variance, and the share of it in Europeans that is in variants too rare to be records."""
 
 
+def law_cohort(arguments: argparse.Namespace) -> None:
+    """One region with its three evolved traits as a cohort of ``law_test``: the people in training and the trait values are those of ``fit``'s plan
+    ``main``, and the people outside are Europeans alone. The true law is that of the other regions, once with frequency and once without. The fit gets
+    this region's own annotations; the others that ``law_test`` describes are drawn, and nothing depends on them."""
+    from benchmarks import law_test
+
+    strength, _, seed = arguments.region.partition("_")
+    others = sorted(folder for folder in arguments.genomes.glob(f"{strength}_*") if folder.name != arguments.region and (folder / "sites.npz").exists())
+    people = region(arguments.genomes / arguments.region, int(seed), PLANS["main"]["train"], OF_500_000)
+    inside = np.arange(people.group.size) < people.training
+    kept, out = inside | (people.group == GROUPS.index(HOME)), arguments.out / arguments.region
+    codes, covariates = people.genotypes[:, kept] * np.uint8(CODES_PER_ALLELE), people.covariates[kept]
+    (out / "work").mkdir(parents=True)
+    np.save(out / "codes.npy", codes)
+    np.savez(out / "records.npz", **law_test.annotated(people.records, np.random.default_rng([SEED, int(seed), 5])) | {"annotation_names": people.records["annotation_names"]})
+    np.savez(out / "people.npz", training=inside[kept], covariates=covariates)
+    spread, left = law_test.spreads(codes, covariates)
+    np.savez(out / "spreads.npz", spread=spread, left=left)
+    traits = {}
+    for trait in TRAITS:
+        full, name = f"{trait}_evolved", f"{arguments.region}_{trait}"
+        if full not in people.genetic:
+            continue
+        traits |= {name: measured(people, int(seed), full, OF_500_000)[kept], f"genetic_{name}": people.genetic[full][kept].sum(axis=1), f"slope_{name}": 1.0}
+        for label, by_frequency in (("true", True), ("no frequency", False)):
+            relation = Relation.of(others, trait, by_frequency)
+            law_test.write_law(out / "laws" / f"{name}.{label.replace(' ', '_')}.npz", relation.weights, relation.at(people.records), np.append(0.0, relation.variances(people.scale[full])),
+                               np.ones(len(codes)), "trait", label=label, commit="true")
+    np.savez(out / "traits.npz", **traits)
+    law_test.shared(out)
+    write_store(out, out / "work")
+
+
 def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
     """A row of ``fits.tsv`` for each fit and group scored."""
     for line in lines:
@@ -658,8 +713,8 @@ def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
         train, facts = line["train"], line["facts"]
         about = {
             "scenario": " ".join(filter(None, (line["strength"], trait, form))) + (f", {line['cases']} cases" if line["cases"] else ""), "heritability": line["heritability"], "seed": line["seed"],
-            "trained": LABELS[next(iter(train))] if len(train) == 1 else "all", "people": sum(train.values()), "records": line["records"], "variants": "without SVs" if line["method"] == "without_svs" else "all",
-            "method": {"without_svs": "svpgs", "given": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
+            "trained": LABELS[next(iter(train))] if len(train) == 1 else "all", "people": sum(train.values()), "records": line["records"], "variants": "without SVs" if str(line["method"]).endswith("without_svs") else "all",
+            "method": {"without_svs": "svpgs", "given": "svpgs_given", "given_without_svs": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
             "note": line.get("failed", ""), "refusals": len(line.get("refusals") or ()), "cases": line["cases"] or None, "causal": facts["causal"], "causal_svs": facts["causal_svs"], "svs": line["svs"], "unseen": facts["unseen"],
             **{name: line.get(name) for name in ("seconds", "peak_gb", "cores", "commit", "python", "processor", "open_gain", "best_other", *profile_log.ROW)},
         }
@@ -730,6 +785,31 @@ def table(arguments: argparse.Namespace) -> None:
     (arguments.out / "bar.tsv").write_text(table_text(BAR_COLUMNS, bar_rows(chosen)))
 
 
+def compare(arguments: argparse.Namespace) -> None:
+    """The learned prior's r2 at two commits, trait by trait, beside the true prior's that ``results/evolved_traits/fits.tsv`` has. A fit that failed has 0."""
+    with open(Path(__file__).parent / "results" / "evolved_traits" / "fits.tsv") as handle:
+        true = {(f"{row['strength']}_{row['seed']}", row["trait"]): float(row["r2"]) for row in csv.DictReader(handle, delimiter="\t") if (row["plan"], row["method"], row["prior"], row["variants"]) == ("main", "svpgs", "true", "all") and row["r2"]}
+    lines = [json.loads(text) for path in arguments.fits for text in path.read_text().splitlines()]
+    found = {(arguments.commits[0] if line["commit"].startswith(arguments.commits[0]) else arguments.commits[1], line["region"], line["trait"]): line for line in lines if line["method"] == "svpgs" and line["commit"].startswith(tuple(arguments.commits))}
+    r2 = {key: line["scored"][HOME]["r2"] if "scored" in line else 0.0 for key, line in found.items()}
+    print("| trait | " + " | ".join(arguments.commits) + " | true prior | seconds | evaluations | converged |\n|---|---|---|---|---|---|---|")
+    for title, names in (("not taken for a failure", FAIR), ("taken because the prior had failed", LOST)):
+        pairs = []
+        for name in names:
+            region, trait = name.split()
+            keys = [(commit, region, f"{trait}_evolved") for commit in arguments.commits]
+            if not all(key in found for key in keys):
+                print(f"| {name} | " + " | ".join(f"{r2[key]:.3f}" if key in r2 else "-" for key in keys) + " | | | | |")
+                continue
+            pairs.append([*(r2[key] for key in keys), true[keys[0][1:]]])
+            told = [" / ".join(str(found[key].get(part, "")) if part != "seconds" else f"{found[key]['seconds']:.0f}" for key in keys) for part in ("seconds", "rounds", "converged")]
+            print(f"| {name} | " + " | ".join(f"{value:.3f}" for value in pairs[-1]) + " | " + " | ".join(told) + " |")
+        if len(pairs) > 1:
+            values = np.array(pairs)
+            change = values[:, 1] - values[:, 0]
+            print(f"| **{title}, {len(pairs)}** | " + " | ".join(f"**{mean:.3f}**" for mean in values.mean(axis=0)) + f" | change {change.mean():+.4f} (error {change.std(ddof=1) / np.sqrt(change.size):.4f}) | | |")
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
@@ -760,6 +840,15 @@ def main() -> None:
     command.add_argument("--people", type=int, default=12_000, help="in training")
     command.add_argument("--out", type=Path, required=True, help="a folder that isn't there yet")
     command.set_defaults(run=cohort)
+    command = commands.add_parser("compare", help="the learned prior at two commits, beside the true one")
+    command.add_argument("commits", nargs=2, help="at least eight digits each")
+    command.add_argument("fits", type=Path, nargs="+")
+    command.set_defaults(run=compare)
+    command = commands.add_parser("law_cohort", help="one region as a cohort of law_test, with its three traits")
+    command.add_argument("--genomes", type=Path, required=True)
+    command.add_argument("--region", required=True)
+    command.add_argument("--out", type=Path, required=True, help="the folder in which the region's own is made")
+    command.set_defaults(run=law_cohort)
     arguments = parser.parse_args()
     arguments.run(arguments)
 

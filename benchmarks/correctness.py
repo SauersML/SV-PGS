@@ -31,7 +31,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from queue import Queue
@@ -50,7 +50,8 @@ SEED = 20261216
 RECORDS, BLOCK, TRAINED, SCORED = 600, 10, 1000, 500
 LATENT_CORRELATION = {"none": 0.0, "strong": 0.98}
 FREQUENCY_POWER = -0.38  # an effect's variance per allele goes as Var(genotype)^power
-SV_FOLD = 4.0  # and is this much larger for a structural variant, of which each block has one
+SV_FOLD = 4.0  # and is this much larger for a structural variant,
+SV_EVERY = 1  # of which every block with this distance to the next has one
 NODES = np.arange(-40.0, 1.0, 10.0)  # log variances, evenly spaced as the fit's lattice must be; the first is no effect
 COVERAGE, HALF_WIDTH = 0.9, float(ndtri(0.95))
 SECONDS_PER_FIT = 900
@@ -96,21 +97,22 @@ class Draw(NamedTuple):
     seed: int
 
 
-def drawn(setting: Setting, seed: int) -> Draw:
-    """One data set: people, a prior whose level gives the expected heritability, effects from it, and their trait."""
+def drawn(setting: Setting, seed: int, extra: Callable[[np.ndarray], np.ndarray] | None = None) -> Draw:
+    """One data set: people, a prior whose level gives the expected heritability, effects from it, and their trait. ``extra``: what else
+    is in the records' log variances per allele, from their genotypes' variances."""
     people = np.random.default_rng([SEED, seed])
     blocks, count = RECORDS // BLOCK, TRAINED + SCORED
     rare = np.arange(blocks) % 3 == 0
     frequency = np.where(rare, people.uniform(0.005, 0.02, blocks), people.uniform(0.05, 0.5, blocks)).repeat(BLOCK)
     is_sv = np.zeros(RECORDS, dtype=bool)
-    is_sv[np.arange(blocks) * BLOCK + people.integers(BLOCK, size=blocks)] = True
+    is_sv[(np.arange(blocks) * BLOCK + people.integers(BLOCK, size=blocks))[::SV_EVERY]] = True
     shared, dosage = LATENT_CORRELATION[setting.ld], np.zeros((RECORDS, count))
     for _haplotype in range(2):
         latent = np.sqrt(shared) * people.standard_normal((blocks, count)).repeat(BLOCK, axis=0) + np.sqrt(1.0 - shared) * people.standard_normal((RECORDS, count))
         dosage += latent < ndtri(frequency)[:, None]
     covariates = np.column_stack([np.ones(count), people.integers(2, size=count)]).astype(np.float64)
     variance = 2.0 * frequency * (1.0 - frequency)
-    log_scale = FREQUENCY_POWER * np.log(variance) + np.log(SV_FOLD) * is_sv
+    log_scale = FREQUENCY_POWER * np.log(variance) + np.log(SV_FOLD) * is_sv + (0.0 if extra is None else extra(variance))
     genetic_variance = setting.heritability if setting.cases is None else np.pi**2 / 3.0 * setting.heritability / (1.0 - setting.heritability)
     level = np.log(genetic_variance / (setting.causal * np.sum(variance * np.exp(log_scale))))
     weights = np.zeros(NODES.size)

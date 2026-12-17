@@ -32,12 +32,10 @@ def reduced_block_layout(
     """Per LD block of one Stage 0 pass: its store rows, its reduced columns, and their means and
     scales. Each reduced column is its tie group's representative, whose store row, mean and scale
     Stage 0 recorded."""
-    kept = np.asarray(statistics.tie_map.kept_indices, dtype=np.int64)
-    boundaries = statistics.ld.block_boundaries
     block_rows, block_indices, means, scales = [], [], [], []
-    for block_index in range(statistics.ld.block_count):
-        reduced = np.arange(int(boundaries[block_index]), int(boundaries[block_index + 1]), dtype=np.int64)
-        representatives = kept[reduced]
+    for block in statistics.blocks():
+        reduced = np.arange(block.start, block.stop, dtype=np.int64)
+        representatives = statistics.ties.kept[reduced]
         block_rows.append(statistics.active_rows[representatives])
         block_indices.append(reduced)
         means.append(statistics.means[representatives])
@@ -82,8 +80,8 @@ class StoreGenotypeBlockSource:
         self._scale_spreads = [
             float(host_scales[start:stop].max() / host_scales[start:stop].min()) for start, stop in zip(self._offsets[:-1], self._offsets[1:])
         ]
-        self._means = xp.asarray(means, dtype=xp.float64)
-        self._scales = xp.asarray(host_scales)
+        self.means = xp.asarray(means, dtype=xp.float64)
+        self.scales = xp.asarray(host_scales)
         self.packed: PackedGenotypes | None = None
         if self._cupy is not None:
             self._signed = xp.empty((widest_block, self._padded_samples), dtype=xp.int8)
@@ -144,13 +142,13 @@ class StoreGenotypeBlockSource:
         spans = [slice(start, stop) for start, stop in zip(self._offsets[:-1].tolist(), self._offsets[1:].tolist())]
         if self.packed is None:
             for block_index, (rows, span) in enumerate(zip(self._positions, spans)):
-                yield block_index, CodeBlockTile.from_rows(self._codes, rows, self._means[span], self._scales[span])
+                yield block_index, CodeBlockTile.from_rows(self._codes, rows, self.means[span], self.scales[span])
             return
         started, came = time.perf_counter(), False
         for block_index, (rows, span) in enumerate(zip(self._positions, spans)):
             unseen = self.packed.unpack(span.start, span.stop, self._signed[: rows.shape[0]])
             tile = CodeBlockTile.from_aligned(
-                self._signed[: _aligned(rows.shape[0])], rows.shape[0], self._samples, self._means[span], self._scales[span],
+                self._signed[: _aligned(rows.shape[0])], rows.shape[0], self._samples, self.means[span], self.scales[span],
                 self._scale_spreads[block_index], self.array_module, self._workspace_bytes,
             )
             if unseen:

@@ -18,6 +18,7 @@ fixed: everybody gets the same people.
 | `wide` | 120,000 | 20,001 | those of `small` | 25 to 30 Mb |
 | `full` | those of `wide` | 20,001 | all 72,508 | 25 to 30 Mb |
 | `large` | 120,000 | 20,001 | 100,000: all 2,011 SVs, and a draw of the others | whole chromosome |
+| `chromosome` | 120,000 | 20,001 | 40,000, likewise | whole chromosome |
 
 A fit trains on a fixed draw of the people who are not held out, as many as `--train` says.
 
