@@ -59,6 +59,7 @@ from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
 from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritability_prior, variance_walk
 from sv_pgs.progress import log
+from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
@@ -1078,7 +1079,10 @@ class _FullDataMeanField:
 
     def _copied(self, model: int) -> _Moments:
         """Copies of model ``model``'s columns and residual, charged to the ledger for as long as they live."""
-        moments = _Moments(*(getattr(self, name)[:, model].copy() for name in _MODEL_STATE_ARRAYS[:-1]), self.residual[model].copy())
+        # A search in another process reads the mean and the shift for as long as it goes back to this state.
+        mean, shift = both = shared((2, self.mean.shape[0]))
+        both[:] = self.mean[:, model], self.shift[:, model]
+        moments = _Moments(mean, self.variance[:, model].copy(), shift, self.residual[model].copy())
         if self._broker is not None:
             self._broker.reserve(HOST, moments.nbytes, "a mean-field model snapshot").release_with(moments)
         return moments
@@ -1924,7 +1928,7 @@ class _FullDataMeanField:
         # The fixed point's restore point is its model's state, and its curvature reads those same arrays.
         state = self._state(model)
         noise = float(self.noise[model])
-        omega = self.member_squares[:, model] / noise
+        omega = in_shared(self.member_squares[:, model] / noise)
         # The metric this fixed point was solved in, held: a later trial may move a binary model's sites.
         metric = (self.models, self.root)
         # A binary model's noise is known. Its sites' own response is left out of the curvature (the outer loop accepts its

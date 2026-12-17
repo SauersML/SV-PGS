@@ -67,6 +67,7 @@ from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
 )
 from sv_pgs.tilted_laws import Cavity, lattice_check
+from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
@@ -400,7 +401,7 @@ class _OwnRecords:
     def scaled(self, offsets: F64Array) -> F64Array:
         """The ``offsets`` over the group's records and in their scale. A record's effect there is its effect in the model's own scale times the ratio of the two,
         and so is its prior deviation."""
-        grouped = np.zeros(self.grouped.class_index.shape[0])
+        grouped = shared((self.grouped.class_index.shape[0],))
         grouped[self.places] = offsets + self.log_ratio
         return grouped
 
