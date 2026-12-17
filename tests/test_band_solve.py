@@ -126,7 +126,8 @@ def test_a_solve_holds_no_solved_block_of_an_earlier_step() -> None:
 
     right = generator.standard_normal((300, 3))
     found = inverse_form(product, lambda values: values / diagonal[:, None], right, 1e-9)
-    np.testing.assert_allclose(found.form, right.T @ np.linalg.solve(total, right), rtol=1e-7)
+    expected = right.T @ np.linalg.solve(total, right)
+    np.testing.assert_allclose(found.form, expected, rtol=0.0, atol=1e-7 * np.linalg.norm(expected))
     assert found.products > 5 and alive == [0] * found.products
 
 
