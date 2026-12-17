@@ -18,8 +18,9 @@ import pandas as pd
 
 from all_of_us.config import ARMS, ARM_KEEPS_STRUCTURAL, KEY_HINTS, WorkspaceConfig
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES, final_measurement_model, final_store
+from all_of_us.mirror import fetch_restart
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.run import Run, StepPart, remove_own
+from all_of_us.run import OFFSETS, RESTART_DIRECTORY, Run, json_digest, remove_own
 from sv_pgs import fit_model
 from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.artifact import cohort_digest, model_subset, sites_digest
@@ -34,10 +35,6 @@ from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 from sv_pgs.warm_seeds import Seed, read_seeds
 
 LOGGER = logging.getLogger(__name__)
-
-RESTART_DIRECTORY = "restart"
-"""What a stopped fit goes on from, restart/<arm>/ (``units``), beside the run's steps and in none of them: a fit step
-set aside keeps its Stage 0, band, codes and finished models (``fit_step``)."""
 
 
 def structural_lengths(lengths: F64Array) -> BoolArray:
@@ -238,9 +235,9 @@ def _described(fitted: Any, offsets: Mapping[str, str]) -> dict[str, Any]:
 
 
 def _saved_values(run: Run, cohort: Cohort) -> dict[str, dict[str, dict[str, Any]]]:
-    """The values of every saved model the fit step holds, by arm and trait. The models of an arm may be another run's
-    (``all_of_us.mirror.adopt``), whose measurement step may have come out otherwise from the same inputs."""
-    saved = {arm: {name: record["values"] for name in cohort.trait_names if (record := saved_model(run, arm, name).record()) is not None} for arm in ARMS}
+    """The values of every saved model of this run's arms that the fit step holds, by arm and trait. Two jobs of one run may each have
+    made the measurement step, which can come out otherwise from the same inputs."""
+    saved = {arm: {name: record["values"] for name in cohort.trait_names if (record := saved_model(run, arm, name).record()) is not None} for arm in run.arms}
     offsets = [values["offset_digests"] for by_trait in saved.values() for values in by_trait.values()]
     if any(other != offsets[0] for other in offsets):
         raise ValueError("the fit's saved models disagree on the arms' record offsets; the arms were fitted on other stores or filters.")
@@ -310,34 +307,50 @@ def fit_budget(config: WorkspaceConfig, budget: ComputeBudget) -> ComputeBudget:
     return dataclasses.replace(budget, host_bytes=host, device_bytes=(card,) * len(budget.device_bytes))
 
 
-def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64Array, arm: str, work: Path) -> FitRequest:
+def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64Array, arm: str, work: Path, budget: ComputeBudget) -> FitRequest:
     """One arm's fit of every trait's models, with their mode seeds where configured (``_mode_seeds``). Both arms have the same models
     in the same order and the same seed, so their probes and draws are the same random numbers wherever the models' layouts permit."""
     config = run.config
     request = FitRequest(
         **_fit_problem(config, cohort), store=store, log_variance_offset=arm_log_reliability(store.variant_table, reliability, arm),
-        budget=fit_budget(config, run.budget), work_dir=work, restart_dir=config.run_directory / RESTART_DIRECTORY / arm,
+        budget=budget, work_dir=work, restart_dir=config.run_directory / RESTART_DIRECTORY / arm,
         annotated_prior=config.annotated_prior,
     )
     return dataclasses.replace(request, mode_seeds=_mode_seeds(run, cohort, store, request, arm), mode_orders=config.mode_orders)
+
+
+def _agree_with_the_other_job(run: Run, offsets: Mapping[str, str]) -> None:
+    """Stop before hours of fitting where the run's other job fits with other ``offsets``. Each may have made the measurement step
+    itself, on another machine; the two arms' models are compared, so they must be fitted with the same."""
+    if run.mirror is None:
+        return
+    mine = json_digest(offsets).encode()
+    if run.mirror.claim(f"{OFFSETS}/{run.keys['fit'][:16]}", mine) != mine:
+        raise ValueError(
+            "the run's other job fits with other record offsets: each made the measurement step itself, and it came out otherwise. Nothing was "
+            f"fitted here. When both have ended, take measurement, direct_sv, fit and {OFFSETS} out of {run.mirror.url} and start both again."
+        )
 
 
 def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict[str, dict[str, Any]]], arms: Sequence[str]) -> None:
     """Fit each of ``arms`` and keep every trait's models that ``saved`` lacks, adding their values there. An arm is one request, so
     that models with the same training rows and covariates share their store passes; each trait's models are then a unit of their
     own (``saved_model``). A stopped fit goes on from restart/<arm>, outside this step's directory; work/<arm> is only its scratch."""
+    # Before the store, which can take an hour to come here: a machine with too little memory is told so at once.
+    budget = fit_budget(run.config, run.budget)
     names, opened = cohort.trait_names, time.perf_counter()
     with DosageStore.open(final_store(run)) as store:
         reliability = _fitted_reliability(run, store)
         offsets = _offset_digests(store, reliability)
         if any(values["offset_digests"] != offsets for by_trait in saved.values() for values in by_trait.values()):
             raise ValueError("the saved models were fitted on another store or with other filters than this run's.")
+        _agree_with_the_other_job(run, offsets)
         timing("fit_open", time.perf_counter() - opened)
         for arm in arms:
             work = directory / "work" / arm
             work.mkdir(parents=True, exist_ok=True)
             started = time.perf_counter()
-            request = _arm_request(run, cohort, store, reliability, arm, work)
+            request = _arm_request(run, cohort, store, reliability, arm, work, budget)
             timing("fit_request", time.perf_counter() - started)
             LOGGER.info("workspace pipeline: fitting %s: %d models of %d traits", arm, len(request.model_names), len(names))
             fitted = run.bindings.fit(request)
@@ -356,30 +369,29 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
             remove_own(work, directory)
 
 
-def fit_step(run: Run, directory: Path) -> dict[str, Any]:
-    """Every trait's models of each arm, in models/<arm>/<trait> (``saved_model``). A run given ``fit_arms`` fits only those
-    and leaves its part (StepPart) while the others are missing; a finishing run fits nothing."""
+def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
+    """Every trait's models of each arm, in models/<arm>/<trait> (``saved_model``); of a run of some arms, theirs."""
     clean(directory / "models")
     cohort = read_cohort(run)
     saved = _saved_values(run, cohort)
-    missing = [arm for arm in ARMS if len(saved[arm]) < len(cohort.trait_names)]
-    if missing and run.finish:
-        raise ValueError(f"the fit lacks {missing}'s models, and a finishing run fits nothing: adopt them first (run-mirror adopt).")
-    own = [arm for arm in missing if run.fit_arms is None or arm in run.fit_arms]
-    for arm in own:
+    missing = [arm for arm in run.arms if len(saved[arm]) < len(cohort.trait_names)]
+    for arm in missing:
+        if run.mirror is not None:
+            fetch_restart(run.mirror, run.config.run_directory, arm)
         if saved[arm] and not places(run.config.run_directory / RESTART_DIRECTORY / arm):
             lacking = [name for name in cohort.trait_names if name not in saved[arm]]
             raise ValueError(
                 f"the fit holds {len(saved[arm])} of the {arm} arm's {len(cohort.trait_names)} models, and {RESTART_DIRECTORY}/{arm} nothing to make "
                 f"{lacking} from. An arm is fitted as a whole, for hours: bring those back, or move fit/models/{arm} away to fit it again."
             )
-    if own:
-        _fit_models(run, directory, cohort, saved, own)
-    for arm in ARMS:
-        if len(saved[arm]) == len(cohort.trait_names):
-            empty(run.config.run_directory / RESTART_DIRECTORY / arm)
-    if own != missing:
-        raise StepPart(f"the fit holds its arms but {[arm for arm in missing if arm not in own]}, which are another run's.")
+    if missing:
+        _fit_models(run, directory, cohort, saved, missing)
+    for arm in run.arms:
+        # There, and empty: the next push removes from the mirror what this arm's fit no longer needs.
+        (run.config.run_directory / RESTART_DIRECTORY / arm).mkdir(parents=True, exist_ok=True)
+        empty(run.config.run_directory / RESTART_DIRECTORY / arm)
+    if run.arms != ARMS:
+        return None
     remove_own(directory / "work", directory)
     return {
         "arms": {
@@ -392,7 +404,7 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any]:
             }
             for arm, by_trait in saved.items()
         },
-        "memory_gb": run.config.fit_memory_gb,
+        "memory_gb": list(run.config.fit_memory_gb),
         "measurement_terms": (
             "log_variance_offset: the log reliability of the groups' measurement models pooled over the fit rows' "
             "ancestry groups (-inf on the records an arm leaves out); the fit has no target-variance term, so every "

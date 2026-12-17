@@ -490,7 +490,7 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
     samples = read_samples(run)
     cohort = read_cohort(run)
     crosswalk = SampleCrosswalk.read(config.crosswalk, *config.crosswalk_columns)
-    source_root = config.run_directory / imputed_store
+    source_root = run.file(imputed_store.as_posix())
     root = directory / "store"
     for subdirectory in ("chromosomes", "rows", "blocks"):
         (directory / subdirectory).mkdir(exist_ok=True)
@@ -589,8 +589,8 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
         "reliability_rules": dict(sources),
         "excluded_without_reliability": excluded,
         "no_call_fill": (
-            "E_lin[B | ancestry group, DS] from the paired imputed DS with the largest Fisher z (a defined slope), else the "
-            "observed mean of the person's ancestry group (the record's where the group has no call); never zero"
+            "the called people's mean in the person's ancestry group, drawn towards the common mean by how few they are and how little "
+            "the groups differ, plus the slope on the paired imputed DS with the largest Fisher z where one is defined; never zero"
         ),
         "arms": "snv_indel leaves every direct row out (-inf log reliability); with_sv fits them",
     }
@@ -598,9 +598,9 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
 
 def final_store(run: Run) -> Path:
     """The store the fit, score and effects read: the direct_sv step's (the store step's when it adds no row)."""
-    return run.config.run_directory / run.summary("direct_sv")["store"]
+    return run.file(run.summary("direct_sv")["store"])
 
 
 def final_measurement_model(run: Run) -> Path:
     """The measurement model over the final store's records, the one the fit reads."""
-    return run.config.run_directory / run.summary("direct_sv")["measurement_model"]
+    return run.file(run.summary("direct_sv")["measurement_model"])
