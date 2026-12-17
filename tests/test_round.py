@@ -25,7 +25,7 @@ from all_of_us.pipeline import _STEPS
 from all_of_us.run import STEP_NAMES, STEP_VERSIONS
 from launcher.workspace import budget_guard, round as planner
 from launcher.workspace.cloud import COMPLETE, STEPS, UPSTREAM, step_versions, Unavailable
-from launcher.workspace.submit import JOB, WORKSPACE
+from launcher.workspace.submit import JOB, WORKSPACE, settings_of, uses_gpus
 from tests.fake_gcloud import install
 from tests.test_study_budget import _UV, _fake_cloud, _refused, _staged, _submitted, _task_run
 
@@ -163,9 +163,12 @@ def test_a_spec_takes_the_round_s_defaults_and_refuses_what_would_move_a_key_or_
     assert {key: planner.read_spec(unshaped)[key] for key in planner.SHAPE_KEYS} == planner.ONE_GPU
     named = planner.read_spec(dict(unshaped, machine_type="a2-ultragpu-1g"))
     assert (named["gpu_count"], named["gpu_type"]) == (1, "nvidia-a100-80gb")
+    named = planner.read_spec(dict(unshaped, machine_type="n2d-highmem-64"))
+    assert (named["gpu_count"], named["gpu_type"]) == (0, "")
     assert planner.read_spec(dict(unshaped, canaries=["ldl_cholesterol:snv_indel", "l:with_sv"]))["canaries"] == ["l:snv_indel", "l:with_sv"]
     for changes, message in (
         ({"config": {"seed": 3}}, "moves a reused step's key"), ({"run_disk_gb": 1000}, "multiple of 375"),
+        ({"machine_type": "n2d-highmem-64"}, "those of its machine_type"), ({"gpu_type": "", "gpu_count": 0}, "those of its machine_type"),
         ({"traits": [{"name": "asthma", "code": "a", "base_run": "x", "run_disk_gb": 1000}]}, "aou-r7-a's local-ssd run_disk_gb"),
         ({"traits": [{"name": "asthma", "code": "a"}]}, "base_run"), ({"traits": []}, "traits is a list"), ({"wanted": 1}, "unknown keys"), ({"arms": ["with_sv", "with_sv"]}, "arms"),
         ({"traits": [{"name": "asthma", "code": "a", "base_run": "x"}, {"name": "gout", "code": "a", "base_run": "y"}]}, "code is its own"),
@@ -204,9 +207,15 @@ def test_a_trait_with_its_own_shape_gets_its_own_machine_and_price(tmp_path) -> 
     # Codes too big for one A100-40.
     traits = _spec(commit)["traits"]
     traits[0].update(machine_type="a2-ultragpu-1g", gpu_type="nvidia-a100-80gb", gpu_count=1, run_disk_type="pd-balanced", run_disk_gb=500)
+    traits[1].update(machine_type="n2d-highmem-64")  # no GPU
     plan = planner.build(planner.read_spec(_spec(commit, traits=traits)), None, repository)
     assert plan.jobs[0]["environment"]["MACHINE_TYPE"] == "a2-ultragpu-1g" and plan.jobs[0]["rate"] == pytest.approx(3.038823 + 0.1 * 500 / 730)
-    assert plan.jobs[2]["environment"]["MACHINE_TYPE"] == "a2-highgpu-2g"
+    assert [plan.jobs[2]["environment"][name] for name in ("MACHINE_TYPE", "GPU_TYPE", "GPU_COUNT")] == ["n2d-highmem-64", "", "0"]
+    assert plan.jobs[2]["rate"] == pytest.approx(1.764224 + 0.0433 * 1500 / 730)
+    assert plan.jobs[4]["environment"]["MACHINE_TYPE"] == "a2-highgpu-2g"
+    # submit.py takes each of them.
+    workspace = {name: "gs://cdr-bucket/v8" if name == "CDR_STORAGE_PATH" else "given" for name in WORKSPACE}
+    assert [uses_gpus("fit", settings_of("fit", {**workspace, **entry["environment"]})) for entry in plan.jobs[:5]] == [True, True, False, False, True]
 
 
 def test_two_canaries_on_one_gpu_the_other_arms_on_two(tmp_path) -> None:

@@ -395,6 +395,19 @@ def test_a_fit_job_starts_only_with_all_the_cards_it_pays_for(tmp_path, cards, s
     assert ran.stdout.split() == (["ready"] if starts else ["exit-no-gpu"]), ran.stderr
 
 
+def test_a_fit_on_a_machine_without_gpus_asks_for_none_and_one_with_gpus_names_them(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "MACHINE_TYPE": "n2d-highmem-64", "GPU_TYPE": ""}
+    spec, script = _submitted(environment)
+    (instance,) = spec["allocationPolicy"]["instances"]
+    assert instance["policy"]["machineType"] == "n2d-highmem-64" and "accelerators" not in instance["policy"] and "installGpuDrivers" not in instance
+    assert "\nUV_EXTRAS=''\n" in script
+    a100 = {"MACHINE_TYPE": "a2-highgpu-1g", "GPU_TYPE": "nvidia-tesla-a100"}
+    for changes in ({"GPU_TYPE": "nvidia-tesla-a100"}, {"MACHINE_TYPE": "a2-highgpu-1g"}, {**a100, "GPU_COUNT": "0"}):
+        _refused(environment, "GPU_TYPE is the type of a fit job's GPUs", BUDGET_SLOT="next", **changes)
+    (instance,) = _submitted(environment, BUDGET_SLOT="next", **a100)[0]["allocationPolicy"]["instances"]
+    assert instance["policy"]["accelerators"] == [{"type": "nvidia-tesla-a100", "count": 1}] and instance["installGpuDrivers"] is True
+
+
 def test_an_after_script_is_one_of_the_source_tree(tmp_path):
     environment = _fake_cloud(tmp_path)
     for refused_script in ("../escape.sh", "/abs/path.sh", "benchmarks/run.py"):

@@ -2,7 +2,7 @@
 workspace's identity). Never launched by an agent: launching is the user's decision.
 
     python3 launcher/workspace/submit.py store      # the steps samples to direct_sv, on CPUs
-    python3 launcher/workspace/submit.py fit        # the steps fit to export, on GPUs
+    python3 launcher/workspace/submit.py fit        # the steps fit to export, on GPUs or on CPUs alone
 
 A job's settings are environment variables (SETTINGS). It first says which steps the job will keep and which it will run, and the most
 that can cost, and asks a person where a finished fit would have to be run again. Then it reserves that cost in the study's ledger and
@@ -49,8 +49,8 @@ JOB = {
     "BUDGET_SLOT": (r"[a-z][a-z0-9-]{0,20}", None, "the job's own short lower-case name in its run, such as train-1, used once"),
     "THROUGH": ("|".join(STEPS), None, f"the job's last step, one of {' '.join(STEPS)}"),
     "MACHINE_TYPE": (_WORD, None, "the job's machine type"),
-    "GPU_TYPE": (f"|{_WORD}", "", "a fit job's type of GPU"),
-    "GPU_COUNT": (_COUNT, "1", "a fit job's number of GPUs"),
+    "GPU_TYPE": (f"|{_WORD}", "", "the type of a fit job's GPUs; empty on a machine without any"),
+    "GPU_COUNT": (f"0|{_COUNT}", "1", "their number, read where GPU_TYPE names them"),
     "RUN_DISK_GB": (_COUNT, None, "the size in GB of the new disk the job works on: the run's stores, with room to write the next"),
     # pd-balanced moves 140 MiB/s plus 0.28 MiB/s per GiB, 700 at 2000 GiB: it took the 547 GB whole-genome store in 17 minutes. Four or more
     # local SSDs read 2,650 MiB/s and write 1,400 on a 24-vCPU A2, for less per GiB. No job's disk outlives its VM.
@@ -82,6 +82,15 @@ memory can cause) and an attempt over its cap (50005). A task started again goes
 start and what was not yet pushed."""
 
 
+def has_gpus(machine_type: str) -> bool:
+    """Whether a machine type comes with GPUs, as the families A and G do."""
+    return re.match(r"[ag]\d", machine_type) is not None
+
+
+def uses_gpus(job: str, settings: dict) -> bool:
+    return job == "fit" and settings["GPU_TYPE"] != "" and settings["GPU_COUNT"] != "0"
+
+
 def settings_of(job: str, environment) -> dict:
     """The ``job``'s settings from ``environment``, each checked."""
     settings = {name: environment.get(name, default) for name, (_form, default, _meaning) in SETTINGS.items()}
@@ -97,7 +106,8 @@ def settings_of(job: str, environment) -> dict:
         (job == "fit" and parted, "TASK_COUNT and STORE_SHARDS are a store job's: a fit job has one task"),
         (parted and settings["THROUGH"] != "store", "the THROUGH of a job that converts single chromosomes (TASK_COUNT, STORE_SHARDS) is store"),
         (job == "store" and settings["FIT_ARMS"], "FIT_ARMS is a fit job's"),
-        (job == "fit" and not settings["GPU_TYPE"], f"GPU_TYPE is {SETTINGS['GPU_TYPE'][2]}; it is not set"),
+        (job == "fit" and has_gpus(settings["MACHINE_TYPE"]) != uses_gpus(job, settings), f"GPU_TYPE is {SETTINGS['GPU_TYPE'][2]}, and GPU_COUNT is {SETTINGS['GPU_COUNT'][2]}; "
+         f"{settings['MACHINE_TYPE']} comes with{'' if has_gpus(settings['MACHINE_TYPE']) else 'out'} GPUs"),
         (settings["BASE_RUN"] == settings["RUN_ID"], "BASE_RUN is another run than RUN_ID"),
         (settings["RUN_DISK_TYPE"] == "local-ssd" and int(settings["RUN_DISK_GB"]) % LOCAL_SSD_GB, f"a local-ssd RUN_DISK_GB is a multiple of {LOCAL_SSD_GB}, one local SSD each"),
     ):
@@ -123,7 +133,7 @@ def task_script(job: str, settings: dict) -> str:
     """run_step.sh behind the settings it reads. The mounts let it key an input file by its object's generation
     (sv_pgs/content_identity.py) instead of a pass over its bytes, terabytes for the imputed and GATK-SV calls."""
     values = {
-        **{name: settings[name] for name in TASK}, "UV_EXTRAS": GPU_EXTRAS if job == "fit" else "",
+        **{name: settings[name] for name in TASK}, "UV_EXTRAS": GPU_EXTRAS if uses_gpus(job, settings) else "",
         "SVPGS_GCS_MOUNTS": json.dumps({folder: f"gs://{bucket}" for folder, bucket in mounts(settings).items()}),
     }
     return "".join(f"{name}={shlex.quote(value)}\n" for name, value in values.items()) + (HERE / "run_step.sh").read_text(encoding="utf-8")
@@ -137,7 +147,7 @@ def job_spec(job: str, settings: dict) -> dict:
         "machineType": settings["MACHINE_TYPE"], "provisioningModel": settings["PROVISIONING_MODEL"],
         "disks": [{"deviceName": "run", "newDisk": {"type": settings["RUN_DISK_TYPE"], "sizeGb": int(settings["RUN_DISK_GB"])}}],
     }
-    if job == "fit":
+    if uses_gpus(job, settings):
         policy["accelerators"] = [{"type": settings["GPU_TYPE"], "count": int(settings["GPU_COUNT"])}]
     return {
         "taskGroups": [{
@@ -154,7 +164,7 @@ def job_spec(job: str, settings: dict) -> dict:
             },
         }],
         "allocationPolicy": {
-            "instances": [{"policy": policy, **({"installGpuDrivers": True} if job == "fit" else {})}],
+            "instances": [{"policy": policy, **({"installGpuDrivers": True} if uses_gpus(job, settings) else {})}],
             "location": {"allowedLocations": [f"regions/{settings['REGION']}"]},
             "network": {"networkInterfaces": [{
                 "network": f"{project}/global/networks/{settings['NETWORK']}",

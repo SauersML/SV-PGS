@@ -34,14 +34,14 @@ try:
     from launcher.workspace.cloud import (
         ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, left_in, records, reusable, same_versions, step_versions,
     )
-    from launcher.workspace.submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE
+    from launcher.workspace.submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE, has_gpus
 except ImportError:  # run as a script, from its own directory
     import budget_guard
     import spend
     from cloud import (
         ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, left_in, records, reusable, same_versions, step_versions,
     )
-    from submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE
+    from submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE, has_gpus
 
 HERE = Path(__file__).resolve().parent
 SLOTS = {"snv_indel": "train-1", "with_sv": "train-2"}
@@ -84,8 +84,8 @@ def _listed(passes):
 _RUN = _text(r"[a-z][a-z0-9-]{0,25}")
 SHAPE_KEYS = {
     "machine_type": ("a machine type's name", _text(r"[a-z0-9-]+")),
-    "gpu_type": ("a GPU type's name", _text(r"[a-z0-9-]+")),
-    "gpu_count": ("a positive whole number", _whole(1, math.inf)),
+    "gpu_type": ("a GPU type's name, empty on a machine without GPUs", _text(r"[a-z0-9-]*")),
+    "gpu_count": ("a whole number, 0 on a machine without GPUs", _whole(0, math.inf)),
     "run_disk_type": ("local-ssd, pd-balanced or pd-ssd", ("local-ssd", "pd-balanced", "pd-ssd").__contains__),
     "run_disk_gb": ("a positive whole number", _whole(1, math.inf)),
 }
@@ -149,10 +149,11 @@ def read_spec(raw: dict) -> dict:
     spec.setdefault("run_prefix", f"aou-{spec['round']}")
     spec.setdefault("max_retries", 1 if spec["provisioning_model"] == "SPOT" else 0)
     spec.setdefault("env_from", traits[0]["base_run"])
-    a2 = re.fullmatch(r"(a2-\w+)-(\d+)g", spec["machine_type"])
-    spec = {**ONE_GPU, **({"gpu_type": GPU_TYPES.get(a2[1], ONE_GPU["gpu_type"]), "gpu_count": int(a2[2])} if a2 else {}), **spec}
+    spec = {**ONE_GPU, **gpus_of(spec["machine_type"]), **spec}
     for run_id, trait, arm in jobs_of(spec):
         shape = shape_of(spec, trait, arm)
+        if len({has_gpus(shape["machine_type"]), shape["gpu_type"] != "", shape["gpu_count"] > 0}) > 1:
+            raise RoundError(f"{run_id}'s gpu_type and gpu_count are those of its machine_type, \"\" and 0 without GPUs; got {shape}")
         if shape["run_disk_type"] == "local-ssd" and shape["run_disk_gb"] % LOCAL_SSD_GB:
             raise RoundError(f"{run_id}'s local-ssd run_disk_gb is a multiple of {LOCAL_SSD_GB}; got {shape['run_disk_gb']}")
     return spec
@@ -163,11 +164,20 @@ def jobs_of(spec: dict) -> list:
     return [(f"{spec['run_prefix']}-{trait['code']}", trait, arm) for trait in spec["traits"] for arm in spec["arms"]]
 
 
+def gpus_of(machine_type: str) -> dict:
+    """The type and number of an A2 machine's GPUs by its name, or that a machine has none; nothing of another family with GPUs."""
+    if not has_gpus(machine_type):
+        return {"gpu_type": "", "gpu_count": 0}
+    a2 = re.fullmatch(r"(a2-\w+)-(\d+)g", machine_type)
+    return {"gpu_type": GPU_TYPES[a2[1]], "gpu_count": int(a2[2])} if a2 and a2[1] in GPU_TYPES else {}
+
+
 def shape_of(spec: dict, trait: dict, arm: str) -> dict:
     """An arm's machine and disk: the round's, but TWO_GPU's for an arm that is not a canary while canaries are named, and
-    the trait's own keys over either."""
+    the trait's own keys over either, a machine of its own with that machine's GPUs."""
     shape = TWO_GPU if spec["canaries"] and f"{trait['code']}:{arm}" not in spec["canaries"] else spec
-    return {key: trait.get(key, shape[key]) for key in SHAPE_KEYS}
+    own = {**(gpus_of(trait["machine_type"]) if "machine_type" in trait else {}), **trait}
+    return {key: own.get(key, shape[key]) for key in SHAPE_KEYS}
 
 
 # ---------------------------------------------------------------------------
@@ -198,9 +208,9 @@ def manifest(files: dict) -> str:
     return "".join(f"{digest}  {name}\n" for name, (_size, digest) in sorted(files.items()))
 
 
-def runtime_key(tree: Path) -> str:
-    """The shared runtime's key for a staged tree (run_step.sh: a fit job's, from uv.lock, pyproject.toml and the extras)."""
-    content = (tree / "uv.lock").read_bytes() + (tree / "pyproject.toml").read_bytes() + (GPU_EXTRAS + "\n").encode()
+def runtime_key(tree: Path, extras: str) -> str:
+    """The shared runtime's key for a staged tree (run_step.sh: from uv.lock, pyproject.toml and the job's extras)."""
+    content = (tree / "uv.lock").read_bytes() + (tree / "pyproject.toml").read_bytes() + (extras + "\n").encode()
     return hashlib.sha256(content).hexdigest()[:16]
 
 
@@ -282,9 +292,10 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
     if cloud is None:
         plan.check(False, "offline: the bucket was not read (the base runs, env.tar, the shared runtime, the staging, the runs)", failure="warn")
     else:
-        key = runtime_key(commit)
-        published = any(name.endswith("COMPLETE") for name in cloud.listing(f"_runtime/{key}"))
-        plan.check(published, f"runtime: a shared runtime is published for key {key}" + ("" if published else ": none; the first job of the round builds and publishes it"), failure="warn")
+        for extras in sorted({GPU_EXTRAS if shape_of(spec, trait, arm)["gpu_count"] else "" for _run_id, trait, arm in listed}):
+            key = runtime_key(commit, extras)
+            published = any(name.endswith("COMPLETE") for name in cloud.listing(f"_runtime/{key}"))
+            plan.check(published, f"runtime: a shared runtime is published for key {key}" + ("" if published else ": none; the first job of the round builds and publishes it"), failure="warn")
         # A run made by a round has no source and no env.tar of its own: both are in that round's staging.
         plan.env_home = (cloud.read(f"{spec['env_from']}/STAGED_SOURCE") or spec["env_from"]).strip()
         same = all(cloud.read(f"{plan.env_home}/source/{name}") == (commit / name).read_text(encoding="utf-8") for name in ("uv.lock", "pyproject.toml"))
