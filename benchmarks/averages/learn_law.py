@@ -514,13 +514,18 @@ def summed(height: np.ndarray) -> list[float]:
 
 
 def true_law(file: Path, trait: Trait, products: Products) -> Law | None:
-    """``law_test``'s true law of a trait, per standard deviation in the trait's own unit; None for one of more parts than acting or not, whose r2 ``law_test test`` gives."""
+    """``law_test``'s true law of a trait, per standard deviation in the trait's own unit; None where a record's effects, if it acts, are of clearly different sizes. ``law_test test`` gives the r2 of
+    such a law. The law may lie on a grid: a record's variance between two of its places counts as the one between them."""
     kept = np.load(file)
-    if kept["share"].shape != (len(products.gram), 2):
+    acting, places = kept["share"][kept["kind"]][:, 1:], np.log(kept["variance"][1:])
+    chance = acting.sum(axis=1)
+    place = acting @ places / np.maximum(chance, 1e-300)
+    apart = acting @ np.square(places) / np.maximum(chance, 1e-300) - np.square(place)
+    if kept["variance"][0] > 0.0 or apart.max() > 0.01:
         return None
-    size = kept["scale"] * (trait.slope**2 if str(kept["unit"]) == "liability" else 1.0) / CODES_PER_ALLELE**2 * np.diag(products.gram) / products.people
+    size = np.exp(place) * kept["scale"] * (trait.slope**2 if str(kept["unit"]) == "liability" else 1.0) / CODES_PER_ALLELE**2 * np.diag(products.gram) / products.people
     middle = np.log(np.maximum(size, 1e-30))
-    return np.clip(kept["share"][:, 1], 1e-12, 1.0 - 1e-12), middle, 1e-3, middle - 16.0
+    return np.clip(chance, 1e-12, 1.0 - 1e-12), middle, 1e-3, middle - 16.0
 
 
 def factors(found: dict) -> np.ndarray:
