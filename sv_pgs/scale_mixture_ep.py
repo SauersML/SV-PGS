@@ -48,9 +48,9 @@ with no point mass at zero.
   conditional mean of its genotype (``imputation_reliability``), with
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
-  To it a fit adds a slope times log Var(G_j), one number learned before
-  anything else of the prior (``fit_slope``): 0 is one variance per allele, -1
-  one per standardized genotype.
+  To it a fit adds a few numbers, each times a column: log Var(G_j), being a
+  structural variant, and the annotations. They are learned before anything
+  else of the prior (``fit_numbers``).
 - d_j is the annotation row centred within its class; theta splits into
   groups, each with a penalty matrix and a learned weight.
 
@@ -5174,44 +5174,67 @@ def _places(
     )
 
 
-FREQUENCY_SLOPE = (-0.38, 0.5)
-"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype). The
-mean is the average over 25 traits of Schoech et al. 2019 (Nat Commun 10:790). Their spread between traits, .08, would rule out what the
-people themselves can show: the width leaves both conventions, 0 (one variance per allele) and -1 (one per standardized genotype), within 1.3
-standard deviations, so it decides only where the data say little."""
+def fit_numbers(
+    prior: ScaleMixturePrior, widths: F64Array, mean_variance: float, fixed_points: FixedPoints, working_bytes: int, tolerance: float
+) -> F64Array:
+    """The numbers theta of the one-class ``prior``, one a column of its design: where the evidence of one variance for every effect and theta's own
+    prior, normal about 0 with standard deviations ``widths``, are highest together. As with the place, it is the maximum next to the start.
 
+    The place is found first, at theta = 0 (``fit_place``). Then place and numbers climb together, by BFGS: the numbers in units of their widths,
+    and the place as what it is beyond the one that keeps the effects' summed variance e^place sum_j u_j, since the data say how large that sum
+    is apart from how it is shared out. One pass at a fixed point gives the slope along every number (the envelope theorem), so more numbers
+    cost no more passes a step. The first curvature is that at fixed cavities, nowhere below the numbers' own prior's; what the
+    cavities' answer changes in it is learned from the slopes on the way. A step is at most one unit along each coordinate, and after one
+    that didn't rise at most half as long. The search ends where the curvature promises at most ``tolerance``."""
+    lattice, move, count = prior.log_variance_grid, _place_moves(prior), widths.shape[0]
+    first, = _places(prior, [mean_variance], fixed_points, working_bytes, tolerance)
+    design, total = prior.scale_design * widths, float(_log_sum_exp(prior.log_variance_offset, axis=0))
+    own = np.append(0.0, np.ones(count))
 
-def fit_slope(prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float) -> list[float]:
-    """Each model's slope of the log prior variance along the one annotation of the one-class ``prior``, over ``FREQUENCY_SLOPE``'s mean, which the
-    prior's offsets carry: the maximum of the evidence of one variance for every effect and the slope's own prior.
-
-    The place is found first, at the mean (``fit_place``). The slope is then searched along the line on which the effects' summed variance
-    e^place sum_j u_j stays: the data say how large that sum is apart from how it is shared out, so the place is not searched again
-    for each slope. With d_j the annotation, d place / d slope = -sum_j u_j d_j / sum_j u_j there. As with the place, it is the maximum
-    next to the start, and another one is not looked for."""
-    places = [found.place for found in _places(prior, mean_variances, fixed_points, working_bytes, tolerance)]
-    lattice, move, annotation, spread = prior.log_variance_grid, _place_moves(prior), prior.scale_design[:, 0], FREQUENCY_SLOPE[1]
-    total = float(_log_sum_exp(prior.log_variance_offset, axis=0))
-
-    def shared_out(model: int, slope: float) -> tuple[float, float]:
-        """The place at ``slope`` on the line, and its derivative: none where the line leaves the lattice, whose end the place then keeps."""
-        log_variances = prior.log_variance_offset + slope * annotation
+    def solved(at: F64Array, hessian_too: bool) -> tuple[float, F64Array, F64Array] | None:
+        """The value at ``at``, its slopes and, where asked for, its curvature at fixed cavities; None where the oracle refuses."""
+        log_variances = prior.log_variance_offset + design @ at[1:]
         summed = float(_log_sum_exp(log_variances, axis=0))
-        place = places[model] + (total - summed)
+        place = first.place + at[0] + (total - summed)
         held = float(np.clip(place, lattice[0], lattice[-1]))
-        return held, -float(np.exp(log_variances - summed) @ annotation) if held == place else 0.0
+        trial = log_normal_hyperparameters(prior, held, float(lattice[1] - lattice[0]))
+        trial.coefficients[-count:] = widths * at[1:]
+        point, = fixed_points([trial])
+        if point is None:
+            return None
+        # d z / d at; past an end of the lattice the place stays there.
+        along = np.zeros((move.shape[0], 1 + count))
+        along[np.arange(count) - count, np.arange(count) + 1] = widths
+        if held == place:
+            along += np.outer(move, np.append(1.0, -(np.exp(log_variances - summed) @ design)))
+        objective = _data_objective(prior, trial.coefficients, point.cavity, working_bytes, hessian_too=hessian_too)
+        value = objective.value + float(point.evidence_offset) - 0.5 * float(own @ np.square(at))
+        return value, along.T @ objective.gradient - own * at, np.diag(own) - along.T @ objective.hessian @ along
 
-    def trial(model: int, slope: float) -> MixtureHyperparameters:
-        started = log_normal_hyperparameters(prior, shared_out(model, slope)[0], float(lattice[1] - lattice[0]))
-        started.coefficients[-1] = slope
-        return started
-
-    def gain(model: int, slope: float, gradient: F64Array) -> tuple[float, float]:
-        along = float(gradient[-1]) + shared_out(model, slope)[1] * float(gradient @ move)
-        return -0.5 * (slope / spread) ** 2, along - slope / spread**2
-
-    searches = [_uphill(0.0, -np.inf, np.inf, spread, tolerance) for _place in places]
-    return [found.place for found in _highest(prior, searches, trial, gain, fixed_points, working_bytes, "slope")]
+    at, solves, reach = np.zeros(1 + count), 1, 1.0
+    found = solved(at, True)
+    if found is None:
+        raise FloatingPointError("the numbers' start has no certified fixed point")
+    value, slopes, curvature = found
+    bends, axes = np.linalg.eigh(curvature)
+    inverse = (axes / np.maximum(bends, 1.0)) @ axes.T
+    while True:
+        step = inverse @ slopes
+        step *= min(1.0, reach / max(float(np.abs(step).max()), np.finfo(np.float64).tiny))
+        if 0.5 * float(slopes @ step) <= tolerance or (found := solved(at + step, False)) is None:
+            break
+        solves += 1
+        change = slopes - found[1]
+        if (bend := float(change @ step)) > 0.0:
+            turned = np.eye(1 + count) - np.outer(step, change) / bend
+            inverse = turned @ inverse @ turned.T + np.outer(step, step) / bend
+        if found[0] > value:
+            at, reach = at + step, min(1.0, 2.0 * reach)
+            value, slopes = found[:2]
+        else:
+            reach = 0.5 * float(np.abs(step).max())
+    log(f"eb numbers: evidence {value:.6f}, {solves} fixed points" + (", the last refused" if found is None else ""))
+    return widths * at[1:]
 
 
 @_step_scoped

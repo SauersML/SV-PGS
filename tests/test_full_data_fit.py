@@ -494,36 +494,70 @@ def test_a_failed_second_start_leaves_the_first_one_s_fit(tmp_path: Path, monkey
     assert np.all(np.isfinite(fit.member_mean)) and fit.member_mean.any()
 
 
-def test_the_slope_over_frequency_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> None:
-    """``frequency_slope`` of two traits, against slopes from -2 to 1, each with the best one variance there from an oracle of its own:
-    no slope has more evidence with its own prior than the one returned, though the place was not searched again for it."""
-    from sv_pgs.full_data_fit import _FullDataMeanField, frequency_slope
-    from sv_pgs.scale_mixture_ep import FREQUENCY_SLOPE, fit_place
-    from sv_pgs.stage2_wiring import _target_view
+@pytest.mark.parametrize("cases", [None, 0.1])
+def test_the_first_numbers_are_at_the_top_of_their_evidence(tmp_path: Path, cases: float | None) -> None:
+    """``first_numbers`` of a measured and of a yes/no trait, over frequency and a mark on every third record, against a grid of both numbers,
+    each pair with the best one variance there from an oracle of its own: none has more evidence with the numbers' own prior than the pair
+    returned. A yes/no trait's evidence is the logistic likelihood's: at the numbers returned each person's weight is the mean of the
+    logistic law's variance over what the fit knows of that person, by an integration of the test's own."""
+    from scipy.special import expit
 
-    oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
+    from sv_pgs.annotation_design import FREQUENCY_SLOPE, STRUCTURAL, FirstColumns
+    from sv_pgs.binary_likelihood import BernoulliSites
+    from sv_pgs.full_data_fit import _FullDataMeanField, first_numbers, moments_on_log_odds
+    from sv_pgs.scale_mixture_ep import fit_place
+
+    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
+    mask = np.arange(SAMPLES) < TRAINING
+    covariates, sites, response = np.column_stack([np.ones(SAMPLES), covariate]), None, targets
+    if cases is not None:
+        sites = BernoulliSites.start((targets > np.quantile(targets[mask], 1.0 - cases)).astype(np.float64), mask)
+        response = sites.response
+    statistics = training_statistics(store, covariates[:, 1:], response[:, None], tmp_path / "ld")
+    gaussian = DualGaussian(
+        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES)),
+        training=mask[:, None].astype(np.float64), targets=response[:, None], covariates=covariates, sample_weights=None if sites is None else sites.weights[:, None],
+    )
     log_variance = 2.0 * np.log(statistics.scales)
-    assert np.ptp(log_variance) > 1.0, "every record varies alike, which shows nothing here"
     offsets = log_variance - log_variance.max()
-    for trait in range(2):
-        view, start = _target_view(statistics, trait), oracle_of([trait])
+    centres, widths = np.array([FREQUENCY_SLOPE, STRUCTURAL]).T
+    columns = FirstColumns(np.column_stack([log_variance, np.arange(offsets.shape[0]) % 3 == 0]), centres, widths, ("frequency", "mark"))
+    noise = float(covariate_residual_variance(targets[:, None], mask[:, None].astype(np.float64), covariates)[0]) if sites is None else 1.0 / float(sites.weights.max())
 
-        def evidence(slope: float) -> float:
-            """The trait's at the best place for ``slope``, with the slope's own prior."""
-            measure = offsets + slope * log_variance
-            sloped = replace(prior, log_variance_offset=measure - measure.max())
-            moment, = moment_starts(view, sloped)
-            oracle = _FullDataMeanField(start.gaussian, view, sloped, DRAWS, 1 << 22, 13, np.array([moment.noise]))
-            fit_place(sloped, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
-            return float(oracle.elbo[0]) - 0.5 * ((slope - FREQUENCY_SLOPE[0]) / FREQUENCY_SLOPE[1]) ** 2
-
-        found = frequency_slope(
-            gaussian=start.gaussian, statistics=view, offsets=offsets, log_genotype_variance=log_variance, start_noise=float(start.noise[0]),
-            highest=np.inf, draw_count=DRAWS, working_bytes=1 << 22, seed=13, sites=None,
+    def solved(measure: np.ndarray) -> _FullDataMeanField:
+        """The fixed point of the best one variance on ``measure``."""
+        nodes, floor, top = stage0_lattice(statistics, 0, noise, measure, 0.5 / DRAWS)
+        prior = scale_mixture_prior(
+            class_index=np.zeros(measure.shape[0], dtype=np.int64), log_variance_offset=measure, annotation_design=np.zeros((measure.shape[0], 0)),
+            annotation_groups=(), nodes=nodes, floor=floor, top=top,
         )
-        lost = max(evidence(slope) for slope in np.linspace(-2.0, 1.0, 13)) - evidence(found)
-        print("slope", found, "lost", lost)
-        assert lost <= 4.0 * 0.5 / DRAWS
+        moment, = moment_starts(statistics, prior, gaussian.training_counts)
+        if sites is not None:
+            moment = moments_on_log_odds(moment, sites)
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.array([moment.noise]), sites=[sites])
+        fit_place(prior, [moment.mean_variance], oracle, 1 << 22, 0.5 / DRAWS)
+        return oracle
+
+    def evidence(numbers: np.ndarray) -> float:
+        measure = offsets + columns.design @ numbers
+        return float(solved(measure - measure.max()).elbo[0]) - 0.5 * float(np.sum(np.square((numbers - centres) / widths)))
+
+    measure = first_numbers(
+        columns=columns, gaussian=gaussian, statistics=statistics, offsets=offsets, start_noise=noise, highest=np.inf, draw_count=DRAWS,
+        working_bytes=1 << 22, seed=13, sites=sites,
+    )
+    found = np.linalg.lstsq(np.column_stack([columns.design, np.ones(offsets.shape[0])]), measure - offsets, rcond=None)[0][:2]
+    grid = max(evidence(np.array([slope, mark])) for slope in np.linspace(-1.5, 0.75, 7) for mark in np.linspace(-3.0, 3.0, 7))
+    lost = grid - evidence(found)
+    print("numbers", found, "lost", lost)
+    assert lost <= 4.0 * 0.5 / DRAWS
+    if sites is not None:
+        oracle = solved(measure)
+        centre, spread, _fitted = oracle._predictor_moments(0)
+        nodes, weights = np.polynomial.hermite_e.hermegauss(64)
+        chance = expit(centre[mask, None] + np.sqrt(spread[mask, None]) * nodes)
+        np.testing.assert_allclose(oracle.sites[0].weights[mask], (chance * (1.0 - chance)) @ weights / weights.sum(), rtol=0.02)
+        assert np.ptp(oracle.sites[0].weights[mask]) > 0.0
 
 
 def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
