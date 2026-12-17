@@ -533,11 +533,32 @@ def chains_of(part: Part, count: int) -> Part:
     })
 
 
+def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: int = 0) -> int:
+    """The host's bytes of ``chains``, beside the laws they share and the sums of their sets. Each holds its effects, of every person its weight, image and carried residual in single
+    and its mask and residual in double precision, for the moment in which a read begins the weighted residual twice more, and what it finds at a piece, also for ``numbers`` of the
+    law. The piece's terms under each node, and what was seen of the nodes, are there once for each processor."""
+    single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
+    of_people = single * len(("weight", "image", "carried")) + double * len(("mask", "residual", "weighted", "weighted by person"))
+    at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
+    on_processor = single * (_KINDS + 2) * (nodes + _LANES)
+    return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, numba.get_num_threads()) * on_processor * piece
+
+
+def averaging_bytes(sets: int, members: int) -> int:
+    """The host's bytes of the sums of ``sets`` of chains, which at the end stand beside their averages and the visits these are divided by."""
+    return np.dtype(np.float64).itemsize * sets * (len(("sums", "averages")) * len(SUMS) + 1) * members
+
+
 def chain_bytes(members: int, samples: int, nodes: int) -> int:
     """The host's bytes of one chain, beside its ``Part`` and its set's sums: its effects, its people's weights, image and residuals, its terms at a piece and what it has seen of
     the nodes there."""
     of_piece = PIECE * (_KINDS + 2) * (nodes + _LANES) * np.dtype(np.float32).itemsize
     return np.dtype(np.float32).itemsize * members + len(("weights", "image", "carried")) * np.dtype(np.float32).itemsize * samples + of_piece
+
+
+def explained_bytes(members: int, covariates: int) -> int:
+    """The host's bytes of what one set of ``covariates`` explains of each member (``_loads``), the loads filled up to whole lanes."""
+    return members * (np.dtype(np.float32).itemsize * -(-covariates // _LANES) * _LANES + np.dtype(np.float64).itemsize)
 
 
 _HELD = ("effect", "sums", "sizes", "visits")
