@@ -161,6 +161,18 @@ def key_at(place: Disk | Remote, step: str) -> str | None:
     return None if begun is None else begun.decode()
 
 
+def read_config(path: str | Path, mirror: Remote | None = None) -> WorkspaceConfig:
+    """The run config at ``path``. A run that was begun, here or in its ``mirror``, before a config had to name ``disease_likelihood``
+    goes on with the default it was started with."""
+    raw = json.loads(Path(path).read_text(encoding="utf-8"))
+    if "disease_likelihood" not in raw and "run_directory" in raw:
+        places = [Disk(Path(raw["run_directory"])), *([] if mirror is None else [mirror])]
+        if any(name.rpartition("/")[2] in (KEY_FILE, COMPLETE_FILE) for place in places for name in place.objects("")):
+            LOGGER.warning("workspace pipeline: the run config names no disease_likelihood; this run was begun with gaussian_working and goes on with it")
+            raw["disease_likelihood"] = "gaussian_working"
+    return WorkspaceConfig.from_mapping(raw)
+
+
 @dataclass(frozen=True)
 class Finished:
     """A finished step where it was found, with its COMPLETE_FILE there."""

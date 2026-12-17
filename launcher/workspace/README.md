@@ -64,7 +64,8 @@ with the other settings of a fit job. It fits that disease's models in both arms
 then says `the with_sv fit of type2_diabetes took 5.20 h in this run; the others are left`, and the same for `snv_indel`. An attempt after a
 preemption counts only its own hours; `spend.py` counts all of them. The same command without `FIT_FIRST`, and with another
 `BUDGET_SLOT`, keeps these models and fits the other diseases. Before it starts it says what they would take if each cost as much as
-the first, a rough guess until more diseases have been measured. Don't stage another commit in between: a finished model is kept only by
+the first, a rough guess until more diseases have been measured, and with which `disease_likelihood` that was: a bill for one is none for the
+other. Don't stage another commit in between: a finished model is kept only by
 the code that made it, and other code fits it again.
 
 ## Many diseases on several machines

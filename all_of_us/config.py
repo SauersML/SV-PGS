@@ -4,7 +4,6 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import dataclasses
-import json
 from pathlib import Path
 import re
 from typing import Any, Callable, Mapping, Sequence
@@ -33,6 +32,10 @@ BASELINE_DIRECTORY = "baselines"
 """``<run>/baselines/<method>.npz``, or the config's ``baseline_directory``: another method's held-out genetic scores on this
 run's cohort (``write_baseline_scores``), one per person, so they stay in the workspace."""
 KEY_HINTS = {
+    "disease_likelihood": (
+        "disease_likelihood is bernoulli, which models each person's probability of having a disease, with effects on the log-odds scale, or gaussian_working, "
+        "which fits no and yes as the numbers 0 and 1, like a measured trait. The hours and costs known so far are for gaussian_working; bernoulli takes longer."
+    ),
     "tandem_repeats": (
         "tandem_repeats is the public GIAB v3.1 BED of all tandem repeats and homopolymers, GRCh38_AllTandemRepeatsandHomopolymers_slop5.bed.gz from "
         "https://ftp-trace.ncbi.nlm.nih.gov/ReferenceSamples/giab/release/genome-stratifications/v3.1/GRCh38/LowComplexity/."
@@ -246,8 +249,9 @@ class WorkspaceConfig:
     """The report files the user has approved for staging, by name."""
     direct_sv: DirectSvInputs | None
     """The direct read-based channel's call set. None: the step adds no row and says so."""
+    disease_likelihood: str
+    """bernoulli or gaussian_working (KEY_HINTS). Without a default, since the fits' cost depends on it."""
     genome_build: str = "unspecified"
-    disease_likelihood: str = "bernoulli"
     calibration_fraction: float = 0.0
     annotated_prior: bool = True
     panel: PanelInputs | None = None
@@ -285,10 +289,6 @@ class WorkspaceConfig:
     named by research ID. ``imputed_halves`` is then empty."""
     fit_memory_gb: tuple[float, float] | None = None
     """The host's and each card's memory a fit plans with (``fit_budget``); in the fit's key. None: no fit starts, a finished one stands."""
-
-    @classmethod
-    def read(cls, path: str | Path) -> WorkspaceConfig:
-        return cls.from_mapping(json.loads(Path(path).read_text(encoding="utf-8")))
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> WorkspaceConfig:
