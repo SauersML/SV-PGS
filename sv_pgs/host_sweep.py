@@ -1,4 +1,4 @@
-"""The mean-field sweep's kernels on the host's cores (``device_sweep.PanelSweeps``): every model's panel on the int8 codes where
+"""The mean-field sweep's kernels on the host's cores (``device_sweep.PanelSweeps``): every model's panel on the packed codes where
 they lie.
 
 The samples are taken in blocks of a size set by a core's second-level cache, never by the number of threads, and the blocks'
@@ -18,6 +18,7 @@ from sv_pgs.device_sweep import PANEL
 from sv_pgs.host_kernels import _FOUR, _LINE, HostCodes, _add4, _block_side, _launch_blas, launch
 from sv_pgs.mean_field import law_moments, node_terms
 from sv_pgs.memory_broker import HOST
+from sv_pgs.packed_codes import room, stretch
 
 
 @compiled(nogil=True, fastmath={"reassoc", "contract"})
@@ -86,17 +87,26 @@ def _update(
 
 
 @compiled(nogil=True)
+def _four(codes, place, members, first, last, low, high, held):
+    """The codes of the members ``first`` and the three after it, none past ``last``, at the samples from ``low`` to ``high``."""
+    return (
+        stretch(codes, place[members[first]], low, high, held[0]), stretch(codes, place[members[min(first + 1, last)]], low, high, held[1]),
+        stretch(codes, place[members[min(first + 2, last)]], low, high, held[2]), stretch(codes, place[members[min(first + 3, last)]], low, high, held[3]),
+    )
+
+
+@compiled(nogil=True)
 def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, covariates, low, high, masks, residuals, partials, totals):
     """``_panel_step`` on the samples from ``low`` to ``high``, four members at a time straight from their codes: past the panel's end
     the last one's again, with a step of 0 or their products unread."""
     line, last_moving, last_coming = np.empty(high - low), moving.shape[0] - 1, coming.shape[0] - 1
+    held = np.empty((_FOUR, room(high - low)), np.int8)
     for model in range(residuals.shape[0]):
         mask, residual, step = masks[model], residuals[model], scaled[model]
         if moving.shape[0]:
             line[:] = -centre[model]
             for four in range(0, moving.shape[0], _FOUR):
-                p, q = codes[place[moving[four]], low:high], codes[place[moving[min(four + 1, last_moving)]], low:high]
-                r, s = codes[place[moving[min(four + 2, last_moving)]], low:high], codes[place[moving[min(four + 3, last_moving)]], low:high]
+                p, q, r, s = _four(codes, place, moving, four, last_moving, low, high, held)
                 _add4(line, p, q, r, s, step[four], step[four + 1], step[four + 2], step[four + 3], 0.0)
             for index in range(covariates.shape[0]):
                 _add(-covariate_steps[model, index], covariates[index], line)
@@ -105,8 +115,7 @@ def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, c
         if coming.shape[0]:
             totals[model] = _weigh(mask, residual, line)
             for four in range(0, coming.shape[0], _FOUR):
-                p, q = codes[place[coming[four]], low:high], codes[place[coming[min(four + 1, last_coming)]], low:high]
-                r, s = codes[place[coming[min(four + 2, last_coming)]], low:high], codes[place[coming[min(four + 3, last_coming)]], low:high]
+                p, q, r, s = _four(codes, place, coming, four, last_coming, low, high, held)
                 products = _project4(p, q, r, s, line)
                 for member in range(four, min(four + _FOUR, coming.shape[0])):
                     partials[model, member] = products[member - four]
@@ -116,10 +125,10 @@ def _few_models(codes, place, moving, coming, scaled, centre, covariate_steps, c
 def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, covariates, low, high, masks, residuals, partials, totals):
     """The same as two matrix products, for which the codes are converted once for all models."""
     models, width, own = residuals.shape[0], high - low, covariates.shape[0]
-    held, lines = np.empty((max(moving.shape[0] + own, coming.shape[0]), width)), np.empty((models, width))
+    held, lines, row = np.empty((max(moving.shape[0] + own, coming.shape[0]), width)), np.empty((models, width)), np.empty(room(width), np.int8)
     if moving.shape[0]:
         for member in range(moving.shape[0]):
-            _read(codes[place[moving[member]], low:high], held[member])
+            _read(stretch(codes, place[moving[member]], low, high, row), held[member])
         for index in range(own):
             held[moving.shape[0] + index] = covariates[index]
         steps = np.empty((models, moving.shape[0] + own))
@@ -132,7 +141,7 @@ def _many_models(codes, place, moving, coming, scaled, centre, covariate_steps, 
                 residual[i] -= mask[i] * (line[i] - centre[model])
     if coming.shape[0]:
         for member in range(coming.shape[0]):
-            _read(codes[place[coming[member]], low:high], held[member])
+            _read(stretch(codes, place[coming[member]], low, high, row), held[member])
         for model in range(models):
             totals[model] = _weigh(masks[model], residuals[model], lines[model])
         partials[:, : coming.shape[0]] = np.dot(lines, held[: coming.shape[0]].T)
@@ -186,12 +195,13 @@ def _panel_grams(codes, place, means, scales, rows, signs, mask, covariates, fac
         first = panel * PANEL
         width = min(PANEL, rows.shape[0] - first)
         gram, cross, buffer = np.zeros((width, width)), np.zeros((width, factor.shape[0])), np.empty(width * size)
+        held = np.empty(room(size), np.int8)
         for low in range(0, samples, size):
             high = min(low + size, samples)
             block = buffer[: width * (high - low)].reshape((width, high - low))
             for member in range(width):
                 row = rows[first + member]
-                values, out, mean, share = codes[place[row], low:high], block[member], means[row], signs[first + member] / scales[row]
+                values, out, mean, share = stretch(codes, place[row], low, high, held), block[member], means[row], signs[first + member] / scales[row]
                 for i in range(high - low):
                     out[i] = (np.float64(values[i]) - mean) * share * mask[low + i]
             gram += np.dot(block, block.T)
