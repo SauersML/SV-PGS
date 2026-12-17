@@ -966,7 +966,7 @@ def test_the_correction_slopes_are_the_corrected_evidences_own():
     base = _corrected(prior, weights, _evidence(prior, weights, evidence.coefficients, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 0.0),
                       cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert base is not None
-    slopes, errors, _second = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
+    slopes, errors = engine._correction_slopes(prior, weights, base, interior, cavity, _WORKING_BYTES, engine._coarse_targets(base, interior, _EVIDENCE_TOLERANCE))
     step = 0.02
     for position in np.flatnonzero(interior):
         unit = np.zeros(weights.shape[0])
@@ -1134,6 +1134,56 @@ def test_an_inner_step_is_never_taken_where_the_evidence_with_held_cavities_fall
         assert 0.0 < np.linalg.norm(step) <= radius * (1.0 + 1e-9)
         assert _data_value(prior, engine._trial(newton, step).coefficients, cavity, _WORKING_BYTES) >= value - 1e-9, place
     assert fell > 0
+
+
+def test_the_weights_curvature_is_vs_own_at_a_small_weight(monkeypatch):
+    """Where a fit of normal means ends with a small weight, the line integrals make up a good part of V's curvature. The reference
+    is a cubic fitted to V over half a unit of both weights, x maximized at every place and the integrals resolved to 1e-5: closer in,
+    V bends by a thousandth of a nat where two of the integrals' directions turn into each other. The certificate's had been taken
+    on x's first-order path at the step that suits a slope, where the integrals' error made them -.6 to -.2 instead of +.13: the
+    remaining gain was infinite at the maximum, and the fit was not certified."""
+    prior, cavity = _problem(variant_count=60, seed=17, node_count=12)
+    checks = []
+    stationarity = engine._stationarity
+
+    def kept(*arguments):
+        checks.append((arguments, stationarity(*arguments)))
+        return checks[-1][1]
+
+    def fixed_points(models):
+        points = []
+        for model in models:
+            moments = tilted_moments(prior, model, cavity, _WORKING_BYTES)
+            points.append(FixedPoint(
+                cavity=cavity, posterior=diagonal_posterior(moments.variance), mean=moments.mean,
+                precision_norm=lambda direction, variance=moments.variance: float(np.sum(np.square(direction) / variance)),
+                effective_effects=float(np.sum(cavity.precision * moments.variance)),
+            ))
+        return points
+
+    monkeypatch.setattr(engine, "_stationarity", kept)
+    (fit,) = fit_hyperparameters(prior, [initial_hyperparameters(prior)], fixed_points, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
+    arguments, check = [(arguments, check) for arguments, check in checks if arguments[1].shape[0] and check.better is None][-1]
+    view, weights, evidence, interior, _cavity, correction = arguments[:6]
+    assert np.all(interior) and weights.shape[0] == 2 and np.min(weights) < -2.0
+
+    def value(move):
+        laplace = _evidence(view, weights + move, evidence.coefficients + evidence.responses @ move, cavity, correction, _WORKING_BYTES, 0.0)
+        found = _corrected(view, weights + move, laplace, cavity, correction, _WORKING_BYTES, 1e-5)
+        assert found is not None
+        return found.value
+
+    centre = value(np.zeros(2))
+    places = np.array([(one, two) for one in np.linspace(-0.5, 0.5, 5) for two in np.linspace(-0.5, 0.5, 5)])
+    one, two = places.T
+    cubic = np.column_stack([np.ones(one.shape[0]), one, two, -0.5 * one**2, -one * two, -0.5 * two**2, one**3, one**2 * two, one * two**2, two**3])
+    fitted = np.linalg.lstsq(cubic, np.array([value(place) for place in places]), rcond=None)[0]
+    reference = np.array([[fitted[3], fitted[4]], [fitted[4], fitted[5]]])
+    assert np.linalg.eigvalsh(reference)[0] > 0.0
+    assert np.max(np.abs(check.curvature - reference)) <= 0.05, (check.curvature, reference)
+    nearby = [value(length * np.array(move)) - centre for move in ((1.0, 0.0), (0.0, 1.0), (1.0, 1.0), (1.0, -1.0)) for length in (-1.0, -0.3, -0.1, 0.1, 0.3, 1.0)]
+    assert max(nearby) <= check.gain <= _EVIDENCE_TOLERANCE, (max(nearby), check.gain)
+    assert fit.certified
 
 
 @pytest.mark.parametrize("annotated", (False, True))
@@ -2726,12 +2776,11 @@ def test_a_nonfinite_correction_step_has_unmeasured_slopes_without_line_integral
         pytest.fail("a non-finite difference step must not integrate a line")
 
     monkeypatch.setattr(engine, "_line_corrections", no_integral)
-    slopes, errors, second = engine._correction_slopes(
+    slopes, errors = engine._correction_slopes(
         view, np.zeros(1), evidence, np.ones(1, dtype=bool), None, _WORKING_BYTES, np.array([step]),
     )
     np.testing.assert_array_equal(slopes, np.zeros(1))
     np.testing.assert_array_equal(errors, np.full(1, np.inf))
-    np.testing.assert_array_equal(second, np.zeros(1))
 
 
 def test_the_weights_slopes_are_taken_where_x_only_approaches_its_maximum(monkeypatch):
@@ -2775,7 +2824,7 @@ def test_a_nonfinite_stationarity_step_ends_before_a_side_is_evaluated(monkeypat
 
     monkeypatch.setattr(engine, "_evidence", at_base)
     monkeypatch.setattr(engine, "_corrected", lambda view, weights, value, *arguments: value)
-    monkeypatch.setattr(engine, "_full_gradient", lambda *arguments: (np.zeros(1), np.zeros(1), np.zeros(1)))
+    monkeypatch.setattr(engine, "_full_gradient", lambda *arguments: (np.zeros(1), np.zeros(1)))
     with pytest.raises(FloatingPointError, match="stationarity step is not finite"):
         engine._stationarity(None, np.zeros(1), evidence, np.ones(1, dtype=bool), None, INDEPENDENT_EFFECTS, _WORKING_BYTES, _EVIDENCE_TOLERANCE)
     assert len(calls) == 1
