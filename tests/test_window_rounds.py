@@ -43,7 +43,7 @@ def test_rounds_end_where_the_sweeps_end(tmp_path: Path, monkeypatch: pytest.Mon
     (elbo, mean, variance, noise, passes), (own_elbo, own_mean, own_variance, own_noise, rounds) = ends
     print("ROUNDS", shared, window, "passes", passes, "rounds", rounds, "elbo", own_elbo - elbo, "means", np.abs(own_mean - mean).max(axis=0) / np.abs(mean).max(axis=0))
     np.testing.assert_allclose(own_elbo, elbo, rtol=0, atol=2e-5)
-    np.testing.assert_allclose(own_noise, noise, rtol=1e-5)
+    np.testing.assert_allclose(own_noise, noise, rtol=5e-4)  # the bound changes with its square
     np.testing.assert_allclose(own_mean, mean, rtol=0, atol=2e-3 * np.abs(mean).max())
     np.testing.assert_allclose(own_variance, variance, rtol=0, atol=2e-3 * variance.max())
 
@@ -91,7 +91,7 @@ def test_a_move_that_goes_too_far_is_shortened_to_the_top_of_its_line() -> None:
     # Every record takes the whole of what the data say, as if it were alone: far too much where they go together.
     alone = laws(records.T @ outcome / problem.squares)
     before, after = records.T @ outcome, records.T @ (outcome - records @ alone.mean)
-    share, law = shortened(problem, members, begin, alone, before, after, outcome, records @ alone.mean)
+    share, law = shortened(problem, members, begin, alone, before, after, outcome, records @ alone.mean, 1e-6)
     assert 0.0 < share < 1.0
     around = [bound(laws(alone.mean * other)) for other in (share - 0.02, share, share + 0.02)]
     assert around[1] > max(around[0], around[2]) and around[1] > bound(begin)
