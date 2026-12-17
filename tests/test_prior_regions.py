@@ -24,7 +24,9 @@ def test_a_sampled_record_has_the_prior_it_has_among_all():
     )
     chosen, coefficients = np.sort(rng.choice(400, 90, replace=False)), rng.normal(size=prior.coefficient_size)
     part = Whole(prior, rows, np.ones(400)).part(rows[chosen])
-    assert np.array_equal(log_scale(part, coefficients), log_scale(prior, coefficients)[chosen])
+    assert np.array_equal(part.scale_design, prior.scale_design[chosen]) and np.array_equal(part.log_variance_offset, prior.log_variance_offset[chosen])
+    # The product's last digits go by its number of rows.
+    np.testing.assert_allclose(log_scale(part, coefficients), log_scale(prior, coefficients)[chosen], rtol=0.0, atol=1e-12)
     assert np.array_equal(part.class_index, prior.class_index[chosen])
     assert np.array_equal(np.sort(np.concatenate(part.class_rows)), np.arange(90))
 
