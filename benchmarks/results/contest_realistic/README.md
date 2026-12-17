@@ -38,7 +38,7 @@ traits have both numbers as published, on a whole chromosome, so that every tool
   tools had been read, because their `r2` ran from 0.002 to 0.26 between seeds, and before any fit of SV-PGS. They have a table of their own; the bar keeps the twelve seeds planned first.
   The last twelve are drawn only if the first twelve leave the row undecided: if the 95% interval of SV-PGS less the tool with the highest mean contains zero (added at 13:15, before any
   fit of SV-PGS was read). That is a second look at the data, so the interval over all 24 is a little too narrow.
-- **Computer:** all fits of one trait on one type of processor, 16 cores, at most 12 hours. Logistic ridge regression gets 32 cores, because it didn't end within two hours on 16; its seconds say so.
+- **Computer:** all fits of one trait on one type of processor, 16 cores, at most 12 hours. Logistic ridge regression gets 32 cores, because it didn't end within two hours on 16, and since 14:30 on 17 December, before any of its fits had ended, whichever type of processor is free: its accuracy counts like the others', its seconds are compared with nobody's.
 - **Measures:** as in `contest_sizes`. A failed fit counts as 0 for every tool. A fit stopped at the limit is counted by itself, and if there is one, every comparison is shown twice: with it
   as 0, and without its trait for all tools.
 
