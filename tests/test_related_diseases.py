@@ -96,5 +96,10 @@ def test_relations_of_badly_measured_diseases_are_found_by_their_pattern() -> No
     alike = np.equal.outer(family[rare], family[common])
     assert known[np.ix_(rare, common)][alike].mean() > 0.35
     assert np.sqrt(np.mean((known - truth)[np.ix_(rare, common)] ** 2)) < 0.15
+    # One pair alone is no pattern, and is found all the same.
+    single = np.eye(50)
+    single[45, 46] = single[46, 45] = 0.7
+    alone = related_diseases.correlations(related_diseases.Pairs(np.eye(50), single + rng.standard_normal((50, 50)) * error, 1.0 / error**2))
+    assert alone[45, 46] > 0.5
     nothing = related_diseases.correlations(related_diseases.Pairs(np.eye(50), np.eye(50) + rng.standard_normal((50, 50)) * error, 1.0 / error**2))
     assert np.abs(nothing - np.eye(50)).max() < 0.05

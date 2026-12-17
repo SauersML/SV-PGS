@@ -48,9 +48,10 @@ with no point mass at zero.
   conditional mean of its genotype (``imputation_reliability``), with
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
-  To it a fit adds a slope times log Var(G_j), one number learned before
-  anything else of the prior (``fit_slope``): 0 is one variance per allele, -1
-  one per standardized genotype.
+  To it a fit adds two numbers, each learned before anything else of the
+  prior (``fit_shift``): the slope over log Var(G_j), where 0 is one variance
+  per allele and -1 one per standardized genotype, and the structural
+  variants' own log variance.
 - d_j is the annotation row centred within its class; theta splits into
   groups, each with a penalty matrix and a learned weight.
 
@@ -109,7 +110,7 @@ import weakref
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from types import ModuleType
-from typing import Callable, Generator, Iterator, Sequence
+from typing import Callable, Generator, Iterator, Protocol, Sequence
 
 import math
 import time
@@ -126,7 +127,7 @@ from sv_pgs import engine_kernels, memory_broker
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.condensed_records import condense
-from sv_pgs.host_kernels import _block_side, product as dense_product, row_kernel
+from sv_pgs.host_kernels import _block_side, _launch_blas, row_kernel, workers_for
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, piece_rows, to_host
 from sv_pgs.phase_timer import part, timing
 from sv_pgs.progress import log
@@ -1426,6 +1427,42 @@ def _add_products(left, right, out, symmetric):
             into[j] += q * a[j] + r * b[j] + s * c[j] + t * d[j] + u * e[j] + v * f[j] + w * g[j] + x * h[j]
 
 
+@compiled(error_model="numpy", fastmath={"contract"})
+def _add_band(weight, rows, band, out):
+    """The ``band``-th ``_ROWS_TOGETHER`` rows of ``_weighted_squares``."""
+    first = _ROWS_TOGETHER * band
+    last = min(rows.shape[1], first + _ROWS_TOGETHER)
+    whole = rows.shape[0] - rows.shape[0] % _ROWS_TOGETHER
+    for start in range(0, whole, _ROWS_TOGETHER):
+        a, b, c, d, e, f, g, h = rows[start : start + _ROWS_TOGETHER]
+        for i in range(first, last):
+            q, r, s, t = weight[start] * a[i], weight[start + 1] * b[i], weight[start + 2] * c[i], weight[start + 3] * d[i]
+            u, v, w, x = weight[start + 4] * e[i], weight[start + 5] * f[i], weight[start + 6] * g[i], weight[start + 7] * h[i]
+            into = out[i]
+            for j in range(i + 1):
+                into[j] += q * a[j] + r * b[j] + s * c[j] + t * d[j] + u * e[j] + v * f[j] + w * g[j] + x * h[j]
+    for row in range(whole, rows.shape[0]):
+        one = rows[row]
+        for i in range(first, last):
+            into, factor = out[i], weight[row] * one[i]
+            for j in range(i + 1):
+                into[j] += factor * one[j]
+
+
+@compiled(parallel=True, error_model="numpy")
+def _weighted_squares(weight, rows):
+    """rows' diag(weight) rows, its lower triangle. A task has bands of the result and no sum of its own: one from the top and one from the
+    bottom, so all have the same work."""
+    nodes = rows.shape[1]
+    out = np.zeros((nodes, nodes))
+    bands = (nodes + _ROWS_TOGETHER - 1) // _ROWS_TOGETHER
+    for task in numba.prange((bands + 1) // 2):
+        _add_band(weight, rows, task, out)
+        if bands - 1 - task > task:
+            _add_band(weight, rows, bands - 1 - task, out)
+    return out
+
+
 @compiled(parallel=True, error_model="numpy")
 def _objective_sums(position, log_density, density, grid, rows, log_scales, precision, shift, design, hessian_too):
     """Over the records ``rows`` of class ``position``, with D = r - pi and G = r (d1 - mean d1) a record's rows over the nodes, S its design
@@ -1592,20 +1629,19 @@ def _held_rows_objective(prior: ScaleMixturePrior, coefficients: F64Array, cavit
     for class_position, class_rows in enumerate(prior.class_rows):
         mass, span = density[class_position], slice(class_position * grid_size, (class_position + 1) * grid_size)
         gradient[span] = -class_rows.shape[0] * mass
-        hessian[span, span] = class_rows.shape[0] * (np.outer(mass, mass) - np.diag(mass))
+        if hessian_too:
+            hessian[span, span] = class_rows.shape[0] * (np.outer(mass, mass) - np.diag(mass))
     records, few_cavity, weights = _condensed(prior, coefficients, cavity)
     for class_position, rows, terms in _class_terms(records, coefficients, few_cavity, working_bytes):
         weight, span = weights[rows], slice(class_position * grid_size, (class_position + 1) * grid_size)
         value += float(weight @ terms.log_normalizer)
         magnitude += float(np.abs(weight) @ np.abs(terms.log_normalizer))
         rounding += float(np.abs(weight) @ terms.rounding)
-        weighted = weight[:, None] * terms.responsibility
-        summed = weighted.sum(axis=0)
+        summed = np.einsum("i,ij->j", weight, terms.responsibility)
         gradient[span] += summed
         if hessian_too:
-            hessian[span, span] += np.diag(summed) - weighted.T @ terms.responsibility
-    if not hessian_too:
-        hessian[:] = 0.0
+            lower = row_kernel(_weighted_squares, terms.responsibility.size, weight, terms.responsibility)
+            hessian[span, span] += np.diag(summed) - lower - np.tril(lower, -1).T
     return _Objective(
         value=value, gradient=gradient, hessian=hessian, magnitude=magnitude, rounding=rounding + max(weights.shape[0] - 1, 0) * _EPSILON * magnitude,
     )
@@ -1923,9 +1959,17 @@ def _maximize_coefficients(
             ascent = _ascent_direction(-hessian, gradient, spectrum)
 
 
-CavityMoves = Callable[[F64Array], Iterator[tuple[slice | I64Array, F64Array, F64Array]]]
-"""T (r x s) -> for one tile of variants after the other its rows and what its means and variances change by at fixed cavities along
-the directions E T: (m_x E T, v_x E T), rows x s each. The directions of all variants at once would be the largest arrays of a fit."""
+class CavityMoves(Protocol):
+    """What the variants' means and variances change by at fixed cavities along r directions E of the coefficients: Y = m_x E and W = v_x E. Held for all variants they would be the
+    largest arrays of a fit, so what is wanted of them is formed in one pass over the variants."""
+
+    def sums(self, weight: F64Array, by_mean: F64Array, by_variance: F64Array) -> tuple[F64Array, F64Array]:
+        """Y' diag(weight) Y (r x r), and Y' by_mean + W' by_variance (r)."""
+
+    def columns(self, combinations: F64Array, weight: F64Array, out: F64Array) -> None:
+        """diag(weight) Y T for the ``combinations`` T (r x s), into the leading s columns of ``out``."""
+
+
 CavityCurvature = Callable[[CavityMoves, int, float], tuple[F64Array, float]]
 """(those changes, r, e) -> E'(B - A)E (r x r) and the relative error of its solve, e or less where float64 has that: what the cavities' response to the prior adds to the fixed-cavity
 curvature (``band_solve.mean_field_curvature``)."""
@@ -2101,11 +2145,9 @@ def curvature_correction(
         started = time.perf_counter()
         # Two numbers per variant and node, formed when the solve first asks and gone with it: they take a hundredth of its time, and kept
         # with every correction that a fit holds they were most of its memory.
-        derivatives = functools.cache(lambda: _variant_derivatives(prior, coefficients, cavity, working_bytes))
-        part, reached = curvature(
-            lambda combinations: derivatives().moves(prior, directions, working_bytes, combinations), directions.shape[1], relative_tolerance,
-        )
-        total = directions.T @ fixed @ directions + part
+        moves = _DensityMoves(lambda: _variant_derivatives(prior, coefficients, cavity, working_bytes), prior, directions)
+        response, reached = curvature(moves, directions.shape[1], relative_tolerance)
+        total = directions.T @ fixed @ directions + response
         log(
             f"eb curvature: {directions.shape[1]} directions over {prior.variant_count} variants, {prior.class_count} classes x "
             f"{prior.grid_size} nodes; {time.perf_counter() - started:.1f} s to {reached:.2g} of {relative_tolerance:.2g} asked"
@@ -2132,19 +2174,103 @@ class _VariantDerivatives:
     mean_by_log_scale: F64Array
     second_by_log_scale: F64Array
 
-    def moves(self, prior: ScaleMixturePrior, directions_z: F64Array, working_bytes: int, combinations: F64Array) -> Iterator[tuple[slice | I64Array, F64Array, F64Array]]:
-        """``CavityMoves`` for the directions (C K + L) x r in z. A variance changes by the second moment's change less 2 m times the mean's."""
-        directions = directions_z @ combinations
-        density = directions[: prior.density_size].reshape(prior.class_count, prior.grid_size, -1)
-        for position, class_rows in enumerate(prior.class_rows):
-            for piece in _row_chunks(class_rows, directions.shape[1], working_bytes):
-                rows = _contiguous_rows(piece)
-                means, seconds = (dense_product(values[rows], density[position]) for values in (self.mean_by_density, self.second_by_density))
-                if prior.scale_size:
-                    scales = prior.scale_design[rows] @ directions[prior.density_size :]
-                    means += self.mean_by_log_scale[rows, None] * scales
-                    seconds += self.second_by_log_scale[rows, None] * scales
-                yield rows, means, seconds - 2.0 * self.mean[rows, None] * means
+
+class _DensityMoves:
+    """``CavityMoves`` along the directions ``along`` (C K + L) x r in z. A variance changes by the second moment's change less 2 m times the mean's."""
+
+    def __init__(self, derivatives: Callable[[], _VariantDerivatives], prior: ScaleMixturePrior, along: F64Array) -> None:
+        self._derivatives, self._prior, self._along = functools.cache(derivatives), prior, along
+
+    def _classes(self, directions: F64Array) -> Iterator[tuple[I64Array, F64Array, F64Array]]:
+        """Each class's rows and the directions' part on its own nodes, and that on the scale coefficients."""
+        prior = self._prior
+        nodes = directions[: prior.density_size].reshape(prior.class_count, prior.grid_size, -1)
+        for rows, density in zip(prior.class_rows, nodes):
+            if rows.size:
+                yield rows, np.ascontiguousarray(density), np.ascontiguousarray(directions[prior.density_size :])
+
+    @part("moves")
+    def sums(self, weight: F64Array, by_mean: F64Array, by_variance: F64Array) -> tuple[F64Array, F64Array]:
+        held, count = self._derivatives(), self._along.shape[1]
+        square, pull = np.zeros((count, count)), np.zeros(count)
+        design, span = np.ascontiguousarray(self._prior.scale_design), _block_side()
+        for rows, density, scale in self._classes(self._along):
+            # Each task has a sum of its own: no more of them than are together as large as the derivatives.
+            tasks = min(max(rows.size * density.shape[0] // max(count * count, 1), 1), -(-rows.size // span))
+            squares, pulls = np.empty((tasks, count, count)), np.empty((tasks, count))
+            with workers_for(rows.size * count * (density.shape[0] + count)):
+                _launch_blas(
+                    _moved_sums, rows, held.mean_by_density, held.second_by_density, held.mean_by_log_scale, held.second_by_log_scale, held.mean, design, density, scale,
+                    weight, by_mean, by_variance, span, squares, pulls,
+                )
+            square += squares.sum(axis=0)
+            pull += pulls.sum(axis=0)
+        return square, pull
+
+    @part("moves")
+    def columns(self, combinations: F64Array, weight: F64Array, out: F64Array) -> None:
+        if not combinations.shape[1]:  # BLAS takes no operand without columns
+            return
+        held, design, span = self._derivatives(), np.ascontiguousarray(self._prior.scale_design), _block_side()
+        for rows, density, scale in self._classes(self._along @ combinations):
+            with workers_for(rows.size * density.size):
+                _launch_blas(_moved_columns, rows, held.mean_by_density, held.mean_by_log_scale, design, density, scale, weight, span, out)
+
+
+@compiled(nogil=True)
+def _moved(rows, by_density, by_log_scale, design, density, scale, nodes, records, along, out):
+    """out = the change of a moment of the variants ``rows`` along each direction; ``nodes``, ``records`` and ``along`` are room for it."""
+    for i in range(rows.shape[0]):
+        for k in range(density.shape[0]):
+            nodes[i, k] = by_density[rows[i], k]
+    np.dot(nodes, density, out)
+    if scale.shape[0]:
+        for i in range(rows.shape[0]):
+            for k in range(scale.shape[0]):
+                records[i, k] = design[rows[i], k]
+        np.dot(records, scale, along)
+        for i in range(rows.shape[0]):
+            for s in range(scale.shape[1]):
+                out[i, s] += by_log_scale[rows[i]] * along[i, s]
+
+
+@compiled(parallel=True, nogil=True)
+def _moved_sums(
+    rows, mean_by_density, second_by_density, mean_by_log_scale, second_by_log_scale, mean, design, density, scale, weight, by_mean, by_variance, span, squares, pulls,
+):
+    """For each task's variants Y' diag(weight) Y, and Y' by_mean + W' by_variance."""
+    (nodes, count), width, tasks = density.shape, scale.shape[0], squares.shape[0]
+    for task in numba.prange(tasks):
+        squares[task] = 0.0
+        pulls[task] = 0.0
+        room, records, along = np.empty((span, nodes)), np.empty((span, width)), np.empty((span, count))
+        means, seconds, square = np.empty((span, count)), np.empty((span, count)), np.empty((count, count))
+        for start in range(rows.shape[0] * task // tasks, rows.shape[0] * (task + 1) // tasks, span):
+            own = rows[start : min(start + span, rows.shape[0] * (task + 1) // tasks)]
+            size = own.shape[0]
+            _moved(own, mean_by_density, mean_by_log_scale, design, density, scale, room[:size], records[:size], along[:size], means[:size])
+            _moved(own, second_by_density, second_by_log_scale, design, density, scale, room[:size], records[:size], along[:size], seconds[:size])
+            for i in range(size):
+                row = own[i]
+                for s in range(count):
+                    pulls[task, s] += by_mean[row] * means[i, s] + by_variance[row] * (seconds[i, s] - 2.0 * mean[row] * means[i, s])
+                    seconds[i, s] = weight[row] * means[i, s]
+            np.dot(means[:size].T, seconds[:size], square)
+            squares[task] += square
+
+
+@compiled(parallel=True, nogil=True)
+def _moved_columns(rows, mean_by_density, mean_by_log_scale, design, density, scale, weight, span, out):
+    """The leading columns of ``out`` = diag(weight) Y at the variants ``rows``."""
+    (nodes, count), width = density.shape, scale.shape[0]
+    for task in numba.prange(-(-rows.shape[0] // span)):
+        own = rows[np.int64(task) * span : min((np.int64(task) + 1) * span, rows.shape[0])]
+        size = own.shape[0]
+        means = np.empty((size, count))
+        _moved(own, mean_by_density, mean_by_log_scale, design, density, scale, np.empty((size, nodes)), np.empty((size, width)), np.empty((size, count)), means)
+        for i in range(size):
+            for s in range(count):
+                out[own[i], s] = weight[own[i]] * means[i, s]
 
 
 def _contiguous_rows(rows: I64Array) -> slice | I64Array:
@@ -3859,6 +3985,22 @@ def _edge_evidence(
     return (allowed, evidence) if isinstance(evidence, _Evidence) else evidence
 
 
+def _weight_trial(
+    position: int, base: float, evidence: Callable[[], tuple[F64Array, _Evidence] | float | None]
+) -> tuple[F64Array, _Evidence] | float | None:
+    """``evidence``, V at one weight moved to or from its edge, with a line in the log: a search has two for each weight, and each can take
+    minutes. ``gain`` is V less ``base``, the V it has to pass; none where no start has a value."""
+    began, left = time.perf_counter(), _PASSES_LEFT.get()
+    before = 0 if left is None else left[0]
+    trial = evidence()
+    value = trial[1].value if isinstance(trial, tuple) else trial
+    timing(
+        "weight_trial", time.perf_counter() - began, weight=position, passes=0 if left is None else before - left[0],
+        gain="none" if value is None else f"{value - base:.4g}",
+    )
+    return trial
+
+
 def _maximize_evidence(
     prior: ScaleMixturePrior,
     start_weights: F64Array,
@@ -3928,7 +4070,9 @@ def _maximize_evidence(
                 # The outer loop measured this block's move to its edge at its own fixed point and it lost.
                 continue
             trial_infinite = infinite | {position}
-            trial = _edge_evidence(prior, weights, trial_infinite, coefficients, cavity, correction, working_bytes, tolerance)
+            trial = _weight_trial(position, current_value, functools.partial(
+                _edge_evidence, prior, weights, trial_infinite, coefficients, cavity, correction, working_bytes, tolerance,
+            ))
             if trial is not None and trial[1].value > current_value + tolerance and (best_edge is None or trial[1].value > best_edge[1][1].value):
                 best_edge = (trial_infinite, trial)
         if best_edge is not None:
@@ -3954,10 +4098,10 @@ def _maximize_evidence(
                 trial_infinite = infinite - {position}
                 trial_weights = weights.copy()
                 trial_weights[position] = 0.5 * (lower[position] + upper[position])
-                trial = _edge_evidence(
-                    prior, trial_weights, trial_infinite, coefficients, cavity, correction, working_bytes, tolerance,
+                trial = _weight_trial(position, current_value, functools.partial(
+                    _edge_evidence, prior, trial_weights, trial_infinite, coefficients, cavity, correction, working_bytes, tolerance,
                     screen=current_value + tolerance,
-                )
+                ))
                 if trial is None:
                     continue
                 answered.add(position)
@@ -5086,44 +5230,49 @@ def _places(
     )
 
 
-FREQUENCY_SLOPE = (-0.38, 0.5)
-"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype). The
-mean is the average over 25 traits of Schoech et al. 2019 (Nat Commun 10:790). Their spread between traits, .08, would rule out what the
-people themselves can show: the width leaves both conventions, 0 (one variance per allele) and -1 (one per standardized genotype), within 1.3
-standard deviations, so it decides only where the data say little."""
+FREQUENCY_SLOPE = (-0.5, 0.15)
+"""The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype). Published
+means are -0.38 over 25 traits (Schoech et al. 2019, Nat Commun 10:790) and -0.58 over 44 (Zeng et al. 2021, Nat Commun 12:1164), with .08
+between traits, and none of these traits lies near 0: the width holds the methods' difference and the traits'."""
+STRUCTURAL_SPREAD = 1.5
+"""The standard deviation of the Gaussian prior, centred on 0, of the log ratio of a structural variant's prior effect variance to another
+record's. Published ratios lie at 9 in the median of 105 traits and from 6.6 to 61.5 in the 31 where they are significant (Nguyen et al.
+2026, a preprint), so 1.5 and up to 2.7 standard deviations from 0; centred on them, traits in which structural variants are nothing special lose accuracy."""
 
 
-def fit_slope(prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float) -> list[float]:
-    """Each model's slope of the log prior variance along the one annotation of the one-class ``prior``, over ``FREQUENCY_SLOPE``'s mean, which the
-    prior's offsets carry: the maximum of the evidence of one variance for every effect and the slope's own prior.
+def fit_shift(
+    prior: ScaleMixturePrior, mean_variances: Sequence[float], fixed_points: FixedPoints, working_bytes: int, tolerance: float, spread: float
+) -> list[float]:
+    """Each model's coefficient of the log prior variance on the one annotation of the one-class ``prior``: the maximum of the evidence of one
+    variance for every effect and the coefficient's own prior, N(0, ``spread``^2).
 
-    The place is found first, at the mean (``fit_place``). The slope is then searched along the line on which the effects' summed variance
+    The place is found first, at 0 (``fit_place``). The coefficient is then searched along the line on which the effects' summed variance
     e^place sum_j u_j stays: the data say how large that sum is apart from how it is shared out, so the place is not searched again
-    for each slope. With d_j the annotation, d place / d slope = -sum_j u_j d_j / sum_j u_j there. As with the place, it is the maximum
-    next to the start, and another one is not looked for."""
+    for each coefficient. With d_j the annotation, d place / d coefficient = -sum_j u_j d_j / sum_j u_j there. As with the place, it is the
+    maximum next to the start, and another one is not looked for."""
     places = [found.place for found in _places(prior, mean_variances, fixed_points, working_bytes, tolerance)]
-    lattice, move, annotation, spread = prior.log_variance_grid, _place_moves(prior), prior.scale_design[:, 0], FREQUENCY_SLOPE[1]
+    lattice, move, annotation = prior.log_variance_grid, _place_moves(prior), prior.scale_design[:, 0]
     total = float(_log_sum_exp(prior.log_variance_offset, axis=0))
 
-    def shared_out(model: int, slope: float) -> tuple[float, float]:
-        """The place at ``slope`` on the line, and its derivative: none where the line leaves the lattice, whose end the place then keeps."""
-        log_variances = prior.log_variance_offset + slope * annotation
+    def shared_out(model: int, shift: float) -> tuple[float, float]:
+        """The place at ``shift`` on the line, and its derivative: none where the line leaves the lattice, whose end the place then keeps."""
+        log_variances = prior.log_variance_offset + shift * annotation
         summed = float(_log_sum_exp(log_variances, axis=0))
         place = places[model] + (total - summed)
         held = float(np.clip(place, lattice[0], lattice[-1]))
         return held, -float(np.exp(log_variances - summed) @ annotation) if held == place else 0.0
 
-    def trial(model: int, slope: float) -> MixtureHyperparameters:
-        started = log_normal_hyperparameters(prior, shared_out(model, slope)[0], float(lattice[1] - lattice[0]))
-        started.coefficients[-1] = slope
+    def trial(model: int, shift: float) -> MixtureHyperparameters:
+        started = log_normal_hyperparameters(prior, shared_out(model, shift)[0], float(lattice[1] - lattice[0]))
+        started.coefficients[-1] = shift
         return started
 
-    def gain(model: int, slope: float, gradient: F64Array) -> tuple[float, float]:
-        along = float(gradient[-1]) + shared_out(model, slope)[1] * float(gradient @ move)
-        return -0.5 * (slope / spread) ** 2, along - slope / spread**2
+    def gain(model: int, shift: float, gradient: F64Array) -> tuple[float, float]:
+        along = float(gradient[-1]) + shared_out(model, shift)[1] * float(gradient @ move)
+        return -0.5 * (shift / spread) ** 2, along - shift / spread**2
 
     searches = [_uphill(0.0, -np.inf, np.inf, spread, tolerance) for _place in places]
-    return [found.place for found in _highest(prior, searches, trial, gain, fixed_points, working_bytes, "slope")]
+    return [found.place for found in _highest(prior, searches, trial, gain, fixed_points, working_bytes, "shift")]
 
 
 @_step_scoped
@@ -5884,23 +6033,23 @@ def fit_hyperparameters(
                                 )
                                 pending[model] = None
                                 continue
-                        # The remaining gain to any certifiable point along the step: the most any fraction up to this
-                        # one reaches (``segment_reach``: the quadratic through the state's slope and this fraction's
-                        # gain peaks before it where the gain fell, and a measured fall never certifies by itself), its
-                        # resolution, the polish's tail, and the step's own stationarity gain and evidence error (the
-                        # whole-trial certificate's terms).
+                        # The remaining gain along the step: the most any fraction up to this one reaches
+                        # (``segment_reach``: the quadratic through the state's slope and this fraction's gain peaks before it
+                        # where the gain fell, and a measured fall never certifies by itself) or what the plan promises beyond,
+                        # which nothing has measured, with the fraction's resolution, the polish's tail, and the step's own
+                        # stationarity gain and evidence error (the whole-trial certificate's terms).
                         fraction_remaining = (
-                            max(segment_reach(model, entry.step.hyperparameters.coefficients - hyperparameters[model].coefficients, entry.fraction, gain), 0.0)
+                            max(segment_reach(model, entry.step.hyperparameters.coefficients - hyperparameters[model].coefficients, entry.fraction, gain), entry.predicted, 0.0)
                             + unjudged[model] + resolution + state.tail + entry.step.evidence_error + entry.step.stationarity_gain
                         )
                         # (Not from a blended halving: its trial is off the segment at rho-hat that this bound reads.)
                         if state.polished and whole_uncertifiable[model] and not entry.blended and fraction_remaining <= tolerance:
                             # The whole step's end has no certified value (on gene 1 [real] it lies along the width
-                            # -> 0 ray where the curvature has saturated), so the model's prediction beyond this
-                            # fraction is void and its remainder cannot be measured; the fraction's own certified
-                            # gain bound is the remaining gain to any certifiable point along the step, and the fit
-                            # certifies where it is within the tolerance and the fraction's trial moves q's mean within
-                            # the certificate's budget.
+                            # -> 0 ray where the curvature has saturated), so the plan's remainder cannot be measured. The
+                            # fit certifies where the plan promises nothing there either, this fraction reaches nothing, and
+                            # its trial moves q's mean within the certificate's budget. A promise beyond stays open: from a
+                            # place without effects, where V is flat, a plan promised 88 nats, half its step gained nothing,
+                            # and a fit certified there missed a record that explains a fifth of the trait.
                             current = points[model]
                             moves = np.atleast_1d(np.asarray(current.precision_norm(trial_point.mean - current.mean), dtype=np.float64))
                             allowed = np.full(moves.shape[0], 2.0 * tolerance)

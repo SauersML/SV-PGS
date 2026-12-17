@@ -108,3 +108,20 @@ def test_every_look_has_new_studies_and_the_strong_ones_come_first():
         assert len(level.studies) == compare.LOOKS and len(every) == len(set(every))
     first, second, third, fourth = compare.LEVELS["seconds"].studies
     assert sum(setting == compare.STRONG for setting, _ in first + second) == 48 and not any(setting == compare.STRONG for setting, _ in third + fourth)
+
+
+def test_slower_is_said_and_makes_nothing_worse():
+    of = studies(12)
+    version = held(base={study: [fit(0.4)] for study in of}, new={study: [fit(0.4, seconds=6.5 + 0.1 * study[1])] for study in of})
+    found = compare.pairs(version, "base", "new", of)
+    assert compare.answer(found, 0.02, False) == ("no worse", {"r2": "no worse", "lost": "no worse", "seconds": "slower"})
+    assert compare.answer(compare.pairs(version, "new", "base", of), 0.02, False)[1]["seconds"] == "no slower"
+
+
+def test_the_step_is_where_the_level_changes():
+    assert compare.step([0.5, 0.49, 0.51, 0.3, 0.31, 0.29]) == 3
+    assert compare.step([5.0, 9.0]) == 1
+    of = studies(3)
+    version = held(**{commit: {study: [fit(r2, seconds=seconds)] for study in of} for commit, r2, seconds in (("a", 0.5, 5.0), ("b", 0.5, 9.0), ("c", 0.2, 9.0))})
+    trees = dict.fromkeys("abc", "")
+    assert "from b to c" in compare.blamed(version, trees, of, False) and "from a to b" in compare.blamed(version, trees, of, True)
