@@ -290,8 +290,8 @@ def correlations(seen: Pairs, most: int = 20, rounds: int = 600) -> np.ndarray:
     """The correlations of the diseases' true effects [diseases, diseases], from what finished scores say about each pair.
 
     For a rare disease a single pair is measured badly, but its relation to a hundred others has a pattern. So every disease gets a few numbers l ~ N(middle, spread), at most ``most``, and a
-    pair's correlation is l_d'l_e and a small rest. Their posterior by mean fields, with the middle, the spread and the size of the rest learned from all pairs: what the data
-    don't show has a spread of 0."""
+    pair's correlation is l_d'l_e. A few pairs are related beyond that pattern: their rest is N(0, ``square``), and that of the others 0. The posterior is by mean fields, with the middle, the spread, how
+    many pairs have a rest and how large it is learned from all pairs: what the data don't show has a spread of 0."""
     own, count = np.diag(seen.covariance), len(seen.covariance)
     precision = seen.information[:, None] * own[None, :]
     measured = precision * (seen.met / own[:, None]).T
@@ -302,21 +302,25 @@ def correlations(seen: Pairs, most: int = 20, rounds: int = 600) -> np.ndarray:
     signal = max(float(np.mean((measured**2 - 1.0 / precision)[apart])), 1e-4)
     values, vectors = np.linalg.eigh(measured * signal / (signal + 1.0 / precision))
     mean, cover = vectors[:, -few:] * np.sqrt(np.maximum(values[-few:], 1e-4)), np.repeat(0.01 * np.eye(few)[None], count, axis=0)
-    rest = 1e-3
+    beyond, often, square = np.zeros_like(measured), 1.0 / count, 0.25
     for _round in range(rounds):
         middle = mean.mean(axis=0)
         spread = ((mean - middle).T @ (mean - middle) + cover.sum(axis=0) + 1e-3 * np.eye(few)) / (count + 1)
         inner = np.linalg.inv(spread)
-        weight = np.where(apart, 1.0 / (1.0 / precision + rest), 0.0)
+        weight = np.where(apart, precision, 0.0)
         for disease in range(count):
             cover[disease] = np.linalg.inv(inner + (mean * weight[disease][:, None]).T @ mean + np.einsum("e,eab->ab", weight[disease], cover))
-            mean[disease] = cover[disease] @ (inner @ middle + (weight[disease] * measured[disease]) @ mean)
+            mean[disease] = cover[disease] @ (inner @ middle + (weight[disease] * (measured - beyond)[disease]) @ mean)
         given = mean @ mean.T
         doubt = np.einsum("da,eab,db->de", mean, cover, mean)
-        square = (measured - given) ** 2 + doubt + doubt.T + np.einsum("dab,eab->de", cover, cover)
-        passed = rest * precision / (1.0 + rest * precision)
-        rest = max(float(np.mean((passed**2 * square + rest * (1.0 - passed))[apart])), 1e-8)
-    return np.where(apart, np.clip(given + passed * (measured - given), -0.99, 0.99), 1.0)
+        exact = 1.0 / (1.0 / precision + doubt + doubt.T + np.einsum("dab,eab->de", cover, cover))
+        left, passed = measured - given, square * exact / (1.0 + square * exact)
+        odds = np.log(often / (1.0 - often)) + 0.5 * np.log1p(-passed) + 0.5 * exact * left**2 * passed
+        chance = np.where(apart, 1.0 / (1.0 + np.exp(-np.clip(odds, -500.0, 500.0))), 0.0)
+        beyond, found = chance * passed * left, chance.sum() / 2
+        square = (np.sum(chance * ((passed * left) ** 2 + passed / exact)) / 2 + 0.25) / (found + 1.0)
+        often = (found + 1.0) / (count * (count - 1) / 2 + count)
+    return np.where(apart, np.clip(given + beyond, -0.99, 0.99), 1.0)
 
 
 def rows_of(kinds: list[tuple[str, np.ndarray]], name: str, seed: int, arm: str, scores: np.ndarray, truth: np.ndarray, genetic: np.ndarray, commit: str) -> list[dict[str, object]]:

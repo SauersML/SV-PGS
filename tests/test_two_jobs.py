@@ -16,6 +16,8 @@ from all_of_us.mirror import PushIncomplete, push
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import ARM_DONE, COMPLETE_FILE, FINISHERS, OFFSETS, STEP_NAMES
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.fit_model import request_problem
+from sv_pgs.units import Unit
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import (  # noqa: F401 - before_the_fit and fitting are fixtures
     BUDGET,
@@ -59,7 +61,7 @@ class _Study:
 class _Job:
     def __init__(self, study: _Study, disk: Path, arms: tuple[str, ...], mirror: DirectoryRemote) -> None:
         recorder = _Recorder()
-        self.study, self.arms, self.mirror = study, arms, mirror
+        self.study, self.arms, self.mirror, self.first = study, arms, mirror, ()
         self.config = dataclasses.replace(study.config, run_directory=disk)
         self.bindings = _artifact_bindings(recorder, study.client)
         fit = self.bindings.fit
@@ -72,7 +74,8 @@ class _Job:
 
     def drive(self) -> bool:
         """The driver, and whether it finished the run."""
-        return "export" in run_pipeline(self.config, self.bindings, BUDGET, mirror=self.mirror, bases=[self.study.base], fit_arms=self.arms or None)
+        return "export" in run_pipeline(self.config, self.bindings, BUDGET, mirror=self.mirror, bases=[self.study.base], fit_arms=self.arms or None,
+                                        fit_first=self.first)
 
     def push(self) -> None:
         push(self.config.run_directory, self.mirror, [self.study.base], self.arms or None)
@@ -140,6 +143,45 @@ def test_the_later_job_finishes_the_run_with_one_job_s_tables(fitting, tmp_path:
         assert study.job(*arms).drive()
     assert study.events(SNV).count(f"fit_left-to-{SV}") == 1 and f"fit_left-to-{SNV}" not in study.events(SV)
     assert study.fits == {"": 2, SNV: 1, SV: 1}
+
+
+def test_the_first_disease_is_fitted_alone_and_a_later_job_keeps_it_and_fits_the_rest(study: _Study) -> None:
+    """The stand-in for the engine keeps each model where ``stage2_wiring.fit_models`` does, and counts the arms' models that it makes."""
+    assert study.job(mirror=DirectoryRemote(study.root / "other-mirror")).run()
+    expected, made = _finished_outputs(study.root / "disk1"), Counter()
+
+    def keeping(job: _Job) -> _Job:
+        whole = job.bindings.fit
+
+        def fit(request):
+            units = {name: Unit(request.restart_dir / "models" / str(model), {"problem": request_problem(request)}) for model, name in enumerate(request.model_names)}
+            for name, unit in units.items():
+                if unit.record() is None and name in (request.first_models or request.model_names):
+                    made[request.restart_dir.name, name] += 1
+                    with unit.make() as folder:
+                        (folder / "model").write_text(name)
+            return whole(request) if all(unit.record() is not None for unit in units.values()) else None
+
+        job.bindings = dataclasses.replace(job.bindings, fit=fit)
+        return job
+
+    unknown = study.job(SV)
+    unknown.first = ("gallstones",)
+    with pytest.raises(ValueError, match="gallstones.* are none of them"):
+        unknown.drive()
+    for arm in (*ARMS, SV):
+        job = keeping(study.job(arm))
+        job.first = ("atrial_fibrillation",)
+        assert not job.drive()
+        job.push()
+    first = {(arm, f"atrial_fibrillation/{fold}") for arm in ARMS for fold in ("fold0", "fold1", "all")}
+    assert set(made) == first and not study.finished() and not study.mirror.objects("score/") and not study.mirror.objects("fit/models/")
+
+    rest = keeping(study.job())
+    assert rest.run()
+    assert set(made.values()) == {1} and len(made) == 2 * len(first)
+    _assert_finished_outputs(rest.config.run_directory, expected)
+    assert not study.mirror.objects("restart/")
 
 
 @pytest.mark.parametrize("first", ARMS)
