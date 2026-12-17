@@ -11,6 +11,9 @@ An arm's restart folder is one with its copy: a restore puts it in place only wh
 the copy what the folder no longer holds. A disk without the folder, new or after a restore that was cut off, removes nothing,
 and a job pushes only the folders of the arms it fits.
 
+What a disk lacks of a finished step is no reason to remove it from the bucket. A finished step there is replaced only by a whole one,
+or by the parts of one that the driver makes again after it set that very copy aside; otherwise the push stops.
+
 Of a step's store that a later completed step's replaces, a restore makes only a link, where the bucket is mounted. Base mirrors
 (``Base``) of other runs, only ever read, may carry a run's steps before the fit. ``adopt`` brings in the parts of the run that
 fitted the other arm."""
@@ -40,7 +43,7 @@ from all_of_us.config import ARMS, REGIONS_DIRECTORY
 from all_of_us.effects import HANDOFF, arm_handoff
 from all_of_us.fit import RESTART_DIRECTORY
 from all_of_us.pipeline import FINISH_INPUTS
-from all_of_us.run import ARM_PARTS, COMPLETE_FILE, KEY_FILE, STEP_NAMES, held_key
+from all_of_us.run import ARM_PARTS, COMPLETE_FILE, KEY_FILE, STEP_NAMES, held_key, was_set_aside
 from all_of_us.score import BATCHES
 
 LOGGER = logging.getLogger(__name__)
@@ -502,14 +505,27 @@ def _mirrored_key(remote: Remote, step: str) -> str | None:
     return None if (key := remote.read(f"{step}/{KEY_FILE}")) is None else key.decode()
 
 
+def _refuse_to_replace(remote: Remote, place: Path) -> None:
+    """Stop where the mirror holds a finished step of another key than the one at ``place``, which the driver did not set aside here."""
+    if (record := remote.read(f"{place.name}/{COMPLETE_FILE}")) is None:
+        return
+    there, here = str(json.loads(record)["key"]), str(held_key(place))
+    if there != here and not was_set_aside(place, there):
+        raise RuntimeError(
+            f"the mirror holds a finished {place.name} of key {there[:16]}, which this disk never held; the one here is of key {here[:16]}. Nothing there "
+            "is removed, and the one here is not saved. To make the step again, move the finished one on the mirror away."
+        )
+
+
 def _under_key(remote: Remote, place: Path, held: dict[str, int]) -> dict[str, int]:
-    """``held``, what the mirror lists of the step at ``place``, where it is of this step's key. What was made under another goes, first
-    what says it is complete and then its key, and the mirror's copy begins again under this one."""
+    """``held``, what the mirror lists of the step at ``place``, where it is of this step's key. What was made under another goes
+    (``_refuse_to_replace``), first what says it is complete and then its key, and the mirror's copy begins again under this one."""
     complete, key_file, key = f"{place.name}/{COMPLETE_FILE}", f"{place.name}/{KEY_FILE}", held_key(place)
     if key is None:
         raise FileNotFoundError(f"{place} was set aside.")
     if _mirrored_key(remote, place.name) == key:
         return held
+    _refuse_to_replace(remote, place)
     remote.delete(sorted(held, key=lambda name: (name != complete, name != key_file)))
     remote.write(key_file, key.encode())
     return {key_file: len(key)}
@@ -518,8 +534,8 @@ def _under_key(remote: Remote, place: Path, held: dict[str, int]) -> dict[str, i
 def _push_step(remote: Remote, place: Path, bases: Sequence[Base]) -> Base | None:
     """Send a completed step, and then remove what it no longer needs; or, where a base holds it whole under the same COMPLETE_FILE,
     remove this mirror's own copy and return that base. A whole mirrored copy under the same key is the same step, made again from
-    the same inputs: it is kept, never removed to be sent again, so the mirror always holds one. A restore may have brought only the
-    step's record here, or a link to its store, so of a copy that is whole there only the batches go."""
+    the same inputs: it is kept, never removed to be sent again, so the mirror always holds one. A disk to which a restore brought only
+    the step's record, or a link to its store, has nothing to send."""
     name, content = place.name, (place / COMPLETE_FILE).read_bytes()  # before its files are listed: a step made again meanwhile is seen by its record
     entries = [path for path in sorted(place.rglob("*")) if path.relative_to(place).parts[0] != BATCHES]
     sizes = {path.relative_to(place).as_posix(): path.stat().st_size for path in entries if path.is_file() and path != place / COMPLETE_FILE}
@@ -528,18 +544,24 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Base]) -> Base | Non
         return record == content and all(held.get(f"{name}/{file}") == size for file, size in sizes.items())
 
     def released(held: Mapping[str, int]) -> list[str]:
-        return sorted(held.keys() - {f"{name}/{file}" for file in (*sizes, COMPLETE_FILE)})
+        """What the mirror's copy no longer needs: of a finished one only the batches, since the files here may be fewer than its own."""
+        if f"{name}/{COMPLETE_FILE}" in held:
+            return [file for file in held if file.startswith(f"{name}/{BATCHES}/")]
+        return sorted(held.keys() - {f"{name}/{file}" for file in sizes})
 
     held = remote.sizes(f"{name}/")
     if whole(remote.read(f"{name}/{COMPLETE_FILE}"), held):
-        remote.delete([file for file in held if file.startswith(f"{name}/{BATCHES}/")])
+        remote.delete(released(held))
         return None
     for base in bases if name in CARRIED else ():
         if whole(base.remote.read(f"{name}/{COMPLETE_FILE}"), base.remote.sizes(f"{name}/")):
             if held:
+                _refuse_to_replace(remote, place)
                 LOGGER.info("run mirror: %s is carried by the base %s; this mirror's own copy is removed", name, base.url)
             remote.delete(sorted(held, key=lambda other: other != f"{name}/{COMPLETE_FILE}"))
             return base
+    if not sizes or (place / STORE).is_symlink():
+        return None
     held = _under_key(remote, place, held)
     if f"{name}/{COMPLETE_FILE}" in held and all(f"{name}/{file}" in held for file in sizes):
         return None
@@ -551,12 +573,17 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Base]) -> Base | Non
 
 
 def _push_begun(remote: Remote, place: Path, push_units: Callable[[Path, str, Mapping[str, int]], None]) -> None:
-    """Send what a step that is not complete has finished, unless the mirror holds the step complete under the same key."""
-    held = _under_key(remote, place, remote.sizes(f"{place.name}/"))
-    if f"{place.name}/{COMPLETE_FILE}" in held:
-        return
+    """Send what a step that is not complete has finished, unless the mirror holds the step complete under the same key. One complete
+    there under another key stays at least until something here is finished."""
+    complete, held = f"{place.name}/{COMPLETE_FILE}", remote.sizes(f"{place.name}/")
     names = _relative((path for path in place.rglob("*") if path.is_file()), place) if place.name in CARRIED else ()
-    for record, files in _chromosomes(place.name, names).items():
+    chromosomes = _chromosomes(place.name, names)
+    if complete in held and not chromosomes and not places(place):
+        return
+    held = _under_key(remote, place, held)
+    if complete in held:
+        return
+    for record, files in chromosomes.items():
         _send(remote, held, place.name, place, files, record, (place / record).read_bytes())
     push_units(place, place.name, held)
 
