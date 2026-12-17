@@ -190,18 +190,18 @@ def test_the_first_solve_cannot_end_below_the_null_where_a_case_alone_carries_a_
 
 
 def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
-    """Three cases among 60 people that one variant nearly separates, under a wide prior."""
-    generator = np.random.default_rng(3)
-    genotype = generator.normal(size=(60, 1))
-    labels = (genotype[:, 0] >= np.sort(genotype[:, 0])[-3]).astype(float)
-    solve = _dense_step(genotype, 1e4, [])
+    """The three cases among 3,000 people and one other person carry a variant, under a wide prior. The first solve puts the carriers'
+    predictors near 750. There the likelihood has no curvature and only the weak prior holds the other one's slope, so the next lands near -1,750."""
+    labels, everybody = np.zeros(3_000), np.ones(3_000, dtype=bool)
+    labels[:3] = 1.0
+    solve = _dense_step((np.arange(3_000) < 4).astype(float)[:, None], 1e6, [])
 
     def objective(sites: BernoulliSites, state: GaussianStep) -> tuple[BernoulliSites, float]:
         proposal, correction, _pending = sites.updated(state.mean, state.variance)
         return proposal, state.value + sites.constant() + float(correction.sum())
 
     # From the likelihood's own curvature at the prevalence, which bounds nothing.
-    tangent = BernoulliSites.at(labels, np.ones(60, dtype=bool), np.full(60, logit(labels.mean())), np.zeros(60))
+    tangent = BernoulliSites.at(labels, everybody, np.full(3_000, logit(labels.mean())), np.zeros(3_000))
     sites, undamped = tangent, []
     for _ in range(20):
         sites, value = objective(sites, solve(sites))
@@ -213,7 +213,7 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     assert ascent.bound == pytest.approx(objective(sites, state)[1], abs=1e-9)
     assert ascent.bound >= max(undamped) - 1e-8
     # The fixed point is L's own: the sites rebuilt at q's moments are the sites q solves.
-    rebuilt = BernoulliSites.at(labels, np.ones(60, dtype=bool), state.mean, state.variance)
+    rebuilt = BernoulliSites.at(labels, everybody, state.mean, state.variance)
     np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-3, atol=1e-6)
 
 
