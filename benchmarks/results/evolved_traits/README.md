@@ -49,6 +49,12 @@ So one power is too simple for small variants at `middle` and `strong`: up to a 
 beyond it fast. SVs fall more steeply than small variants at `middle` (by .38, error .10) and at `strong` (by .47, error .21). That rests on 72 to
 187 causal SVs a strength; about their curvature it says nothing.
 
+**Part of this is built in.** A place's squared effect on a trait grows in proportion to what losing it costs. Where selection decides, the variance per allele
+then falls about as 1 / h. In people it falls more slowly: above a frequency of 5% the power is -.35 (.02) (Schoech et al. 2019), and by the classes of `shape.tsv`
+it is about -.9 to -1.2 here. So common variants have too small effects in these regions. In a further set, `root`, the squared effect grows with
+the square root of the cost, and nothing else differs from `middle`. If the simulation is right, its relation should then be close to
+(h + t)^-a with a near .5 and t near .012, which Schoech's paper has; only the first of these is put in. This was written before any of its regions existed.
+
 ### Predicted before it was measured
 
 `benchmarks/evolved_law.py`, at the tag `experiment/evolved_traits/9bb1103e`, calculates these numbers without the simulation, from the history, the

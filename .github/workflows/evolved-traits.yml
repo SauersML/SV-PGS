@@ -26,7 +26,7 @@ jobs:
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      max-parallel: 6 # the first six have the traits that decide, but for five
+      max-parallel: 5
       matrix:
         traits:
           - "strong_7:few middle_19:many"
@@ -92,8 +92,8 @@ jobs:
           NEW: ${{ inputs.new }}
         run: |
           here=$PWD
-          mkdir fits
           for commit in "$NEW" "$BASE"; do
+            mkdir -p "fits/$commit"
             git worktree add --detach "$RUNNER_TEMP/$commit" "$commit"
             cd "$RUNNER_TEMP/$commit"
             uv sync --locked
@@ -101,9 +101,14 @@ jobs:
               region=${one%%:*} names=()
               for trait in $(echo "${one#*:}" | tr + ' '); do names+=("${trait}_evolved"); done
               uv run --no-sync --with msprime python -m benchmarks.evolved_traits fit --genomes "$here/genomes" --plan main --strengths "${region%_*}" --seeds "${region#*_}" "$((${region#*_} + 1))" \
-                --traits "${names[@]}" --methods svpgs --workers 1 --threads 4 --out "$here/fits/$commit-$region.jsonl"
+                --traits "${names[@]}" --methods svpgs --workers 1 --threads 4 --keep "$here/fits/$commit" --out "$here/fits/$commit-$region.jsonl"
             done
             cd "$here"
+          done
+          # The dearest plans of each fit, and those that ran into the limit of passes.
+          for log in fits/*/*.log.gz; do
+            echo "$log: at the limit of passes $(zcat "$log" | grep -c 'of at most' || true)"
+            zcat "$log" | grep -E 'its plan took|of at most' | tail -n 5 | cut -c1-300 || true
           done
 
       - uses: actions/upload-artifact@v4

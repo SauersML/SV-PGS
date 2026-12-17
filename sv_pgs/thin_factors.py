@@ -52,6 +52,14 @@ def direction_count(samples: int, variants: int) -> int:
     return min(int(np.cbrt(float(samples) * variants)), samples, variants)
 
 
+def direction_bytes(samples: int, chromosomes: Sequence[int], block_records: int) -> int:
+    """The most that the directions of blocks of ``block_records`` take, where each chromosome has so many records: their loadings in single precision, a
+    direction or more for each block, and the matrix between a chromosome's directions."""
+    counts = [direction_count(samples, records) for records in chromosomes]
+    loadings = sum(min(block_records, records) * count + records for records, count in zip(chromosomes, counts, strict=True))
+    return np.dtype(np.float32).itemsize * loadings + np.dtype(np.float64).itemsize * sum(count**2 for count in counts)
+
+
 @part("directions")
 def cohort_directions(source: Any, covariates: Any, group_starts: Sequence[int], seed: int) -> CohortDirections:
     """The directions of ``source``'s blocks (``dual_solve.DualTileSource``): two products with the genotypes and two back. A group
