@@ -14,12 +14,11 @@ from __future__ import annotations
 
 from typing import Any, Callable
 
-import numba
 import numpy as np
 from scipy.linalg import blas, lapack
 
 from sv_pgs._typing import F64Array
-from sv_pgs.host_kernels import _blas, cross, product as dense_product, promoted_product, solve_lower
+from sv_pgs.host_kernels import blas_on_every_worker, cross, product as dense_product, promoted_product, solve_lower
 
 _EPSILON = float(np.finfo(np.float64).eps)
 
@@ -42,7 +41,7 @@ class BandFactor:
         self.scale = np.sqrt(1.0 / diagonal)
         share = np.sqrt(np.where(band.squares > 0.0, omega / np.where(band.squares > 0.0, band.squares, 1.0), 0.0)) * self.scale
         self.coupling = 1.0
-        with _blas().limit(limits=numba.get_num_threads(), user_api="blas"):
+        with blas_on_every_worker():
             while not self._factored((share * np.sqrt(self.coupling)).astype(np.float32)):
                 self.coupling *= 0.5
 
