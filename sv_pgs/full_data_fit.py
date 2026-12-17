@@ -398,20 +398,22 @@ def _transposed_products(source: Any, wanted: list[Any]) -> BlockWork:
     return BlockWork(block=block, shared={"samples": samples}, answers=lambda: shares(back, wanted))
 
 
-def _variance_sums(source: Any, wanted: list[tuple[F64Array, F64Array]]) -> BlockWork:
-    """For each (group variances V, the groups' regressions b): sum_g V_g x_g^2 (n) and sum_g x_g V_g b_g' (n x k)."""
-    regressions = [own for _variances, own in wanted]
+def _variance_sums(source: Any, wanted: list[tuple[F64Array, F64Array, F64Array]]) -> BlockWork:
+    """For each (group variances V, the groups' regressions b, their means m): sum_g V_g x_g^2 (n), sum_g x_g V_g b_g' (n x k) and X m (n)."""
+    regressions = [own for _variances, own, _means in wanted]
+    width = sum(own.shape[1] for own in regressions)
 
     def block(_start: int, _stop: int, tile: Any, _shared: dict, rows: dict, image: Any, squares: Any) -> None:
         for number in range(len(wanted)):
             squares[:, number] += tile.weighted_row_squares(rows["variances", number])
         scaled = [rows["variances", number][:, None] * rows["regressions", number] for number in range(len(wanted))]
-        tile.accumulate_matmat(joined(source.array_module, scaled), image, 0.5 * _EPSILON)
+        means = [rows["means", number][:, None] for number in range(len(wanted))]
+        tile.accumulate_matmat(joined(source.array_module, [*scaled, *means]), image, 0.5 * _EPSILON)
 
     return BlockWork(
-        block=block, images=(sum(own.shape[1] for own in regressions), len(wanted)),
-        rows={(name, number): own for number, request in enumerate(wanted) for name, own in zip(("variances", "regressions"), request, strict=True)},
-        answers=lambda image, squares: list(zip(squares.T, shares(image, regressions), strict=True)),
+        block=block, images=(width + len(wanted), len(wanted)),
+        rows={(name, number): own for number, request in enumerate(wanted) for name, own in zip(("variances", "regressions", "means"), request, strict=True)},
+        answers=lambda image, squares: list(zip(squares.T, shares(image, regressions), image[:, width:].T, strict=True)),
     )
 
 
@@ -808,10 +810,10 @@ class _FullDataMeanField:
             )
             self.version += 1
 
-    def _reweight(self, model: int, sites: BernoulliSites) -> None:
-        """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it."""
+    def _reweight(self, model: int, sites: BernoulliSites, fitted: Any) -> None:
+        """A binary model's new sites with q held (``binary_likelihood``): the metric moves and the residual is q's in it, from its X m."""
         self._move_sites(model, sites)
-        self.residual[model], = self._sample_residuals([model])
+        self.residual[model] = self.projected_targets[model] - self._in_metric(fitted[:, None], [model])[:, 0]
         self.reweights += 1
 
     def _dense_columns(self) -> int:
@@ -820,10 +822,10 @@ class _FullDataMeanField:
         column_bytes = 3 * self.sample_count * np.dtype(np.float64).itemsize
         return max(1, grantable(self.gaussian.array_module, self.working_bytes) // column_bytes)
 
-    def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array]:
-        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``).
+    def _predictor_moments(self, model: int) -> tuple[F64Array, F64Array, Any]:
+        """A binary model's E eta_i and Var eta_i under q on its training rows (0 elsewhere; ``binary_likelihood``), and X m.
 
-        E eta_i = z_i - r_i / sqrt(omega_i). With U = C F (F F' = (C'WC)^+), a group's column less its weighted regression on
+        With U = C F (F F' = (C'WC)^+), E eta = X m + U U'W (z - X m), and a group's column less its weighted regression on
         the covariates is x_g - U b_g, b_g = U'W x_g. Its effect has variance V_g (its members' sum: each member is its own
         independent factor) and the covariates' coefficients have (C'WC)^+, so
 
@@ -832,8 +834,8 @@ class _FullDataMeanField:
 
         One read of the store, whose products are as narrow as the covariates; the b_g are the column squares' read's
         (``_group_columns``)."""
-        rows, root = self.training[:, model] > 0.0, self.root[:, model]
-        mean = np.where(rows, self.targets[:, model] - self.residual[model] / np.where(rows, root, 1.0), 0.0)
+        rows, sites = self.training[:, model] > 0.0, self.sites[model]
+        assert sites is not None
         xp = self.gaussian.array_module
         held, factor = self.regressions[model]
         basis = xp.ascontiguousarray(self.models.covariates @ factor)
@@ -841,12 +843,13 @@ class _FullDataMeanField:
         moment = np.eye(held.shape[1])
         for start, stop in self.gaussian.source.block_bounds:
             moment += (held[start:stop].T * variances[start:stop]) @ held[start:stop]
-        squares, image = self.gaussian.source.together(_variance_sums, (variances, held))
+        squares, image, fitted = self.gaussian.source.together(_variance_sums, (variances, held, self._group_values(self.mean[:, model])))
         self.gaussian.count.note(1, "predictor-variances")
         self.passes += 1
         self.model_passes[model] += 1
         variance = squares + xp.sum((basis @ xp.asarray(moment) - 2.0 * image) * basis, axis=1)
-        return mean, np.where(rows, np.asarray(to_host(variance), dtype=np.float64), 0.0)
+        mean = fitted + basis @ (basis.T @ (xp.asarray(sites.pull) - xp.asarray(sites.weights) * fitted))
+        return *(np.where(rows, np.asarray(to_host(values), dtype=np.float64), 0.0) for values in (mean, variance)), fitted
 
     # state
 
@@ -946,9 +949,12 @@ class _FullDataMeanField:
     def _image(self, coefficients: F64Array, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
         """Xp c (n x r) for c (p x r): the tiles' X_b c_b, weighted (the training mask, or W^1/2) and projected, in one
         ``model``'s metric or each column in its own of r models."""
+        return self._in_metric(_times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64))), model, metric)
+
+    def _in_metric(self, image: Any, model: int | Sequence[int], metric: tuple | None = None) -> F64Array:
+        """``_image`` from the plain X c."""
         models, root = self._metric(metric)
         xp = self.gaussian.array_module
-        image = _times(self.gaussian.source, self._group_values(np.asarray(coefficients, dtype=np.float64)))
         masked = image * xp.asarray(root[:, model].reshape(self.sample_count, -1))
         columns = np.array(np.broadcast_to(model, image.shape[1]), dtype=np.int64)
         return np.asarray(to_host(models.complement(masked, xp.asarray(columns))), dtype=np.float64)
@@ -1160,6 +1166,7 @@ class _FullDataMeanField:
         started = time.perf_counter()
         sweeps = 0
         ascent = SiteAscent(tolerance)
+        fitted: Any = None  # X m at the state whose sites move next
 
         def done(outcome: str) -> None:
             seconds = time.perf_counter() - started
@@ -1167,9 +1174,11 @@ class _FullDataMeanField:
             log(f"mean-field solve: model {model} {outcome} after {sweeps} sweeps in {seconds:.1f} s, {passes} passes")
             timing("mean_field_solve", seconds, model=model, outcome=outcome, sweeps=sweeps, **({"per_sweep": seconds / sweeps} if sweeps else {}))
 
-        def back(state: _ModelState) -> None:
+        def back(kept: tuple[_ModelState, Any]) -> None:
             # What a device's sweeps hold belongs to the state that is given up.
+            nonlocal fitted
             self._fetch_moments()
+            state, fitted = kept
             self._rewind(state, model)
 
         while True:
@@ -1198,7 +1207,7 @@ class _FullDataMeanField:
             if self.sites[model] is not None:
                 shorter = ascent.overshot(value, float(self._bernoulli_ceiling[model]), back)
                 if shorter is not None:
-                    self._reweight(model, shorter)
+                    self._reweight(model, shorter, fitted)
                     elbo, gain, previous_gain = ascent.bound, None, None
                     continue
             self.elbo[model] = value
@@ -1222,16 +1231,16 @@ class _FullDataMeanField:
                 # A binary model at its fixed point for these sites: the joint fixed point, or the next sites, at one
                 # read for the predictor variances.
                 self._fetch_moments()
+                center, spread, fitted = self._predictor_moments(model)
                 following = ascent.advance(
-                    model_sites, value, rounding, self._predictor_moments(model), remaining,
-                    lambda: self._state(model), back,
+                    model_sites, value, rounding, (center, spread), remaining, lambda: (self._state(model), fitted), back,
                 )
                 if following is None:
                     self.noise_gain[model] = ascent.pending
                     self.elbo[model] = ascent.bound
                     done("solved")
                     return
-                self._reweight(model, following)
+                self._reweight(model, following, fitted)
                 elbo = ascent.bound
                 gain = previous_gain = None
 
@@ -1504,7 +1513,7 @@ class _FullDataMeanField:
         cross = _transposed_times(self.gaussian.source, self.weights[:, model:model + 1] * covariates)
         factor = np.asarray(to_host(self.models.covariate_factor[model]), dtype=np.float64)
         covariance = factor @ factor.T
-        mean, variance = self._predictor_moments(model)
+        mean, variance, _fitted = self._predictor_moments(model)
         rows = self.training[:, model] > 0.0
         anchor, loading = covariance @ (covariates.T @ model_sites.pull), covariance @ cross.T
         return BinaryComponent(
