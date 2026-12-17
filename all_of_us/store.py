@@ -57,6 +57,9 @@ from sv_pgs.store_converter import (
 )
 from sv_pgs.units import sync
 
+NO_CALL_FILL = "its ancestry group's mean, drawn towards the common one"
+"""What ``no_call_fill`` gives a missing call, named in each chromosome's facts; those that name nothing are of the older rule."""
+
 
 @dataclass(frozen=True, slots=True)
 class _DecodeTask:
@@ -271,6 +274,7 @@ def _convert_chromosome(
         "sites_md5": sites_md5(table.position, table.ref_length, table.alt_length),
         "background_zeroed": int(sum(int(values["zeroed"].sum()) for values in statistics)),
         "no_calls": int(sum(int(values["no_calls"].sum()) for values in statistics)),
+        "no_call_fill": NO_CALL_FILL,
         # Records whose dosages vary but whose 8-bit codes do not (DS 0.001-0.003 all store as 0): stored monomorphic.
         "encoding_flattened": int(encoding_flattened([values["dosage_range"] for values in statistics], [values["code_range"] for values in statistics]).shape[0]),
         "reported_r2_above_one": int(sum(int((info > 1.0).sum()) for _width, info in imputed)),
@@ -391,6 +395,7 @@ def store_step(run: Run, directory: Path) -> dict[str, Any]:
         "halves": measurements,
         "background_zeroed": int(sum(fact["background_zeroed"] for fact in facts)),
         "no_calls": int(sum(fact["no_calls"] for fact in facts)),
+        "no_call_fill": sorted({fact.get("no_call_fill", "its ancestry group's own mean") for fact in facts}),
         "encoding_flattened": int(sum(fact["encoding_flattened"] for fact in facts)),
         "gates": gates,
         "genetic_position": {chromosome: fact["genetic_position"] for chromosome, fact in zip(config.chromosomes, facts)},

@@ -50,7 +50,9 @@ The workspace's own settings come from the environment (`WORKSPACE_ENVIRONMENT`)
 checks its copy against them before it runs anything.
 
 **Base runs.** A job restores the steps before the fit from the base run's mirror, where they were made by the commit's versions
-and from the same inputs. Nothing is copied, so a base has to be kept as long as the runs that name it.
+and from the same inputs. Nothing is copied, so a base has to be kept as long as the runs that name it. A store whose runs log that
+its missing calls were filled by the older rule stays in use; only with about 1,000 called people and nobody else is it worth
+converting again, because a fifth to a third of its missing calls would then get another value, the furthest by a whole copy.
 
 **Two arms, one run.** Each arm has a job. The later one finishes the trait's run, with the other arm's parts. `--follow` submits
 a merge job only where both have ended and neither could.
