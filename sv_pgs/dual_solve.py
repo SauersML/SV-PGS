@@ -106,7 +106,7 @@ class BlockWork:
 
 
 Work = Callable[[Any, list[Any]], BlockWork]
-"""work(source, requests): what answers each of ``requests`` as it is answered alone, but for rounding."""
+"""work(source, requests): what answers each of ``requests`` as it is answered alone, to the bit on the host and elsewhere but for rounding."""
 
 
 class DualTileSource(Protocol):
@@ -116,6 +116,9 @@ class DualTileSource(Protocol):
     sample_count: int
     variant_count: int
     block_bounds: list[tuple[int, int]]
+    fits: int = 1
+    """The fits that read it, one after the other or side by side: by their number, and never by how many of them ask at once, which
+    follows from the free memory, the host chooses its way of multiplying."""
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
@@ -204,8 +207,8 @@ class StreamedDualSource(DualTileSource):
     must be contiguous runs of the model's variant axis, in order.
     """
 
-    def __init__(self, source: Any) -> None:
-        self.source = source
+    def __init__(self, source: Any, fits: int = 1) -> None:
+        self.source, self.fits = source, fits
         self.array_module = source.array_module
         self.sample_count = int(source.sample_count)
         indices = [np.asarray(block, dtype=np.int64) for block in source.block_variant_indices]
@@ -214,13 +217,11 @@ class StreamedDualSource(DualTileSource):
         self.variant_count = int(indices[-1][-1] + 1)
         self.block_bounds = _checked_bounds([(int(block[0]), int(block[-1]) + 1) for block in indices], self.variant_count)
 
-    def holds_codes(self) -> bool:
-        """Whether the source's codes are held on its device (``StoreGenotypeBlockSource.holds_codes``)."""
-        return bool(self.source.holds_codes())
-
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         for block_index, tile in self.source.iter_tiles():
             start, stop = self.block_bounds[block_index]
+            if self.array_module is np:
+                tile.host_codes.share = self.fits > 1
             yield start, stop, tile
 
 
