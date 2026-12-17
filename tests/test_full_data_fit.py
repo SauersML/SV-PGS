@@ -410,6 +410,32 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
         assert all(np.corrcoef(again.mean[:, model], means[:, model])[0, 1] > 0.99 for model in range(2))
 
 
+def test_each_model_keeps_the_start_whose_search_ended_with_more_evidence(tmp_path: Path) -> None:
+    """Two oracles, each with one trait at its good prior and the other at hardly any variance: the first takes the other's trait where that one
+    stands higher, state, noise and hyperparameters, and keeps its own beside it."""
+    from sv_pgs.full_data_fit import _ended_fits, _FullDataMeanField
+    from sv_pgs.scale_mixture_ep import log_normal_hyperparameters
+
+    oracle_of, starts, _statistics, prior = _two_trait_oracle(tmp_path)
+    lattice, tolerance = prior.log_variance_grid, 0.5 / DRAWS
+    poor = log_normal_hyperparameters(prior, float(lattice[0]), float(lattice[1] - lattice[0]))
+    first, second = oracle_of([0, 1]), oracle_of([0, 1])
+    assert all(point is not None for point in first([starts[0], poor])) and all(point is not None for point in second([poor, starts[1]]))
+    own, other = (_ended_fits(oracle, tolerance) for oracle in (first, second))
+    assert isinstance(first, _FullDataMeanField) and first.elbo[0] > second.elbo[0] + 1.0 and second.elbo[1] > first.elbo[1] + 1.0
+    means = np.column_stack([first.mean[:, 0], second.mean[:, 1]])
+    kept, taken = first.take_better(second, own, other, tolerance)
+    assert taken.tolist() == [False, True] and kept[0] is own[0] and kept[1] is other[1]
+    np.testing.assert_array_equal(first.mean, means)
+    np.testing.assert_array_equal(first.residual[1], second.residual[1])
+    assert first.elbo[1] == second.elbo[1] and first.noise[1] == second.noise[1]
+    # What it took is where it stays, and it answers there as the other one does.
+    chosen, restored = first.restore_best([fit.hyperparameters for fit in kept], tolerance)
+    np.testing.assert_array_equal(chosen[1].coefficients, starts[1].coefficients)
+    np.testing.assert_array_equal(first.mean, means)
+    assert not restored.any()
+
+
 def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An outer loop that ends at no effect (one log-normal at the lattice's lower end) from a start with more evidence: the
     fit returns the start, uncertified, and says how much was lost."""

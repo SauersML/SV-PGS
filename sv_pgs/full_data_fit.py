@@ -70,6 +70,7 @@ from sv_pgs.scale_mixture_ep import (
     derived_lattice,
     fit_hyperparameters,
     fit_place,
+    initial_hyperparameters,
     embed_hyperparameters,
     without_annotations,
     log_scale,
@@ -1512,24 +1513,52 @@ class _FullDataMeanField:
             self.effective[model] = max(float(np.sum(omega * self.variance[:, model])), _EPSILON * self.prior.variant_count)
         return solved
 
+    def ended_at(self, model: int, fit: OuterFit, tolerance: float) -> float:
+        """The most the model's evidence can be where its search ended: its ELBO less the penalty, which a V over an almost flat direction can
+        exceed, and its V where the loop certified it: short of its weights' maximum V can be far below what the prior reaches."""
+        weights = fit.hyperparameters.log_smoothing
+        # Where a weight is infinite its penalized directions are zero, and so is its part of the penalty.
+        finite = np.where(weights == np.inf, -np.inf, weights)
+        ended = float(self.elbo[model]) - _penalty_value(self.prior, finite, fit.hyperparameters.coefficients)[0]
+        return min(ended, fit.evidence + fit.evidence_error) if fit.certified and fit.evidence_error <= tolerance else ended
+
+    def take_better(self, other: "_FullDataMeanField", fits: Sequence[OuterFit], others: Sequence[OuterFit], tolerance: float) -> tuple[list[OuterFit], BoolArray]:
+        """Each model where ``other``'s search ended, if that has more evidence than where this one's did (``ended_at``); returns the fits and which
+        models came from ``other``."""
+        kept, taken = list(fits), np.zeros(self.model_count, dtype=bool)
+
+        def own(state: _ModelState) -> _ModelState:
+            # Under a number of this oracle's: the other's say what its own dual solver is factored at.
+            self.version += 1
+            return self._charged(replace(state, version=self.version))
+
+        for model, (fit, another) in enumerate(zip(fits, others)):
+            gain = other.ended_at(model, another, tolerance) - self.ended_at(model, fit, tolerance)
+            taken[model] = gain > tolerance
+            log(
+                f"eb starts: model {model}: {gain:+.4g} nats from the densities' own start against one variance, certified "
+                f"{another.certified} against {fit.certified}: {'taken' if taken[model] else 'left'}"
+            )
+            if not taken[model]:
+                continue
+            self._restore_state(own(other._state(model)), model)
+            best = other.best[model]
+            self.best[model] = None if best is None else (own(best[0]), best[1])
+            self.start[model], self.kept_start[model] = None, other.kept_start[model]
+            self.refusals.extend(refusal for refusal in other.refusals if refusal.startswith(f"model {model}:"))
+            kept[model] = another
+        return kept, taken
+
     def keep_start(self, fits: Sequence[OuterFit], tolerance: float) -> list[OuterFit]:
         """``fits`` with each model that ended with less evidence than it started put back at its start, uncertified.
 
         With every penalty weight at infinity nothing is penalized, and V is the ELBO: such a start needs no certificate to be
-        compared. The end's evidence is at most its ELBO less the penalty, which a V over an almost flat direction can exceed, and at
-        most its V where the loop certified it: short of its weights' maximum V can be far below what the prior reaches. The start is
-        then the model's best state (``restore_best``): a richer prior's higher ELBO alone doesn't take it from there."""
+        compared with ``ended_at``. The start is then the model's best state (``restore_best``): a richer prior's higher ELBO alone doesn't take it from there."""
         kept = list(fits)
         for model, (fit, start) in enumerate(zip(fits, self.start)):
             if start is None:
                 continue
-            weights = fit.hyperparameters.log_smoothing
-            # Where a weight is infinite its penalized directions are zero, and so is its part of the penalty.
-            finite = np.where(weights == np.inf, -np.inf, weights)
-            ended = float(self.elbo[model]) - _penalty_value(self.prior, finite, fit.hyperparameters.coefficients)[0]
-            if fit.certified and fit.evidence_error <= tolerance:
-                ended = min(ended, fit.evidence + fit.evidence_error)
-            lost = start[0].elbo - ended
+            lost = start[0].elbo - self.ended_at(model, fit, tolerance)
             if lost > tolerance:
                 self._restore_state(start[0], model)
                 self.best[model], self.kept_start[model] = start, True
@@ -2115,7 +2144,16 @@ def fit_empirical_bayes(
         # zero: one variance has a dense posterior mean, and a sparser prior can have a better fixed point elsewhere.
         base = without_annotations(prior) if prior.annotation_groups else prior
         fixed_points, starts = one_variance(base)
+        before = deepcopy(courses)
         fixed_points, fits = solve(base, starts, np.asarray(fixed_points.noise, dtype=np.float64).copy(), None, fixed_points.sites)
+        # One variance is an edge of the densities, and their search doesn't always find the way from there to better ones: they are learned from a
+        # start of their own as well, and each model keeps the end with more evidence.
+        fixed_points._panel_grams.clear()
+        from_edge, courses[:] = list(courses), before
+        others, other_fits = solve(base, [initial_hyperparameters(base, moment.mean_variance) for moment in moments], noise, None, model_sites)
+        fits, taken = fixed_points.take_better(others, fits, other_fits, 0.5 / draw_count)
+        courses[:] = [own if one else edge for own, edge, one in zip(courses, from_edge, taken)]
+        others._panel_grams.clear()
         if prior.annotation_groups:
             # Then the annotated prior continued from that fit, every annotation effect zero at its lambda = infinity edge
             # (``embed_hyperparameters``), so an annotation group enters only where the evidence rises.
