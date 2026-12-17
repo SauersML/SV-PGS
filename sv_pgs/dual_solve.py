@@ -131,6 +131,10 @@ class DualTileSource(Protocol):
         own.share = True
         return own
 
+    def turn(self) -> contextlib.AbstractContextManager[None]:
+        """Within it a fit does what takes more memory than several can have at once: of fits side by side one at a time. Here nobody waits."""
+        return contextlib.nullcontext()
+
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
         ...

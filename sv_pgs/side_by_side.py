@@ -4,15 +4,17 @@ A fit asks its source for a product or a sweep with ``together(work, request)``.
 it waits until every fit still running has asked for something; the last one to ask then answers them all in one read, each kind
 of work once over all its requests. So what runs together follows from the fits, never from their timing, and a run repeats.
 
-A fit may have jobs of its own (the orders of its mode search): they take its place among the others until the last is done.
+A fit may have jobs of its own (the orders of its mode search): they take its place among the others until the last is done. What takes much
+memory a fit does in its ``turn``: the others go on, and who needs one too waits.
 """
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import threading
 import time
 from collections import deque
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Iterator
 from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from typing import Any
 
@@ -48,6 +50,8 @@ class _Meeting:
         self._seated: set[_Place] = {()}
         self._asked: dict[_Place, _Asked] = {}
         self._change = threading.Condition()
+        self.turn: _Place | None = None
+        """Who has the turn: given in a round, and given back before its holder asks for anything else."""
 
     def ask(self, seat: _Place, work: Work, request: Any) -> Any:
         with self._change:
@@ -140,6 +144,27 @@ class _Seat(DualTileSource):
 
     def holds_codes(self) -> bool:
         return self.meeting.source.holds_codes()
+
+    @contextlib.contextmanager
+    def turn(self) -> Iterator[None]:
+        while not self.together(_turn, self):
+            pass
+        try:
+            yield
+        finally:
+            self.meeting.turn = None
+
+
+def _turn(_source: Any, waiting: list[_Seat]) -> BlockWork:
+    """Whether each of those who wait has the turn now: the first of them, once nobody has it."""
+
+    def answers() -> list[bool]:
+        meeting = waiting[0].meeting
+        if meeting.turn is None:
+            meeting.turn = waiting[0].seat
+        return [meeting.turn == own.seat for own in waiting]
+
+    return BlockWork(answers=answers)
 
 
 def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None]) -> None:

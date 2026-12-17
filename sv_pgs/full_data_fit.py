@@ -1510,10 +1510,12 @@ class _FullDataMeanField:
 
         def curvature(moves: CavityMoves, count: int, relative_tolerance: float) -> tuple[F64Array, float]:
             try:
-                answer = mean_field_curvature(
-                    moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
-                    lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
-                )
+                # Its solve keeps two dense blocks for every product, in all more than anything else in the fit.
+                with self.gaussian.source.turn():
+                    answer = mean_field_curvature(
+                        moves, count, omega, (state.mean, variance, state.shift, state.third, state.fourth), residual_dimension,
+                        lambda right: self._inverse_form(right, split, omega, noise, model, metric, relative_tolerance),
+                    )
             except (np.linalg.LinAlgError, MemoryError) as error:
                 # What has no room is a trial refused, but for the first points, which have nothing to fall back to.
                 if isinstance(error, MemoryError) and self.refreshes == 1:

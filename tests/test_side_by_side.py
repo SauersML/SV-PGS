@@ -1,6 +1,7 @@
 """Fits side by side on one source (``side_by_side``): what they ask for runs together, and each gets its own answer."""
 from __future__ import annotations
 
+import contextlib
 import threading
 from pathlib import Path
 
@@ -49,6 +50,54 @@ def test_what_the_fits_ask_for_runs_together_and_each_has_its_own_answer() -> No
         assert source.reads == [4] * 4 + [3] * 2 + [1] * 2
         for job in range(3):
             np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
+
+
+def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
+    source, alone, together, within = _Counted(), {}, {}, []
+
+    def run(answers: dict):
+        def fit(job: int, source) -> None:
+            values = np.random.default_rng([3, job]).normal(size=(30, 1))
+            for step in range(4 if job < 3 else 9):
+                with source.turn() if job < 3 and step == 1 else contextlib.nullcontext():
+                    within.append((job, step == 1))
+                    values = _transposed_times(source, _times(source, values)) / 40.0
+                    within.append((job, False))
+            answers[job] = values
+
+        return fit
+
+    side_by_side(source, range(4), 1, run(alone))
+    for _repeat in range(2):
+        source.reads.clear()
+        within.clear()
+        side_by_side(source, range(4), 4, run(together))
+        inside, most = set(), 0
+        for job, enters in within:
+            (inside.add if enters and job < 3 else inside.discard)(job)
+            most = max(most, len(inside))
+        assert most == 1
+        # Job 3 reads in every round, and each of the others waits only for the turns before its own.
+        assert source.reads == [4, 4, 1, 2, 2, 2, 3, 3, 3, 3, 3, 3, 2, 2, 2, 1, 1, 1]
+        for job in range(4):
+            np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
+
+
+def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
+    ended = []
+
+    def fit(job: int, source) -> None:
+        try:
+            with source.turn():
+                _times(source, np.ones((30, 1)))
+                if job == 0:
+                    raise FloatingPointError("this one")
+        except FloatingPointError:
+            pass
+        ended.append(job)
+
+    side_by_side(_Counted(), range(3), 3, fit)
+    assert sorted(ended) == [0, 1, 2]
 
 
 def test_a_free_seat_takes_the_next_job() -> None:
