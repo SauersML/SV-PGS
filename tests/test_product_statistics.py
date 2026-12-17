@@ -9,7 +9,7 @@ import pytest
 from sv_pgs import product_statistics
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_statistics import DosageStoreTileSource, compute_genotype_statistics
-from sv_pgs.packed_codes import PackedCodes
+from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.product_statistics import PROBES, _borders, _copies, compute_product_statistics
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
@@ -136,14 +136,14 @@ def test_a_copy_may_count_its_alleles_another_way() -> None:
         rng.integers(-127, 128, 300), np.where(carriers, 0, -127), np.where(carriers, 127, -127), np.where(carriers, 0, 127), np.where(carriers, 5, 4),
         np.where(near, 0, -127),
     ]).astype(np.int8)
-    packed = PackedCodes.of(codes)
-    sums, variances = packed.sums, 300 * packed.squares - packed.sums**2
+    held = SharedCodes.of(codes)
+    sums, variances = held.sums, 300 * held.squares - held.sums**2
     standardized = (codes - sums[:, None] / 300) / (np.sqrt(variances[:, None]) / 300)
-    representative, sign = _copies(packed, np.arange(6), sums, variances, standardized @ rng.standard_normal(300), np.full(6, 1e-9))
+    representative, sign = _copies(held, np.arange(6), sums, variances, standardized @ rng.standard_normal(300), np.full(6, 1e-9))
     np.testing.assert_array_equal(representative, [0, 1, 1, 1, 1, 5])
     np.testing.assert_array_equal(sign, [1, 1, 1, -1, 1, 1])
     # records that only look alike to the random column are compared and stay apart
-    np.testing.assert_array_equal(_copies(packed, np.arange(6), sums, variances, np.ones(6), np.zeros(6))[0], representative)
+    np.testing.assert_array_equal(_copies(held, np.arange(6), sums, variances, np.ones(6), np.zeros(6))[0], representative)
 
 
 def test_borders_are_at_most_the_width_apart_and_never_inside_a_group() -> None:

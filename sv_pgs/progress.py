@@ -57,7 +57,7 @@ def log(message: str) -> None:
 def _places_at_work() -> list[str]:
     """Where each other thread at work in this package is: its frames here, innermost first, and the innermost frame wherever it is.
     The interpreter writes them down itself. A frame in this thread's hands, however briefly, would keep the arrays and open files of a
-    step that has ended, and memory that is being packed could not grow (``packed_codes``)."""
+    step that has ended, and the genotypes that are being read could not grow in place (``shared_codes``)."""
     package = Path(str(_PACKAGE).encode("ascii", "backslashreplace").decode())  # as the interpreter writes a name
     with tempfile.TemporaryFile() as written:
         faulthandler.dump_traceback(written)
