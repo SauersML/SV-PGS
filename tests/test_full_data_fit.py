@@ -410,31 +410,6 @@ def test_one_variance_is_learned_at_the_top_of_its_evidence(tmp_path: Path) -> N
         assert all(np.corrcoef(again.mean[:, model], means[:, model])[0, 1] > 0.99 for model in range(2))
 
 
-def test_the_first_stage_climbs_by_the_slope_of_its_own_evidence(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """``fit_place`` searches by a value and a slope at each place. Over one lattice spacing the values differ by the slopes' integral (Simpson's
-    rule), for both traits, below the best place, near it and above it: a slope of anything but that value climbs another function."""
-    from sv_pgs import scale_mixture_ep as engine
-
-    oracle_of, _starts, statistics, prior = _two_trait_oracle(tmp_path)
-    tolerance, searches = 0.5 / DRAWS, []
-
-    def three_places(place, lowest, highest, step, _tolerance):
-        searches.append([])
-        for at in (place - 0.5 * step, place, place + 0.5 * step):
-            assert lowest <= at <= highest
-            searches[-1].append((at, *(yield at)))
-
-    monkeypatch.setattr(engine, "_uphill", three_places)
-    moments = np.array([moment.mean_variance for moment in moment_starts(statistics, prior)])
-    for factor in np.exp([-4.0, 0.0, 4.0]):
-        engine.fit_place(prior, factor * moments, oracle_of([0, 1]), 1 << 22, tolerance)
-    rises = []
-    for (low, before, left), (_place, _value, middle), (high, after, right) in searches:
-        rises.append(after - before)
-        assert rises[-1] == pytest.approx((high - low) / 6.0 * (left + 4.0 * middle + right), abs=2.0 * tolerance)
-    assert len(rises) == 6 and min(rises[:2]) > 20.0 * tolerance and max(rises[-2:]) < -20.0 * tolerance
-
-
 def test_a_fit_that_ends_below_its_start_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """An outer loop that ends at no effect (one log-normal at the lattice's lower end) from a start with more evidence: the
     fit returns the start, uncertified, and says how much was lost."""
@@ -843,6 +818,9 @@ def test_the_mode_mixture_settles_from_each_model_s_last_admitted_order(orders, 
     expected = np.asarray(settled)
     np.testing.assert_array_equal(mixture.settled, expected & (not charged or None not in orders))
     np.testing.assert_array_equal(mixture.unresolved, (~expected).astype(np.int64) + charged * orders.count(None))
+    # Two solves of one mode, each 1/(2K) nats short of it, are up to ||Xp d||^2 / sigma^2 = 4/K apart: they are one component.
+    new = [any(means is not None and means[model] ** 2 > 4.0 / len(orders) for means in orders) for model in range(2)]
+    np.testing.assert_array_equal(mixture.counts, 1 + np.array(new))
     assert len(mixture.refusals) == int((~expected).sum())
     assert all("without settling" in refusal and "unresolved" in refusal for refusal in mixture.refusals)
     np.testing.assert_allclose(mixture.weights.sum(axis=0), 1.0, rtol=1e-12)

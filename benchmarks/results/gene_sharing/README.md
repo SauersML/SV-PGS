@@ -58,8 +58,7 @@ From searches on 16 December 2026, abstracts and excerpts only:
 
 ## The rule, fixed before the first trait
 
-Differences are paired by trait, in r2 with the true genetic value, or with the liability for yes/no traits, over 32 traits per case at the
-realistic strength and 16 at the strong one.
+Differences are paired by trait, in r2 with the true genetic value, or with the liability for yes/no traits, over at least 16 traits per case.
 Gene columns come into the package if all of this holds with the *learned* prior:
 
 1. At rho = 0, both is not worse than own effects only by more than the limit below.

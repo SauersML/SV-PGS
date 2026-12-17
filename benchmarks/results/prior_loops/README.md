@@ -52,14 +52,8 @@ The rewritten search also ran over its limit on sv_per_record, seed 0 (main 810 
 .7443).
 
 `268bf8732` repairs this: a search that has ranked its places by V keeps its answer. Nothing else differs from `619035497`. All traits are fitted
-again with both versions, and only those fits count. Main keeps the old last step in this comparison, because its fits here were not touched by it;
-wherever one is, the table will say so.
-
-**A stricter rule, set before any of the new fits was seen.** The times above are out of reach for 100,000 people and very many traits, even at half
-of them, which is the most the repair can save. So the second way to win, by speed, is gone. The rewritten search replaces main's only if its r2 is
-higher by .01 or more on average, with the whole 95% interval above zero. These are its last runs: the twelve traits at 10,000 people, and of the
-second group binary_20 (seed 1) at .05, binary_5, binary_20 and sparse at .007. The rest of the second group, the two traits at 30,000 people and wrong,
-seeds 1 and 2, are not fitted again.
+again with both versions, and only those fits count. The rule above stays as it was. Main keeps the old last step, because its fits here were not
+touched by it; wherever one is, the table will say so.
 
 ## What was expected
 

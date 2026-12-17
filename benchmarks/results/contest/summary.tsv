@@ -348,10 +348,6 @@ infinitesimal	0.05	all	10000	all	all	r2	svpgs	5	0.40088	0.022315		1338.4		0		961
 infinitesimal	0.05	all	10000	all	all	slope	svpgs	5	1.401	0.048394		1338.4		0		9616e254
 infinitesimal	0.05	all	10000	all	all	seconds	svpgs	5	1808.4	583.78		1338.4		0		9616e254
 infinitesimal	0.05	all	10000	all	all	peak_gb	svpgs	5	4.9671	0.01987		1338.4		0		9616e254
-infinitesimal	0.05	all	10000	all	all	r2	ridge, repeated	1	0.45611			150.23		0		d53a11a2
-infinitesimal	0.05	all	10000	all	all	slope	ridge, repeated	1	0.97555			150.23		0		d53a11a2
-infinitesimal	0.05	all	10000	all	all	seconds	ridge, repeated	1	150.23			150.23		0		d53a11a2
-infinitesimal	0.05	all	10000	all	all	peak_gb	ridge, repeated	1	4.7677			150.23		0		d53a11a2
 infinitesimal	0.05	all	10000	all	all	r2	bayesr - svpgs	5	-0.14742	0.014033				0		83fc9e9f 9616e254
 infinitesimal	0.05	all	10000	all	all	r2	elastic - svpgs	5	0.014454	0.0054732				0		60f1a579 9616e254 a9629492 48eb7e86
 infinitesimal	0.05	all	10000	all	all	r2	gblup - svpgs	5	-0.033247	0.005204				0		60f1a579 9616e254 a9629492 48eb7e86
@@ -365,8 +361,6 @@ infinitesimal	0.05	all	10000	all	all	r2	prscs - svpgs	5	-0.11179	0.0076506				0	
 infinitesimal	0.05	all	10000	all	all	r2	ridge - svpgs	5	0.019673	0.0054527				0		60f1a579 9616e254 a9629492 48eb7e86
 infinitesimal	0.05	all	10000	all	all	r2	sbayesrc - svpgs	4	-0.062142	0.011765				1	1 sbayesrc: failed: Rscript stopped with 1	60f1a579 9616e254 a9629492 48eb7e86
 infinitesimal	0.05	all	10000	all	all	r2	sbayesrc_plain - svpgs	5	-0.042237	0.0064792				0		60f1a579 9616e254 a9629492 48eb7e86
-infinitesimal	0.05	all	10000	all	all	r2	ridge, repeated - ridge	1	0					0		d53a11a2 60f1a579
-infinitesimal	0.05	all	10000	all	all	seconds	ridge, repeated - ridge	1	-17.234					0		d53a11a2 60f1a579
 sparse	0.05	all	10000	all	all	r2	bayesr	5	0.73025	0.040743		509.01		0		83fc9e9f
 sparse	0.05	all	10000	all	all	slope	bayesr	5	0.95441	0.033424		509.01		0		83fc9e9f
 sparse	0.05	all	10000	all	all	seconds	bayesr	5	520.59	39.992		509.01		0		83fc9e9f
