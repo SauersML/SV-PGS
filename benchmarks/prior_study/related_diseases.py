@@ -23,10 +23,10 @@ from pathlib import Path
 
 import numba
 import numpy as np
-from scipy.stats import norm
 
 from benchmarks.prior_study.shared_places import ACTIVE, CASES, COPIES, DISEASES, GROUPS, OTHERS, PER_CASES, SEED, Region, _move
 from benchmarks.summarize import FITS, table_text
+from sv_pgs.related_traits import odds_per_liability
 
 HERITABILITY = 0.008
 SWEEPS, BURN = 2000, 300
@@ -128,11 +128,6 @@ def posterior(gram: np.ndarray, score: np.ndarray, families: np.ndarray, errors:
     for own, begin, turn in zip(members, first, turns):
         result[:, own] = np.einsum("de,cej->cdj", turn, means[:, begin : begin + len(own)])
     return result
-
-
-def odds_per_liability(share: np.ndarray) -> np.ndarray:
-    """An effect on the liability becomes one on the log odds, to first order."""
-    return norm.pdf(norm.ppf(share)) / (share * (1.0 - share))
 
 
 @dataclass(frozen=True)
