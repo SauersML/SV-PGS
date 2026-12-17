@@ -51,6 +51,7 @@ class Made:
             class_index=np.zeros(count, dtype=np.int64), log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)), annotation_groups=(), nodes=nodes, floor=floor, top=top,
         )
         source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
+        self.source = source
         self._of = lambda values: _FullDataMeanField(
             DualGaussian(source=source, training=self.training[:, None].astype(np.float64), targets=values[:, None], covariates=covariates), statistics, prior, DRAWS, WORKSPACE_BYTES, 1, np.array([0.5]),
         )
@@ -129,9 +130,9 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
     starts.hold_at([effect_law.start(name, 0.5 / sum(OWN.values()), 1) for name in STARTS])
     starts.read()
     learning, sampling, alone = starts.moving, *(starts.copied(len(STARTS) * CHAINS, PASSES) for _copy in range(2))
-    alone._beside = []
-    for chains in (sampling, alone):
-        chains.read(np.repeat(starts.noise, CHAINS))
+    sampling.read(np.repeat(starts.noise, CHAINS))
+    made.source.kept().clear()
+    alone.read(np.repeat(starts.noise, CHAINS))
     own, = learning._weighed
     assert own.tables is not learning._tables and sampling._weighed == [own] and alone._weighed != [own]
     np.testing.assert_array_equal(sampling.effect, alone.effect)

@@ -1,7 +1,9 @@
 """The chains over pieces (``piece_chains``) against a posterior that is small enough to be summed over all its nodes."""
 from __future__ import annotations
 
+import gc
 import tracemalloc
+import weakref
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -13,7 +15,7 @@ from sv_pgs import piece_chains, piece_sweeps
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of, explained_bytes, links
-from sv_pgs.piece_sweeps import Part, Pieces
+from sv_pgs.piece_sweeps import Part, Pieces, _Tables
 from sv_pgs.posterior_chains import READS, _factor, _Sampling, rescaled
 from sv_pgs.shared_covariates import Adjusted, shared_covariates
 from tests.test_piece_sweeps import Source, made, part_of
@@ -272,10 +274,33 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
 def test_the_table_of_all_people_alike_is_made_for_a_trait_that_goes_by_it() -> None:
     problem, source = ancestry_problem(3), Source()
     pieces = Pieces(problem["member_blocks"])
-    for model, tables in ((1, 0), (0, 1)):  # the people of the second trait have weights of their own
+    for model, made_it in ((1, False), (0, True)):  # the people of the second trait have weights of their own
         chains = chains_over(problem, [chains_of(part_of(problem, model, pieces), 2)], [0], source=source, sets=range(2), passes=1, seed=1)
         read(chains, problem, np.ones(2))
-        assert len(source.kept()) == tables
+        assert ((_Tables, pieces.key) in source.kept()) == made_it
+
+
+def test_what_people_s_weights_make_is_one_for_all_chains_on_a_source_for_as_long_as_one_is_there() -> None:
+    problem = linked_problem(4, ancestry=True)
+    pieces = Pieces(problem["member_blocks"])
+
+    def begun(source: Source, seed: int) -> PieceChains:
+        chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), 2)], [0], source=source, sets=range(2), passes=2, seed=seed)
+        read(chains, problem, np.ones(2))
+        return chains
+
+    source = Source()
+    one, other = begun(source, 1), begun(source, 2)
+    held, = one._weighed
+    assert other._weighed == [held]
+    assert_same(other, begun(Source(), 2))
+    there = weakref.ref(held)
+    del held, one
+    gc.collect()
+    assert there() is not None
+    del other
+    gc.collect()
+    assert there() is None
 
 
 def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray, count: int) -> tuple[list[Adjusted], list[dict], list[Part]]:
