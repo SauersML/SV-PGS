@@ -133,6 +133,25 @@ def test_the_start_is_a_bound_that_touches_the_likelihood_at_the_prevalence(case
         assert sites.pull[row] - sites.weights[row] * null == pytest.approx(sign * expit(-sign * null), rel=1e-9)
 
 
+def test_the_sites_below_the_likelihood_stay_below_it_and_under_its_expectation() -> None:
+    labels, training = np.array([1.0, 0.0, 1.0, 0.0, 1.0, np.nan]), np.array([True, True, True, True, True, False])
+    mean, variance = np.array([0.0, 1e-5, -8.0, 3.0, -2e4, 1.0]), np.array([0.0, 0.0, 9.0, 1e3, 1e8, 1.0])
+    lower, tangent = BernoulliSites.below(labels, training, mean, variance), BernoulliSites.at(labels, training, mean, variance)
+    line = np.concatenate([np.linspace(-60.0, 60.0, 2001), [-3e4, -900.0, 900.0, 3e4]])
+
+    def quadratic(sites, row, first, second):
+        return sites.intercept[row] + sites.pull[row] * first - 0.5 * sites.weights[row] * second
+
+    for row in range(5):
+        slack = 1e-12 * (1.0 + np.abs(line) + lower.weights[row] * line**2 + abs(lower.intercept[row]))
+        assert np.all(quadratic(lower, row, line, line**2) <= log_expit((2.0 * labels[row] - 1.0) * line) + slack)
+        # ``at`` holds the expected log likelihood itself at the moments.
+        second = mean[row] ** 2 + variance[row]
+        expected = quadratic(tangent, row, mean[row], second)
+        assert quadratic(lower, row, mean[row], second) <= expected + 1e-9 * (1.0 + abs(expected))
+    assert lower.weights[5] == lower.pull[5] == lower.intercept[5] == 0.0
+
+
 def test_the_first_solve_cannot_end_below_the_null_where_a_case_alone_carries_a_variant() -> None:
     """20 cases among 2,000 people, each with a variant of its own, under a wide prior. From the likelihood's own curvature at the
     prevalence (the start until December 2026) the first solve ends below the null, with effects of 50 on the log odds."""

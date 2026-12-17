@@ -273,26 +273,34 @@ class BernoulliSites:
         return cls(outcome, training, weights, pull, intercept)
 
     @classmethod
+    def below(cls, labels: F64Array, training: BoolArray, mean: F64Array, variance: F64Array) -> "BernoulliSites":
+        """The best sites that lie below the log likelihood at every eta, at the predictor moments ``mean`` and ``variance`` (n,)
+        (Jaakkola and Jordan 2000): with xi^2 = m^2 + s,
+
+            log p(y | eta) >= (y - 1/2) eta - omega eta^2 / 2 + a,   omega = tanh(xi / 2) / (2 xi).
+
+        A solve at them ends no lower in L than it began in their own objective, whatever the prior."""
+        outcome, center, spread = (np.where(training, values, 0.0) for values in (labels, mean, variance))
+        half = 0.5 * np.sqrt(center * center + spread)
+        # tanh(x) / x, from its series where the quotient would lose digits.
+        small = half < 1e-4
+        weights = 0.25 * np.where(small, 1.0 - half * half / 3.0, np.tanh(half) / np.where(small, 1.0, half))
+        intercept = 2.0 * weights * half * half - np.logaddexp(half, -half)
+        return cls(outcome, training, *(np.where(training, values, 0.0) for values in (weights, outcome - 0.5, intercept)))
+
+    @classmethod
     def start(cls, labels: F64Array, training: BoolArray | None = None) -> "BernoulliSites":
-        """A bound on the log likelihood that touches it, with its slope, where everybody's risk is the training prevalence p
-        (Jaakkola and Jordan 2000): with xi = logit p,
+        """The bound ``below`` where everybody's risk is the training prevalence p: it touches the log likelihood there, with its slope.
 
-            log p(y | eta) >= (y - 1/2) eta - omega eta^2 / 2 + a,   omega = tanh(xi / 2) / (2 xi) = (p - 1/2) / logit p.
-
-        Every weight is the same, so the start is the unweighted Gaussian problem with response (y - 1/2) / omega, where Stage 0's
-        unweighted statistics are exact. The likelihood's own curvature there, p (1 - p), bounds nothing: with few cases it is
+        Every weight is the same, (p - 1/2) / logit p, so the start is the unweighted Gaussian problem with response (y - 1/2) / omega,
+        where Stage 0's unweighted statistics are exact. The likelihood's own curvature there, p (1 - p), bounds nothing: with few cases it is
         far smaller, a variant that one case alone carries has a z of 1 / sqrt(p) under it, and 1 / (2 p) nats where one yes is
         worth at most log(1 / p). The first solve, which no earlier one checks, then went to effects without limit."""
         values = np.asarray(labels, dtype=np.float64)
         mask = np.ones(values.shape[0], dtype=bool) if training is None else np.asarray(training, dtype=bool)
         if not np.all((values[mask] == 0.0) | (values[mask] == 1.0)):
             raise ValueError("a binary model's training labels must be 0 or 1.")
-        null = float(logit(training_prevalence(values[mask])))
-        # tanh(x) / x at x = xi / 2, from its series where the quotient would lose digits.
-        half = 0.5 * null
-        weight = 0.25 * (math.tanh(half) / half if abs(half) > 1e-4 else 1.0 - half * half / 3.0)
-        level = 0.5 * weight * null * null - float(np.logaddexp(half, -half))
-        return cls(np.where(mask, values, 0.0), mask, np.where(mask, weight, 0.0), np.where(mask, values - 0.5, 0.0), np.where(mask, level, 0.0))
+        return cls.below(values, mask, np.full(values.shape[0], float(logit(training_prevalence(values[mask])))), np.zeros(values.shape[0]))
 
     @property
     def response(self) -> F64Array:

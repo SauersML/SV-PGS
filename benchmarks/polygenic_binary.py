@@ -86,8 +86,13 @@ def fit(task: tuple[str, float, int, int, Path | None]) -> dict[str, object]:
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.held_out_comparison import auc_components, logistic_recalibration_coefficients
-    from tests.test_dosage_store import _write_store
-    from tests.test_full_data_fit import _budget
+    # The commit's own helpers; until midday of 16 December 2026 they had other names and places.
+    try:
+        from tests.budgets import cpu_budget
+        from tests.stores import write_store
+    except ImportError:
+        from tests.test_dosage_store import _write_store as write_store
+        from tests.test_full_data_fit import _budget as cpu_budget
 
     if Path(fit_model.__file__).resolve().parents[1] != Path(__file__).resolve().parents[1]:
         raise RuntimeError(f"would fit with the package at {fit_model.__file__}")
@@ -113,16 +118,16 @@ def fit(task: tuple[str, float, int, int, Path | None]) -> dict[str, object]:
         else:
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch, contextlib.redirect_stderr(log):
                 root = Path(scratch)
-                _write_store(root / "store", [{"chr22": 1000 * counts.T.astype(np.int64)}])
+                write_store(root / "store", [{"chr22": 1000 * counts.T.astype(np.int64)}])
                 store = DosageStore.open(root / "store")
                 (root / "work").mkdir()
                 model = fit_model.fit(fit_model.FitRequest(
                     store=store, store_columns=people, covariates=covariate[:, None], covariate_names=("covariate",), covariate_columns=np.ones((1, 1), bool),
                     targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),
                     trait_types=(TraitType.BINARY if method == "binary" else TraitType.QUANTITATIVE,), research_ids=tuple(f"p{person}" for person in people),
-                    log_variance_offset=None, budget=_budget(), work_dir=root / "work", seed=3,
+                    log_variance_offset=None, budget=cpu_budget(), work_dir=root / "work", seed=3,
                 ))
-                predicted = predict(model, store, people, covariate[:, None], _budget())
+                predicted = predict(model, store, people, covariate[:, None], cpu_budget())
                 draws = model.scoring[0].posterior_draws
                 row["learned_variance"] = float(np.mean(np.sum(np.square(np.asarray(draws.tile(0, draws.shape[0]))), axis=0)))
             row["converged"] = "failed" if " FAILED: " in log.getvalue() else "no" if "DID NOT CONVERGE" in log.getvalue() else "yes"
