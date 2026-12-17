@@ -307,9 +307,9 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('tilted_laws.py', '_KernelRows.derivatives'): ('derived', frozenset({6.0}), 'the recursion A_(n+1) = r A_n - r(1 - r) A_n\', B_(n+1) = -r(1 - r) B_n\' for d^n log Z_k / d eta^n (_components\' docstring)'),
     ('scale_mixture.py', 'halved_lattice'): ('derived', frozenset({0.25}), 'halving midpoint cells of width h keeps the original boundaries: the first child midpoint is t0 - h/2 + (h/2)/2 = t0 - h/4'),
     ('prior_curvature.py', '_derivative_rows'): ('math', frozenset({3.0}), 'd Var / dh of a normal mixture: E[(mu - m)^3] + 3 E[c (mu - m)] (third central moment of a Gaussian mixture)'),
-    ('prior_search.py', 'FREQUENCY_SLOPE'): ('spec', frozenset({0.15}), 'the width of the learned slope\'s own prior: the published methods\' difference (-.38 and -.58) and the spread between traits, .08 (Schoech et al. 2019, Zeng et al. 2021)'),
+    ('effect_law.py', 'FREQUENCY_SLOPE'): ('spec', frozenset({0.15}), 'the width of the learned slope\'s own prior: the published methods\' difference (-.38 and -.58) and the spread between traits, .08 (Schoech et al. 2019, Zeng et al. 2021)'),
     ('annotation_design.py', 'RARE_VARIANCE'): ('spec', frozenset({0.012}), 'the variance 2 p (1 - p) of a genotype at p = .006, below which effects hardly depend on frequency in the simulations of Schoech et al. 2019'),
-    ('prior_search.py', 'STRUCTURAL_SPREAD'): ('spec', frozenset({1.5}), 'the width of the prior on the log ratio of a structural variant\'s effect variance, from the published ratios (Nguyen et al. 2026: median 9, up to 61.5)'),
+    ('effect_law.py', 'STRUCTURAL_SPREAD'): ('spec', frozenset({1.5}), 'the width of the prior on the log ratio of a structural variant\'s effect variance, from the published ratios (Nguyen et al. 2026: median 9, up to 61.5)'),
     ('prior_search.py', '_cubic_maximum'): ('math', frozenset({3.0}), 'the cubic a + b s + c s^2 + d s^3 through two values and slopes: c = (3 chord - 2 b - b1) / w, and its slope b + 2 c s + 3 d s^2'),
     ('full_data_fit.py', '_mode_mixture'): ('derived', frozenset({4.0}), "merging two components moves their average by at most half their distance: (sqrt(4 / K) / 2)^2 = 1 / K, the draws' resolution"),
     ('full_data_fit.py', '_over_variances'): ('derived', frozenset({4.0}), "merging two components moves their average by at most half their distance: (sqrt(4 / K) / 2)^2 = 1 / K, the draws' resolution"),
@@ -343,6 +343,11 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('function_annotations.py', 'changed_spans'): ('definitional', frozenset({3}), 'numbers of a line: variant, first and stop'),
     ('variant_typing.py', 'COMMUNITY_SV_MINIMUM_LENGTH'): ('spec', frozenset({50}), 'community SV definition, >= 50 bp; reporting label and external-record matching only'),
     ('variant_typing.py', '_core_kind_and_length'): ('external-config', frozenset({10.0, 0.1}), 'imputation strata near-pure rule max(10, 10%) (lrma-strata scripts/finalqc/strata_build.py classify)'),
+    ('effect_law.py', 'SPREAD'): ('derived', frozenset({-4.5, 4.51}), 'the nodes of a log-normal, half a width apart: fewer than one record in 100,000 lies beyond the last, and even points half a deviation apart sum a normal density to all digits'),
+    ('effect_law.py', 'nodes_of'): ('derived', frozenset({1e-12}), 'keeps the logarithms of a chance and of 1 less the chance finite; no data tell so small a chance from 0'),
+    ('effect_law.py', 'chance_error'): ('math', frozenset({0.25}), 'the mean of two independent halves has a quarter of the variance of their difference'),
+    ('effect_law.py', '_over_widths'): ('derived', frozenset({4, 1e-9}), "the four numbers of TRAIT that stand before the columns'; and 1e-9 keeps the logarithms of the share finite, which with a thousand columns comes so near 0 or 1 once in a million draws"),
+    ('effect_law.py', 'factors'): ('definitional', frozenset({0.025, 0.975}), 'the ends of the 95% interval that is reported; no fit reads them'),
 }
 
 # (module path relative to sv_pgs/, symbol) -> (values, what replaces them)
@@ -381,6 +386,16 @@ PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
     ('phenotypes.py', 'MEASUREMENT_DEFINITIONS.treatment'): (frozenset({15.0, 10.0, 0.7, 0.8}), 'within-person learned treatment effect'),
     ('annotation_design.py', '_INTERIOR_KNOTS'): (frozenset({0.25, 0.75}), 'a rich basis with a learned roughness penalty instead of quartile knots'),
     ('sv_pairs.py', 'MINIMUM_PAIRING_Z'): (frozenset({5.0}), 'pairing: one event vs two in LD needs a prior on r2_B, not a z or clamp threshold'),
+    ('effect_law.py', '(PIECES, FEWEST)'): (frozenset({6, 25}), "how finely a stretch of records is cut for the information, chosen by hand: cut so that the information's own error is smallest, which its scatter between stretches says"),
+    ('effect_law.py', 'ENOUGH'): (frozenset({400}), "the pieces of a whole cohort for the information, chosen by hand: as many as its own error asks for, as with PIECES"),
+    ('effect_law.py', 'PRIOR_SPREAD'): (frozenset({2.5, 3.0, 0.7}), "how far traits lie apart in their own four numbers, chosen by hand: learn it from the traits of a cohort"),
+    ('effect_law.py', 'ACTING'): (frozenset({0.0013}), "the middle of the prior for the share of records that act, from published numbers of real traits at one density of records: learn it from the traits of a cohort"),
+    ('effect_law.py', 'WIDTHS'): (frozenset({0.01, 0.05, 4.0, 22}), "the lattice of a column's prior widths, chosen by hand: take its ends from what the information can tell apart, and its step from the error of the sum over it"),
+    ('effect_law.py', 'posterior'): (frozenset({4, 10}), "a tenth of the sweeps over the widths goes before those that count, chosen by hand: end both by the sampler's own error (the four numbers of TRAIT stand before the columns')"),
+    ('effect_law.py', 'start'): (frozenset({0.003, 0.05, 0.2, 0.95, 4.2}), "where the learning begins, three laws chosen by hand to lie on different sides of the answer: begin at one that the products' own fourth powers give"),
+    ('effect_law.py', 'Update.__init__'): (frozenset({0.05}), "the middle of the prior for the small variance, a twentieth of the expected one, chosen by hand: learn it from the traits of a cohort"),
+    ('effect_law.py', 'Update.take'): (frozenset({0.3, 0.7, 60}), "how the information is averaged over rounds and how many sweeps over the widths a step takes, chosen by hand: weigh the rounds by their own errors, and end the sweeps by theirs"),
+    ('effect_law.py', 'Update.found'): (frozenset({2000}), "the sweeps over the widths for the posterior at the end, chosen by hand: end them by their own error"),
 }
 
 

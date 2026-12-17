@@ -8,7 +8,8 @@ import numpy as np
 import pytest
 
 from benchmarks.averages.join_laws import Alone, Traits, _under, crowd, named, told
-from benchmarks.averages.learn_law import PRIOR_SPREAD, known_of
+from benchmarks.averages.learn_law import known_of
+from sv_pgs.effect_law import PRIOR_SPREAD
 
 COLUMNS = 2
 

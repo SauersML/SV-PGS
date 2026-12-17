@@ -24,7 +24,7 @@ from scipy.interpolate import BSpline
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import VariantClass
-from sv_pgs.prior_search import FREQUENCY_SLOPE
+from sv_pgs.effect_law import FREQUENCY_SLOPE
 from sv_pgs.scale_mixture import AnnotationGroup, _sum_to_zero_rows
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
@@ -54,7 +54,7 @@ def structural_records(labels: Sequence[str], class_index: I64Array, lengths: F6
 
 
 def frequency_annotation(log_genotype_variance: np.ndarray) -> dict[str, np.ndarray]:
-    """The frequency function as an annotation. With s the slope a fit starts from (``prior_search.FREQUENCY_SLOPE``), its linear coefficient c
+    """The frequency function as an annotation. With s the slope a fit starts from (``effect_law.FREQUENCY_SLOPE``), its linear coefficient c
     spans the alpha models among common variants, Var(b_j) proportional to Var(G_j)^(s + c): s + c = 0 is one prior variance per allele, -1 one
     per standardized true genotype. Among rare ones the start is flat (``RARE_VARIANCE``)."""
     return {FREQUENCY: np.asarray(log_genotype_variance, dtype=np.float64)}

@@ -24,12 +24,13 @@ from pathlib import Path
 import numpy as np
 from threadpoolctl import threadpool_limits
 
-from benchmarks.averages.learn_law import ACTING, Law, Products, columns_of, each, learn, schedule, swept, true_law
+from benchmarks.averages.learn_law import Law, Products, columns_of, each, learn, schedule, swept, true_law
 from benchmarks.averages.yes_no import YesNo
 from benchmarks.law_test import STRUCTURAL, Trait, commit, drawn, pieces
 from benchmarks.simulate import CODES_PER_ALLELE
 from benchmarks.variant_effects import SOURCE, known
 from sv_pgs.annotation_design import RARE_VARIANCE
+from sv_pgs.effect_law import ACTING
 from sv_pgs.effects_by_type import ALL, Layout, Tally, quantities, variant_types
 
 SWEEPS, SETTLED, OF_A_LAW = 10, 10, 3
