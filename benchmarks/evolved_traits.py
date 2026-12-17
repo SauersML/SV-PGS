@@ -346,13 +346,16 @@ def true_relation(weights: np.ndarray, group: np.ndarray, variances: np.ndarray)
     """The package with this prior given and nothing learned (``prior_study.arms``' arm ``oracle``)."""
     from benchmarks.prior_study.arms import arm_prior
 
-    top = np.log(variances[-1])
-    nodes = top - SPACING * np.arange(BELOW, -1, -1)
+    with arm_prior("oracle", as_truth(weights, group, variances), np.ones(group.size), 1):
+        yield
+
+
+def as_truth(weights: np.ndarray, group: np.ndarray, variances: np.ndarray) -> dict[str, np.ndarray]:
+    """A relation as the prior that ``prior_study`` writes beside a trait: ``weights`` [groups, 1 + variances] over evenly spaced log variances."""
+    nodes = np.log(variances[-1]) - SPACING * np.arange(BELOW, -1, -1)
     lattice = np.zeros((weights.shape[0], nodes.size))
     lattice[:, 0], lattice[:, nodes.size - NODES :] = weights[:, 0], weights[:, 1:]
-    truth = {"nodes": nodes, "weights": lattice, "class_index": group, "log_scale": np.zeros(group.size)}
-    with arm_prior("oracle", truth, np.ones(group.size), 1):
-        yield
+    return {"nodes": nodes, "weights": lattice, "class_index": group, "log_scale": np.zeros(group.size)}
 
 
 def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None) -> dict[str, object]:
@@ -581,6 +584,53 @@ def fit(arguments: argparse.Namespace) -> None:
         list(pool.map(one, names))
 
 
+def cohort(arguments: argparse.Namespace) -> None:
+    """Several regions side by side on one chromosome as a cohort of ``prior_study``, Europeans only, with one trait over all of them."""
+    from benchmarks.prior_study import traits as study
+
+    folders = [arguments.genomes / f"{arguments.strength}_{seed}" for seed in range(*arguments.seeds)]
+    others = sorted(folder for folder in arguments.genomes.glob(f"{arguments.strength}_*") if folder not in folders and (folder / "sites.npz").exists())
+    relation, name = Relation.of(others, arguments.trait, True), f"{arguments.trait}_evolved"
+    codes, tables, raw, value = [], [], [], 0.0
+    for place, (seed, folder) in enumerate(zip(range(*arguments.seeds), folders)):
+        people = region(folder, seed, {HOME: arguments.people}, 1.0)
+        mine, records, kind = people.group == GROUPS.index(HOME), people.records, people.records["kind"]
+        test = np.arange(people.group.size)[mine] >= people.training
+        codes.append(people.genotypes[:, mine] * np.uint8(CODES_PER_ALLELE))
+        tables.append({
+            "pos": records["position"] + 2 * LENGTH * place, "cm": records["centimorgans"] + 100.0 * place, "ref_len": records["ref_length"], "alt_len": records["alt_length"],
+            "len_change": records["alt_length"] - records["ref_length"], "cls": np.select([kind == 0, kind < SVS], [0, 1], 3), "svtype": np.array([".", ".", ".", ".", "DEL", "INS", "DUP"])[kind],
+            "in_exon": records["in_exon"] > 0, "in_gene": records["in_gene"] > 0, "log_tss_distance": records["log_tss_distance"] * np.log(10), "group": relation.at(records),
+        })
+        if name in people.genetic:  # back to the simulation's scale, so that regions keep their own shares
+            value = value + people.genetic[name][mine].sum(axis=1) / people.scale[name]
+            raw.append(people.effects[name] / people.scale[name])
+        else:
+            raw.append(np.zeros(kind.size))
+        print(folder.name, kind.size, "records", int(np.sum(kind >= SVS)), "structural", flush=True)
+    codes, records, scale = np.concatenate(codes), {key: np.concatenate([one[key] for one in tables]) for key in tables[0]}, np.sqrt(arguments.heritability / np.var(value))
+    group, effects, rng = records.pop("group"), scale * np.concatenate(raw), np.random.default_rng([SEED, *arguments.seeds, 4])
+    samples = {
+        "is_test": test, "sex": rng.integers(0, 2, test.size), "age": rng.uniform(20, 80, test.size), "batch": rng.integers(0, 2, test.size), "group": np.zeros(test.size, dtype=np.int64),
+        "group_names": np.array(["EUR"]), "realized_proportions": np.tile(np.eye(5)[3], (test.size, 1)),
+    }
+    causal, training = np.flatnonzero(effects), codes[:, ~test]
+    frequency = training.mean(axis=1, dtype=np.float64) / (2 * CODES_PER_ALLELE)
+    folder = arguments.out / "study" / f"evolved_{arguments.strength}_{arguments.trait}_h{arguments.heritability}_s{arguments.seeds[0]}"
+    folder.mkdir(parents=True)
+    np.save(arguments.out / "observed_truth.npy", codes)
+    np.save(arguments.out / "frequency.npy", frequency)
+    np.savez(arguments.out / "variants.npz", **records)
+    np.savez(arguments.out / "samples.npz", **samples)
+    np.savez(arguments.out / "pcs_truth.npz", pcs=0.03 * rng.standard_normal((test.size, 4)))
+    np.savez(arguments.out / "study_table.npz", **study.study_table(records, frequency))
+    np.savez(
+        folder / "truth.npz", genetic_value=scale * value, phenotype=scale * value + study.covariate_part(samples) + np.sqrt(1 - arguments.heritability) * rng.standard_normal(test.size), causal=causal,
+        per_allele=effects[causal], genotype_means=2 * frequency[causal], **as_truth(relation.weights, group, relation.variances(scale)),
+    )
+    print(folder.name, causal.size, "causal records,", int(np.sum(records["cls"][causal] == 3)), "structural")
+
+
 LABELS = {"African": "AFR", "European": "EUR", "East Asian": "EAS", "admixed": "admixed"}
 OWN_COLUMNS = ("cases", "r2_svs", "r2_others", "sv_share", "genetic_variance", "causal", "causal_svs", "svs", "unseen", "open_gain", "best_other", "refusals", *profile_log.ROW)
 """Beside ``summarize.FITS``: the score's SV part against the genetic value's SV part, the same for the rest, the SVs' share of the genetic
@@ -654,6 +704,15 @@ def main() -> None:
     command.add_argument("fits", type=Path, nargs="+")
     command.add_argument("--out", type=Path, required=True, help="an existing folder")
     command.set_defaults(run=table)
+    command = commands.add_parser("cohort", help="regions as a cohort of prior_study, with one trait")
+    command.add_argument("--genomes", type=Path, required=True)
+    command.add_argument("--strength", choices=STRENGTHS, required=True)
+    command.add_argument("--seeds", type=int, nargs=2, metavar=("FIRST", "END"), required=True)
+    command.add_argument("--trait", choices=TRAITS, required=True)
+    command.add_argument("--heritability", type=float, required=True, help="of all these regions together")
+    command.add_argument("--people", type=int, default=12_000, help="in training")
+    command.add_argument("--out", type=Path, required=True, help="a folder that isn't there yet")
+    command.set_defaults(run=cohort)
     arguments = parser.parse_args()
     arguments.run(arguments)
 
