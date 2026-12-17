@@ -37,7 +37,7 @@ Mean r2 of the four rarest kinds, .58 to .1 % cases:
 
 1. **Gain:** each of the four rarest kinds has at least three times the r2 of `nothing`, and at least a third of the ceiling's gain.
 2. **No harm:** no kind of disease loses more than .001 of r2.
-3. **Honest scores:** the slope is between .9 and 1.1 for every kind. This also tests the repair of the weights that `shared_effects` led to.
+3. **Honest scores:** the slope of the whole score, the sum over the thirty parts, is between .9 and 1.1 for every kind. (`shared_effects` took the mean of the parts' own slopes; that is reported too.) This also tests the repair of the weights that `shared_effects` led to.
 4. **Ours or known:** if the better of `wmt` and `mtag`, without being told the correlations, reaches the mean r2 of `relatives` in the four rarest kinds or comes within 5 % of it, the known way is taken over and named.
 
 ## Again
