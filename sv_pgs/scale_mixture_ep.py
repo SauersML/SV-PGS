@@ -275,15 +275,24 @@ class ScaleMixturePrior:
 
     @functools.cached_property
     def stacked_factors(self) -> F64Array:
-        """The blocks' factors R_i one below the other, over the ``penalized_directions``."""
-        directions = self.penalized_directions
-        return np.vstack([np.zeros((0, directions.shape[1])), *(block.factor @ directions[block.coordinates] for block in self.smoothing_blocks)])
+        """The blocks' factors R_i over x, one below the other."""
+        stack = np.zeros((self.factor_blocks.shape[0], self.coefficient_size))
+        for position, block in enumerate(self.smoothing_blocks):
+            stack[np.ix_(self.factor_blocks == position, block.coordinates)] = block.factor
+        return stack
 
     @functools.cached_property
-    def stacked_log_determinant(self) -> float:
-        """log|M'M| of square ``stacked_factors`` M, each row at unit length: the rows' own scales can be far apart."""
-        lengths = np.linalg.norm(self.stacked_factors, axis=1)
-        return 2.0 * float(np.linalg.slogdet(self.stacked_factors / lengths[:, None])[1] + np.sum(np.log(lengths)))
+    def factor_blocks(self) -> I64Array:
+        """The block each row of ``stacked_factors`` belongs to."""
+        return np.repeat(np.arange(len(self.smoothing_blocks)), np.array([block.factor.shape[0] for block in self.smoothing_blocks], dtype=np.int64))
+
+    @functools.cached_property
+    def factors_inverse(self) -> F64Array:
+        """(R C)^-1, with R the ``stacked_factors`` and C the ``penalized_directions``, where R C is square. Its rows are
+        first brought to unit length: their own scales can be far apart."""
+        square = self.stacked_factors @ self.penalized_directions
+        lengths = np.linalg.norm(square, axis=1)
+        return np.linalg.inv(square / lengths[:, None]) / lengths
 
 
 @dataclass(frozen=True)
@@ -1749,13 +1758,16 @@ def _penalized(
 ) -> tuple[float, F64Array, F64Array]:
     """The penalized objective, its gradient and Hessian in x, less the local model's C term where the prior has an
     anchor (``_Anchor``; ``penalty`` stays S alone)."""
-    mapping = prior.coefficient_map
     penalty_value, penalty_gradient = _penalty_value(prior, log_smoothing, coefficients)
     anchor_value, anchor_gradient = _anchor_value(prior, coefficients)
-    hessian = mapping.T @ objective.hessian @ mapping - penalty
-    if prior.anchor is not None:
-        hessian = hessian - prior.anchor.matrix
-    return objective.value - penalty_value - anchor_value, mapping.T @ objective.gradient - penalty_gradient - anchor_gradient, hessian
+    gradient = prior.coefficient_map.T @ objective.gradient - penalty_gradient - anchor_gradient
+    return objective.value - penalty_value - anchor_value, gradient, -_unpenalized_curvature(prior, objective) - penalty
+
+
+def _unpenalized_curvature(prior: ScaleMixturePrior, objective: _Objective) -> F64Array:
+    """-H in x without the penalty: the data's part, and the local model's C where the prior has an anchor (``_Anchor``)."""
+    curvature = -(prior.coefficient_map.T @ objective.hessian @ prior.coefficient_map)
+    return curvature if prior.anchor is None else curvature + prior.anchor.matrix
 
 
 def _resolved_spectrum(spectrum: tuple[F64Array, F64Array]) -> tuple[F64Array, F64Array]:
@@ -3582,48 +3594,75 @@ def _corrected(
     )
 
 
-def _penalty_determinant(prior: ScaleMixturePrior, log_smoothing: F64Array) -> tuple[float, F64Array]:
-    """log|S|_+ and its rho-gradient, lambda_i tr(S^+ S_i) per weight, on S's range, the ``penalized_directions``.
+@dataclass(frozen=True)
+class _UnitPenalty:
+    """The penalty S in coordinates where it is the identity: ``directions`` T with T'ST = I, spanning with the null space
+    N all of x.
 
-    S = M'LM there, with M the blocks' ``stacked_factors`` and L each row's weight. Where M is square, |S| = |M'M| prod L: a
-    weight's slope is its number of rows, and only the product moves with the weights. That is so wherever no direction is
-    penalized twice over: every prior ``scale_mixture_prior`` makes whose annotation groups share no column, and each of its views.
+    With L the rows' weights and R the ``stacked_factors``, ``rows`` = L^1/2 R T has orthonormal columns, and block i's
+    part of T'ST is rows_i'rows_i: rows_i's squared norm is lambda_i tr(S^+ S_i), the slope of log|S|_+ in rho_i.
+    ``leak`` bounds what rounding leaves of S elsewhere, |rows' L^1/2 R [N, T] - [0, I]| entry by entry."""
 
-    Otherwise, with the stack L^1/2 M = Q T, S = T'T, and block i's rows of Q have the squared norm lambda_i tr(S^+ S_i). S itself
-    loses a weight below eps times another on the same coordinates; the stack, its rows sorted by size and its columns
-    pivoted, keeps each row's own relative accuracy (Cox and Higham 1998)."""
-    blocks, stack = prior.smoothing_blocks, prior.stacked_factors
-    counts = np.array([block.factor.shape[0] for block in blocks], dtype=np.int64)
-    if not stack.shape[1]:
-        return 0.0, np.zeros(len(blocks))
-    if stack.shape[0] == stack.shape[1]:
-        return prior.stacked_log_determinant + float(counts @ log_smoothing), counts.astype(np.float64)
-    stack = np.repeat(np.exp(0.5 * np.asarray(log_smoothing)), counts)[:, None] * stack
-    owner = np.repeat(np.arange(len(blocks)), counts)
-    order = np.argsort(-np.max(np.abs(stack), axis=1), kind="stable")
-    rows, triangle, _columns = qr(stack[order], mode="economic", pivoting=True)
-    shares = np.bincount(owner[order], weights=np.sum(rows * rows, axis=1), minlength=len(blocks))
-    return 2.0 * float(np.sum(np.log(np.abs(np.diag(triangle))))), shares
+    directions: F64Array
+    rows: F64Array
+    leak: F64Array
+
+    def shares(self, prior: ScaleMixturePrior, weight: F64Array) -> F64Array:
+        """lambda_i tr(T'S_i T ``weight``) for each block i: the trace of the block's penalty against a matrix over T."""
+        return np.bincount(prior.factor_blocks, weights=np.sum((self.rows @ weight) * self.rows, axis=1), minlength=len(prior.smoothing_blocks))
+
+
+def _unit_penalty(prior: ScaleMixturePrior, log_smoothing: F64Array) -> _UnitPenalty:
+    """``_UnitPenalty`` at the weights exp(``log_smoothing``).
+
+    With C the ``penalized_directions``, T = C (R C)^-1 L^-1/2 where R C is square, and only the lengths move with the weights.
+    That is so wherever no direction is penalized twice over: every prior ``scale_mixture_prior`` makes whose annotation
+    groups share no column, and each of its views. Otherwise L^1/2 R C = Q U and T = C U^-1. S itself loses a weight below
+    eps times another on the same coordinates; the stack, its rows sorted by size and its columns pivoted, keeps each
+    row's own relative accuracy (Cox and Higham 1998)."""
+    complement = prior.penalized_directions
+    lengths = np.exp(0.5 * np.asarray(log_smoothing))[prior.factor_blocks]
+    weighted = lengths[:, None] * prior.stacked_factors
+    if weighted.shape[0] == complement.shape[1]:
+        rows, solved = np.eye(weighted.shape[0]), prior.factors_inverse / lengths
+    else:
+        stack = weighted @ complement
+        order = np.argsort(-np.max(np.abs(stack), axis=1), kind="stable")
+        orthonormal, triangle, columns = qr(stack[order], mode="economic", pivoting=True)
+        rows, solved = np.empty_like(orthonormal), np.empty_like(triangle)
+        rows[order] = orthonormal
+        solved[columns] = solve_triangular(triangle, np.eye(triangle.shape[0]))
+    directions = complement @ solved
+    basis = np.hstack([prior.null_basis, directions])
+    left = rows.T @ (weighted @ basis)
+    left[:, prior.null_basis.shape[1] :] -= np.eye(directions.shape[1])
+    # Two products of at most x's length: each entry is off by at most that many roundings of its terms' sizes.
+    lost = _EPSILON * (basis.shape[0] + rows.shape[0]) * (np.abs(rows.T) @ (np.abs(weighted) @ np.abs(basis)))
+    return _UnitPenalty(directions=directions, rows=rows, leak=np.abs(left) + lost)
 
 
 @dataclass(frozen=True)
 class _Profiled:
-    """A positive definite M with the null space N profiled, from one Cholesky factor in the basis [N, C]:
-    ``schur_log_determinant`` = log|M| - log|N'MN|, ``weight`` W = M^-1 - N (N'MN)^-1 N', ``inverse`` M^-1, and
-    ``rounding``, a bound on the Schur log-determinant's rounding error.
+    """B + S with the null space N of S profiled, from one Cholesky factor in the basis Q = [N, T] in which S is [0, I]
+    (``_UnitPenalty``): ``log_determinant`` = log|B + S| - log|N'BN| - log|S|_+, ``weight`` W = (B + S)^-1 - N (N'BN)^-1 N',
+    ``penalized_weight`` W over T, ``inverse`` (B + S)^-1, and ``rounding``, a bound on the log-determinant's rounding error.
 
-    With Q'MQ = L L' (Q = [N, C]), the Schur complement's factor is L's trailing block, and L^-1's trailing rows
-    G give W = Q G'G Q': the N block cancels by structure, never by subtracting two inverses. So a direction of N
-    that the data barely curve (the profiled location and width where the density's mass has no kernel to see it)
-    costs nothing: rounding reaches the complement only through M_CN M_NN^-1 M_NC, at second order.
-    The computed factor is exact for M + E with |E_ij| <= (n + 1) eps sqrt(M_ii M_jj) in the basis it is computed in
-    (Demmel 1989, componentwise, since each row of L has norm sqrt(M_ii)), which moves the Schur log-determinant by
-    |tr(W E)| <= (n + 1) eps sum_ij |W_ij| sqrt(M_ii M_jj): that is ``rounding``. It follows the scaled condition
-    number, so penalties of disparate scale on different coordinates cost nothing.
+    Only B is formed in Q; the identity is added to it exactly. So a weight that outgrows the data by more than double
+    precision holds, B's own digits are never added to S's, and the log-determinant falls to 0 with B's share of the
+    direction as a weight goes to infinity. With Q'(B + S)Q = L L', the Schur complement's factor is L's trailing block,
+    and L^-1's trailing rows G give W = Q G'G Q': the N block cancels by structure, never by subtracting two inverses.
+    So a direction of N that the data barely curve (the profiled location and width where the density's mass has no
+    kernel to see it) costs nothing: rounding reaches the complement only through its products with N, at second order.
+
+    An error E of Q'(B + S)Q moves the log-determinant by tr(Q^-1 W Q'^-1 E) at first order. ``rounding`` sums it over
+    three errors, entry by entry: the factor's, (n + 1) eps sqrt(M_ii M_jj) for M = Q'(B + S)Q (Demmel 1989: each row of L has
+    norm sqrt(M_ii)); the two products' that form Q'BQ, 2 n eps |Q|'|B||Q|; and S's leak F out of the identity, which acts
+    as the basis Q (I - F) would, |Q'BQ| F and its transpose. B's own error is not in it.
     """
 
-    schur_log_determinant: float
+    log_determinant: float
     weight: F64Array
+    penalized_weight: F64Array
     inverse: F64Array
     rounding: float
 
@@ -3643,33 +3682,40 @@ def _null_complement(null_basis: F64Array) -> F64Array:
     return complement
 
 
-def _profiled_factor(matrix: F64Array, null_basis: F64Array, complement: F64Array) -> _Profiled:
-    """``_Profiled`` for M; raises LinAlgError when M is not resolvably positive definite: an eigenvalue within the
-    eigendecomposition's rounding of zero (eps times the dimension times the largest magnitude) is a direction flat
-    to double precision, whose sign the factorization cannot resolve (on a weak-data verification case it sat at
-    +-1e-14 and V came out as a value or None by its coin toss), and a point with one is not a strict maximum."""
-    basis = np.hstack([null_basis, complement])
-    rotated = basis.T @ matrix @ basis
-    symmetric = 0.5 * (rotated + rotated.T)
-    if not np.all(np.isfinite(symmetric)):
+def _profiled_factor(curvature: F64Array, null_basis: F64Array, penalty: _UnitPenalty) -> _Profiled:
+    """``_Profiled`` for B = ``curvature``; raises LinAlgError when B + S is not resolvably positive definite: with every
+    coordinate of Q at unit curvature, an eigenvalue within the eigendecomposition's rounding of zero (eps times the
+    dimension times the largest) is a direction flat to double precision, whose sign the factorization cannot resolve
+    (on a weak-data verification case it sat at +-1e-14 and V came out as a value or None by its coin toss), and a point
+    with one is not a strict maximum."""
+    basis = np.hstack([null_basis, penalty.directions])
+    size, profiled = basis.shape[1], null_basis.shape[1]
+    data = basis.T @ curvature @ basis
+    data = 0.5 * (data + data.T)
+    if not np.all(np.isfinite(data)):
         # eigvalsh and cholesky pass a nan through without raising, and the test below is False for a nan eigenvalue
         # [sim-only, grid-window low_heritability n10000 replicate 1, sample-route refit]
         raise np.linalg.LinAlgError("the profiled curvature is not finite")
-    eigenvalues = np.linalg.eigvalsh(symmetric)
-    if float(eigenvalues[0]) <= _EPSILON * eigenvalues.shape[0] * max(float(np.max(np.abs(eigenvalues))), np.finfo(np.float64).tiny):
+    total = data + np.diag(np.repeat([0.0, 1.0], [profiled, size - profiled]))
+    if float(np.min(np.diag(total))) <= 0.0:
+        raise np.linalg.LinAlgError("the profiled curvature is not positive definite")
+    root = np.sqrt(np.diag(total))
+    scales = np.outer(root, root)
+    eigenvalues = np.linalg.eigvalsh(total / scales)
+    if float(eigenvalues[0]) <= _EPSILON * size * float(eigenvalues[-1]):
         raise np.linalg.LinAlgError("the profiled curvature is not resolvably positive definite: a direction is flat to rounding")
-    factor = np.linalg.cholesky(symmetric)
-    inverse_factor = solve_triangular(factor, np.eye(factor.shape[0]), lower=True)
-    profiled = null_basis.shape[1]
+    factor = np.linalg.cholesky(total)
+    inverse_factor = solve_triangular(factor, np.eye(size), lower=True)
     trailing = inverse_factor[profiled:]
-    rotated_weight = trailing.T @ trailing
-    weight = basis @ rotated_weight @ basis.T
-    root = np.sqrt(np.diag(rotated))
+    weight = trailing.T @ trailing
+    leaked = np.abs(data[:, profiled:]) @ penalty.leak
+    errors = _EPSILON * ((size + 1) * scales + 2 * size * (np.abs(basis.T) @ np.abs(curvature) @ np.abs(basis))) + leaked + leaked.T
     return _Profiled(
-        schur_log_determinant=2.0 * float(np.sum(np.log(np.diag(factor)[profiled:]))),
-        weight=weight,
+        log_determinant=2.0 * float(np.sum(np.log(np.diag(factor)[profiled:]))),
+        weight=basis @ weight @ basis.T,
+        penalized_weight=weight[profiled:, profiled:],
         inverse=basis @ (inverse_factor.T @ inverse_factor) @ basis.T,
-        rounding=_EPSILON * (matrix.shape[0] + 1) * float(np.sum(np.abs(rotated_weight) * np.outer(root, root))),
+        rounding=float(np.sum(np.abs(weight) * errors)),
     )
 
 
@@ -3715,7 +3761,7 @@ def _evidence_once(
     envelope). Every step is still accepted on V itself.
     """
     penalty = _penalty_matrix(prior, log_smoothing)
-    complement = prior.penalized_directions
+    unit_penalty = _unit_penalty(prior, log_smoothing)
     # F - P is at most the data objective's ceiling (Z_j <= sup l_j for every prior), so an objective above it owes the
     # rest to the anchor's quadratic alone. Where S + C is indefinite the quadratic has no upper bound, and the ascent
     # from such a point runs outwards without end: it is left there. The point is refused below either way, so this only
@@ -3746,7 +3792,7 @@ def _evidence_once(
         if not np.isfinite(beyond):
             return None
         try:
-            fixed = _profiled_factor(-hessian, null_basis, complement)
+            fixed = _profiled_factor(_unpenalized_curvature(prior, objective), null_basis, unit_penalty)
         except np.linalg.LinAlgError:
             narrowed = _narrowed(prior, log_smoothing, coefficients, -hessian, value, rounding, reached, cavity, working_bytes) if maximize else None
             if narrowed is None:
@@ -3771,7 +3817,6 @@ def _evidence_once(
         # Never below the objective's rounding: a decrement under it is unresolvable, and the maximizer asked for one
         # ran 425 iterations to a tolerance of 4e-14 on ENSG00000274602.5 [real] (6.7 s a start) before its own stops.
         inner_tolerance = max(2.0 * tolerance * tolerance / sensitivity, rounding)
-    penalty_log_determinant, penalty_shares = _penalty_determinant(prior, log_smoothing)
     # B + S at x_rho: the fixed-cavity A + S there plus the cavities' response held at the fixed point; a relative residual
     # e of that response moves 1/2 log|B + S| by about D e / 2, charged below at the residual the solve reached
     # (``CurvatureCorrection.resolution``: its rounding where the posterior is exact, 0 for a correction given whole).
@@ -3784,7 +3829,7 @@ def _evidence_once(
         profiled_total = fixed
     else:
         try:
-            profiled_total = _profiled_factor(-hessian + correction.on(prior.coefficient_map), null_basis, complement)
+            profiled_total = _profiled_factor(_unpenalized_curvature(prior, objective) + correction.on(prior.coefficient_map), null_basis, unit_penalty)
         except np.linalg.LinAlgError:
             return None
     # V is certified to ``tolerance`` only where its determinant is resolved (``_Profiled.rounding``); where that
@@ -3801,7 +3846,7 @@ def _evidence_once(
         if abs(_anchor_value(prior, coefficients)[0]) > refused - objective.value:
             return None
     total_covariance = profiled_total.inverse
-    evidence_value = value + 0.5 * penalty_log_determinant - 0.5 * profiled_total.schur_log_determinant
+    evidence_value = value - 0.5 * profiled_total.log_determinant
     if screen is not None and evidence_value <= screen:
         return None
     # V's own rho-gradient: W_B = (B + S)^-1 - N (N'(B + S)N)^-1 N' carries both determinants' dependence on rho,
@@ -3813,7 +3858,10 @@ def _evidence_once(
         _curvature_trace_gradient(prior, coefficients, cavity, total_weight, working_bytes) if prior.smoothing_blocks else np.zeros(coefficients.shape[0])
     )
     evidence_gradient = np.empty(len(prior.smoothing_blocks))
-    effective_degrees = np.empty(len(prior.smoothing_blocks))
+    # N'S_i = 0, so tr((B + S)^-1 S_i) = tr(W_B S_i). It and log|S|_+'s slope are both taken where S is the identity: in x a
+    # weight far above the data's curvature multiplies W_B's rounding.
+    effective_degrees = unit_penalty.shares(prior, profiled_total.penalized_weight)
+    determinant_slopes = unit_penalty.shares(prior, np.eye(unit_penalty.rows.shape[1]) - profiled_total.penalized_weight)
     penalty_sizes = np.empty(len(prior.smoothing_blocks))
     responses = np.empty((coefficients.shape[0], len(prior.smoothing_blocks)))
     for position, (block, log_weight) in enumerate(zip(prior.smoothing_blocks, log_smoothing)):
@@ -3824,13 +3872,10 @@ def _evidence_once(
         pull[coordinates] = lambda_weight * (block.factor.T @ residual)
         # dx/drho_i = -(-H)^-1 pull, so -1/2 d tr through x is +1/2 grad . (-H)^-1 pull; N' S_i N = 0.
         responses[:, position] = -(covariance @ pull)
-        # N' S_i = 0, so tr((B + S)^-1 S_i) = tr(W_B S_i), which the profiled factor resolves.
-        effective_degrees[position] = lambda_weight * float(np.sum(profiled_total.weight[np.ix_(coordinates, coordinates)] * block.matrix))
         penalty_sizes[position] = lambda_weight * float(residual @ residual)
         evidence_gradient[position] = (
             -0.5 * lambda_weight * float(residual @ residual)
-            + 0.5 * penalty_shares[position]
-            - 0.5 * lambda_weight * float(np.sum(total_weight[np.ix_(coordinates, coordinates)] * block.matrix))
+            + 0.5 * determinant_slopes[position]
             + 0.5 * float(total_curvature_gradient @ (covariance @ pull))
         )
     return _Evidence(
