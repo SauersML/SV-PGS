@@ -1,0 +1,13 @@
+genes	sv_pgs	tool	count	same_direction	none	opposite	mean_gain	sv_pgs_mean_gain	rank_correlation	mean_r2	sv_pgs_mean_r2
+all	gains	bayesr	20	10	2	8	0.014257	0.024992	0.3609	0.23624	0.27311
+all	gains	ldpred2	20	8	7	5	0.017689	0.024992	0.29925	0.18229	0.27311
+all	loses	bayesr	20	8	2	10	0.0096061	-0.028113	-0.41203	0.15545	0.16461
+all	loses	ldpred2	20	6	12	2	-0.0019825	-0.028113	0.22707	0.18387	0.16461
+all	both	bayesr	40	18	4	18	0.011931	-0.0015601	-0.034522	0.19584	0.21886
+all	both	ldpred2	40	14	19	7	0.007853	-0.0015601	0.32045	0.18308	0.21886
+without the two worst scores	gains	bayesr	20	10	2	8	0.014257	0.024992	0.3609	0.23624	0.27311
+without the two worst scores	gains	ldpred2	20	8	7	5	0.017689	0.024992	0.29925	0.18229	0.27311
+without the two worst scores	loses	bayesr	18	7	2	9	0.0029816	-0.010585	-0.2033	0.21414	0.22741
+without the two worst scores	loses	ldpred2	18	6	10	2	-0.0022342	-0.010585	0.18266	0.19266	0.22741
+without the two worst scores	both	bayesr	38	17	4	17	0.0089158	0.0081402	0.033811	0.22577	0.25146
+without the two worst scores	both	ldpred2	38	14	17	7	0.0082514	0.0081402	0.33625	0.1872	0.25146
