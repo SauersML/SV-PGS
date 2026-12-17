@@ -1,0 +1,499 @@
+"""The judge of yes/no traits: forty with a known law, the best score anybody can make of each, and ridge regression beside it.
+
+    python -m benchmarks.yes_no_judge cohort SOURCE LAWS COHORT             the traits, on the people and records of a contest cohort
+    python -m benchmarks.yes_no_judge judge COHORT OUT [TRAIT ...]          the ceiling and the ridge, a json file for each trait
+    python -m benchmarks.yes_no_judge table OUT > traits.tsv
+
+**The traits** (``TRAITS``) are fixed here, before any fit. LAWS holds the laws of evolved traits (``evolved_traits law_cohort``): how often a variant acts and how large its effect is, by its type and
+frequency. Each trait has effects and noise of its own, on a liability of variance 1. COHORT has the format of ``law_test``, so whatever runs there runs here.
+
+**The ceiling** is the exact posterior mean under the true law. A chain that fills in everybody's liability (Albert and Chib 1993) is of no use with few cases: with a share i of a measured liability's
+information, a record at z looks like z / sqrt(i) once the liabilities are filled in, 19 for 5 at 1 % cases, and never lets go of its effect. This one looks at the people's answers in every step. A
+record's new value is proposed from an approximation that depends on the other records alone, and accepted by the likelihood of all people, so the approximation costs time and no accuracy: for a common
+record a parabola from products of records, for a rare one the likelihood of its own carriers. Effects also move between linked records.
+
+**The ridge** is logistic, with one prior variance per dosage of Laplace's highest evidence, as ``methods.logistic_ridge``. Newton's steps use the products at the covariates' chances, which is exact in the solution
+and close in the evidence."""
+from __future__ import annotations
+
+import argparse
+import json
+import resource
+import time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+import numba
+import numpy as np
+from scipy.linalg import cho_factor, cho_solve
+from scipy.special import log_ndtr
+from scipy.stats import norm
+
+from benchmarks import law_test, simulate
+from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.evolved_traits import FREQUENCY_BINS, bins_of, types_of
+from benchmarks.law_test import CODES_PER_ALLELE, pieces
+
+SEED = 20261218
+KINDS = {"weak": "weak_20", "middle": "middle_2", "harsh": "harsh_27", "sparse": None}
+"""The region whose law of the trait ``many`` a kind has: that of all other regions of its strength. ``sparse``: one record in 200 acts, with one variance per dosage."""
+SHARES, HERITABILITIES = (0.2, 0.05, 0.01, 0.001), (0.05, 0.008)
+CLASS = {"sv_inversion": "sv_duplication", "sv_complex": "sv_duplication", "sv_other_insertion": "sv_insertion"}
+"""Classes that ``simulate`` doesn't have, and the one whose law they get."""
+
+
+def traits() -> dict[str, tuple[str, float, float]]:
+    """Each trait's kind, share of cases and heritability of the liability: ten of each share, five of them at each heritability, and ten of each kind."""
+    drawn = [(kind, share, heritability) for kind in KINDS for share in SHARES for heritability in HERITABILITIES]
+    drawn += [(kind, SHARES[(at + more) % 4], HERITABILITIES[more]) for at, kind in enumerate(KINDS) for more in range(2)]
+    return {f"judged{number:02d}_{kind}": (kind, share, heritability) for number, (kind, share, heritability) in enumerate(drawn)}
+
+
+TRAITS = traits()
+CHAINS, FIRST, BURN, SWEEPS, THIN = 16, 300, 500, 2_000, 40
+"""``FIRST`` sweeps find where the parabolas are drawn, which then stay; ``BURN`` more are thrown away."""
+RARE = 0.05
+"""The share of people up to which a record's own carriers are asked."""
+LINKED = 0.1
+"""The squared correlation from which effects move."""
+REACH, PER = 12.0, 128
+"""Of the table of the normal distribution's logarithm: a parabola in each of ``PER`` pieces of a unit, right to 1e-8."""
+
+
+# ---------------------------------------------------------------- the traits
+
+
+def cohort(source: Path, laws: Path, out: Path) -> None:
+    out.mkdir(parents=True)
+    records, people = dict(np.load(source / "records.npz")), dict(np.load(source / "people.npz"))
+    (out / "codes.npy").symlink_to((source / "codes.npy").resolve())
+    codes, training, covariates = np.load(source / "codes.npy", mmap_mode="r"), people["training"], people["covariates"]
+    names = [CLASS.get(str(name), str(name)) for name in records["class_names"]]
+    records["kind"], records["class_names"] = np.array([simulate.CLASSES.index(name) for name in names])[records["kind"]], np.array(simulate.CLASSES)
+    records["frequency"] = np.concatenate([codes[piece][:, training].mean(axis=1) for piece in pieces(len(codes))]) / (2 * CODES_PER_ALLELE)
+    records = law_test.annotated(records, np.random.default_rng([SEED, 0]))
+    spread, left = law_test.spreads(codes, covariates)
+    np.savez(out / "records.npz", **records)
+    np.savez(out / "people.npz", **people)
+    np.savez(out / "spreads.npz", spread=spread, left=left)
+    kept = {}
+    for number, (name, (kind, share, heritability)) in enumerate(TRAITS.items()):
+        rng = np.random.default_rng([SEED, 1, number])
+        if KINDS[kind] is None:
+            weights, group, variances = np.array([[0.995, 0.005]]), np.zeros(len(codes), dtype=np.int64), np.array([0.0, 1.0])
+        else:
+            law = np.load(laws / KINDS[kind] / "laws" / f"{KINDS[kind]}_many.true.npz")
+            weights, variances, group = law["share"], law["variance"], types_of(records["kind"]) * (len(FREQUENCY_BINS) + 1) + bins_of(records["frequency"])
+        variances = variances * heritability / float((weights @ variances)[group] @ left)
+        law_test.write_law(out / "laws" / f"{name}.true.npz", weights, group, variances, np.ones(len(codes)), "liability", label="true", commit="true")
+        part = (np.cumsum(weights, axis=1)[group] < rng.random(len(codes))[:, None]).sum(axis=1).clip(max=variances.size - 1)
+        effects = np.sqrt(variances[part]) * rng.standard_normal(len(codes))
+        genetic = np.zeros(codes.shape[1])
+        for piece in pieces(np.count_nonzero(effects)):
+            rows = np.flatnonzero(effects)[piece]
+            genetic += effects[rows] @ (codes[rows].astype(np.float32) / CODES_PER_ALLELE)
+        genetic -= genetic.mean()
+        values = genetic + 0.2 * covariates[:, 0] + 0.2 * covariates[:, 1] + np.sqrt(1.0 - heritability) * rng.standard_normal(genetic.size)
+        kept |= {name: simulate.with_cases(values, share), f"genetic_{name}": genetic, f"slope_{name}": norm.pdf(norm.isf(share)) / values.std()}
+        print("TRAIT", name, share, heritability, "acting", np.count_nonzero(effects), "cases", int(kept[name][training].sum()), f"variance {beyond(covariates, genetic).var():.4f}", flush=True)
+    np.savez(out / "traits.npz", **kept)
+    law_test.shared(out)
+
+
+# ---------------------------------------------------------------- the ceiling
+
+_middle = (np.arange(round(2 * REACH * PER)) + 0.5) / PER - REACH
+_steep = -np.exp(norm.logpdf(_middle) - log_ndtr(-_middle))
+TABLE = np.column_stack([log_ndtr(-_middle), _steep, 0.5 * _steep * (-_middle - _steep)])
+"""log Phi(-x), its slope and half its bend in the middle of each piece."""
+
+
+@numba.njit(inline="always")
+def _at(x, table):
+    piece = min(max(int((x + REACH) * PER), 0), table.shape[0] - 1)
+    return piece, x + REACH - (piece + 0.5) / PER
+
+
+@numba.njit(nogil=True, fastmath={"reassoc", "contract", "nsz"})
+def _everybody(state, height, sign, first, by_first, second, by_second, shift, table, new_state, new_height):
+    """What all people's log likelihood gains if each one's liability changes by the two columns' sum and ``shift``. ``state`` is the liability less the threshold, negative for a case."""
+    gain = 0.0
+    for i in range(state.size):
+        x = state[i] + sign[i] * (by_first * first[i] + by_second * second[i] + shift)
+        piece, rest = _at(x, table)
+        value = table[piece, 0] + rest * (table[piece, 1] + rest * table[piece, 2])
+        new_state[i], new_height[i] = x, value
+        gain += value - height[i]
+    return gain
+
+
+@numba.njit(nogil=True)
+def _carriers(state, sign, who, much, step, table):
+    """The log likelihood of a rare record's carriers with its effect changed by ``step``, its slope and its bend."""
+    value = slope = bend = 0.0
+    for at in range(who.size):
+        i, x = who[at], sign[who[at]] * much[at]
+        piece, rest = _at(state[i] + step * x, table)
+        value += table[piece, 0] + rest * (table[piece, 1] + rest * table[piece, 2])
+        slope += x * (table[piece, 1] + 2.0 * rest * table[piece, 2])
+        bend -= 2.0 * x * x * table[piece, 2]
+    return value, slope, bend
+
+
+@numba.njit(nogil=True)
+def _own(state, sign, who, much, effect, widest, table):
+    """A rare record's likelihood as constant + a b - h b^2 / 2 beside that of no effect, around its highest place. It depends on the other records alone."""
+    nothing, slope, bend = _carriers(state, sign, who, much, -effect, table)
+    if slope * slope <= 4.0 * bend:
+        return 0.0, slope, bend
+    place, value = 0.0, nothing
+    for _step in range(12):
+        step = (slope - place / widest) / (bend + 1.0 / widest)
+        step = min(max(step, -2.0), 2.0)
+        place += step
+        value, slope, bend = _carriers(state, sign, who, much, place - effect, table)
+        if abs(step) < 1e-3:
+            break
+    return value - nothing - slope * place - 0.5 * bend * place * place, slope + bend * place, bend
+
+
+@numba.njit(nogil=True)
+def _change(field, column, step):
+    for k in range(field.size):
+        field[k] -= column[k] * step
+
+
+@numba.njit(nogil=True)
+def chain(codes, sign, state, effect, part, field, products, middles, axes, beside, begins, whom, muches, share, group, variance, link_begins, links, link_weights, table, sweeps, burn, thin, seed, total, draws):
+    """One chain from ``state``, ``effect`` and ``part``, which it leaves at its end. ``field`` is each record's slope in the parabola of the reference, ``products`` the records' in the reference's weights,
+    ``middles`` their weighted means, so that a common record moves without the constant. ``total`` gets the sum of the effects after ``burn``, ``draws`` those of every ``thin``-th sweep. Returns how many
+    proposals were made and accepted: values, small steps, moves to a linked record, covariates."""
+    np.random.seed(seed)
+    count, people = codes.shape
+    height, new_state, new_height, nobody, odds = np.empty(people), np.empty(people), np.empty(people), np.zeros(people, dtype=np.uint8), np.empty(variance.size)
+    tried, taken = np.zeros(4), np.zeros(4)
+    for i in range(people):
+        piece, rest = _at(state[i], table)
+        height[i] = table[piece, 0] + rest * (table[piece, 1] + rest * table[piece, 2])
+    for sweep in range(burn + sweeps):
+        for way in range(2):  # a new value given the others for every record, then a small step for each that acts
+            for j in range(count):
+                if products[j, j] <= 0.0 or (way == 1 and effect[j] == 0.0):
+                    continue
+                rare = begins[j + 1] > begins[j]
+                who, much = whom[begins[j] : begins[j + 1]], muches[begins[j] : begins[j + 1]]
+                old, shares, chosen = effect[j], share[group[j]], part[j]
+                if way == 0:
+                    if rare:
+                        constant, pull, bend = _own(state, sign, who, much, old, variance[-1], table)
+                    else:
+                        constant, pull, bend = 0.0, field[j] + products[j, j] * old, products[j, j]
+                    highest = -np.inf
+                    for k in range(variance.size):
+                        odds[k] = -np.inf
+                        if shares[k] > 0.0:
+                            odds[k] = np.log(shares[k])
+                            if variance[k] > 0.0:
+                                odds[k] += constant - 0.5 * np.log1p(variance[k] * bend) + 0.5 * pull * pull * variance[k] / (1.0 + variance[k] * bend)
+                        highest = max(highest, odds[k])
+                    whole = 0.0
+                    for k in range(variance.size):
+                        odds[k] = np.exp(odds[k] - highest)
+                        whole += odds[k]
+                    point, chosen = np.random.random() * whole, 0
+                    while chosen < variance.size - 1 and point >= odds[chosen]:
+                        point -= odds[chosen]
+                        chosen += 1
+                    new = 0.0
+                    if variance[chosen] > 0.0:
+                        width = variance[chosen] / (1.0 + variance[chosen] * bend)
+                        new = width * pull + np.sqrt(width) * np.random.standard_normal()
+                    if new == old:
+                        continue
+                    against = (constant + pull * new - 0.5 * bend * new * new if new != 0.0 else 0.0) - (constant + pull * old - 0.5 * bend * old * old if old != 0.0 else 0.0)
+                else:
+                    new = old + 1.5 * np.random.standard_normal() / np.sqrt(products[j, j] + 1.0 / variance[chosen])
+                    against = 0.5 * (new * new - old * old) / variance[chosen]
+                step = new - old
+                if rare:
+                    gain = _carriers(state, sign, who, much, step, table)[0] - _carriers(state, sign, who, much, 0.0, table)[0]
+                else:
+                    gain = _everybody(state, height, sign, codes[j], step / 127.0, nobody, 0.0, -step * middles[j], table, new_state, new_height)
+                tried[way] += 1
+                if np.log(np.random.random()) < gain - against:
+                    taken[way] += 1
+                    if rare:
+                        for at in range(who.size):
+                            i = who[at]
+                            state[i] += step * sign[i] * much[at]
+                            piece, rest = _at(state[i], table)
+                            height[i] = table[piece, 0] + rest * (table[piece, 1] + rest * table[piece, 2])
+                    else:
+                        state, new_state, height, new_height = new_state, state, new_height, height
+                    _change(field, products[j], step)
+                    effect[j], part[j] = new, chosen
+        acting = np.flatnonzero(effect)
+        for _move in range(acting.size):
+            place = np.random.randint(acting.size)
+            j = acting[place]
+            if effect[j] == 0.0 or link_begins[j + 1] == link_begins[j]:
+                continue
+            at = link_begins[j] + np.searchsorted(link_weights[link_begins[j] : link_begins[j + 1]], np.random.random() * link_weights[link_begins[j + 1] - 1], side="right")
+            k = links[min(at, link_begins[j + 1] - 1)]
+            ratio = np.sqrt(products[j, j] / products[k, k]) * (1.0 if products[j, k] > 0.0 else -1.0)
+            to_k, to_j, part_j, part_k = effect[j] * ratio, effect[k] / ratio, part[j], part[k]
+            if share[group[k], part_j] <= 0.0 or share[group[j], part_k] <= 0.0:
+                continue
+            balance = np.log(share[group[k], part_j] * share[group[j], part_k] / (share[group[j], part_j] * share[group[k], part_k])) + np.log(link_weights[link_begins[j + 1] - 1] / link_weights[link_begins[k + 1] - 1])
+            balance -= 0.5 * (to_k * to_k - effect[j] ** 2) / variance[part_j]
+            if effect[k] != 0.0:
+                balance -= 0.5 * (to_j * to_j - effect[k] ** 2) / variance[part_k]
+            else:  # the one effect there is gets a new unit
+                balance += np.log(np.abs(ratio))
+            by_j, by_k = to_j - effect[j], to_k - effect[k]
+            tried[2] += 1
+            gain = _everybody(state, height, sign, codes[j], by_j / 127.0, codes[k], by_k / 127.0, -by_j * middles[j] - by_k * middles[k], table, new_state, new_height)
+            if np.log(np.random.random()) < gain + balance:
+                taken[2] += 1
+                state, new_state, height, new_height = new_state, state, new_height, height
+                _change(field, products[j], by_j)
+                _change(field, products[k], by_k)
+                if effect[k] == 0.0:
+                    acting[place] = k
+                effect[j], effect[k], part[j], part[k] = to_j, to_k, part_k, part_j
+        for axis in range(axes.shape[0]):
+            step = 2.0 * np.random.standard_normal()
+            tried[3] += 1
+            if np.log(np.random.random()) < _everybody(state, height, sign, axes[axis], step, nobody, 0.0, 0.0, table, new_state, new_height):
+                taken[3] += 1
+                state, new_state, height, new_height = new_state, state, new_height, height
+                _change(field, beside[axis], step)
+        if sweep >= burn:
+            total += effect
+            if (sweep - burn) % thin == 0:
+                draws[(sweep - burn) // thin] = effect
+    return tried, taken, state
+
+
+def weighted(dosages: np.ndarray, weight: np.ndarray, axes: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """The records' products in these weights of the people beside the constant, their weighted means, and their products with ``axes`` [axes, people]."""
+    count, middles = len(dosages), (dosages @ weight.astype(np.float32)).astype(np.float64) / weight.sum()
+    root, products, rows = np.sqrt(weight).astype(np.float32), np.empty((count, count), dtype=np.float32), list(pieces(count, 2048))
+    for index, here in enumerate(rows):
+        left = (dosages[here] - middles[here, None].astype(np.float32)) * root
+        for there in rows[index:]:
+            products[here, there] = left @ ((dosages[there] - middles[there, None].astype(np.float32)) * root).T
+            products[there, here] = products[here, there].T
+    beside = np.concatenate([(dosages[here] - middles[here, None].astype(np.float32)) @ (axes * weight).T.astype(np.float32) for here in rows]).T
+    size = np.square(dosages[:, :: max(1, dosages.shape[1] // 2000)]).mean(axis=1) + 1e-12
+    constant = np.diag(products) <= 1e-6 * weight.sum() * size
+    products[constant] = products[:, constant] = 0.0
+    return products, middles, beside
+
+
+class Ceiling:
+    """The exact posterior of one trait's effects per dosage, on a scale where the liability's noise is 1."""
+
+    def __init__(self, codes: np.ndarray, dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, law: law_test.Law, noise: float, workers: int) -> None:
+        self.codes, self.dosages, self.workers = codes, dosages, workers
+        self.sign, self.design = np.where(values > 0.5, -1.0, 1.0), np.column_stack([np.ones(values.size), covariates])
+        order = np.argsort(law.variance)
+        self.share, self.group, self.variance = np.ascontiguousarray(law.share[:, order]), law.kind, law.variance[order] / noise
+        if not np.allclose(law.scale, law.scale[0]):
+            raise ValueError("the records of a kind have one law here")
+        self.variance = self.variance * law.scale[0]
+        usual = np.array([np.bincount(row, minlength=256).argmax() for row in codes])
+        lists = [np.flatnonzero(row != common) for row, common in zip(codes, usual, strict=True)]
+        lists = [who if who.size <= RARE * values.size else who[:0] for who in lists]
+        self.begins = np.cumsum([0, *map(len, lists)])
+        self.whom = np.concatenate(lists).astype(np.int32)
+        self.muches = np.concatenate([(codes[j, who].astype(np.float64) - usual[j]) / 127.0 for j, who in enumerate(lists)]).astype(np.float32)
+        slopes = np.zeros(self.design.shape[1])
+        slopes[0] = norm.ppf(values.mean())
+        for _step in range(50):
+            slope, weight = self.answers(self.design @ slopes)
+            step = np.linalg.solve((self.design * weight[:, None]).T @ self.design, self.design.T @ slope)
+            slopes += step
+            if np.abs(step).max() < 1e-10:
+                break
+        self.alone = self.design @ slopes
+
+    def answers(self, liability: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The slope of each person's log likelihood in the liability, and the bend one expects of it."""
+        state = self.sign * liability
+        return -self.sign * np.exp(norm.logpdf(state) - log_ndtr(-state)), np.exp(2 * norm.logpdf(liability) - log_ndtr(liability) - log_ndtr(-liability))
+
+    def refer(self, liability: np.ndarray) -> None:
+        """Draw the parabolas at this liability."""
+        self.reference, (self.slope, self.weight) = liability, self.answers(liability)
+        root = np.linalg.cholesky((self.design * self.weight[:, None]).T @ self.design)
+        self.axes = np.linalg.solve(root, self.design.T)
+        self.products, self.middles, self.beside = weighted(self.dosages, self.weight, self.axes)
+        root = np.sqrt(np.maximum(np.diag(self.products), 1e-30))
+        lists, weights = [], []
+        for j, row in enumerate(self.products):
+            square = np.square(row / (root * root[j]))
+            square[j] = 0.0
+            near = np.flatnonzero(square > LINKED)
+            lists.append(near)
+            weights.append(np.cumsum(np.square(square[near], dtype=np.float64)))
+        self.links, self.link_weights, self.link_begins = np.concatenate(lists), np.concatenate(weights), np.cumsum([0, *map(len, lists)])
+
+    def run(self, starts: list[tuple[np.ndarray, np.ndarray, np.ndarray]], sweeps: int, burn: int, seed: int) -> list[tuple]:
+        """Every chain's sum of the effects, its draws, its counts and its end, from ``starts``: state, effects and parts."""
+        def one(task: tuple[int, tuple]) -> tuple:
+            number, (state, effect, part) = task
+            liability = self.sign * state
+            field = (self.dosages @ (self.slope - self.weight * (liability - self.reference)).astype(np.float32)).astype(np.float64)
+            field -= self.middles * float(np.sum(self.slope - self.weight * (liability - self.reference)))
+            total, draws = np.zeros(effect.size), np.zeros((max(1, -(-sweeps // THIN)), effect.size), dtype=np.float32)
+            tried, taken, state = chain(self.codes, self.sign, state, effect, part, field, self.products, self.middles, self.axes, self.beside, self.begins, self.whom, self.muches, self.share, self.group,
+                                        self.variance, self.link_begins, self.links, self.link_weights, TABLE, sweeps, burn, THIN, seed + number, total, draws)
+            return total, draws, tried, taken, (state, effect, part)
+
+        with ThreadPoolExecutor(self.workers) as pool:
+            return list(pool.map(one, enumerate(starts)))
+
+    def posterior(self, chains: int, first: int, burn: int, sweeps: int, seed: int) -> tuple[np.ndarray, np.ndarray, dict]:
+        """Every chain's mean of the effects [chains, records], all their draws, and the shares of the proposals that were accepted. Every second chain starts from effects drawn from the law."""
+        rng, count, starts = np.random.default_rng(seed), self.group.size, []
+        for number in range(chains):
+            part, effect = np.argmin(self.variance) * np.ones(count, dtype=np.int64), np.zeros(count)
+            if number % 2:
+                part = (np.cumsum(self.share, axis=1)[self.group] < rng.random(count)[:, None]).sum(axis=1).clip(max=self.variance.size - 1)
+                effect = np.sqrt(self.variance[part]) * rng.standard_normal(count)
+            value = (effect.astype(np.float32) @ self.dosages).astype(np.float64)
+            starts.append((self.sign * (self.alone + value - value.mean()), effect, part))
+        self.refer(self.alone)
+        found = self.run(starts, first // 2, first - first // 2, seed + 1)
+        self.refer(np.mean([self.sign * end[0] for *_rest, end in found], axis=0))
+        found = self.run([end for *_rest, end in found], sweeps, burn, seed + 1000)
+        tried, taken = (sum(one[at] for one in found) for at in (2, 3))
+        return np.stack([one[0] for one in found]) / sweeps, np.concatenate([one[1] for one in found]), dict(zip(("values", "steps", "moves", "covariates"), np.round(taken / np.maximum(tried, 1), 3).tolist(), strict=True))
+
+
+# ---------------------------------------------------------------- the ridge
+
+
+def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, variances: np.ndarray) -> tuple[np.ndarray, float]:
+    """The effects per dosage on the log odds, and their prior variance: that of the highest evidence among ``variances``, which rise until the evidence has fallen twice."""
+    design, count = np.column_stack([np.ones(values.size), covariates]), len(dosages)
+
+    def chances(log_odds: np.ndarray) -> np.ndarray:
+        return 1.0 / (1.0 + np.exp(-log_odds))
+
+    slopes = np.zeros(design.shape[1])
+    slopes[0] = np.log(values.mean() / (1 - values.mean()))
+    for _step in range(50):
+        chance = chances(design @ slopes)
+        step = np.linalg.solve((design * (chance * (1 - chance))[:, None]).T @ design, design.T @ (values - chance))
+        slopes += step
+        if np.abs(step).max() < 1e-10:
+            break
+    weight = chance * (1 - chance)
+    root = np.linalg.cholesky((design * weight[:, None]).T @ design)
+    axes = np.linalg.solve(root, design.T)
+    products, middles, beside = weighted(dosages, weight, axes)
+    products = products.astype(np.float64) - beside.T.astype(np.float64) @ beside  # what the covariates leave of them
+    best, effects, free, lower = (-np.inf, None, 0.0), np.zeros(count), slopes.copy(), 0
+    for variance in variances:
+        system = products.copy()
+        system[np.diag_indices(count)] += 1.0 / variance
+        factor = cho_factor(system, lower=True, overwrite_a=True, check_finite=False)
+        for _step in range(200):
+            log_odds = design @ free + (effects.astype(np.float32) @ dosages).astype(np.float64)
+            left = values - chances(log_odds)
+            constant = axes @ left
+            slope = (dosages @ left.astype(np.float32)).astype(np.float64) - middles * left.sum()
+            step = cho_solve(factor, slope - beside.T @ constant - effects / variance, check_finite=False)
+            effects += step
+            # The products are those about the records' means, which the constant takes.
+            free += np.linalg.solve(root.T, constant - beside @ step)
+            free[0] -= middles @ step
+            if step @ (products @ step + step / variance) < 1e-6:
+                break
+        else:
+            raise ValueError("the ridge's steps don't settle")
+        height = float(values @ log_odds - np.logaddexp(0, log_odds).sum() - 0.5 * effects @ effects / variance - 0.5 * count * np.log(variance) - np.log(np.diag(factor[0])).sum())
+        lower = 0 if height > best[0] else lower + 1
+        if lower == 0:
+            best = height, effects.copy(), float(variance)
+        elif lower == 2:
+            break
+    return best[1], best[2]
+
+
+# ---------------------------------------------------------------- the judge
+
+
+def judged(truth: np.ndarray, covariates: np.ndarray, score: np.ndarray) -> dict[str, float]:
+    """``r2`` with the people's true genetic value beyond the covariates, and the slope of the truth on the score, 1 for a posterior mean."""
+    score, both = score_beyond(covariates, score), 0.0
+    if score.any():
+        both = float(score @ truth)
+        return {"r2": both**2 / float(score @ score) / float(truth @ truth), "slope": both / float(score @ score)}
+    return {"r2": 0.0, "slope": 0.0}
+
+
+def judge(folder: Path, out: Path, names: list[str], workers: int) -> None:
+    out.mkdir(parents=True, exist_ok=True)
+    people, kept = np.load(folder / "people.npz"), np.load(folder / "traits.npz")
+    training, covariates = people["training"], people["covariates"]
+    whole = np.load(folder / "codes.npy", mmap_mode="r")
+    codes, held = (np.ascontiguousarray(np.take(whole, np.flatnonzero(chosen), axis=1)) for chosen in (training, ~training))
+    dosages, held, outside = codes.astype(np.float32) / CODES_PER_ALLELE, held.astype(np.float32) / CODES_PER_ALLELE, covariates[~training]
+    for name in names or TRAITS:
+        if (out / f"{name}.json").exists():
+            continue
+        (kind, share, heritability), values, began = TRAITS[name], kept[name][training], time.perf_counter()
+        truth, noise = beyond(outside, kept[f"genetic_{name}"][~training]), 1.0 - heritability
+        row = {"trait": name, "kind": kind, "share": share, "heritability": heritability, "cases": int(values.sum()), "variance": float(truth.var())}
+        effects, row["ridge_variance"] = ridge(dosages, covariates[training], values, np.exp(np.arange(-14.0, -3.0, 0.5)))
+        row |= {f"ridge_{key}": value for key, value in judged(truth, outside, effects @ held).items()} | {"ridge_seconds": time.perf_counter() - began}
+        began, exact = time.perf_counter(), Ceiling(codes, dosages, covariates[training], values, law_test.Law(folder / "laws" / f"{name}.true.npz", None, 1.0), noise, workers)
+        means, draws, accepted = exact.posterior(CHAINS, FIRST, BURN, SWEEPS, SEED)
+        means, scores = means * np.sqrt(noise), (draws * np.float32(np.sqrt(noise))) @ held
+        design = np.linalg.qr(np.column_stack([np.ones(len(outside)), outside]))[0].astype(np.float32)
+        scores -= (scores @ design) @ design.T
+        low, high = np.quantile(scores, (0.05, 0.95), axis=0)
+        # Half of the chains began without effects and half with drawn ones.
+        halves = [score_beyond(outside, means[at::2].mean(axis=0) @ held) for at in (0, 1)]
+        row |= {f"best_{key}": value for key, value in judged(truth, outside, means.mean(axis=0) @ held).items()}
+        row |= {"best_halves": [judged(truth, outside, half)["r2"] for half in halves], "best_halves_alike": float(np.corrcoef(halves)[0, 1]) ** 2, "best_expected_r2": float(np.mean(scores.mean(axis=0) ** 2) / np.mean(scores**2)), "best_in_interval": float(np.mean((low <= truth) & (truth <= high))),
+                "acting": float(np.count_nonzero(draws, axis=1).mean()), "accepted": accepted, "best_seconds": time.perf_counter() - began, "most_memory": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6}
+        np.savez(out / f"{name}.npz", best=means.mean(axis=0), ridge=effects)
+        (out / f"{name}.json").write_text(json.dumps(row))
+        print("ROW", json.dumps(row), flush=True)
+
+
+def table(out: Path) -> None:
+    rows = [json.loads(path.read_text()) for path in sorted(out.glob("judged*.json"))]
+    columns = [name for name in rows[0] if name not in ("accepted", "best_halves")]
+    print("\t".join(columns))
+    for row in rows:
+        print("\t".join(f"{row[name]:.4g}" if isinstance(row[name], float) else str(row[name]) for name in columns))
+
+
+def main() -> None:
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    commands = parser.add_subparsers(dest="command", required=True)
+    make = commands.add_parser("cohort")
+    for name in ("source", "laws", "out"):
+        make.add_argument(name, type=Path)
+    run = commands.add_parser("judge")
+    run.add_argument("folder", type=Path)
+    run.add_argument("out", type=Path)
+    run.add_argument("traits", nargs="*")
+    run.add_argument("--workers", type=int, default=16)
+    commands.add_parser("table").add_argument("out", type=Path)
+    given = parser.parse_args()
+    if given.command == "cohort":
+        cohort(given.source, given.laws, given.out)
+    elif given.command == "judge":
+        judge(given.folder, given.out, given.traits, given.workers)
+    else:
+        table(given.out)
+
+
+if __name__ == "__main__":
+    main()
