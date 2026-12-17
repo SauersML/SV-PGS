@@ -42,8 +42,7 @@ _PEOPLE = 8192
 _UNPACKED = 32
 """Records a thread unpacks for everybody at a time: 26 MB at 100,000 people."""
 _SHARED = 1.0
-"""A window keeps the directions in which its records vary by more than this many records' worth: no direction that is left out joins more. At 1 or below, what is left out, E,
-has no eigenvalue above 1, and a window's matrix with E's own rows for the wide records alone is still positive definite, since E - E^2 is; above 1 it need not be."""
+"""A window keeps the directions in which its records vary by more than this many records' worth: no direction that is left out joins more."""
 _WIDE = 0.25
 """A record is wide where its posterior variance times what the directions leave of its x'x / noise is above this: its own products are then exact."""
 _SETTLED = 0.01
@@ -66,7 +65,8 @@ _EPSILON = float(np.finfo(np.float64).eps)
 class CohortWindows:
     """A cohort's records in windows, made once for all its traits: ``edges`` their bounds in the records, ``loadings`` L [records, r] of every window one after
     the other, ``ranks`` their r, ``beside`` Z_(w-1)'Z_w (without a row at a chromosome's first window), ``squares`` x_j'x_j without the covariates'
-    part, ``left`` the share of it that a record's directions leave, and ``crowding`` a window's links to those that move with it (``_crowding``).
+    part, ``left`` the share of it that a record's directions leave. A window holds its own steps back by ``crowding`` in all its directions and by ``common``,
+    L W [records, ``shares``], along those it shares with others that move at the same time (``_crowding``).
     ``crossed``: sum_(k != j) (2 L_j'L_k E_jk + E_jk^2) for records of length one, E_jk what the directions leave between records j and k. ``remainders``: E'e_j over its window for each record that was
     wide in some round."""
 
@@ -78,6 +78,8 @@ class CohortWindows:
     squares: F64Array
     left: F64Array
     crowding: F64Array
+    common: np.ndarray
+    shares: I64Array
     crossed: F64Array
     remainders: dict[int, np.ndarray] = field(default_factory=dict)
 
@@ -100,23 +102,41 @@ def _directions(columns: F64Array) -> tuple[np.ndarray, np.ndarray, F64Array]:
     return (vectors[:, kept] * roots).astype(np.float32), (columns @ (vectors[:, kept] / roots)).astype(np.float32), squared - left**2 - 2.0 * (1.0 - left) * left
 
 
-def _crowding(overlaps: list[np.ndarray]) -> np.ndarray:
-    """For each window of a chromosome, whose Z_(w-1)'Z_w are ``overlaps`` (the first without a row): how strongly the windows that move at the same time as it
-    are linked to it, the sum over them of the largest singular value of Z_a'Z_b."""
-    found = np.zeros(len(overlaps))
+def _crowding(overlaps: list[np.ndarray]) -> tuple[F64Array, list[np.ndarray]]:
+    """How the windows of a chromosome, whose Z_(w-1)'Z_w are ``overlaps`` (the first without a row), hold their own steps back for those that move at the same time: a number
+    e and a matrix W [directions, k] for each, so that no steps u_a in their directions take more together than sum_a u_a'((1 + e_a) I + W_a W_a') u_a.
+
+    For two windows with C = Z_a'Z_c = U S V', 2 u_a'C u_c <= u_a'(U S U') u_a + u_c'(V S V') u_c: each counts its own part of what they share, and nothing where they share
+    nothing. Of the sum of these over the others a window keeps its k largest eigenvalues in W, less the next one, e. The visits a solve needs grow as 1 + e and a record's work
+    as 1 + k / directions, and k is where their product is least."""
+    held = [np.zeros((overlap.shape[1], overlap.shape[1])) for overlap in overlaps]
     for first in range(len(overlaps) - 2):
-        between = overlaps[first + 1].astype(np.float64)
+        left, right = np.eye(overlaps[first].shape[1]), overlaps[first + 1].astype(np.float64)
         for last in range(first + 2, len(overlaps)):
-            between = between @ overlaps[last]
-            if not between.size:  # one of the two has no directions, and nothing is linked through it
+            right = right @ overlaps[last]
+            if not right.size:  # one of the two has no directions, and nothing is linked through it
                 break
-            if (last - first) % 2:
-                continue
-            link = float(np.sqrt(max(np.linalg.eigvalsh(between.T @ between)[-1], 0.0)))
-            if link < _LINKED:
+            turn, sizes, right = np.linalg.svd(right, full_matrices=False)
+            linked = sizes >= _LINKED
+            if not linked.any():
                 break
-            found[[first, last]] += link
-    return found
+            left, sizes, right = left @ turn[:, linked], sizes[linked], right[linked]
+            if (last - first) % 2 == 0:
+                held[first] += (left * sizes) @ left.T
+                held[last] += (right.T * sizes) @ right
+            right *= sizes[:, None]
+    every, along = np.zeros(len(overlaps)), []
+    for window, matrix in enumerate(held):
+        rank = matrix.shape[0]
+        if not rank:
+            along.append(matrix)
+            continue
+        values, vectors = np.linalg.eigh(matrix)
+        values, vectors = np.append(np.maximum(values[::-1], 0.0), 0.0), vectors[:, ::-1]
+        kept = int(np.argmin((1.0 + values) * (1.0 + np.arange(rank + 1) / rank)))
+        every[window] = values[kept]
+        along.append(vectors[:, :kept] * np.sqrt(values[:kept] - values[kept]))
+    return every, along
 
 
 def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) -> CohortWindows:
@@ -157,16 +177,18 @@ def cohort_windows(source: Any, covariates: Any, group_starts: Sequence[int]) ->
             edges += (start + bounds[1:]).tolist()
     chains = np.flatnonzero([not overlap.shape[0] for overlap in overlaps]).tolist() + [len(overlaps)]
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, host_kernels._blas().limit(limits=1):
-        crowding = np.concatenate(list(pool.map(_crowding, [overlaps[low:high] for low, high in zip(chains[:-1], chains[1:])])))
+        held_back = list(pool.map(_crowding, [overlaps[low:high] for low, high in zip(chains[:-1], chains[1:])]))
+    crowding, along = np.concatenate([every for every, _along in held_back]), [shared for _every, shares in held_back for shared in shares]
     square = np.concatenate(squares)
     held = np.concatenate([np.einsum("ij,ij->i", part, part, dtype=np.float64) for part in parts])
-    loadings = np.concatenate([(part * np.sqrt(square[low:high, None]).astype(np.float32)).ravel() for part, low, high in zip(parts, edges[:-1], edges[1:])])
+    parts = [part * np.sqrt(square[low:high, None]).astype(np.float32) for part, low, high in zip(parts, edges[:-1], edges[1:])]
+    loadings, common = (np.concatenate([part.ravel() for part in sides]) for sides in (parts, [part @ shared.astype(np.float32) for part, shared in zip(parts, along)]))
     windows = CohortWindows(
         np.array(edges), np.array([part.shape[1] for part in parts]), loadings, np.concatenate([overlap.ravel() for overlap in overlaps]),
-        np.array([overlap.shape[0] for overlap in overlaps]), square, np.clip(1.0 - held, 0.0, 1.0), crowding, np.concatenate(crossed),
+        np.array([overlap.shape[0] for overlap in overlaps]), square, np.clip(1.0 - held, 0.0, 1.0), crowding, common, np.array([shared.shape[1] for shared in along]), np.concatenate(crossed),
     )
     timing(
-        "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size, crowding=float(crowding.mean()), crowded=int(np.count_nonzero(crowding > 1.0)), most=float(crowding.max()),
+        "windows", time.perf_counter() - started, windows=len(parts), directions=int(windows.ranks.sum()), left=float(windows.left.mean()), people=people.size, crowding=float(crowding.mean()), most=float(crowding.max()), shared=int(windows.shares.sum()), along=max((float(np.einsum("ij,ij->j", shared, shared).max(initial=0.0)) for shared in along), default=0.0),
         gb=(loadings.nbytes + windows.beside.nbytes) / GB,
     )
     return windows
@@ -263,23 +285,23 @@ def _law(h, omega, log_scale, grid, log_density, base, conditional):
 @compiled(nogil=True, error_model="numpy")
 def _visit(
     first, order, record, sign, loadings, directions, around, remainders, place, root, left, squares, noise, log_density, grid, log_scale, classes,
-    products, moved, pushed, shift, mean, variance, third, fourth, there, here, held_back, stood, anchor,
+    products, moved, pushed, shift, mean, variance, third, fourth, there, here, held_back, common, stood, anchor,
 ):
-    """Passes over one window's members in order; the steps' part in its directions is added to ``directions``. The first pass's gain. In the directions a step counts
-    ``held_back`` times for the window's own members, as if the windows that move at the same time took the same one. ``anchor`` times its own x'x more weighs on a member's
+    """Passes over one window's members in order; the steps' part in its directions is added to ``directions``. The first pass's gain. For the window's own members a step
+    counts ``held_back`` times in the directions, and once more through ``common``, as if the windows that move at the same time took their part of it too. ``anchor`` times its own x'x more weighs on a member's
     way from ``stood``, its mean where the round began (``Climb.anchor``).
 
     ``there`` and ``here`` are the members' shifts and means now, ``shift`` to ``fourth`` the law each was last calculated at. While a member's shift is near that place its
     mean follows from the law's own moments, dm = v d + mu_3 d^2 / 2 + (mu_4 - 3 v^2) d^3 / 6: a law costs its nodes' exponentials, as much as all the member's directions."""
     base, conditional = np.empty(grid.shape[1]), np.empty(grid.shape[1])
-    seen, begun = around + directions, 0.0
+    seen, together, begun = around + directions, np.zeros(common.shape[1]), 0.0
     for sweep in range(_PASSES):
         gained = 0.0
         for at in range(order.shape[0]):
             member = order[at]
             own, row = record[member], classes[member]
             local, square = own - first, squares[own]
-            taken = root[own] * _taken(loadings[local], seen) + left[own] * square * moved[own]
+            taken = root[own] * (_taken(loadings[local], seen) + _taken(common[local], together)) + left[own] * square * moved[own]
             if place[own] >= 0:
                 rest = remainders[place[own] : place[own] + loadings.shape[0]]
                 for other in range(loadings.shape[0]):
@@ -287,9 +309,9 @@ def _visit(
             else:
                 taken += pushed[own]
             held, omega = here[member], square / noise
-            more = (held_back - 1.0) * (1.0 - left[own]) * omega
+            more = (held_back - 1.0) * (1.0 - left[own]) * omega + root[own] ** 2 * _taken(common[local], common[local]) / noise
             more = more if more * variance[member] > _SETTLED else 0.0
-            # The member's own step counts held_back times too, so its best shift solves h + more m(h) = goal; the left side rises at least as h does.
+            # The member's own step counts as often too, so its best shift solves h + more m(h) = goal; the left side rises at least as h does.
             goal = (sign[member] * (products[own] - taken) + square * held) / noise + more * held + anchor * omega * stood[member]
             more += anchor * omega
             low, high, before, last, far = -np.inf, np.inf, np.inf, np.inf, 0.0
@@ -321,6 +343,7 @@ def _visit(
             if step != 0.0:
                 moved[own] += step
                 _give(loadings[local], held_back * root[own] * step, seen)
+                _give(common[local], root[own] * step, together)
                 if place[own] >= 0:
                     rest = remainders[place[own] : place[own] + loadings.shape[0]]
                     for other in range(loadings.shape[0]):
@@ -362,20 +385,21 @@ def _messages(chains, ranks, joined, direction_starts, beside_starts, beside, di
 
 @compiled(nogil=True, parallel=True, error_model="numpy")
 def _sweep(
-    colour, edges, ranks, loading_starts, direction_starts, loadings, crowding, order, begins, record, sign, remainders, place, root, left,
+    colour, edges, ranks, loading_starts, direction_starts, loadings, crowding, common, shares, common_starts, order, begins, record, sign, remainders, place, root, left,
     squares, noise, log_density, grid, log_scale, classes, products, directions, around, moved, pushed, shift, mean, variance, third, fourth, there, here, stood, anchor, gained,
 ):
     """The windows ``colour``, ``colour`` + 2, ... side by side, each given what all others took before (``_messages``).
 
-    Those that move now don't see each other's steps. Each counts its own as many times more as they are linked to it: the sum of the links bounds what the steps
-    can do together, so the bound over the windows' matrix rises, and where nothing is linked nothing is held back."""
+    Those that move now don't see each other's steps. Each counts its own part of what they share for them (``_crowding``): that bounds what the steps can do together, so
+    the bound over the windows' matrix rises, and along directions that nothing else has, nothing is held back."""
     for task in numba.prange((ranks.shape[0] - colour + 1) // 2):
         window = colour + 2 * np.int64(task)
         first, last, own = edges[window], edges[window + 1], slice(direction_starts[window], direction_starts[window + 1])
         gained[window] = _visit(
             first, order[begins[window] : begins[window + 1]], record, sign,
             loadings[loading_starts[window] : loading_starts[window + 1]].reshape((last - first, ranks[window])), directions[own], around[own], remainders, place, root, left,
-            squares, noise, log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, there, here, 1.0 + crowding[window], stood, anchor,
+            squares, noise, log_density, grid, log_scale, classes, products, moved, pushed, shift, mean, variance, third, fourth, there, here, 1.0 + crowding[window],
+            common[common_starts[window] : common_starts[window + 1]].reshape((last - first, shares[window])), stood, anchor,
         )
 
 
@@ -446,6 +470,7 @@ def swept(
     says: the new laws, each record's move, and how many visits."""
     count, root = windows.squares.shape[0], np.sqrt(np.divide(problem.squares, windows.squares, out=np.zeros_like(problem.squares), where=windows.squares > 0.0))
     loading_starts, direction_starts, beside_starts = windows.starts
+    common_starts = np.concatenate([[0], np.cumsum(np.diff(windows.edges) * windows.shares)])
     moved, pushed, directions, around = np.zeros(count), np.zeros(count), np.zeros(int(direction_starts[-1])), np.zeros(int(direction_starts[-1]))
     chains = np.append(np.flatnonzero(windows.joined == 0), windows.ranks.size)
     wide = wide_records(windows, members, problem, laws).tolist()
@@ -458,8 +483,8 @@ def swept(
         for colour in range(2):
             launch(_messages, chains, windows.ranks, windows.joined, direction_starts, beside_starts, windows.beside, directions, around)
             launch(
-                _sweep, colour, windows.edges, windows.ranks, loading_starts, direction_starts, windows.loadings, windows.crowding, members.order, members.begins,
-                members.record, members.sign, remainders, place, root, windows.left, problem.squares, problem.noise, problem.log_density, problem.grid,
+                _sweep, colour, windows.edges, windows.ranks, loading_starts, direction_starts, windows.loadings, windows.crowding, windows.common, windows.shares, common_starts,
+                members.order, members.begins, members.record, members.sign, remainders, place, root, windows.left, problem.squares, problem.noise, problem.log_density, problem.grid,
                 problem.log_scale, problem.classes, products, directions, around, moved, pushed, *known, there, here, laws.mean, 0.0 if last is None else last.anchor, gained,
             )
         # How windows share what they have in common can settle a thousandth at a visit: a small gain says nothing by itself, only with the one before it.

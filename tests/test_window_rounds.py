@@ -8,7 +8,7 @@ import pytest
 from sv_pgs import window_rounds
 from sv_pgs.full_data_fit import _sweep_each
 from sv_pgs.host_sweep import CpuPanelKernels
-from sv_pgs.window_rounds import Laws, Members, Problem, _laws_of_means, _messages, climbed, cohort_windows, divergence, open_gains, swept, wide_records, wide_rows
+from sv_pgs.window_rounds import Laws, Members, Problem, _crowding, _laws_of_means, _messages, climbed, cohort_windows, divergence, laws_at, open_gains, swept, wide_records, wide_rows
 from tests.test_full_data_fit import _two_trait_oracle
 from tests.test_linked_effects import _tile
 
@@ -31,7 +31,7 @@ def _by_panels(oracle):
 def test_rounds_end_where_the_sweeps_end(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, shared: float, window: int) -> None:
     monkeypatch.setattr(window_rounds, "_SHARED", shared)
     monkeypatch.setattr(window_rounds, "WINDOW", window)
-    if shared > 1.0:  # then no record may be exact either: the windows' matrix would not be positive definite (``_SHARED``)
+    if shared > 1.0:  # then no record is exact either: every record stands for itself in the windows' form
         monkeypatch.setattr(window_rounds, "_WIDE", np.inf)
     build, starts, _statistics, _prior = _two_trait_oracle(tmp_path)
     ends = []
@@ -145,11 +145,19 @@ def test_windows_that_move_together_are_held_back_by_their_links(monkeypatch: py
     for part in own:
         others[part, part] = 0.0
     np.testing.assert_allclose(around, others @ directions, atol=1e-5)
+    every, along = _crowding([overlap.astype(np.float32) for overlap in beside])
     for colour in range(2):
         together = np.concatenate([np.arange(own[window].start, own[window].stop) for window in range(colour, count, 2)])
-        held = np.repeat(1.0 + windows.crowding[colour::2], windows.ranks[colour::2])
-        assert np.linalg.eigvalsh(np.diag(held) - joint[np.ix_(together, together)])[0] > -count * window_rounds._LINKED
-    assert (windows.crowding.max() > 1.0) == (reach > 20)
+        held = -joint[np.ix_(together, together)]
+        begin = 0
+        for window in range(colour, count, 2):
+            place = slice(begin, begin := begin + windows.ranks[window])
+            held[place, place] += (1.0 + every[window]) * np.eye(windows.ranks[window]) + along[window] @ along[window].T
+        assert np.linalg.eigvalsh(held)[0] > -count * window_rounds._LINKED
+    np.testing.assert_array_equal(windows.crowding, every)
+    # Stretches longer than two windows are held back where they are shared, and hardly elsewhere.
+    print("HELD", reach, "in all directions", every.max(), "along the shared", max(np.square(shared).sum(axis=0).max(initial=0.0) for shared in along), "kept", windows.shares, "of", windows.ranks)
+    assert (max(np.square(shared).sum(axis=0).max(initial=0.0) for shared in along) > 1.0) == (reach > 20)
 
 
 @pytest.mark.parametrize("prior", [1e-5, 1e-3, 1e-1])
@@ -168,7 +176,7 @@ def test_rounds_reach_the_one_top_beside_windows_without_directions(monkeypatch:
     for window in bare:
         records[:, 20 * window:20 * (window + 1)] = 0.0
     windows = _windows_of(records)[0]
-    assert np.flatnonzero(windows.ranks == 0).tolist() == bare and not windows.crowding[bare].any() and windows.crowding.any()
+    assert np.flatnonzero(windows.ranks == 0).tolist() == bare and not (windows.crowding + windows.shares)[bare].any() and (windows.crowding + windows.shares).any()
     _reach_the_top(records, prior)
 
 
@@ -236,3 +244,48 @@ def test_a_move_through_a_valley_to_a_higher_end_is_taken() -> None:
     climb = climbed(problem, members, begin, end, before, after, outcome - record @ begin.mean, record @ (end.mean - begin.mean), 1e-6)
     share, law = climb.share, climb.laws
     assert 0.9 < share <= 1.0 and abs(law.mean[0] - 0.3) < 0.01
+
+
+def test_a_round_without_a_rise_stays_and_anchors_the_next() -> None:
+    """From the best mean of a record alone, a move away from it: nothing on the line is higher."""
+    record = np.random.default_rng(3).standard_normal((PEOPLE, 1))
+    problem = Problem(np.zeros((1, 1)), np.array([[-2.0]]), np.zeros(1), np.zeros(1, dtype=np.int64), np.sum(record**2, axis=0), 1.0)
+    members = Members(np.zeros(1, dtype=np.int64), np.array([0, 1]), np.zeros(1, dtype=np.int64), np.ones(1))
+    outcome = 0.3 * record[:, 0]
+    begin, away, back = (laws_at(problem, members, np.array([mean]), np.zeros(1)) for mean in (0.25, 0.1, 0.28))
+    residual, climb = outcome - record @ begin.mean, None
+    for end, share, anchor in ((away, 0.0, 1.0), (away, 0.0, 2.0), (away, 0.0, 4.0), (back, None, 0.0)):
+        climb = climbed(problem, members, begin, end, record.T @ residual, record.T @ (outcome - record @ end.mean), residual, record @ (end.mean - begin.mean), 1e-6, climb)
+        assert climb.anchor == anchor
+        assert climb.share == share if share is not None else climb.share > 0.0
+        if share == 0.0:
+            np.testing.assert_array_equal(climb.laws.mean, begin.mean)
+            np.testing.assert_array_equal(climb.residual, residual)
+
+
+def test_anchored_visits_lead_up_from_any_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Near copies under a sparse prior, with the effect on a wrong one: visits can end behind a valley, on a line that starts downhill; anchored ones can't."""
+    monkeypatch.setattr(window_rounds, "WINDOW", 4)
+    monkeypatch.setattr(window_rounds, "_WIDE", np.inf)
+    count, down = 12, 0
+    for seed in range(60):
+        generator = np.random.default_rng(seed)
+        records = np.sqrt(0.99) * generator.standard_normal((PEOPLE, 1)) + 0.1 * generator.standard_normal((PEOPLE, count))
+        records -= records.mean(axis=0)
+        outcome = 0.3 * records[:, generator.integers(count)] + generator.standard_normal(PEOPLE)
+        outcome -= outcome.mean()
+        windows = _windows_of(records)[0]
+        problem = Problem(np.log([[0.9999, 0.0001]]), np.array([[-16.0, -2.0]]), np.zeros(count), np.zeros(count, dtype=np.int64), np.sum(records**2, axis=0), 1.0)
+        members = Members(np.arange(count), np.asarray(windows.edges), np.arange(count), np.ones(count))
+        start = np.zeros(count)
+        start[generator.integers(count)] = generator.choice([-1.0, 1.0]) * 0.25
+        laws = laws_at(problem, members, start, np.zeros(count))
+        products = records.T @ (outcome - records @ laws.mean)
+        slope = products + problem.squares * laws.mean - laws.shift
+        assert open_gains(problem, members, laws, products).sum() > 1e-4
+        for anchor in (0.0, 1.0):
+            end = swept(windows, members, problem, laws, products, 1e-4, SimpleNamespace(anchor=anchor))[0]
+            rise = float((end.mean - laws.mean) @ slope)
+            down += anchor == 0.0 and rise < 0.0
+            assert anchor == 0.0 or rise > 0.0, f"seed {seed}: {rise}"
+    print("LED DOWN without an anchor", down, "of 60")
