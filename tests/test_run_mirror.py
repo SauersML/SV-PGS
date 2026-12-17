@@ -762,7 +762,7 @@ def test_a_run_s_own_steps_come_before_a_base_s_and_a_step_made_as_the_base_hold
     assert _tree(restored / "store") == {KEY_FILE: b"storekey"}
     assert (restored / "samples" / COMPLETE_FILE).read_text() == '{"key": "samples"}'
     # Made again as the base holds it, the step is the base's: this mirror's stale copy is removed, not sent again.
-    shutil.rmtree(run / "measurement")
+    (run / "measurement").rename(run / "measurement.superseded-other cohort")
     shutil.copytree(tmp_path / "base" / "measurement", run / "measurement")
     push(run, remote, bases=[base])
     assert not (mirror / "measurement").exists() and (mirror / ".bases" / "ops" / "svpgs" / "base" / "run").is_file()
@@ -1005,17 +1005,21 @@ def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: 
     assert _tree(mirror / "report") == _tree(run / "report")
 
 
-@pytest.mark.parametrize("finishing", [True, False])
-def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothing_from_the_mirror(tmp_path: Path, finishing: bool) -> None:
-    """A finishing run restores only a store's record, and any run on the mount only a link to one that a later step's replaces."""
+@pytest.mark.parametrize("part", ["record", "link", "half"])
+def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothing_from_the_mirror(tmp_path: Path, part: str) -> None:
+    """A finishing run restores only a store's record, and any run on the mount only a link to one that a later step's replaces. A disk
+    that lost half of a store still sends the mirror a file which is missing there."""
     run, mirror, other = _run(tmp_path / "run"), tmp_path / "mirror", tmp_path / "other"
     _write(run / "direct_sv" / "store" / "chunk" / "0", b"merged")
     _complete(run / "direct_sv", "c")
     remote = DirectoryRemote(mirror)
     push(run, remote)
     pushed = _tree(mirror)
-    restore(other, remote, mirror, finishing=finishing)
-    assert [path.name for path in (other / "store").iterdir()] == [COMPLETE_FILE] if finishing else (other / "store" / "store").is_symlink()
+    restore(other, remote, mirror if part == "link" else None, finishing=part == "record")
+    assert (other / "store" / "store").is_symlink() == (part == "link") and (other / "store" / "store").exists() == (part != "record")
+    if part == "half":
+        (other / "store" / "store" / "chunk" / "0").unlink()
+        (mirror / "store" / KEY_FILE).unlink()
     push(other, remote)
     assert _tree(mirror) == pushed
 
@@ -1043,14 +1047,33 @@ def test_a_step_made_again_under_its_own_key_keeps_its_mirrored_copy(tmp_path: P
     _write(run / "samples" / COMPLETE_FILE, '{"key": "a", "finished": "later"}')
     push(run, remote)
     assert (mirror / "samples" / COMPLETE_FILE).read_bytes() == pushed
-    # A begun step of the completed one's own key leaves the mirrored step; one of another key does not.
-    other = tmp_path / "other"
-    _write(other / "store" / KEY_FILE, "b")
-    push(other, remote)
+    # So does a step begun under the completed one's key.
+    _write(tmp_path / "other" / "store" / KEY_FILE, "b")
+    push(tmp_path / "other", remote)
     assert (mirror / "store" / COMPLETE_FILE).is_file()
+
+
+def test_a_finished_step_of_another_key_is_replaced_only_where_the_driver_set_it_aside(tmp_path: Path) -> None:
+    """A disk that never held the mirror's finished store makes one under another key: nothing there is removed, and the push stops as soon
+    as there is something to save, whether the new store is begun or finished."""
+    mirror, other = tmp_path / "mirror", tmp_path / "other"
+    remote = DirectoryRemote(mirror)
+    push(_run(tmp_path / "run"), remote)
+    pushed = _tree(mirror)
     _write(other / "store" / KEY_FILE, "newstore")
     push(other, remote)
-    assert _tree(mirror / "store") == {KEY_FILE: b"newstore"}
+    assert _tree(mirror) == pushed
+    _write(other / "store" / "store" / "dosage" / "half0" / "chr1" / "shard0", "codes")
+    _write(other / "store" / "chromosomes" / "chr1.json", "{}")
+    with pytest.raises(PushIncomplete, match="finished store of key b, which this disk never held"):
+        push(other, remote)
+    _complete(other / "store", "newstore")
+    with pytest.raises(PushIncomplete, match="finished store of key b, which this disk never held"):
+        push(other, remote)
+    assert _tree(mirror) == pushed
+    (other / "store.superseded-b").mkdir()
+    push(other, remote)
+    assert _tree(mirror / "store") == _tree(other / "store")
 
 
 def test_a_gcs_restart_file_is_sent_in_parallel_parts_composed_into_one_object(tmp_path: Path, monkeypatch) -> None:
