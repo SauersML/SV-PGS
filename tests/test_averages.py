@@ -1,0 +1,114 @@
+"""The ways to average a posterior with many solutions (``benchmarks.averages``), where the answer is known."""
+from __future__ import annotations
+
+from concurrent.futures import ThreadPoolExecutor
+
+import numpy as np
+import pytest
+
+from benchmarks.averages import law_slopes, learn_law, solvers
+
+
+def _problem(nodes: np.ndarray, weights: np.ndarray, records: int = 60, people: int = 150) -> solvers.Problem:
+    rng = np.random.default_rng(5)
+    columns = rng.standard_normal((records, people))
+    for record in range(1, records, 3):
+        columns[record] = 0.9 * columns[record - 1] + 0.436 * columns[record]
+    trait = columns[::7].sum(axis=0) * 0.3 + rng.standard_normal(people)
+    return solvers.Problem(columns @ columns.T, columns @ trait, np.log(weights)[None, :], np.zeros(records, dtype=np.int64), np.zeros(records), nodes, np.zeros(records))
+
+
+@pytest.mark.parametrize("joint", [False, True])
+def test_where_every_law_is_normal_the_corrected_average_is_the_exact_mean(joint):
+    problem = _problem(np.log([0.05, 0.05]), np.array([0.5, 0.5]))
+    exact = np.linalg.solve(problem.precision + 20.0 * np.eye(problem.count), problem.score)
+    borders = np.array([0, 30, 60])
+    plain = solvers.sampler(problem, borders, 2, 3, 1, 2, 1, joint=joint)[0]
+    corrected = solvers.sampler(problem, borders, 2, 3, 1, 2, 1, joint=joint, average="whole")[0]
+    assert np.abs(plain - exact).max() > 1e-3
+    np.testing.assert_allclose(corrected, exact, atol=1e-10)
+
+
+@pytest.mark.parametrize("average", ["sweeps", "joint", "pieces", "whole"])
+def test_the_samplers_averages_agree_with_the_repositorys_exact_sampler(average):
+    from benchmarks import gibbs
+
+    problem = _problem(np.log([1e-6, 0.01, 0.3]), np.array([0.8, 0.1, 0.1]))
+    variance = np.tile(np.exp(problem.nodes), (problem.count, 1))
+    exact = gibbs.sample(problem.precision, problem.score, 1.0, problem.log_density, problem.class_index, variance, 20_000, 3).mean
+    error = exact.std(axis=0, ddof=1) / np.sqrt(len(exact))
+    found, chains, _last = solvers.sampler(problem, np.array([0, 30, 60]), 8, 10, 100, 1000, 2, joint=True, average=average)
+    own = chains.std(axis=0, ddof=1) / np.sqrt(len(chains))
+    assert np.abs(found - exact.mean(axis=0)).max() < 5.0 * np.sqrt(error**2 + own**2).max() + 1e-4
+
+
+def test_a_prior_learned_again_finds_how_many_records_act():
+    rng = np.random.default_rng(7)
+    columns = rng.standard_normal((400, 2000))
+    effects = np.where(rng.random(400) < 0.2, rng.standard_normal(400) * np.sqrt(0.05), 0.0)
+    trait = effects @ columns + rng.standard_normal(2000)
+    nodes = np.log([1e-8, 0.05])
+    problem = solvers.Problem(columns @ columns.T, columns @ trait, np.log([[0.5, 0.5]]), np.zeros(400, dtype=np.int64), np.zeros(400), nodes, np.zeros(400))
+    found = np.exp(solvers.relearned(problem, np.array([0, 200, 400]), 40, 1).log_density[0, 1])
+    acting = np.count_nonzero(effects) / 400
+    assert abs(found - acting) < 0.06
+
+
+@pytest.mark.parametrize("name", ["strong_ld_0.05_causal_h0.2", "strong_ld_0.05_causal_h0.2_cases_0.3"])
+def test_the_sampler_inside_the_package_gives_the_posteriors_mean(name):
+    from benchmarks import correctness
+    from benchmarks.averages import problems
+
+    setting = correctness.SETTINGS[name]
+    problem, rest = problems.of_correctness(setting, 2, sample=True)
+    exact, chains, _last = solvers.sampler(problem, solvers.cuts(problem, 256), 8, 10, 60, 600, 1)
+    score, found, search = (mean @ rest["scored"] for mean in (exact, rest["inside"]["mean"], rest["package"]))
+    assert np.std(found - score) < 0.05 * np.std(score)
+    assert np.std(found - score) < 0.5 * np.std(search - score)
+
+
+def test_slopes_integrate_to_the_evidence_of_normal_laws():
+    rng = np.random.default_rng(4)
+    base = rng.standard_normal((40, 3000))
+    records = base + 0.8 * np.roll(base, 1, axis=0)
+    records /= records.std(axis=1, keepdims=True)
+    outcome = rng.normal(0.0, 0.03, 40) @ records + rng.standard_normal(3000)
+    gram, products = records @ records.T, records @ outcome
+    omega = np.diag(gram)
+
+    def evidence(variance):
+        matrix = np.eye(40) + variance * gram
+        return 0.5 * variance * products @ np.linalg.solve(matrix, products) - 0.5 * np.linalg.slogdet(matrix)[1]
+
+    laws = [law_slopes.pooled((np.full((40, 1), variance), np.ones((40, 1))), np.arange(40), omega) for variance in (2e-4, 2e-3)]
+    middle = (np.arange(16) + 0.5) / 16
+    steps, weights = 3.0 * middle**2 - 2.0 * middle**3, 6.0 * middle * (1.0 - middle) / 16
+    pairs = np.argwhere(np.triu(np.abs(gram) > 0.3 * 3000, 1))
+    slopes = [
+        law_slopes.sampled(np.ascontiguousarray(gram, np.float32), products, omega, *law_slopes.between(*laws, at), pairs, np.zeros(40), 12_000, 2_000, seed)[2].mean()
+        for seed, at in enumerate(steps)
+    ]
+    assert abs(weights @ slopes - (evidence(2e-3) - evidence(2e-4))) < 0.15
+
+
+def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
+    rng, count, people = np.random.default_rng(8), 6000, 100_000
+    useful, noise = (rng.random(count) < 0.2 for _column in range(2))
+    odds = np.log(0.03 / 0.97) + np.log(6.0) * (useful - 0.2)
+    effect = (rng.random(count) < 1.0 / (1.0 + np.exp(-odds))) * rng.normal(0.0, 0.02, count)
+    gram = people * 0.6 ** np.abs(np.arange(count)[:, None] - np.arange(count)).astype(np.float32)
+    left = rng.standard_normal(count)
+    for record in range(1, count):
+        left[record] = 0.6 * left[record - 1] + 0.8 * left[record]
+    scores = gram @ effect + np.sqrt(people) * left
+    square = people + 2.0 * effect @ scores - effect @ (gram @ effect)
+    products = learn_law.Products.of(gram, scores, square, people, 1)
+    columns = np.stack([useful - useful.mean(), noise - noise.mean()], axis=1)
+    with ThreadPoolExecutor(4) as pool:
+        for name in ("few", "main"):
+            found = learn_law.learn(products, columns, name, 40, 40, pool, 3)
+            told = learn_law.told(found, ["useful", "noise"])
+            assert abs(told["log odds of acting"][0] - np.log(0.03 / 0.97)) < 0.7, told
+            assert told["useful"]["factor"][1] > 1.5, told
+            assert 1 / 1.5 < told["noise"]["factor"][0] < 1.5, told
+            assert abs(found["way"][-1]["noise"] - 1.0) < 0.02, told

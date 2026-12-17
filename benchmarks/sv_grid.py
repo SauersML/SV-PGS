@@ -5,13 +5,15 @@
     run benchmarks.sv_grid places FOLDER/panel --out PLACES
     run benchmarks.sv_grid truth FOLDER/panel --places PLACES --studies 0 72 --out TRUTH
     run benchmarks.sv_grid fit FOLDER/panel --places PLACES --studies 0 72 --out fits.jsonl
+    run benchmarks.sv_grid read fits.jsonl --out benchmarks/results/sv_grid
 
 ``places`` lists the SVs of chromosome 22 with their frequency in Europeans and their largest r2 with one other record nearby. A study
 takes the SVs of one of the nine ``CELLS`` and, around each, the records that tell it best and others at random. Its people
 are mosaics of real European haplotypes. All its traits have the same people, noise and acting small variants. They differ in the share of
 the genetic variance that the SVs hold (``SHARES``) and in how much one acting SV explains against one acting small variant (``TIMES``);
 from both follows how many SVs act. What the small variants explain is the same in all. ``truth`` writes what acts in each trait, before any fit. ``fit`` scores every trait with and
-without the SVs, by the package and by the exact posterior under the prior that the effects came from.
+without the SVs, by the package and by the exact posterior under the prior that the effects came from. ``read`` writes one row for each
+score, and ``tables`` judges the gains and the predictions by the rules of ``results/sv_grid/README.md``.
 """
 from __future__ import annotations
 
@@ -176,6 +178,15 @@ def together_r2(study: drivers.Study, row: int, others: np.ndarray) -> float:
     return float(1 - np.mean(left**2) / np.mean(values[-1, TRAINING:] ** 2)) if values[-1, TRAINING:].any() else 0.0
 
 
+def pieces(study: drivers.Study, common: np.ndarray) -> float:
+    """How many independent records the ``common`` ones amount to: their number squared over the sum of r2 over all pairs, less what chance adds."""
+    values = study.genotypes[common][:, :TRAINING].astype(np.float32)
+    values -= values.mean(axis=1, keepdims=True)
+    values /= np.linalg.norm(values, axis=1, keepdims=True)
+    r2 = np.square(values @ values.T, dtype=np.float64)
+    return float(common.sum() ** 2 / (r2 - (1 - r2) / (TRAINING - 2)).sum())
+
+
 def truth(number: int, folder: Path, svs: pd.DataFrame) -> tuple[pd.DataFrame, pd.DataFrame, pd.DataFrame]:
     """A study's traits with their exact prior; what acts in them, the small variants once as they are the same in all; and every SV's correlation
     with each other record within ``REACH``. A ``record`` is its place among those of the study."""
@@ -191,12 +202,14 @@ def truth(number: int, folder: Path, svs: pd.DataFrame) -> tuple[pd.DataFrame, p
         found = [correlations(first, row, near, people) for people in (training, held_out)]
         links.append(pd.DataFrame({"study": number, "sv": row, "small": near, "training": found[0], "held_out": found[1]}))
         told[row] = float(np.max(found[0] ** 2, initial=0.0)), together_r2(first, row, near)
+    common = minor >= 0.01
+    independent = pieces(first, common)
     listed, acting = [], []
     for place, (study, (share, times, _count)) in enumerate(zip(studies, traits())):
         of_svs = np.flatnonzero((study.effects[0] != 0) & structural)
         listed.append({
             "study": number, "trait": place, "frequency_bin": frequency_bin, "carried": carried, "set": number % SETS, "share": share, "times": times, "acting_svs": of_svs.size, "svs": int(structural.sum()),
-            "records": structural.size, "noise": study.noise, "genetic_training": float(study.genetic[training].var()), "genetic_held_out": float(study.genetic[held_out].var()),
+            "records": structural.size, "pieces": independent, "acting_a_piece": np.count_nonzero((study.effects[0] != 0) & common) / independent, "noise": study.noise, "genetic_training": float(study.genetic[training].var()), "genetic_held_out": float(study.genetic[held_out].var()),
             "sv_chance": float(study.causal[structural].max()), "sv_explains": float((study.variance * study.spread)[structural].max()),
             "small_chance": float(study.causal[~structural].max()), "small_explains": float((study.variance * study.spread)[~structural].max()),
         })
@@ -265,10 +278,99 @@ def fitted(number: int, folder: Path, svs: pd.DataFrame, methods: Sequence[str],
     return row
 
 
+SCORES = {"package": ("package", "without_svs"), "best": ("best", "best_without")}
+"""What makes a score: its name in a study's line with the SVs, and without them."""
+CELL = ["score", "frequency_bin", "carried", "share", "times"]
+CONTEST = ("simple", "neighbour")
+"""Only these two rules compete, and the first stays if the second isn't clearly better. Every other prediction is judged on its own."""
+CLOSE, UNDECIDED, NOTHING = 0.05, 0.15, 0.002
+"""A gain per share this close to its prediction is right, one with two standard errors above the second says nothing, and SVs that do nothing may cost this much r2."""
+
+
+def read(lines: Path) -> dict[str, pd.DataFrame]:
+    """``fits.tsv``, one row for each trait and score, and ``times.tsv``, one for each study's joint fit."""
+    scored, timed = [], []
+    for line in map(json.loads, lines.read_text().splitlines()):
+        frequency_bin, carried = line["cell"]
+        about = {"study": line["study"], "set": line["set"], "frequency_bin": frequency_bin, "carried": carried}
+        for score, names in SCORES.items():
+            for name, variants in zip(names, ("all", "without SVs")):
+                failed = line["failed"].get(name.removesuffix("_without"), {}).get("why", "")
+                entries = line.get(name, [{}] * len(line["traits"]))
+                for trait, ((share, times, acting), entry) in enumerate(zip(line["traits"], entries)):
+                    scored.append(about | {
+                        "trait": trait, "share": share, "times": times, "acting_svs": acting, "svs": line["svs"], "people": TRAINING, "records": line["records"], "variants": variants,
+                        "score": score, **{key: entry.get(key) for key in ("r2", "slope")},
+                        "converged": entry.get("converged", "failed" if failed else ""), "open_stages": entry.get("open_stages"), "never_tried": entry.get("never_tried"), "apart": entry.get("apart"), "commit": line["commit"] if score == "package" else "", "note": failed,
+                    })
+                if score == "package":
+                    timed.append(about | {"variants": variants, "traits": len(line["traits"]), "seconds": entries[0].get("seconds"), "peak_gb": entries[0].get("peak_gb"), "cores": line["cores"],
+                                          "python": line["python"], "processor": line["processor"], "commit": line["commit"], "note": failed} | (entries[0].get("log") or {}))
+    return {"fits.tsv": pd.DataFrame(scored).sort_values(["study", "trait", "score", "variants"]), "times.tsv": pd.DataFrame(timed).sort_values(["study", "variants"])}
+
+
+def verdict(measured: float, error: float, predicted: float) -> str:
+    if np.isnan(error) or 2 * error > UNDECIDED:
+        return "not decided"
+    return "right" if abs(measured - predicted) <= max(CLOSE, 2 * error) else "wrong"
+
+
+def compared(both: pd.DataFrame) -> pd.DataFrame:
+    """The gain of SV-PGS beside that of the exact posterior, only from traits that have all four scores: means over studies, each a set of people."""
+    same = both[both.groupby(["study", "trait"])["score"].transform("size") == len(SCORES)]
+    rows = []
+    for by in (["share"], ["carried"], ["times"], ["frequency_bin", "carried"], ["carried", "times"], ["carried", "share"], ["share", "times"], ["carried", "share", "times"]):
+        for key, members in same[(same["share"] > 0) | (by == ["share"])].groupby(by):
+            row = dict.fromkeys(CELL[1:], "all") | dict(zip(by, key)) | {"studies": members["study"].nunique()}
+            for score, own in members.assign(per_share=members["gain"] / members["share"].replace(0, np.nan)).groupby("score"):
+                each = own.groupby("study")[["r2_without", "r2_with", "gain", "per_share"]].mean()
+                row |= {f"{score}_{name}": value for name, value in each.mean().items()} | {f"{score}_{name}_se": each[name].std(ddof=1) / np.sqrt(len(each)) for name in ("gain", "per_share")}
+            rows.append(row)
+    return pd.DataFrame(rows)
+
+
+def tables(folder: Path) -> dict[str, str]:
+    """``summary.tsv``: each cell's gain per share with its error over the sets of people, and what each rule said. ``rules.tsv``: how often a rule
+    was right, and the second rule's squared error less the first one's over all traits, with an error over the studies, each a set of people.
+    ``gains.tsv``: SV-PGS beside the exact posterior."""
+    if not (folder / "fits.tsv").exists():
+        return {}
+    fits = pd.read_csv(folder / "fits.tsv", sep="\t").query("acting_svs <= svs")  # one that wants more SVs than its cell has got another prior than its effects
+    predicted = pd.read_csv(folder / "predicted.tsv", sep="\t").pivot(index=["score", "study", "trait"], columns="rule", values="gain")
+    r2 = fits.pivot(index=[*CELL, "study", "trait"], columns="variants", values="r2").rename(columns={"all": "r2_with", "without SVs": "r2_without"})
+    both = r2.dropna().assign(gain=lambda rows: rows["r2_with"] - rows["r2_without"]).reset_index().join(predicted, on=["score", "study", "trait"])
+    rows = []
+    for key, members in both.groupby(CELL):
+        about, sets = dict(zip(CELL, key)), len(members)
+        fitted_here = fits[(fits[CELL] == list(key)).all(axis=1)]
+        unit = about["share"] or 1.0
+        per_share = members["gain"] / unit
+        row = about | {"sets": sets, "left_out": fitted_here["study"].nunique() - sets, "unconverged": int((fitted_here["converged"] == "no").sum())} | members[["r2_without", "r2_with", "gain"]].mean().to_dict()
+        row |= {"per_share": per_share.mean() if about["share"] else np.nan, "se": per_share.std(ddof=1) / np.sqrt(sets)}
+        for rule in predicted.columns[members[predicted.columns].notna().all()]:
+            said = members[rule].mean() / unit
+            row |= {rule: said, f"{rule} is": verdict(row["per_share"], row["se"], said) if about["share"] else "right" if abs(row["gain"]) <= NOTHING else "wrong"}
+        rows.append(row)
+    summary, judged = pd.DataFrame(rows), []
+    for score, members in both[both["share"] > 0].groupby("score"):
+        cells = summary[(summary["score"] == score) & (summary["share"] > 0)]
+        errors = {rule: ((members["gain"] - members[rule]) / members["share"]) ** 2 for rule in predicted.columns}
+        for rule, error in errors.items():
+            if error.isna().any():
+                continue
+            verdicts = cells[f"{rule} is"].value_counts()
+            row = {"score": score, "rule": rule, "right": verdicts.get("right", 0), "wrong": verdicts.get("wrong", 0), "not_decided": verdicts.get("not decided", 0), "squared_error": error.mean()}
+            if rule == CONTEST[1]:
+                more = (error - errors[CONTEST[0]]).groupby(members["study"]).mean()
+                row |= {f"more_than_{CONTEST[0]}": more.mean(), "se": more.std(ddof=1) / np.sqrt(more.size)}
+            judged.append(row)
+    return {name: table.to_csv(sep="\t", index=False, float_format="%.4g") for name, table in (("summary.tsv", summary), ("rules.tsv", pd.DataFrame(judged)), ("gains.tsv", compared(both)))}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("places", "truth", "fit"))
-    parser.add_argument("panel", type=Path)
+    parser.add_argument("step", choices=("places", "truth", "fit", "read"))
+    parser.add_argument("source", type=Path, help="the panel's folder, or the lines that ``fit`` wrote")
     parser.add_argument("--places", type=Path)
     parser.add_argument("--studies", type=int, nargs=2, metavar=("FIRST", "END"))
     parser.add_argument("--methods", nargs="+", default=["best", "package", "without_svs"])
@@ -277,21 +379,25 @@ def main() -> None:
     parser.add_argument("--out", type=Path, required=True)
     arguments = parser.parse_args()
     if arguments.step == "places":
-        table = places(arguments.panel)
+        table = places(arguments.source)
         table.to_csv(arguments.out, sep="\t", index=False, float_format="%.4g")
         print(table.groupby(["frequency_bin", "carried"]).size().to_string())
+        return
+    if arguments.step == "read":
+        for name, table in read(arguments.source).items():
+            table.to_csv(arguments.out / name, sep="\t", index=False, float_format="%.5g")
         return
     svs, numbers = pd.read_csv(arguments.places, sep="\t"), range(*arguments.studies)
     drivers.TEST, drivers.MEMORY = HELD_OUT, MEMORY
     if arguments.step == "truth":
         with ProcessPoolExecutor(arguments.threads) as pool:
-            tables = zip(*pool.map(partial(truth, folder=arguments.panel, svs=svs), numbers))
+            tables = zip(*pool.map(partial(truth, folder=arguments.source, svs=svs), numbers))
         arguments.out.mkdir(parents=True, exist_ok=True)
         for name, parts in zip(("traits.tsv", "acting.tsv", "links.tsv.gz"), tables):
             pd.concat(parts).to_csv(arguments.out / name, sep="\t", index=False, float_format="%.4g")
         return
     for number in numbers:
-        row = fitted(number, arguments.panel, svs, arguments.methods, arguments.threads, arguments.limit)
+        row = fitted(number, arguments.source, svs, arguments.methods, arguments.threads, arguments.limit)
         with arguments.out.open("a") as handle:
             handle.write(json.dumps(row | {"cores": arguments.threads} | provenance()) + "\n")
         print(number, "failed:", row["failed"], *[f"{name}: {np.mean([entry['seconds'] for entry in row[name]]):.0f} s" for name in ("best", "package", "without_svs") if name in row], flush=True)

@@ -23,8 +23,6 @@ the integral is of the order exp(-pi^2 / step), and sharing a record between two
 HERITABILITY_MEDIAN_ODDS = 0.1
 """The median of h / (1 - h) under the prior on a trait's heritability h (``heritability_prior``). An even prior on h has nine tenths of its mass
 above .1 and lost more in simulated yes/no traits with few cases."""
-LOGISTIC_VARIANCE = float(np.pi**2 / 3.0)
-"""What a yes/no trait's variance on the logit scale has beside its predictor's: the standard logistic distribution's variance."""
 
 
 def heritability_prior(log_odds: float) -> float:

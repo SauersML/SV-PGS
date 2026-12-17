@@ -1,5 +1,5 @@
 """The mean-field sweep on dense projected columns, a member at a time: the reference of the sweeps that read a panel's codes
-(``device_sweep``) or a Gram (``gram_space``)."""
+(``host_sweep``, ``device_sweep``)."""
 from __future__ import annotations
 
 import numba
@@ -68,7 +68,7 @@ def oracle_sweep(oracle, model: int, hyperparameters) -> tuple[float, float, flo
         totals += sweep(
             design, np.ascontiguousarray(oracle.member_squares[members, model]), np.arange(count), oracle.class_index[members], log_density,
             np.exp(log_node_variance), log_node_variance, float(oracle.noise[model]), state["mean"], residual, state["variance"], state["shift"],
-            state["third"], state["fourth"], np.arange(count),
+            *np.empty((2, count)), np.arange(count),
         )
         for name, values in state.items():
             getattr(oracle, name)[members, model] = values

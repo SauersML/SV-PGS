@@ -7,7 +7,7 @@ import sys
 
 from all_of_us import mirror
 from all_of_us.config import ARMS, WorkspaceConfig, workspace_bindings
-from all_of_us.pipeline import PART, run_pipeline
+from all_of_us.pipeline import PART, memory_report, run_pipeline
 from all_of_us.run import STEP_NAMES
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
@@ -49,9 +49,19 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     workspace_parser.add_argument(
+        "--fit-first", action="append", default=None,
+        help=(
+            "Fit only this disease's or trait's models (repeatable) and end there, before the scores. A later run of the same code without it keeps them "
+            f"and fits the others. Exit status {PART}."
+        ),
+    )
+    workspace_parser.add_argument(
         "--refit", action="store_true",
         help="Set aside a finished fit that these inputs, this config or this code would not give, and fit again. Without it the run stops there.",
     )
+
+    memory_parser = subparsers.add_parser("memory", help="Say how much memory the run's fits take, from its finished steps before the fit. Nothing is made.")
+    memory_parser.add_argument("--config", required=True, help="The run config JSON.")
 
     push_parser = subparsers.add_parser(
         "push",
@@ -77,11 +87,15 @@ def _main_impl(argv: list[str] | None = None) -> int:
         remote, bases = (None, []) if args.mirror is None else mirror.mirrors(args.mirror, args.base or ())
         summaries = run_pipeline(
             WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
-            fit_arms=args.fit_arm, refit=args.refit, mirror=remote, bases=bases,
+            fit_arms=args.fit_arm, fit_first=args.fit_first or (), refit=args.refit, mirror=remote, bases=bases,
         )
         for step in summaries:
             print(f"{step}\tcomplete")
         return 0 if (args.through or STEP_NAMES[-1]) in {name.rpartition("/")[2] for name in summaries} else PART
+
+    if args.command == "memory":
+        print(memory_report(WorkspaceConfig.read(args.config), workspace_bindings(), detect_compute_budget()))
+        return 0
 
     remote, bases = mirror.mirrors(args.mirror, args.base or ())
     mirror.push(WorkspaceConfig.read(args.config).run_directory, remote, bases=bases, arms=args.fit_arm)

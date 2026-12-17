@@ -133,7 +133,7 @@ def two_fold_models(codes: np.ndarray, random_generator: np.random.Generator, dr
                 trait_type=TraitType.QUANTITATIVE,
                 predictive_intercept_shift=0.0,
                 covariate_draws=np.repeat(np.array([0.3 * fold - 0.1, 0.5, -0.25])[:, None], draw_count, axis=1),
-                covariate_covariance=np.zeros((3, 3)),
+                covariate_spread=np.zeros((3, 3)),
             )
         )
     return models
@@ -234,7 +234,7 @@ def test_a_binary_model_without_posterior_draws_is_rejected():
             coefficients=np.zeros(2),
             posterior_draws=normal_law(np.zeros(2), np.ones(2), 0),
             covariate_draws=np.zeros((1, 0)),
-            covariate_covariance=np.zeros((1, 1)),
+            covariate_spread=np.zeros((1, 1)),
                 alpha=np.array([0.0]),
             trait_type=TraitType.BINARY,
             predictive_intercept_shift=0.0,

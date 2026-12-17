@@ -22,6 +22,7 @@ from sv_pgs.scale_mixture_ep import (
     Cavity,
     CurvatureCorrection,
     FixedPoint,
+    CavityCoupling,
     CavityCurvature,
     CavityMoves,
     MixtureHyperparameters,
@@ -127,6 +128,19 @@ def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_c
     )
 
 
+class DenseMoves:
+    """``CavityMoves`` whose Y and W are given."""
+
+    def __init__(self, means: NDArray[np.float64], variances: NDArray[np.float64]) -> None:
+        self.means, self.variances = means, variances
+
+    def sums(self, weight: NDArray[np.float64], by_mean: NDArray[np.float64], by_variance: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+        return self.means.T @ (weight[:, None] * self.means), by_mean @ self.means + by_variance @ self.variances
+
+    def columns(self, combinations: NDArray[np.float64], weight: NDArray[np.float64], out: NDArray[np.float64]) -> None:
+        out[:, : combinations.shape[1]] = weight[:, None] * (self.means @ combinations)
+
+
 def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> tuple[NDArray[np.float64], float]:
     """Independent effects (orthogonal design, normal means): the cavities do not move with the prior, so B is the fixed-cavity
     curvature."""
@@ -202,11 +216,19 @@ def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moment
 
     def curvature(moves: CavityMoves, count: int, _tolerance: float) -> tuple[NDArray[np.float64], float]:
         mean = np.empty((apart.shape[0], count))
-        for rows, means, _variances in moves(np.eye(count)):
-            mean[rows] = means
+        moves.columns(np.eye(count), np.ones(apart.shape[0]), mean)
         return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
 
     return curvature
+
+
+def dense_mean_field_coupling(likelihood_precision: NDArray[np.float64], moments: TiltedMoments) -> CavityCoupling:
+    """How the moves of the means from ``moments`` act together: D'OD over D'diag(Lambda) D, O = Lambda off its diagonal."""
+    def ratio(moves: NDArray[np.float64]) -> float:
+        alone = float(np.diag(likelihood_precision) @ np.square(moves))
+        return float(moves @ likelihood_precision @ moves) / alone - 1.0 if alone > 0.0 else 0.0
+
+    return lambda means: ratio(moments.mean if means is None else means - moments.mean)
 
 
 def _total_curvature(
@@ -261,6 +283,7 @@ class DenseDualTile:
     def __init__(self, values: Any, array_module: Any) -> None:
         self.values = values
         self.array_module = array_module
+        self.means = array_module.zeros(values.shape[1])
 
     def sample_operand(self, left: Any, relative_error: float) -> Any:
         return rounded_operand(left, relative_error, self.array_module)

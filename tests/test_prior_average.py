@@ -12,14 +12,14 @@ import pytest
 from scipy.special import expit
 
 from sv_pgs import full_data_fit
-from sv_pgs.binary_likelihood import BernoulliSites
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import (
-    AveragedPriors, _Average, _average, _average_priors, _Component, _FullDataMeanField, _law_priors, _mixed, _mode_mixture, _Peak, _Prior, fit_empirical_bayes, moment_starts,
-    stage0_lattice,
+    AveragedPriors, _Average, _average, _average_priors, _Component, _FullDataMeanField, _Held, _law_priors, _mixed, _mode_mixture, _Peak, _Prior, fit_empirical_bayes,
+    moment_starts, stage0_lattice,
 )
 from sv_pgs.model_acceptance import SIZE_OPEN
-from sv_pgs.prior_average import LOGISTIC_VARIANCE, VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, variance_walk
+from sv_pgs.prior_average import VALUE_SPACINGS, _prior_masses, expected_heritability, heritability_prior, variance_walk
 from sv_pgs.scale_mixture_ep import (
     class_log_density,
     fit_place,
@@ -119,9 +119,9 @@ class _Stub:
     def __init__(self, *_arguments, start_mean=np.eye(3)[:, :1], sites=None):
         self.prior, self.start = _Stub.given, start_mean
         self.sites, self.weights = [SimpleNamespace(weights=np.ones(3))], np.ones((3, 1))
-        self.noise, self.log_shift, self.mean_move, self.noise_gain, self.effective = np.ones(1), np.zeros(1), np.zeros(1), np.zeros(1), np.ones(1)
+        self.noise, self.mean_move, self.noise_gain, self.effective = np.ones(1), np.zeros(1), np.zeros(1), np.ones(1)
         self._panel_grams, self.model_passes = {}, np.zeros(1, dtype=np.int64)
-        self.member_squares, self.shift = np.ones((3, 1)), np.zeros((3, 1))
+        self.member_squares = np.ones((3, 1))
         self._cold_state(0)
 
     @staticmethod
@@ -133,39 +133,50 @@ class _Stub:
     def _predictor(self, residual, _model):
         return -residual
 
+    def _in_metric(self, image, _models):
+        return image
+
+    def _law_moments(self, _coefficients, _omega, shift, _wanted):
+        """Its solutions' shifts are their means."""
+        return shift[None]
+
     def _cold_state(self, _model):
-        self.mean, self.residual = self.start.copy(), [-self.start[:, 0]]
+        self.mean = self.shift = self.start.copy()
+        self.residual = [-self.start[:, 0]]
 
     def _solved(self, _hyperparameters, solving):
-        at, mode = float(self.log_shift[0]), int(np.argmax(self.start[:, 0]))
+        at, mode = float(self.prior.log_variance_offset[0] - _Stub.given.log_variance_offset[0]), int(np.argmax(self.start[:, 0]))
         self.asked.append(at)
         self.model_passes += self.sweeps
         mode = 1 if mode == 2 and at != 0.0 else mode
-        self.mean = np.eye(3)[:, [mode]] * np.exp(0.1 * at)
+        self.mean = self.shift = np.eye(3)[:, [mode]] * np.exp(0.1 * at)
         self.residual, self.elbo = [-self.mean[:, 0]], np.array([self.evidence(mode, at)])
         return solving
 
-    def _move_square(self, move, _residual_move, _model):
-        return float(move @ move)
 
-def _solution(mean: np.ndarray, elbo: float) -> _Component:
-    return _Component(mean=mean, shift=np.zeros(3), omega=np.ones(3), predictor=mean, elbo=elbo, mean_move=0.0, noise_gain=0.0, noise=1.0, effective=1.0)
+def _solutions(*found: tuple[np.ndarray, float]) -> _Held:
+    """Solutions by their means and evidences."""
+    own = [_Component(shift=mean, omega=np.ones(3), image=mean, elbo=elbo, mean_move=0.0, noise_gain=0.0, noise=1.0, effective=1.0) for mean, elbo in found]
+    held = _Held(own[0], len(own))
+    for index, component in enumerate(own):
+        held.put(index, component)
+    return held
 
 
 def _one_place(_main, _model, _fitted, priors, _resolution):
     """``_average`` where the genome is one place: under its prior each solution weighs its evidence."""
-    solutions, shares = [point for one in priors for point in one.solutions], np.array([one.share for one in priors])
-    owner = np.repeat(np.arange(len(priors)), [len(one.solutions) for one in priors])
+    solutions, shares = [point for one in priors for point in one.held.components], np.array([one.share for one in priors])
+    owner = np.repeat(np.arange(len(priors)), [len(one.held.components) for one in priors])
     weights = np.exp([point.elbo for point in solutions]) * (owner == np.arange(len(priors))[:, None])
     weights = (weights / weights.sum(axis=1, keepdims=True)).T
-    means = weights.T @ np.array([point.mean for point in solutions])
+    means = weights.T @ np.array([point.image for point in solutions])
     several = AveragedPriors(tuple((one.coefficients, one.log_factor) for one in priors), shares, owner)
-    return _Average(solutions, shares @ means, weights, np.tile(np.arange(len(priors))[:, None], (1, 3)), 1.0, None, 1.0, several), means.T
+    return _Average(priors, shares @ means, (np.zeros(0), np.zeros(0)), weights, np.tile(np.arange(len(priors))[:, None], (1, 3)), 1.0, None, 1.0, several), means.T
 
 
-def _plain(solutions: list[_Component]):
-    """The mixture of one model's ``solutions`` at its fitted prior."""
-    return _mixed([_one_place(None, 0, None, [_Prior(np.zeros(1), 0.0, 1.0, solutions)], 0.0)[0]], np.zeros(1, dtype=np.int64))
+def _plain(held: _Held):
+    """The mixture of one model's solutions at its fitted prior."""
+    return _mixed([_one_place(None, 0, None, [_Prior(np.zeros(1), 0.0, 1.0, held)], 0.0)[0]], np.zeros(1, dtype=np.int64))
 
 
 def test_the_average_over_the_variance_takes_every_mode_at_every_variance(monkeypatch) -> None:
@@ -181,7 +192,7 @@ def test_the_average_over_the_variance_takes_every_mode_at_every_variance(monkey
 
     # The modes in another order than their evidence's.
     modes = [1, 0, 2]
-    held = [_solution(np.eye(3)[:, mode], _Stub.evidence(mode, 0.0)) for mode in modes]
+    held = _solutions(*((np.eye(3)[:, mode], _Stub.evidence(mode, 0.0)) for mode in modes))
     monkeypatch.setattr(full_data_fit, "_average", _one_place)
     averaged = _average_priors(_Stub(), None, 13, _plain(held), [0], [_Peak("fitted", [hyperparameters], [held], [None])])
 
@@ -191,9 +202,9 @@ def test_the_average_over_the_variance_takes_every_mode_at_every_variance(monkey
     expected = {(at, mode): masses[at] * np.exp(_Stub.evidence(mode, at)) for at in masses for mode in ((0, 1) if at else (0, 1, 2))}
     found = {}
     average, = averaged.averages
-    for weights, number, point in zip(average.weights, average.priors.owner, average.solutions):
-        at, mode, weight = average.priors.laws[number][1], int(np.argmax(point.mean)), average.priors.shares[number] * weights[number]
-        assert (at, mode) not in found and point.mean[mode] == pytest.approx(np.exp(0.1 * at))
+    for weights, number, point in zip(average.weights, average.several.owner, average.components):
+        at, mode, weight = average.several.laws[number][1], int(np.argmax(point.image)), average.several.shares[number] * weights[number]
+        assert (at, mode) not in found and point.image[mode] == pytest.approx(np.exp(0.1 * at))
         found[at, mode] = float(weight)
     assert len({at for at, _mode in found}) >= 3
     kept, whole = sum(expected[key] for key in found), sum(expected.values())
@@ -213,7 +224,7 @@ def test_an_average_whose_solves_stand_still_ends_and_says_what_it_leaves_out(mo
     )
     hyperparameters = log_normal_hyperparameters(prior, -2.0, 0.5)
     _Stub.given = prior
-    held = [_solution(np.eye(3)[:, 0], _Stub.evidence(0, 0.0))]
+    held = _solutions((np.eye(3)[:, 0], _Stub.evidence(0, 0.0)))
     monkeypatch.setattr(full_data_fit, "_average", _one_place)
     tried = []
     for sweeps in (1, full_data_fit.EB_PASSES // 2):
@@ -233,10 +244,10 @@ def test_scores_that_cancel_say_that_the_data_leave_them_open(monkeypatch) -> No
     _Stub.given, given = None, SimpleNamespace(coefficients=np.zeros(1))
     monkeypatch.setattr(full_data_fit, "_average", _one_place)
     for other, noted in ((-0.9, True), (0.5, False)):
-        held = [_solution(size * np.ones(3), 0.0) for size in (1.0, other)]
-        parts = [_Prior(given.coefficients, at, mass, [point]) for at, mass, point in zip((0.0, 0.5), (0.0, -0.1), held)]
+        held = [_solutions((size * np.ones(3), 0.0)) for size in (1.0, other)]
+        parts = [_Prior(given.coefficients, at, mass, own) for at, mass, own in zip((0.0, 0.5), (0.0, -0.1), held)]
         monkeypatch.setattr(full_data_fit, "_over_variances", lambda *_arguments, parts=parts: (parts, []))
-        averaged = _average_priors(_Stub(), None, 13, _plain(held[:1]), [0], [_Peak("fitted", [given], [held[:1]], [None])])
+        averaged = _average_priors(_Stub(), None, 13, _plain(held[0]), [0], [_Peak("fitted", [given], [held[0]], [None])])
         assert averaged.counts[0] == 2
         assert any(note.startswith(f"model 0: {SIZE_OPEN}") for note in averaged.refusals) == noted
 
@@ -271,10 +282,14 @@ def _yes_no_traits(tmp_path: Path):
     return oracle, statistics, prior
 
 
-def _means(average: _Average) -> np.ndarray:
-    """Each prior's average effects, priors x members."""
-    means = np.array([point.mean for point in average.solutions])
-    return np.stack([np.einsum("cj,cj->j", average.weights[:, place], means) for place in average.place])
+def _means(oracle: _FullDataMeanField, average: _Average, prior) -> np.ndarray:
+    """Each prior's average effects, priors x members, from the laws of its solutions."""
+    means = []
+    for (coefficients, factor), place in zip(average.several.laws, average.place):
+        shifted = replace(prior, log_variance_offset=prior.log_variance_offset + factor)
+        laws = np.stack([oracle._law_moments(coefficients, omega, shift, ("mean",), shifted)[0] for shift, omega in zip(*average.laws)])
+        means.append(np.einsum("cj,cj->j", average.weights[:, place], laws))
+    return np.stack(means)
 
 
 def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path: Path) -> None:
@@ -294,8 +309,8 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
         place = oracle_of(columns)
         places = fit_place(prior, [variances[column] for column in columns], place, 1 << 22, 0.5 / DRAWS)
         peaks = [
-            _Peak("fitted", chosen, [one.solutions for one in modes.averages], main.sites),
-            _Peak("one variance", places, [[_Component.of(place, model)] for model in range(len(columns))], place.sites),
+            _Peak("fitted", chosen, [one.priors[0].held for one in modes.averages], main.sites),
+            _Peak("one variance", places, [_Held(_Component.of(place, main, model), 1) for model in range(len(columns))], place.sites),
         ]
         return modes, _average_priors(main, statistics, 13, modes, range(len(columns)), peaks)
 
@@ -304,43 +319,44 @@ def test_a_yes_no_trait_s_average_is_its_own_in_a_group_and_never_empty(tmp_path
         modes, alone = average([column])
         count, several = alone.weights[0].shape[0], (alone.priors[0], together.priors[column])
         np.testing.assert_allclose(together.weights[column].sum(axis=0), 1.0, rtol=1e-12)
-        assert together.counts[column] == count and not together.weights[column][count:].any()
-        np.testing.assert_allclose(together.weights[column][:count], alone.weights[0], rtol=1e-6, atol=1e-9)
+        assert together.counts[column] == count
+        np.testing.assert_allclose(together.weights[column], alone.weights[0], rtol=1e-6, atol=1e-9)
         np.testing.assert_array_equal(together.places[column], alone.places[0])
         np.testing.assert_allclose(together.mean[:, column], alone.mean[:, 0], rtol=1e-6, atol=1e-9)
         assert (several[0] is None) == (several[1] is None)
         if several[0] is not None:
             np.testing.assert_allclose(several[0].shares, several[1].shares, rtol=1e-6, atol=1e-9)
-            np.testing.assert_array_equal(several[0].owner, several[1].owner[:count])
+            np.testing.assert_array_equal(several[0].owner, several[1].owner)
             for (mine, own), (theirs, other) in zip(several[0].laws, several[1].laws, strict=True):
                 np.testing.assert_allclose(mine, theirs, rtol=1e-6, atol=1e-9)
                 assert own == pytest.approx(other)
     # What the last one, the weak trait, had before and has now.
     assert np.std(alone.mean[:, 0]) > 100.0 * np.std(modes.mean[:, 0])
-    average, priors = alone.averages[0], alone.priors[0]
+    average, priors, main = alone.averages[0], alone.priors[0], oracle_of([1])
     assert len({id(coefficients) for coefficients, _factor in priors.laws}) == 2, "both priors have a part"
-    np.testing.assert_allclose(priors.shares @ _means(average), alone.mean[:, 0], rtol=1e-10, atol=1e-14)
+    means = _means(main, average, prior)
+    np.testing.assert_allclose(priors.shares @ means, alone.mean[:, 0], rtol=1e-5, atol=1e-9)
     # Its priors' scores agree better than that: the note is for those that don't.
-    main = oracle_of([1])
-    scores = main._image(_means(average).T, 0)
+    scores = main._image(means.T, 0)
     centre = scores @ priors.shares
     assert priors.shares @ np.sum(np.square(scores - centre[:, None]), axis=0) < centre @ centre
     # What ``_average`` says the scores are, which it has without a read of the genotypes.
-    given = [_Prior(*one, share, [point for point, owner in zip(average.solutions, priors.owner) if owner == number]) for number, (one, share) in enumerate(zip(priors.laws, priors.shares))]
-    again, images = _average(main, 0, fitted[1].coefficients, given, 4.0 / DRAWS)
-    np.testing.assert_allclose(images, main._image(_means(again).T, 0), rtol=1e-6, atol=1e-9)
+    assert main([fitted[1]])[0] is not None
+    again, images = _average(main, 0, fitted[1].coefficients, average.priors, 4.0 / DRAWS)
+    np.testing.assert_allclose(images, main._image(_means(main, again, prior).T, 0), rtol=1e-4, atol=1e-6)
     assert not any(SIZE_OPEN in note for note in alone.refusals)
 
     law = _law_priors(prior, fitted[1].coefficients, priors)
-    for index, point in enumerate(average.solutions):
+    for index, point in enumerate(average.components):
         coefficients, factor = priors.laws[priors.owner[index]]
         np.testing.assert_allclose(law["log_scale"][law["prior"][index]], log_scale(prior, coefficients) + factor)
         np.testing.assert_allclose(law["log_density"][law["prior"][index]], class_log_density(prior, coefficients))
         shifted = replace(prior, log_variance_offset=prior.log_variance_offset + factor)
         oracle = oracle_of([1], shifted)
         assert oracle([replace(fitted[1], coefficients=coefficients)])[0] is not None
-        moved = oracle._move_square(oracle.mean[:, 0] - point.mean, oracle._predictor(oracle.residual[0], 0) - point.predictor, 0)
-        assert moved <= 4.0 / DRAWS
+        # Another solution of this prior may be the one that this solve ends in.
+        near = [_Component.of(oracle, main, 0).apart(other) for other, owner in zip(average.components, priors.owner) if owner == priors.owner[index]]
+        assert min(near) <= 4.0 / DRAWS and np.isfinite(point.elbo)
 
 
 def test_a_whole_yes_no_fit_averages_both_peaks_and_names_one_without_a_fixed_point(tmp_path: Path, monkeypatch) -> None:

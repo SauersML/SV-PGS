@@ -4,6 +4,7 @@ Synthetic data only: machinery checks, never accuracy."""
 
 from __future__ import annotations
 
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -42,7 +43,7 @@ def _problem(tmp_path: Path, seed: int, apart: float | None = None, tied: bool =
         covariate = (rarest - rarest.mean()) / rarest.std() + apart * covariate
     mask = np.arange(SAMPLES) < TRAINING
     sites = BernoulliSites.start(labels, mask)
-    statistics = training_statistics(store, covariate, sites.response, tmp_path / "ld")
+    statistics = training_statistics(store, covariate, sites.response)
     member_count = statistics.active_rows.shape[0]
     start_noise = 1.0 / sites.weights[0]
     nodes, floor, top = stage0_lattice(statistics, 0, start_noise, np.zeros(member_count), 0.5 / DRAWS)
@@ -105,6 +106,58 @@ def test_a_solve_from_sites_that_are_wrong_about_everybody_ends_where_one_from_t
     assert more <= 2 * passes + 10
 
 
+@pytest.mark.parametrize("seed", [5, 7])
+def test_a_solve_ends_the_same_whatever_its_carried_sums_are_off_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seed: int) -> None:
+    """Single precision's sums on a card (``wide_sweeps``) are off by a part that stays, and every update of the sites starts from an exact value. The
+    sweep after it neither loses nor gains by that part: a nat too much and a nat too little take the same sweeps to the same end."""
+    sweeps, ends = _FullDataMeanField._sweeps, []
+    for off in (0.0, 1.0, -1.0):
+        folder = tmp_path / str(off)
+        folder.mkdir()
+        _store, _covariate, _labels_, sites, statistics, prior, gaussian, _standardized, _covariates = _problem(folder, seed)
+        oracle = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites])
+
+        def carried(self, requests, off=off):
+            self._exact = sweeps(self, requests)
+            return {model: (divergence + off, *others) for model, (divergence, *others) in self._exact.items()}
+
+        if off:
+            monkeypatch.setattr(_FullDataMeanField, "_sweeps", carried)
+        (point,) = oracle([initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)])
+        assert point is not None and oracle.reweights > 1 and oracle.mean_move[0] <= 1.0 / DRAWS
+        ends.append((float(oracle.elbo[0]), int(oracle.model_passes[0])))
+    (plain, passes), (low, low_passes), (high, high_passes) = ends
+    assert low_passes == high_passes <= passes + 4  # what they are off by is found once
+    assert low == pytest.approx(high, rel=1e-10) and abs(low - plain) <= 0.5 / DRAWS
+
+
+def test_a_binary_trait_s_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_path: Path) -> None:
+    """``FixedPoint.rise`` at the working weights against dense arithmetic, and against the solved evidence, whose sites move as well: both have the
+    same slope, so a tenth of a short step leaves about a hundredth of what parts them."""
+    from tests.test_full_data_fit import _expected
+
+    _store_, _covariate, _labels, sites, statistics, prior, gaussian, standardized, covariates = _problem(tmp_path, 5)
+    start = initial_hyperparameters(prior, moment_starts(statistics, prior)[0].mean_variance)
+    oracle, generator = _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, np.ones(1), sites=[sites]), np.random.default_rng(12)
+    oracle.draw_count = 1 << 30  # solved to the last digits, so that the differences are of the evidence
+    (point,) = oracle([start])
+    evidence, rows = float(oracle.elbo[0]), oracle.sites[0].training
+    weights, x, c = oracle.sites[0].weights[rows], standardized[rows], covariates[rows]
+    oblique = x - c @ np.linalg.solve(c.T @ (weights[:, None] * c), c.T @ (weights[:, None] * x))
+    precision = oblique.T @ (weights[:, None] * oblique)
+    for _ in range(6):
+        way = generator.standard_normal(prior.coefficient_size)
+        parted = []
+        for length in (0.03, 0.3, 30.0):
+            moved = replace(start, coefficients=start.coefficients + length * way / np.linalg.norm(way))
+            expected = point.rise(moved)
+            np.testing.assert_allclose(expected, _expected(prior, start, moved, point.cavity.precision, point.cavity.shift, precision), rtol=1e-5, atol=1e-5)
+            assert None not in oracle([moved])
+            parted.append(abs(float(oracle.elbo[0]) - evidence - expected))
+            point.restore()
+        assert parted[0] <= 0.03 * parted[1] + 1e-6, parted
+
+
 def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: Path) -> None:
     """Each carries its residual at weights of its own. How far apart they are in the first one's weights, ||Xp d||^2, is the dense
     algebra's, and no pass over the genotypes is made for it."""
@@ -125,9 +178,9 @@ def test_two_solutions_of_a_binary_trait_are_compared_without_a_read(tmp_path: P
     image = root[:, 0] * (standardized[rows] @ move)
     dense = float(np.sum(np.square(image - basis @ (basis.T @ image))))
     before = gaussian.count.passes
-    apart = main._move_square(move, main._predictor(main.residual[0], 0) - other._predictor(other.residual[0], 0), 0)
+    images = [main._in_metric(oracle._predictor(oracle.residual[0], 0)[:, None], [0]) for oracle in (main, other)]
     assert gaussian.count.passes == before
-    np.testing.assert_allclose(apart, dense, rtol=1e-8)
+    np.testing.assert_allclose(np.sum(np.square(images[0] - images[1])), dense, rtol=1e-8)
 
 
 @pytest.mark.parametrize("size", [2.0, 30.0])
@@ -208,6 +261,7 @@ def test_a_binary_models_column_squares_are_read_once_per_sites_held(tmp_path: P
         before = reads()
         columns = oracle._group_columns(0, first)
         assert reads() == before + 1
+        assert columns[1] is None, "the host holds no record's regressions on the covariates"
         single = DualModels(first.weights[:, None], np.zeros((gaussian.source.variant_count, 1)), gaussian.covariates, np)
         np.testing.assert_array_equal(columns[0], column_squares(gaussian.source, single, gaussian.count)[:, 0])
         before = reads()

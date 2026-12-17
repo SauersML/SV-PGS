@@ -19,7 +19,7 @@ from sv_pgs import full_data_fit
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _cupy_device_context
 from sv_pgs.device_sweep import MOMENTS, PANEL, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.dual_solve import DualModels, PassCount, column_squares, covariate_whitener
 from tests.dense_sweep import oracle_sweep, sweep
 from tests.panel_kernels import PlainPanelKernels
 
@@ -132,7 +132,7 @@ def batched_sweeps(xp, kernels, problem, models, count, grams=None):
             xp, kernels, layout, grams=[grams] * len(columns), names=columns, masks=problem["masks"][columns], residuals=residuals,
             log_density=problem["log_density"][columns][:, :, :nodes], grid=problem["grid"][columns][:, :, :nodes], log_scale=problem["log_scale"][:, columns],
             squares=problem["squares"][:, columns], mean=mean, covariate_factors=[xp.asarray(problem["factors"][model]) for model in columns],
-            regressions=[problem["regressions"][model] for model in columns], gram_columns=lambda: _GRAM_COLUMNS, every_panel=True, node_counts=own_nodes,
+            regressions=[problem["regressions"][model] for model in columns], gram_columns=_GRAM_COLUMNS, every_panel=True, node_counts=own_nodes,
         )
 
     kept = sweeps(np.zeros((problem["group"].shape[0], len(columns))), problem["residuals"][columns])
@@ -186,7 +186,7 @@ def host_reference(problem, model, order, state, residual):
     return sweep(
         np.asfortranarray(problem["projected"][model][:, order]), np.ascontiguousarray(problem["squares"][order, model]), np.arange(order.shape[0]),
         problem["classes"][order], problem["log_density"][model], np.exp(log_node_variance), log_node_variance, float(problem["noise"][model]),
-        state["mean"], residual, state["variance"], state["shift"], state["third"], state["fourth"], np.arange(order.shape[0], dtype=np.int64),
+        state["mean"], residual, state["variance"], state["shift"], *np.empty((2, order.shape[0])), np.arange(order.shape[0], dtype=np.int64),
     )
 
 
@@ -216,7 +216,7 @@ def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str
         sweeps = PanelSweeps(
             np, kernels, layout, grams=[PanelGrams() for _model in columns], names=columns, masks=problem["masks"], residuals=problem["residuals"],
             log_density=problem["log_density"], grid=problem["grid"], log_scale=problem["log_scale"], squares=problem["squares"],
-            mean=np.zeros_like(problem["squares"]), covariate_factors=problem["factors"], regressions=problem["regressions"], gram_columns=lambda: _GRAM_COLUMNS,
+            mean=np.zeros_like(problem["squares"]), covariate_factors=problem["factors"], regressions=problem["regressions"], gram_columns=_GRAM_COLUMNS,
         )
         return *swept(sweeps, np, problem, problem["noise"]), sweeps.moments()
 
@@ -233,10 +233,22 @@ def test_a_model_that_is_not_finite_leaves_the_others_their_sweeps(quantity: str
             np.testing.assert_array_equal(broken_moments[name][:, model], moments[name][:, model], err_msg=name)
 
 
-def _oracle(tmp_path: Path):
+def _oracle(tmp_path: Path, twin: float | None = None):
+    """``_two_trait_oracle``, each oracle with the columns' regressions on the covariates: a card's sweeps read them, and the host holds none."""
     from tests.test_full_data_fit import _two_trait_oracle
 
-    return _two_trait_oracle(tmp_path)
+    host_oracle_of, *rest = _two_trait_oracle(tmp_path, twin=twin)
+
+    def oracle_of(columns: list[int]):
+        oracle = host_oracle_of(columns)
+        gaussian = oracle.gaussian
+        shape = gaussian.source.variant_count, gaussian.model_count
+        gaussian.unit_regressions = np.empty((*shape, gaussian.covariates.shape[1]))
+        column_squares(gaussian.source, DualModels(gaussian.training, np.zeros(shape), gaussian.covariates), PassCount(), gaussian.unit_regressions)
+        oracle._install_metric()
+        return oracle
+
+    return oracle_of, *rest
 
 
 def test_the_oracle_s_batched_sweeps_are_its_dense_sweeps(tmp_path: Path) -> None:
@@ -359,7 +371,7 @@ def test_a_wrong_moment_at_a_right_shift_ends_the_fit(tmp_path: Path, monkeypatc
 
     def faulty(**arrays) -> None:
         moments_of(**arrays)
-        if quantity in MOMENTS:
+        if quantity in arrays:
             arrays[quantity][arrays["first"] + 1, 1] *= factor
         elif quantity is not None:
             arrays["pieces"][arrays["first"] + 1, 1, ("divergence", "weighted variance", "sizes").index(quantity)] *= factor
@@ -378,9 +390,7 @@ def test_a_wrong_moment_at_a_right_shift_ends_the_fit(tmp_path: Path, monkeypatc
 def test_nearly_collinear_covariates_leave_the_carried_residual_that_of_the_means(tmp_path: Path) -> None:
     """Two covariates within 1e-6 of each other: the sweeps' projection rounds with the covariates' condition number, not
     its square, so thirty sweeps' residual passes the check at a solve's end."""
-    from tests.test_full_data_fit import _two_trait_oracle
-
-    oracle_of, starts, _statistics, _prior = _two_trait_oracle(tmp_path, twin=1e-6)
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path, twin=1e-6)
     oracle, requests = oracle_of([0, 1]), {0: starts[0], 1: starts[1]}
     oracle._kernels = _Checked()
     for _sweep in range(30):
@@ -483,3 +493,35 @@ def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path) -> None:
         assert all(point is not None for point in points[0]) and all(point is not None for point in points[1])
         same(together, apart)
     assert together.refusals == apart.refusals
+
+
+@pytest.mark.parametrize("off", ["down", "up", "to and fro", "falling"])
+def test_a_solve_judged_in_double_ends_whatever_its_sums_are_off_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: str) -> None:
+    """Sweeps whose carried ELBO is off by a nat, as single precision's can be on a card (``wide_sweeps``), and whose state is valued in double where
+    they settle. An error that stays costs a few sweeps and moves nothing. One that comes and goes ends the solve too, and so does an ELBO that falls in
+    double as well: both are stated in ``mean_move``."""
+    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
+    plain, single, passes = oracle_of([0]), oracle_of([0]), []
+    for _solve in range(2):
+        assert plain._solve_models([0], starts, [None]) == [None]
+        passes.append(int(plain.model_passes[0]))
+    sweeps, rounds = type(single)._sweeps, []
+
+    def carried(self, requests):
+        exact = sweeps(self, requests)
+        rounds.append(len(rounds))
+        wrong = {"down": 1.0, "up": -1.0, "to and fro": float(len(rounds) % 2), "falling": 1.0}[off]
+        falls = float(max(len(rounds) - passes[0], 0)) if off == "falling" else 0.0  # from where the sweeps first settled
+        self._exact = {model: (divergence + falls, *others) for model, (divergence, *others) in exact.items()}
+        return {model: (divergence + falls + wrong, *others) for model, (divergence, *others) in exact.items()}
+
+    monkeypatch.setattr(type(single), "_sweeps", carried)
+    assert single._solve_models([0], starts, [None]) == [None] and len(rounds) <= 4 * passes[0]
+    tolerance = 0.5 / single.draw_count
+    if off in ("to and fro", "falling"):
+        assert single.mean_move[0] > 2.0 * tolerance
+    else:
+        assert abs(single.elbo[0] - plain.elbo[0]) <= tolerance and single.mean_move[0] <= 2.0 * tolerance
+        # What the sums are off by is known from the first solve: the second takes no sweep more than the plain one.
+        before = len(rounds)
+        assert single._solve_models([0], starts, [None]) == [None] and len(rounds) - before <= passes[1] - passes[0]

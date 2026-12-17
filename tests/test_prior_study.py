@@ -30,12 +30,25 @@ def _table(count: int, rng: np.random.Generator) -> dict:
 def test_expected_genetic_variance_is_the_heritability(scenario):
     table = _table(400_000, np.random.default_rng(1))
     variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
-    truth = traits.draw_effects(scenario, 0, table, variance, 0.05)
+    truth, wanted = traits.draw_effects(scenario, 0, table, variance, 0.05), 0.05 * traits.own_heritability(scenario, table)
     each = variance * np.exp(truth["log_scale"]) * (truth["weights"] @ np.exp(truth["nodes"]))[truth["class_index"]]
-    assert np.isclose(each.sum(), 0.05)
+    assert np.isclose(each.sum(), wanted)
     if scenario != "wrong":  # its fourth moment is infinite, so one draw says little
         drawn = variance * np.square(truth["effects"])
-        assert abs(drawn.sum() - 0.05) < 5.0 * np.sqrt(np.sum(np.square(drawn)))
+        assert abs(drawn.sum() - wanted) < 5.0 * np.sqrt(np.sum(np.square(drawn)))
+
+
+@pytest.mark.parametrize("scenario", traits.REALISTIC)
+def test_a_realistic_trait_has_the_published_numbers_for_each_independent_piece(scenario):
+    table = _table(40_000, np.random.default_rng(2)) | {"frequency": np.random.default_rng(3).uniform(0.001, 0.5, 40_000)}
+    variance = 2.0 * table["frequency"] * (1.0 - table["frequency"])
+    acting, signal, cases = traits.REALISTIC[scenario]
+    truth = traits.draw_effects(scenario, 0, table, variance, 1.0)
+    each = variance * np.exp(truth["log_scale"]) * (truth["weights"] @ np.exp(truth["nodes"]))[truth["class_index"]]
+    counted = table["frequency"] >= 0.01
+    assert np.isclose(each[counted].sum() * 100_000 * (traits.information(cases) if cases else 1.0), signal * traits.PIECES)
+    found = np.count_nonzero(truth["effects"][counted])
+    assert abs(found - acting * traits.PIECES) < 5.0 * np.sqrt(acting * traits.PIECES)
 
 
 def test_the_sv_traits_of_a_seed_differ_only_in_what_svs_do():
