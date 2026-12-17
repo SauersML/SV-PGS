@@ -4171,7 +4171,7 @@ def _stationarity(
     order over 1e-4, was rounding (where V has curvature .13 it read -4 to 5). With the gradient's error E and V's
     derivatives in rho_i bounded by s_i = (edf_i + lambda_i ||R_i x||^2) / 2 (the logistic bound), a step h errs by
     h^2 s / 6 + E / h, least at h = (3 E / s)^(1/3); what the errors at the two places leave open, (E + E') / (2 h),
-    comes off the diagonal. Where the side the gradient climbs has no certified maximum within h, the basin ends
+    and the truncation h^2 s / 6 come off the diagonal (E + E' over h and h s / 2 where only one side has a value). Where the side the gradient climbs has no certified maximum within h, the basin ends
     there: the difference is taken from the other side to the base, and the gain along that weight is at most
     (|g| + E) h, the most V can climb before the fold. Elsewhere the gain is the most the Newton decrement
     1/2 (g + d)'K^-1 (g + d)
@@ -4203,7 +4203,7 @@ def _stationarity(
 
     def along(position: int, slope: F64Array, known: float, targets: F64Array) -> tuple[F64Array, float, float, float, tuple[F64Array, _Evidence] | None]:
         """K's column for one weight from V's gradients at two places along it, the lines' part in its own row only; what the errors of those
-        slopes leave open of K (infinite where one is unmeasured); the step; the distance to a fold; and a better side."""
+        slopes and the difference itself leave open of K (infinite where a slope is unmeasured); the step; the distance to a fold; and a better side."""
         own = np.arange(count) == position
         climb = 1.0 if slope[position] >= 0.0 else -1.0
         measured = bool(np.isfinite(known))
@@ -4241,7 +4241,8 @@ def _stationarity(
                 raise FloatingPointError("the B-evidence has no certified maximum in one basin on either side of a fitted penalty weight")
             step = max(0.5 * step, limit)
         low, high = min(places), max(places)
-        return (places[low][0] - places[high][0]) / (high - low), (places[low][1] + places[high][1]) / (high - low), step, fold, None
+        truncation = scale[position] * (step**2 / 6.0 if len(places) > 2 else 0.5 * step)
+        return (places[low][0] - places[high][0]) / (high - low), (places[low][1] + places[high][1]) / (high - low) + truncation, step, fold, None
 
     curvature = np.zeros((count, count))
     steps, folds = np.zeros(count), np.zeros(count)
