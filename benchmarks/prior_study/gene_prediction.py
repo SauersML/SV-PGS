@@ -3,6 +3,7 @@
     python -m benchmarks.prior_study.gene_prediction law --out benchmarks/results/gene_sharing/predicted_law.tsv
     python -m benchmarks.prior_study.gene_prediction spread --out benchmarks/results/gene_sharing/predicted_spread.tsv
     python -m benchmarks.prior_study.gene_prediction cohort --set '' <genes> 0 32 --set ', second genes' <second genes> 0 32 --out benchmarks/results/gene_sharing/predicted.tsv
+    python -m benchmarks.prior_study.gene_prediction cohort --set ', new traits' <genes> 1000 128 --set ', second genes, new traits' <second genes> 2000 128 --out benchmarks/results/gene_columns/predicted.tsv
 
 The setting is that of ``genes``: an effect per allele is b_j = sqrt(rho) c + sqrt(1 - rho) d_j, with one c for a gene's lost copies and one
 for its added ones, and CAUSAL of the c and of the d_j not 0. Variants are unlinked, so a variant with k copies in training says

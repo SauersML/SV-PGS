@@ -1,0 +1,50 @@
+quantity	value	low	high	standard_error	range	predicted	predicted_low	predicted_high
+genes with both fits	319							
+genes left out because a fit failed or took more than its time	50							
+fits without SVs that ended without having converged	48							
+fits with SVs that ended without having converged	53							
+variance explained without SVs, mean over genes	0.10627					0.1		
+variance explained with SVs, mean over genes	0.1062							
+gain from SVs, mean over genes	-6.9259e-05	-0.0076966	0.0032128	0.0026167	95% interval, families and stretches drawn again	0.001	0	0.002
+gain from SVs, mean over the genes whose fits both converged	-0.00075092	-0.008675	0.002785	0.0030867	95% interval, families and stretches drawn again			
+gain from SVs, median over genes	0							
+gain from SVs in the contest's r2, mean over genes	0.00026044							
+genes with a sure gain	0							
+genes with a sure loss	0							
+share of the genes that gain more than 0.01 from SVs	0.034483	0.015674	0.047022		95% of what chance gives, the two fits swapped within families	0.05	0.03	0.07
+share of the genes that lose more than 0.01 from SVs	0.025078	0.015674	0.047022		95% of what chance gives, the two fits swapped within families			
+sum of all gains	-0.022094							
+sum of the twenty largest gains	0.49984							
+sum of the twenty largest losses	-0.5624							
+genes whose SV part that the other records do not predict passes 0.01	5							
+slope of the gain on the SV part that the other records do not predict	-2.2287	-15.752	4.479	66.212	95% interval, families and stretches drawn again	1		
+slope of the gain on the SV part that they predict	0.70874	-1.0558	8.8783	4.4684	95% interval, families and stretches drawn again	0		
+slope of the gain on the part of kind deletion that the other records do not predict	-1.1982	-10.073	2.8235	26.031	95% interval, families and stretches drawn again			
+slope of the gain on the part of kind duplication that the other records do not predict	0.82976	-1.0102e+05	59750	1.2734e+05	95% interval, families and stretches drawn again			
+slope of the gain on the part of kind other_insertion that the other records do not predict	-3323.2	-1.2709e+05	50970	43592	95% interval, families and stretches drawn again			
+slope of the gain on the part of kind inversion that the other records do not predict	2.3548e+08	-2.9831e+08	9.0056e+08	3.187e+08	95% interval, families and stretches drawn again			
+the other 177 genes: genes with both fits	151							
+the other 177 genes: genes left out because a fit failed or took more than its time	26							
+the other 177 genes: fits without SVs that ended without having converged	23							
+the other 177 genes: fits with SVs that ended without having converged	23							
+the other 177 genes: variance explained without SVs, mean over genes	0.099329					0.11	0.09	0.13
+the other 177 genes: variance explained with SVs, mean over genes	0.09707							
+the other 177 genes: gain from SVs, mean over genes	-0.0022612	-0.016251	0.0032449	0.0052092	95% interval, families and stretches drawn again	0.0015	0	0.004
+the other 177 genes: gain from SVs, mean over the genes whose fits both converged	-0.0028206	-0.020155	0.0039763	0.0063414	95% interval, families and stretches drawn again			
+the other 177 genes: gain from SVs, median over genes	0					0	-0.0002	0.0002
+the other 177 genes: gain from SVs in the contest's r2, mean over genes	8.2186e-05							
+the other 177 genes: genes with a sure gain	0					0	0	2
+the other 177 genes: genes with a sure loss	1					0	0	1
+the other 177 genes: share of the genes that gain more than 0.01 from SVs	0.02649	0.0066225	0.046358		95% of what chance gives, the two fits swapped within families	0.04	0.01	0.07
+the other 177 genes: share of the genes that lose more than 0.01 from SVs	0.033113	0.0066225	0.046358		95% of what chance gives, the two fits swapped within families	0.02	0	0.04
+the other 177 genes: sum of all gains	-0.34144							
+the other 177 genes: sum of the twenty largest gains	0.15518							
+the other 177 genes: sum of the twenty largest losses	-0.50666							
+the other 177 genes: genes whose SV part that the other records do not predict passes 0.01	3					2	0	5
+the other 177 genes: slope of the gain on the SV part that the other records do not predict	-3.6031	-19.206	7.1766	267.91	95% interval, families and stretches drawn again	0.8	0.4	1.1
+the other 177 genes: slope of the gain on the SV part that they predict	1.4182	-5.8856	15.052	22.06	95% interval, families and stretches drawn again			
+the other 177 genes: slope of the gain on the part of kind deletion that the other records do not predict	-2.9805	-15.272	3.4271	37.175	95% interval, families and stretches drawn again			
+the other 177 genes: slope of the gain on the part of kind duplication that the other records do not predict	-14596	-5.6615e+05	3.1397e+05	2.0979e+05	95% interval, families and stretches drawn again			
+the other 177 genes: slope of the gain on the part of kind other_insertion that the other records do not predict	-60793	-4.0089e+05	87489	2.3249e+05	95% interval, families and stretches drawn again			
+the other 177 genes: slope of the gain on the part of kind inversion that the other records do not predict	2.6275e+08	-3.7014e+08	1.0236e+09	3.5261e+08	95% interval, families and stretches drawn again			
+gain from the indels in repeats, mean over genes (fitted for some genes only)					not measured	0.002	0.001	0.003
