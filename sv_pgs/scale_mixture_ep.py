@@ -2661,6 +2661,8 @@ class _Evidence:
     # lambda_i tr((B + S)^-1 S_i) and the penalty's size lambda_i ||R_i x||^2.
     effective_degrees: F64Array
     penalty_sizes: F64Array
+    # x's own part of ``error``: what its remaining move can still change. It goes with the root of the decrement.
+    inner_error: float
     # newton_decrement is 1/2 g'(B + S)^-1 g: what the fit's certificate records (math-epeb: the fixed-cavity form
     # understates the remaining gain by up to 100x).
 
@@ -3822,6 +3824,7 @@ def _evidence_once(
         responses=responses,
         effective_degrees=effective_degrees,
         penalty_sizes=penalty_sizes,
+        inner_error=inner_error,
         penalized_value=value,
         newton_decrement=0.5 * float(gradient @ total_covariance @ gradient) + beyond,
         magnitude=objective.magnitude + abs(evidence_value),
@@ -4520,9 +4523,10 @@ def hyper_step(
                     moved = (trial_weights, trial)
                     break
                 # The band: where the remaining gain is real but within the tolerance, no move resolves it.
-                # The full Newton step is then taken on a certified rise, and kept only when the next check's decrement
-                # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count.
-                if step_length == 1.0 and least > before:
+                # The full Newton step is then taken unless V falls for certain, and kept only when the next check's decrement
+                # falls (natural monotonicity): Newton's local convergence ends it, not the tolerance's count. Asked for a
+                # certified rise, two values known to 0.0048 each refused a step that gained 0.0059.
+                if step_length == 1.0 and trial is not None and trial.value + trial.error > max(evidence.value - evidence.error, reached):
                     moved = (trial_weights, trial)
                     band = (weights, evidence, check)
                     break
@@ -4982,6 +4986,8 @@ class _State:
     offset: float = np.nan
     # Whether an inner step below x's resolution ended the polish here: no further polish lowers the decrement.
     at_resolution: bool = False
+    # What V still moves by while x goes to its maximum: x's own part of ``error`` (``_Evidence.inner_error``).
+    unsettled: float = 0.0
 
 
 def _outer_state(
@@ -5021,6 +5027,7 @@ def _outer_state(
     return _State(
         value=corrected.value, rest=corrected.value - data.value, gradient=mapping.T @ data.gradient, fixed_curvature=0.5 * (fixed + fixed.T),
         correction=correction, error=corrected.error, decrement=evidence.inner_decrement, offset=float(point.evidence_offset),
+        unsettled=evidence.inner_error,
     )
 
 
@@ -5538,9 +5545,10 @@ def fit_hyperparameters(
 
         remaining = predicted + fixed + S, with fixed the model's measured remainder at its last whole joint trial
         and the gain nothing judged (``unjudged``), and S the resolvable pieces: the polish's remaining tail, the state's
-        certified V error, the step's, and the weights' remaining gain. The tail can fall through more inner steps, so it is never treated as fixed. Where
-        predicted + fixed < tolerance < remaining, every piece is scaled by theta = M / S, M = tolerance - predicted -
-        fixed (no fixed shares): each V is re-certified to theta times its
+        certified V error, the step's, and the weights' remaining gain. The tail can fall through more inner steps, so it is never
+        treated as fixed. Nor is x's own part of the prediction (``own``: the step's x is at its maximum, the state's short of it by
+        its decrement), which goes with a polish. Where the rest of predicted + fixed < tolerance < remaining, every piece is
+        scaled by theta = M / S, M = tolerance - that rest (no fixed shares): each V is re-certified to theta times its
         error (``_outer_state`` and ``HyperStep.resolve``: more directions integrated exactly) and the weights' bound
         is tightened to theta times their gain (``HyperStep.tighten``), and the certificate is read again. A piece
         that cannot reach its share stays as measured, so a decision fails only on what no resolution removes.
@@ -5552,31 +5560,43 @@ def fit_hyperparameters(
         except where x's own decrement is over its share: x polishes first there, and a finer C changes nothing."""
         fixed = remainders[model] + unjudged[model]
         predicted = step.evidence - state.value
-        pieces = (state.tail, state.error, step.evidence_error, step.stationarity_gain)
-        resolvable = float(sum(pieces))
+        margin = predicted - tolerance
+        if state.polished and 0.0 < margin < state.error + step.evidence_error and step.resolve is not None:
+            # The step gains more than the tolerance, but its trial could not show it past the errors of V at both ends
+            # (0.0085 gained, errors of 0.0044 and 0.0075): both are certified to half of what it clears by.
+            corrections[model] = corrections[model].tightened(0.5 * margin / prior.coefficient_size)
+            finer = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, 0.5 * margin)
+            finer_step = step.resolve(0.5 * margin, corrections[model])
+            if finer is not None and finer_step is not None:
+                state, step = replace(finer, polished=True, tail=state.tail, at_resolution=state.at_resolution), finer_step
+                predicted = step.evidence - state.value
+        own = min(max(predicted, 0.0), state.decrement)
+        rest = predicted - own + fixed
+        resolvable = own + state.tail + state.error + step.evidence_error + step.stationarity_gain
         remaining = _remaining_gain(predicted, fixed, state, step, tolerance)
-        if not (predicted + fixed < tolerance < remaining < np.inf) or not 0.0 < resolvable < np.inf:
+        if not (rest < tolerance < remaining < np.inf) or not 0.0 < resolvable < np.inf:
             return state, step, predicted, remaining
-        theta = (tolerance - predicted - fixed) / resolvable
+        theta = (tolerance - rest) / resolvable
         if state.tail > 0.0:
             polish_tolerances[model] = min(polish_tolerances[model], theta * state.tail)
         if state.decrement <= theta * state.error:
             corrections[model] = corrections[model].tightened(theta * min(state.error, step.evidence_error) / prior.coefficient_size)
         if state.error > 0.0:
-            share = theta * state.error
-            resolved_state = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, share)
+            share = theta * (own + state.error)
+            resolved_state = _outer_state(prior, hyperparameters[model], points[model], corrections[model], working_bytes, theta * state.error)
             if resolved_state is not None:
                 # Re-certified at the same x: x's polish, its contraction and whether it ended below x's resolution
                 # stand (a state that dropped ``at_resolution`` here re-opened its polish at the radius that had just
                 # ended below resolution, and plan, re-certification and refusal cycled without end: bench-sim's
                 # derived refstate arm, 177 cycles a minute for over an hour).
                 state = replace(resolved_state, polished=state.polished, tail=state.tail, at_resolution=state.at_resolution)
-            if state.error > share and state.decrement > share:
-                # The state's error cannot reach its share by re-certification alone: its floor is x's own decrement
-                # there (on ENSG00000254709.8 [real] a polished state's error 0.0029 was its decrement, and the
-                # certificate, needing it twice with the step's, stood at 0.0096 against the tolerance 0.0078).
-                # x polishes further, to the share (the refused-trial chain below re-opens the polish).
-                polish_tolerances[model] = min(polish_tolerances[model], share)
+            left = own + state.unsettled
+            if own + state.error > share and left > 0.5 * share:
+                # Re-certification at this x leaves x's own part as it is: its gain, and what its move still changes in V's
+                # determinants, which falls only with the root of the decrement (a decrement of 1.1e-5 left an error of
+                # 0.009, over the tolerance 0.0078). x polishes on until that part takes half the share; where it takes no
+                # more already, the rest is the line integrals' and no polish lowers it.
+                polish_tolerances[model] = min(polish_tolerances[model], state.decrement * (0.5 * share / left) ** 2)
         if step.evidence_error > 0.0 and step.resolve is not None:
             resolved_step = step.resolve(theta * step.evidence_error, corrections[model])
             if resolved_step is not None:
@@ -5921,6 +5941,9 @@ def fit_hyperparameters(
                         )
                         pending[model] = None
                         continue
+                    # V has no more to gain, but q's mean moves past its budget. That move and x's decrement are both
+                    # quadratic in x's step, so x polishes on until its share of the move fits twice over.
+                    polish_tolerances[model] = min(polish_tolerances[model], 0.5 * state.decrement / float(shares[worst]))
                 gain, no_value = -np.inf, False
                 previous_remainder = remainders[model]
 
