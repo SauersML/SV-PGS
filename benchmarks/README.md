@@ -81,6 +81,7 @@ Each experiment has a folder in `results/` with every fit, the tables made from 
 | Where does a weak signal get lost? | In learning the rich prior, not in the approximate posterior. In nine weak traits SV-PGS with the true prior given is as accurate as the exact posterior (mean r2 0.082 and 0.085, difference 0.002, standard error 0.004), but with the full prior learned it ends at "no effect" in five of the nine from each of two starts, where one learned Gaussian finds the signal in all nine. | [`weak_signal`](results/weak_signal) |
 | Does a fit need tables of the correlation between records? | Not known yet. | [`without_tables`](results/without_tables) |
 | Real traits of 13,950 yeast offspring: is SV-PGS better than ridge regression, and how long does it take? | Not known yet. | [`yeast_crosses`](results/yeast_crosses) |
+| Do structural variants make a score of a real trait better? 241 growth traits of wild yeast | Not known yet. | [`yeast_strains`](results/yeast_strains) |
 <!-- /results -->
 
 ## Where things are

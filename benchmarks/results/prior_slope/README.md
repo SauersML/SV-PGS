@@ -59,6 +59,26 @@ to seven today; at most three fits of the 98 that converge in one version only.
 The learned slope will lie too near to -.38. The variance isn't searched again for each slope, and where common variants have more partners in LD than rare ones, that holds the
 slope back. The test of this step compares it with a full search.
 
+## Together with a learned width
+
+*Written on the evening of 16 December 2026, before any fit with both.* Another change to the first stage learns how wide the distribution of the effects' variances is, and starts
+there in place of a second search. Both changes meet in the same stage, and a wider distribution could take over part of what the slope explains, or the other way round. With both,
+the slope is learned first, then the grid of variances is made, then place and width are searched on it.
+
+The test is the 16 strong LD traits (seeds 32 to 47) at the true slopes -1 and 0, each fitted with neither change, with the slope, with the width and with both. A slope that isn't
+there would show at 0. Both go in together if
+
+1. at each of the two true slopes the mean r2 with both is at most .002 below the better single change,
+2. at the true slope 0 it is at most .002 below that with neither,
+3. of the 32 fits no fewer converge than with the better single change, and none ends without having learned anything, and
+4. at the end of the search for the width the slope promises no more evidence than the fit's tolerance in every fit. Otherwise slope and width are searched in turns and everything is
+   measured again.
+
+If the first point fails, the change that causes it is named before anything is altered. Width before slope is fitted for comparison; it is taken only if its mean r2 is more than .002
+higher at one of the two slopes and not lower at the other. These seeds have been used before, so what goes in is measured once more on seeds 48 to 63.
+
+Expected: r2 within .003 of the slope alone at both true slopes; at 0 a learned slope between -.35 and -.1 on average, as without the width (-.22).
+
 ## What this can't show
 
 - What real traits gain. All these effects follow one straight line in log Var(genotype), which is the form the fit looks for.
