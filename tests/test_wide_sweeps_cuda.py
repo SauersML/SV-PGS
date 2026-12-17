@@ -44,8 +44,7 @@ def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, mon
     np.testing.assert_allclose(device.elbo, host.elbo, atol=1e-3)
     # A noise that is off by the part d of itself costs (n - k) d^2 / 4 nats, and either solve may leave .5 / draw_count of them.
     np.testing.assert_allclose(device.noise, host.noise, rtol=4.0 * np.sqrt(0.5 / host.draw_count / host.residual_dimension.min()))
-    for name in ("variance", "fourth"):
-        np.testing.assert_allclose(getattr(device, name), getattr(host, name), rtol=0.05, err_msg=name)
+    np.testing.assert_allclose(device.variance, host.variance, rtol=0.05)
 
 
 def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_path: Path) -> None:

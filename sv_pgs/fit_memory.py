@@ -43,10 +43,6 @@ _RECORD_ARRAYS = (
 )
 """What a group's fit holds once a record, in 8 bytes or less each, beside the store's own table."""
 
-_LAW_ARRAYS = ("coefficient", "mean", "scale", "row", "class", "log scale", "place")
-"""What a finished model holds a record beside its solutions' shifts and precisions, which are in single precision."""
-
-
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, and ``traits`` those of the group. ``nodes`` and ``curvature``
@@ -87,7 +83,7 @@ def once_bytes(size: FitSize) -> int:
 
 def search_bytes(size: FitSize) -> int:
     """What a model holds while its prior is searched."""
-    return fit_bytes(size.records, size.people, size.covariates, 0) + _FLOAT_BYTES * size.annotations * size.records
+    return fit_bytes(size.records, size.people, 0, 0) + _FLOAT_BYTES * size.annotations * size.records
 
 
 def curvature_bytes(size: FitSize) -> int:
@@ -98,35 +94,29 @@ def curvature_bytes(size: FitSize) -> int:
 def modes_bytes(size: FitSize, orders: int, beside: int) -> int:
     """What a model holds while its modes are searched by ``orders``, ``beside`` at a time."""
     return (
-        fit_bytes(size.records, size.people, size.covariates, 2 + orders) + _FLOAT_BYTES * size.annotations * size.records
-        + (beside - 1) * order_bytes(size.records, size.people, size.covariates)
+        fit_bytes(size.records, size.people, 0, 2 + orders) + _FLOAT_BYTES * size.annotations * size.records
+        + (beside - 1) * order_bytes(size.records, size.people, 0)
     )
 
 
-def finished_bytes(size: FitSize, orders: int) -> int:
-    """What a finished model holds until the last one of its request ends."""
-    return size.records * (_FLOAT_BYTES * len(_LAW_ARRAYS) + 2 * np.dtype(np.float32).itemsize * (2 + orders))
+def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1) -> int:
+    """The most that fits hold at once, ``seats`` of them side by side with ``beside`` orders each at a time. How many come after each other doesn't
+    matter: a finished one stays in its file (``saved_fit``)."""
+    return once_bytes(size) + max(seats * search_bytes(size) + curvature_bytes(size), seats * modes_bytes(size, orders, beside))
 
 
-def peak_bytes(size: FitSize, models: int, orders: int, seats: int = 1, beside: int = 1) -> int:
-    """The most that ``models`` fits hold at once, ``seats`` of them side by side with ``beside`` orders each at a time."""
-    at_work = max(seats * search_bytes(size) + curvature_bytes(size), seats * modes_bytes(size, orders, beside))
-    return once_bytes(size) + at_work + (models - seats) * finished_bytes(size, orders)
-
-
-def places_within(size: FitSize, limit: int, models: int, orders: int, seats: int, beside: int) -> tuple[int, int]:
+def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: int) -> tuple[int, int]:
     """``seats`` and ``beside``, or as many fewer as it takes for the peak to stay below ``limit``."""
-    while (seats, beside) != (1, 1) and peak_bytes(size, models, orders, seats, beside) > limit:
+    while (seats, beside) != (1, 1) and peak_bytes(size, orders, seats, beside) > limit:
         seats, beside = (seats, beside - 1) if beside > 1 else (seats - 1, beside)
     return seats, beside
 
 
-def require(size: FitSize, models: int, orders: int, free: int) -> None:
-    """TooLittleMemory where ``models`` fits, one after the other, don't fit into ``free`` bytes."""
-    needed, one = (peak_bytes(size, count, orders) for count in (models, 1))
-    if needed <= free:
-        return
-    asked = f"{size.people:,} people and {size.records:,} records need {needed / GB:.1f} GB of memory for {models} traits, one after the other," if models > 1 else (
-        f"{size.people:,} people and {size.records:,} records need {needed / GB:.1f} GB of memory for a trait,")
-    fewer = f"up to {1 + (free - one) // finished_bytes(size, orders)} traits in one run, or " if one <= free else ""
-    raise TooLittleMemory(f"{asked} and {free / GB:.1f} GB are free. What would fit: {fewer}a machine with {math.ceil(needed / GB)} GB free")
+def require(size: FitSize, orders: int, free: int) -> None:
+    """TooLittleMemory where fits one after the other don't fit into ``free`` bytes."""
+    needed = peak_bytes(size, orders)
+    if needed > free:
+        raise TooLittleMemory(
+            f"{size.people:,} people and {size.records:,} records need {needed / GB:.1f} GB of memory for a trait, and {free / GB:.1f} GB are free. "
+            f"What would fit: a machine with {math.ceil(needed / GB)} GB free"
+        )

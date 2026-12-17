@@ -95,7 +95,7 @@ def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_pat
     targets = rng.normal(size=(samples, 1))
     statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(records), np.arange(samples)), covariates, targets, 1, cpu_budget(), 1 << 28)
     active = {int(record): index for index, record in enumerate(statistics.active_rows.tolist())}
-    reduced = statistics.tie_map.original_to_reduced[active[row]]
+    reduced = statistics.ties.group[active[row]]
 
     # The reference works on the decoded values CN - modal CN, never on the codes.
     modal = modal_copy_numbers(copy_numbers, np.ones_like(copy_numbers, dtype=bool))

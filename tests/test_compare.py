@@ -123,8 +123,15 @@ def test_the_step_is_where_the_level_changes():
     assert compare.step([5.0, 9.0]) == 1
     of = studies(3)
     version = held(**{commit: {study: [fit(r2, seconds=seconds)] for study in of} for commit, r2, seconds in (("a", 0.5, 5.0), ("b", 0.5, 9.0), ("c", 0.2, 9.0))})
-    trees = dict.fromkeys("abc", "")
-    assert "from b to c" in compare.blamed(version, trees, of, False) and "from a to b" in compare.blamed(version, trees, of, True)
+    (worse, words), (slower, others) = (compare.blamed(version, "abc", of, reason) for reason in (False, True))
+    assert (worse, slower) == (2, 1) and "from b to c" in words and "from a to b" in others
+
+
+def test_the_versions_in_between_are_spread_evenly_and_all_taken_where_they_are_few():
+    assert compare.spaced(3, 4) == [3, 4]
+    assert all(compare.spaced(0, end) == list(range(end + 1)) for end in range(1, compare.STEPS + 2))
+    many = compare.spaced(10, 60)
+    assert len(many) == compare.STEPS + 2 and many[:2] == [10, 11] and many[-2:] == [59, 60]
 
 
 def test_a_signal_that_no_version_finds_is_counted_by_itself():

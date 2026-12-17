@@ -1,6 +1,7 @@
 """The curvature from T'R^-1 T (``band_solve``) against dense algebra, for both kinds of trait, and against differences of the
 evidence's gradient with the fixed point re-solved."""
 
+import weakref
 from dataclasses import replace
 from pathlib import Path
 
@@ -114,6 +115,24 @@ def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense
         assert products < bare, (products, bare)
 
 
+def test_a_solve_holds_no_solved_block_of_an_earlier_step() -> None:
+    """They would be as large as the blocks it keeps, and those are the most that a fit holds."""
+    generator = np.random.default_rng(9)
+    diagonal, design = 10.0 ** generator.uniform(0.0, 3.0, 300), generator.standard_normal((80, 300))
+    total, solved, alive = np.diag(diagonal) + design.T @ design, [], []
+
+    def product(values: np.ndarray) -> np.ndarray:
+        alive.append(sum(held() is not None for held in solved))
+        solved.append(weakref.ref(values))
+        return total @ values
+
+    right = generator.standard_normal((300, 3))
+    found = inverse_form(product, lambda values: values / diagonal[:, None], right, 1e-9)
+    expected = right.T @ np.linalg.solve(total, right)
+    np.testing.assert_allclose(found.form, expected, rtol=0.0, atol=1e-7 * np.linalg.norm(expected))
+    assert found.products > 5 and alive == [0] * found.products
+
+
 def test_a_singular_precision_has_no_form() -> None:
     with pytest.raises(np.linalg.LinAlgError):
         inverse_form(lambda values: np.diag([1.0, 0.0, 2.0]) @ values, lambda values: values, np.eye(3)[:, :2], 1e-6)
@@ -127,14 +146,14 @@ def _curvature(prior: ScaleMixturePrior, place: MixtureHyperparameters, point: F
     return correction.on(mapping) - mapping.T @ _data_objective(prior, place.coefficients, point.cavity, 1 << 22).hessian @ mapping
 
 
-def _dense_curvature(oracle: _FullDataMeanField, columns: np.ndarray) -> CavityCurvature:
-    """The curvature at the oracle's state from R's own inverse; ``columns``: the members' in the model's metric."""
+def _dense_curvature(oracle: _FullDataMeanField, place: MixtureHyperparameters, columns: np.ndarray) -> CavityCurvature:
+    """The curvature at the oracle's state of ``place`` from R's own inverse; ``columns``: the members' in the model's metric."""
     omega, tau, live = oracle._sites(0)
     precision = np.diag(tau[live]) + columns[:, live].T @ columns[:, live] / float(oracle.noise[0])
-    moments = tuple(getattr(oracle, name)[:, 0].copy() for name in ("mean", "variance", "shift", "third", "fourth"))
-    residual_dimension = None if oracle.sites[0] is not None else float(oracle.residual_dimension[0])
+    moments = tuple(getattr(oracle, name)[:, 0].copy() for name in ("mean", "variance", "shift"))
+    noise = None if oracle.sites[0] is not None else (float(oracle.residual_dimension[0]), *oracle._higher_moments(place.coefficients, omega, moments[2]))
     return lambda moves, count, _error: mean_field_curvature(
-        moves, count, omega, moments, residual_dimension, lambda right: (right[live].T @ np.linalg.solve(precision, right[live]), 0.0)
+        moves, count, omega, moments, noise, lambda right: (right[live].T @ np.linalg.solve(precision, right[live]), 0.0)
     )
 
 
@@ -164,7 +183,8 @@ def test_the_form_holds_the_independent_directions_alone(residual_dimension: flo
         widths.append(columns.shape[1])
         return columns.T @ inverse @ columns, 1e-9
 
-    part, error = mean_field_curvature(DenseMoves(means, variances), 12, omega, (mean, variance, shift, third, fourth), residual_dimension, form)
+    response = None if residual_dimension is None else (residual_dimension, third, fourth)
+    part, error = mean_field_curvature(DenseMoves(means, variances), 12, omega, (mean, variance, shift), response, form)
     scaled = means / variance[:, None]
     expected = means.T @ scaled - scaled.T @ inverse @ scaled
     if residual_dimension is not None:
@@ -235,7 +255,7 @@ def test_a_quantitative_model_s_curvature_is_the_dense_one(tmp_path: Path, relea
     oracle = oracle_of([0])
     (point,) = oracle([starts[0]])
     found = _curvature(prior, starts[0], point, point.curvature)
-    expected = _curvature(prior, starts[0], point, _dense_curvature(oracle, _members_columns(tmp_path, oracle, statistics)))
+    expected = _curvature(prior, starts[0], point, _dense_curvature(oracle, starts[0], _members_columns(tmp_path, oracle, statistics)))
     np.testing.assert_allclose(found, expected, atol=1e-6 * np.linalg.norm(expected))
 
 
@@ -268,5 +288,5 @@ def test_a_binary_model_s_curvature_is_the_dense_one(tmp_path: Path) -> None:
     assert oracle.sites[0] is not sites
     columns = root * standardized
     columns -= root * covariates @ np.linalg.lstsq(root * covariates, columns, rcond=None)[0]
-    expected = _curvature(prior, start, point, _dense_curvature(oracle, columns))
+    expected = _curvature(prior, start, point, _dense_curvature(oracle, start, columns))
     np.testing.assert_allclose(found, expected, atol=1e-6 * np.linalg.norm(expected))

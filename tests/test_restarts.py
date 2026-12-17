@@ -14,20 +14,20 @@ from sv_pgs.units import RECORD
 from tests.stores import trait_request, trait_store, training_statistics
 
 
-def test_stage0_statistics_round_trip_with_their_ld_store(tmp_path: Path) -> None:
+def test_stage0_statistics_round_trip(tmp_path: Path) -> None:
     store, covariate, target, genetic = trait_store(tmp_path / "store", 21, tied=True)
     expected = training_statistics(store, covariate, np.column_stack([target, genetic]))
-    assert len(expected.blocks()) > 4 and expected.tie_map.kept_indices.shape[0] < expected.active_rows.shape[0]
+    assert len(expected.blocks()) > 4 and expected.ties.kept.shape[0] < expected.active_rows.shape[0]
     save_statistics(tmp_path, expected)
     with np.load(tmp_path / STATISTICS, allow_pickle=False) as archive:
         assert all(not archive[name].dtype.hasobject for name in archive.files)
     found = load_statistics(tmp_path)
     for field in dataclasses.fields(expected):
-        if field.name != "tie_map":
+        if field.name != "ties":
             np.testing.assert_array_equal(getattr(expected, field.name), getattr(found, field.name))
             assert type(getattr(expected, field.name)) is type(getattr(found, field.name))
-    for name in ("kept_indices", "original_to_reduced", "signs"):
-        np.testing.assert_array_equal(getattr(expected.tie_map, name), getattr(found.tie_map, name))
+    for name in ("kept", "group", "sign"):
+        np.testing.assert_array_equal(getattr(expected.ties, name), getattr(found.ties, name))
 
 
 # ---------------------------------------------------------------------------
