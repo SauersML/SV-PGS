@@ -196,11 +196,17 @@ def noise(seed: int, people: int, heritability: float) -> np.ndarray:
     return np.sqrt(1.0 - heritability) * np.random.default_rng([STUDY_SEED, 8_001, seed]).standard_normal(people)
 
 
+def spread_of(alleles: np.ndarray, people: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """Each record's mean and variance of the allele count. ``limit`` and ``draw`` both take everybody who isn't held out, whoever
+    trains, so that their traits are the same and don't change with the people who train."""
+    return tuple(np.concatenate([getattr(alleles[block][:, people], name)(axis=1) for block in blocks(len(alleles))]) for name in ("mean", "var"))
+
+
 def limit(args: argparse.Namespace) -> None:
     (annotations, counts), samples = read_function(args.function), np.load(args.cohort / "samples.npz")
     cohort, names = Cohort.open(args.cohort, "truth", args.people, "EUR" if args.european else "all"), samples["group_names"]
     structural, alleles = cohort.variants["cls"] == SV, all_counts(cohort)
-    frequency, spread = cohort.table["frequency"], np.concatenate([alleles[block][:, cohort.training].var(axis=1) for block in blocks(len(alleles))])
+    frequency, (_mean, spread) = cohort.table["frequency"], spread_of(alleles, ~samples["is_test"])
     by_frequency = (2.0 * frequency * (1.0 - frequency)) ** ALPHA
     traits, known = [], {}
     for name in args.laws:
@@ -249,7 +255,7 @@ def draw(args: argparse.Namespace) -> None:
     (_annotations, counts), samples = read_function(args.function), np.load(args.cohort / "samples.npz")
     table, alleles = dict(np.load(args.cohort / "study_table.npz")), np.load(args.cohort / "observed_truth.npy") // CODES_PER_DOSAGE
     people, structural = ~samples["is_test"], np.load(args.cohort / "variants.npz")["cls"] == SV
-    mean, spread = (np.concatenate([getattr(alleles[block][:, people], name)(axis=1) for block in blocks(len(alleles))]) for name in ("mean", "var"))
+    mean, spread = spread_of(alleles, people)
     age = (samples["age"] - samples["age"].mean()) / samples["age"].std()
     fixed = COVARIATE_EFFECTS["sex"] * samples["sex"] + COVARIATE_EFFECTS["age"] * age
     nodes = np.linspace(ZERO_NODE, 0.0, 5)
