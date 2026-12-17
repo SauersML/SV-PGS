@@ -13,7 +13,6 @@ import os
 import re
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -639,30 +638,6 @@ def test_a_fit_says_before_it_begins_what_runs_on_the_cards_and_what_memory_it_t
     stage2_wiring.require_memory(size, 1, one)
     with pytest.raises(TooLittleMemory, match=rf"need {needed} GB of the graphics card's memory, and 1\.0 GB are free"):
         stage2_wiring.require_memory(size, 1, dataclasses.replace(one, device_bytes=(10**9,)))
-
-
-@pytest.mark.parametrize(("having", "asked", "own", "shared"), [
-    (("all",), (True,), 0, True),
-    (("some",), (True,), 1, False),
-    (("all", "some"), (True, True), 1, True),
-    (("all", "some"), (False, True), 1, False),
-    (("some", "all but one held out"), (True, True), 1, False),
-])
-def test_a_request_counts_the_shared_tables_beside_a_trait_s_own_where_one_group_has_both(
-    having: tuple[str, ...], asked: tuple[bool, ...], own: int, shared: bool, monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    people, count = np.arange(6), len(having)
-    targets = np.column_stack([np.where((kind == "some") & (people < 2), np.nan, 1.0) for kind in having])
-    training = np.isfinite(targets) & ~np.column_stack([(kind == "all but one held out") & (people == 5) for kind in having])
-    size = FitSize(people=6, covariates=1, genotypes=1 << 20, table=1 << 20, annotations=9, chromosomes=(1_000,), threads=2)
-    patch_engine(monkeypatch, "request_size", lambda *_request: size)
-    patch_engine(monkeypatch, "most_law_columns", lambda *_annotations: 12)
-    store, kinds = SimpleNamespace(variant_table=SimpleNamespace(annotations={}, annotation_legends={})), (TraitType.QUANTITATIVE,) * count
-    needed, = stage2_wiring.request_needs(
-        store, people, np.ones((count, 1), dtype=bool), training, stage2_wiring.held_out(targets, training), stage2_wiring.model_groups(targets, training, kinds), np.array(asked), kinds,
-        np.zeros(1_000), 1, cpu_budget(),
-    )
-    assert (needed.learning.traits, needed.learning.own, needed.learning.shared, needed.models) == (1, own, shared, sum(asked))
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:

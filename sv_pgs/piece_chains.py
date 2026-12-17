@@ -28,8 +28,9 @@ from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
+from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, _TablesOfSome, shares_of
 from sv_pgs.shared_covariates import Adjusted
+from sv_pgs.shared_crosses import all_or_nothing
 from sv_pgs.shared_rows import SharedRows
 from sv_pgs.single_precision import _exponentials
 from sv_pgs.yes_no_terms import (
@@ -719,10 +720,10 @@ def one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> Block
 
 
 class _Weighed:
-    """What the members have by people's ``weights`` [n] in a trait and by its covariates, made piece by piece as reads come by: the ``tables`` of correlations, how much of each member the covariates
-    explain (``_loads``), and who may trade places beside them (``links``)."""
+    """What the members have by people's ``weights`` [n] in a trait and by its covariates, made piece by piece as reads come by: how much of each member the covariates explain (``_loads``), and who may
+    trade places beside them (``links``). The correlations come from ``tables``."""
 
-    def __init__(self, tables: _Tables, weights: np.ndarray, adjusted: Adjusted, members: int) -> None:
+    def __init__(self, tables: _Tables | _TablesOfSome, weights: np.ndarray, adjusted: Adjusted, members: int) -> None:
         self.tables, self.weights, self.everybody, self._directions = tables, weights, adjusted.everybody, adjusted.directions_among(weights)
         self.lanes, broker = -(-self._directions.shape[1] // _LANES) * _LANES, current_broker()
         if broker is not None:
@@ -730,13 +731,11 @@ class _Weighed:
         self.load, self.left = np.zeros((members, self.lanes), dtype=np.float32), np.empty(members)
         self.links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
 
-    def at(self, number: int, here: slice, genotypes: _Genotypes) -> np.ndarray:
-        """The table of the piece ``number``, whose members' loads and partners are there afterwards too."""
-        table = self.tables.of(number, genotypes.codes, genotypes.record).table
+    def at(self, number: int, here: slice, genotypes: _Genotypes, table: np.ndarray) -> None:
+        """The loads and partners of the members of the piece ``number``, whose correlations are the ``table``, are there afterwards."""
         if number not in self.links:
             load, self.left[here] = _loads(genotypes, self._directions, self.weights)
             self.load[here, : load.shape[1]], self.links[number] = load, links([_beside(table, load, self.left[here])])
-        return table
 
 
 class PieceChains(PieceSweeps):
@@ -883,15 +882,20 @@ class PieceChains(PieceSweeps):
             found = next((own for own in there if own.everybody is adjusted.everybody), None)
             if found is None:
                 shares = shares_of(weights[trait])
-                tables = there[0].tables if there else self._tables if shares is None else _Tables(self._pieces, shares)
+                if there:
+                    tables = there[0].tables
+                elif shares is None:
+                    tables = self._tables
+                else:
+                    tables = _TablesOfSome(self._tables, shares) if all_or_nothing(shares) else _Tables(self._pieces, shares)
                 found = _Weighed(tables, weights[trait], adjusted, self.effect.shape[1])
                 in_use.add(found)
             self._by_trait[trait] = found
         self._weighed = list(dict.fromkeys(self._by_trait))
         self._covered = np.array([self._weighed.index(own) for own in self._by_trait], dtype=np.int64)
         self._lanes = np.array([own.lanes for own in self._weighed], dtype=np.int64)
-        tables = list(dict.fromkeys(own.tables for own in self._weighed))
-        self._among = np.array([tables.index(own.tables) for own in self._weighed], dtype=np.int64)
+        self._made_from = list(dict.fromkeys(own.tables for own in self._weighed))
+        self._among = np.array([self._made_from.index(own.tables) for own in self._weighed], dtype=np.int64)
 
     def begin(self, noise: np.ndarray, pieces: Sequence[int] | None = None, gather: Callable[[int, np.ndarray, np.ndarray], None] | None = None) -> None:
         """A read begins, each chain at its ``noise``, 1 for a yes/no trait. Only ``pieces`` move, or all; the effects of the others stay in the residuals.
@@ -936,9 +940,13 @@ class PieceChains(PieceSweeps):
 
     def _drawn(self, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray) -> np.ndarray:
         """Every chain's passes over a piece: its members' steps [chains, members]."""
-        tables, loads = dict[int, np.ndarray](), np.zeros((len(self._weighed), here.stop - here.start, int(self._lanes.max())), dtype=np.float32)
+        width = here.stop - here.start
+        tables, loads = np.empty((len(self._made_from), width, width), dtype=np.int16), np.zeros((len(self._weighed), width, int(self._lanes.max())), dtype=np.float32)
+        for source, into in zip(self._made_from, tables):
+            source.of(number, genotypes.codes, genotypes.record)
+            into[:] = source.table(number)
         for own, among, load in zip(self._weighed, self._among.tolist(), loads):
-            tables[among] = own.at(number, here, genotypes)
+            own.at(number, here, genotypes, tables[among])
             load[:, : own.lanes] = own.load[here]
         linked, _ends, partners = zip(*(own.links[number] for own in self._weighed))
         for trait, told in self._told.items():
@@ -955,7 +963,7 @@ class PieceChains(PieceSweeps):
         steps, found = effect.astype(np.float64), np.empty((self.model_count, len(SUMS) + self._numbers, members.size))
         keys = np.array([np.random.SeedSequence([self._seed, trait, chain, self.reads, number]).generate_state(1)[0] for trait, chain in self._names.tolist()], dtype=np.int64)
         launch(
-            _draw, products, genotypes.record, self._signs[here], tables[0][None] if len(tables) == 1 else np.stack([tables[among] for among in range(len(tables))]), self._among, loads, self._lanes,
+            _draw, products, genotypes.record, self._signs[here], tables, self._among, loads, self._lanes,
             np.stack([own.left[here] for own in self._weighed]), np.concatenate(linked), np.cumsum([0, *map(len, linked)]), np.concatenate(partners), laws_here, likelihoods, self._owner, self._covered, self.sizes, squares, self._noise, self._before, self._passes, keys, effect, steps, found,
         )
         self.effect[:, members] = effect

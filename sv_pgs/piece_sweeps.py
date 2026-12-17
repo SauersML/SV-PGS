@@ -41,9 +41,9 @@ from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import _launch_blas, launch, row_sums
 from sv_pgs.dual_solve import BlockWork
-from sv_pgs.memory_broker import HOST, current_broker, to_host
+from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, to_host
 from sv_pgs.shared_codes import SharedCodes
-from sv_pgs.shared_crosses import WHOLE, covariances
+from sv_pgs.shared_crosses import WHOLE, Crosses, covariance, cross_bytes, crosses, without
 from sv_pgs.shared_rows import SharedRows, column_sums
 
 PIECE = 1024
@@ -54,6 +54,9 @@ _LENGTHS = 2.0 ** np.arange(-6.0, 4.0)
 
 _SQUARE = 128
 """The members whose first laws one task makes."""
+
+_SIDE = 64
+"""The rows and columns of a table that are written together with their mirror image: both squares stay in a core's cache."""
 
 _SAMPLES = 1024
 """The samples of a task, whatever their number and the threads', so that every sum over the samples runs in one order."""
@@ -105,25 +108,29 @@ class Pieces:
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _correlate(covariance, least, table):
-    """``correlations`` from the codes' ``covariance``. A variance of at most ``least`` is what rounding leaves of none."""
-    count = covariance.shape[0]
-    root = np.empty(count)
+def _correlate(own, least, table):
+    """``correlations`` from the records' ``Crosses``. A variance of at most ``least`` is what rounding leaves of none."""
+    count = table.shape[0]
+    root, blocks = np.empty(count), -(-count // _SIDE)
     for j in range(count):
-        root[j] = 1.0 / np.sqrt(covariance[j, j]) if covariance[j, j] > least else 0.0
-    for row in numba.prange(count):
-        j = np.int64(row)
-        for k in range(count):
-            table[j, k] = np.int16(np.rint(min(max(covariance[j, k] * root[j] * root[k], -1.0), 1.0) / _UNIT))
+        variance = covariance(own, j, j)
+        root[j] = 1.0 / np.sqrt(variance) if variance > least else 0.0
+    # The blocks' rows two by two, a short one and a long one, are the same work for every task.
+    for pair in numba.prange((blocks + 1) // 2):
+        for down in (np.int64(pair), blocks - 1 - np.int64(pair)):
+            for across in range(down + 1):
+                for j in range(down * _SIDE, min((down + 1) * _SIDE, count)):
+                    for k in range(across * _SIDE, min((across + 1) * _SIDE, j)):
+                        table[j, k] = table[k, j] = np.int16(np.rint(min(max(covariance(own, j, k) * root[j] * root[k], -1.0), 1.0) / _UNIT))
+    for j in range(count):
         table[j, j] = np.int16(np.rint(1.0 / _UNIT))
 
 
-def correlations(codes: SharedRows, shares: np.ndarray | None = None) -> np.ndarray:
-    """The correlations of the columns of ``codes``, in ``_UNIT``, over all people alike, or each by their share (``shares_of``): they follow from the genotypes and these alone, whatever a
-    model adjusts for. A column that doesn't vary among people with a share has none."""
-    table = np.empty((codes.place.size, codes.place.size), dtype=np.int16)
-    found, count = covariances(codes, shares)
-    launch(_correlate, found, _DOUBLE * np.square(count * CODES_PER_DOSAGE), table)
+def correlations(own: Crosses) -> np.ndarray:
+    """The records' correlations, in ``_UNIT``, among the people whose ``Crosses`` these are: they follow from the genotypes and the people's shares alone, whatever a model adjusts for. A record that
+    doesn't vary among them has none."""
+    table = np.empty((own.sums.size, own.sums.size), dtype=np.int16)
+    launch(_correlate, own, _DOUBLE * np.square(own.count * CODES_PER_DOSAGE), table)
     return table
 
 
@@ -133,62 +140,99 @@ def shares_of(weights: np.ndarray) -> np.ndarray | None:
     return None if (shares == WHOLE).all() else shares
 
 
-def table_bytes(members: int) -> int:
-    """The host's bytes that the tables of ``members`` take at the most, for any number of models."""
-    return np.dtype(np.int16).itemsize * members * min(PIECE, members)
+def table_bytes(members: int, people: int) -> int:
+    """The host's bytes that everybody's products within the pieces of ``members`` take at the most, for any number of models."""
+    piece = max(min(PIECE, members), 1)
+    return -(-members * cross_bytes(piece, people) // piece)
 
 
 class _Genotypes(NamedTuple):
-    """A piece's genotypes: the products of its different records, each member's among them, and the members' correlations in ``_UNIT``."""
+    """A piece's genotypes: the products with its different records, and each member's among them."""
 
     codes: SharedRows
     record: np.ndarray
-    table: np.ndarray
 
 
 class _Tables:
-    """The genotypes of each of ``pieces``, made when a sweep first comes to it, and of those ``alone`` that a card sweeps only the tables. Their memory is one mandatory lease, taken whole before the first.
-    People count in the tables by their ``shares`` (``correlations``), or all alike."""
+    """The genotypes of each of ``pieces``, and the products of its records with one another, which its table of correlations is made from each time it is asked for. People count by their ``shares``,
+    or all alike.
+
+    The products are made when a table is first asked for. Everybody's stay: their memory is one mandatory lease, taken whole before the first. Those by ``shares`` stay as far as the ledger has room and
+    nobody needs it for more, and else are made again at every read: they are the same to the bit."""
 
     def __init__(self, pieces: Pieces, shares: np.ndarray | None = None) -> None:
-        self._shares = shares
-        self._widths = np.diff(pieces.bounds)
-        self._starts = np.concatenate([[0], np.cumsum(self._widths**2)])
-        count, broker = int(self._starts[-1]), current_broker()
-        if broker is not None:
-            broker.reserve(HOST, np.dtype(np.int16).itemsize * count, "the correlations within pieces of records").release_with(self)
-        self._entries, self.made, self.alone = np.empty(count, dtype=np.int16), dict[int, _Genotypes](), set[int]()
+        self._shares, self._widths, self._lease = shares, np.diff(pieces.bounds), None
+        self.made, self._records, self._crosses = dict[int, _Genotypes](), dict[int, np.ndarray](), dict[int, Crosses]()
 
     def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
         """``piece``, whose members have the ``rows`` of ``codes``."""
         if piece not in self.made:
             own, record = np.unique(rows, return_inverse=True)
-            part = SharedRows(codes.packed, codes.place[own], codes.means[own], codes.scales[own])
-            self.made[piece] = _Genotypes(part, record, self._filled(piece, part, record))
+            self.made[piece] = _Genotypes(SharedRows(codes.packed, codes.place[own], codes.means[own], codes.scales[own]), record)
+            self._records[piece] = record
         return self.made[piece]
 
     def beside_card(self, piece: int, tile: Any, rows: np.ndarray, array_module: Any) -> None:
-        """The correlations of ``piece``, whose members have the ``rows`` of a ``tile`` on one of several cards: its codes come to the host for them and don't stay."""
-        if piece not in self.alone:
-            own, record = np.unique(rows, return_inverse=True)
+        """The products of ``piece``, whose members have the ``rows`` of a ``tile`` on one of several cards: its codes come to the host for them and don't stay."""
+        if piece not in self._crosses:
+            own, self._records[piece] = np.unique(rows, return_inverse=True)
             chosen = array_module.asarray(own)
             signed = np.ascontiguousarray(to_host(tile.codes_of(chosen)))
-            part = SharedRows(SharedCodes.of(signed), np.arange(own.shape[0]), to_host(tile.means[chosen]), to_host(tile.scales[chosen]))
-            self._filled(piece, part, record)
-            self.alone.add(piece)
+            self._make(piece, SharedRows(SharedCodes.of(signed), np.arange(own.shape[0]), to_host(tile.means[chosen]), to_host(tile.scales[chosen])))
 
-    def _table(self, piece: int) -> np.ndarray:
-        return self._entries[self._starts[piece] : self._starts[piece + 1]].reshape(self._widths[piece], self._widths[piece])
+    def crosses(self, piece: int) -> Crosses:
+        """The products of the different records of ``piece`` with one another."""
+        found = self._crosses.get(piece)
+        return self._make(piece, self.made[piece].codes) if found is None else found
 
-    def _filled(self, piece: int, part: SharedRows, record: np.ndarray) -> np.ndarray:
-        table = self._table(piece)
-        made = correlations(part, self._shares)
-        table[:] = made if np.array_equal(record, np.arange(part.place.size)) else made[np.ix_(record, record)]
-        return table
+    def table(self, piece: int) -> np.ndarray:
+        """The correlations of the members of ``piece``, in ``_UNIT``."""
+        return _among_members(correlations(self.crosses(piece)), self._records[piece])
 
-    def whole(self) -> tuple[np.ndarray, ...]:
-        """Every piece's table, once all are made."""
-        return tuple(self._table(piece) for piece in range(self._widths.shape[0]))
+    def _make(self, piece: int, part: SharedRows) -> Crosses:
+        """The products of ``piece``, whose different records are those of ``part``."""
+        broker = current_broker()
+        if self._shares is None and self._lease is None and broker is not None:
+            self._lease = broker.reserve(HOST, sum(cross_bytes(int(width), part.samples) for width in self._widths), "the products within pieces of records")
+            self._lease.release_with(self)
+        found = self._crosses[piece] = crosses(part, self._shares)
+        if self._shares is not None and broker is not None and not self._stays(broker, cross_bytes(found.sums.size, part.samples)):
+            self._crosses.pop(piece, None)
+        return found
+
+    def _stays(self, broker: MemoryBroker, size: int) -> bool:
+        """Whether the ledger has room for ``size`` bytes more of these products. One lease grows with them, for a ledger is slow with very many."""
+        if self._lease is not None and self._lease.live:
+            if admitted := broker.admits(HOST, size):
+                self._lease.resize(self._lease.nbytes + size)
+            return admitted
+        # What the lease holds on to are the products alone: whoever lets go of these tables gives it back.
+        self._lease = broker.admit(HOST, size, "a trait's own products within pieces of records", self._crosses.clear)
+        if self._lease is not None:
+            self._lease.release_with(self)
+        return self._lease is not None
+
+
+class _TablesOfSome:
+    """The tables among the people who have a share, all alike, beside those of everybody (``whole``). At every read only the products among the fewer are made, those with a share or those without. The
+    latter's come off everybody's in whole numbers, so both ways give the same table to the bit, and nothing stays."""
+
+    def __init__(self, whole: _Tables, shares: np.ndarray) -> None:
+        self._whole, self._off = whole, 2 * np.count_nonzero(shares) > shares.size
+        self._fewer = WHOLE - shares if self._off else shares
+
+    def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
+        return self._whole.of(piece, codes, rows)
+
+    def table(self, piece: int) -> np.ndarray:
+        genotypes = self._whole.made[piece]
+        fewer = crosses(genotypes.codes, self._fewer)
+        return _among_members(correlations(without(self._whole.crosses(piece), fewer) if self._off else fewer), genotypes.record)
+
+
+def _among_members(table: np.ndarray, record: np.ndarray) -> np.ndarray:
+    """The ``table`` of a piece's different records for its members, whose ``record`` is each one's."""
+    return table if np.array_equal(record, np.arange(table.shape[0])) else table[np.ix_(record, record)]
 
 
 def _tables(source: Any, pieces: Pieces) -> _Tables:
@@ -212,12 +256,13 @@ def _made_tables(source: Any, wanted: list[tuple[Pieces, np.ndarray]]) -> BlockW
                     tables.beside_card(number, tile, rows, source.array_module)
                 else:
                     tables.of(number, tile.host_codes, rows)
+                    tables.crosses(number)
 
-    return BlockWork(block=block, answers=lambda: [tables.whole() for tables in held])
+    return BlockWork(block=block, answers=lambda: [tables.table for tables in held])
 
 
-def held_tables(source: Any, pieces: Pieces, group: np.ndarray) -> tuple[np.ndarray, ...]:
-    """The correlations of each piece's members, on the columns ``group``, in ``_UNIT``: those that sweeps over ``pieces`` go by, made here where none has come yet."""
+def held_tables(source: Any, pieces: Pieces, group: np.ndarray) -> Callable[[int], np.ndarray]:
+    """What gives the correlations of a piece's members, on the columns ``group``, in ``_UNIT``: those that sweeps over ``pieces`` go by. The products they are made from come here where none have yet."""
     return source.together(_made_tables, (pieces, group))
 
 
@@ -778,7 +823,7 @@ class PieceSweeps:
         def look(at: int) -> float:
             here = slice(*self._pieces.bounds[numbers[at] : numbers[at] + 2])
             return _look(
-                self._tables.made[numbers[at]].table, self._signs[here], state.squares[model][here], state.classes[model][here], state.log_scale[model][here],
+                self._tables.table(numbers[at]), self._signs[here], state.squares[model][here], state.classes[model][here], state.log_scale[model][here],
                 state.log_density[model, :, :nodes], state.grid[model, :, :nodes], noise, state.held[model][:, here], tolerance, steps[here],
             )
 
@@ -814,9 +859,10 @@ class PieceSweeps:
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
         count, laid = here.stop - here.start, self._side_by_side(range(self.model_count), here)
         done, together, whole = np.zeros(self.model_count, dtype=np.int64), self._models.together[:, number], np.ones(self.model_count, dtype=bool)
+        table = self._tables.table(number)
         while (left := np.flatnonzero(done < count)).size:
             ends = np.minimum(done[left] + together[left], count)
-            lengths = self._advance(here, genotypes, left, done[left], ends, laid)
+            lengths = self._advance(here, genotypes, table, left, done[left], ends, laid)
             refused = lengths == 0.0
             whole[left] &= lengths == 1.0
             together[left[refused]] = (ends - done[left])[refused] // 2
@@ -826,7 +872,7 @@ class PieceSweeps:
             held[:, here] = own
 
     def _advance(
-        self, here: slice, genotypes: _Genotypes, models: np.ndarray, begins: np.ndarray, ends: np.ndarray, laid: tuple[np.ndarray, ...],
+        self, here: slice, genotypes: _Genotypes, table: np.ndarray, models: np.ndarray, begins: np.ndarray, ends: np.ndarray, laid: tuple[np.ndarray, ...],
     ) -> np.ndarray:
         """The members ``begins`` to ``ends`` in each of ``models``' turns go together, their laws in ``laid`` (``_side_by_side``). Returns the part of its way
         that each went, 0 where it did not move."""
@@ -837,7 +883,7 @@ class PieceSweeps:
         steps, laws, sums = np.zeros(shape), np.empty((shape[0], _QUANTITIES, shape[1])), np.empty((models.size, 4))
         classes, squares, log_scale, held = laid
         prior = models, classes, squares, log_scale, state.log_density, state.grid, state.node_counts, self._noise
-        launch(_walk, products, genotypes.record, self._signs[here], genotypes.table, turns, begins, ends, *prior, held, steps, laws, sums)
+        launch(_walk, products, genotypes.record, self._signs[here], table, turns, begins, ends, *prior, held, steps, laws, sums)
         curvature = self._move_by(genotypes, here, models, steps) / self._noise[models]
         change, square, foreseen, size = sums.T
         with np.errstate(invalid="ignore", over="ignore"):

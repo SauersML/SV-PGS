@@ -49,7 +49,7 @@ def _term(
     """The term of members on the ``record`` each, for a trait of so many of the ``people`` that adjusts for the intercept and its ``covariates``."""
     source, record = Source(codes, blocks), np.arange(codes.shape[1]) if record is None else record
     pieces = Pieces([np.flatnonzero((record >= start) & (record < stop)) for start, stop in source.block_bounds])
-    tables = piece_sweeps.held_tables(source, pieces, record).__getitem__
+    tables = piece_sweeps.held_tables(source, pieces, record)
     adjusted = Adjusted.alone(np.ones((codes.shape[0], 1)) if covariates is None else np.column_stack([np.ones(codes.shape[0]), covariates]))
     spanned = linked_effects.spanned_parts(source, adjusted.directions)[record]
     return linked_effects.linked_effects(tables, pieces, shares, spanned, (codes.shape[0] if people is None else people) - adjusted.own.shape[1], weights, EXACT)
@@ -101,13 +101,18 @@ def test_the_tables_are_the_sweeps_own_and_made_once(monkeypatch: pytest.MonkeyP
     monkeypatch.setattr(piece_sweeps, "PIECE", 50)
     codes, record = _codes(_records(300, 130, 4)), np.arange(130)
     source, pieces = Source(codes, [70, 60]), Pieces([np.arange(70), np.arange(70, 130)])
-    tables = piece_sweeps.held_tables(source, pieces, record)
+    calls, made_of = [], piece_sweeps.crosses
+    monkeypatch.setattr(piece_sweeps, "crosses", lambda *arguments: (calls.append(1), made_of(*arguments))[1])
+    table_of = piece_sweeps.held_tables(source, pieces, record)
+    tables = [table_of(piece) for piece in range(4)]
     assert [table.shape[0] for table in tables] == [50, 20, 50, 10] and np.diff(pieces.bounds).tolist() == [50, 20, 50, 10]
     linked = _joint(codes, record, np.ones(130))
     for table, first, last in zip(tables, pieces.bounds[:-1], pieces.bounds[1:]):
         np.testing.assert_allclose(table * piece_sweeps._UNIT, linked[first:last, first:last], rtol=0, atol=0.5001 * piece_sweeps._UNIT)
-    assert all(again is table or again.base is table.base for again, table in zip(piece_sweeps.held_tables(source, pieces, record), tables))
-    assert len(source.kept()) == 1
+    again = piece_sweeps.held_tables(source, pieces, record)
+    for piece, table in enumerate(tables):
+        np.testing.assert_array_equal(again(piece), table)
+    assert len(source.kept()) == 1 and len(calls) == 4
 
 
 def _ancestries(people: int, count: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
