@@ -62,32 +62,32 @@ carry it, and each can fail by itself:
 - *The prior's plans cost the same at both sizes*, because no people occur in them. Their number may still grow with the people.
 - *About 22 forms.*
 
-## Why the same factor takes 1 s one time and 26 s another
+## Why the same factor takes 1 s one time and 70 s another
 
-**Our own threads wait for each other. When two of them share a processor, all the others compute in vain until those two are done.** This is the
-second thing that was expected to fail, and it has a cause and a repair.
+**Our own threads wait for each other. When two of them share a processor, all the others compute in vain until those two are done. Since 0df02630 each
+thread stays on a processor of its own while a factor is made, and the slow factors are gone.** This is the second thing that was expected to fail.
 
 One band of three blocks of 3,333 records was factored again and again on 16 processors, one thing changed at a time (`factor.tsv`, summary in
-`factor_arms.tsv`). The determinant was the same every time, so the quick ones did the whole work. On an EPYC 7763 with other programs on the
-machine, 12 factors in each cell, median and slowest in seconds:
+`factor_arms.tsv`). The determinant was the same every time, so the quick ones did the whole work. On a full machine (EPYC 7763, load 74 to 121),
+the settings taking turns, 12 factors in each cell and 24 in the last column; median and slowest in seconds:
 
-| | nothing beside it | beside one busy program | beside two |
-|---|---|---|---|
-| as in a fit, 15 threads | 1.6 (26) | 20 (31) | 22 (30) |
-| 15 threads, each kept on a processor of its own | 1.1 (1.5) | 1.2 (3.6) | 1.6 (2.7) |
-| 8 threads | 1.3 (2.0) | 1.4 (5.4) | 1.5 (3.9) |
-| 4 threads | 2.0 (2.2) | 2.0 (2.1) | 2.0 (2.4) |
-| 1 thread | 4.5 (4.9) | 4.5 (4.9) | 4.5 (5.0) |
-| 16 threads, one for each processor | 11 (30) | 25 (36) | 24 (35) |
+| | nothing beside it | beside one busy program | beside two | a second factor at the same time |
+|---|---|---|---|---|
+| 15 threads, moved by the system as it likes (before) | 4.0 (67) | 3.1 (72) | 14 (70) | 49 (70) |
+| 15 threads, each on a processor of its own (now) | 1.1 (1.5) | 1.3 (1.9) | 1.7 (2.0) | 12 (25) |
+| 8 threads | 1.2 (1.7) | 1.2 (1.7) | 1.4 (3.0) | 2.1 (30) |
 
 - *Where the time goes:* into LAPACK's Cholesky step, `spotrf`. In it the threads wait for each other many times a call, and they compute while they wait.
-- *Who takes the processors:* mostly we do. In the slowest factor with nothing beside it (26 s) our threads together waited 28 s for a processor, while
-  all other programs used 2.8 s on our 16. That two threads shared one is concluded from this, not seen directly.
-- *What it is not:* new memory, a parallel loop right before the factor, or how the waiting threads go to sleep. None of these removed the slow ones.
-- *On a quieter machine* (EPYC 7702, 25 factors in each setting) the median was 1.4 s, and still single factors took up to 11 s, nearly all in the first rounds.
+- *Who takes the processors:* mostly we do. In a factor of 26 s with nothing beside it, our threads together waited 28 s for a processor, while all other
+  programs used 2.8 s on our 16. That two threads shared one is concluded from this, not seen directly.
+- *What it is not* (second run, 9a2e9299): new memory, a parallel loop right before the factor, or how the waiting threads go to sleep. None of these removed
+  the slow ones.
+- *Quieter machines show less of it:* on an EPYC 7702 (first run, 8eabc60f, 25 factors in each setting) the median was 1.4 s, and still single factors took up to 11 s.
+- *What stays:* two fits that each take all processors of the same machine still hold each other up, less than before. Give each its own processors.
 
-**What a whole fit loses** depends on the machine. Of three fits with 30,000 people and 100,000 records, measured against as many of their own quickest factors, one
-lost 22 of 894 s, one 277 s, and one 616 of 2,595 s. The last two are upper limits, because other programs ran on the machine as well.
+**What a whole fit gains depends on the machine.** With 30,000 people and 100,000 records, two fits before and two after took 568 and 562 s against 563 and 576 s: no
+gain, because on that machine the factors had been even before (6.7 to 7.0 s). Both pairs ran at the same time on the same machine. The scores are the same to the last bit. Two older fits of that size on full machines lost up to
+277 s, and up to 616 of 2,595 s, measured against as many of their own quickest factors. Those are upper limits, because other programs ran there as well.
 
-*Limits.* The band is made up. Its LD is so strong that the first attempt at each factor fails and a second one is made, so a factor here is two
-attempts; the fits needed one. Only one width was measured.
+*Limits.* The band is made up. Its LD is so strong that the first attempt at each factor fails and a second one is made, so a factor here is two attempts; the fits needed one.
+Only one width was measured.
