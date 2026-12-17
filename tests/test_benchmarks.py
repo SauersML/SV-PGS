@@ -10,7 +10,7 @@ import numpy as np
 import pytest
 from scipy import stats
 
-from benchmarks import compare_commits, contest, methods, profile_log, rivals, simulate, speed
+from benchmarks import compare_commits, contest, methods, profile_log, rivals, run_commit, simulate, speed
 
 
 def test_the_auc_counts_ties_as_half():
@@ -452,6 +452,11 @@ def test_a_stopped_fit_still_says_where_its_time_went(tmp_path, monkeypatch):
     assert (ours["note"], ours["seconds"], ours["seconds_whole"], ours["seconds_data"], ours["open_gain"]) == ("stopped at the time limit", "", "60.0", "40.0", "")
     assert {ridge[name] for name in profile_log.ROW} == {""}
     assert (tmp_path / "c/sparse_h0.05_s0/svpgs.log").read_text().endswith("timing: stage0 40.0 s\n")
+
+
+def test_a_block_cap_that_changes_nothing_is_an_error(tmp_path):
+    with pytest.raises(SystemExit, match="a cap of 512 changes nothing"):
+        run_commit.whole(tmp_path, tmp_path, "10", "512", "all", "quantitative")
 
 
 def test_a_method_multiplies_on_the_cores_that_its_row_names(tmp_path, monkeypatch):

@@ -35,6 +35,7 @@ import time
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field, fields
+from functools import cached_property
 from pathlib import Path
 from types import ModuleType
 from typing import Any, Callable, Protocol, Sequence
@@ -54,7 +55,7 @@ from sv_pgs.genotype_buffers import (
     host_buffer_bytes,
 )
 from sv_pgs.ld_partition import LdBlockBoundaries, OnlineBlockPartitioner, cut_allowed_from_groups
-from sv_pgs.lag_profiles import LAG_PROFILE_ROWS, lag_excess_rows, lag_pairs, lag_profile
+from sv_pgs.memory_broker import begin
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
 from sv_pgs.store_rows import StoreRowReader, finish
@@ -131,12 +132,15 @@ class DosageStoreTileSource:
             raise ValueError("candidate_rows must be sorted, distinct store rows")
         chromosome_of_row = np.searchsorted(store.chromosome_starts, rows, side="right") - 1
         self._store = store
-        self._reader = StoreRowReader(store)
         self._rows = {
             name: rows[chromosome_of_row == index]
             for index, name in enumerate(store.chromosomes)
             if np.any(chromosome_of_row == index)
         }
+
+    @cached_property
+    def _reader(self) -> StoreRowReader:
+        return StoreRowReader(self._store)
 
     @property
     def sample_count(self) -> int:
@@ -514,12 +518,12 @@ class ProjectedLdBlock:
     With ``X`` the population-sd standardized training genotypes of the block's reduced
     columns and ``C`` the covariates (intercept included):
     ``projected_gram = X^T (I - H_C) X`` (fp32), ``projected_score = X^T (I - H_C) Y`` and
-    ``covariate_cross = X^T C`` (unprojected).
+    ``covariate_cross = X^T C`` (unprojected). A Stage 0 made from products (``product_statistics``) keeps no Gram: None.
     """
 
     chromosome: str
     reduced_columns: NDArray[np.int64]
-    projected_gram: NDArray[np.float32]
+    projected_gram: NDArray[np.float32] | None
     projected_score: NDArray[np.float64]
     covariate_cross: NDArray[np.float64]
 
@@ -532,9 +536,7 @@ _LD_ARRAYS = {
     "diagonal": ("ld_diagonal.f64", np.float64),
     "adjacent": ("ld_adjacent.f32", np.float32),
     # The fit's sums over each block's Grams, taken while Stage 0 holds them (``_project_block``), so that no later step
-    # reads the Grams for them: the block's lag profile (the LD extents of the summary band and of the solver's windows) and
-    # its squared Gram's column sums and squared coupling's row and column sums (the EB start, ``moment_starts``).
-    "lag_excess": ("ld_lag_excess.f64", np.float64),
+    # reads the Grams for them: its squared Gram's column sums and squared coupling's row and column sums (the EB start, ``moment_starts``).
     "square_columns": ("ld_square_columns.f64", np.float64),
     "adjacent_square_rows": ("ld_adjacent_square_rows.f64", np.float64),
     "adjacent_square_columns": ("ld_adjacent_square_columns.f64", np.float64),
@@ -577,7 +579,7 @@ class LdGramStore:
 
     Block b's LD is ``block(b).projected_gram / n`` = X~_b^T X~_b / n, with
     the per-column diagonal computed once in Stage 0, and the sums the fit would otherwise read every Gram again for: each
-    block's lag profile (``lag_excess``) and its squared Grams' sums (``square_columns``, ``adjacent_square_rows``,
+    block's squared Grams' sums (``square_columns``, ``adjacent_square_rows``,
     ``adjacent_square_columns``, ``square_sum``, ``adjacent_square_sum``).
     """
 
@@ -616,7 +618,7 @@ class LdGramStore:
         return ProjectedLdBlock(
             chromosome=entry["chromosome"],
             reduced_columns=np.arange(int(entry["reduced_start"]), int(entry["reduced_stop"]), dtype=np.int64),
-            projected_gram=view("gram", width),
+            projected_gram=view("gram", width) if "gram_offset" in entry else None,
             projected_score=view("score", self.target_count),
             covariate_cross=view("cross", self.covariate_count),
         )
@@ -637,8 +639,12 @@ class LdGramStore:
         return int(entry["reduced_stop"]) - int(entry["reduced_start"])
 
     def has_adjacent(self, block_index: int) -> bool:
-        """Whether block ``block_index`` has a stored Gram with its predecessor (not a chromosome's first block)."""
-        return block_index > 0 and self._blocks[block_index - 1]["chromosome"] == self._blocks[block_index]["chromosome"]
+        """Whether block ``block_index`` has a stored Gram with its predecessor (not a chromosome's first block, and none where
+        Stage 0 kept no Gram)."""
+        return "adjacent_offset" in self._blocks[block_index] and not self.starts_chromosome(block_index)
+
+    def starts_chromosome(self, block_index: int) -> bool:
+        return block_index == 0 or self._blocks[block_index - 1]["chromosome"] != self._blocks[block_index]["chromosome"]
 
     def read_gram(self, block_index: int, out: NDArray[np.float32] | None = None) -> NDArray[np.float32]:
         """``projected_gram`` of block ``block_index`` read from the file into ``out`` (a new array by default), not mapped:
@@ -656,29 +662,9 @@ class LdGramStore:
     def _read(self, name: str, offset: int, shape: tuple[int, int], out: NDArray | None) -> NDArray:
         return read_array(self.directory / _LD_ARRAYS[name][0], offset, shape, np.dtype(_LD_ARRAYS[name][1]), out)
 
-    def lag_excess(self, block_index: int) -> NDArray[np.float64]:
-        """Block ``block_index``'s LD by lag, one entry per lag up to its width: its ordered pairs' summed r^2 less their
-        null expectation 1/n each, by how far apart they are (lag 0 zero), summed by
-        Stage 0 from the Gram it stores (``lag_profiles``)."""
-        return self._vector("lag_excess", block_index, self.block_width(block_index))
-
-    def lag_profiles(self) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        """Every block's lag profile, (excess, pairs) (blocks narrower than two columns zero), read from what Stage 0
-        kept: no Gram is read."""
-        widths = [self.block_width(block) for block in range(self.block_count)]
-        widest = max(widths)
-        excess = np.zeros((self.block_count, widest))
-        pairs = np.zeros((self.block_count, widest))
-        for block, width in enumerate(widths):
-            if width < 2:
-                continue
-            excess[block, :width] = self.lag_excess(block)
-            pairs[block] = lag_pairs(width, widest)
-        return excess, pairs
-
     def square_columns(self, block_index: int) -> NDArray[np.float64]:
         """sum_i G_ij^2 for each column j of block ``block_index``'s stored float32 Gram G, squared and summed in
-        float64 (``full_data_fit.moment_starts``)."""
+        float64 (``full_data_fit.moment_starts``); from products alone, its estimate over every record i (``product_statistics``)."""
         return self._vector("square_columns", block_index, self.block_width(block_index))
 
     def square_sum(self, block_index: int) -> float:
@@ -738,7 +724,7 @@ class _LdGramWriter:
         with self._lock:
             if self._writing is not None:
                 self._writing.result()
-            self._writing = self._writer.submit(self._write, chromosome, start, arrays, sums)
+            self._writing = begin(self._writer, self._write, chromosome, start, arrays, sums)
 
     def _write(self, chromosome: str, start: int, arrays: dict[str, NDArray], sums: dict[str, float]) -> None:
         entry: dict[str, Any] = {"chromosome": chromosome, **sums}
@@ -911,7 +897,7 @@ def _project_block(
     exact; the ``width^2`` work runs as row panels through ``buffer.parallel_rows``.
 
     The fit's sums over the stored Grams (``_LD_ARRAYS``) are taken here, from the float32 Grams as they are written and while the
-    device holds the block, so that their readers (``gram_space.summary_band``, ``full_data_fit.moment_starts``) need not read
+    device holds the block, so that their reader (``full_data_fit.moment_starts``) need not read
     every Gram from disk again.
     """
     xp = block.array_module
@@ -982,11 +968,6 @@ def _project_block(
     buffer.parallel_rows(mirror_lower, kept.shape[0])
     kept_count = int(kept.shape[0])
     stored_diagonal = xp.diagonal(gram).astype(xp.float64)
-    # The block's lag profile from the Gram as stored, in chunks of ``lag_profiles.LAG_PROFILE_ROWS`` rows.
-    lag_excess = lag_profile(
-        (lag_excess_rows(gram, stored_diagonal, first, min(first + LAG_PROFILE_ROWS, kept_count), count, xp)
-         for first in range(0, kept_count, LAG_PROFILE_ROWS)), kept_count, xp,
-    )
     # The Gram squared in float64 and summed by column and in all, as ``moment_starts`` squares it.
     square = scratch[: kept_count * kept_count].reshape(kept_count, kept_count)
     square[...] = gram
@@ -1044,7 +1025,6 @@ def _project_block(
         "cross": loading @ xp.asarray(projection.factor),
         "diagonal": stored_diagonal / count,
         "adjacent": adjacent,
-        "lag_excess": lag_excess,
         "square_columns": square_columns,
         "adjacent_square_rows": adjacent_square_rows,
         "adjacent_square_columns": adjacent_square_columns,

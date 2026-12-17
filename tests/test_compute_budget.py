@@ -195,21 +195,29 @@ def test_the_installed_cuda_libraries_are_loaded_each_after_those_it_needs(tmp_p
     assert here == ["libnvrtc.so.12", "libcublasLt.so.12", "libcublas.so.12", "libcusolver.so.12"]
 
 
-def _cupy_seeing(device_count: int) -> SimpleNamespace:
-    """A CuPy stand-in whose runtime enumerates ``device_count`` devices (a driver that dropped the rest)."""
+def _cupy_seeing(*free: int) -> SimpleNamespace:
+    """A CuPy stand-in whose runtime enumerates one device for each of ``free``, its free bytes (a driver that dropped the rest)."""
+    current = [0]
+
+    @contextlib.contextmanager
+    def device(device_id: int):
+        before, current[0] = current[0], device_id
+        yield
+        current[0] = before
+
     runtime = SimpleNamespace(
-        getDeviceCount=lambda: device_count,
-        memGetInfo=lambda: (1 << 30, 1 << 31),
+        getDeviceCount=lambda: len(free),
+        memGetInfo=lambda: (free[current[0]], 1 << 31),
         getDeviceProperties=lambda device_id: {"name": b"A40", "major": 8, "minor": 6},
     )
-    cuda = SimpleNamespace(runtime=runtime, Device=lambda device_id: contextlib.nullcontext())
+    cuda = SimpleNamespace(runtime=runtime, Device=device)
     pool = SimpleNamespace(free_all_blocks=lambda: None)
     return SimpleNamespace(cuda=cuda, get_default_memory_pool=lambda: pool)
 
 
 @pytest.mark.parametrize("enumerated", [1, 2])
 def test_the_cards_cuda_lists_are_used_and_a_missing_one_is_named(monkeypatch, capsys, enumerated: int) -> None:
-    monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: _cupy_seeing(enumerated))
+    monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: _cupy_seeing(*[1 << 30] * enumerated))
     monkeypatch.setattr(compute_budget, "exposed_device_count", lambda: 2)
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     assert compute_budget.detect_compute_budget().device_ids == tuple(range(enumerated))
@@ -217,6 +225,25 @@ def test_the_cards_cuda_lists_are_used_and_a_missing_one_is_named(monkeypatch, c
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
     with contextlib.nullcontext() if enumerated == 2 else pytest.raises(InputError, match="1 of 2 graphics cards"):
         compute_budget.detect_compute_budget()
+
+
+@pytest.mark.parametrize("free, used", [((1 << 29, 1 << 30), (0, 1)), ((1 << 30, 1 << 28), (0,)), ((1 << 28, 1 << 30), ()), ((1 << 28,), ())])
+def test_a_card_without_room_for_a_fit_is_left_out_and_named_with_what_it_has(monkeypatch, capsys, free: tuple[int, ...], used: tuple[int, ...]) -> None:
+    monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: _cupy_seeing(*free))
+    monkeypatch.setattr(compute_budget, "exposed_device_count", lambda: len(free))
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
+    budget = compute_budget.detect_compute_budget()
+    assert (budget.device_ids, budget.device_bytes) == (used, tuple(free[card] for card in used))
+    assert budget.device_kind == ("cuda" if used else "cpu")
+    said = [line for line in capsys.readouterr().err.splitlines() if "graphics cards can be used" in line]
+    assert len(said) == (len(used) < len(free))
+    if said:
+        assert f"card {free.index(1 << 28)} has 268 MB of its memory free, and a fit needs 537 MB" in said[0]
+        assert ("CUDA_VISIBLE_DEVICES=1 leaves it out" in said[0]) == (free == (1 << 28, 1 << 30))
+        monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
+        with pytest.raises(InputError, match="has 268 MB of its memory free") as raised:
+            compute_budget.detect_compute_budget()
+        assert "leaves it out" not in str(raised.value)
 
 
 def test_the_address_space_limit_caps_the_host_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
