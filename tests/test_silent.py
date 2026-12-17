@@ -49,6 +49,9 @@ def test_the_stored_traits_are_the_21_and_their_21_neighbours():
     kinds = {group: Counter(row["scenario"] for row in before if row["group"] == group) for group in (silent.SILENT, silent.BESIDE)}
     assert sum(kinds[silent.SILENT].values()) == 21 and kinds[silent.SILENT] == kinds[silent.BESIDE]
     assert all(silent.nothing(row) == (row["group"] == silent.SILENT) for row in before)
+    few = [row for row in silent.short(stored) if row["method"] == "svpgs"]
+    assert Counter(row["group"] for row in few) == {silent.SILENT: 8, silent.BESIDE: 8}
+    assert Counter(row["scenario"] for row in few if row["group"] == silent.SILENT) == Counter(row["scenario"] for row in few if row["group"] == silent.BESIDE)
     ridges = Counter(silent.place(row) for row in stored if row["method"] == "ridge")
     assert set(ridges) == set(map(silent.place, before)) and set(ridges.values()) == {1}
     assert Counter(row["group"] for row in stored if row["method"] == "ridge" and silent.nothing(row)) == {silent.SILENT: 13, silent.BESIDE: 1}

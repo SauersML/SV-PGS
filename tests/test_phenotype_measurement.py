@@ -191,7 +191,40 @@ def test_a_speculative_point_with_no_level_variance_or_an_immense_one_is_rejecte
         for log_ratio in (-1e4, 1e4):
             assert model.trial(dataclasses.replace(start, log_ratio=log_ratio), expectation.grid) is None
         immense = model.trial(dataclasses.replace(start, log_ratio=360.0), expectation.grid)
-    assert model.log_likelihood(immense) < model.log_likelihood(expectation) - 60.0 * 150.0
+    assert immense is None or model.log_likelihood(immense) < model.log_likelihood(expectation) - 60.0 * 150.0
+
+
+def test_a_step_that_needs_far_more_nodes_is_refused_and_a_climb_begins_afresh(monkeypatch):
+    """A trial past TRIAL_NODES times the present nodes is refused before it is summed, as is a density past NODE_BYTES. Where a climb
+    begins, nodes of another density set only the cost: where they'd need too many, it begins from none."""
+    person_index, values, _gross_values, design, _gross = _simulated(60, 4.0, 1.0, seed=15)
+    model = _Model(_as_recorded(person_index, values, design), 1.0)
+    start = model.start()
+    fresh = model.expectation(start, True, None)
+    assert model.trial(start, fresh.grid) is not None
+    model.grid = fresh.grid._replace(step=fresh.grid.step / 100.0)
+    assert model.trial(start, model.grid) is None
+    np.testing.assert_array_equal(model.begun(start).log_likelihood, fresh.log_likelihood)
+    monkeypatch.setattr(phenotype_measurement, "NODE_BYTES", 1024)
+    assert model.trial(start, fresh.grid) is None
+    with pytest.raises(PastMemoryBudget, match="more level nodes than allowed"):
+        model.expectation(start, True, None)
+
+
+def test_the_infinite_weight_starts_from_the_largest_one(monkeypatch):
+    """Every weight is as far from it: it began at the first one tried, whose density may lie anywhere."""
+    model, start, _tried = _with_weights(monkeypatch, 10**9)
+    limited, origins = _Model.converge, {}
+
+    def watched(model, state, log_smoothing, held=False):
+        origins[float(log_smoothing[0])] = float(state.hyperparameters.log_smoothing[0])
+        return limited(model, state, log_smoothing, held)
+
+    monkeypatch.setattr(_Model, "converge", watched)
+    # An evidence that rises with the weight, so that the search ends at infinity.
+    monkeypatch.setattr(_Model, "evidence", lambda model, state, expectation: float(np.minimum(state.hyperparameters.log_smoothing[0], 1e3)))
+    model.fit(model._with_density(start, start.hyperparameters.coefficients, np.zeros(1)))
+    assert origins[np.inf] == max(weight for weight in origins if np.isfinite(weight))
 
 
 def test_the_lower_end_of_the_weights_range_keeps_its_own_evidence(monkeypatch):
@@ -255,7 +288,7 @@ def test_every_start_of_the_rule_ends_within_the_tolerance(residuals):
     arguments = 4.0, class_log_density(prior, hyperparameters.coefficients)[0], np.exp(prior.log_variance_grid)
     exact = _posterior(np.array([residuals]), *arguments, 1e-10, None, False)
     for step, centre, reach, near in ((1.0, 0.0, 1.0, 1e-3), (0.02, 0.0, 1.0, 1e-3), (0.3, 0.0, 1.0, 100.0), (0.3, 0.0, 1.0, 1e-6), (0.3, 2.0, 1e-3, 0.1)):
-        grid = LevelGrid(*np.array([[step], [centre], [reach], [reach], [near], [1.0]]))
+        grid = LevelGrid(*np.array([[step], [centre], [reach], [reach], [near], [1.0], [np.inf]]))
         posterior = _posterior(np.array([residuals]), *arguments, 1e-5, grid, False)
         first_error, second_error, _variance_error = _moment_errors(1.1e-5, exact.level_mean, exact.level_second_moment)
         assert abs(posterior.log_likelihood[0] - exact.log_likelihood[0]) <= 1.1e-5
@@ -272,7 +305,7 @@ def test_a_persons_nodes_grow_with_the_log_of_how_narrow_the_noise_can_be(readin
     for narrow in (1e-4, 1e-8, 1e-16):
         prior = _lattice(narrow, 100.0, 40, readings)
         log_masses = class_log_density(prior, _density(prior, {0: 0.5, _node(prior, 1.0): 0.5}).coefficients)[0]
-        nodes.append(_posterior(residuals, 1.0, log_masses, np.exp(prior.log_variance_grid), 1e-6, None, True).node_count.mean())
+        nodes.append(_posterior(residuals, 1.0, log_masses, np.exp(prior.log_variance_grid), 1e-6, None, True).grid.nodes.mean())
     assert np.all(np.diff(nodes) < 60.0 * readings) and nodes[-1] < 250.0 * readings
 
 
