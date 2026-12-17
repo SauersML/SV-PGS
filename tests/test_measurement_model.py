@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs.measurement_model import MeasurementModel, group_measurement_model, pooled_measurement_model
+from all_of_us.measurement_model import MeasurementModel, group_measurement_model, pooled_measurement_model
 from tests.phenotype_bounds import rounding_gamma
 
 
