@@ -118,11 +118,11 @@ EFFECT_BY_FREQUENCY = Table(
 _DIFFERENCE = "alpha_minus_snv alpha_minus_snv_standard_error alpha_minus_snv_ci_low alpha_minus_snv_ci_high"
 FREQUENCY_ALPHA = Table(
     "frequency_alpha.tsv", "trait arm variant_class", "variants",
-    values=f"frequency_bins prior_alpha posterior_alpha posterior_alpha_standard_error posterior_alpha_ci_low posterior_alpha_ci_high {_DIFFERENCE}",
+    values=f"frequency_bins posterior_alpha posterior_alpha_standard_error posterior_alpha_ci_low posterior_alpha_ci_high {_DIFFERENCE}",
     notes="interpretation",
 )
 """Per class, alpha (Speed et al. 2012, AJHG 91:1011): the record-weighted slope of log per-allele effect variance on log mean
-2p(1 - p); ``prior_alpha`` is that of the prior's scales u_j. Descriptive: the prior's frequency term is shared by every class."""
+2p(1 - p), after the data. Descriptive: the prior's frequency term is shared by every class."""
 LOCUS_VARIANCE = Table(
     "locus_variance.tsv", "trait arm locus kind chromosome start end variant_class variants rare_left_out genetic_variance genome_share window_share"
 )
