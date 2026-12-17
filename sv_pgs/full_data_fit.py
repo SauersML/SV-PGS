@@ -866,13 +866,13 @@ class _FullDataMeanField:
             return precision[:, None] * values + _transposed_times(source, projected) / noise
 
         try:
-            form, rank, products = inverse_form(timed(0, product), timed(1, prepared.solve), grouped, tolerance)
+            form, rank, products, negative = inverse_form(timed(0, product), timed(1, prepared.solve), grouped, tolerance)
         finally:
             for lease in leases:
                 lease.release()
         timing(
             "curvature_form", time.perf_counter() - started, factor=factored - started, directions=self.directions.count,
-            columns=right.shape[1], rank=rank, products=products, products_s=spent[0], solves_s=spent[1], wider=int(np.count_nonzero(split.group_precision < 0.0)),
+            columns=right.shape[1], rank=rank, products=products, products_s=spent[0], solves_s=spent[1], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=negative,
         )
         return split.conditional_form(right) + form
 

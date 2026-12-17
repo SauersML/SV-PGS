@@ -44,7 +44,7 @@ def test_the_solve_ends_within_its_tolerance_in_every_direction(spectrum: np.nda
     right = lower @ right
     dense = right.T @ np.linalg.solve(total, right)
     stored = lower.astype(np.float32).astype(np.float64)
-    form, _rank, products = inverse_form(lambda values: total @ values, lambda values: np.linalg.solve(stored.T, np.linalg.solve(stored, values)), right, tolerance)
+    form, _rank, products, _negative = inverse_form(lambda values: total @ values, lambda values: np.linalg.solve(stored.T, np.linalg.solve(stored, values)), right, tolerance)
     # T'|R|^-1 T, |R| in the preconditioner's metric; T'R^-1 T itself where R is positive definite.
     size = np.linalg.solve(lower, right).T @ (basis / np.abs(spectrum)) @ basis.T @ np.linalg.solve(lower, right)
     whitened = np.linalg.inv(np.linalg.cholesky(size))
@@ -103,7 +103,8 @@ def test_the_thin_preparation_is_its_own_matrix_s_inverse_and_the_form_the_dense
     assert (np.linalg.eigvalsh(total)[0] < 0.0) == (wider > 0)
     right = np.sqrt(diagonal)[:, None] * generator.standard_normal((count, 5))
     dense = right.T @ np.linalg.solve(total, right)
-    form, _rank, products = inverse_form(lambda values: total @ values, preparation.solve, right, 1e-8)
+    form, _rank, products, negative = inverse_form(lambda values: total @ values, preparation.solve, right, 1e-8)
+    assert (negative > 0) == (wider > 0) and negative <= np.count_nonzero(np.linalg.eigvalsh(total) < 0.0)
     assert np.linalg.norm(form - dense) <= 1e-7 * np.linalg.norm(dense)
     if directions == 40 and over == "all" and not wider:  # as many as a block has records, and weights that vary by .7 of their mean
         bare = inverse_form(lambda values: total @ values, lambda values: values / diagonal[:, None], right, 1e-8)[2]
