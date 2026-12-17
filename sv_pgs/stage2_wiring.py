@@ -47,7 +47,7 @@ from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.full_data_fit import EmpiricalBayesFit, FitCertificate, MixtureStart, covariate_residual_variance, fit_bytes, fit_empirical_bayes, fitted_directions, scoring_models, stage0_lattice, state_digest, state_bytes
 from sv_pgs.memory_broker import HOST, HOST_PIECE_BYTES, current_broker, memory_scope
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, LdGramStore, ProjectedLdBlock, load_statistics, save_statistics
+from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
@@ -321,29 +321,12 @@ def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
     )
 
 
-class _TargetLd:
-    """Stage 0's LD store (``genotype_statistics.LdGramStore``) seen with one of its targets: each block's
-    projected scores are that target's column, and everything else is the store's own."""
-
-    def __init__(self, ld: LdGramStore, target: int) -> None:
-        self._ld = ld
-        self._target = target
-        self.target_count = 1
-
-    def __getattr__(self, name: str) -> object:
-        return getattr(self._ld, name)
-
-    def block(self, block_index: int) -> ProjectedLdBlock:
-        block = self._ld.block(block_index)
-        return dataclasses.replace(block, projected_score=block.projected_score[:, [self._target]])
-
-
 def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> GenotypeSufficientStatistics:
-    """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts (C'y, y'y and each
-    block's projected scores) selected, every other part, which no target enters, shared."""
+    """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts selected, every other part, which
+    no target enters, shared."""
     return dataclasses.replace(
-        statistics, covariate_target=statistics.covariate_target[:, [target]], target_gram=statistics.target_gram[[target]][:, [target]],
-        ld=_TargetLd(statistics.ld, target),
+        statistics, score=statistics.score[:, [target]], covariate_target=statistics.covariate_target[:, [target]],
+        target_gram=statistics.target_gram[[target]][:, [target]],
     )
 
 
@@ -365,7 +348,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 3}
+UNIT_VERSIONS = {"stage0": 4}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -405,7 +388,7 @@ def _stage0(
         return unit
     log(f"stage2 wiring: making Stage 0: {unit.changed()}")
     with unit.make() as folder:
-        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, folder / "ld", seed, budget, workspace_bytes))
+        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, seed, budget, workspace_bytes))
     return unit
 
 
@@ -669,7 +652,7 @@ def _fit_group(
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side")
     side_by_side(source, missing, seats, fit_one)
-    log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {statistics.ld.block_count} blocks, {training_columns.shape[0]:,} training samples, {count} models")
+    log(f"stage2 wiring: {kept_rows.shape[0]:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, {count} models")
     return [result for result in results if result is not None]
 
 

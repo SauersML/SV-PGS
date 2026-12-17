@@ -142,14 +142,14 @@ def all_codes(store: DosageStore) -> TrainingCodes:
     return TrainingCodes(store, np.arange(store.n_variants), np.arange(store.n_samples))
 
 
-def training_statistics(store: DosageStore, covariate: np.ndarray, targets: np.ndarray, directory: Path) -> GenotypeSufficientStatistics:
+def training_statistics(store: DosageStore, covariate: np.ndarray, targets: np.ndarray) -> GenotypeSufficientStatistics:
     """Stage 0 on the first ``TRAINING`` samples, in blocks of at most ``BLOCK_CAP`` records: ``targets`` one trait or a column per
     trait, the covariates a constant and ``covariate`` (one or several columns)."""
     training = np.arange(TRAINING)
     with patch.object(product_statistics, "BLOCK_RECORDS", BLOCK_CAP):
         return product_statistics.compute_product_statistics(
             store, TrainingCodes(store, np.arange(store.n_variants), training), np.column_stack([np.ones(TRAINING), covariate[training]]),
-            targets.reshape(SAMPLES, -1)[training], directory, 1, cpu_budget(), WORKSPACE_BYTES,
+            targets.reshape(SAMPLES, -1)[training], 1, cpu_budget(), WORKSPACE_BYTES,
         )
 
 
@@ -192,7 +192,7 @@ def trait_problem(
 ) -> TraitProblem:
     """``trait_store``'s trait, Stage 0, and a prior of these log variance offsets and classes per fitted variant."""
     store, covariate, targets, genetic = trait_store(directory / "store", seed, tied)
-    statistics = training_statistics(store, covariate, targets, directory / "ld")
+    statistics = training_statistics(store, covariate, targets)
     count = statistics.active_rows.shape[0]
     covariates = np.column_stack([np.ones(SAMPLES), covariate])
     training = np.zeros((SAMPLES, 1))

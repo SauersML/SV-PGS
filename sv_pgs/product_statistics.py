@@ -20,8 +20,8 @@ float64's rounding, and the columns' sizes, which are estimates, by float32's.
 from __future__ import annotations
 
 import time
+from collections import defaultdict
 from collections.abc import Iterator
-from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -33,13 +33,13 @@ from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.dosage_store import MAXIMUM_CODE, DosageStore
-from sv_pgs.genotype_statistics import (
-    ChromosomeSummary, DosageStoreTileSource, GenotypePassSummary, GenotypeSufficientStatistics, _assemble_statistics, _BlockSummary, _LdGramWriter,
-)
+from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_codes import PackedCodes, room, stretch
 from sv_pgs.phase_timer import timing
+from sv_pgs.progress import log
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.tie_map import tie_map_from_representatives
 from sv_pgs.training_codes import TrainingCodes
 
 BLOCK_RECORDS = 8192
@@ -74,9 +74,12 @@ def _borders(groups: NDArray[np.int64], width: int) -> NDArray[np.int64]:
     return np.array(borders, dtype=np.int64)
 
 
-def block_borders(tiles: DosageStoreTileSource) -> dict[str, NDArray[np.int64]]:
-    """Where each chromosome's candidate records are cut into blocks: the records and ``BLOCK_RECORDS`` decide it, never the machine."""
-    return {name: _borders(np.asarray(tiles.unsplittable_groups(name), dtype=np.int64), BLOCK_RECORDS) for name in tiles.chromosomes()}
+def block_borders(store: DosageStore, candidates: NDArray[np.int64]) -> list[NDArray[np.int64]]:
+    """For each chromosome with candidate records, where these are cut into blocks, as positions among all of them: the records and
+    ``BLOCK_RECORDS`` decide it, never the machine. Neighbours of one ``group_first`` (a bubble, one position, a repeat locus) stay together."""
+    groups = np.asarray(store.variant_table.group_first, dtype=np.int64)[candidates]
+    ends = np.searchsorted(candidates, store.chromosome_starts).tolist()
+    return [first + _borders(groups[first:last], BLOCK_RECORDS) for first, last in zip(ends[:-1], ends[1:]) if last > first]
 
 
 def _copies(
@@ -115,18 +118,17 @@ def _tiles(source: StoreGenotypeBlockSource, blocks: list[NDArray[np.int64]]) ->
 
 
 def compute_product_statistics(
-    store: DosageStore, codes: TrainingCodes, covariates: NDArray[np.float64], targets: NDArray[np.float64], out_dir: Path, seed: int,
-    budget: ComputeBudget, workspace_bytes: int,
+    store: DosageStore, codes: TrainingCodes, covariates: NDArray[np.float64], targets: NDArray[np.float64], seed: int, budget: ComputeBudget,
+    workspace_bytes: int,
 ) -> GenotypeSufficientStatistics:
     """Stage 0 for one training set whose fit reads the samples: the people and records of ``codes``, whose sites ``store`` has.
-    ``covariates`` [n, k], intercept included, and ``targets`` [n, T] follow the people. The files in ``out_dir`` hold no Gram. The
-    random columns are those of ``seed``. The products are made on the current device of ``budget``, in ``workspace_bytes`` there beside
-    the codes."""
+    ``covariates`` [n, k], intercept included, and ``targets`` [n, T] follow the people. The random columns are those of
+    ``seed``. The products are made on the current device of ``budget``, in ``workspace_bytes`` there beside the codes."""
     started = time.perf_counter()
     covariates, targets = np.asarray(covariates, dtype=np.float64), np.asarray(targets, dtype=np.float64)
     if not covariates.shape[0] == targets.shape[0] == codes.people:
         raise ValueError("covariates and targets must have one row per training sample")
-    count, width, target_count = codes.people, covariates.shape[1], targets.shape[1]
+    count, width = codes.people, covariates.shape[1]
     covariate_gram, covariate_target = covariates.T @ covariates, covariates.T @ targets
     _, singular, directions = column_space(covariates)
     inverse = (directions / singular**2) @ directions.T
@@ -136,11 +138,8 @@ def compute_product_statistics(
     # A product's rounding before its division by the scale: a sum of n terms, each at most MAXIMUM_CODE |probe|, less half of that
     # times the probe's own sum, so at most (n + 6) 1.5 MAXIMUM_CODE sum |probe| roundings of eps / 2; this is over twice as much.
     rounding = 2.0 * MAXIMUM_CODE * count * np.finfo(np.float64).eps * float(np.abs(probe).sum())
-    tiles = DosageStoreTileSource(store, codes.candidates)
-    borders = block_borders(tiles)
-    firsts = dict(zip(borders, np.cumsum([0, *(cuts[-1] for cuts in borders.values())]).tolist()))
-    keys = [(name, start) for name, cuts in borders.items() for start in cuts[:-1].tolist()]
-    spans = [(firsts[name] + start, firsts[name] + stop) for name, cuts in borders.items() for start, stop in zip(cuts[:-1].tolist(), cuts[1:].tolist())]
+    borders = block_borders(store, codes.candidates)
+    spans = [span for cuts in borders for span in zip(cuts[:-1].tolist(), cuts[1:].tolist())]
     variances = count * codes.squares - codes.sums * codes.sums
     means, scales = codes.sums / count, np.sqrt(variances.astype(np.float64)) / count
 
@@ -148,14 +147,12 @@ def compute_product_statistics(
         records, rows = np.concatenate(blocks), [block for block in blocks if block.size]
         return StoreGenotypeBlockSource(codes, [codes.candidates[block] for block in rows], rows, means[records], scales[records], budget, workspace_bytes)
 
-    writer = _LdGramWriter(out_dir, count, target_count, width)
-    summaries: dict[tuple[str, int], tuple[int, _BlockSummary]] = {}
-    held: list[dict[str, NDArray]] = []
-    active = [first + np.flatnonzero(variances[first:last] > 0) for first, last in spans]
-    chosen: list[NDArray[np.int64]] = []
+    active, chosen = [first + np.flatnonzero(variances[first:last] > 0) for first, last in spans], []
+    found: defaultdict[str, list[NDArray]] = defaultdict(list)
+    seen = 0
     source = source_of(active)
     left: Any = None
-    for (name, start), (first, last), rows, tile in zip(keys, spans, active, _tiles(source, active), strict=True):
+    for rows, tile in zip(active, _tiles(source, active), strict=True):
         products = np.zeros((0, operand.shape[1]))
         if tile is not None:
             left = tile.sample_operand(operand, _EXACT) if left is None else left
@@ -165,11 +162,12 @@ def compute_product_statistics(
         chosen.append(rows[own])
         cross, score = products[own, :width], products[own, width:-1]
         loading = cross @ inverse
-        held.append({"score": score - loading @ covariate_target, "cross": cross, "diagonal": 1.0 - np.einsum("jk,jk->j", loading, cross) / count})
-        summaries[name, start] = start + last - first, _BlockSummary(
-            active=variances[first:last] > 0, means=means[first:last], scales=scales[first:last], representative=representative, sign=sign,
-            reduced_count=int(own.size),
-        )
+        for name, values in dict(
+            representatives=seen + representative, signs=sign, score=score - loading @ covariate_target, covariate_cross=cross,
+            diagonal=1.0 - np.einsum("jk,jk->j", loading, cross) / count,
+        ).items():
+            found[name].append(values)
+        seen += rows.shape[0]
     source.release()
     first_pass = time.perf_counter() - started
     source, left = source_of(chosen), None
@@ -179,18 +177,23 @@ def compute_product_statistics(
             tile.accumulate_matmat(source.array_module.asarray(rng.standard_normal((rows.size, PROBES))), total, _ESTIMATE)
     image = to_host(total)
     image -= host_kernels.product(covariates, inverse @ host_kernels.cross(covariates, image))
-    for (name, start), arrays, tile in zip(keys, held, _tiles(source, chosen), strict=True):
+    for tile in _tiles(source, chosen):
         sizes = np.zeros(0)
         if tile is not None:
             left = tile.sample_operand(image, _ESTIMATE) if left is None else left
             sizes = np.mean(np.square(to_host(tile.rmatmat(left))), axis=1)
-        writer.append(name, start, {**arrays, "square_columns": sizes}, {"square_sum": float(sizes.sum())})
+        found["square_columns"].append(sizes)
     source.release()
-    seconds = time.perf_counter() - started
-    passes = GenotypePassSummary({name: ChromosomeSummary(name, cuts, np.zeros(0, dtype=np.int64), 0, seconds) for name, cuts in borders.items()}, seconds)
-    statistics = _assemble_statistics(
-        tiles, passes, summaries, writer, count, BLOCK_RECORDS, covariate_gram, inverse, int(np.linalg.matrix_rank(covariates)) if width else 0, covariate_target,
-        targets.T @ targets,
+    records, whole = np.concatenate(active), {name: np.ascontiguousarray(np.concatenate(values)) for name, values in found.items()}
+    boundaries = np.cumsum([0, *(rows.shape[0] for rows in chosen)])
+    statistics = GenotypeSufficientStatistics(
+        sample_count=count, active_rows=codes.candidates[records], means=means[records], scales=scales[records],
+        tie_map=tie_map_from_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
+        chromosome_starts=boundaries[np.cumsum([0, *(cuts.shape[0] - 1 for cuts in borders)])[:-1]], covariate_gram=covariate_gram,
+        covariate_gram_pseudo_inverse=inverse, covariate_rank=int(np.linalg.matrix_rank(covariates)) if width else 0,
+        covariate_target=covariate_target, target_gram=targets.T @ targets, **whole,
     )
-    timing("stage0", time.perf_counter() - started, blocks=statistics.ld.block_count, first_pass=first_pass)
+    seconds = time.perf_counter() - started
+    log(f"stage0: {seen:,} active variants, {int(boundaries[-1]):,} reduced columns in {len(chosen):,} blocks in {seconds:.1f}s")
+    timing("stage0", seconds, blocks=len(chosen), first_pass=first_pass)
     return statistics

@@ -70,7 +70,7 @@ def _problem(root, linked: bool):
     phenotype = 0.15 * dosage[:, 1] + 0.5 * covariates[:, 1] + rng.standard_normal(320)
     write_store(root / "store", [{"chr22": 1000 * dosage.T}])
     store = DosageStore.open(root / "store")
-    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(4), np.arange(320)), covariates, phenotype[:, None], root / "ld", 1, cpu_budget(), 1 << 28)
+    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(4), np.arange(320)), covariates, phenotype[:, None], 1, cpu_budget(), 1 << 28)
     np.testing.assert_array_equal(statistics.active_rows, np.arange(4))
     prior = scale_mixture_prior(
         class_index=np.zeros(4, dtype=np.int64), log_variance_offset=np.zeros(4), annotation_design=np.zeros((4, 0)), annotation_groups=(),

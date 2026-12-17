@@ -93,12 +93,9 @@ def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_pat
     np.testing.assert_array_equal(store.read_codes(row, row + 1)[0], codes[row])
     covariates = np.column_stack([np.ones(samples), rng.normal(size=samples)])
     targets = rng.normal(size=(samples, 1))
-    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(records), np.arange(samples)), covariates, targets, tmp_path / "ld", 1, cpu_budget(), 1 << 28)
+    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(records), np.arange(samples)), covariates, targets, 1, cpu_budget(), 1 << 28)
     active = {int(record): index for index, record in enumerate(statistics.active_rows.tolist())}
     reduced = statistics.tie_map.original_to_reduced[active[row]]
-    block_index = int(statistics.block_of_reduced[reduced])
-    block = statistics.ld.block(block_index)
-    position = int(np.flatnonzero(block.reduced_columns == reduced)[0])
 
     # The reference works on the decoded values CN - modal CN, never on the codes.
     modal = modal_copy_numbers(copy_numbers, np.ones_like(copy_numbers, dtype=bool))
@@ -109,4 +106,4 @@ def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_pat
     projected_y = targets[:, 0] - hat @ targets[:, 0]
     expected = projected_x @ projected_y
     magnitude = np.abs(standardized) @ (np.abs(targets[:, 0]) + np.abs(hat) @ np.abs(targets[:, 0]))
-    assert abs(block.projected_score[position, 0] - expected) <= rounding_gamma(16 * (samples + covariates.shape[1])) * magnitude
+    assert abs(statistics.score[reduced, 0] - expected) <= rounding_gamma(16 * (samples + covariates.shape[1])) * magnitude

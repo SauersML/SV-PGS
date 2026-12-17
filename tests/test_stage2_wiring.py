@@ -299,7 +299,7 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     polymorphic = int(np.sum(np.ptp(milli, axis=1) > 0))
     assert candidates.shape[0] == polymorphic  # only the monomorphic records go
     codes = TrainingCodes(store, everything, columns)
-    statistics = compute_product_statistics(store, codes, np.ones((samples, 1)), generator.normal(size=(samples, 1)), tmp_path / "ld", 1, cpu_budget(), 1 << 28)
+    statistics = compute_product_statistics(store, codes, np.ones((samples, 1)), generator.normal(size=(samples, 1)), 1, cpu_budget(), 1 << 28)
     np.testing.assert_array_equal(np.asarray(statistics.active_rows), candidates)
     assert candidates.shape[0] < records
 
