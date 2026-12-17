@@ -49,7 +49,7 @@ from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.gram_space import GramBand
 from sv_pgs.phase_timer import TimedOracle, timing
 from sv_pgs.progress import log
-from sv_pgs.thin_factors import CohortDirections, cohort_directions
+from sv_pgs.thin_factors import CohortDirections, cohort_directions, with_strong_records
 from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
 from sv_pgs.scale_mixture_ep import (
     CavityMoves,
@@ -994,11 +994,12 @@ class _FullDataMeanField:
         precision = np.where(np.isfinite(split.group_precision), split.group_precision, 0.0)
         models, root = metric
         assert self.directions is not None
-        # The model's mean weight: of a mask, the share of the people it trains on.
-        middles = [(blocks, middle * float(np.mean(np.square(root[:, model]))) / noise) for blocks, middle in self.directions.middles]
-        prepared = ThinPreparation(self.directions.loadings, middles, split.group_precision, group_omega)
-        factored = time.perf_counter()
         source, xp = self.gaussian.source, self.gaussian.array_module
+        # The model's mean weight: of a mask, the share of the people it trains on.
+        scale = float(np.mean(np.square(root[:, model]))) / noise
+        loadings, middles, strong = with_strong_records(self.directions, source, self.gaussian.covariates, scale, split.group_precision, group_omega)
+        prepared = ThinPreparation(loadings, middles, split.group_precision, group_omega)
+        factored = time.perf_counter()
         leases: list[Lease] = []
         weight, spent = xp.asarray(root[:, model])[:, None], [0.0, 0.0]
 
@@ -1024,7 +1025,7 @@ class _FullDataMeanField:
             for lease in leases:
                 lease.release()
         timing(
-            "curvature_form", time.perf_counter() - started, factor=factored - started, directions=self.directions.count,
+            "curvature_form", time.perf_counter() - started, factor=factored - started, directions=self.directions.count, strong=strong,
             columns=right.shape[1], rank=solved.rank, products=solved.products, error=solved.error, products_s=spent[0], solves_s=spent[1], wider=int(np.count_nonzero(split.group_precision < 0.0)), negative=solved.negative,
         )
         return split.conditional_form(right) + solved.form, solved.error
