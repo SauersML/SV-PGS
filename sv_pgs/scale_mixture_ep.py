@@ -4712,10 +4712,8 @@ class _NewtonB:
     eigenvalues: F64Array
     definite: bool
     decrement: float
-    # The penalized objective at x with the cavities held, its rounding, and the cavities' response C.
-    value: float = -np.inf
+    # The penalized objective's rounding at x.
     rounding: float = 0.0
-    response: F64Array | None = None
 
 
 def _penalized_gradient(prior: ScaleMixturePrior, weights: F64Array, coefficients: F64Array, cavity: Cavity, working_bytes: int) -> F64Array:
@@ -4738,8 +4736,7 @@ def _newton_b(
     objective = _data_objective(view, origin, point.cavity, working_bytes)
     value, gradient, hessian = _penalized(view, objective, weights, _penalty_matrix(view, weights), origin)
     # At the fixed point the correction makes A + S exactly B + S.
-    response = correction.on(view.coefficient_map)
-    total = -hessian + response
+    total = -hessian + correction.on(view.coefficient_map)
     total = 0.5 * (total + total.T)
     rounding = objective.rounding + _EPSILON * abs(value)
     narrowing = _split_null(view, origin, total)[1]
@@ -4755,7 +4752,7 @@ def _newton_b(
     components = eigenvectors.T @ gradient
     return _NewtonB(
         view=view, allowed=allowed, log_smoothing=log_smoothing, origin=origin, gradient=gradient, total=total, eigenvectors=eigenvectors,
-        eigenvalues=eigenvalues, definite=definite, value=value, rounding=rounding, response=response,
+        eigenvalues=eigenvalues, definite=definite, rounding=rounding,
         decrement=0.5 * float(np.sum(components * components / eigenvalues)) + beyond if definite else np.inf,
     )
 
@@ -4788,32 +4785,6 @@ def _proposal(newton: _NewtonB, radius: float) -> F64Array:
     hundreds of units long, which the acceptance test cannot refuse: it lands where the density has collapsed onto
     one lattice node, every derivative is at rounding, and the vanished gradient reads as a maximum."""
     return _trust_region_step(newton.total, newton.gradient, radius, spectrum=(newton.eigenvalues, newton.eigenvectors))
-
-
-def _inner_step(newton: _NewtonB, radius: float, cavity: Cavity, working_bytes: int) -> tuple[float, F64Array]:
-    """The step inside ``radius``, or inside the first half, quarter and so on of it along which the evidence's model does not fall, and
-    that radius.
-
-    The quadratic model holds while the densities change little. Where the data barely curve it reaches much further than that: at
-    a density on one node, with a curvature of 1e-8, the Cauchy length is thousands of units. The prior there is absurd, and its fixed
-    point took minutes to solve before the step was refused. The model ``hyper_step`` searches is known at any place without a
-    fixed point: the penalized objective with the cavities held, less 1/2 s'Cs for their response (``_Anchor``). It has the
-    gradient at x that the step is taken from, so a short enough step rises. A rise past the objective's ceiling is the quadratic's
-    own, and counts as a fall."""
-    weights = newton.log_smoothing[np.isfinite(newton.log_smoothing)]
-    resolution = _HALF_PRECISION * (1.0 + float(np.max(np.abs(newton.origin))))
-    ceiling = _data_ceiling(cavity) - newton.value
-    while True:
-        proposal = _proposal(newton, radius)
-        length = float(np.linalg.norm(proposal))
-        if not (np.isfinite(newton.value) and np.isfinite(length) and length > resolution):
-            return radius, proposal
-        place = newton.origin + proposal
-        held = _data_value(newton.view, place, cavity, working_bytes) - _penalty_value(newton.view, weights, place)[0] - newton.value
-        rise = held - (0.0 if newton.response is None else 0.5 * float(proposal @ newton.response @ proposal))
-        if -newton.rounding <= rise <= ceiling + newton.rounding:
-            return radius, proposal
-        radius = 0.5 * length
 
 
 def _predicted_gain(newton: _NewtonB, proposal: F64Array) -> float:
@@ -5221,8 +5192,7 @@ def fit_hyperparameters(
       solved to: a rise above the step's start is accepted, a fall below the walk's highest value is refused. Between
       them, and where the oracle gives no value, the trapezoid rule of the gradient's path integral decides. The
       step maximizes the model inside a radius (More and Sorensen), starting at the Cauchy step's length on |B + S|,
-      ``_cauchy_radius``; a refused one halves, and one along which the model with the cavities held falls is halved before its
-      fixed point is solved (``_inner_step``).
+      ``_cauchy_radius``; a refused one halves.
       After a refused joint trial they polish x at rho_k until a step halves to double precision, and the state is
       planned once more; where ``hyper_step`` finds no certified maximum (a saddle), one accepted inner step leads to
       a new plan.
@@ -5468,8 +5438,7 @@ def fit_hyperparameters(
             # The Cauchy radius can vanish before the trust step divides by it [real, aou-wt6: ZeroDivisionError].
             end_walk(model, step, newton.decrement, f"trust radius {radius:.3g}, no inner step to take")
             return None
-        radius, proposal = _inner_step(newton, radius, points[model].cavity, working_bytes)
-        radii[model] = radius
+        proposal = _proposal(newton, radius)
         trial = _trial(newton, proposal)
         if not (np.all(np.isfinite(proposal)) and np.all(np.isfinite(trial.coefficients))):
             end_walk(model, step, newton.decrement, f"the inner step at radius {radius:.3g} is not finite")
@@ -6222,6 +6191,7 @@ def fit_hyperparameters(
                     + ("(B + S is indefinite there)" if not newton.definite else "(the weights have no evaluated step)"),
                 )
                 continue
-            radius, shorter = _inner_step(newton, 0.5 * length, points[model].cavity, working_bytes)
+            radius = 0.5 * length
             radii[model] = radius
+            shorter = _proposal(newton, radius)
             pending[model] = replace(entry, hyperparameters=_trial(newton, shorter), proposal=shorter, radius=radius, fraction=0.5 * entry.fraction)
