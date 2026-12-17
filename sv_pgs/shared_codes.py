@@ -71,7 +71,7 @@ class Shared(NamedTuple):
     """What the kernels read. For run u ``near[u]`` is each person's place among the ``rows`` of their block (from ``spot[u, block]`` on), a row r is the
     places ``split[first[u] + r]`` of its parts, part q's rows are ``table[few[u] + edges[u, q] :]``, its records ``slot[u]`` (-1: none). Group g has the
     runs from ``runs[g]`` on, and in block b the list entries (``person`` of the block, ``code``) from ``begin[g, b]`` on, ``counts[g, b, j]`` for its record j.
-    ``seat`` is a record's place among all slots (-1: in no run), ``base`` its commonest code outside a run and 0 in one. Records with a ``line`` other
+    ``seat`` is a record's place among all slots (-1: in no run), ``base`` its commonest code. Records with a ``line`` other
     than -1 are in neither: their codes are ``plain[line]``."""
 
     near: NDArray[np.uint8]
@@ -204,7 +204,7 @@ def _tally(tile, columns, base, in_run, line_of, counts, missing, fractions, sum
         # What the record takes in a run, in lists alone and as its codes, each in bytes times RUN.
         run, listed, plain = people + RUN * _ENTRY * between, RUN * _ENTRY * (people - many[0, most]), RUN * people
         whole, shared = plain < min(run, listed), run <= min(listed, plain)
-        in_run[row], base[row], line_of[row] = shared, 0 if shared or whole else most - SIGNED_CODE_OFFSET, 0 if whole else -1
+        in_run[row], base[row], line_of[row] = shared, most - SIGNED_CODE_OFFSET, 0 if whole else -1
         missing[row], fractions[row], sums[row], squares[row] = many[0, MISSING_CODE], between, total, square
         for b in range(counts.shape[1]):
             found, part = 0, line[b * PEOPLE : min(people, (b + 1) * PEOPLE)]
