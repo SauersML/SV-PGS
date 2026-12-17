@@ -49,6 +49,7 @@ _STAGE0_ARRAYS = (
 )
 _RECORD_ARRAYS = (
     *_STAGE0_ARRAYS, "candidates", "reliability", "the packed row", "its base", "its exceptions", "its sum", "its square sum",
+    "its class",
 )
 """What a group's fit holds once a record, in 8 bytes or less each, beside the store's own table."""
 
