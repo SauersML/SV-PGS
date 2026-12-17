@@ -368,7 +368,7 @@ def test_without_a_device_fill_reads_nothing(tmp_path: Path, monkeypatch: pytest
     store.close()
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
 @pytest.mark.parametrize("selected", [False, True])
 def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, codec: str, selected: bool) -> None:
@@ -390,7 +390,7 @@ def test_cuda_resident_codes_filled_from_kept_codes_are_the_store_s(tmp_path: Pa
     store.close()
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 def test_cuda_codes_evicted_mid_fill_leave_the_blocks_left_to_the_store(tmp_path: Path) -> None:
     """On a device too, codes evicted between two blocks of the fill leave the blocks left to the store: the resident
     set is still filled whole, and the image of a later read is the store-filled set's."""
@@ -418,7 +418,7 @@ def test_cuda_codes_evicted_mid_fill_leave_the_blocks_left_to_the_store(tmp_path
     store.close()
 
 
-@pytest.mark.skipif(cupy is None or cupy.cuda.runtime.getDeviceCount() < 2, reason="needs two CUDA devices")
+@pytest.mark.cuda(2)
 def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """On two devices, ``stage2_source`` from the kept codes and its ``fill`` leave every shard's resident codes whole
     without a read of the store, and every block's products are the store-read source's."""
@@ -446,7 +446,7 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path, monkey
         assert np.array_equal(_bits(left), _bits(read))
 
 
-@pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+@pytest.mark.cuda
 def test_cuda_a_fresh_fill_keeps_its_restart_units_from_the_kept_codes_and_a_restart_fills_from_them(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
 ) -> None:

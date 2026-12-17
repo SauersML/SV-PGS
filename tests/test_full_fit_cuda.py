@@ -13,9 +13,9 @@ from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from tests.budgets import cpu_budget, pin_route
 from tests.stores import SAMPLES, TRAINING, trait_store
-from tests.test_sweep_models_cuda import DEVICE_COUNT, _cuda_budget
+from tests.test_sweep_models_cuda import _cuda_budget
 
-pytestmark = pytest.mark.skipif(DEVICE_COUNT == 0, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 
 def _scores(store, covariates, targets, budget, work_dir: Path):
@@ -30,12 +30,10 @@ def _scores(store, covariates, targets, budget, work_dir: Path):
 
 
 @pytest.mark.slow
-@pytest.mark.parametrize("devices, route", [(1, "samples"), (2, "samples"), (1, "gram")])
+@pytest.mark.parametrize("devices, route", [(1, "samples"), pytest.param(2, "samples", marks=pytest.mark.cuda(2)), (1, "gram")])
 def test_a_fit_on_cuda_devices_gives_the_host_s_scores(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], devices: int, route: str
 ) -> None:
-    if DEVICE_COUNT < devices:
-        pytest.skip("needs two CUDA devices")
     pin_route(monkeypatch, route)
     store, covariate, quantitative, genetic = trait_store(tmp_path / "store", 7)
     binary = np.random.default_rng(8).random(SAMPLES) < expit(0.3 * covariate + 2.0 * genetic)

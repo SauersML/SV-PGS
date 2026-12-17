@@ -11,7 +11,7 @@ from tests.test_code_products import _signed_codes, _reference_digits
 
 cupy = _try_import_cupy()
 FLOAT64_ROUNDING = float(np.finfo(np.float64).eps) / 2
-pytestmark = pytest.mark.skipif(cupy is None, reason="needs a CUDA device")
+pytestmark = pytest.mark.cuda
 
 
 def test_cuda_digit_gemm_is_exact_on_integers() -> None:

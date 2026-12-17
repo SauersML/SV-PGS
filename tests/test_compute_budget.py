@@ -1,9 +1,9 @@
 import contextlib
 import io
+import sys
 from pathlib import Path
 from types import SimpleNamespace
 
-import numpy as np
 import pytest
 
 import sv_pgs.compute_budget as compute_budget
@@ -166,11 +166,16 @@ def test_cpu_budget_when_no_device_is_exposed(monkeypatch: pytest.MonkeyPatch) -
     assert budget.working_bytes == budget.host_bytes
 
 
-def test_exposed_device_without_usable_cupy_raises(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: None)
+def test_a_card_that_cannot_be_used_leaves_the_processors_and_one_line_that_says_why(monkeypatch, capsys) -> None:
+    monkeypatch.setitem(sys.modules, "cupy", None)  # its import raises ModuleNotFoundError
     monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0")
-    with pytest.raises(RuntimeError, match="CuPy cannot use them"):
-        compute_budget.detect_compute_budget()
+    compute_budget._cupy.cache_clear()
+    try:
+        assert compute_budget.detect_compute_budget().device_kind == "cpu"
+    finally:
+        compute_budget._cupy.cache_clear()
+    said = [line for line in capsys.readouterr().err.splitlines() if "graphics card" in line]
+    assert len(said) == 1 and "uv sync --extra gpu" in said[0]
 
 
 def _cupy_seeing(device_count: int) -> SimpleNamespace:
@@ -180,23 +185,17 @@ def _cupy_seeing(device_count: int) -> SimpleNamespace:
         memGetInfo=lambda: (1 << 30, 1 << 31),
         getDeviceProperties=lambda device_id: {"name": b"A40", "major": 8, "minor": 6},
     )
-    cuda = SimpleNamespace(runtime=runtime, Device=lambda device_id: contextlib.nullcontext(),
-                           get_current_stream=lambda: SimpleNamespace(synchronize=lambda: None))
+    cuda = SimpleNamespace(runtime=runtime, Device=lambda device_id: contextlib.nullcontext())
     pool = SimpleNamespace(free_all_blocks=lambda: None)
-    return SimpleNamespace(cuda=cuda, eye=np.eye, float64=np.float64, linalg=np.linalg, get_default_memory_pool=lambda: pool)
+    return SimpleNamespace(cuda=cuda, get_default_memory_pool=lambda: pool)
 
 
-@pytest.mark.parametrize(("visible", "enumerated", "raises"), [("0,1", 2, False), ("0,1", 1, True)])
-def test_every_exposed_device_must_be_usable_when_the_budget_is_detected(
-    monkeypatch: pytest.MonkeyPatch, visible: str, enumerated: int, raises: bool
-) -> None:
+@pytest.mark.parametrize("enumerated", [1, 2])
+def test_the_cards_cuda_lists_are_used_and_a_missing_one_is_named(monkeypatch, capsys, enumerated: int) -> None:
     monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: _cupy_seeing(enumerated))
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", visible)
-    if raises:
-        with pytest.raises(RuntimeError, match="2 CUDA device\\(s\\) are exposed to this process but 1 are usable"):
-            compute_budget.detect_compute_budget()
-    else:
-        assert compute_budget.detect_compute_budget().device_ids == (0, 1)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "0,1")
+    assert compute_budget.detect_compute_budget().device_ids == tuple(range(enumerated))
+    assert ("1 of 2 graphics cards" in capsys.readouterr().err) == (enumerated == 1)
 
 
 def test_the_address_space_limit_caps_the_host_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
