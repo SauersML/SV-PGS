@@ -11,10 +11,6 @@ of its own that can be killed, so a crash, a hang and a dead process are results
 - ``r2``: of the score with the true genetic value in the 500, and ``ridge_r2`` that of ridge regression with its variance by
   restricted likelihood, worked out here from the same data. ``collapse`` is ``yes`` where the first is lower by more than
   ``CLEARLY`` and by more than a fifth.
-- ``left_out``: what a fit can know about itself without the truth, for quantitative traits. Half the training people times the log
-  of ridge's generalized cross-validation over the fit's, n |y - f|^2 / (n - tr df/dy)^2: positive where the fit predicts a person
-  it hasn't seen better than ridge does. A fit's f has df/dy = X V X' / s, V the posterior
-  covariance of its effects and s the noise, from its draws (``divergence``).
 - ``sweeps``: the passes over the records in the fit's solves; ``plans``: how often the search planned its prior; ``most_values``,
   ``most_passes``, ``most_lines``: the most evaluations of the evidence, of the objective and of its line integrals that one plan
   took. They say where a loop needs a bound.
@@ -49,7 +45,7 @@ CLEARLY = 0.02
 STOPPED = 10
 COUNTED = {"most_values": ("_evidence_once",), "most_passes": ("_data_objective", "_data_value"), "most_lines": ("_line_log_integrals",)}
 COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2",
-           "left_out", "modes", "seconds", "sweeps", "plans", *COUNTED, "again", "commit", "note")
+           "modes", "seconds", "sweeps", "plans", *COUNTED, "again", "commit", "note")
 
 
 @dataclass
@@ -218,24 +214,9 @@ def free(rows: int, covariates: np.ndarray) -> np.ndarray:
     return left[:, singular > 1e-10 * singular[0]]
 
 
-def cross_validation(residual: np.ndarray, divergence: float) -> float:
-    """The generalized cross-validation of a fit with this ``residual`` and this trace of df/dy."""
-    return residual.size * float(residual @ residual) / (residual.size - divergence) ** 2
-
-
-def divergence(scoring, noise: float, codes: np.ndarray, basis: np.ndarray) -> float:
-    """tr df/dy of a quantitative fit on its training people, whose ``codes`` [people, records] these are: given the prior and the noise it is the posterior variance of their
-    scores over the noise."""
-    law = scoring.posterior_draws
-    columns = codes / scoring.signed_scales
-    columns -= basis @ (basis.T @ columns)
-    members, draws = law.shape
-    return float(basis.shape[1] + np.square(columns @ (law.tile(0, members) - law.means(0, members)[:, None])).sum() / draws / noise)
-
-
-def ridge(data: Data, index: int) -> tuple[np.ndarray, float]:
-    """(score of the people scored, generalized cross-validation) of ridge regression on standardized dosages, the share of the
-    genetic variance where the restricted likelihood is highest."""
+def ridge(data: Data, index: int) -> np.ndarray:
+    """The score of the people scored by ridge regression on standardized dosages, the share of the genetic variance where the restricted
+    likelihood is highest."""
     rows = np.flatnonzero(data.training[:, index])
     scored = np.arange(data.people, data.people + SCORED)
     spread = data.dosage[rows].std(axis=0)
@@ -246,7 +227,7 @@ def ridge(data: Data, index: int) -> tuple[np.ndarray, float]:
     residual = outcome - basis @ (basis.T @ outcome)
     freedom = rows.size - basis.shape[1]
     if freedom <= 1 or residual @ residual <= 1e-20 * (outcome @ outcome) or not varying.any():
-        return np.zeros(SCORED), np.nan
+        return np.zeros(SCORED)
     train = standard[rows] - basis @ (basis.T @ standard[rows])
     values, vectors = np.linalg.eigh(train @ train.T)
     values, turned = np.maximum(values, 0.0), vectors.T @ residual
@@ -259,8 +240,7 @@ def ridge(data: Data, index: int) -> tuple[np.ndarray, float]:
     lowest = int(np.argmin([misfit(share) for share in grid]))
     share = float(minimize_scalar(misfit, bounds=(grid[max(lowest - 1, 0)], grid[min(lowest + 1, 59)]), method="bounded").x)
     total = share * values + 1.0 - share
-    effects = share * train.T @ (vectors @ (turned / total))
-    return standard[scored] @ effects, cross_validation(residual - train @ effects, float(np.sum(share * values / total)) + basis.shape[1])
+    return standard[scored] @ (share * train.T @ (vectors @ (turned / total)))
 
 
 def squared_correlation(score: np.ndarray, truth: np.ndarray) -> float:
@@ -276,19 +256,12 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
     scored = np.arange(data.people, data.people + SCORED)
     for index, trait_name in enumerate(model.model_names):
         own = model_subset(model, [trait_name])
-        reference, ridge_error = ridge(data, index)
-        row: dict[str, object] = {"ridge_r2": squared_correlation(reference, data.genetic[scored, index]),
+        row: dict[str, object] = {"ridge_r2": squared_correlation(ridge(data, index), data.genetic[scored, index]),
                                   "converged": "yes" if own.converged[0] else "no"}
         failed = bool(unscorable_codes(acceptance(own.certificate, own.refusals)))
         row |= {"outcome": "failed" if failed else "score", "note": " | ".join(own.refusals)[:300]}
-        training, scoring = np.flatnonzero(data.training[:, index]), own.scoring[0]
-        people = np.concatenate([training, scored])
-        genetic, linear = _scores([own], store, people, data.covariates[people], budget, None)
-        row |= {"r2": squared_correlation(genetic.means[training.size:, 0], data.genetic[scored, index]), "modes": int(own.certificate["mixture_components"][0])}
-        if data.kinds[index] == "quantitative" and np.isfinite(ridge_error) and not failed:
-            codes = np.asarray(store.read_codes(0, store.n_variants), dtype=np.float64)[scoring.store_rows][:, training].T
-            spent = divergence(scoring, float(own.noise_variance[0]), codes, free(training.size, data.covariates[training]))
-            row["left_out"] = 0.5 * training.size * np.log(ridge_error / cross_validation(data.targets[training, index] - linear[: training.size, 0], spent))
+        genetic, _linear = _scores([own], store, scored, data.covariates[scored], budget, None)
+        row |= {"r2": squared_correlation(genetic.means[:, 0], data.genetic[scored, index]), "modes": int(own.certificate["mixture_components"][0])}
         row["collapse"] = "yes" if row["ridge_r2"] - row["r2"] > max(CLEARLY, 0.2 * row["ridge_r2"]) else "no"
         rows.append(row)
     return rows
