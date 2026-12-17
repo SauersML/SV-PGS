@@ -115,12 +115,13 @@ def main() -> None:
         for columns in args.columns:
             left, right = rng.standard_normal((people, columns)), rng.standard_normal((records, columns))
             expected = forms["bytes"](left, right)[:2]
-            for name in (*forms, *reversed(forms)):
+            for turn, name in enumerate((*forms, *forms, *reversed(forms))):
                 *products, taken = forms[name](left, right)
                 apart = max(np.abs(one - other).max() / np.abs(other).max() for one, other in zip(products, expected))
                 if apart > 1e-9:
                     raise SystemExit(f"{name}, {columns} columns: the products are off by {apart:.1e} of their largest")
-                print("\t".join([name, str(columns), *(f"{seconds * million:.1f}" for seconds in (sum(taken), *taken))]), flush=True)
+                if turn >= len(forms):  # the first round compiles
+                    print("\t".join([name, str(columns), *(f"{seconds * million:.1f}" for seconds in (sum(taken), *taken))]), flush=True)
 
 
 if __name__ == "__main__":
