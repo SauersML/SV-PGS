@@ -333,8 +333,11 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     try:
         fitted = fit(request)
         save_model(target, fitted)
+        failed = fitted.failed
+        # Its arrays are maps of files in the folder that goes next.
+        del fitted
     except BaseException:
         log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
         raise
     remove_tree(work_dir)
-    return fitted.failed
+    return failed

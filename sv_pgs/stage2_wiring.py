@@ -675,16 +675,19 @@ def _fit_group(
 
     def fit_one(column: int, seat: DualTileSource) -> None:
         model = genetic[column]
-        # What a fit that ran out of memory held can be in cycles.
-        gc.collect()
         try:
-            results[model] = fitted(column, seat)
+            fit = fitted(column, seat)
         except _NO_FIT as error:
             reason = f"its fit {'ran out of memory' if isinstance(error, MemoryError) else 'had no certified start'}: {error}"
             log(f"stage2 wiring: model {int(models[model])}: {reason}")
-            results[model] = _failed_model(trait_type, covariates.shape[1], draw_count, reason)
+            fit = _failed_model(trait_type, covariates.shape[1], draw_count, reason)
         if kept:
-            _keep(kept[model], results[model])
+            # Beside those still fitted a finished model holds no memory: it is read from its unit.
+            _keep(kept[model], fit)
+            fit = load_fit(kept[model].place)
+        results[model] = fit
+        # What the fit held can be in cycles.
+        gc.collect()
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search at a time")
     side_by_side(source, missing, seats, fit_one)
