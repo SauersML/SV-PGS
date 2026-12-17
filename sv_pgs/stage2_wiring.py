@@ -54,9 +54,10 @@ from sv_pgs.imputation_reliability import checked_log_reliability, standardized_
 from sv_pgs.annotation_design import (
     LOG_SCALE_ANNOTATIONS, annotation_design, frequency_annotation, smooth_shift_record,
 )
+from sv_pgs.packed_genotypes import PIECE
 from sv_pgs.phase_timer import timing
 from sv_pgs.piece_sweeps import table_bytes
-from sv_pgs.product_statistics import BLOCK_RECORDS, compute_product_statistics
+from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture_ep import Cavity, MixtureHyperparameters, ScaleMixturePrior, extended_lattice, halved_lattice, lattice_check, over_more_records, scale_mixture_prior
 from sv_pgs.shared_covariates import shared_covariates
@@ -377,7 +378,7 @@ def stage2_source(
 
 
 def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
-    """The read that fills the devices' resident genotype codes, made before the fit's first pass and on every device at
+    """The read that brings the genotypes to the devices, made before the fit's first pass and on every device at
     once where Stage 2 is sharded (``ShardedDualSource.fill``; ``StoreGenotypeBlockSource.fill``). Nothing is read on
     the host, which holds none."""
     started = time.perf_counter()
@@ -393,13 +394,13 @@ model's facts hold the package's source instead (``fit_model.fit_identity``)."""
 
 def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array, covariates: int, binary: bool, on_host: bool) -> None:
     """MemoryError, before the fit begins, where the host can't hold what one model's fit of all the candidates takes at the least: the
-    genotypes, the fit's state and, ``on_host``, the likelihood's arrays and the correlations within pieces of records, else the two blocks being uploaded."""
+    genotypes, the fit's state and, ``on_host``, the likelihood's arrays and the correlations within pieces of records, else the two pieces on their way to a card."""
     broker = current_broker()
     if broker is None:
         return
     people, records, free = columns.shape[0], candidates.shape[0], broker.reclaimable(HOST)
-    working = likelihood_bytes(people, records, 0 if binary else covariates) + table_bytes(records) if on_host else 2 * people * min(records, BLOCK_RECORDS)
-    beside = state_bytes(people, records, covariates) + working
+    working = likelihood_bytes(people, records, 0 if binary else covariates) + table_bytes(records) if on_host else 2 * 2 * people * min(records, PIECE)
+    beside = state_bytes(people, records, covariates) + working  # a person of a piece takes less than 2 bytes
     # Some records at a time are read as bytes, also those that say how small all become.
     needed = beside + read_together(store, records) * store.n_samples
     if needed <= free:
@@ -408,28 +409,29 @@ def _require_memory(store: DosageStore, candidates: I64Array, columns: I64Array,
         raise MemoryError(f"{people:,} people and {records:,} records need {needed / 1e9:.3f} GB of memory, and {free / 1e9:.3f} GB are free")
 
 
-def _share(budget: ComputeBudget, codes: TrainingCodes, members: int) -> int:
+def _share(budget: ComputeBudget, codes: TrainingCodes, records: int) -> int:
     """The bytes for the block source's workspace, and for the fit's dense per-block jobs, which are live together: half each of what the
-    genotypes and the correlations within pieces of the ``members`` leave. Those are in the host's memory; a card's own copies give way to what a fit needs there."""
-    return (budget.working_bytes - (codes.nbytes + table_bytes(members) if budget.device_kind == "cpu" else 0)) // 2
+    genotypes and the correlations within pieces of ``records`` of them leave. Those are in the host's memory; a card's own copies give way to what a fit needs there."""
+    return (budget.working_bytes - (codes.nbytes + table_bytes(records) if budget.device_kind == "cpu" else 0)) // 2
 
 
 def _stage0(
     store: DosageStore, codes: TrainingCodes, covariates: F64Array, targets: F64Array, counted: BoolArray, place: Path, store_key: str, seed: int,
+    budget: ComputeBudget, workspace_bytes: int,
 ) -> Unit:
     """The Stage 0 unit at ``place`` of the group's people who are ``counted`` (``_fit_group``), made (``product_statistics``) where there is none of these
     inputs. Its facts are the store's content, the candidate records, the group's rows and who of them counts, their covariates and targets in their order, the
-    host's threads, since the products' last digits go by them, the random columns' ``seed`` and Stage 0's version."""
+    host's threads, since the products' last digits go by them, or 0 for a card's products, the random columns' ``seed`` and Stage 0's version."""
     unit = Unit(place, facts({
         "store": store_key, "candidates": codes.candidates, "training": codes.columns, "counted": counted, "covariates": covariates[counted], "targets": targets[counted],
-        "threads": numba.get_num_threads(), "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
+        "threads": numba.get_num_threads() if budget.device_kind == "cpu" else 0, "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
     }))
     if unit.record() is not None:
         log(f"stage2 wiring: Stage 0 reused from its restart unit {place.name}")
         return unit
     log(f"stage2 wiring: making Stage 0 of {int(np.count_nonzero(counted)):,} people in {place.name}: {unit.changed()}")
     with unit.make() as folder:
-        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, folder / "ld", seed, counted))
+        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, folder / "ld", seed, budget, workspace_bytes, counted))
     return unit
 
 
@@ -583,6 +585,7 @@ def _fit_group(
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
     codes = TrainingCodes(store, candidates, training_columns)
+    workspace_bytes = _share(budget, codes, codes.records)
     # A Stage 0 for each different set of people and covariates, with the targets of all its models.
     kinds: dict[tuple[bytes, bytes], list[int]] = {}
     for column, model in enumerate(genetic):
@@ -590,13 +593,13 @@ def _fit_group(
     # Which records the group has, with their means, scales and copies: a matter of its people alone.
     group_stage0 = _stage0(
         store, codes, np.ones((training.shape[0], 1)), np.zeros((training.shape[0], 0)), np.ones(training.shape[0], dtype=bool), units / "stage0", store_key,
-        _seed(seed, _STAGE0_KEY),
+        _seed(seed, _STAGE0_KEY), budget, workspace_bytes,
     )
     kind_of = {column: (kind, columns.index(column)) for kind, columns in enumerate(kinds.values()) for column in columns}
     own_stage0 = [
         _stage0(
             store, codes, adjusted[genetic[columns[0]]].own, store_targets[:, columns], training[:, genetic[columns[0]]],
-            units / f"stage0-{int(models[genetic[columns[0]]])}", store_key, _seed(seed, _STAGE0_KEY),
+            units / f"stage0-{int(models[genetic[columns[0]]])}", store_key, _seed(seed, _STAGE0_KEY), budget, workspace_bytes,
         )
         for columns in kinds.values()
     ]
@@ -838,9 +841,9 @@ def fit_models(
     ``restart``/model<first> and goes once its models are kept."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
         raise ValueError(f"unknown trait types in {list(trait_types)}")
-    # Stage 0 runs on the processors; Stage 2's reads are sharded over the devices by LD block (``stage2_source``).
+    # Stage 0 runs on the first device; Stage 2's reads are sharded over all of them by LD block (``stage2_source``).
     stage2_devices = f"CUDA devices {', '.join(str(device) for device in budget.device_ids)}" if budget.device_kind == "cuda" else "the CPU"
-    log(f"stage2 wiring: Stage 0 runs on the CPU, Stage 2's reads run on {stage2_devices}")
+    log(f"stage2 wiring: Stage 0 runs on {'the first of ' if len(budget.device_ids) > 1 else ''}{stage2_devices}, Stage 2's reads run on {stage2_devices}")
     if THREADS_STARTED_TOO_EARLY and budget.device_kind != "cuda":
         log("this fit may be many times slower beside other programs: Numba's threads were running before sv_pgs was imported, and compute "
             "while they wait for each other. Restart the session and import sv_pgs before anything runs on Numba's threads")

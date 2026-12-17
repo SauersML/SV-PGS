@@ -358,6 +358,17 @@ def _settle(which, turns, begins, ends, models, laws, held):
                 held[models[k], quantity, j] = laws[k, quantity, j]
 
 
+@compiled(nogil=True)
+def _look_up(values, covariates, person, place, shared, owns, counts):
+    """``values`` [column]: the person's value of the covariate that each column has at ``place``, 0 where it has none. Only this goes by which columns are
+    moved together: what is calculated with them is one loop for all, so a column's last digits don't depend on the others."""
+    if shared[place] >= 0:
+        values[:] = covariates[person, shared[place]]
+    else:
+        for k in range(values.shape[0]):
+            values[k] = covariates[person, owns[k, place]] if place < counts[k] else 0.0
+
+
 @compiled(parallel=True, nogil=True, fastmath={"contract"})
 def _move(image, carried, weights, covariates, shared, owns, counts, factors, across, parts, curvature, sums):
     """carried -= W (image - C a) with a = F F' C'W image, and per column d'X'W X d without the covariates' part (``curvature``) and the new column ``sums``.
@@ -366,20 +377,15 @@ def _move(image, carried, weights, covariates, shared, owns, counts, factors, ac
     samples, columns = image.shape
     count = owns.shape[1]
     for task in numba.prange(parts.shape[0]):
-        first, part, scaled = np.int64(task) * _SAMPLES, across[task], np.empty(columns)
+        first, part, scaled, values = np.int64(task) * _SAMPLES, across[task], np.empty(columns), np.empty(columns)
         part[:] = 0.0
         for i in range(first, min(first + _SAMPLES, samples)):
             for k in range(columns):
                 scaled[k] = weights[i, k] * image[i, k]
             for c in range(count):
-                if shared[c] >= 0:
-                    value = covariates[i, shared[c]]
-                    for k in range(columns):
-                        part[c, k] += value * scaled[k]
-                else:
-                    for k in range(columns):
-                        if c < counts[k]:
-                            part[c, k] += covariates[i, owns[k, c]] * scaled[k]
+                _look_up(values, covariates, i, c, shared, owns, counts)
+                for k in range(columns):
+                    part[c, k] += values[k] * scaled[k]
     steps = np.zeros((count, columns))
     for k in range(columns):
         for direction in range(counts[k]):
@@ -392,21 +398,16 @@ def _move(image, carried, weights, covariates, shared, owns, counts, factors, ac
             for c in range(counts[k]):
                 steps[c, k] += factors[k, c, direction] * along
     for task in numba.prange(parts.shape[0]):
-        first, part, line = np.int64(task) * _SAMPLES, parts[task], np.empty(columns)
+        first, part, line, values = np.int64(task) * _SAMPLES, parts[task], np.empty(columns), np.empty(columns)
         part[:] = 0.0
         for i in range(first, min(first + _SAMPLES, samples)):
             for k in range(columns):
                 line[k] = image[i, k]
                 image[i, k] = 0.0
             for c in range(count):
-                if shared[c] >= 0:
-                    value = covariates[i, shared[c]]
-                    for k in range(columns):
-                        line[k] -= value * steps[c, k]
-                else:
-                    for k in range(columns):
-                        if c < counts[k]:
-                            line[k] -= covariates[i, owns[k, c]] * steps[c, k]
+                _look_up(values, covariates, i, c, shared, owns, counts)
+                for k in range(columns):
+                    line[k] -= values[k] * steps[c, k]
             for k in range(columns):
                 step = weights[i, k] * line[k]
                 carried[i, k] -= step

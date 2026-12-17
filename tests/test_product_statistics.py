@@ -16,7 +16,7 @@ from tests.budgets import cpu_budget
 from tests.stage0_support import bubble_groups, mosaic_codes
 from tests.stores import write_store
 
-SAMPLES, TRAINING = 500, 400
+SAMPLES, TRAINING, WORKSPACE = 500, 400, 1 << 28
 
 
 def _problem(root: Path, seed: int):
@@ -39,7 +39,7 @@ def _problem(root: Path, seed: int):
 def test_products_give_the_statistics_of_the_grams(tmp_path: Path) -> None:
     store, training, covariates, targets = _problem(tmp_path / "store", 5)
     rows = np.arange(store.n_variants)
-    found = compute_product_statistics(store, TrainingCodes(store, rows, training), covariates, targets, tmp_path / "products", 1)
+    found = compute_product_statistics(store, TrainingCodes(store, rows, training), covariates, targets, tmp_path / "products", 1, cpu_budget(), WORKSPACE)
     # one block a chromosome in both, so that both look for copies among the same records
     expected = compute_genotype_statistics(DosageStoreTileSource(store, rows), training, covariates, targets, cpu_budget(), 320, tmp_path / "grams")
     assert found.ld.block_count == expected.ld.block_count == 3
@@ -75,8 +75,8 @@ def test_the_statistics_of_some_of_the_people_are_those_they_have_alone(tmp_path
     store, training, covariates, targets = _problem(tmp_path / "store", 5)
     rows, counted = np.arange(store.n_variants), np.random.default_rng(8).random(TRAINING) < 0.6
     covariates[~counted], targets[~counted] = np.nan, np.nan  # nobody else's are read
-    found = compute_product_statistics(store, TrainingCodes(store, rows, training), covariates, targets, tmp_path / "among", 1, counted)
-    alone = compute_product_statistics(store, TrainingCodes(store, rows, training[counted]), covariates[counted], targets[counted], tmp_path / "alone", 1)
+    found = compute_product_statistics(store, TrainingCodes(store, rows, training), covariates, targets, tmp_path / "among", 1, cpu_budget(), WORKSPACE, counted)
+    alone = compute_product_statistics(store, TrainingCodes(store, rows, training[counted]), covariates[counted], targets[counted], tmp_path / "alone", 1, cpu_budget(), WORKSPACE)
     assert found.sample_count == alone.sample_count == np.count_nonzero(counted)
     for name in ("active_rows", "means", "scales", "block_of_reduced"):
         np.testing.assert_array_equal(getattr(found, name), getattr(alone, name))
@@ -101,7 +101,7 @@ def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path: Pa
     year = rng.integers(1930, 2000, TRAINING).astype(np.float64)
     covariates, targets = np.column_stack([np.ones(TRAINING), group, year, year**2]), rng.standard_normal((TRAINING, 2))
     store, training = DosageStore.open(tmp_path / "store"), np.arange(TRAINING)
-    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(60), training), covariates, targets, tmp_path / "ld", 1)
+    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(60), training), covariates, targets, tmp_path / "ld", 1, cpu_budget(), WORKSPACE)
     np.testing.assert_array_equal(statistics.active_rows, np.setdiff1d(np.flatnonzero(np.ptp(codes, axis=1)), [30, 32]))
     assert statistics.covariate_rank == 4 and statistics.ld.ld_diagonal().min() > 1e-4
     store.close()
@@ -110,9 +110,9 @@ def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path: Pa
 def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store, training, covariates, targets = _problem(tmp_path / "store", 7)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
-    whole = compute_product_statistics(store, codes, covariates, targets, tmp_path / "whole", 1)
+    whole = compute_product_statistics(store, codes, covariates, targets, tmp_path / "whole", 1, cpu_budget(), WORKSPACE)
     monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", 32)
-    cut = compute_product_statistics(store, codes, covariates, targets, tmp_path / "cut", 1)
+    cut = compute_product_statistics(store, codes, covariates, targets, tmp_path / "cut", 1, cpu_budget(), WORKSPACE)
     assert cut.ld.block_count == 1 + 10 + 6 and max(cut.ld.block_width(index) for index in range(17)) <= 32
     assert [index for index in range(17) if cut.ld.starts_chromosome(index)] == [0, 1, 11]
     for name in ("active_rows", "means", "scales"):
@@ -133,7 +133,8 @@ def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: 
 def test_the_same_seed_gives_the_same_statistics(tmp_path: Path) -> None:
     store, training, covariates, targets = _problem(tmp_path / "store", 6)
     first, second = (
-        compute_product_statistics(store, TrainingCodes(store, np.arange(7, store.n_variants, 2), training), covariates, targets, tmp_path / name, 3)
+        compute_product_statistics(
+            store, TrainingCodes(store, np.arange(7, store.n_variants, 2), training), covariates, targets, tmp_path / name, 3, cpu_budget(), WORKSPACE)
         for name in ("once", "again")
     )
     for index in range(first.ld.block_count):

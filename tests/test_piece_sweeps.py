@@ -301,10 +301,44 @@ def test_models_with_their_own_covariates_and_classes_sweep_side_by_side_as_they
             residuals, totals = swept(sweeps, problem, chosen)
         return [(residuals[row], totals[row], sweeps.moments(slice(row, row + 1))) for row in range(len(chosen))]
 
-    for model, found in enumerate(swept_twice([0, 1, 2])):
+    beside = [0, 1, 2, 2, 0, 1, 1, 0, 2]  # more than the lanes of one instruction, and some that are left over
+    for model, found in zip(beside, swept_twice(beside), strict=True):
         assert_same(found, swept_twice([model])[0])
         design = problem["masks"][model][:, None] * covariates[:, columns[model]]
         assert np.max(np.abs(design.T @ found[0])) < 1e-8 * np.linalg.norm(design)
+
+
+def test_a_model_s_step_has_the_same_bits_whichever_models_and_covariates_are_moved_with_it() -> None:
+    """So also where only some models of a sweep take back a part of their steps, and where all that are moved happen to have the same covariates."""
+    generator, samples, models = np.random.default_rng(12), 2_500, 11
+    covariates = np.column_stack([np.ones(samples), generator.standard_normal((samples, 5))])
+    chosen = [np.arange(4)] * 3 + [np.sort(generator.choice(6, size, replace=False)) for size in (1, 2, 3, 4, 5, 6, 4, 2)]
+    image, carried = generator.standard_normal((2, samples, models))
+    weights = generator.random((samples, models)) * (generator.random((samples, models)) < 0.8)
+    owns, counts, factors = np.full((models, 6), -1), np.array([own.size for own in chosen]), np.zeros((models, 6, 6))
+    for model, own in enumerate(chosen):
+        owns[model, : own.size] = own
+        factors[model, : own.size, : own.size] = np.linalg.cholesky(np.linalg.inv(covariates[:, own].T @ (weights[:, [model]] * covariates[:, own])))
+
+    def moved(which):
+        own, tasks = owns[which], -(-samples // piece_sweeps._SAMPLES)
+        shared, left = np.where((own == own[0]).all(axis=0), own[0], -1), np.ascontiguousarray(carried[:, which])
+        curvature, sums = np.empty((2, len(which)))
+        piece_sweeps._move(
+            np.ascontiguousarray(image[:, which]), left, np.ascontiguousarray(weights[:, which]), covariates, shared, own, counts[which], factors[which],
+            np.empty((tasks, 6, len(which))), np.empty((tasks, 2, len(which))), curvature, sums,
+        )
+        return left, curvature, sums
+
+    together = moved(list(range(models)))
+    for which in ([0, 1, 2], [1, 4, 9], [8, 3, 10, 0, 5], *([model] for model in range(models))):
+        for found, expected in zip(moved(which), together, strict=True):
+            np.testing.assert_array_equal(found, expected[..., which])
+    for model, own in enumerate(chosen):
+        weight, design = weights[:, model], covariates[:, own]
+        line = image[:, model] - design @ np.linalg.solve(design.T @ (weight[:, None] * design), design.T @ (weight * image[:, model]))
+        np.testing.assert_allclose(together[0][:, model], carried[:, model] - weight * line, atol=1e-10)
+        assert together[1][model] == pytest.approx(weight @ line**2) and together[2][model] == pytest.approx(together[0][:, model].sum(), abs=1e-9)
 
 
 def assert_same(found, expected) -> None:
