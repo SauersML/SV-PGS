@@ -9,7 +9,7 @@ zeros and ones as numbers, whose score 5,000 further people turn into a risk; ``
 that is told the true variance, which no fit here is.
 
 One row per fit is added to ``--out``, in the columns of ``results/README.md`` and a few more; a fit's method has its commit in its name.
-``r2`` is that of the true genetic value and ``slope`` the calibration slope of the log odds, both in the test people. ``learned_variance`` is the posterior mean of the sum of squared
+``r2`` is that of the true genetic value and ``slope`` the slope of the log odds on the genetic score with the covariate beside it, both in the test people. ``learned_variance`` is the posterior mean of the sum of squared
 effects per standardized genotype: about 1 is right for ``binary``; ``quantitative`` has it in units of the zeros and ones. ``note`` is
 what the package says about a fit that it could not confirm on a finer grid of variances. The commit's package and the test helpers
 that write its store are unpacked into a temporary folder; the installed packages are this checkout's.
@@ -83,11 +83,14 @@ def fit(task: tuple[str, float, int, int, Path | None]) -> dict[str, object]:
     method, share, seed, limit, logs = task
     from sv_pgs import fit_model
     from sv_pgs.artifact import predict
+    from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.held_out_comparison import auc_components, logistic_recalibration_coefficients
-    from tests.test_dosage_store import _write_store
-    from tests.test_full_data_fit import _budget
+    try:
+        from tests.stores import write_store
+    except ImportError:  # commits before f0ed1fd7
+        from tests.test_dosage_store import _write_store as write_store
 
     if Path(fit_model.__file__).resolve().parents[1] != Path(__file__).resolve().parents[1]:
         raise RuntimeError(f"would fit with the package at {fit_model.__file__}")
@@ -113,16 +116,17 @@ def fit(task: tuple[str, float, int, int, Path | None]) -> dict[str, object]:
         else:
             with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch, contextlib.redirect_stderr(log):
                 root = Path(scratch)
-                _write_store(root / "store", [{"chr22": 1000 * counts.T.astype(np.int64)}])
+                write_store(root / "store", [{"chr22": 1000 * counts.T.astype(np.int64)}])
                 store = DosageStore.open(root / "store")
                 (root / "work").mkdir()
+                budget = ComputeBudget("cpu", (), (), (), (), 1 << 31, 2)
                 model = fit_model.fit(fit_model.FitRequest(
                     store=store, store_columns=people, covariates=covariate[:, None], covariate_names=("covariate",), covariate_columns=np.ones((1, 1), bool),
                     targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),
                     trait_types=(TraitType.BINARY if method == "binary" else TraitType.QUANTITATIVE,), research_ids=tuple(f"p{person}" for person in people),
-                    log_variance_offset=None, budget=_budget(), work_dir=root / "work", seed=3,
+                    log_variance_offset=None, budget=budget, work_dir=root / "work", seed=3,
                 ))
-                predicted = predict(model, store, people, covariate[:, None], _budget())
+                predicted = predict(model, store, people, covariate[:, None], budget)
                 draws = model.scoring[0].posterior_draws
                 row["learned_variance"] = float(np.mean(np.sum(np.square(np.asarray(draws.tile(0, draws.shape[0]))), axis=0)))
             row["converged"] = "failed" if " FAILED: " in log.getvalue() else "no" if "DID NOT CONVERGE" in log.getvalue() else "yes"
@@ -139,13 +143,15 @@ def fit(task: tuple[str, float, int, int, Path | None]) -> dict[str, object]:
         if logs and method != "ridge":
             (logs / f"{method}_{share:.0%}_{seed}.log").write_text(log.getvalue())
     chance = np.clip(chance, 1e-12, 1 - 1e-12)
+    beside = np.column_stack([np.ones(test.sum()), covariate[test], score[test]])
+    size = np.linalg.lstsq(beside, logit(chance[test]))[0][2]  # of the score in the predicted log odds
 
     def log_loss(probability: np.ndarray) -> float:
         return float(-np.mean(np.where(outcome[test] > 0.5, np.log(probability[test]), np.log1p(-probability[test]))))
 
     return row | {
         "r2": np.corrcoef(score[test], genetic[test])[0, 1] ** 2 if np.ptp(score[test]) > 0 else 0.0, "auc": auc_components(outcome[test], chance[test]).auc,
-        "slope": logistic_recalibration_coefficients(logit(chance[test]), outcome[test])[1] if np.ptp(chance[test]) > 1e-9 else "", "excess_log_loss": log_loss(chance) - log_loss(expit(odds)),
+        "slope": ridge(beside, outcome[test], np.zeros(3))[2] / size if np.ptp(score[test]) > 0 and size != 0 else "", "excess_log_loss": log_loss(chance) - log_loss(expit(odds)),
         "seconds": time.perf_counter() - start, "peak_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1e9 if sys.platform == "darwin" else 1e6),
     }
 
