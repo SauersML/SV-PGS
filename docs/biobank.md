@@ -67,8 +67,17 @@ All are for GRCh38, with `chr` before the chromosome's number.
 ## Diseases and measured traits
 
 `diseases` and `traits` name definitions in [`all_of_us/phenotypes.py`](../all_of_us/phenotypes.py): which codes, drugs and
-readings make a case, a control or a value. A disease that isn't there has to be added there. They are read from tables in the
-OMOP common data model.
+readings make a case, a control or a value. They are read from tables in the OMOP common data model.
+
+A disease that isn't there is an entry of its own in `diseases`:
+
+```json
+{"name": "tension_headache", "snomed_codes": ["398057008"], "sex": "female"}
+```
+
+`sex` is only for a disease that one sex has. The name takes lower-case letters, digits and `_`, and it can't be one that a disease or
+a measured trait already has. A person with one of the codes, or a more special one, on two dates is a case. A code that the
+database's `concept` table lacks stops the run, which then names it.
 
 ## Choices
 

@@ -104,9 +104,10 @@ def _table(connection: Any, name: str, columns: Sequence[Any]) -> None:
 
 
 def write_records(
-    path: Path, ids: np.ndarray, female: np.ndarray, age: np.ndarray, diseases: Mapping[str, np.ndarray], levels: Mapping[str, np.ndarray], rng: np.random.Generator,
+    path: Path, ids: np.ndarray, female: np.ndarray, age: np.ndarray, diseases: Sequence[tuple[phenotypes.DiseaseDefinition, np.ndarray]],
+    levels: Mapping[str, np.ndarray], rng: np.random.Generator,
 ) -> None:
-    """The records in the DuckDB file at ``path``: ``diseases`` says for each definition who has it, ``levels`` everybody's level of each
+    """The records in the DuckDB file at ``path``: ``diseases`` has each definition and who has it, ``levels`` everybody's level of each
     measured trait. ``ids`` are whole numbers."""
     import duckdb
 
@@ -134,8 +135,7 @@ def write_records(
     lone = np.flatnonzero(sparse)
     events["condition"].append((ids[lone], np.full(lone.size, visit), start[lone] + 30))
 
-    for name, case in diseases.items():
-        rule = phenotypes.disease_named(name)
+    for rule, case in diseases:
         cases, others = np.flatnonzero(case), np.flatnonzero(~case)
         onset = 366 + np.floor(rng.random(count) * np.maximum(length - 1_200, 1)).astype(np.int64)
         drug = rule.case_medication

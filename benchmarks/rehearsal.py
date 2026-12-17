@@ -8,7 +8,7 @@ parents and children among them. ``study`` gives them imputed dosages (``bcf``),
 (``made_up_records``) and diseases, and fills ``launcher/workspace/run_config.template.json``. PUBLIC gets the public files that the
 config names. ``watch`` runs any command and writes ``steps.tsv``: each step's seconds, peak memory and disk, and how it ended. With
 ``--database`` it first starts the stand-in for BigQuery, which the phenotypes step asks. No file of a real study is read. A disease
-has the name and the codes of one that exists, because only those reach the pipeline's queries; who has it, and why, is made up."""
+that the package defines keeps its name and codes; those beyond are entries of the config. Who has a disease, and why, is made up."""
 
 from __future__ import annotations
 
@@ -83,6 +83,17 @@ def disease_table(names: list[str], level: float, rng: np.random.Generator) -> l
          "causal": float(np.exp(rng.uniform(*np.log(CAUSAL_SHARE)))), "sv_variance": float(rng.choice(SV_VARIANCE))}
         for name, share, measured in [*zip(names, shares, [False] * len(names)), *((name, 0.0, True) for name in MEASURED)]
     ]
+
+
+def disease_entries(count: int, rng: np.random.Generator) -> list[str | dict[str, object]]:
+    """The config's ``diseases``: ``count`` of those that the package defines or, beyond them, made-up ones of two codes each, every
+    fourth of one sex only."""
+    known = [definition.canonical_name for definition in phenotypes.DISEASE_DEFINITIONS]
+    chosen = [known[index] for index in np.sort(rng.permutation(len(known))[:count])]
+    return [*chosen, *(
+        {"name": f"made_up_disease_{number:02d}", "snomed_codes": [f"99900{number:04d}{turn}" for turn in range(2)], **({"sex": ("female", "male")[number // 4 % 2]} if number % 4 == 0 else {})}
+        for number in range(1, count - len(chosen) + 1)
+    )]
 
 
 def alleles(chromosome: Chromosome, rows: np.ndarray, rng: np.random.Generator) -> tuple[list[tuple[str, str]], np.ndarray]:
@@ -220,11 +231,9 @@ def write_study(given: argparse.Namespace) -> None:
         if kin == 0.5:
             table["sex"][second], table["age"][second] = table["sex"][first], table["age"][first]
 
-    definitions = [definition.canonical_name for definition in phenotypes.DISEASE_DEFINITIONS]
-    if given.diseases > len(definitions):
-        raise SystemExit(f"the package defines {len(definitions)} diseases, not {given.diseases}")
-    diseases = definitions if given.diseases == len(definitions) else sorted(rng.choice(definitions, given.diseases, replace=False).tolist(), key=definitions.index)
-    traits = disease_table(diseases, min(1.0, STANDS_FOR / people * sum(MEGABASES[name] for name in given.chromosomes) / GENOME), rng)
+    entries = disease_entries(given.diseases, rng)
+    definitions = {definition.canonical_name: definition for definition in map(phenotypes.disease_of, entries)}
+    traits = disease_table(list(definitions), min(1.0, STANDS_FOR / people * sum(MEGABASES[name] for name in given.chromosomes) / GENOME), rng)
     rows, genetic, causal, counts = chosen_records(parts, given.records, given.seed), np.zeros((people, len(traits))), [0] * len(traits), {}
     cut = np.concatenate([[0], np.cumsum([round(share * people) for share in HALVES.values()])])
     batches = [
@@ -266,13 +275,13 @@ def write_study(given: argparse.Namespace) -> None:
         if trait["cases"] is None:
             levels[name] = (liability - liability.mean()) / liability.std()
             continue
-        sex = phenotypes.disease_named(name).required_sex
+        sex = definitions[name].required_sex
         able = np.ones(people, dtype=bool) if sex is None else female == (sex == "female")
         cases[name] = able & (liability > np.quantile(liability[able], 1 - float(trait["cases"])))
         trait["n_cases"] = int(cases[name].sum())
     np.savez(root / "truth.npz", research_ids=ids.astype(str), **values)
     (root / "traits.json").write_text(json.dumps(traits, indent=1))
-    made_up_records.write_records(root / "omop.duckdb", ids, female, age, cases, levels, rng)
+    made_up_records.write_records(root / "omop.duckdb", ids, female, age, [(definitions[name], case) for name, case in cases.items()], levels, rng)
     say("health records")
 
     (root / "crosswalk.tsv").write_text("research_id\tsequencing_id\n" + "".join(f"{person}\t{name}\n" for person, name in zip(ids, names)))
@@ -283,12 +292,12 @@ def write_study(given: argparse.Namespace) -> None:
     (root / "ancestry.tsv").write_text("research_id\tancestry_pred\tpca_features\n" + "".join(
         f"{ids[row]}\t{labels[row]}\t{json.dumps(components[row].round(5).tolist())}\n" for row in labelled))
     (root / "relatedness.tsv").write_text("i.s\tj.s\tkin\n" + "".join(f"{ids[first]}\t{ids[second]}\t{kin}\n" for (first, second), kin in zip(pairs, kinship)))
-    write_config(given, root, [str(trait["name"]) for trait in traits if trait["cases"] is not None])
+    write_config(given, root, entries)
     (root / "study.json").write_text(json.dumps({"people": people, "seed": given.seed, "pairs": len(pairs), "chromosomes": counts}, indent=1))
     say(json.dumps(counts), f"{sum(path.stat().st_size for path in root.rglob('*') if path.is_file()) / 1e9:.1f} GB")
 
 
-def write_config(given: argparse.Namespace, root: Path, diseases: list[str]) -> None:
+def write_config(given: argparse.Namespace, root: Path, diseases: list[str | dict[str, object]]) -> None:
     """The run config: the template with the paths in place of its placeholders, and the study's own choices."""
     public = given.public.resolve()
     maps = fetch(public, ["maps"])["maps"]
@@ -381,7 +390,7 @@ def main() -> int:
     study.add_argument("--people", type=int, default=10_000)
     study.add_argument("--records", type=int, default=100_000)
     study.add_argument("--chromosomes", nargs="+", choices=MEGABASES, default=["chr21", "chr22"])
-    study.add_argument("--diseases", type=int, default=len(phenotypes.DISEASE_DEFINITIONS))
+    study.add_argument("--diseases", type=int, default=100)
     study.add_argument("--batches", type=int, default=BATCHES, help="files of each half and chromosome")
     study.add_argument("--unlabelled", type=int, default=0, help="people without a predicted ancestry")
     study.add_argument("--fit-memory-gb", type=float, default=64.0)
