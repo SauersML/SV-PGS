@@ -1829,13 +1829,20 @@ class _FullDataMeanField:
 
         own = ratio(self.projected_targets[model] - state.residual, state.mean)
 
+        asked: tuple[F64Array, float] | None = None
+
         def coupling(means: F64Array | None) -> float:
+            """One product, and none where ``means`` are those asked about last, to half of double precision of their move."""
+            nonlocal asked
             if means is None:
                 return own
-            self.gaussian.count.note(1, "coupling")
-            self.passes += 1
-            self.model_passes[model] += 1
-            return ratio(self._image((means - state.mean)[:, None], model, metric), means - state.mean)
+            move = means - state.mean
+            if asked is None or not np.linalg.norm(means - asked[0]) <= np.sqrt(_EPSILON) * np.linalg.norm(move):
+                self.gaussian.count.note(1, "coupling")
+                self.passes += 1
+                self.model_passes[model] += 1
+                asked = means, ratio(self._image(move[:, None], model, metric), move)
+            return asked[1]
 
         def restore() -> None:
             # The outer loop restores its accepted point before every trial, including after a trial which returned
@@ -1849,7 +1856,7 @@ class _FullDataMeanField:
         held_value = float(self.elbo[model]) - offset
 
         def rise(other: MixtureHyperparameters) -> float:
-            """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: one product, no solve.
+            """How far E is expected to stand at ``other`` above this fixed point, its noise and a binary model's sites held: ``coupling``'s product, no solve.
 
             With the cavities held every effect moves alone, its mean by D_j, and sum_j log Z_j by F. The data see the moves together: with O the part
             of Xp'Xp / sigma^2 off its diagonal and o = D'OD, E at the moved laws stands F - o / 2 higher. Where o > 0 the effects give way: of
@@ -1857,11 +1864,7 @@ class _FullDataMeanField:
             with np.errstate(over="ignore", invalid="ignore"):
                 moved = tilted_moments(self.prior, other, cavity, self.working_bytes)
                 move = moved.mean - state.mean
-                image = self._image(move[:, None], model, metric)
-                self.gaussian.count.note(1, "expected-rise")
-                self.passes += 1
-                self.model_passes[model] += 1
-                together = float(np.sum(np.square(image))) / noise - float(omega @ np.square(move))
+                together = coupling(moved.mean) * float(omega @ np.square(move))
                 alone = float(np.sum(np.divide(np.square(move), moved.variance, out=np.zeros_like(move), where=moved.variance > 0.0)))
                 gives = alone / (alone + together) if together > 0.0 else 1.0
                 return float(np.sum(moved.log_normalizer)) - held_value - 0.5 * together * gives
