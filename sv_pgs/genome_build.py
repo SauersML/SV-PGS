@@ -21,7 +21,8 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-from sv_pgs._typing import I64Array, NDArray
+from sv_pgs._typing import BoolArray, I64Array, NDArray
+from sv_pgs.dosage_store import CHROMOSOMES
 from sv_pgs.finished import file_digest
 
 BUILDS = ("GRCh37", "GRCh38")
@@ -32,8 +33,6 @@ SOURCES = {
 }
 """dbSNP's build 151, of April 2018, the same variants on both builds."""
 TERMS = "NCBI places no restrictions on the use or distribution of the data in dbSNP (https://www.ncbi.nlm.nih.gov/home/about/policies/)"
-X = 23
-"""Chromosome X's number, as PLINK counts: people have 22 pairs of autosomes."""
 _CHANGES = {frozenset("AG"): 0, frozenset("CT"): 0, frozenset("AC"): 1, frozenset("GT"): 1}
 """The two kinds of SNV, each on both strands. A to T and C to G are the same on both and tell less."""
 _HALF_BELONG = 0.75
@@ -57,27 +56,27 @@ def _places(chromosome: int) -> tuple[tuple[I64Array, NDArray], ...]:
     return (older[order], change[order]), (newer, change)
 
 
-def known_places(chromosome: int, positions: I64Array, alleles: Sequence[tuple[str, str]]) -> I64Array:
-    """[builds, 2]: how many of a chromosome's records are SNVs at a known place of each build, and how many of these have the alleles that are known there."""
-    counts = np.zeros((len(BUILDS), 2), dtype=np.int64)
-    for count, (places, change) in zip(counts, _places(chromosome)):
+def known_places(chromosome: int, positions: I64Array, alleles: Sequence[tuple[str, str]]) -> BoolArray:
+    """[builds, 2, records]: which of a chromosome's records are SNVs at a known place of each build, and which of these have the alleles that are known there."""
+    found = np.zeros((len(BUILDS), 2, len(positions)), dtype=bool)
+    for own, (places, change) in zip(found, _places(chromosome)):
         known = dict(zip(places.tolist(), change.tolist()))
         for record in np.flatnonzero(np.isin(positions, places)).tolist():
             ref, alt = alleles[record]
             if len(ref) == len(alt) == 1:
-                count += 1, _CHANGES.get(frozenset((ref.upper(), alt.upper()))) == known[int(positions[record])]
-    return counts
+                own[:, record] = True, _CHANGES.get(frozenset((ref.upper(), alt.upper()))) == known[int(positions[record])]
+    return found
 
 
 def build_of(counts: I64Array) -> str | None:
-    """The build of a file with these ``known_places``; None where they don't tell, or tell that it is neither."""
+    """The build of a file with so many ``known_places`` [builds, 2]; None where they don't tell, or tell that it is neither."""
     there, right = counts.T
     fits = stats.binom.sf(right - 1, there, _HALF_BELONG) < _WRONG
     return BUILDS[int(np.argmax(fits))] if np.count_nonzero(fits) == 1 else None
 
 
 def not_of(counts: I64Array) -> list[str]:
-    """The builds that a file with these ``known_places`` isn't of: fewer of its SNVs have the right alleles than if half of them belonged there, by more than chance."""
+    """The builds that a file with so many ``known_places`` [builds, 2] isn't of: fewer of its SNVs have the right alleles than if half of them belonged there, by more than chance."""
     there, right = counts.T
     return [build for build, less in zip(BUILDS, stats.binom.cdf(right, there, _HALF_BELONG) < _WRONG) if less]
 
@@ -98,7 +97,7 @@ def _common(path: Path) -> dict[int, tuple[int, int, int, float]]:
                 continue
             chromosome, position, name, ref, alt, _quality, _filter, info = line.rstrip("\n").split("\t")
             change, facts = _CHANGES.get(frozenset((ref, alt))), dict(fact.partition("=")[::2] for fact in info.split(";"))
-            number = X if chromosome == "X" else int(chromosome) if chromosome.isdigit() else None
+            number = CHROMOSOMES.get(f"chr{chromosome}")
             if change is None or number is None or "CAF" not in facts:
                 continue
             frequency = float(facts["CAF"].partition(",")[0])

@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import genome_build
+from sv_pgs.dosage_store import CHROMOSOMES
 from sv_pgs.genome_build import build_of, known_places, write_known_places
 
 SNVS, MOVED = 400, 12_345
@@ -46,25 +47,25 @@ def _alleles(rng: np.random.Generator, number: int) -> tuple[str, str]:
 def test_the_table_holds_each_window_s_most_common_snvs_that_have_moved(places: np.ndarray) -> None:
     (older, _change), (newer, change) = genome_build._places(22)
     assert newer.tolist() == places.tolist() and older.tolist() == (places - MOVED).tolist() and change.tolist() == [0, 1] * (SNVS // 2)
-    assert genome_build._places(genome_build.X)[1][0].tolist() == places[:2].tolist() and known_places(1, places, [("A", "G")] * SNVS).tolist() == [[0, 0], [0, 0]]
+    assert genome_build._places(CHROMOSOMES["chrX"])[1][0].tolist() == places[:2].tolist() and not known_places(1, places, [("A", "G")] * SNVS).any()
 
 
 @pytest.mark.parametrize(("build", "moved"), [("GRCh37", MOVED), ("GRCh38", 0)])
 def test_a_file_s_positions_tell_its_build(places: np.ndarray, build: str, moved: int) -> None:
     rng = np.random.default_rng(1)
     alleles = [_alleles(rng, number) for number in range(SNVS)]
-    counts = known_places(22, places - moved, alleles)
+    counts = known_places(22, places - moved, alleles).sum(axis=2)
     assert counts[genome_build.BUILDS.index(build)].tolist() == [SNVS, SNVS] and build_of(counts) == build
     # One in ten has another allele there, and an insertion at a known place counts for nothing.
     changed = [("A", "T") if number % 10 == 0 else ("A", "AT") if number % 10 == 1 else pair for number, pair in enumerate(alleles)]
-    assert build_of(known_places(22, places - moved, changed)) == build
+    assert build_of(known_places(22, places - moved, changed).sum(axis=2)) == build
 
 
 def test_a_third_build_and_a_file_with_few_variants_have_none(places: np.ndarray) -> None:
     rng = np.random.default_rng(2)
     pairs = [(ref, alt) for ref in "ACGT" for alt in "ACGT" if ref != alt]
     for drawn in (rng.integers(0, len(pairs), SNVS), np.zeros(SNVS, dtype=int), np.ones(SNVS, dtype=int)):  # any change, or all of one kind
-        assert build_of(known_places(22, places, [pairs[at] for at in drawn])) is None
-    assert build_of(known_places(22, places[:24], [CHANGES[number % 2] for number in range(24)])) is None
-    assert build_of(known_places(22, places[:25], [CHANGES[number % 2] for number in range(25)])) == "GRCh38"
-    assert build_of(known_places(22, places + 1, [CHANGES[number % 2] for number in range(SNVS)])) is None
+        assert build_of(known_places(22, places, [pairs[at] for at in drawn]).sum(axis=2)) is None
+    assert build_of(known_places(22, places[:24], [CHANGES[number % 2] for number in range(24)]).sum(axis=2)) is None
+    assert build_of(known_places(22, places[:25], [CHANGES[number % 2] for number in range(25)]).sum(axis=2)) == "GRCh38"
+    assert build_of(known_places(22, places + 1, [CHANGES[number % 2] for number in range(SNVS)]).sum(axis=2)) is None

@@ -92,6 +92,17 @@ def statistic_column_directory(root: Path, half_index: int, chromosome: str, col
     return root / "stats" / f"half{half_index}" / chromosome / column
 
 
+CHROMOSOMES = {**{f"chr{number}": number for number in range(1, 23)}, "chrX": 23}
+"""The chromosomes that a store can have, and their numbers: people have 22 pairs of autosomes, and X comes after them, as PLINK counts."""
+CHROMOSOME_NAMES = {number: name for name, number in CHROMOSOMES.items()}
+
+
+def _stored_number(chromosome: str) -> int:
+    if chromosome not in CHROMOSOMES:
+        raise ValueError(f"store chromosomes are chr1..chr22 and chrX; got {chromosome!r}.")
+    return CHROMOSOMES[chromosome]
+
+
 def chromosome_number(chromosome: str) -> int:
     """Autosome number of a 'chrK' store chromosome."""
     # Human autosomes chr1-chr22.
@@ -120,7 +131,7 @@ def write_manifest(
     if min(record_counts) < 1 or min(half_sample_counts) < 1:
         raise ValueError("every chromosome needs records and every half needs samples.")
     for chromosome in chromosomes:
-        chromosome_number(chromosome)
+        _stored_number(chromosome)
     manifest = {
         "format": STORE_FORMAT,
         "chromosomes": list(chromosomes),
@@ -361,7 +372,7 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
                 total += values.astype(np.uint64)
             half_totals[statistic] = total
         for name, values in {
-            "chromosome": np.full(record_count, chromosome_number(chromosome), dtype=np.int8),
+            "chromosome": np.full(record_count, _stored_number(chromosome), dtype=np.int8),
             "position": columns["pos"].astype(np.int64),
             "genetic_position_cm": columns["cm"].astype(np.float64),
             "ref_length": columns["ref_len"].astype(np.int32),
@@ -722,7 +733,7 @@ def chromosome_row_ranges(table: VariantTable) -> list[tuple[str, int, int]]:
     stops = np.concatenate([boundaries, [table.variant_count]]).astype(np.int64)
     if np.any(np.diff(table.chromosome[starts].astype(np.int64)) <= 0):
         raise ValueError("variant_table rows must be grouped by ascending chromosome.")
-    return [(f"chr{int(table.chromosome[start])}", int(start), int(stop)) for start, stop in zip(starts, stops)]
+    return [(CHROMOSOME_NAMES[int(table.chromosome[start])], int(start), int(stop)) for start, stop in zip(starts, stops)]
 
 
 def write_dosage_store(
