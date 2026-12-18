@@ -1,13 +1,11 @@
 """``sv-pgs example``: small made-up data in the files people have, to try the commands on. The truth is known, so what a fit finds can be held against it."""
 from __future__ import annotations
 
-from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
 
 from sv_pgs._typing import F64Array
-from sv_pgs.dosage_store import VariantTable
 from sv_pgs.progress import tell
 from sv_pgs.tables import write_packed, write_table
 
@@ -77,11 +75,6 @@ def write_example(folder: Path) -> None:
         f"the deletions hold {THEIR_SHARE:.0%} of that"
     )
     tell(f"genotypes.vcf.gz and people.tsv are for a fit; new_genotypes.vcf.gz and new_people.tsv are {NEW_PEOPLE} others, whose height isn't known")
-
-
-def made_up_alleles(table: VariantTable) -> Iterator[tuple[str, str]]:
-    """REF and ALT for the made-up records of ``table``, as long as it says and the same at every run (``dosage_store.write_dosage_store``)."""
-    return (("A" * ref, "C" * alt) for ref, alt in zip(table.ref_length.tolist(), table.alt_length.tolist()))
 
 
 def _beta(frequency: F64Array, r2: float) -> tuple[F64Array, F64Array]:

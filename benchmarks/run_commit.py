@@ -11,8 +11,9 @@ file in the same commit. A commit that has no such file is measured with the cal
 """
 import inspect
 import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 
@@ -38,11 +39,15 @@ def overlap_group_first(starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
     return np.maximum.accumulate(rows)
 
 
+def made_up_alleles(table: Any) -> Iterator[tuple[str, str]]:
+    """REF and ALT for the made-up records of a ``VariantTable``, as long as it says and the same at every run."""
+    return (("A" * ref, "C" * alt) for ref, alt in zip(table.ref_length.tolist(), table.alt_length.tolist()))
+
+
 def store(cohort: Path, work: Path) -> None:
     from sv_pgs.config import VariantClass
     from sv_pgs.copy_number import allele_count_decode
     from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, write_dosage_store
-    from sv_pgs.example import made_up_alleles
 
     codes, records = np.load(cohort / "codes.npy", mmap_mode="r"), dict(np.load(cohort / "records.npz"))
     count, people = codes.shape
