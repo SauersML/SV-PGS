@@ -97,6 +97,9 @@ def in_package(cohort: Path, store: Path, name: str, seed: int) -> tuple[law_lea
         def work(engine: learn_on_genotypes.Engine) -> None:
             began, (_design, columns, base) = time.perf_counter(), learn_on_genotypes.columns_of(problem, engine, [])
             learned, draws = law_learning.learn(engine.main, engine.moments[0], columns, base, seed=seed), np.zeros((engine.rows.size, DRAW_COUNT), dtype=np.float32)
+            print("SETTLED", name, json.dumps({
+                "laws": [np.round(one["numbers"][:4], 2).tolist() for one in learned.laws], "away": [one["away"] for one in learned.laws], "near": [one["near"] for one in learned.laws],
+                "rounds": learned.laws[0]["rounds"], **learned.verdict._asdict()}), flush=True)
             learned.chains.hold_at([one["numbers"] for one in learned.laws])
             posterior_chains.sample_further(learned.chains, draws, seed)
             of_starts = np.argsort(np.arange(DRAW_COUNT) % posterior_chains.CHAINS, kind="stable")
@@ -216,9 +219,12 @@ def main() -> None:
                 write("joint", rounds, count, time.perf_counter() - began, [[each(own, columns, base) for own in half.reshape(-1, half.shape[2])] for half in np.split(some, 2)],
                       states.reshape(-1, len(gram)), found["draws"])
             if given.store is not None and trait.cases is None:
-                learned, whole, scale, kept, seconds = in_package(given.cohort, given.store, name, 11)
+                try:
+                    learned, whole, scale, kept, seconds = in_package(given.cohort, given.store, name, 11)
+                except FloatingPointError as error:  # as a call loses this trait and fits the next
+                    print("LOST", name, error, flush=True)
+                    continue
                 rounds, middles = learned.laws[0]["rounds"], [[each(one["numbers"], whole, scale)] for one in learned.laws]
-                print("SETTLED", name, json.dumps(learned.verdict._asdict()), flush=True)
                 write("package", rounds, law_learning.SHARE, seconds, middles, kept)
                 write("package's middle", rounds, law_learning.SHARE, 0.0, [law * given.laws for law in middles])
                 write("package's laws", rounds, law_learning.SHARE, 0.0, [
