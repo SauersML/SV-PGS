@@ -276,7 +276,9 @@ class _Common(NamedTuple):
     def each_other(cls, fits: Sequence[PieceChains]) -> _Common:
         by_trait = [own for fit in fits for own in fit._by_trait]
         weighed = list(dict.fromkeys(by_trait))
-        tables = list(dict.fromkeys(own.tables for own in weighed))
+        tables, turn = list(dict.fromkeys(own.tables for own in weighed)), fits[0]._pieces.key
+        if any(source.pieces.key != turn for source in tables):
+            raise RuntimeError("the tables of correlations are those of other pieces than the read goes by")
         traits, ends = np.cumsum([0, *(len(fit.laws) for fit in fits)]), np.cumsum([0, *(fit.model_count for fit in fits)]).tolist()
         return cls(
             weighed, tables, np.array([weighed.index(own) for own in by_trait], dtype=np.int64), np.array([tables.index(own.tables) for own in weighed], dtype=np.int64),
