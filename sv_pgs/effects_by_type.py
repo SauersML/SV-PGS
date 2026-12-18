@@ -363,7 +363,9 @@ STARTS = {
 }
 """What is said beside a quantity that the learned prior shapes where the data are weak. The draws of the effects come from that prior."""
 LEARNED = {"slope_with_frequency": "frequency", "slope_with_length": "SV length", "ratio_to_small": "SV"}
-"""The column of a learned law (``annotation_design.LawColumns``) that stands for each of these quantities. All types of SVs share theirs, and repeats have none for their ratio."""
+"""The column of a learned law (``annotation_design.LawColumns``) that stands for each of these quantities. All types of SVs share theirs. A ratio's column compares with single bases alone, the ratio itself
+with short indels too."""
+OF_REPEATS = LEARNED | {"ratio_to_small": "repeat"}
 TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
 
 
@@ -373,13 +375,13 @@ def undetermined(ratio: Finding) -> bool:
 
 
 def taught(law: object) -> dict[str, tuple[float, float]]:
-    """What a trait taught the ``law`` about each quantity of LEARNED: how wide the 95% interval of its column's factor still is, over all starts together, in units of its width under the prior alone; and
+    """What a trait taught the ``law`` about each of its columns: how wide the 95% interval of the column's factor still is, over all starts together, in units of its width under the prior alone; and
     the column's chance to matter, the mean over the starts. Nothing for a law that wasn't learned from samples."""
     if not isinstance(law, SavedLaw) or not law.starts.size:
         return {}
-    at = [law.columns.tolist().index(column) for column in LEARNED.values()]
-    after, before = law.factors[:, at, 2].max(axis=0) - law.factors[:, at, 1].min(axis=0), law.prior[at, 2] - law.prior[at, 1]
-    return dict(zip(LEARNED, zip((after / before).tolist(), law.matters[:, at].mean(axis=0).tolist())))
+    after, before = law.factors[:, :, 2].max(axis=0) - law.factors[:, :, 1].min(axis=0), law.prior[:, 2] - law.prior[:, 1]
+    told = zip(law.columns.tolist(), zip((after / before).tolist(), law.matters.mean(axis=0).tolist()))
+    return dict(reversed(list(told)))  # an annotation can have the name of a column before it, which then counts
 
 
 def effect_report(
@@ -429,6 +431,6 @@ def effect_report(
             open_ratio = quantity == "ratio_to_small" and undetermined(found)
             notes = [UNDETERMINED] if open_ratio else [STARTS[quantity]] if quantity in STARTS else []
             notes += [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled[place])
-            left, matters = (np.nan, np.nan) if (group, quantity) == (REPEAT, "ratio_to_small") else told.get(quantity, (np.nan, np.nan))
+            left, matters = told.get((OF_REPEATS if group == REPEAT else LEARNED).get(quantity, ""), (np.nan, np.nan))
             lines.append((name, STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, f"{left:.2g}", f"{matters:.2g}", "; ".join(notes)))
     return lines

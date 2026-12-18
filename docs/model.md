@@ -73,7 +73,7 @@ place of the genome, without the correction above.
 ## A measured trait's law of effects
 
 It is learned from samples of the effects, without a fixed point (`effect_law`, `law_learning`). Record $j$ acts with chance $p_j$, and then $\beta_j\sim N(0,u_je^t)$ with $t$ normal; otherwise its variance is one
-small number times $u_j$. Four numbers say this for the trait, and every column $d_j$ of the records (`annotation_design.LawColumns`: frequency, structural variants, annotations) adds one number times
+small number times $u_j$. Four numbers say this for the trait, and every column $d_j$ of the records (`annotation_design.LawColumns`: frequency, structural variants, repeats, short indels, annotations) adds one number times
 $d_j$ to $\mathrm{logit}\,p_j$ and one to $\log u_j$. While chains sample the effects at the numbers $x$, the mean over them of each effect's own slope is that of the exact evidence,
 
 $$\nabla_x\log p(y\mid x)=E\Big[\sum_j\nabla_x\log p(\beta_j\mid x)\,\Big|\,y,x\Big],$$

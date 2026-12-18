@@ -63,7 +63,7 @@ from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, Too
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, checked_log_reliability, frequency_annotation, most_columns,
-    most_law_columns, smooth_shift_record, standardized_terms, structural_records,
+    most_law_columns, small_kinds, smooth_shift_record, standardized_terms, structural_records,
 )
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
@@ -536,13 +536,16 @@ def _dosage_variance(statistics: GenotypeSufficientStatistics, codes_per_unit: N
 
 
 def _law_columns(store: DosageStore, group: GenotypeSufficientStatistics, log_reliability: F64Array, annotated_prior: bool) -> LawColumns:
-    """What the laws of the group's traits are learned over; without an ``annotated_prior`` the frequency and structural variants alone."""
+    """What the laws of the group's traits are learned over; without an ``annotated_prior`` the frequency and the kinds of variants alone."""
     table, rows = store.variant_table, np.asarray(group.active_rows, dtype=np.int64)
     annotations = {name: values[rows] for name, values in _annotations(table).items()}
     lengths = record_lengths(table)[rows]
     classes, class_index = np.unique(table.variant_class[rows], return_inverse=True)
-    structural = structural_records([VARIANT_CLASSES[int(code)].value for code in classes], class_index, lengths)
-    law = LawColumns.of(_dosage_variance(group, table.codes_per_unit), log_reliability[rows], structural, lengths, annotations if annotated_prior else {}, table.annotation_legends)
+    labels = [VARIANT_CLASSES[int(code)].value for code in classes]
+    law = LawColumns.of(
+        _dosage_variance(group, table.codes_per_unit), log_reliability[rows], structural_records(labels, class_index, lengths), lengths, small_kinds(labels, class_index, lengths),
+        annotations if annotated_prior else {}, table.annotation_legends,
+    )
     log(f"stage2 wiring: the law of a trait's effects has {len(law.names)} columns: {', '.join(law.names)}")
     return law
 
