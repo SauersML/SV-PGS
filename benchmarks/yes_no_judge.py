@@ -12,7 +12,15 @@ information, a record at z looks like z / sqrt(i) once the liabilities are fille
 record's new value is proposed from an approximation that depends on the other records alone, and accepted by the likelihood of all people, so the approximation costs time and no accuracy: for a common
 record a parabola from products of records, for a rare one the likelihood of its own carriers. Effects also move between linked records.
 
-**The ridge** is logistic, with one prior variance per dosage of Laplace's highest evidence, as ``methods.logistic_ridge``, which uses it."""
+**The ridge** is logistic, with one prior variance per dosage of Laplace's highest evidence, as ``methods.logistic_ridge``, which uses it.
+
+**Whether the package's fit learns yes/no traits by samples** and no longer by its search is decided on these forty. This rule was written before the search had a score on any of them, by people who had seen the samples' on
+twenty. A trait's r2 by samples is the mean over the two starts of ``averages.learn_law`` with one law; a search that doesn't finish has r2 0 and is named.
+
+- The samples go in if at 20, 5 and 1 % cases each their mean r2 isn't below the search's by more than one standard error of the paired difference, if over these thirty traits together their mean slope isn't further from 1, and if
+  every learned law gave a score and expects at most three times its trait's true variance. If they fall short at 1 % alone, a person decides. At .1 % the difference is shown and decides nothing.
+- Then the package's own fit by samples runs on the same forty. If its mean r2 at one of the three shares is below that of ``learn_law`` by more than one standard error of the paired difference, the samples come out again.
+- Ten traits a share see a loss of less than about two standard errors only by luck, so each difference is given with its error."""
 from __future__ import annotations
 
 import argparse
