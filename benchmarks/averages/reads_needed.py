@@ -43,7 +43,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
 from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
 from sv_pgs.lanes import LANES
-from sv_pgs.visits import SUMS, Law as EffectLaw, Laws, all_measured, draw, laid, links
+from sv_pgs.visits import SUMS, Law as EffectLaw, Laws, all_measured, draw, laid, links, log_chances
 
 NEAR_COPY = 0.9
 WAYS = ("fitted", "nothing", "moving", "shifted", "long", "nothing_moving")
@@ -138,7 +138,7 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
             products = scores[here, None] - (gram[here] @ single).astype(np.float64)
             own = effect[:, here].copy()
             steps, sums = own.astype(np.float64), np.empty((chains, len(SUMS), stop - first))
-            own_law = Laws(*shared, law.classes[None, here], law.log_scale[None, here], np.ones((1, stop - first)))
+            own_law = Laws(*shared, law.classes[None, here], law.log_scale[None, here], log_chances(np.ones((1, stop - first))))
             began = time.perf_counter()
             launch(
                 draw, tasks, products, np.arange(stop - first), signs[here], table[None], np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
