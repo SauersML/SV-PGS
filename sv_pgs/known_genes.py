@@ -181,7 +181,7 @@ def add_where_known(store: DosageStore) -> None:
     if build == BUILD:
         add_gene_columns(store)
     else:
-        said = f"the files of the genotypes don't say their genome build{_HOW_TO_STATE}" if build == NOT_STATED else f"the genotypes are on {build}, and the genes are known on {BUILD}"
+        said = f"the store doesn't say which genome build the files are of{_HOW_TO_STATE}" if build == NOT_STATED else f"the genotypes are on {build}, and the genes are known on {BUILD}"
         tell(f"the fit isn't told which genes each variant changes, and works without it: {said}")
 
 

@@ -1,6 +1,7 @@
 """``sv-pgs import``: the same genotypes give the same store from every kind of file."""
 from __future__ import annotations
 
+import gzip
 import json
 import struct
 import zlib
@@ -9,11 +10,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import genotype_files
+from sv_pgs import genome_build, genotype_files
 from sv_pgs.config import InputError, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore
 from sv_pgs.finished import IDENTITY_FILE
-from sv_pgs.genotype_files import import_genotypes
+from sv_pgs.genotype_files import SITES_FILE, import_genotypes
 
 PEOPLE = [f"P{person}" for person in range(37)]
 SITES = [("chr1", 100, "a", "A", "G"), ("chr1", 100, "b", "A", "T"), ("chr1", 900, "sv", "N", "<DEL>"), ("chr2", 50, "c", "CT", "C"), ("chr22", 7, "d", "G", "C")]
@@ -159,7 +160,7 @@ def test_any_chromosome_s_length_tells_the_build(tmp_path: Path, capsys: pytest.
     assert not (tmp_path / "both").exists()
 
 
-def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path) -> None:
+def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     people = [f"P{person}" for person in range(5)]
     values = np.random.default_rng(4).integers(0, 3, (len(SITES[:2]), len(people))).astype(float)
     plink = _plink(tmp_path / "some.bed", SITES[:2], values, people)
@@ -168,8 +169,40 @@ def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path) -> Non
         import_genotypes([plink], tmp_path / name, None, 1, 1 << 30, build)
         return {chromosome["genome_build"] for chromosome in json.loads((tmp_path / name / IDENTITY_FILE).read_text()).values()}
 
-    assert said("silent", None) == {"not stated"}
+    assert said("silent", None) == {"not stated"} and "--build GRCh38" in capsys.readouterr().err
     assert said("told", "GRCh38") == {"GRCh38"}
     vcf = _of_build(tmp_path / "other.vcf", "chr1,length=249250621")
     with pytest.raises(InputError, match="other.vcf says GRCh37, --build says GRCh38"):
         import_genotypes([vcf], tmp_path / "both", None, 1, 1 << 30, "GRCh38")
+
+
+def test_the_positions_of_known_snvs_tell_a_file_s_genome_build(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    people, rng = [f"P{person}" for person in range(5)], np.random.default_rng(5)
+    (older, change), (newer, _change) = genome_build._places(22)
+    # The older places in their own order, each SNV with its alleles there; the same ones on GRCh38.
+    pairs, on = [("A", "G") if kind == 0 else ("T", "G") for kind in change[:40].tolist()], {"old": older[:40], "new": newer[:40]}
+    files = {}
+    for name, places in on.items():
+        kinds = pairs if name == "old" else [("A", "G") if kind == 0 else ("T", "G") for kind in genome_build._places(22)[1][1][:40].tolist()]
+        sites = [("chr22", int(place), f"{name}{number}", ref, alt) for number, (place, (ref, alt)) in enumerate(zip(places, kinds))]
+        files[name] = _plink(tmp_path / f"{name}.bed", sites, rng.integers(0, 3, (len(sites), len(people))).astype(float), people)
+
+    def build(name: str, *own: Path, stated: str | None = None) -> str:
+        import_genotypes(list(own), tmp_path / name, None, 1, 1 << 30, stated)
+        found, = {chromosome["genome_build"] for chromosome in json.loads((tmp_path / name / IDENTITY_FILE).read_text()).values()}
+        with gzip.open(tmp_path / name / SITES_FILE, "rt") as lines:
+            assert f"##reference={found}\n" in list(lines)
+        return found
+
+    assert build("a", files["old"]) == "GRCh37" and build("b", files["new"], stated="GRCh38") == "GRCh38"
+    assert "old.bed: genome build GRCh37" in capsys.readouterr().err
+    with pytest.raises(InputError, match="old.bed: its positions are not of the genome build GRCh38, which --build says"):
+        build("c", files["old"], stated="GRCh38")
+    with pytest.raises(InputError, match="old.bed is GRCh37, .*new.bed is GRCh38"):
+        build("d", files["old"], files["new"])
+    # Two halves of too few SNVs each are enough together.
+    halves = []
+    for name, own in (("first", slice(0, 20)), ("second", slice(20, 40))):
+        sites = [("chr22", int(place), f"{name}{number}", *pair) for number, (place, pair) in enumerate(zip(older[own], pairs[own]))]
+        halves.append(_plink(tmp_path / f"{name}.bed", sites, rng.integers(0, 3, (len(sites), len(people))).astype(float), people))
+    assert build("e", halves[0]) == "not stated" and build("f", *halves) == "GRCh37"
