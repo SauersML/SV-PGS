@@ -54,7 +54,7 @@ READS_ON, LONGEST = 4, 32
 the chains are ``_certain``."""
 
 # With 1,000 people and the true law the score's slope lies .050 from the exact one after 4 reads (root mean square of 48 draws; 8 are off by more than .05), for the chains are still on their way from a
-# size of 1. By these limits it is .014, and none is. A mean that is off by a quarter of the posterior's deviation widens an interval by 3 % (the root of 1 + 1/16), so more reads tell a weak trait nothing.
+# size of 1. By these limits it is .017, and 1 is. A mean that is off by a quarter of the posterior's deviation widens an interval by 3 % (the root of 1 + 1/16), so more reads tell a weak trait nothing.
 SURE, PART = 0.025, 0.25
 """How far off the size of the chains' score may be: this share of it, or this part of its posterior deviation where that is more."""
 
