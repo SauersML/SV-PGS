@@ -7,6 +7,10 @@ docstring says what it measures, which arguments it takes and which packages it 
 `python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from, and checks each against the one our
 results were made from.
 
+`python -m benchmarks.run EXPERIMENT` compares methods on people and traits whose truth is known. It makes the studies, fits them with the package, with ridge regression and other programs, and with the best possible
+score beside them, and writes a row for each fit; started again, it goes on where it was. A new comparison is one short file that says which studies and which methods. The first one is
+`drivers.py`, and the others move there one by one.
+
 | Question | Where | Data |
 |---|---|---|
 | Is a version worse than another? Small studies first, and it ends as soon as that is clear | `compare.py` | simulated |

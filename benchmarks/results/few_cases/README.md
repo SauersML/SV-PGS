@@ -42,8 +42,7 @@ Known before: with 40 cases among 2,000 people ridge regression was ahead of the
 
 ## Command
 
-    for cases in 0.01 0.001; do
-      uv run --with msprime==1.4.5 python -m benchmarks.drivers --points 0 64 --move people=100000 --move records=2000 --move traits=1 --move cases=$cases --workers 2 --threads 4 --out $cases.jsonl
-    done
-    uv run python -m benchmarks.drivers_map fits benchmarks/results/few_cases 0.01.jsonl 0.001.jsonl
+    held="0-63 people=100000 records=2000 traits=1"
+    uv run --with msprime==1.4.5 python -m benchmarks.run drivers --settings "$held cases=0.01" "$held cases=0.001" --workers 2 --threads 4 --out RUN
+    uv run python -m benchmarks.drivers_map fits benchmarks/results/few_cases RUN
     uv run python -m benchmarks.summarize few_cases
