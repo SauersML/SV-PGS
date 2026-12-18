@@ -591,10 +591,10 @@ def _own_passes(products, k, record, signs, table, load, linked, partners, squar
                     _count_own(narrow, wide[first:last], np.float32(1.0 / total), tight, centre, steep, seen[j], seen_wide[start + first : start + last])
             chosen = np.random.random() * total
             if chosen < of_narrow:
-                node[j] = _drawn_node(narrow, nodes, chosen / of_narrow)
+                node[j] = _drawn_node(narrow, chosen / of_narrow)
                 new = np.float64(centre[node[j]]) + np.sqrt(np.float64(close[j, 1, node[j]]) * np.float64(tight[node[j]])) * np.random.standard_normal()
             else:
-                node[j], new = -1, np.float64(line[first + _drawn_node(wide[first:last], last - first, (chosen - of_narrow) / of_wide)])
+                node[j], new = -1, np.float64(line[first + _drawn_node(wide[first:last], (chosen - of_narrow) / of_wide)])
             effect[j] = new / size[j]
             _step(j, np.float64(effect[j]) - held, root, table, load, moved, way)
         _trade_own(products, k, record, signs, table, load, linked, partners, curve, law, root, size, per, effect, node, moved, way)
