@@ -244,7 +244,7 @@ class Update:
         """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``acting``: the prior's middle for the share of records that act. ``known``
         [2, numbers]: the middle and the standard deviation of each number's prior, NaN for one that isn't given. Then a column's width is learned around 0, and the acting records' log variance has
         its middle where they have all of the expected variance, at the middles of their share and width."""
-        self.numbers, self.rounds, self.seed, self.turn = start(name, level, columns), rounds, seed, 0
+        self.numbers, self.seed = start(name, level, columns), seed
         # Acting records with a log-normal of width 1 and all of the expected variance: the same for every start.
         given, self.spread = (np.full(self.numbers.size, np.nan), None) if known is None else known
         share, width = acting if np.isnan(given[0]) else 1.0 / (1.0 + np.exp(-given[0])), np.nan_to_num(given[2])
@@ -253,14 +253,19 @@ class Update:
         self.pieces = pieces_of(stretches)
         self.by_round: list[np.ndarray] = []
         """The numbers of the law that each round ran with."""
+        self.drops: list[list[float]] = []
+        """Of each step: by how much the slope along it fell, by how much the information said it would, and the standard error of the first by sampling. Where the first stays far below the second the
+        information is too large there, and the steps too short."""
+        self.begin(stretches, rounds)
+
+    def begin(self, stretches: int, rounds: int) -> None:
+        """The law goes on from where it is for so many ``rounds``, with so many stretches that haven't said anything yet. Each gives as many ``pieces`` as before."""
+        self.rounds, self.turn = rounds, 0
         self.last, self.stood = [np.zeros(0)] * stretches, np.zeros((stretches, self.numbers.size))
         self.matrix: np.ndarray | None = None
         self.late: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = []
         """Of each round in the second half: where it was, its slope, its information, the slope's sampling error and how many stretches moved."""
         self.before: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
-        self.drops: list[list[float]] = []
-        """Of each step: by how much the slope along it fell, by how much the information said it would, and the standard error of the first by sampling. Where the first stays far below the second the
-        information is too large there, and the steps too short."""
 
     def take(self, moved: Iterable[int], slopes: Iterable[np.ndarray]) -> float:
         """Sets the next numbers and gives the log evidence that the whole step there promises. The first round has to move every stretch."""

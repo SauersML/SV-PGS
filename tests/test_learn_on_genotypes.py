@@ -140,9 +140,9 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_said_of_i
         np.testing.assert_array_equal(first, second)
 
 
-@pytest.mark.parametrize("trait", ["made_up", "ill"])
-def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_never_was(cohort: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait: str) -> None:
-    """To the bit, also where as many rounds follow again, and so do its chains where they go on with the last laws."""
+@pytest.mark.parametrize(("trait", "first"), [("made_up", law_learning.FIRST), ("ill", law_learning.FIRST), ("made_up", 1), ("ill", 1)])
+def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_never_was(cohort: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait: str, first: int) -> None:
+    """To the bit, also where as many rounds follow again or more of the genome does, and so do its chains where they go on with the last laws."""
     done, rounds, judged = [], 6, law_learning.verdict
     monkeypatch.setattr(law_learning, "verdict", lambda *given: judged(*given)._replace(settled=False))
 
@@ -150,7 +150,7 @@ def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_
         _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
 
         def found() -> tuple:
-            learnt = learn(engine.trait, columns, base, seed=3, rounds=rounds, share=2, again=1)
+            learnt = learn(engine.trait, columns, base, seed=3, rounds=rounds, share=2, again=1, first=first)
             laws = [{name: value for name, value in law.items() if name != "seconds"} for law in learnt.laws]
             learnt.chains.read(keep=True)
             return laws, learnt.means, learnt.noise, tuple(learnt.verdict), learnt.chains.means(), learnt.chains.noise
@@ -159,7 +159,7 @@ def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_
         ended, stops = stopped_at_every_save(tmp_path, found, monkeypatch)
         # A read for the way to the first laws and one a round, a stop after each block that has pieces and after each read, and once more with all that they left.
         reads, blocks = 2 * rounds + 1, np.count_nonzero(engine.trait.pieces.of_block)
-        assert blocks > 1 and _bits(ended) == _bits(expected) and stops == reads * (blocks + 1) + 1
+        assert blocks > 1 and _bits(ended) == _bits(expected) and (stops == reads * (blocks + 1) + 1 if first == law_learning.FIRST else stops > 2 * reads)
         done.append(True)
 
     with learn_on_genotypes.opened(cohort, cohort / "store", trait) as problem:

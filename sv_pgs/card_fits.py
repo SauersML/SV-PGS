@@ -528,7 +528,11 @@ class CardStarts(_Fit):
     def hold_at(self, numbers: Sequence[F64Array]) -> None:
         self._laws, self._nodes = _Laws(numbers=tuple(np.array(own) for own in numbers)), ()
 
-    def rounds(self, share: int) -> list[list[int]]:
+    def parts(self, _first: int) -> list[Sequence[int]]:
+        """A law is learned from all stretches at once."""
+        return [range(len(self.stretches))]
+
+    def rounds(self, share: int, _part: Sequence[int]) -> list[list[int]]:
         """The stretches in ``share`` sets, or as many as there are groups that are drawn at once."""
         found, at = [], {piece: number for number, piece in enumerate(self._pieces)}
         for groups in self._shared.rounds(share):
@@ -557,6 +561,10 @@ class CardStarts(_Fit):
         found = self._call("means", True).reshape(self.count, 2, -1) / (self._often * np.where(self.trait.own, self._visits, 1.0))
         self._visits[:] = 0.0
         return found
+
+    def restart(self) -> None:
+        """The reads that were kept so far no longer count."""
+        self.means()
 
     def copied(self, chains: int, passes: int) -> CardChains:
         if chains != CHAINS:
