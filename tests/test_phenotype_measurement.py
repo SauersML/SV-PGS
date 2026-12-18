@@ -250,6 +250,21 @@ def test_a_climb_ends_at_the_maximum_wherever_it_begins(exponent):
     assert abs(reached.value - nearest.value) < 4.0 * FIT_TOLERANCE
 
 
+def test_the_ceiling_is_above_the_likelihood_and_refuses_a_step_astray_at_once(monkeypatch):
+    """Noise as narrow as the rounding for everybody took a million nodes a person, to be refused afterwards."""
+    model, begun = _begun(300, 5)
+    generator = np.random.default_rng(2)
+    residuals = generator.normal(0.0, 2.0, model.occasions.values.size)
+    for level_variance, shares, variances in ((4.0, [1.0], [1.0]), (0.01, [0.9, 0.1], [1.0, 0.01]), (100.0, [0.5, 0.4, 0.1], [0.01, 1.0, 2500.0])):
+        law = level_variance, np.log(shares), np.array(variances)
+        exact = level_posterior(residuals, model.first, *law, 1e-8, None).log_likelihood.sum()
+        assert exact <= model._ceiling(residuals, *law) + 1e-6
+    monkeypatch.setattr(phenotype_measurement, "level_posterior", lambda *_: pytest.fail("integrals in vain"))
+    astray = begun.parameters.copy()
+    astray[model.ratio_place + 1] = -12.0
+    assert model.at(astray, begun.posterior.grid, begun.value) is None
+
+
 def test_a_climb_finds_its_way_back_from_a_level_without_variance():
     """There the likelihood hardly knows u, and its prior is a slope without curvature."""
     model, begun = _begun(300, 5)
