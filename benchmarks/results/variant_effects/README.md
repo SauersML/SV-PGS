@@ -108,7 +108,7 @@ Why the real haplotypes link their variants less isn't shown. Chromosome 22 reco
 The studies have up to two records per kilobase. With all variants of a real genome, all these shares would be smaller.
 
 Until 1 to 3 hold, every row of the report says "experimental, no interval", it draws no conclusions, and this page names the coverage reached so far.
-The command `sv-pgs effects` writes it with estimates alone. Rule 2 isn't tested yet, so these can be biased. Its intervals follow with draws that hold what they say.
+`sv-pgs fit` writes it as `variant_types.tsv`, with estimates alone. Rule 2 isn't tested yet, so these can be biased. Its intervals follow with draws that hold what they say.
 
 **First with the exact posterior.** (Written on 17 December, before any of these runs.) The package's learned prior is being repaired, so its fits come later. The exact posterior under the prior that the effects
 came from doesn't depend on that (`drivers --methods reference --keep`). It shows what the report can say at best, on the 128 settings with real haplotypes. What follows from it:
