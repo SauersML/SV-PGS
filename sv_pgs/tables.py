@@ -7,9 +7,10 @@ import gzip
 import hashlib
 import io
 import os
-from collections import Counter
+import re
+from collections import Counter, defaultdict
 from collections.abc import Iterable, Iterator, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TextIO
 
@@ -45,7 +46,14 @@ def read_table(path: Path) -> Table:
     for number, row in enumerate(rows, 1):
         if len(row) != len(names):
             raise InputError(f"{path}, line {number}: {len(row)} values, but the first line names {len(names)} columns")
-    return {name: ["" if value.strip().lower() in MISSING else value.strip() for value in column] for name, column in zip(names, zip(*rows[1:]))}
+    table = {name: ["" if value.strip().lower() in MISSING else value.strip() for value in column] for name, column in zip(names, zip(*rows[1:]))}
+    return {name: _with_points(column) for name, column in table.items()} if apart == ";" else table
+
+
+def _with_points(values: list[str]) -> list[str]:
+    """A column of a table with semicolons, where spreadsheets in much of Europe write a decimal comma: its numbers with a point, if all of them are numbers then."""
+    pointed = [re.sub(r"^([+-]?\d+),(\d+)$", r"\1.\2", value) for value in values]
+    return values if _numbers(pointed) is None else pointed
 
 
 def write_table(path: Path, names: Sequence[str], rows: Iterable[Sequence[object]]) -> None:
@@ -113,6 +121,51 @@ class Reading:
         return cls(groups, frozenset(one_is_no))
 
 
+Notes = dict[str, list[str]]
+"""What was made of a column, for whoever uses it."""
+
+
+def _known(table: Table, own: str, notes: Notes) -> Table:
+    """``table`` with nothing where a number only says that it isn't known. PLINK writes -9 there, which stands for itself where somebody else is below 0, or as -9.0; and a logarithm of 0 or a
+    division by it is infinite."""
+    known: dict[str, list[str]] = {}
+    for name, values in table.items():
+        if name != own and (numbers := _numbers(values)) is not None:
+            infinite = np.isinf(numbers)
+            minus_nine = np.array([value == "-9" for value in values]) & (not np.any(numbers[~infinite & (numbers != -9.0)] < 0.0))
+            if count := int(minus_nine.sum()):
+                notes[name].append(f"-9 for {count:,} people is taken as not known, PLINK's way to write that, because nobody else is below 0. Write -9.0 where it was measured")
+            if count := int(infinite.sum()):
+                notes[name].append(f"an infinite number for {count:,} people is taken as not known")
+            values = ["" if unknown else value for unknown, value in zip((minus_nine | infinite).tolist(), values)]
+        known[name] = values
+    return known
+
+
+def _once(path: Path, table: Table, own: str, notes: Notes) -> Table:
+    """``table`` with one line for each person. Somebody who was measured several times has the mean of the numbers, and nothing where the lines say different words, or different ones of two numbers: a
+    column of two numbers is a yes or no."""
+    lines: dict[str, list[int]] = {}
+    for line, name in enumerate(table[own]):
+        lines.setdefault(name, []).append(line)
+    several = [name for name, its in lines.items() if len(its) > 1]
+    if not several:
+        return table
+    tell(f"{path.name}: {len(several):,} people, such as {several[0]}, have several lines, and each of them counts once")
+    found: dict[str, list[str]] = {}
+    for name, values in table.items():
+        numbers, one_each, differ = _numbers(values), list[str](), 0
+        measured = numbers is not None and len(set(numbers[~np.isnan(numbers)].tolist())) > 2
+        for its in lines.values():
+            said = {values[line] for line in its if values[line]}
+            differ += len(said) > 1
+            one_each.append(next(iter(said), "") if len(said) < 2 else repr(float(np.nanmean(numbers[its]))) if measured else "")
+        if differ:
+            notes[name].append(f"{differ:,} people have lines that say different things, and " + ("the mean of their numbers counts" if measured else "count as not known"))
+        found[name] = one_each
+    return found
+
+
 @dataclass(frozen=True)
 class People:
     """The people of a table whose genotypes are there too."""
@@ -122,6 +175,8 @@ class People:
     names: list[str]
     store_columns: np.ndarray
     """Where each is in the store."""
+    notes: Mapping[str, Sequence[str]] = field(default_factory=dict)
+    """What was made of a column beside what stands in it, told where it is used (``_used``)."""
 
     @classmethod
     def read(cls, path: Path, in_store: Sequence[str], store: Path) -> People:
@@ -130,34 +185,29 @@ class People:
         own = next((name for name in table if name.lower() in ("id", "iid")), None)
         if own is None:
             raise InputError(f"{path} has no column named id, which says who each line is about; its columns are {', '.join(table)}")
+        if "" in table[own]:
+            raise InputError(f"{path}, line {table[own].index('') + 2}: no {own}")
+        notes: Notes = defaultdict(list)
+        table = _once(path, _known(table, own, notes), own, notes)
         ids = table[own]
-        if "" in ids:
-            raise InputError(f"{path}, line {ids.index('') + 2}: no {own}")
-        if twice := [name for name, times in Counter(ids).items() if times > 1]:
-            raise InputError(f"{path} has more than one line for {len(twice):,} people, such as {twice[0]}; each person needs one")
         places = {name: place for place, name in enumerate(in_store)}
         kept = [row for row, name in enumerate(ids) if name in places]
         if not kept:
             raise InputError(f"nobody in {path} has genotypes in {store}: the table has people such as {', '.join(ids[:3])}, the genotypes such as {', '.join(in_store[:3])}")
         tell(f"{path.name}: {len(kept):,} of its {len(ids):,} people have genotypes in {store}" + (f"; {len(in_store) - len(kept):,} people with genotypes aren't in it" if len(in_store) > len(kept) else ""))
-        return cls(path, {name: [column[row] for row in kept] for name, column in table.items()}, [ids[row] for row in kept], np.array([places[ids[row]] for row in kept], dtype=np.int64))
+        return cls(path, {name: [column[row] for row in kept] for name, column in table.items()}, [ids[row] for row in kept], np.array([places[ids[row]] for row in kept], dtype=np.int64), dict(notes))
 
     def column(self, name: str) -> list[str]:
         if name not in self.table:
             raise InputError(f"{self.path} has no column named {name!r}; its columns are {', '.join(self.table)}")
         return self.table[name]
 
-    def _measured(self, name: str) -> F64Array | None:
-        """A column as numbers, NaN where one is missing; None where one is no number. PLINK writes -9 where a value is missing: where nobody else is below 0, that isn't taken for a value."""
+    def _used(self, name: str) -> list[str]:
+        """``column``, for a fit or a score; what was made of it is told."""
         values = self.column(name)
-        numbers = _numbers(values)
-        if numbers is not None and (infinite := np.count_nonzero(np.isinf(numbers))):
-            raise InputError(f"{self.path}: {name} is infinite for {infinite:,} people. Write NA where a value isn't known")
-        if numbers is not None and "-9" in values and not (numbers[numbers != -9.0] < 0.0).any():
-            raise InputError(
-                f"{self.path}: {name} is -9 for {values.count('-9'):,} people and never below 0 for anybody else. That is how PLINK writes a missing value. Write NA instead, or -9.0 if it was measured"
-            )
-        return numbers
+        for note in self.notes.get(name, ()):
+            tell(f"{name}: {note}")
+        return values
 
     def one_is_no(self, name: str) -> bool:
         """Whether a trait is written PLINK's way, 1 for no and 2 for yes."""
@@ -166,13 +216,11 @@ class People:
 
     def trait(self, name: str) -> tuple[F64Array, TraitType]:
         """The trait, NaN where it isn't known, and its kind: yes/no where nothing but 0 and 1 stands there, PLINK's 1 and 2, or words such as yes and no."""
-        values = self.column(name)
+        values = self._used(name)
         said = {value.lower() for value in values if value}
-        if not said:
-            raise InputError(f"{self.path}: nobody has a value of {name}")
-        if said <= YES_NO.keys():
+        if said and said <= YES_NO.keys():
             return np.array([YES_NO[value.lower()] if value else np.nan for value in values]), TraitType.BINARY
-        numbers = self._measured(name)
+        numbers = _numbers(values)
         if numbers is None:
             odd = next(value for value in values if value and _numbers([value]) is None)
             raise InputError(f"{self.path}: {name} has the value {odd!r}. A trait is a number, or 1 for yes and 0 for no; write NA where it isn't known")
@@ -189,10 +237,10 @@ class People:
 
     def trait_as_fitted(self, name: str, kind: TraitType, one_is_no: bool) -> F64Array:
         """A trait that a model has, NaN where it isn't known. ``one_is_no``: how the fit's table wrote it. A table where it is 1 for everybody doesn't say by itself whether that means yes."""
-        values = self.column(name)
+        values = self._used(name)
         if kind == TraitType.BINARY and {value.lower() for value in values if value} <= YES_NO.keys():
             return np.array([YES_NO[value.lower()] if value else np.nan for value in values])
-        numbers = self._measured(name)
+        numbers = _numbers(values)
         if numbers is None:
             odd = next(value for value in values if value and _numbers([value]) is None)
             raise InputError(f"{self.path}: {name} has the value {odd!r}, and the model has it as {'a yes/no trait' if kind == TraitType.BINARY else 'a number'}. Write NA where it isn't known")
@@ -212,15 +260,16 @@ class People:
         made: dict[str, F64Array] = {}
         groups: dict[str, list[str]] = {}
         for name in names:
-            if (numbers := self._measured(name)) is not None:
+            values = self._used(name)
+            if (numbers := _numbers(values)) is not None:
                 made[name] = numbers
-                words = {number: word for number, word in zip(numbers.tolist(), self.column(name)) if not np.isnan(number)}
+                words = {number: word for number, word in zip(numbers.tolist(), values) if not np.isnan(number)}
                 if 1 <= len(words) <= 2:
                     groups[name] = [words[number] for number in sorted(words)]
                 if len(words) == 1:
                     tell(f"the covariate {name} is {groups[name][0]} for everybody, so it says nothing")
                 continue
-            times = Counter(value for value in self.column(name) if value)
+            times = Counter(value for value in values if value)
             levels = [level for level, _times in times.most_common()]
             if (number := next((level for level in levels if _numbers([level]) is not None), None)) is not None:
                 text = next(level for level in levels if _numbers([level]) is None)
@@ -242,11 +291,11 @@ class People:
         """The covariates that a model has under these ``names``, with the ``groups`` that its fit found (``covariates``), for these people."""
         made = {f"{name}={word}": (name, word) for name, words in groups.items() for word in words[1:]}
         for name in dict.fromkeys(made[column][0] if column in made else column for column in names):
-            words, numbers = groups.get(name, []), None
-            if words and (known := _numbers(words)) is not None and (numbers := self._measured(name)) is not None:
-                others = Counter(word for word, number in zip(self.column(name), numbers.tolist()) if not np.isnan(number) and number not in known)
+            words, values = groups.get(name, []), self._used(name)
+            if words and (known := _numbers(words)) is not None and (numbers := _numbers(values)) is not None:
+                others = Counter(word for word, number in zip(values, numbers.tolist()) if not np.isnan(number) and number not in known)
             else:
-                others = Counter(value for value in self.column(name) if words and value and value not in words)
+                others = Counter(value for value in values if words and value and value not in words)
             for word, count in others.most_common(1):
                 raise InputError(
                     f"{self.path}: the covariate {name} is {word!r} for {count:,} people, and the fit knows only {', '.join(words)}. Write the same groups the same way. Write NA for people of "
@@ -257,7 +306,7 @@ class People:
             if name in made:
                 columns.append(self._is(*made[name]))
                 continue
-            numbers = self._measured(name)
+            numbers = _numbers(self.column(name))
             if numbers is None:
                 raise InputError(f"{self.path}: the covariate {name} was a number where the model was fitted, and here it has texts")
             columns.append(numbers)
