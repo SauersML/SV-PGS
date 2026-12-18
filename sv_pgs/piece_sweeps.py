@@ -782,7 +782,7 @@ class PieceSweeps:
         whole = models.size == self.model_count
         image, carried, weights = (
             (self._image, self._carried, self._weights) if whole
-            else (np.zeros((self._image.shape[0], models.size)), np.ascontiguousarray(self._carried[:, models]), np.ascontiguousarray(self._weights[:, models]))
+            else (np.zeros((self._image.shape[0], models.size), self._image.dtype), np.ascontiguousarray(self._carried[:, models]), np.ascontiguousarray(self._weights[:, models]))
         )
         genotypes.codes.accumulate(row_sums(genotypes.record, self._signs[here], np.ascontiguousarray(steps.T), genotypes.codes.place.shape[0]), image)
         tasks, sums, curvature = -(-image.shape[0] // _SAMPLES), np.empty(models.size), np.empty(models.size)
