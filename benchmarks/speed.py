@@ -32,6 +32,7 @@ from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
+from scipy.linalg.blas import ssyrk
 
 from benchmarks import prior_regions, profile_log, simulate
 from benchmarks.compare_commits import REPOSITORY, RUNNER, Commit, Unfinished, trait_of
@@ -162,22 +163,36 @@ def package_scores(problem: prior_regions.Problem, truth: np.ndarray) -> tuple[n
 
 def ridge_scores(problem: prior_regions.Problem) -> tuple[np.ndarray, dict[str, object]]:
     """The scores of ridge regression: one normal law for every effect per allele, its share of the variance by restricted maximum likelihood."""
-    began = time.perf_counter()
+    began = last = time.perf_counter()
+    parts: dict[str, float] = {}
+
+    def spent(part: str) -> None:
+        nonlocal last
+        now = time.perf_counter()
+        parts[part] = parts.get(part, 0.0) + now - last
+        last = now
+
     training, test = problem.training, problem.test
     everybody = np.sort(np.concatenate([training, test]))
     inside, outside = np.searchsorted(everybody, training), np.searchsorted(everybody, test)
 
     def centred() -> Iterator[tuple[np.ndarray, np.ndarray]]:
         for _part, codes in prior_regions.codes_of(problem.store, np.arange(problem.kind.size), everybody):
+            spent("read")
             table = codes.astype(np.float32)
             mean = table[:, inside].mean(axis=1, keepdims=True)
-            yield table[:, inside] - mean, table[:, outside] - mean
+            own, new = table[:, inside] - mean, table[:, outside] - mean
+            spent("centre")
+            yield own, new
 
-    products = np.zeros((training.size, training.size), np.float32)
+    # Only the upper triangle is filled, in place, so no part needs a whole product of its own.
+    products = np.zeros((training.size, training.size), np.float32, order="F")
     for own, _new in centred():
-        products += own.T @ own
+        products = ssyrk(1.0, own, trans=1, beta=1.0, c=products, overwrite_c=True)
+        spent("multiply")
     basis = np.linalg.qr(np.column_stack([np.ones(training.size), problem.covariates[training]]))[0]
     relations = products.astype(np.float64)
+    relations += np.triu(relations, 1).T
     relations -= basis @ (basis.T @ relations)
     relations -= (relations @ basis) @ basis.T
     size = np.trace(relations) / training.size
@@ -193,10 +208,15 @@ def ridge_scores(problem: prior_regions.Problem) -> tuple[np.ndarray, dict[str, 
 
     share = float(min(np.concatenate([[1e-4], np.arange(0.002, 0.6, 0.002)]), key=loss))
     weights = (vectors @ (turned * share / (share * values + 1.0 - share)) / size).astype(np.float32)
+    spent("solve")
     score = np.zeros(test.size)
     for own, new in centred():
         score += new.T @ (own @ weights)
-    return score, {"seconds": round(time.perf_counter() - began, 1), "peak_gb": round(peak_gb(), 2), "share": share}
+        spent("score")
+    return score, {
+        "seconds": round(time.perf_counter() - began, 1), "peak_gb": round(peak_gb(), 2), "share": share,
+        "parts": {part: round(seconds, 1) for part, seconds in parts.items()},
+    }
 
 
 def size(method: str, folder: Path, out: Path, people: int | None, against: Path | None) -> dict[str, object]:
