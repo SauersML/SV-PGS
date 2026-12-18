@@ -1,0 +1,38 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.0.2, pluggy-1.6.0
+rootdir: /home/runner/work/SV-PGS/SV-PGS
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+created: 4/4 workers
+4 workers [94 items]
+
+................s....................................................... [ 76%]
+......................                                                   [100%]
+============================= slowest 10 durations =============================
+118.13s call     tests/test_less_memory.py::test_a_fit_is_the_same_with_less_memory[five yes/no, side by side where they fit]
+85.19s call     tests/test_stage2_wiring.py::test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_they_are_alone
+75.76s call     tests/test_fit_journal.py::test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was[_yes_or_no]
+69.34s call     tests/test_fit_journal.py::test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was[_measured]
+68.36s call     tests/test_stage2_wiring.py::test_a_group_fits_each_model_as_it_would_be_fitted_alone
+62.66s call     tests/test_stage2_wiring.py::test_fit_runs_the_engine_and_the_saved_model_scores_the_store
+41.01s call     tests/test_stage2_wiring.py::test_a_fold_s_fit_reads_nothing_of_the_people_it_holds_out[binary]
+36.92s call     tests/test_less_memory.py::test_a_fit_is_the_same_with_less_memory[more quantitative than sweep straight from the codes]
+35.41s call     tests/test_less_memory.py::test_a_fit_is_the_same_with_less_memory[yes/no]
+34.09s call     tests/test_stage2_wiring.py::test_traits_with_their_own_people_and_covariates_are_fitted_together_and_each_as_it_is_alone[binary]
+=========================== short test summary info ============================
+SKIPPED [1] tests/test_first_fit.py:55: needs 1 CUDA device(s), 0 can be used
+================== 93 passed, 1 skipped in 273.79s (0:04:33) ===================
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.0.2, pluggy-1.6.0
+rootdir: /home/runner/work/SV-PGS/SV-PGS
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+created: 4/4 workers
+4 workers [1 item]
+
+.                                                                        [100%]
+============================= slowest 10 durations =============================
+6.92s call     tests/test_fit_journal.py::test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_may_be_smaller
+
+(2 durations < 0.005s hidden.  Use -vv to show these durations.)
+============================== 1 passed in 9.65s ===============================

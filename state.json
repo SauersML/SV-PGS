@@ -1,1 +1,1 @@
-{"name": "rule1-rule", "run": "50330090016", "time": 1797620716, "state": "started", "sha": "898d5b87988d61d0c063a14c16ad9896fb45f60f", "minutes": 15, "waited": 185}
+{"name": "rule1-rule", "run": "50330090016", "time": 1797620717, "state": "answered", "sha": "898d5b87988d61d0c063a14c16ad9896fb45f60f", "minutes": 15, "waited": 185, "machine": "4 x AMD EPYC 7763 64-Core Processor", "exit": 0, "seconds": 287, "prepared": 1, "out": 0, "free": 89134010368}
