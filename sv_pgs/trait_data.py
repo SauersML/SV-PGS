@@ -133,7 +133,7 @@ class Trait:
     labels: F64Array | None
     """The zeros and ones of a yes/no trait; only those of people who count are read."""
     outside: F64Array | None
-    """What is known of a yes/no trait's log odds before the fit, by person: the sum of ``published_scores``. Its effects are those beside it. A measured trait's comes off its values before Stage 0."""
+    """What is known of a yes/no trait's log odds before the fit, by person: published scores by their weights. Its effects are those beside it. A measured trait's comes off its values before Stage 0."""
 
     @classmethod
     def of(
