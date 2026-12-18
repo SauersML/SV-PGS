@@ -14,10 +14,12 @@ import pytest
 from sv_pgs import piece_chains, piece_sweeps
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of, explained_bytes, links
 from sv_pgs.piece_sweeps import Part, Pieces, _Tables
 from sv_pgs.posterior_chains import READS, _factor, _Sampling, rescaled
 from sv_pgs.shared_covariates import Adjusted, shared_covariates
+from sv_pgs.shared_crosses import cross_bytes
 from tests.test_piece_sweeps import Source, made, part_of
 
 
@@ -354,6 +356,34 @@ def test_a_trait_goes_by_the_links_among_its_own_people() -> None:
     outcome = (codes.T - codes.mean(axis=1)) / codes.std(axis=1) @ np.array([0.3, 0.0, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0])
     outcome += rng.standard_normal(samples)
     have_their_posteriors(*in_part(codes, outcome, np.column_stack([quarter, np.ones(samples), np.where(quarter, 1.0, 0.02)]), count), count)
+
+
+def test_a_trait_s_chains_have_the_same_bits_whether_its_products_stay_or_are_made_again(monkeypatch: pytest.MonkeyPatch) -> None:
+    """For a trait that a quarter of the people lack, one that only they have, and one whose people all count by weights of their own, as a yes/no trait's do. And the log says what was made again."""
+    rng, samples, again = np.random.default_rng(11), 1_600, list[tuple[str, int]]()
+    quarter, codes = np.arange(samples) % 4 == 0, rng.integers(-60, 61, (8, samples)).astype(np.int8)
+    codes[1] = np.where(rng.random(samples) < 0.8, codes[0], codes[1])
+    outcome, size = 0.01 * codes[0] + rng.standard_normal(samples), cross_bytes(8, samples)
+    adjusted, problems, parts = in_part(codes, outcome, np.column_stack([~quarter, quarter, rng.uniform(0.2, 1.0, samples)]), 2)
+    monkeypatch.setattr(piece_chains, "timing", lambda phase, _seconds, pieces: again.append((phase, pieces)))
+
+    def run(room: int, taken: bool) -> PieceChains:
+        """With room for the products of so many traits beside everybody's, which somebody else may have ``taken`` after the first read."""
+        broker = MemoryBroker({HOST: (1 + room) * size})
+        monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
+        chains = chains_over(problems[0], parts, [0, 1, 2], adjusted, sets=range(6), passes=2, seed=3)
+        for turn in range(3):
+            if taken and turn == 1:
+                broker.reserve(HOST, room * size, "something that a fit can't do without")
+            read(chains, problems[0], np.ones(6))
+        return chains
+
+    kept = run(3, False)
+    assert not again
+    for room, taken, pieces in ((0, False, 3), (1, False, 2), (3, True, 3)):
+        assert_same(run(room, taken), kept)
+        assert again == [("tables_again", pieces)] * 2
+        again.clear()
 
 
 def test_records_that_none_of_a_trait_s_people_carries_leave_its_posterior_alone() -> None:
