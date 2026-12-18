@@ -237,7 +237,7 @@ def read(cohorts: Path, fits: Path, out: Path) -> None:
         for trait, outcome in outcomes.items():
             text = contest.rows([folder.with_name(folder.name + ending) for ending in ARMS.values()], fits, list(METHODS), [trait])
             found = pd.read_csv(io.StringIO(text), sep="\t", dtype=str, keep_default_na=False)
-            rows.append(found.assign(scenario=trait, seed=str(fifth), r2=found["trait_r2"]).drop(columns=["trait_r2", "auc", "cases", "log_loss"]))
+            rows.append(found.assign(scenario=trait, seed=str(fifth), r2=found["trait_r2_of_all"]).drop(columns=["trait_r2_of_all", "auc", "cases", "log_loss"]))
             known = measured[trait][held_out]
             left = judge.beyond(covariates[known], outcome[known])
             for method in METHODS:
