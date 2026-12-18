@@ -30,7 +30,7 @@ from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.phase_timer import timing
-from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
+from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _QUANTITIES, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
 from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.shared_crosses import all_or_nothing
 from sv_pgs.shared_rows import SharedRows
@@ -578,8 +578,17 @@ def chains_of(part: Part, count: int) -> Part:
     })
 
 
+_IN_COMMON = ("its row", "its sign", "its log scale", "its square", "its log scale in the fit's own order")
+"""What a trait's chains have once for all of them of each record, beside its class and the laws ``held`` of their ``Part``."""
+
+
+def common_bytes(members: int) -> int:
+    """The host's bytes of what a trait's chains have in common (``chains_of``), beside the law that they are told of later."""
+    return members * (np.dtype(np.float64).itemsize * (_QUANTITIES + len(_IN_COMMON)) + np.dtype(np.uint8).itemsize)
+
+
 def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: int = 0) -> int:
-    """The host's bytes of ``chains``, beside the laws they share and the sums of their sets. Each holds its effects, of every person its weight, image and carried residual in single
+    """The host's bytes of ``chains`` of one trait with what they have in common, beside the laws they are told of and the sums of their sets. Each holds its effects, of every person its weight, image and carried residual in single
     and its mask and residual in double precision, for the moment in which a read begins the weighted residual twice more (while the chains are made it is less), and what it finds at a piece, also for ``numbers`` of the
     law. The piece's terms under each node, and what was seen of the nodes, are there once for each processor.
 
@@ -588,7 +597,7 @@ def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: i
     of_people = single * len(("weight", "image", "carried")) + double * len(("mask", "residual", "weighted", "weighted by person"))
     at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
     on_processor = single * (_KINDS + 2) * (nodes + _LANES)
-    return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, numba.get_num_threads()) * on_processor * piece
+    return common_bytes(members) + chains * (single * members + of_people * samples + at_piece * piece) + min(chains, numba.get_num_threads()) * on_processor * piece
 
 
 def averaging_bytes(sets: int, members: int) -> int:

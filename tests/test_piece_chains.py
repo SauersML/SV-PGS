@@ -15,7 +15,7 @@ from sv_pgs import piece_chains, piece_sweeps
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of, explained_bytes, links
+from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of, common_bytes, explained_bytes, links
 from sv_pgs.piece_sweeps import Part, Pieces, _Tables, half_bytes
 from sv_pgs.posterior_chains import READS, _factor, _Sampling, rescaled
 from sv_pgs.shared_covariates import Adjusted, shared_covariates
@@ -220,6 +220,15 @@ def test_a_chain_never_holds_more_than_counted() -> None:
     counted = chains_bytes(many, 8, samples, 3) - chains_bytes(few, 8, samples, 3)
     made, whole = np.subtract(most(many), most(few))
     assert made <= whole <= 1.001 * counted <= 1.05 * whole
+
+
+def test_what_a_trait_s_chains_have_in_common_is_counted_once() -> None:
+    problem = made(3)
+    pieces = Pieces(problem["member_blocks"])
+    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), 3)], [0], sets=range(3), passes=1, seed=1)
+    state = chains._models
+    common = {id(own): own.nbytes for own in (*state.held, *state.classes, *state.log_scale, *state.squares, chains._rows, chains._signs, chains.laws[0].log_scale)}
+    assert common_bytes(pieces.members.size) == sum(common.values())
 
 
 def named(row: np.ndarray) -> np.ndarray:
