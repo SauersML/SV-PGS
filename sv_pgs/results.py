@@ -28,6 +28,7 @@ ACCURACY_COLUMNS = ("trait", "kind", "people", "cases", "from", "measure", "valu
 REPORT_PEOPLE = 5_000
 """The most people over whom the report by variant type takes its variances; more change it little."""
 _NORMAL = stats.norm.ppf(0.975)
+"""Standard deviations to each side of a normal law's 95% range."""
 
 
 # ---- How good a prediction is
@@ -35,9 +36,12 @@ _NORMAL = stats.norm.ppf(0.975)
 
 def _r2(observed: F64Array, predicted: F64Array) -> tuple[float, float, float]:
     """The squared correlation and its 95% range (Fisher's), each with the correlation's sign: a prediction that goes the wrong way isn't a good one."""
+    # Fisher's range needs more than 3 people, as below.
     if observed.size < 4 or np.ptp(observed) == 0.0 or np.ptp(predicted) == 0.0:
         return np.nan, np.nan, np.nan
+    # 1e-15: the last digits of a double; arctanh is infinite at 1.
     correlation = float(np.clip(np.corrcoef(observed, predicted)[0, 1], -1.0 + 1e-15, 1.0 - 1e-15))
+    # Fisher: arctanh of a correlation has the variance 1 / (n - 3).
     reach = _NORMAL / np.sqrt(observed.size - 3)
     value, low, high = (at * abs(at) for at in (correlation, np.tanh(np.arctanh(correlation) - reach), np.tanh(np.arctanh(correlation) + reach)))
     return value, float(low), float(high)
@@ -62,6 +66,7 @@ def accuracy(trait: str, kind: TraitType, observed: F64Array, score: F64Array, p
     binary = kind == TraitType.BINARY
     measure, of = ("auc", _auc) if binary else ("r2", _r2)
     found = {"score": of(observed if binary else observed - covariates, score), "covariates": of(observed, covariates), "both": of(observed, prediction)}
+    # 1e-12: a constant that was computed as a difference is one only up to rounding.
     if np.ptp(covariates) <= 1e-12 * max(1.0, np.abs(covariates).max(initial=0.0)):
         found = {"score": found["score"]}  # there are none
     cases = int(observed.sum()) if binary else "NA"

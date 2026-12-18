@@ -1,30 +1,28 @@
-"""Step ``effects``: each record's effect and its summaries by class, length and frequency."""
+"""Step ``effects``: each record's effect, what the types of variants and a panel's loci carry, and the structural records' share of the score's variance."""
 
 from __future__ import annotations
 
-from collections import Counter
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
+import functools
 import json
 import os
 from pathlib import Path
-from typing import Any, Callable, Iterator, Mapping, Sequence
+from typing import Any
 
 import numpy as np
 import pandas as pd
-from scipy import stats
 
 from all_of_us.config import ARMS
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES
-from all_of_us.fit import checked_trait_model, saved_model, structural_lengths
+from all_of_us.fit import checked_trait_model, saved_model, structural_records
 from all_of_us.output_tables import (
     EFFECTS_BY_CLASS,
-    EFFECT_BY_FREQUENCY,
-    FREQUENCY_ALPHA,
+    EFFECTS_BY_TYPE,
     GENETIC_VARIANCE,
     LOCUS_VARIANCE,
-    POSTERIOR_BY_LENGTH,
-    POSTERIOR_ENRICHMENT,
     Rows,
+    hidden_nodes,
     hidden_records,
     values_shown,
     write_tables,
@@ -32,14 +30,17 @@ from all_of_us.output_tables import (
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS, is_small, suppressed_levels
 from all_of_us.run import ARM_DONE, BATCHES, Run, write_json
-from all_of_us.score import batch_unit, opened_store, read_scores, reported_traits
+from all_of_us.score import batch_unit, opened_store, read_scores, reported_traits, score_batches
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
+from sv_pgs.artifact import FittedModel, model_subset
 from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, record_lengths
+from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPEAT, REPORT, SMALL, effect_report, variant_types
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import Unit, facts
 from sv_pgs.model_acceptance import require_scorable
+from sv_pgs.results import REPORT_PEOPLE
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 LENGTH_DECADE = 10
@@ -49,8 +50,6 @@ SHORT_RECORDS = "<50"
 """The length bin of every record shorter than a structural variant."""
 UNKNOWN_LENGTH = "unknown"
 """The length bin of a record whose length the call set does not state."""
-CONFIDENCE_LEVEL = 0.95
-"""The two-sided level of every interval the partial r^2 tables and the summaries by class give."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,237 +94,75 @@ def length_bins(lengths: F64Array) -> NDArray:
     return np.array(labels, dtype=object)[np.searchsorted(edges, lengths, side="right")]
 
 
-JACKKNIFE_BLOCKS = 200
-"""The delete-one-block jackknife's blocks: contiguous runs of the fitted records in store (genome) order, as LD score regression's
-200 (Bulik-Sullivan et al. 2015, Nat Genet 47:291), each long against LD."""
+RecordPath = tuple[bool, str, str, tuple[str, str]]
+"""Where a record stands among those counted with it: whether it is structural, and so not in the other arm; whether its type is one of the
+small ones, a repeat or neither; its type (``effects_by_type.variant_types``); and its class and length bin."""
 
 
-def jackknife_blocks(count: int, blocks: int) -> I64Array:
-    """Each of ``count`` rows' block: ``blocks`` contiguous runs, or one a row where there are fewer rows."""
-    blocks = min(blocks, count)
-    return np.repeat(np.arange(blocks), np.diff(np.linspace(0, count, blocks + 1).astype(np.int64)))
-
-
-def _jackknife_error(deleted: F64Array) -> float:
-    """The jackknife standard error of a value from what it is without each block; NaN for fewer than two blocks, or where it is
-    nothing without one."""
-    blocks = deleted.shape[0]
-    if blocks < 2 or not np.all(np.isfinite(deleted)):
-        return float("nan")
-    return float(np.sqrt((blocks - 1) / blocks * np.sum((deleted - deleted.mean()) ** 2)))
-
-
-def jackknife_ratio(values: F64Array, member: BoolArray, reference: BoolArray, blocks: int, means: bool = True) -> tuple[float, float]:
-    """The mean of ``values`` over ``member`` relative to their mean over ``reference`` (with ``means`` false, their sum
-    relative to their sum), and its jackknife standard error over ``blocks`` blocks (``jackknife_blocks``)."""
-    block = jackknife_blocks(values.shape[0], blocks)
-    blocks = min(blocks, values.shape[0])
-
-    def sums(mask: BoolArray) -> tuple[F64Array, F64Array]:
-        counts = np.bincount(block[mask], minlength=blocks).astype(np.float64) if means else np.ones(blocks)
-        return np.bincount(block[mask], weights=values[mask], minlength=blocks), counts
-
-    (member_sum, member_count), (reference_sum, reference_count) = sums(member), sums(reference)
-    with np.errstate(divide="ignore", invalid="ignore"):
-        estimate = (member_sum.sum() / member_count.sum()) / (reference_sum.sum() / reference_count.sum())
-        deleted = ((member_sum.sum() - member_sum) / (member_count.sum() - member_count)) / (
-            (reference_sum.sum() - reference_sum) / (reference_count.sum() - reference_count)
-        )
-    return float(estimate), _jackknife_error(deleted)
-
-
-def with_interval(estimate: float, standard_error: float) -> tuple[float, float, float, float]:
-    """An estimate, its standard error, and the two ends of its normal interval at CONFIDENCE_LEVEL."""
-    half = stats.norm.ppf((1.0 + CONFIDENCE_LEVEL) / 2.0) * standard_error
-    return estimate, standard_error, estimate - half, estimate + half
-
-
-REFERENCE_CLASS = VariantClass.SNV.value
-"""The class every enrichment is relative to: SNVs, the class every arm fits."""
-ALL_STRUCTURAL = "all_structural"
-"""The class name of the rows over every structural record together."""
+def record_paths(structural: BoolArray, types: NDArray, classes: NDArray, bins: NDArray) -> tuple[list[RecordPath], I64Array]:
+    """The paths of some records, and which of them is each record's."""
+    alike = pd.DataFrame({"structural": structural, "type": types, "class": classes, "bin": bins}).groupby(["structural", "type", "class", "bin"])
+    paths = [
+        (bool(side), ALL_SMALL if kind in SMALL else REPEAT if kind == REPEAT else ALL_STRUCTURAL, kind, (name, level)) for side, kind, name, level in alike.size().index
+    ]
+    return paths, alike.ngroup().to_numpy(dtype=np.int64)
 
 
 @dataclass(frozen=True, slots=True)
-class _RecordParts:
-    """Which counts of one model's records its tables show. The records form one tree, so no difference of shown counts gives 1 to
-    20 of them: they are the structural parts (``structural_lengths``) and the shorter parts of the classes, two partitions each
-    hidden as one (``suppressed_levels``), and a structural part is its length bins, hidden with it or as a partition too."""
+class _Sizes:
+    """How many of one model's records each row counts, and whether the number stays hidden: by the types and their sums, and by class and
+    length bin. A row with structural records and others is hidden where either number is, since the arm without structural records
+    shows the other one alone."""
 
-    classes: NDArray
-    structural: BoolArray
-    hidden_structural: set[str]
-    hidden_short: set[str]
+    types: dict[str, tuple[int, bool]]
+    bins: dict[tuple[str, str], tuple[int, bool]]
 
     @classmethod
-    def of(cls, classes: NDArray, lengths: F64Array) -> _RecordParts:
-        structural = structural_lengths(lengths)
-        hidden = [
-            suppressed_levels({name: (members,) for name, members in Counter(classes[part].tolist()).items()}) for part in (structural, ~structural)
-        ]
-        return cls(classes, structural, *hidden)
-
-    def length_rows(self, bins: NDArray) -> Iterator[tuple[str, str, BoolArray, bool]]:
-        """Each class's length bins, by name: the class, the bin, its records and whether they are hidden."""
-        cells = Counter(zip(self.classes.tolist(), bins.tolist()))
-        hidden = {(name, SHORT_RECORDS) for name in self.hidden_short}
-        for name in {name for name, level in cells if level != SHORT_RECORDS}:
-            sizes = {level: (members,) for (owner, level), members in cells.items() if owner == name and level != SHORT_RECORDS}
-            hidden |= {(name, level) for level in (sizes if name in self.hidden_structural else suppressed_levels(sizes))}
-        for name, level in sorted(cells):
-            yield name, level, (self.classes == name) & (bins == level), (name, level) in hidden
-
-    def class_rows(self) -> Iterator[tuple[str, BoolArray, bool]]:
-        """Each class by name, its structural records or, where it has none, its shorter ones, then ALL_STRUCTURAL: the class, its
-        records and whether they are hidden."""
-        structural = set(self.classes[self.structural].tolist())
-        for name in sorted(set(self.classes.tolist())):
-            part, hidden = (self.structural, self.hidden_structural) if name in structural else (~self.structural, self.hidden_short)
-            yield name, (self.classes == name) & part, name in hidden
-        if structural:
-            yield ALL_STRUCTURAL, self.structural, int(self.structural.sum()) < MINIMUM_REPORTED_PARTICIPANTS
+    def of(cls, paths: Sequence[RecordPath], place: I64Array) -> _Sizes:
+        leaves = {path: int(count) for path, count in zip(paths, np.bincount(place, minlength=len(paths))) if count}
+        hidden, sizes = hidden_nodes(leaves), cls({}, {})
+        for path, count in leaves.items():
+            _structural, part, kind, cell = path
+            # Repeats are a part and a type at once, and counted once.
+            depths = dict(zip((ALL, part, kind), range(1, len(path))))
+            for found, name, depth in (*((sizes.types, name, depth) for name, depth in depths.items()), (sizes.bins, cell, len(path))):
+                before, was = found.get(name, (0, False))
+                found[name] = before + count, was or path[:depth] in hidden
+        return sizes
 
 
-def _counted(member: BoolArray, hidden: bool, values: Callable[[BoolArray], Sequence[Any]]) -> Sequence[Any]:
-    """A row's record count and its ``values`` over ``member``, or, ``hidden``, the count's text alone."""
-    members = int(member.sum())
-    return (hidden_records(members),) if hidden else (members, *values(member))
-
-
-def _enrichments(parts: _RecordParts, second: F64Array) -> tuple[Callable[[BoolArray], Sequence[Any]], ...]:
-    """What POSTERIOR_BY_LENGTH and what POSTERIOR_ENRICHMENT say of a row's records, for ``second`` their E[beta^2 | data]. Hidden SNVs
-    show nothing relative to them: their mean would follow from a shown mean and its enrichment. Where the structural records or the
-    shorter ones are 1 to 20 in all, a value relative to every record would give that count back."""
-    snvs, every = parts.classes == REFERENCE_CLASS, np.ones(parts.classes.shape[0], dtype=bool)
-    compared = bool(snvs.any()) and REFERENCE_CLASS not in parts.hidden_short
-    totalled = not any(is_small(int(part.sum())) for part in (parts.structural, ~parts.structural))
-
-    def relative(member: BoolArray, reference: BoolArray, shown: bool, means: bool = True) -> tuple[float, float, float, float]:
-        return with_interval(*jackknife_ratio(second, member, reference, JACKKNIFE_BLOCKS, means) if shown else (np.nan, np.nan))
-
-    def of_bin(member: BoolArray) -> Sequence[Any]:
-        return second[member].mean(), *relative(member, snvs, compared)
-
-    def of_class(member: BoolArray) -> Sequence[Any]:
-        share, _error, *share_ends = relative(member, every, totalled, means=False)
-        heritability, _error, *heritability_ends = relative(member, every, totalled)
-        return *of_bin(member), share, *share_ends, int(member.sum()) / member.shape[0] if totalled else "", heritability, *heritability_ends
-
-    return of_bin, of_class
-
-
-def effect_summaries(
-    trait: str, arm: str, classes: NDArray, bins: NDArray, lengths: F64Array, effects: VariantEffects, frequency: F64Array,
-) -> dict[str, Rows]:
-    """One model's rows of EFFECTS_BY_CLASS, POSTERIOR_BY_LENGTH, POSTERIOR_ENRICHMENT and ``frequency_dependence``'s tables, by file
-    name, from its records in store order."""
-    parts, second = _RecordParts.of(classes, lengths), effects.second_moment
-
-    def signs_and_sizes(member: BoolArray) -> Sequence[Any]:
+def class_rows(trait: str, arm: str, paths: Sequence[RecordPath], place: I64Array, effects: VariantEffects) -> Rows:
+    """One model's rows of EFFECTS_BY_CLASS, from its records' ``place`` among ``paths``."""
+    rows: Rows = []
+    for (name, level), (count, hidden) in sorted(_Sizes.of(paths, place).bins.items()):
+        if hidden:
+            rows.append(EFFECTS_BY_CLASS.row(trait, arm, name, level, hidden_records(count)))
+            continue
+        member = np.isin(place, [number for number, path in enumerate(paths) if path[-1] == (name, level)])
         mean, absolute = effects.mean[member], np.abs(effects.mean[member])
         signs = {"positive": int(np.sum(mean > 0.0)), "negative": int(np.sum(mean < 0.0))}
-        hidden = suppressed_levels({"zero": (mean.shape[0] - sum(signs.values()),), **{sign: (count,) for sign, count in signs.items()}})
-        return (
-            *("suppressed" if sign in hidden else count for sign, count in signs.items()), effects.probability_positive[member].sum(),
-            effects.probability_negative[member].sum(), absolute.mean(), np.median(absolute), np.sqrt(second[member].mean()),
-        )
-
-    of_bin, of_class = _enrichments(parts, effects.standardized_second_moment)
-    by_length = list(parts.length_rows(bins))
-    return {
-        **{
-            table.name: [table.row(trait, arm, name, level, *_counted(member, hidden, values)) for name, level, member, hidden in by_length]
-            for table, values in ((EFFECTS_BY_CLASS, signs_and_sizes), (POSTERIOR_BY_LENGTH, of_bin))
-        },
-        POSTERIOR_ENRICHMENT.name: [
-            POSTERIOR_ENRICHMENT.row(trait, arm, name, *_counted(member, hidden, of_class)) for name, member, hidden in parts.class_rows()
-        ],
-        **frequency_dependence(trait, arm, classes, lengths, frequency, second),
-    }
+        few = suppressed_levels({"zero": (count - sum(signs.values()),), **{sign: (number,) for sign, number in signs.items()}})
+        rows.append(EFFECTS_BY_CLASS.row(
+            trait, arm, name, level, count, *("suppressed" if sign in few else number for sign, number in signs.items()),
+            effects.probability_positive[member].sum(), effects.probability_negative[member].sum(), absolute.mean(), np.median(absolute),
+            np.sqrt(effects.second_moment[member].mean()),
+        ))
+    return rows
 
 
-FREQUENCY_EDGES = (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
-"""The minor allele frequency bins of EFFECT_BY_FREQUENCY: (low, high], the first from 0 inclusive. A display grouping, never an
-input to any fit; an empty bin has no row."""
-FREQUENCY_BINS = tuple(f"{low:g}-{high:g}" for low, high in zip(FREQUENCY_EDGES, FREQUENCY_EDGES[1:]))
-
-
-def frequency_alpha(heterozygosity: F64Array, variance: F64Array, counts: F64Array) -> F64Array:
-    """alpha along the last axis: the slope of log(``variance`` / ``counts``) on log(``heterozygosity`` / ``counts``)
-    (bin sums over the bins' record ``counts``), each bin weighted by its records; NaN where fewer than two bins hold
-    records or their mean heterozygosities do not differ."""
-    with np.errstate(divide="ignore", invalid="ignore"):
-        held = counts > 0
-        weights = np.where(held, counts, 0.0)
-        x = np.where(held, np.log(heterozygosity / counts), 0.0)
-        y = np.where(held, np.log(variance / counts), 0.0)
-        total = weights.sum(axis=-1, keepdims=True)
-        x_centred = x - (weights * x).sum(axis=-1, keepdims=True) / total
-        y_centred = y - (weights * y).sum(axis=-1, keepdims=True) / total
-        spread = (weights * x_centred * x_centred).sum(axis=-1)
-        slope = (weights * x_centred * y_centred).sum(axis=-1) / spread
-    return np.where((held.sum(axis=-1) >= 2) & (spread > 0), slope, np.nan)
-
-
-def frequency_dependence(trait: str, arm: str, classes: NDArray, lengths: F64Array, frequency: F64Array, second: F64Array) -> dict[str, Rows]:
-    """One model's rows of EFFECT_BY_FREQUENCY and FREQUENCY_ALPHA from its records in store order: ``frequency`` is the counted
-    allele's, and ``second`` one allele's posterior second moment. The rows are POSTERIOR_ENRICHMENT's without the copy numbers, whose
-    unit is no allele; a class's bins are hidden as a partition, and every alpha reads only shown bins. ALL_STRUCTURAL's is hidden too where 1 to 20 copy
-    numbers are left out, or 1 to 20 records kept."""
-    copies = classes == VariantClass.COPY_NUMBER.value
-    rows: list[tuple[str, BoolArray, bool]] = []
-    for name, member, hidden in _RecordParts.of(classes, lengths).class_rows():
-        if name != VariantClass.COPY_NUMBER.value:
-            few = any(is_small(int(part.sum())) for part in (member & ~copies, member & copies))
-            rows.append((name, member & ~copies, hidden or few))
-    heterozygosity = 2.0 * frequency * (1.0 - frequency)
-    level = np.searchsorted(FREQUENCY_EDGES[1:-1], np.minimum(frequency, 1.0 - frequency), side="left")
-
-    def moments(member: BoolArray) -> Sequence[Any]:
-        return heterozygosity[member].mean(), second[member].mean()
-
-    by_frequency: Rows = []
-    readable = np.zeros(classes.shape[0], dtype=bool)
-    for name, member, hidden in rows:
-        if name == ALL_STRUCTURAL:
-            continue
-        sizes = {label: (int(count),) for label, count in zip(FREQUENCY_BINS, np.bincount(level[member], minlength=len(FREQUENCY_BINS))) if count}
-        hidden_bins = set(sizes) if hidden else suppressed_levels(sizes)
-        for number, label in enumerate(FREQUENCY_BINS):
-            if label not in sizes:
-                continue
-            chosen = member & (level == number)
-            if label not in hidden_bins:
-                readable |= chosen
-            by_frequency.append(EFFECT_BY_FREQUENCY.row(trait, arm, name, label, *_counted(chosen, label in hidden_bins, moments)))
-
-    shape = min(JACKKNIFE_BLOCKS, classes.shape[0]), len(FREQUENCY_BINS)
-    cell = jackknife_blocks(classes.shape[0], JACKKNIFE_BLOCKS) * shape[1] + level
-
-    def alphas(member: BoolArray) -> tuple[float, F64Array]:
-        """Over ``member``'s records: alpha, and alpha without each jackknife block."""
-        def sums(values: F64Array) -> F64Array:
-            return np.bincount(cell[member], weights=values[member], minlength=shape[0] * shape[1]).reshape(shape)
-
-        counts, mixed, moment = sums(np.ones(classes.shape[0])), sums(heterozygosity), sums(second)
-        whole = float(frequency_alpha(mixed.sum(axis=0), moment.sum(axis=0), counts.sum(axis=0)))
-        return whole, frequency_alpha(mixed.sum(axis=0) - mixed, moment.sum(axis=0) - moment, counts.sum(axis=0) - counts)
-
-    snvs = next((member for name, member, hidden in rows if name == REFERENCE_CLASS and not hidden), None)
-    snv_alpha, snv_deleted = (np.nan, np.nan) if snvs is None else alphas(snvs & readable)
-
-    def slopes(member: BoolArray) -> Sequence[Any]:
-        whole, deleted = alphas(member & readable)
-        # the SNVs' own row is not compared with itself
-        difference = (np.nan, np.nan) if member is snvs else (whole - snv_alpha, _jackknife_error(deleted - snv_deleted))
-        return np.unique(level[member & readable]).shape[0], *with_interval(whole, _jackknife_error(deleted)), *with_interval(*difference)
-
-    return {
-        EFFECT_BY_FREQUENCY.name: by_frequency,
-        FREQUENCY_ALPHA.name: [
-            FREQUENCY_ALPHA.row(trait, arm, name, *_counted(member, hidden, slopes), notes=("descriptive_prior_and_LD_dependent",)) for name, member, hidden in rows
-        ],
-    }
+def type_rows(trait: str, arm: str, paths: Sequence[RecordPath], place: I64Array, report: Sequence[tuple[object, ...]]) -> Rows:
+    """One model's rows of EFFECTS_BY_TYPE, from its lines of the package's ``report``. A hidden type shows no value, because some give its number
+    of records back. Where the number of all records is hidden, no type shows its share of them or of what they carry."""
+    sizes = _Sizes.of(paths, place).types
+    rows: Rows = []
+    for line in report:
+        said = dict(zip(REPORT, line, strict=True))
+        kind, quantity = str(said["type"]), str(said["quantity"])
+        count, hidden = sizes[kind]
+        shown = not hidden and not (sizes[ALL][1] and quantity.startswith("share"))
+        values = [float(said[name]) if shown else "" for name in EFFECTS_BY_TYPE.values.split()]
+        rows.append(EFFECTS_BY_TYPE.row(trait, arm, kind, hidden_records(count) if hidden else count, quantity, *values, notes=(said["status"], said["note"])))
+    return rows
 
 
 def read_locus_panel(path: str | Path) -> list[dict[str, Any]]:
@@ -336,18 +173,6 @@ def read_locus_panel(path: str | Path) -> list[dict[str, Any]]:
         if not {"name", "kind", "chromosome", "start", "end", "traits"} <= set(locus) or not int(locus["start"]) <= int(locus["end"]):
             raise ValueError(f"{path}: a locus needs its name, kind, chromosome, start <= end and traits: {locus.get('name')!r}.")
     return loci
-
-
-SHORT_INDEL_CLASS = "short_indel"
-"""The locus table's class of every record but an SNV shorter than a structural variant (SHORT_RECORDS)."""
-
-
-def locus_classes(classes: NDArray, bins: NDArray) -> NDArray:
-    """Each record's class as the locus table splits a window: SNVs, short indels (SHORT_INDEL_CLASS) and each structural
-    class, whose records are COMMUNITY_SV_MINIMUM_LENGTH and longer (``length_bins``), so no short deletion is counted
-    as a structural one."""
-    short = (bins == SHORT_RECORDS) & (classes != REFERENCE_CLASS)
-    return np.where(short, SHORT_INDEL_CLASS, classes)
 
 
 def fewest_carriers(table: VariantTable, rows: I64Array, sample_count: int) -> F64Array:
@@ -367,11 +192,11 @@ def fewest_carriers(table: VariantTable, rows: I64Array, sample_count: int) -> F
 
 
 def locus_variance(
-    trait: str, arm: str, loci: Sequence[Mapping[str, Any]], chromosomes: I64Array, positions: I64Array, classes: NDArray, second: F64Array,
+    trait: str, arm: str, loci: Sequence[Mapping[str, Any]], chromosomes: I64Array, positions: I64Array, types: NDArray, second: F64Array,
     carriers: F64Array,
 ) -> Rows:
     """One model's ``locus_variance.tsv`` lines over its fitted records (their store ``chromosomes``, ``positions``,
-    ``classes``, posterior second moments on standardized genotypes ``second``, and expected minor-allele ``carriers``)
+    ``types``, posterior second moments on standardized genotypes ``second``, and expected minor-allele ``carriers``)
     at the panel windows that list ``trait``: a record is in a window when its first base is. Carriers are read as the
     training rows times the fewest its code sums allow (``fewest_carriers``), so a record kept here has at least
     MINIMUM_REPORTED_PARTICIPANTS of them in expectation."""
@@ -384,8 +209,8 @@ def locus_variance(
         chromosome, first, last = (int(locus[key]) for key in ("chromosome", "start", "end"))
         window = (chromosomes == chromosome) & (positions >= first) & (positions <= last)
         window_total = float(second[window & ~rare].sum())
-        for name in [*sorted(set(classes[window].tolist())), "all"]:
-            member = window if name == "all" else window & (classes == name)
+        for name in [*sorted(set(types[window].tolist())), "all"]:
+            member = window if name == "all" else window & (types == name)
             kept = member & ~rare
             variance = float(second[kept].sum()) if kept.any() else np.nan
             lines.append(LOCUS_VARIANCE.row(
@@ -422,29 +247,29 @@ def genetic_variance_lines(trait: str, folds: I64Array, decomposition: Mapping[s
 
 @dataclass(frozen=True, slots=True)
 class _StoreRecords:
-    """The store's columns the effects step reads for every record: its variant table, each record's class name, length
-    and length bin (``length_bins``), row source (ROW_SOURCES) and codes per unit, and the store's sample count."""
+    """What the effects step reads of every record of the store: its variant table, and each record's class name, type, length, place among
+    the ``paths`` (``record_paths``) and row source (ROW_SOURCES)."""
 
     table: VariantTable
     classes: NDArray
+    types: NDArray
     lengths: F64Array
-    bins: NDArray
+    paths: list[RecordPath]
+    place: I64Array
     row_sources: NDArray
-    codes_per_unit: F64Array
     sample_count: int
 
     @classmethod
     def read(cls, store: DosageStore) -> _StoreRecords:
         table = store.variant_table
-        lengths = np.asarray(table.annotations["sv_length"], dtype=np.float64)
+        lengths = record_lengths(table)
+        classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
+        types = variant_types(classes, lengths)
         # A store without direct rows holds imputed records only.
         row_sources = np.asarray(ROW_SOURCES, dtype=object)[
             np.asarray(table.annotations[ROW_SOURCE], dtype=np.int64) if ROW_SOURCE in table.annotations else np.zeros(lengths.shape[0], dtype=np.int64)
         ]
-        return cls(
-            table, np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)], lengths, length_bins(lengths), row_sources,
-            np.asarray(table.codes_per_unit, dtype=np.float64), store.n_samples,
-        )
+        return cls(table, classes, types, lengths, *record_paths(structural_records(table), types, classes, length_bins(lengths)), row_sources, store.n_samples)
 
 
 def arm_done(directory: Path, step_key: str, arm: str) -> Unit:
@@ -457,7 +282,7 @@ def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffect
     probabilities. ``binary``: the trait is a disease, whose effects are log odds or, from a Gaussian fit, on its status."""
     table, rows = records.table, effects.store_rows
     logistic = scoring.trait_type == TraitType.BINARY
-    codes_per_unit = records.codes_per_unit[rows]
+    codes_per_unit = np.asarray(table.codes_per_unit, dtype=np.float64)[rows]
     return pd.DataFrame({
         "chromosome": np.asarray(table.chromosome)[rows].astype(np.int64),
         "position": np.asarray(table.position)[rows],
@@ -475,91 +300,98 @@ def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffect
     })
 
 
-def _effects_batch(
-    run: Run, directory: Path, step_key: str, cohort: Cohort, loci: Sequence[Mapping[str, Any]], read_records: Callable[[], _StoreRecords],
-    arm: str, trait: int,
-) -> Path:
-    """The effects step's batch of one arm and trait, made where ``directory`` does not hold it whole: its
-    per-record table and its already formatted summary rows, committed together."""
-    trait_name = cohort.trait_names[trait]
-    table_name = f"{trait_name}.{arm}.tsv.gz"
-    unit = batch_unit(directory, step_key, arm, trait=trait_name)
-    if unit.record() is not None:
-        return unit.place
-    records = read_records()
-    table = records.table
-    with unit.make() as folder:
-        fitted = checked_trait_model(run, cohort, arm, trait, saved_model(run, arm, trait_name).place)
-        require_scorable(fitted)
-        scoring = fitted.scoring[list(fitted.model_names).index(cohort.model_names[cohort.all_rows_model(trait)])]
-        effects = variant_effects(scoring, records.codes_per_unit)
-        rows = effects.store_rows
-        _record_effects(records, scoring, effects, cohort.trait_types[trait] == TraitType.BINARY).to_csv(
-            folder / table_name, sep="\t", index=False, float_format="%.6g",
-            # gzip's fastest level: a genome's records are tens of millions of rows per table.
-            compression={"method": "gzip", "compresslevel": 1},
+def _whole_model(run: Run, cohort: Cohort, arm: str, trait: int) -> FittedModel:
+    """The saved all-rows model of one arm and trait, without its fold models."""
+    fitted = checked_trait_model(run, cohort, arm, trait, saved_model(run, arm, cohort.trait_names[trait]).place)
+    require_scorable(fitted)
+    return model_subset(fitted, (cohort.model_names[cohort.all_rows_model(trait)],))
+
+
+def _write_effects(
+    folder: Path, records: _StoreRecords, cohort: Cohort, loci: Sequence[Mapping[str, Any]], arm: str, trait: int, model: FittedModel,
+    report: Sequence[tuple[object, ...]],
+) -> None:
+    """One arm and trait's per-record table and its formatted rows of every summary, into ``folder``."""
+    (scoring,), table, name = model.scoring, records.table, cohort.trait_names[trait]
+    effects = variant_effects(scoring, table.codes_per_unit)
+    rows = effects.store_rows
+    _record_effects(records, scoring, effects, cohort.trait_types[trait] == TraitType.BINARY).to_csv(
+        folder / f"{name}.{arm}.tsv.gz", sep="\t", index=False, float_format="%.6g",
+        # gzip's fastest level: a genome's records are tens of millions of rows per table.
+        compression={"method": "gzip", "compresslevel": 1},
+    )
+    tables = {
+        EFFECTS_BY_CLASS.name: class_rows(name, arm, records.paths, records.place[rows], effects),
+        EFFECTS_BY_TYPE.name: type_rows(name, arm, records.paths, records.place[rows], report),
+    }
+    if loci:
+        trained = int(cohort.training[:, cohort.all_rows_model(trait)].sum())
+        tables[LOCUS_VARIANCE.name] = locus_variance(
+            name, arm, loci, np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
+            records.types[rows], effects.standardized_second_moment, trained * fewest_carriers(table, rows, records.sample_count),
         )
-        classes, bins = records.classes[rows], records.bins[rows]
-        frequency = np.asarray(table.sum_code, dtype=np.float64)[rows] / (2.0 * CODES_PER_DOSAGE * records.sample_count)
-        tables = effect_summaries(trait_name, arm, classes, bins, records.lengths[rows], effects, frequency)
-        if loci:
-            trained = int(cohort.training[:, cohort.all_rows_model(trait)].sum())
-            tables[LOCUS_VARIANCE.name] = locus_variance(
-                trait_name, arm, loci, np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
-                locus_classes(classes, bins), effects.standardized_second_moment, trained * fewest_carriers(table, rows, records.sample_count),
-            )
-        write_json(folder / "summary.json", tables)
-    return unit.place
+    write_json(folder / "summary.json", tables)
+
+
+def _make_arm(
+    run: Run, cohort: Cohort, loci: Sequence[Mapping[str, Any]], read_records: Callable[[], _StoreRecords], arm: str, units: Mapping[int, Unit],
+) -> None:
+    """The ``units`` of one arm, by trait, that are not whole yet (``_write_effects``). The report by type reads the genotypes of the same REPORT_PEOPLE of
+    the cohort, drawn at random, for every trait and both arms, once for as many models as a quarter of the memory holds (``score_batches``)."""
+    missing = [trait for trait, unit in units.items() if unit.record() is None]
+    if not missing:
+        return
+    records, store = read_records(), opened_store(run)
+    people = np.random.default_rng(run.config.seed).choice(cohort.store_columns, min(REPORT_PEOPLE, cohort.store_columns.size), replace=False)
+    sizes = [sum(path.stat().st_size for path in saved_model(run, arm, cohort.trait_names[trait]).place.iterdir()) for trait in missing]
+    for batch in score_batches(sizes, run.budget.host_bytes):
+        models = {missing[position]: _whole_model(run, cohort, arm, missing[position]) for position in batch}
+        # No trait's share of cases in the population is known here, and the cohort's is not that.
+        reports = effect_report(list(models.values()), store, np.sort(people), {}, run.budget.host_bytes // 2, run.budget.cpu_threads)
+        for (trait, model), report in zip(models.items(), reports, strict=True):
+            with units[trait].make() as folder:
+                _write_effects(folder, records, cohort, loci, arm, trait, model, report)
 
 
 def effects_step(run: Run, directory: Path) -> dict[str, Any] | None:
-    """Both arms' all-rows model of each reported trait: a table of every record's effect (``_effects_batch``), which stays in the
-    workspace, summaries by class, length and frequency, and the structural records' share of the score's variance. A run of some
-    arms makes their tables, and then says that all of the arm's parts are made (``arm_done``)."""
+    """Both arms' all-rows model of each reported trait: a table of every record's effect, which stays in the workspace, summaries by class and
+    length, by type and by locus, and the structural records' share of the score's variance. A run of some arms makes their tables, and then says
+    that all of the arm's parts are made (``arm_done``)."""
     step_key = run.keys["effects"]
     cohort = read_cohort(run)
     loci = [] if run.config.locus_panel is None else read_locus_panel(run.config.locus_panel)
-    stored: list[_StoreRecords] = []
+    read_records = functools.cache(lambda: _StoreRecords.read(opened_store(run)))
 
-    def read_records() -> _StoreRecords:
-        if not stored:
-            stored.append(_StoreRecords.read(opened_store(run)))
-        return stored[0]
-
-    def batch(arm: str, trait: int) -> Path:
-        return _effects_batch(run, directory, step_key, cohort, loci, read_records, arm, trait)
+    def made(arm: str, traits: Sequence[int]) -> dict[int, Unit]:
+        units = {trait: batch_unit(directory, step_key, arm, trait=cohort.trait_names[trait]) for trait in traits}
+        _make_arm(run, cohort, loci, read_records, arm, units)
+        return units
 
     if run.arms != ARMS:
         for arm in run.arms:
-            for trait in reported_traits(run, cohort, arm):
-                batch(arm, trait)
+            made(arm, reported_traits(run, cohort, arm))
             with arm_done(directory, step_key, arm).make():
                 pass
         return None
     scores = read_scores(run)
     quarantined = run.summary("score")["quarantined"]
-    reported = [(trait, trait_name) for trait, trait_name in enumerate(cohort.trait_names) if trait_name not in quarantined]
+    reported = [trait for trait, name in enumerate(cohort.trait_names) if name not in quarantined]
     summaries: dict[str, Rows] = {
-        table.name: [] for table in (
-            EFFECTS_BY_CLASS, POSTERIOR_BY_LENGTH, POSTERIOR_ENRICHMENT, EFFECT_BY_FREQUENCY, FREQUENCY_ALPHA,
-            *(() if run.config.locus_panel is None else (LOCUS_VARIANCE,)), GENETIC_VARIANCE,
-        )
+        table.name: [] for table in (EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, *(() if run.config.locus_panel is None else (LOCUS_VARIANCE,)), GENETIC_VARIANCE)
     }
-    for trait, trait_name in reported:
+    for trait in reported:
         observed = np.flatnonzero(np.isfinite(cohort.targets[:, trait]))
         decomposition = genetic_variance_decomposition(
             scores.genetic_mean[ARMS.index("with_sv"), observed, cohort.all_rows_model(trait)], scores.structural_genetic[observed, trait]
         )
-        summaries[GENETIC_VARIANCE.name].extend(genetic_variance_lines(trait_name, cohort.folds[observed], decomposition))
+        summaries[GENETIC_VARIANCE.name].extend(genetic_variance_lines(cohort.trait_names[trait], cohort.folds[observed], decomposition))
     for arm in ARMS:
-        for trait, trait_name in reported:
-            table_name = f"{trait_name}.{arm}.tsv.gz"
-            saved = batch(arm, trait)
-            for name, lines in json.loads((saved / "summary.json").read_text(encoding="utf-8")).items():
+        for trait, unit in made(arm, reported).items():
+            for name, lines in json.loads((unit.place / "summary.json").read_text(encoding="utf-8")).items():
                 summaries[name].extend(lines)
-            output = directory / table_name
+            output = directory / f"{cohort.trait_names[trait]}.{arm}.tsv.gz"
             output.unlink(missing_ok=True)
-            os.link(saved / table_name, output)
+            os.link(unit.place / output.name, output)
     return {
         **write_tables(directory, summaries),
         "variant_tables": f"{len(ARMS) * len(reported)} per-record effect tables, kept in the workspace",
