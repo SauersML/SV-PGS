@@ -73,16 +73,34 @@ def counted(codes: U8Array, positions: I64Array, units: NDArray, copy_number: Bo
     return found
 
 
-def who_has_one(counts: I64Array, build: str, men: Mapping[int, bool]) -> tuple[BoolArray, F64Array]:
-    """Who has one copy of X, by all files' ``counted``, and the chance that this is wrong for those for whom it is only the likelier answer, 0 for the others. ``men``: of some people, by their places, whether
+def _with_one_copy(once: I64Array, twice: I64Array, two: F64Array) -> F64Array:
+    """[people]: the log of how likely somebody's values are with one copy, by how often [files, people] they are one ALT allele and how often two. ``two``: the same log with two copies.
+
+    A file writes the one copy as 1 or as 2, and mostly in the same way for everybody. So the share of its people for whom it is 1 is learned from all of them together, as if there were one more person of each way.
+    Chosen anew for each person, the better of the two ways would make women with few such records look like men."""
+    as_1 = np.log(1.0 - _ASTRAY) * once + np.log(_ASTRAY) * twice
+    as_2 = np.log(1.0 - _ASTRAY) * twice + np.log(_ASTRAY) * once
+    share, before = np.full((len(once), 1), 1 / 2), np.zeros((len(once), 1))
+    while not np.allclose(share, before):
+        by_file = np.logaddexp(np.log(share) + as_1, np.log(1.0 - share) + as_2)
+        single = by_file.sum(axis=0)
+        one = np.exp(single - np.logaddexp(single, two))
+        before, share = share, (1.0 + (one * np.exp(np.log(share) + as_1 - by_file)).sum(axis=1, keepdims=True)) / (2.0 + one.sum())
+    return single
+
+
+def who_has_one(files: Sequence[I64Array], build: str, men: Mapping[int, bool]) -> tuple[BoolArray, F64Array]:
+    """Who has one copy of X, by each file's ``counted``, and the chance that this is wrong for those for whom it is only the likelier answer, 0 for the others. ``men``: of some people, by their places, whether
     they are men."""
-    better = np.zeros(counts.shape[1])
+    counts = np.stack(files)
+    better = np.zeros(counts.shape[2])
     if build in BUILDS:
-        once, twice = counts[_AT_PLACES + 2 * BUILDS.index(build) :][:2]
-        single = np.maximum(*(np.log(1.0 - _ASTRAY) * most + np.log(_ASTRAY) * astray for most, astray in ((once, twice), (twice, once))))
-        better = single - np.log(_ONCE_OF_TWO) * once - np.log(1.0 - _ONCE_OF_TWO) * twice
+        first = _AT_PLACES + 2 * BUILDS.index(build)
+        once, twice = counts[:, first], counts[:, first + 1]
+        two = np.log(_ONCE_OF_TWO) * once.sum(axis=0) + np.log(1.0 - _ONCE_OF_TWO) * twice.sum(axis=0)
+        better = _with_one_copy(once, twice, two) - two
     one, unsure = better > 0, np.abs(better) <= _SURE
-    alone = unsure & (counts[HAPLOID] > 0)
+    alone = unsure & (counts[:, HAPLOID] > 0).any(axis=0)
     one[alone], unsure[alone] = True, False
     for person, man in men.items():
         if unsure[person]:

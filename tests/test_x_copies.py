@@ -13,7 +13,7 @@ from sv_pgs.config import InputError
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.genotype_files import X_FILE, import_genotypes
 from sv_pgs.tables import read_table
-from sv_pgs.x_copies import X, outside_the_ends, untold
+from sv_pgs.x_copies import _AT_PLACES, X, outside_the_ends, untold, who_has_one
 
 MEN, WOMEN, SNVS = 9, 11, 60
 PEOPLE = [f"P{person}" for person in range(MEN + WOMEN)]
@@ -185,6 +185,44 @@ def test_a_few_unclear_people_get_the_likelier_number_of_copies(tmp_path: Path, 
     shown[:, 2:5] = "./."
     with pytest.raises(InputError, match="whether 5 of the 150 people, such as Q0, have one copy"):
         _import(_vcf(tmp_path / "more.vcf", sites, "GT", shown, people), "more")
+
+
+def test_three_unclear_people_of_150_go_through(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Three are more than one in a hundred, but the import stops for wrong answers and not for unclear people. With three or four calls each, all three are answered
+    rightly. A man without any call gets two copies: that is wrong, and one wrong answer in 150."""
+    sites, people = _sites(), [f"Q{person}" for person in range(150)]
+    man = np.arange(len(people)) % 2 == 0
+    single = outside_the_ends(np.array([site[0] for site in sites]), "GRCh38")
+    haplotypes = np.random.default_rng(8).random((2, len(sites), len(people))) < 0.5
+    counts = np.where(single[:, None] & man, 2 * haplotypes[0], haplotypes[0].astype(int) + haplotypes[1])
+    shown, first = np.array(["0/0", "0/1", "1/1"])[counts], int(np.flatnonzero(single)[0])
+    shown[:, :3] = "./."
+    shown[first : first + 3, 0] = shown[first : first + 3, 2] = "1/1"
+    shown[first : first + 4, 1] = "0/1", "1/1", "0/1", "0/1"
+    right = [str(1 if one else 2) for one in man]
+    _codes, _store, x_copies = _import(_vcf(tmp_path / "calls.vcf", sites, "GT", shown, people), "calls")
+    assert x_copies == right
+    assert "3 of them have too few calls there to be sure" in capsys.readouterr().err
+    shown[:, 2] = "./."
+    _codes, _store, x_copies = _import(_vcf(tmp_path / "none.vcf", sites, "GT", shown, people), "none")
+    assert x_copies == [*right[:2], "2", *right[3:]]
+    assert "3 of them have too few calls there to be sure" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("ways", [(2,), (1, 2)])
+def test_how_a_file_writes_the_one_copy_is_learned_from_all_its_people(ways: tuple[int, ...]) -> None:
+    """With ten SNVs one woman in twenty has no value of 2. In a file that writes the one copy as 2 that doesn't make her a man, and another file may write it as 1.
+    Five of 500 is the limit because over 200 seeds 4 women and no man were wrong on average; with the better way chosen for each person it was 34 women."""
+    rng, man = np.random.default_rng(9), np.arange(1000) % 2 == 0
+    files = []
+    for way in ways:
+        haplotypes = rng.random((2, 10, man.size)) < 0.5
+        values = np.where(man, way * haplotypes[0], haplotypes[0].astype(int) + haplotypes[1])
+        counts = np.zeros((_AT_PLACES + 2 * len(genome_build.BUILDS), man.size), dtype=np.int64)
+        counts[_AT_PLACES + 2 * ON_38], counts[_AT_PLACES + 2 * ON_38 + 1] = (values == 1).sum(axis=0), (values == 2).sum(axis=0)
+        files.append(counts)
+    one, _wrong = who_has_one(files, "GRCh38", {})
+    assert np.sum(one & ~man) <= 5 and np.sum(~one & man) <= 5
 
 
 def test_a_covariate_that_tells_men_from_women_is_enough() -> None:

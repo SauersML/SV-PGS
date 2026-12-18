@@ -798,7 +798,7 @@ def _one_copy(works: Sequence[_Work], sources: Sequence[Source], people: Sequenc
         by_file.append(np.sum(counts, axis=0) if counts else None)
     none = np.zeros_like(next(counts for counts in by_file if counts is not None))
     by_file = [none if counts is None else counts for counts in by_file]
-    one, wrong = who_has_one(np.sum(by_file, axis=0), build, men)
+    one, wrong = who_has_one(by_file, build, men)
     unsure = wrong > 0
     if wrong.mean() > MOST_WRONG and outside_the_ends(positions, build).any():
         raise InputError(
