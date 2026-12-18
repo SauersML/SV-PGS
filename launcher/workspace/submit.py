@@ -306,10 +306,16 @@ def likelihood_of(cloud: Gcloud, run: str, config: dict) -> str:
     return "gaussian_working"
 
 
+def asks_the_database(config: dict) -> bool:
+    """Whether a run's phenotypes come from the health records: those of its diseases, and of each measured trait that has no table of its own."""
+    return bool(config.get("diseases")) or any(isinstance(entry, str) for entry in config.get("traits") or [])
+
+
 def expected(settings: dict, jobs: list, config: dict) -> str:
     """What the run's jobs of its first diseases (FIT_FIRST) have cost, and the hours and dollars of this fit job if each of the others
     takes as much in each arm; empty where none is left. Only jobs with this one's DISEASE_LIKELIHOOD count."""
     likelihood = settings["DISEASE_LIKELIHOOD"]
+    fitting = f" with disease_likelihood {likelihood}" if config.get("diseases") else ""
     fitted, hours, usd, now = set(), 0.0, 0.0, datetime.datetime.now(datetime.timezone.utc)
     for job in jobs:
         run, slot = spend.run_of(job)
@@ -321,12 +327,12 @@ def expected(settings: dict, jobs: list, config: dict) -> str:
     names = settings["FIT_FIRST"].split() or named_in(config)
     left = {(name, arm) for name in names for arm in settings["FIT_ARMS"].split() or ARMS} - fitted
     if not fitted:
-        return (f"Expected bill: no hours measured at this size yet with disease_likelihood {likelihood}. "
-                + ("This job measures them." if settings["FIT_FIRST"] else "A job with FIT_FIRST measures them on one disease."))
+        return (f"Expected bill: no hours measured at this size yet{fitting}. "
+                + ("This job measures them." if settings["FIT_FIRST"] else "A job with FIT_FIRST measures them on one disease or trait."))
     if not left:
         return ""
     share = len(left) / len(fitted)
-    return (f"{', '.join(sorted({name for name, _arm in fitted}))}: {hours:.1f} h and ${usd:.2f} so far in this run, with disease_likelihood {likelihood}. "
+    return (f"{', '.join(sorted({name for name, _arm in fitted}))}: {hours:.1f} h and ${usd:.2f} so far in this run{fitting}. "
             f"At the same cost for each disease and arm, this job's {len({name for name, _arm in left})} others take {hours * share:.1f} h and ${usd * share:.2f} on such a machine. "
             f"Diseases differ, and many fitted together can take longer than one after another. An attempt ends after {settings['MAX_RUN_HOURS']} h, and a job submitted again goes on from the finished models.")
 
@@ -349,11 +355,14 @@ def agreed(settings: dict, most_usd: float, config: dict) -> bool:
                          "a run without that store to convert it again.")
     if base and (left := left_in(cloud, base)):
         print(left)
-    print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {settings['DISEASE_LIKELIHOOD']}." if "fit" in steps else ""))
+    print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {settings['DISEASE_LIKELIHOOD']}." if "fit" in steps and config.get("diseases") else ""))
     if any(why[name] for name in shown if name == "phenotypes"):
         if no := unreleased(config):
             raise RoundError(no)
-        print(f"Its database queries come on top, at most ${settings['QUERY_CAP_USD']} (QUERY_CAP_USD) in each attempt that still lacks tables. all-of-us queries says beforehand what they cost, free of charge.")
+        if asks_the_database(config):
+            print(f"Its database queries come on top, at most ${settings['QUERY_CAP_USD']} (QUERY_CAP_USD) in each attempt that still lacks tables. all-of-us queries says beforehand what they cost, free of charge.")
+        else:
+            print("It asks the database nothing, so no queries come on top: every trait of the run has a table of your own.")
     # A step made again before the fit also ends the fit that read it, in a job that goes no further than that step.
     fits = [name for name in again if name.rpartition("/")[2] == "fit"] + lost
     if not settings["REFIT"] and not (fits and any(why[name] for name in shown if name in {*PREPARED, *fits})):
