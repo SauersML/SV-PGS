@@ -165,8 +165,9 @@ def _visited(own, j, less, shift, draws):
     begin(np.arange(LANES), state)
     first = last = 0
     for draw in range(draws):
-        first, last, total, mean, steep, _bent = visits._weigh_own(line, own.mass[there], own.whole[0, j], own.close[0, j], of_member[j], lanes.read(less, 0), every(of_member[j, 0]), every(of_member[j, 9]), lanes.read(shift, 0), tight, centre, narrow, heights)
-        spread, new = visits._own_draw(line, own.close[0, j], first, last, total, mean, tight, centre, narrow, heights, state, places)
+        first, last, total, mean, steep, _bent = visits._weigh_own(line, own.mass[there], own.whole[0, j], own.close[0, j], of_member[j], lanes.read(less, 0), lanes.read(shift, 0), tight, centre, narrow, heights)
+        new = visits._own_draw(line, own.close[0, j], first, last, total, tight, centre, narrow, heights, state, places)
+        spread = visits._own_spread(line, own.close[0, j], first, last, mean, tight, centre, narrow, heights)
         write(found[0], 0, mean)
         write(found[1], 0, spread / total)
         write(found[2], 0, steep)

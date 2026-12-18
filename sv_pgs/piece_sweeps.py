@@ -822,15 +822,17 @@ def _onto(image, weights, steps, covariates, shared, owns, counts, parts, sums):
 
 
 def slopes_there(
-    genotypes: _Genotypes, signs: np.ndarray, beyond: np.ndarray, image: np.ndarray, carried: np.ndarray, weights: np.ndarray, covariates: np.ndarray, owns: np.ndarray, counts: np.ndarray,
+    genotypes: _Genotypes, signs: np.ndarray, beyond: np.ndarray | None, image: np.ndarray, carried: np.ndarray, weights: np.ndarray, covariates: np.ndarray, owns: np.ndarray, counts: np.ndarray,
     factors: np.ndarray, people: People,
 ) -> np.ndarray:
-    """The products of a piece's records [records, models] with the slope of the ``people``'s log likelihood, the covariates' part taken out, where each chain's effects are ``beyond`` [models, members] less than they are. That
+    """The products of a piece's records [records, models] with the slope of the ``people``'s log likelihood, the covariates' part taken out, where each chain's effects are ``beyond`` [models, members] less than they are, or where they are. The first
     place is the same wherever in the piece the chain is, for its other effects and its covariates' coefficients are in it as they are."""
-    genotypes.codes.accumulate(row_sums(genotypes.record, signs, np.ascontiguousarray(beyond.astype(np.float64).T), genotypes.codes.place.shape[0]), image)
     tasks, models = -(-image.shape[0] // _SAMPLES), image.shape[1]
     shared, sums, across = np.where((owns == owns[0]).all(axis=0), owns[0], -1), np.empty(models), np.empty((tasks, owns.shape[1], models))
-    aside = launch(_beside, image, weights, covariates, shared, owns, counts, factors, across)
+    aside = np.zeros((owns.shape[1], models))
+    if beyond is not None:
+        genotypes.codes.accumulate(row_sums(genotypes.record, signs, np.ascontiguousarray(beyond.astype(np.float64).T), genotypes.codes.place.shape[0]), image)
+        aside = launch(_beside, image, weights, covariates, shared, owns, counts, factors, across)
     launch(_lean, image, carried, aside, covariates, shared, owns, counts, people.said, people.weak, people.of, people.beside)
     aside = launch(_beside, image, weights, covariates, shared, owns, counts, factors, across)
     launch(_onto, image, weights, aside, covariates, shared, owns, counts, np.empty((tasks, models)), sums)

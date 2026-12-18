@@ -351,13 +351,6 @@ def _peak(pull, bend, share, square):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _bounded(pull, bend, share, square):
-    """The ``pull`` of a chain's own place, but not beyond K's slope far out on either side: there a likelihood gets flat and doesn't rise for ever."""
-    one, other = square / (bend * share), -square / (bend * (1.0 - share))
-    return min(max(pull, min(one, other)), max(one, other))
-
-
-@compiled(nogil=True, error_model="numpy")
 def _gain(shift, peak, pull, bend, share, square):
     """What the likelihood wins from no effect to its ``peak``."""
     return pull * (peak - shift) - _lost(peak, bend, share, square) + _lost(shift, bend, share, square)
