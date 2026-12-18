@@ -12,14 +12,16 @@ from sv_pgs import card_sampler, yes_no_terms
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_sampler import CardSampler, Layout, Likelihoods, Own, Prior, laid_out_bytes, sampler_bytes, squares, two_layouts
 from sv_pgs.card_shares import CHUNK, Share, Shares, alone
-from sv_pgs.card_tables import WORD
+from sv_pgs.card_tables import WORD, Tables
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.covariates import Adjusted
+from sv_pgs.memory_broker import current_broker, device_pool, memory_scope
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import LINKED, SUMS, Law
 from sv_pgs.yes_no_terms import CURVE, Asked, about, in_units, terms_of
+from tests.budgets import detected_cards
 from tests.packed import packed_genotypes
 from tests.test_piece_chains import read
 from tests.test_piece_sweeps import Source
@@ -195,6 +197,36 @@ def test_a_trait_s_tables_are_those_of_its_own_people(monkeypatch: pytest.Monkey
             farthest[trait] = max(farthest[trait], np.abs(everybody[: here.size, : here.size] / 32767.0 - expected).max())
     print("everybody's correlations are off by", farthest)
     assert farthest[1] > 0.1
+
+
+@pytest.mark.parametrize("devices", [(0,), (0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
+def test_a_trait_s_own_tables_are_made_once_while_there_is_room(monkeypatch: pytest.MonkeyPatch, devices: tuple[int, ...]) -> None:
+    """And again where one card has given up their room, or once the people's weights are new. The draws are those of tables that are made at every read, to the bit."""
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+    problem, make, often = _lacked(_problem(1_100, 6, MANY)), Tables.make, []
+    monkeypatch.setattr(Tables, "make", lambda tables, group, own, homes, traits, *into: (often.append(len(traits)), make(tables, group, own, homes, traits, *into))[1])
+
+    def work(share: Share) -> tuple[list[int], np.ndarray]:
+        counted = []
+        sampler, _targets = _chains(problem, np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(1_100), 4, 2, 2, share=share)
+        for number in range(8):
+            if number == 4 and share.number == 0 and (broker := current_broker()) is not None:
+                broker.evict_idle(device_pool(int(cupy.cuda.runtime.getDevice())))
+            if number == 6:
+                sampler.weighed()
+            share.total(cupy.zeros(1))  # every card is here
+            before = len(often)
+            share.total(cupy.zeros(1))
+            sampler.read(np.repeat(NOISE, 4))
+            share.total(cupy.zeros(1))
+            counted.append(sum(often[before:]) // share.count)
+        return counted, sampler.states()
+
+    every, states = Shares(cupy, devices, MANY).run(work)[0]
+    with memory_scope(detected_cards(len(set(devices)))):
+        once, same = Shares(cupy, devices, MANY).run(work)[0]
+    assert min(every) > 0 and once == [*every[:2], 0, 0, *every[4:]]
+    np.testing.assert_array_equal(same, states)
 
 
 def test_the_tables_are_the_records_correlations_without_the_covariates(monkeypatch: pytest.MonkeyPatch) -> None:
