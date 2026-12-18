@@ -564,7 +564,7 @@ class CardStarts(_Fit):
         return CardChains(self._source, self._shared, self._place)
 
     def held(self) -> dict[str, Any]:
-        return {"chains": self._call("held", False), "noise": self.noise, "total": self._call("means", False), "visits": self._visits, "seconds": self.seconds}
+        return {"chains": self._call("held", False), "noise": self.noise, "total": self._call("means", False), "visits": self._visits.copy(), "seconds": self.seconds}
 
     def go_on(self, chains: Mapping[str, np.ndarray], noise: np.ndarray, total: np.ndarray, visits: np.ndarray, seconds: float) -> None:
         self._call("go_on", (False, chains, total))

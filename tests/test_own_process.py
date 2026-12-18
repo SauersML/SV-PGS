@@ -206,7 +206,7 @@ def test_searches_side_by_side_have_a_process_each_and_share_the_reads() -> None
 
 @pytest.mark.parametrize("each", [300, 600])
 def test_a_process_has_a_lease_while_it_runs(each: int) -> None:
-    """Where there is no room for a second one, its search waits for the first."""
+    """Two run side by side, whichever begins first. Where there is no room for a second one, its search waits for the first."""
     source, held, done = DenseDualSource(np.ones((4, 3)), [(0, 3)]), [], []
 
     def run(job: int, own) -> None:
@@ -217,4 +217,4 @@ def test_a_process_has_a_lease_while_it_runs(each: int) -> None:
     with memory_scope(cpu_budget(1_000)) as broker:
         side_by_side(source, range(3), 2, run, process_bytes=each)
         assert broker.held(HOST) == 0
-    assert sorted(done) == [0, 1, 2] and each in held and max(held) <= 1_000
+    assert sorted(done) == [0, 1, 2] and len(held) == 3 and set(held) <= {each * count for count in (1, 2) if each * count <= 1_000}
