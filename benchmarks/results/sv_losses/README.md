@@ -21,8 +21,8 @@ medians of published traits.
 | 3 | SVs called in only some of the people | Who wasn't called gets the mean of their ancestry group, or the imputed SV's value where there is one, not what the neighbours say of the SV | .0037 | .0007 | .0002 | 0 | no | none planned; the step before the fit stays as it is |
 | 4 | The X chromosome | All of its variants are left out, SVs and others, so the whole score loses about 3% of its r2 too | .0011 | .0002 | .0001 | 0 | no | being built; a man's one copy will count as two |
 | 5 | SVs that change what a neighbour does | Effects add up in the model | .0009 | .0002 | .0001 | 0 | no | not worth building |
-| 6 | The law of the effects, learned from one trait alone | How many SVs act and how strongly is learned from too little | .0002 | .0007 | up to .0008 | up to .0004 | no | one common law won back .019 (.009) of the whole score, .007 (.003) without the two weakest traits, but only because all eight follow the same true law. Real traits need a law of their own around a common one (`benchmarks/averages/join_laws.py`), which is being tested; .0015 to .003 of the whole score is calculated for it. At 1% cases the loss is being measured |
-|  | The same for the whole score, all variants | Not only the SVs' part. It is the loss against the true law, so the most that a law shared by many traits could win, not what it would win | .0009 | .0032 | up to .0048 | up to .0034 | no | for measured traits it isn't worth more than .001. At 5 and 1% cases it is open until yes/no traits have been run |
+| 6 | The law of the effects, learned from one trait alone | How many SVs act and how strongly is learned from too little | .0002 | .0007 | up to .0008 | up to .0004 | no | one common law won back .019 (.009) of the whole score, .007 (.003) without the two weakest traits, but only because all eight follow the same true law. Real traits need a law of their own around a common one (`benchmarks/averages/join_laws.py`), which is being tested; .0015 to .003 of the whole score is calculated for it. At 1% cases the loss is measured once the fits of yes/no traits are repaired |
+|  | The same for the whole score, all variants | Not only the SVs' part. It is the loss against the true law, so the most that a law shared by many traits could win, not what it would win | .0009 | .0032 | up to .0048 | up to .0034 | no | for measured traits it isn't worth more than .001. At 5 and 1% cases it is open until the fits of yes/no traits are repaired and have been run |
 | 7 | How sure one person's genotype is | The fit takes one r2 for each record, not a doubt for each person | 0 | 0 | 0 | 0 | no | not worth building |
 |  | Repeats | The alleles of a repeat are records of their own, each with its own effect; the length isn't used as one number | ? | ? | ? | ? | no | minutes of calculation on public repeats (`benchmarks/repeat_length.py`), waiting for a machine. Could reach the top three |
 |  | SVs that never reach the fit | Records that fail a filter of the call set, breakends and records with several alleles | ? | ? | ? | ? | no | a count in public call sets (`benchmarks/sv_sites.py`), waiting for a machine. Reaches the top three if about a tenth of the SVs' variance is dropped |
@@ -45,14 +45,15 @@ These are larger, because the traits had less to learn from. All but the last we
 
 - **8,000 people, SVs as weak as small variants:** the fit gained .022 (.004) from SVs where .041 (.004) was possible. With SVs of 10 times that strength it gained all ([`sv_grid`](../sv_grid)).
 - **10,000 people, 200 cases:** where SVs hold a tenth of the variance, .010 (.002) of the .038 that they could bring was lost ([`sv_pays`](../sv_pays)).
-- **100,000 people, 1% cases, one piece of the genome:** the whole score reached an r2 of .107 where .18 was possible (b08edabc). How much of that is due to SVs is being measured (`benchmarks/averages/sv_in_law.py`).
+- **100,000 people, 1% cases, one piece of the genome:** withdrawn. An r2 of .107 where .18 was possible stood here, from b08edabc. Fits of yes/no traits on processors have had wrong tables since 07be93f8, so neither number
+  counts. Both, and how much of the loss is due to SVs, are measured again after the repair (`benchmarks/averages/sv_in_law.py`).
 - **100,000 people, eight weak measured traits, one piece of the genome:** the SVs' part of r2 was .350 where .400 was possible (0100921d). The row on the law is worked out from this one.
 
 ## The report of effects by type
 
 It isn't on this scale, because nothing in r2 is lost when a report is wrong.
 
-- **Too little for SVs.** In 20 made-up traits with 10,000 people the report gave SVs .69 (.15) of their true genetic variance; with the true law it was .91 (.10). Deletions had .67, insertions .74 and duplications .88. That was at b08edabc,
+- **Too little for SVs.** In 20 made-up measured traits with 10,000 people the report gave SVs .69 (.15) of their true genetic variance; with the true law it was .91 (.10). Deletions had .67, insertions .74 and duplications .88. That was at b08edabc,
   before the learning step of 591f4350, and 14 of 22 fits hadn't settled.
 - **Too sure.** Before measured traits were sampled, the 90% intervals held the deletions' share of the genetic variance in 34% of 59 traits ([`variant_effects`](../variant_effects)). The report gives no intervals until they hold.
 
