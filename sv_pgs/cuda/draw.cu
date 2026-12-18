@@ -2,7 +2,7 @@
 // visits.py on a card.
 //
 // A column is a chain of the trait that ``owner`` names. ``draw`` walks through a piece's records in order, one at a time: the products x'r are exact when it
-// begins, and each step is passed on to the later records by the records' correlation without what the covariates explain, times the trait's exact x'Wx. A measured trait
+// begins, and each step is passed on to the others by the records' correlation without what the covariates explain, times the trait's exact x'Wx. A measured trait
 // has the correlations among its own people (tables.cu). A yes/no one goes by everybody's: what its weights change in them is made good by the next read only. Records
 // that are linked must never step together, or the draws are no longer the posterior's. So only what isn't linked goes side by side: columns, and pieces from far
 // apart in the genome, which have in common what unrelated records have by chance. ``take`` then rounds the steps to what r can move by, and the caller moves r
@@ -30,12 +30,14 @@
 // A warp weighs 32 proposals from the same state and takes the first that is accepted: those before it are refused as they would be one by one, those after it are
 // weighed again.
 //
-// One block of 256 threads a column and piece. A place takes a walk of 25 NODES operations by one warp, and 2 WIDTH for its row of the table, which is on its way
-// while the place before it steps. Bytes a pass: 2 WIDTH^2 read, from the card's cache.
+// One block of 256 threads a piece and eight columns that go by the same table, a warp each. The records step in runs of 32, one to a lane: a warp walks along its column's run and passes
+// each step on inside it, and then the block passes the run's steps on to all other records, so that a row of the table is read once for eight columns. Every t has the steps taken off
+// one after the other, in the records' order. A record takes a walk of 25 NODES operations (step.h) and WIDTH multiply-adds a column. Bytes a pass: 2 WIDTH^2 read for eight columns, and
+// WIDTH^2 / 4 read and as many written for each, from the card's cache.
 //
 // Constants from the caller: WIDTH (a multiple of 256: the most records of a piece), NODES, ACTING (1 where records have a chance to act, else 0), NUMBERS, SIZES (0 for measured
 // traits; for yes/no ones the points from 0 on, a multiple of 32).
-// Shapes: products, steps [column][record of the group]; tables [trait]: where its correlations are, [piece of the group][WIDTH][WIDTH], in UNIT; starts [piece of the group + 1]: their first records;
+// Shapes: seats [block][8]: its columns, -1 for none; products, steps [column][record of the group], in which t and m, and a record's root and ratio, are held until the end; drawn_nodes [column][record of the group]; tables [trait]: where its correlations are, [piece of the group][WIDTH][WIDTH], in UNIT; starts [piece of the group + 1]: their first records;
 // members [record of the group]: its number among all; squares, log_scale [number][trait]; classes [number]; density [trait][class][NODES];
 // node_exp [trait][NODES]; acting [number][trait]; acts [trait][NODES]: 1 or 0; rates, stretches [trait][NUMBERS][NODES]; noise, sizes, owner [column]; names [column][2]: its trait and its chain, for the random numbers alone; sets [column]: the sums it adds to;
 // links [trait]: where its records' partners for a trade are, [piece of the group][WIDTH][WIDTH / 32], a bit each; effect [number][column];
@@ -47,451 +49,219 @@
 
 #include "nodes.h"
 #include "yes_no.h"
+#include "step.h"
 
-#define OWN (WIDTH / 256)
-#define LANE_NODES ((NODES + 31) / 32)
-#define LANE_SIZES (SIZES / 32)
-#define ENTRIES (LANE_NODES + 2 * LANE_SIZES)  // a lane's nodes, and then each of its points with its negative
-#define WIDE 255  // in place of a drawn node: a point, of all wide nodes together
+#define RUN 32  // the records that a warp takes at once, one a lane
+#define SEATS 8  // the columns of a block, one a warp
 #define UNIT (1.0f / 32767.0f)  // of the correlations, as in piece_sweeps.py
 #define WHOLE 2097152.0f  // 2^21, as in genotypes.cu
 #define CHUNK 8192  // the people whose terms are added together, as there
 #define LEAST 1e-12  // a precision that tells nothing beside any prior's, and whose products with one single precision still holds
-#define LAWS 4  // what is summed of an effect's law given all others
-#define SUMS (LAWS + NUMBERS)
-#if SUMS > 32
-#error "a lane has one sum"
-#endif
-#if NODES > WIDE
-#error "a drawn node is held in one byte"
-#endif
-
-// Four random words from a counter and a key.
-__device__ __forceinline__ void random_words(unsigned* const words, unsigned first_key, unsigned second_key)
-{
-    #pragma unroll
-    for (int round = 0; round < 10; ++round) {
-        const unsigned long long one = 0xD2511F53ull * words[0], other = 0xCD9E8D57ull * words[2];
-        words[0] = (unsigned)(other >> 32) ^ words[1] ^ first_key;
-        words[1] = (unsigned)other;
-        words[2] = (unsigned)(one >> 32) ^ words[3] ^ second_key;
-        words[3] = (unsigned)one;
-        first_key += 0x9E3779B9u;
-        second_key += 0xBB67AE85u;
-    }
-}
-
-#define HIDDEN 5.9604645e-8f  // the share of a sum in single precision that rounding hides
-
-// A number above 0 and at most 1.
-__device__ __forceinline__ float unit_of(const unsigned word) { return (float)((word >> 8) + 1u) * 5.9604645e-8f; }
-
-#if SIZES > 0
-// What the people say of one of two linked records: its terms, how many units a standard error has, and what the others but these two have moved.
-struct Told { float pull, bend, share, square, within, shift; };
-
-__device__ __forceinline__ float lost_by(const Told& own, const float far) { return lost(far, own.bend, own.share, own.square); }
-
-// The log likelihood of their two effects, in standard errors, but for what is the same at all: the mean of the two orders.
-__device__ __forceinline__ float together(const Told& one, const Told& other, const float link, const float effect, const float other_effect)
-{
-    const float far = effect * one.within, other_far = other_effect * other.within;
-    const float beside = one.shift + link * one.within * other_effect, other_beside = other.shift + link * other.within * effect;
-    const float first = lost_by(one, one.shift + far) + lost_by(other, other_beside + other_far) - lost_by(other, other_beside);
-    const float second = lost_by(other, other.shift + other_far) + lost_by(one, beside + far) - lost_by(one, beside);
-    return far * one.pull + other_far * other.pull - 0.5f * (first + second);
-}
-
-// The log density of a record's law at an effect of ``far`` units under a narrow node, or under all wide ones together, but for (2 pi)^-1/2. None of these: -inf.
-__device__ float log_law(const float far, const int node, const float ratio, const float* const lattice, const float* const own_density, const float* const own_acts, const float chance)
-{
-    #if ACTING
-    #define WEIGHT(which) (own_density[which] * (own_acts[which] > 0.0f ? chance : 1.0f - chance))
-    #else
-    #define WEIGHT(which) own_density[which]
-    #endif
-    const float square = far * far;
-    if (node != WIDE) {
-        const float variance = ratio * lattice[node];
-        return logf(WEIGHT(node)) - 0.5f * (logf(variance) + square / variance);
-    }
-    float widest = NARROW, total = 0.0f;
-    for (int which = 0; which < NODES; ++which)
-        if (WEIGHT(which) > 0.0f) widest = fmaxf(widest, ratio * lattice[which]);
-    for (int which = 0; which < NODES; ++which) {
-        const float variance = ratio * lattice[which];
-        if (variance > NARROW) total += WEIGHT(which) * rsqrtf(variance) * expf(-0.5f * square * (1.0f / variance - 1.0f / widest));
-    }
-    return logf(total) - 0.5f * square / widest;
-}
-#endif
 
 extern "C" __global__ void draw(
-    const double* __restrict__ products, const short* const* __restrict__ tables, const int* __restrict__ starts, const int* __restrict__ members,
-    const float* __restrict__ squares, const float* __restrict__ log_scale, const int* __restrict__ classes, const float* __restrict__ density,
+    const int* __restrict__ seats, double* __restrict__ products, unsigned char* __restrict__ drawn_nodes, const short* const* __restrict__ tables, const int* __restrict__ starts,
+    const int* __restrict__ members, const float* __restrict__ squares, const float* __restrict__ log_scale, const int* __restrict__ classes, const float* __restrict__ density,
     const float* __restrict__ node_exp, const double* __restrict__ noise, const double* __restrict__ sizes, const int* __restrict__ owner, const int* __restrict__ names,
     const float* __restrict__ acting, const float* __restrict__ acts, const float* __restrict__ rates, const float* __restrict__ stretches,
     const float* __restrict__ terms, const float* __restrict__ far, const float* __restrict__ masses, const int* __restrict__ law_of, const int own_records,
-    const unsigned* const* __restrict__ links, const float* __restrict__ effect, double* __restrict__ steps, float* const laws,
+    const unsigned* const* __restrict__ links, const float* __restrict__ effect, double* __restrict__ steps, float* const __restrict__ laws,
     const int group, const int columns, const int traits, const int class_count, const int before, const int passes, const int* __restrict__ turns, const unsigned long long seed)
 {
-    __shared__ float t[WIDTH], m[WIDTH], roots[WIDTH], odds[WIDTH];
-    // One a thread, for the next 256 places or proposals: with less shared memory a block, more blocks run at once.
-    __shared__ float chance[256], given[256];  // a draw's uniform number and its normal one; then a trade's uniform number and the pair's correlation
-    __shared__ int pairs[256];
-    __shared__ unsigned char nodes[WIDTH];
-    #if ACTING
-    __shared__ float chances[WIDTH];
-    #endif
-    #if SIZES > 0
-    __shared__ float told[8][256];  // the terms of the next 256 places' records, or of the two of each trade
-    #endif
-    __shared__ float step_of, other_step_of;
-    __shared__ int traded;
-    const int column = blockIdx.x, trait = owner[column], thread = threadIdx.x, warp = thread / 32, lane = thread % 32, turn = turns[column];
-    const int start = starts[blockIdx.y], count = starts[blockIdx.y + 1] - start;
+    __shared__ short among[RUN][RUN];  // the run's own correlations
+    __shared__ float moved[SEATS][RUN];  // what each of the run's records moves the others by, for a correlation of one unit
+    __shared__ bool moves[SEATS];
+    const int thread = threadIdx.x, warp = thread / 32, lane = thread % 32, column = seats[blockIdx.x * SEATS + warp], first_column = seats[blockIdx.x * SEATS];
+    const int start = starts[blockIdx.y], count = starts[blockIdx.y + 1] - start, turn = column < 0 ? -1 : turns[column], trait = owner[column < 0 ? first_column : column];
     const long long first_of_column = (long long)column * group + start;
     const int* const own_members = members + start;
-    if (turn < 0) {  // the chain stays as it is: ``take`` finds no step
-        for (int record = thread; record < count; record += 256) {
-            steps[first_of_column + record] = (double)effect[(long long)own_members[record] * columns + column];
-            for (int law = 0; law < SUMS; ++law) laws[((long long)law * columns + column) * group + start + record] = 0.0f;
+    const short* const own_correlation = tables[trait] + (long long)blockIdx.y * WIDTH * WIDTH;
+    const unsigned* const own_links = links[trait] + (long long)blockIdx.y * WIDTH * (WIDTH / 32);
+    // While the block draws, a column's t and m stand where its products did, and its roots and ratios where its steps will.
+    float2* const state = (float2*)products + first_of_column;
+    float2* const scale = (float2*)steps + first_of_column;
+    unsigned char* const nodes = drawn_nodes + first_of_column;
+    const auto law_at = [&](const int law, const int record) -> float& { return laws[((long long)law * columns + column) * group + start + record]; };
+    if (lane == 0) moves[warp] = turn >= 0;
+    if (column >= 0)
+        for (int record = lane; record < count; record += 32) {
+            const long long number = own_members[record], at = number * traits + trait;
+            const float held = effect[number * columns + column];
+            if (turn < 0) {  // the chain stays as it is: ``take`` finds no step
+                steps[first_of_column + record] = (double)held;
+                for (int law = 0; law < SUMS; ++law) law_at(law, record) = 0.0f;
+                continue;
+            }
+            const double precision = fmax((double)squares[at] / noise[column], LEAST), root = sqrt(precision);
+            #if SIZES > 0
+            const double unit = curve_at(terms, at).square;  // to the bit as yes_no.cu has it: both must call the same nodes narrow
+            #else
+            const double unit = 1.0;
+            #endif
+            state[record] = make_float2(squares[at] > 0.0f ? (float)(products[first_of_column + record] / (noise[column] * root)) : 0.0f, (float)(held * root));
+            scale[record] = make_float2((float)root, (float)(exp((double)log_scale[at] + sizes[column]) * precision / unit));
         }
-        return;
-    }
-    const short* const __restrict__ own_correlation = tables[trait] + (long long)blockIdx.y * WIDTH * WIDTH;
-    const unsigned* const __restrict__ own_links = links[trait] + (long long)blockIdx.y * WIDTH * (WIDTH / 32);
     const float *const lattice = node_exp + (long long)trait * NODES, *const densities = density + (long long)trait * class_count * NODES;
-
-    const bool sums_up = warp == 0 && lane < SUMS;  // each of these lanes one sum, which it fetches a place ahead
-    float* const own_laws = laws + ((long long)lane * columns + column) * group + start;
-
+    const auto density_of = [&](const int record) { return densities + (long long)classes[own_members[min(record, count - 1)]] * NODES; };
+    const auto chance_of = [&](const int record) {
+        #if ACTING
+        return acting[(long long)own_members[record] * traits + trait];
+        #else
+        return 1.0f;
+        #endif
+    };
     #if ACTING
     const float* const own_acts = acts + (long long)trait * NODES;
     #else
     const float* const own_acts = 0;
     #endif
     #if SIZES > 0
-    const float* const own_masses = masses + (((long long)law_of[column] * own_records + start - starts[0]) * SIZES + lane) * (1 + NUMBERS);
-    float points[LANE_SIZES];
-    #pragma unroll
-    for (int own = 0; own < LANE_SIZES; ++own) points[own] = far[(long long)trait * SIZES + own * 32 + lane];
+    const float* const own_masses = column < 0 ? 0 : masses + ((long long)law_of[column] * own_records + start - starts[0]) * SIZES * (1 + NUMBERS);
+    const auto masses_of = [&](const int record) { return own_masses + (long long)min(record, count - 1) * SIZES * (1 + NUMBERS); };
+    #else
+    const auto masses_of = [&](const int) { return (const float*)0; };
     #endif
-    #if NUMBERS > 0
-    float rate[NUMBERS][LANE_NODES], stretch[NUMBERS][LANE_NODES];  // the lane's nodes', held from here on
-    #pragma unroll
-    for (int number = 0; number < NUMBERS; ++number)
-        #pragma unroll
-        for (int own = 0; own < LANE_NODES; ++own) {
-            const int node = own * 32 + lane;
-            const long long at = ((long long)trait * NUMBERS + number) * NODES + node;
-            rate[number][own] = node < NODES ? rates[at] : 0.0f;
-            stretch[number][own] = node < NODES ? stretches[at] : 0.0f;
-        }
-    #endif
-    for (int record = thread; record < WIDTH; record += 256) {
-        float now = 0.0f, held = 0.0f, own_root = 0.0f, ratio = 0.0f;
-        if (record < count) {
-            const long long number = own_members[record], at = number * traits + trait;
-            const double precision = fmax((double)squares[at] / noise[column], LEAST), root = sqrt(precision);
-            if (squares[at] > 0.0f) now = (float)(products[first_of_column + record] / (noise[column] * root));
-            held = (float)(effect[number * columns + column] * root);
-            own_root = (float)root;
-            #if SIZES > 0
-            ratio = (float)(exp((double)log_scale[at] + sizes[column]) * precision / terms[4 * at + 3]);  // to the bit as yes_no.cu has it: both must call the same nodes narrow
-            #else
-            ratio = (float)(exp((double)log_scale[at] + sizes[column]) * precision);
-            #endif
-            #if ACTING
-            chances[record] = acting[at];
-            #endif
-        }
-        t[record] = now;
-        m[record] = held;
-        roots[record] = own_root;
-        odds[record] = ratio;
-    }
+    const Law law = law_of_trait(node_exp, acts, rates, stretches, far, trait, lane);
     for (int pass = 0; pass < before + passes; ++pass) {
-        float coming[OWN];  // the next place's row, on its way from the card's memory while this place steps
-        #pragma unroll
-        for (int own = 0; own < OWN; ++own) coming[own] = (float)own_correlation[own * 256 + thread];
-        float coming_law = sums_up && pass > before ? own_laws[0] : 0.0f;
-        #if SIZES > 0
-        float coming_mass[LANE_SIZES][1 + NUMBERS];
-        #pragma unroll
-        for (int own = 0; own < LANE_SIZES; ++own)
+        const unsigned count_of = (unsigned)(turn + pass);
+        for (int run = 0; run < count; run += RUN) {
+            __syncthreads();  // the runs before have been passed on
             #pragma unroll
-            for (int which = 0; which <= NUMBERS; ++which) coming_mass[own][which] = warp == 0 ? own_masses[own * 32 * (1 + NUMBERS) + which] : 0.0f;
-        #endif
-        for (int place = 0; place < count; ++place) {
-            if (place % 256 == 0) {
-                if (place + thread < count) {
-                    unsigned words[4] = {(unsigned)own_members[place + thread], (unsigned)(turn + pass), (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
+            for (int place = thread; place < RUN * RUN; place += 256) among[place / RUN][place % RUN] = own_correlation[(long long)(run + place / RUN) * WIDTH + run + place % RUN];
+            __syncthreads();
+            if (turn >= 0) {
+                const int own = run + lane, last = min(count - run, RUN);
+                Place mine = {};
+                float added[SUMS] = {};
+                int node = 0;
+                if (lane < last) {
+                    unsigned words[4] = {(unsigned)own_members[own], count_of, (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
                     random_words(words, (unsigned)seed, (unsigned)(seed >> 32));
-                    chance[thread] = unit_of(words[0]);
-                    given[thread] = sqrtf(-2.0f * logf(unit_of(words[1]))) * cospif(2.0f * unit_of(words[2]));
+                    mine.chance = unit_of(words[0]);
+                    mine.given = sqrtf(-2.0f * logf(unit_of(words[1]))) * cospif(2.0f * unit_of(words[2]));
+                    mine.t = state[own].x;
+                    mine.held = state[own].y;
+                    mine.root = scale[own].x;
+                    mine.ratio = scale[own].y;
+                    mine.acting = chance_of(own);
                     #if SIZES > 0
-                    const float* const own_terms = terms + 4 * ((long long)own_members[place + thread] * traits + trait);
-                    #pragma unroll
-                    for (int which = 0; which < 4; ++which) told[which][thread] = own_terms[which];
+                    mine.curve = curve_at(terms, (long long)own_members[own] * traits + trait);
                     #endif
                 }
-                __syncthreads();
-            }
-            float row[OWN];
-            const long long next = min(place + 1, count - 1);
-            #pragma unroll
-            for (int own = 0; own < OWN; ++own) {
-                row[own] = coming[own];
-                coming[own] = (float)own_correlation[next * WIDTH + own * 256 + thread];
-            }
-            const float law = coming_law;
-            if (sums_up && pass > before) coming_law = own_laws[next];
-            if (warp == 0) {
-                const float ratio = odds[place], held = m[place], z = t[place] + held;
-                const float* const own_density = densities + (long long)classes[own_members[place]] * NODES;
-                float share[LANE_NODES], left[LANE_NODES], root[LANE_NODES], upto[ENTRIES], whole = 0.0f, one = 0.0f, two = 0.0f;
-                // The largest exponent of a node that has a weight, for one without could take all others below what a float holds.
-                #if SIZES > 0
-                const float pull = told[0][place % 256], bend = told[1][place % 256], lean = told[2][place % 256], square = told[3][place % 256];
-                const float within = rsqrtf(square), shift = pull / square - z * within;
-                float mass[LANE_SIZES][1 + NUMBERS], heights[2 * LANE_SIZES], first = 0.0f, second = 0.0f, bent, peak = -INFINITY;
-                #pragma unroll
-                for (int own = 0; own < LANE_SIZES; ++own)
-                    #pragma unroll
-                    for (int which = 0; which <= NUMBERS; ++which) {
-                        mass[own][which] = coming_mass[own][which];
-                        coming_mass[own][which] = own_masses[(next * SIZES + own * 32) * (1 + NUMBERS) + which];
-                    }
-                const float steep = pull - leaning(shift, bend, lean, square, &bent), a = steep * steep, level = lost(shift, bend, lean, square);
-                #pragma unroll
-                for (int own = 0; own < LANE_SIZES; ++own)
-                    #pragma unroll
-                    for (int side = 0; side < 2; ++side) {
-                        const float at = side ? -points[own] : points[own];
-                        // 0 is its own negative and counts once.
-                        const float height = side && own * 32 + lane == 0 ? -INFINITY : mass[own][0] + at * pull - (lost(at + shift, bend, lean, square) - level);
-                        heights[2 * own + side] = height;
-                        peak = fmaxf(peak, height);
-                    }
-                #else
-                const float steep = z, a = z * z, bent = 1.0f;
-                float peak = 0.0f;
-                #endif
-                #pragma unroll
-                for (int own = 0; own < LANE_NODES; ++own) {
-                    const int node = own * 32 + lane;
-                    share[own] = left[own] = root[own] = 0.0f;
-                    if (node < NODES) {
-                        const float by = ratio * lattice[node], loss = rsqrtf(1.0f + by * bent);
-                        left[own] = loss * loss;
-                        share[own] = by * left[own];
-                        root[own] = own_density[node] * loss;
-                        #if ACTING
-                        root[own] *= own_acts[node] > 0.0f ? chances[place] : 1.0f - chances[place];
-                        #endif
-                        #if SIZES > 0
-                        if (by > NARROW) root[own] = 0.0f;  // it is in the points
-                        #endif
-                        if (root[own] > 0.0f) peak = fmaxf(peak, 0.5f * a * share[own]);
+                Ahead coming = fetched(density_of(run), masses_of(run), lane);
+                for (int place = 0; place < last; ++place) {
+                    const Ahead here = coming;
+                    coming = fetched(density_of(run + place + 1), masses_of(run + place + 1), lane);
+                    const Place stepping = from_lane(mine, place);
+                    const Drawn drawn = step_of(stepping, law, here, lane);
+                    const float step = (drawn.effect - stepping.held) * UNIT;
+                    mine.t -= (float)among[place][lane] * step;
+                    if (lane == place) {
+                        mine.held = drawn.effect;
+                        node = drawn.node;
+                        moved[warp][place] = step;
+                        #pragma unroll
+                        for (int which = 0; which < SUMS; ++which) added[which] = drawn.laws[which];
                     }
                 }
-                #pragma unroll
-                for (int apart = 16; apart > 0; apart /= 2) peak = fmaxf(peak, __shfl_xor_sync(0xFFFFFFFFu, peak, apart));
-                #if NUMBERS > 0
-                float slope[NUMBERS] = {0.0f};
-                #endif
-                #pragma unroll
-                for (int own = 0; own < LANE_NODES; ++own) {
-                    const float weight = root[own] > 0.0f ? root[own] * expf(0.5f * a * share[own] - peak) : 0.0f;
-                    whole += weight;
-                    one += weight * share[own];
-                    two += weight * share[own] * share[own];
-                    upto[own] = whole;
-                    #if NUMBERS > 0
-                    #pragma unroll
-                    for (int number = 0; number < NUMBERS; ++number)
-                        slope[number] += weight * (rate[number][own] + 0.5f * stretch[number][own] * share[own] * (left[own] * a - bent));
-                    #endif
-                }
-                #if SIZES > 0
-                #pragma unroll
-                for (int entry = 0; entry < 2 * LANE_SIZES; ++entry) {
-                    const float weight = expf(heights[entry] - peak), at = entry % 2 ? -points[entry / 2] : points[entry / 2];
-                    whole += weight;
-                    first += weight * at;
-                    second += weight * at * at;
-                    upto[LANE_NODES + entry] = whole;
-                    #if NUMBERS > 0
-                    #pragma unroll
-                    for (int number = 0; number < NUMBERS; ++number) slope[number] += weight * mass[entry / 2][1 + number];
-                    #endif
-                }
-                #pragma unroll
-                for (int apart = 16; apart > 0; apart /= 2) {
-                    first += __shfl_xor_sync(0xFFFFFFFFu, first, apart);
-                    second += __shfl_xor_sync(0xFFFFFFFFu, second, apart);
-                }
-                #endif
-                // Lane after lane, each with its nodes in order: the running sum, in which the drawn node is the first to reach its chance. Each lane's is rounded in an order of its own, so one without a weight can
-                // seem to reach further than the one before. A lane or a node whose weight rounding hides has none and is never drawn: it can be behind the law's own nodes, or the outermost point. The last of
-                // the others takes what is left over.
-                float reached = whole;
-                #pragma unroll
-                for (int apart = 1; apart < 32; apart *= 2) {
-                    const float lower = __shfl_up_sync(0xFFFFFFFFu, reached, apart);
-                    if (lane >= apart) reached += lower;
-                }
-                #pragma unroll
-                for (int apart = 16; apart > 0; apart /= 2) {
-                    one += __shfl_xor_sync(0xFFFFFFFFu, one, apart);
-                    two += __shfl_xor_sync(0xFFFFFFFFu, two, apart);
-                }
-                const float all = __shfl_sync(0xFFFFFFFFu, reached, 31), target = chance[place % 256] * all, below = reached - whole;
-                const unsigned weighed = __ballot_sync(0xFFFFFFFFu, whole > all * HIDDEN), there = weighed & __ballot_sync(0xFFFFFFFFu, reached >= target);
-                const int chosen = there ? __ffs(there) - 1 : weighed ? 31 - __clz(weighed) : 0;
-                __syncwarp();  // every lane has read what one of them now writes
-                if (lane == chosen) {
-                    int pick = -1;
-                    #pragma unroll
-                    for (int own = ENTRIES - 1; own >= 0; --own)
-                        if (upto[own] - (own ? upto[own - 1] : 0.0f) > whole * HIDDEN && (pick < 0 || below + upto[own] >= target)) pick = own;
-                    pick = max(pick, 0);
-                    #if SIZES > 0
-                    const int entry = pick - LANE_NODES;
-                    const float drawn = (entry < 0 ? steep * share[pick] + sqrtf(share[pick]) * given[place % 256] : entry % 2 ? -points[entry / 2] : points[entry / 2]) / within;
-                    nodes[place] = entry < 0 ? (unsigned char)(pick * 32 + lane) : WIDE;
-                    #else
-                    const float drawn = z * share[pick] + sqrtf(share[pick]) * given[place % 256];
-                    nodes[place] = (unsigned char)(pick * 32 + lane);
-                    #endif
-                    m[place] = drawn;
-                    step_of = drawn - held;
-                }
-                const float part = one / all, own_root = roots[place];
-                #if SIZES > 0
-                const float per_effect = own_root * within, middle = steep * part + first / all, mean = middle / per_effect;
-                const float variance = (part + (a * two + second) / all - middle * middle) / (per_effect * per_effect);
-                #else
-                const float mean = z * part / own_root, variance = (part + a * (two / all - part * part)) / (own_root * own_root);
-                #endif
-                float found = lane == 0 ? mean : lane == 1 ? mean * mean : lane == 2 ? variance : z * own_root;
-                #if NUMBERS > 0
-                #pragma unroll
-                for (int number = 0; number < NUMBERS; ++number) {
-                    #pragma unroll
-                    for (int apart = 16; apart > 0; apart /= 2) slope[number] += __shfl_xor_sync(0xFFFFFFFFu, slope[number], apart);
-                    if (lane == LAWS + number) found = slope[number] / all;
-                }
-                #endif
-                if (sums_up && pass >= before) own_laws[place] = law + found;
+                if (lane < last) {
+                    state[own] = make_float2(mine.t, mine.held);
+                    nodes[own] = (unsigned char)node;
+                    if (pass >= before)
+                        #pragma unroll
+                        for (int which = 0; which < SUMS; ++which) law_at(which, own) = (pass > before ? law_at(which, own) : 0.0f) + added[which];
+                } else moved[warp][lane] = 0.0f;
             }
             __syncthreads();
-            const float step = step_of * UNIT;
-            #pragma unroll
-            for (int own = 0; own < OWN; ++own) t[own * 256 + thread] -= row[own] * step;
-            __syncthreads();
+            for (int record = thread; record < count; record += 256) {
+                if (record / RUN == run / RUN) continue;
+                // The table is its own mirror image, so what the run's records have in common with this one lies side by side.
+                const short4* const row = (const short4*)(own_correlation + (long long)record * WIDTH + run);
+                float common[RUN];
+                #pragma unroll
+                for (int four = 0; four < RUN / 4; ++four) {
+                    const short4 found = row[four];
+                    common[4 * four] = (float)found.x;
+                    common[4 * four + 1] = (float)found.y;
+                    common[4 * four + 2] = (float)found.z;
+                    common[4 * four + 3] = (float)found.w;
+                }
+                for (int seat = 0; seat < SEATS; ++seat) {
+                    if (!moves[seat]) continue;
+                    float2* const theirs = (float2*)products + (long long)seats[blockIdx.x * SEATS + seat] * group + start + record;
+                    float left = theirs->x;
+                    #pragma unroll
+                    for (int four = 0; four < RUN / 4; ++four) {
+                        const float4 by = ((const float4*)moved[seat])[four];
+                        left -= common[4 * four] * by.x;
+                        left -= common[4 * four + 1] * by.y;
+                        left -= common[4 * four + 2] * by.z;
+                        left -= common[4 * four + 3] * by.w;
+                    }
+                    theirs->x = left;
+                }
+            }
         }
-        for (int first = 0; first < count; first += 256) {
-            pairs[thread] = -1;
-            if (first + thread < count) {  // the highest bit tells these random numbers from the draws'
-                unsigned words[4] = {(unsigned)own_members[first + thread] | 0x80000000u, (unsigned)(turn + pass), (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
+        __syncthreads();
+        if (turn < 0) continue;
+        const auto side_of = [&](const int record) {
+            Side side;
+            side.t = state[record].x;
+            side.held = state[record].y;
+            side.root = scale[record].x;
+            side.ratio = scale[record].y;
+            side.acting = chance_of(record);
+            #if SIZES > 0
+            side.curve = curve_at(terms, (long long)own_members[record] * traits + trait);
+            #endif
+            side.node = nodes[record];
+            side.density = density_of(record);
+            return side;
+        };
+        for (int first = 0; first < count; first += 32) {
+            int one = -1, other = -1;
+            float chance = 0.0f, link = 0.0f;
+            if (first + lane < count) {  // the highest bit tells these random numbers from the draws'
+                unsigned words[4] = {(unsigned)own_members[first + lane] | 0x80000000u, count_of, (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
                 random_words(words, (unsigned)seed, (unsigned)(seed >> 32));
-                const int one = (int)__umulhi(words[0], (unsigned)count);
-                const unsigned* const linked = own_links + one * (WIDTH / 32);
-                int among = 0;
-                for (int word = 0; word < WIDTH / 32; ++word) among += __popc(linked[word]);
-                if (among > 0) {
-                    int left = (int)__umulhi(words[1], (unsigned)among), at = 0;  // so many partners come before the one that is proposed
+                const int proposed = (int)__umulhi(words[0], (unsigned)count);
+                const unsigned* const linked = own_links + proposed * (WIDTH / 32);
+                int among_all = 0;
+                for (int word = 0; word < WIDTH / 32; ++word) among_all += __popc(linked[word]);
+                if (among_all > 0) {
+                    int left = (int)__umulhi(words[1], (unsigned)among_all), at = 0;  // so many partners come before the one that is proposed
                     for (int here = __popc(linked[0]); left >= here; here = __popc(linked[++at])) left -= here;
                     unsigned bits = linked[at];
                     for (; left > 0; --left) bits &= bits - 1u;
-                    const int other = at * 32 + __ffs(bits) - 1;
-                    pairs[thread] = one << 16 | other;
-                    chance[thread] = unit_of(words[2]);
-                    given[thread] = (float)own_correlation[(long long)one * WIDTH + other] * UNIT;
-                    #if SIZES > 0
-                    #pragma unroll
-                    for (int which = 0; which < 8; ++which) told[which][thread] = terms[4 * ((long long)own_members[which < 4 ? one : other] * traits + trait) + which % 4];
-                    #endif
+                    one = proposed;
+                    other = at * 32 + __ffs(bits) - 1;
+                    chance = unit_of(words[2]);
+                    link = (float)own_correlation[(long long)one * WIDTH + other] * UNIT;
                 }
             }
-            __syncthreads();
-            for (int proposal = 0;;) {
-                if (warp == 0) {
-                    int taker = -1;
-                    for (; taker < 0 && proposal < 256; proposal += taker < 0 ? 32 : taker + 1) {
-                        const int own = proposal + lane, pair = own < 256 ? pairs[own] : -1, one = pair >> 16, other = pair & 0xFFFF;
-                        float step = 0.0f, other_step = 0.0f;
-                        bool taken = false;
-                        if (pair >= 0) {
-                            const float sign = given[own] > 0.0f ? 1.0f : -1.0f, held = m[one], other_held = m[other];
-                            const float to = sign * other_held * (roots[one] / roots[other]), other_to = sign * held * (roots[other] / roots[one]);
-                            const int node = nodes[one], other_node = nodes[other];
-                            const float *const of_one = densities + (long long)classes[own_members[one]] * NODES, *const of_other = densities + (long long)classes[own_members[other]] * NODES;
-                            step = to - held;
-                            other_step = other_to - other_held;
-                            #if SIZES > 0
-                            const float link = given[own], within = rsqrtf(told[3][own]), other_within = rsqrtf(told[7][own]);
-                            const Told by_one = {told[0][own], told[1][own], told[2][own], told[3][own], within, told[0][own] / told[3][own] - within * (t[one] + held + link * other_held)};
-                            const Told by_other = {
-                                told[4][own], told[5][own], told[6][own], told[7][own], other_within, told[4][own] / told[7][own] - other_within * (t[other] + other_held + link * held)};
-                            #if ACTING
-                            const float of_one_acts = chances[one], of_other_acts = chances[other];
-                            #else
-                            const float of_one_acts = 1.0f, of_other_acts = 1.0f;
-                            #endif
-                            const bool stays = (node != WIDE && odds[other] * lattice[node] > NARROW) || (other_node != WIDE && odds[one] * lattice[other_node] > NARROW);
-                            float change = -INFINITY;
-                            if (!stays) {
-                                change = together(by_one, by_other, link, to, other_to) - together(by_one, by_other, link, held, other_held);
-                                change += log_law(to * within, other_node, odds[one], lattice, of_one, own_acts, of_one_acts);
-                                change += log_law(other_to * other_within, node, odds[other], lattice, of_other, own_acts, of_other_acts);
-                                change -= log_law(held * within, node, odds[one], lattice, of_one, own_acts, of_one_acts);
-                                change -= log_law(other_held * other_within, other_node, odds[other], lattice, of_other, own_acts, of_other_acts);
-                            }
-                            #else
-                            float change = step * t[one] + other_step * t[other] - 0.5f * (step * step + other_step * other_step) - step * other_step * given[own];
-                            change -= 0.5f * (to * to / (odds[one] * lattice[other_node]) - other_held * other_held / (odds[other] * lattice[other_node]));
-                            change -= 0.5f * (other_to * other_to / (odds[other] * lattice[node]) - held * held / (odds[one] * lattice[node]));
-                            change += logf(of_one[other_node] / of_other[other_node]) + logf(of_other[node] / of_one[node]);
-                            #if ACTING
-                            if ((own_acts[node] > 0.0f) != (own_acts[other_node] > 0.0f)) {  // else the chances leave the ratio
-                                const int active = own_acts[node] > 0.0f ? one : other, still = own_acts[node] > 0.0f ? other : one;
-                                change += logf(chances[still] / chances[active]) + logf((1.0f - chances[active]) / (1.0f - chances[still]));
-                            }
-                            #endif
-                            #endif
-                            taken = chance[own] <= expf(change);
-                        }
-                        taker = __ffs(__ballot_sync(0xFFFFFFFFu, taken)) - 1;
-                        __syncwarp();  // every lane has read what one of them now writes
-                        if (lane == taker) {
-                            const unsigned char node = nodes[one];
-                            m[one] += step;
-                            m[other] += other_step;
-                            nodes[one] = nodes[other];
-                            nodes[other] = node;
-                            step_of = step;
-                            other_step_of = other_step;
-                            traded = pair;
-                        }
-                    }
-                    if (taker < 0 && lane == 0) traded = -1;
+            for (int from = 0; from < 32;) {
+                float step = 0.0f, other_step = 0.0f;
+                bool taken = false;
+                if (one >= 0 && lane >= from) taken = chance <= expf(gain_of(side_of(one), side_of(other), link, lattice, own_acts, &step, &other_step));
+                const int taker = __ffs(__ballot_sync(EVERY_LANE, taken)) - 1;
+                if (taker < 0) break;
+                if (lane == taker) {
+                    const unsigned char node = nodes[one];
+                    state[one].y += step;
+                    state[other].y += other_step;
+                    nodes[one] = nodes[other];
+                    nodes[other] = node;
                 }
-                __syncthreads();
-                if (traded < 0) break;
-                const short *const row = own_correlation + (long long)(traded >> 16) * WIDTH, *const other_row = own_correlation + (long long)(traded & 0xFFFF) * WIDTH;
-                const float step = step_of * UNIT, other_step = other_step_of * UNIT;
-                #pragma unroll
-                for (int own = 0; own < OWN; ++own) t[own * 256 + thread] -= (float)row[own * 256 + thread] * step + (float)other_row[own * 256 + thread] * other_step;
-                __syncthreads();
+                const short *const row = own_correlation + (long long)__shfl_sync(EVERY_LANE, one, taker) * WIDTH;
+                const short *const other_row = own_correlation + (long long)__shfl_sync(EVERY_LANE, other, taker) * WIDTH;
+                const float by = from_lane(step, taker) * UNIT, other_by = from_lane(other_step, taker) * UNIT;
+                for (int record = lane; record < count; record += 32) state[record].x -= (float)row[record] * by + (float)other_row[record] * other_by;
+                __syncwarp();  // every lane sees what the others have moved
+                from = taker + 1;
             }
         }
     }
-    for (int record = thread; record < count; record += 256) {
-        steps[first_of_column + record] = (double)m[record] / (double)roots[record];
-    }
+    if (turn < 0) return;
+    for (int record = lane; record < count; record += 32) steps[first_of_column + record] = (double)state[record].y / (double)scale[record].x;
 }
 
 // Every set's sums with the laws of its columns, one column after the other: so the sums have the same bits every time. ``seats`` are the records' places among

@@ -31,6 +31,8 @@ from sv_pgs.yes_no_terms import BEYOND, CURVE, DEVIATIONS, _points
 _THREADS = 256
 # The threads of a warp, each of which takes one size of the points; no result depends on it.
 _LANES = 32
+_WARPS = _THREADS // _LANES
+"""The columns that ``draw`` takes in one block, a warp each; no result depends on it."""
 # The variance of people's scores that pieces drawn at once may add: of four of 976 pieces, calculated and in the test of the closed form; it decides how many
 # are drawn at once.
 _ADDED = 0.003
@@ -74,12 +76,12 @@ def laid_out_bytes(people: int, records: int, covariates: int, columns: int, car
 def sampler_bytes(people: int, records: int, covariates: int, traits: int, chains: int, sets: int, numbers: int = 0, terms: int = 0, points: int = 0, lacked: int = 0, cards: int = 1) -> int:
     """The bytes of a ``CardSampler`` on each of ``cards``, beside what is laid out: so many ``chains`` of each trait, whose sums are in so many ``sets``, and the law's ``numbers``. A card has
     the sums of its own part of the records. So many of the traits have tables of their own: those ``lacked`` by some of the people, and all yes/no ones. These have so many ``terms`` of each record, and their draws are summed over so many ``points``, for every chain with a law of its own."""
-    whole, single, double = _bytes(np.int32, np.float32, np.float64)
+    whole, single, double, byte = _bytes(np.int32, np.float32, np.float64, np.uint8)
     (own, width, parts), columns, laws = _on_a_card(people, records, cards), traits * chains, len(SUMS) + numbers
     kept = min(records, PIECE * -(-(-(-records // PIECE)) // parts))
     by_record = records * (single * (columns + traits * (2 + terms)) + whole + columns) + kept * single * laws * traits * sets
     crossing = 0 if parts == 1 else 2 * double
-    by_group = columns * width * (2 * double + single * (laws + points * (1 + numbers)) + crossing)
+    by_group = columns * width * (2 * double + byte + single * (laws + points * (1 + numbers)) + crossing)
     # A trait's weights, start and target by person, and what a column's sums hold beside the covariates.
     by_person = own * (single * (columns + 3 * traits)) + double * columns * max(own // GROUP, -(-people // CHUNK)) * (3 + covariates)
     return by_record + by_group + by_person + tables_bytes(own, width, -(-width // PIECE // parts), PIECE, covariates, lacked)
@@ -305,11 +307,16 @@ class CardSampler:
         self.weighed()
         longest = effect.shape[1] * max(members.size for layout in layouts for members in layout.members)
         self._products, self._steps, self._laws = cupy.empty(longest), cupy.empty(longest), cupy.empty((len(SUMS) + numbers) * longest, dtype=np.float32)
+        self._nodes = cupy.empty(longest, dtype=np.uint8)
 
     def weighed(self) -> None:
         """The traits' tables go by the people's weights as they are now: to be called once these have changed."""
         own, self._table_of = _own_tables(self._cupy, self.state)
         self._tables = Tables(self.layouts[0].genotypes, self.state, own, PIECE) if own else None
+        together = self._table_of[self._owner]
+        blocks = [np.pad(columns, (0, -columns.size % _WARPS), constant_values=-1) for columns in (np.flatnonzero(together == table) for table in np.unique(together))]
+        # The columns that are drawn in one block [block][warp], -1 for none: all of them go by the same table.
+        self._seats = self._cupy.asarray(np.concatenate(blocks).reshape(-1, _WARPS), dtype=np.int32)
 
     @cached_property
     def sums(self) -> Any:
@@ -488,8 +495,8 @@ class CardSampler:
                         here, prior.squares, prior.log_scale, likelihoods.terms, prior.classes, prior.density, prior.node_exp, *more, told.far, told.apart, told.traits, told.sizes, masses,
                         np.int32(here.size), np.int32(told.laws), np.int32(prior.density.shape[0]), np.int32(prior.density.shape[1]),
                     ))
-                self._launch("draw", points[0])((columns, own.stop - own.start), (_THREADS,), (
-                    products, tables, group.places[own.start :], members, prior.squares, prior.log_scale, prior.classes, prior.density, prior.node_exp, noises,
+                self._launch("draw", points[0])((len(self._seats), own.stop - own.start), (_THREADS,), (
+                    self._seats, products, self._nodes, tables, group.places[own.start :], members, prior.squares, prior.log_scale, prior.classes, prior.density, prior.node_exp, noises,
                     sizes, state.owner, self._names, *more, *points[1], np.int32(here.size), links, self.effect, steps, drawn, count, np.int32(columns),
                     np.int32(prior.density.shape[0]), np.int32(prior.density.shape[1]), np.int32(self._before), np.int32(self._passes), first_pass, np.uint64(self._seed),
                 ))
