@@ -43,9 +43,23 @@ def test_an_effect_is_that_of_the_allele_which_the_store_counts(tmp_path: Path, 
     assert score.listed == 8
     assert score.carried == pytest.approx(0.30 / 2.04)
     said = score.said()
-    assert said[0] == "PGS000001: 4 of its 8 variants are in the store, with 14% of the sum of its squared weights"
-    assert "2 lines are left out, because they have no place on chromosomes 1 to 22" in said[1]
-    assert "most of the score isn't in the store" in said[2]
+    assert said[0] == "PGS000001: in the store are 4 of its 8 variants, with 14% of the sum of its squared weights"
+    assert "lines left out because they have no place on chromosomes 1 to 22" in said[1] and said[1].endswith(": 2")
+    # .25 and .36 of 2.04 aren't there, .49 and .64 are on the other chromosomes: imputing wouldn't bring most of it.
+    assert said[2].endswith("29% is in variants that the store lacks, and 55% in lines left out")
+
+
+def test_imputing_is_advised_where_the_store_lacks_most_of_what_is_missing(tmp_path: Path) -> None:
+    score = _score(tmp_path, [(1, 100, "G", "A", 0.1), (1, 101, "G", "A", 0.2), (1, 102, "G", "A", 0.2)])
+    assert score.said()[-1].endswith("Imputing the genotypes first, on a public panel, brings most small variants back")
+
+
+def test_all_of_a_score_is_all_of_it(tmp_path: Path) -> None:
+    # Added in this order and in the store's, the squares of these differ in their last digit.
+    weights = [0.1, 0.2, 0.7, 0.9, 0.3]
+    score = _score(tmp_path, [(*place, weight) for place, weight in zip([(2, 90, "C", "A"), (1, 200, "T", "C"), (2, 50, "C", "T"), (1, 100, "G", "A"), (1, 300, "GAT", "G")], weights, strict=True)])
+    assert score.carried == 1.0
+    assert score.said() == ["PGS000001: in the store are 5 of its 5 variants, with 100% of the sum of its squared weights"]
 
 
 def test_the_places_are_those_on_the_store_s_build(tmp_path: Path) -> None:
@@ -59,8 +73,17 @@ def test_the_places_are_those_on_the_store_s_build(tmp_path: Path) -> None:
 def test_a_score_on_another_build_is_refused_with_the_file_that_fits(tmp_path: Path, facts: tuple[str, ...]) -> None:
     with pytest.raises(InputError, match=r"_hmPOS_GRCh38\.txt\.gz") as refused:
         _score(tmp_path, [(1, 100, "G", "A", 0.1)], facts=facts)
-    # Only a file that states none can be somebody's own table.
-    assert ("put the line #genome_build=GRCh38 at the top" in str(refused.value)) == (facts == ("genome_build=NR",))
+    # Only a file that states none and has no number of the Catalog can be somebody's own table.
+    assert ("the line #genome_build=GRCh38 at the top" in str(refused.value)) == (facts == ("genome_build=NR",))
+
+
+@pytest.mark.parametrize("columns", [("rsID", "effect_allele", "effect_weight"), ("rsID", "chr_name", "effect_allele", "effect_weight")])
+@pytest.mark.parametrize("catalog", [False, True])
+def test_a_score_without_positions_is_told_so(tmp_path: Path, columns: tuple[str, ...], catalog: bool) -> None:
+    facts = ("genome_build=GRCh38", *(["pgs_id=PGS000041"] if catalog else []))
+    with pytest.raises(InputError, match="variants aren't found by their rs numbers.*_hmPOS_GRCh38") as refused:
+        _score(tmp_path, [("rs1", *([1] if "chr_name" in columns else []), "G", 0.1)], columns, facts)
+    assert ("A table of your own" in str(refused.value)) != catalog
 
 
 def test_a_store_without_a_build_can_not_be_matched(tmp_path: Path) -> None:
@@ -106,7 +129,8 @@ def test_the_store_tells_an_other_allele_that_the_file_does_not(tmp_path: Path, 
     assert score.rows.tolist() == [0, 1, 3, 4]
     # The third and the fourth name the other strand: G there is C here, and T is A.
     np.testing.assert_allclose(score.effects, [0.1, -0.2, 0.3, -0.4])
-    assert (score.without_other, score.other_strand) == (3, 0.5)
+    assert (score.without_other, score.other_strand) == (2, 0.5)
+    assert (score.absent, score.left_out) == (pytest.approx(0.49 / 1.40), pytest.approx(0.61 / 1.40))
 
 
 @pytest.mark.parametrize(("turned", "counts"), [(0, 1.0), (1, 0.6), (2, 0.2), (4, -0.6)])
@@ -116,13 +140,13 @@ def test_a_variant_that_does_not_show_its_strand_counts_for_what_is_to_be_expect
     assert score.other_strand == turned / 4
     # With one more as the file writes it, the chance is a fifth for each that is turned.
     np.testing.assert_allclose(score.effects, [0.1] * 4 + [0.8 * counts])
-    assert [line.endswith("% of their weight" + ", turned round" * (counts < 0.0)) for line in score.said() if "name the other strand" in line] == [True] * (turned > 0)
+    assert [line.endswith("% of its weight" + ", turned round" * (counts < 0.0)) for line in score.said() if "name the other strand" in line] == [True] * (turned > 0)
 
 
 def test_a_single_variant_on_the_other_strand_does_not_turn_those_that_do_not_show_it(tmp_path: Path) -> None:
     score = _score(tmp_path, [(1, 100, "C", "T", 0.1), (2, 120, "T", "A", 0.8)])
     assert (score.rows.tolist(), score.other_strand, score.either_counts) == ([0], 1.0, 0.0)
-    assert any(line.endswith("For the 1 with A and T or C and G that doesn't show, so they count for 0% of their weight") for line in score.said())
+    assert any(line.endswith("with A and T or C and G (1 of them), a variant counts for 0% of its weight") for line in score.said())
 
 
 def test_a_weight_that_is_no_number_is_told_with_its_line(tmp_path: Path) -> None:
