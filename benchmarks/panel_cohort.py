@@ -249,7 +249,8 @@ def store_table(records: dict[str, np.ndarray], sums: np.ndarray, squares: np.nd
 
 
 def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, diseases: int, shares: list[float], heritabilities: list[float], seed: int) -> dict:
-    from sv_pgs.dosage_store import code_sums, write_dosage_store
+    from sv_pgs.code_arrays import code_sums
+    from sv_pgs.dosage_store import write_dosage_store
 
     begun, people = time.time(), training + test
     say = lambda *words: print(f"[{time.time() - begun:6.0f} s]", *words, flush=True)

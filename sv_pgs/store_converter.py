@@ -16,7 +16,7 @@ block:
   popped imputed DS (FORMAT gate G4, background removed), as a plain imputation tool's DS (G4
   where the file writes GP), or as hard calls (the long-read panel members' half), and encoded;
   then a half's batches side by side in batch order, no-calls filled with what the measured people
-  of the whole store say of the ancestry group (``group_means``), written as the half's shards.
+  of the whole store say of the ancestry group (``drawn_means``), written as the half's shards.
 - ``write_store_manifest``: the MANIFEST with each half's measurement and the gate results.
 
 Everything here is AoU panel-derived site structure or genotype-derived data once applied
@@ -36,23 +36,18 @@ from cyvcf2 import VCF
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray, U8Array
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE, Codec, write_column
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
-    DEFAULT_INNER_CHUNK_ROWS,
-    MAXIMUM_CODE,
     MAXIMUM_DOSAGE_MILLI,
-    MISSING_CODE,
-    Codec,
     HalfSamples,
     encode_dosage_milli,
     statistic_column_directory,
-    write_column,
     write_half_codes,
     write_half_samples,
     write_manifest,
 )
-from sv_pgs.group_means import drawn_means
 from sv_pgs.variant_typing import trimmed_allele_cores
 
 # GLIMPSE2 --err-imp of the aou2 imputation.
@@ -706,6 +701,28 @@ def decode_called_batch(
     stays MISSING_CODE until ``assemble_half``.
     """
     return _decode_records(vcf_path, expected, sample_groups, group_count, codes_path, _called_dosage_milli, None)
+
+
+def drawn_means(sums: NDArray, counts: NDArray, variance: F64Array) -> F64Array:
+    """What to expect of a person nobody measured, from the people measured in their ancestry group and in the others: each group's
+    mean [records, groups] from its ``sums`` over ``counts`` people, drawn towards the groups' common mean.
+
+    The mean of n people keeps the weight n r / (n r + 1). ``variance`` [records] is that of a person's value about the common mean,
+    and r the groups' own beside it, such that the means depart from the common one as much as both say (Paule and Mandel 1982)."""
+    counts = np.asarray(counts, dtype=np.float64)
+    means = sums / np.maximum(counts, 1.0)
+    due = (np.count_nonzero(counts, axis=1, keepdims=True) - 1) * variance[:, None]
+    ratio, weight = np.zeros_like(due), np.zeros_like(means)
+    while True:
+        known = counts / (counts * ratio + 1.0)
+        common = (known * means).sum(axis=1, keepdims=True) / known.sum(axis=1, keepdims=True)
+        squares = known * (means - common) ** 2
+        excess, slope = np.maximum(squares.sum(axis=1, keepdims=True) - due, 0.0), (known * squares).sum(axis=1, keepdims=True)
+        # Newton's steps on a convex falling function come up to its root from below, and square the error once they are near.
+        ratio += np.divide(excess, slope, out=np.zeros_like(slope), where=slope > 0.0)
+        before, weight = weight, counts * ratio / (counts * ratio + 1.0)
+        if np.all(weight - before <= np.sqrt(np.finfo(np.float64).eps)):
+            return common + weight * (means - common)
 
 
 def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:

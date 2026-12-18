@@ -19,8 +19,9 @@ import numba
 import numpy as np
 from numpy.typing import NDArray
 
+from sv_pgs.code_arrays import MAXIMUM_CODE, MISSING_CODE
 from sv_pgs.compiled import compiled, launch
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE, MISSING_CODE
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.filed_arrays import Disk, Filed, Growing
 
 SIGNED_CODE_OFFSET = 127

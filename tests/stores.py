@@ -9,19 +9,17 @@ from unittest.mock import patch
 import numpy as np
 
 from sv_pgs import store_block_source
+from sv_pgs.code_arrays import CodeShardWriter, create_code_array, write_column
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
     VARIANT_CLASS_LEGEND,
-    CodeShardWriter,
     DosageStore,
-    create_code_array,
     dosage_array_directory,
     encode_dosage_milli,
     sites_md5,
     statistic_column_directory,
     variant_column_directory,
-    write_column,
     write_manifest,
     write_variant_ids,
 )

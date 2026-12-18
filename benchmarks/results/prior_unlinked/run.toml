@@ -1,0 +1,19 @@
+# The script stands at the commit where all rows were made again and came out the same; a later one can't fit these versions.
+data = "made up"
+cores = 15
+memory_gb = 10
+hours = 0.25
+
+[[step]]
+commit = "f7b7cec69e09"
+run = """
+git checkout ed5f4199 -- sv_pgs
+python -m benchmarks.prior_study.unlinked --method 'before' --commit $(git rev-parse ed5f4199) --slopes 0 1 2 --shares 0.05 0.2 1 --seeds 500 516 --workers 15 > $OUT/before.tsv
+"""
+
+[[step]]
+commit = "f7b7cec69e09"
+run = """
+git checkout 627546ed -- sv_pgs
+python -m benchmarks.prior_study.unlinked --method 'every weight tried' --commit $(git rev-parse 627546ed) --slopes 0 1 2 --shares 0.05 0.2 1 --seeds 500 516 --workers 15 > $OUT/tried.tsv
+"""

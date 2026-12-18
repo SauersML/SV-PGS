@@ -18,19 +18,20 @@ import json
 import logging
 import os
 import shutil
+import struct
 import tempfile
+import zipfile
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass, fields, replace
 from pathlib import Path
-from typing import Any, Iterator, Mapping, Sequence
+from typing import Any, BinaryIO, Iterator, Mapping, Sequence
 
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, NDArray
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import TraitType
-from sv_pgs.data import InputError, map_archive, read_arrays, write_archive
+from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore, read_manifest
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.effect_law import SavedLaw
@@ -46,6 +47,64 @@ from sv_pgs.fast_scoring import (
 from sv_pgs.finished import layout_digest, named_digest, portable, tree_digest
 from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
 from sv_pgs.scale_mixture import MixtureHyperparameters
+
+
+def read_arrays(path: str | Path, names: Sequence[str], optional: Sequence[str] = ()) -> dict[str, NDArray]:
+    """The arrays of an NPZ file that must hold ``names``, may hold ``optional`` and holds nothing else."""
+    known = {*names, *optional}
+    try:
+        with np.load(path, allow_pickle=False) as archive:
+            held = set(archive.files)
+            if set(names) <= held <= known:
+                return {name: archive[name] for name in held}
+    except (ValueError, AttributeError, TypeError) as error:
+        objects = " Save text as text, as in np.array(names, dtype=str)." if "allow_pickle" in str(error) else ""
+        raise InputError(f"{path} is not an NPZ file of plain arrays: {error}.{objects}") from error
+    raise _other_names(path, held, names, optional)
+
+
+def _other_names(path: str | Path, held: set[str], names: Sequence[str], optional: Sequence[str] = ()) -> InputError:
+    also = f" and may hold {sorted(optional)}" if optional else ""
+    return InputError(
+        f"{path} must hold {sorted(names)}{also}, nothing else; missing {sorted(set(names) - held)}, not expected {sorted(held - {*names, *optional})}."
+    )
+
+
+_ENTRY = struct.Struct("<4s5H3I2H")
+"""What a ZIP archive has before each entry's name, last the lengths of the name and of the fields after it (APPNOTE 4.3.7)."""
+_ALIGNMENT_FIELD = 0xD935
+"""The field after a name that only fills up to where the data should begin, as Android's zipalign writes it."""
+
+
+def write_archive(handle: BinaryIO, arrays: Mapping[str, NDArray]) -> None:
+    """``arrays`` as the NPZ file ``numpy.savez`` writes, except that the numbers of each begin at a multiple of 64 bytes, for ``map_archive``."""
+    with zipfile.ZipFile(handle, "w") as archive:
+        for name, values in arrays.items():
+            entry = zipfile.ZipInfo(f"{name}.npy")
+            entry.CRC = 0  # as opening it will set it: the header's length is asked before
+            field = struct.Struct("<HH")
+            filled = -(handle.tell() + len(entry.FileHeader(zip64=True)) + field.size) % np.lib.format.ARRAY_ALIGN
+            entry.extra = field.pack(_ALIGNMENT_FIELD, filled) + bytes(filled)
+            with archive.open(entry, "w", force_zip64=True) as member:
+                np.lib.format.write_array(member, np.asanyarray(values), version=(1, 0), allow_pickle=False)
+
+
+def map_archive(path: str | Path, names: Sequence[str]) -> dict[str, NDArray]:
+    """The arrays of an NPZ file that ``write_archive`` wrote and that must hold just ``names``. They are parts of one map of the file, whose pages the system
+    takes back when it needs the memory. What is written to them stays in memory."""
+    whole, arrays = np.memmap(path, dtype=np.uint8, mode="c"), {}
+    with zipfile.ZipFile(path) as archive:
+        for entry in archive.infolist():
+            with archive.open(entry) as member:
+                np.lib.format.read_magic(member)
+                shape, by_columns, dtype = np.lib.format.read_array_header_1_0(member)
+                *_fixed, name, fields = _ENTRY.unpack_from(whole, entry.header_offset)
+                start = entry.header_offset + _ENTRY.size + name + fields + member.tell()
+            arrays[entry.filename.removesuffix(".npy")] = np.ndarray(shape, dtype, whole, start, order="F" if by_columns else "C")
+    if arrays.keys() != set(names):
+        raise _other_names(path, set(arrays), names)
+    return arrays
+
 
 LOGGER = logging.getLogger(__name__)
 
@@ -254,7 +313,7 @@ def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
     )
 
 
-def _with_fit(models: Sequence[FittedModel]) -> tuple[list[FittedModel], dict[str, str]]:
+def with_fit(models: Sequence[FittedModel]) -> tuple[list[FittedModel], dict[str, str]]:
     """``models`` without those whose fit failed, which are never scored, and these by name, each with the reason. Refused where none is left."""
     left, failed = [], {}
     for model in models:
@@ -500,7 +559,7 @@ def predict_models(
     follows without the intercept). ``sample_indices`` are ascending."""
     if any(model.covariate_names != models[0].covariate_names for model in models):
         raise ValueError("models scored in one read must share their covariate names.")
-    models, failed = _with_fit(models)
+    models, failed = with_fit(models)
     _checked_store(models, store)
     samples, values = _checked_people(store, sample_indices, covariates, models[0].covariate_names)
     genetic, linear_predictor = _scores(models, store, samples, values, budget, None)
@@ -514,7 +573,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     a solution, where sampled ones spread as the posterior at the prior it returns. One
     that found nothing (``found_nothing``) has none of its genetic scores, near 0 and no measure of what it missed; its
     predictive variance stands, since what a fit does not explain is in its noise."""
-    (model,), failed = _with_fit([model])
+    (model,), failed = with_fit([model])
     _checked_store([model], store)
     samples, values = _checked_people(store, sample_indices, covariates, model.covariate_names)
     drawless = [name for name, scoring in zip(model.model_names, model.scoring) if not scoring.draw_count]
@@ -570,7 +629,7 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
     if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
         raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
     names = model.model_names
-    (model,), failed = _with_fit([model])
+    (model,), failed = with_fit([model])
     if prevalence is not None:
         prevalence = np.asarray(prevalence)[[names.index(name) for name in model.model_names]]
     with DosageStore.open(store_path) as store:

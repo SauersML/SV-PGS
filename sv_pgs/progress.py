@@ -1,4 +1,5 @@
-"""Timestamped progress lines on stderr, with wall time since import and the process's memory.
+"""What a run says of itself: ``tell`` to the person who runs it, ``log`` to whoever looks into it later. Both go to stderr, with wall time since import and the process's
+memory, until ``kept_in`` names a file: from then on the file has every line, and the screen only what is told.
 
 Each major phase ends with one line in a fixed form, which benchmarks/profile_log.py reads into a run's timeline,
 
@@ -10,6 +11,7 @@ blocks, models), never a count of people and never a value of the data. The phas
 from __future__ import annotations
 
 import faulthandler
+import os
 import re
 import sys
 import tempfile
@@ -24,6 +26,8 @@ _QUIET_SECONDS = 60.0
 """A step that runs longer than this without a progress line is named in one (``_name_long_steps``)."""
 _PACKAGE = Path(__file__).resolve().parent
 _FRAME = re.compile(r'^  File "(.*)", line (\S+) in (.*)$', re.MULTILINE)
+_FILE = "SV_PGS_LOG"
+"""The environment variable with the log's file, which the processes that a run starts have too."""
 _start_time: float = time.monotonic()
 _last_line: float = _start_time
 _watch: threading.Thread | None = None
@@ -85,13 +89,39 @@ def spelled(seconds: float) -> str:
     return f"{hours}h{minutes}m{seconds:.0f}s"
 
 
+@contextmanager
+def kept_in(file: Path) -> Iterator[None]:
+    """Every line is added to ``file`` meanwhile, and the screen shows only what is told."""
+    before = os.environ.get(_FILE)
+    os.environ[_FILE] = str(file.absolute())
+    try:
+        yield
+    finally:
+        os.environ.pop(_FILE)
+        if before is not None:
+            os.environ[_FILE] = before
+
+
+def tell(message: str) -> None:
+    """Say something to the person who runs this, and note it in the log."""
+    if _FILE in os.environ:
+        sys.stderr.write(f"[{elapsed()}] {message}\n")
+        sys.stderr.flush()
+    log(message)
+
+
 def log(message: str) -> None:
-    """Print a timestamped progress line to stderr. The first one starts the watch over long steps (``_name_long_steps``)."""
+    """Write a timestamped line. The first one starts the watch over long steps (``_name_long_steps``)."""
     global _last_line, _watch
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
     # In one write, so that lines of several threads don't run into each other.
-    sys.stderr.write(f"[{timestamp} | {elapsed()} | {mem()}] {message}\n")
-    sys.stderr.flush()
+    line = f"[{timestamp} | {elapsed()} | {mem()}] {message}\n"
+    if _FILE in os.environ:
+        with open(os.environ[_FILE], "a", encoding="utf-8") as file:
+            file.write(line)
+    else:
+        sys.stderr.write(line)
+        sys.stderr.flush()
     _last_line = time.monotonic()
     if _watch is None or not _watch.is_alive():
         _watch = threading.Thread(target=_name_long_steps, name="long-steps", daemon=True)

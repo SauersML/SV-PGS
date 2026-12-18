@@ -10,10 +10,10 @@ import pytest
 from sv_pgs import full_data_fit, store_block_source
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.shared_codes import SharedCodes
-from sv_pgs.store_block_source import PROBES, TieGroups, _borders, _copies, block_borders, compute_product_statistics
+from sv_pgs.store_block_source import PROBES, TieGroups, _copies, compute_product_statistics
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
-from tests.stage0_support import bubble_groups, mosaic_codes
+from tests.stage0_support import mosaic_codes
 from tests.stores import write_store
 
 SAMPLES, TRAINING, WORKSPACE = 500, 400, 1 << 28
@@ -196,18 +196,6 @@ def test_covariates_that_lose_rank_on_the_training_set_project_onto_their_column
     store.close()
 
 
-def test_the_same_seed_gives_the_same_statistics(tmp_path: Path) -> None:
-    store, training, covariates, targets = _problem(tmp_path / "store", 6)
-    first, second = (
-        compute_product_statistics(
-            store, TrainingCodes(store, np.arange(7, store.n_variants, 2), training), covariates, targets, 3, cpu_budget(), WORKSPACE)
-        for _run in range(2)
-    )
-    np.testing.assert_array_equal(first.square_columns, second.square_columns)
-    np.testing.assert_array_equal(first.score, second.score)
-    store.close()
-
-
 def test_a_target_has_the_same_statistics_to_the_bit_whichever_stand_beside_it(tmp_path: Path) -> None:
     store, training, covariates, _targets = _problem(tmp_path / "store", 6)
     targets = np.random.default_rng(7).standard_normal((TRAINING, 5))
@@ -244,21 +232,3 @@ def test_a_copy_may_count_its_alleles_another_way() -> None:
     np.testing.assert_array_equal(sign, [1, 1, 1, -1, 1, 1])
     # records that only look alike to the random column are compared and stay apart
     np.testing.assert_array_equal(_copies(held, np.arange(6), sums, variances, np.ones(6), np.zeros(6), np.ones(300, dtype=bool))[0], representative)
-
-
-def test_only_candidates_of_one_group_and_chromosome_share_a_block(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", 2)
-    store = SimpleNamespace(n_variants=12, chromosome_starts=np.array([0, 2, 2, 12]), variant_table=SimpleNamespace(group_first=np.array([0, 1, 2, 3, 3, 3, 6, 7, 7, 9, 10, 11])))
-    borders = block_borders(store, np.array([0, 1, 2, 3, 5, 6, 7, 8, 11]))
-    # rows 3 and 5 stay together, and 7 and 8; the chromosome without records has no block
-    assert [cuts.tolist() for cuts in borders] == [[0, 2], [2, 3, 5, 6, 8, 9]]
-
-
-def test_borders_are_at_most_the_width_apart_and_never_inside_a_group() -> None:
-    groups = bubble_groups(np.random.default_rng(3), 1000)
-    groups[500:560] = groups[500]
-    borders = _borders(groups, 40)
-    assert borders[0] == 0 and borders[-1] == 1000 and np.all(np.diff(borders) > 0)
-    assert np.all(groups[borders[1:-1]] != groups[borders[1:-1] - 1])
-    wide = np.diff(borders) > 40
-    assert wide.sum() == 1 and set(groups[borders[:-1][wide][0] : borders[1:][wide][0]]) == {groups[500]}

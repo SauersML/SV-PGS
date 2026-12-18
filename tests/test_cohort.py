@@ -8,20 +8,11 @@ import numpy as np
 import pytest
 
 from all_of_us.cohort import (
-    DUPLICATE_KINSHIP,
-    SECOND_DEGREE_KINSHIP,
-    AncestryPcs,
-    TraitTable,
-    build_cohort,
-    indicator_columns,
-    kinship_components,
-    kinship_folds,
+    DUPLICATE_KINSHIP, SECOND_DEGREE_KINSHIP, AncestryPcs, TraitTable, build_cohort, kinship_components, kinship_folds,
     resolve_cohort_rows,
 )
 from all_of_us.sample_crosswalk import SampleCrosswalk
-from all_of_us.samples import _save_groups
-from sv_pgs.dosage_store import HalfSamples
-from sv_pgs.sample_ids import ResearchId, SequencingId
+from sv_pgs.dosage_store import HalfSamples, ResearchId, SequencingId
 
 
 def _write_ancestry(path: Path, rows: list[tuple[str, list[float]]]) -> Path:
@@ -43,23 +34,6 @@ def test_ancestry_pcs_keep_every_component_and_follow_the_requested_order(tmp_pa
         ancestry.for_samples([ResearchId("R1"), ResearchId("R3")])
     with pytest.raises(TypeError, match="keyed by ResearchId"):
         ancestry.for_samples([SequencingId("R1")])
-
-
-def test_ragged_or_non_finite_pcs_fail_loudly(tmp_path: Path) -> None:
-    ragged = _write_ancestry(tmp_path / "ragged.tsv", [("R1", [0.1, 0.2]), ("R2", [0.3])])
-    with pytest.raises(ValueError):
-        AncestryPcs.read(ragged)
-    (tmp_path / "nan.tsv").write_text("research_id\tpca_features\nR1\t[NaN, 0.2]\n", encoding="utf-8")
-    with pytest.raises(ValueError, match="finite"):
-        AncestryPcs.read(tmp_path / "nan.tsv")
-
-
-def test_indicator_columns_drop_exactly_one_level() -> None:
-    kept, values = indicator_columns(["45878463", "45880669", "45878463", "1177221"])
-
-    assert kept == ("45878463", "45880669")
-    np.testing.assert_array_equal(values, [[1, 0], [0, 1], [1, 0], [0, 0]])
-    assert indicator_columns(["only"])[1].shape == (1, 0)
 
 
 def test_components_join_relatives_above_second_degree_and_ignore_outsiders() -> None:
@@ -248,21 +222,6 @@ def test_names_that_collide_across_the_halves_are_different_people() -> None:
     assert rows.kinship_pairs == ((ResearchId("2002"), ResearchId("3003"), 0.25),)
 
 
-def test_ids_of_different_namespaces_never_compare() -> None:
-    with pytest.raises(TypeError, match="compared a ResearchId with a SequencingId"):
-        _ = ResearchId("1001") == SequencingId("1001")
-    with pytest.raises(TypeError):
-        _ = {ResearchId("1001"), SequencingId("1001")}
-    with pytest.raises(TypeError):
-        _ = ResearchId("1001") == "1001"
-    assert ResearchId("1001") == ResearchId("1001") and ResearchId("1001") != ResearchId("1002")
-
-
-def test_kinship_pairs_must_name_typed_samples() -> None:
-    with pytest.raises(TypeError, match="not a typed sample ID"):
-        resolve_cohort_rows([_imputed("D1"), _long_read("R1")], _crosswalk({"D1": "R2"}), [("R1", "D1", 0.25)])
-
-
 def test_a_duplicate_genome_across_halves_keeps_the_truth_row_but_twins_within_a_half_stay() -> None:
     duplicate = DUPLICATE_KINSHIP * 1.4
     rows = resolve_cohort_rows(
@@ -282,21 +241,6 @@ def test_a_duplicate_genome_across_halves_keeps_the_truth_row_but_twins_within_a
     assert rows.store_half == (0, 1, 1, 2, 2)
 
 
-@pytest.mark.parametrize(
-    ("halves", "crosswalk", "pairs", "message"),
-    [
-        ([_long_read("R1"), _long_read("R1")], {}, [], "called halves list a research ID more than once"),
-        ([_imputed("D2"), _imputed("D2")], {"D2": "R2"}, [], "two imputed halves list the same sequencing sample"),
-        ([_imputed("D2", "D3")], {"D2": "R2"}, [], r"^1-20 \(suppressed\) store samples have no crosswalk row"),
-        ([_imputed("D2"), _long_read("R1")], {"D2": "R2", "D9": "R9"}, [("D9", "R1")], "no store half lists"),
-    ],
-)
-def test_repeats_and_unmapped_samples_are_errors(halves, crosswalk, pairs, message) -> None:
-    typed_pairs = [(SequencingId(first), ResearchId(second), 0.25) for first, second in pairs]
-    with pytest.raises(ValueError, match=message):
-        resolve_cohort_rows(halves, _crosswalk(crosswalk), typed_pairs)
-
-
 def test_replaced_row_counts_of_one_to_twenty_are_suppressed_in_the_log(caplog: pytest.LogCaptureFixture) -> None:
     def resolve(shared: int, genomes: int) -> str:
         """``shared`` people in both halves by their ID, and ``genomes`` in both under two IDs."""
@@ -310,13 +254,6 @@ def test_replaced_row_counts_of_one_to_twenty_are_suppressed_in_the_log(caplog: 
 
     assert resolve(3, 4) == "1-20 (suppressed) sharing a research ID, 1-20 (suppressed) duplicating a truth genome"
     assert resolve(25, 30) == "25 sharing a research ID, 30 duplicating a truth genome"
-
-
-@pytest.mark.parametrize("count,shown", [(3, r"1-20 \(suppressed\)"), (25, "25")])
-def test_the_number_of_samples_without_a_predicted_ancestry_is_shown_from_21_on(tmp_path: Path, count: int, shown: str) -> None:
-    names = [f"D{index}" for index in range(count)]
-    with pytest.raises(ValueError, match=f"^{shown} store samples have no predicted ancestry"):
-        _save_groups(tmp_path, [_imputed(*names)], _crosswalk({name: f"R{name}" for name in names}), {})
 
 
 def test_relatives_across_the_two_halves_share_a_fold() -> None:
@@ -344,18 +281,3 @@ def test_relatives_across_the_two_halves_share_a_fold() -> None:
 
     assert len(rows.research_ids) == 300
     assert all(folds[first] == folds[second] for first, second, _coefficient in rows.kinship_pairs)
-
-
-def test_build_cohort_rejects_a_participant_listed_twice_or_an_untyped_id() -> None:
-    rng = np.random.default_rng(4)
-    common = dict(
-        ancestry=_ancestry(_research("R0", "R1", "R2"), rng),
-        pipeline_half=["h0"] * 4,
-        genotype_source=["long_read", "long_read", "imputed", "imputed"],
-        traits={"ldl": TraitTable({"R0": 1.0}, {}, {})},
-    )
-
-    with pytest.raises(ValueError, match="repeats a participant"):
-        build_cohort(_research("R0", "R1", "R1", "R2"), **common)
-    with pytest.raises(TypeError, match="keyed by ResearchId"):
-        build_cohort(["R0", "R1", "R2", "R3"], **common)

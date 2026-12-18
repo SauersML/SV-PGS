@@ -66,7 +66,7 @@ from sv_pgs.annotation_design import (
 )
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
-from sv_pgs.progress import GB, log, spelled, timing
+from sv_pgs.progress import GB, log, spelled, timing, tell
 from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
 )
@@ -905,7 +905,7 @@ def _fit_group(
             empty(journal)
         took.append(time.perf_counter() - started)
         if left := len(missing) - len(took):
-            log(f"fit: {len(took)} of {len(missing)} traits done; at their pace the other {left} take about {spelled(sum(took) / len(took) * left / seats)} more")
+            tell(f"fit: {len(took)} of {len(missing)} traits done; at their pace the other {left} take about {spelled(sum(took) / len(took) * left / seats)} more")
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
     side_by_side(source, missing, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)

@@ -9,9 +9,10 @@ import pandas as pd
 import pytest
 
 from sv_pgs import cli
+from sv_pgs.code_arrays import code_sums
 from sv_pgs.config import VariantClass
 from sv_pgs.copy_number import allele_count_decode
-from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, code_sums, encode_dosage_milli, write_dosage_store
+from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, encode_dosage_milli, write_dosage_store
 from sv_pgs.function_annotations import CONSTRAINED, GENE_CHANGES, TABLES, covered, touched
 
 LENGTH = 20_000

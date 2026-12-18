@@ -60,23 +60,25 @@ from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from sv_pgs import full_data_fit, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.copy_number import allele_count_decode
-from sv_pgs.dosage_store import (
-    CODES_PER_DOSAGE,
-    DEFAULT_INNER_CHUNK_ROWS,
-    VARIANT_CLASSES,
-    DosageStore,
-    VariantTable,
-    write_dosage_store,
-)
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, write_dosage_store
 from sv_pgs.effect_law import TRAIT, Nodes
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.learned_fit import GivenLaw
 from sv_pgs.prior_search import HyperStep, OuterFit
-from sv_pgs.scale_mixture import MixtureHyperparameters, PriorRecords, ScaleMixturePrior, class_log_density, log_scale, prior_second_moment, scale_mixture_prior
+from sv_pgs.scale_mixture import (
+    MixtureHyperparameters,
+    PriorRecords,
+    ScaleMixturePrior,
+    class_log_density,
+    log_scale,
+    prior_second_moment,
+    scale_mixture_prior,
+)
 from sv_pgs.store_converter import overlap_group_first
 
 ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "one_density_true_start", "one_density_sparse_start", "full_sparse_start", "full_near_start")

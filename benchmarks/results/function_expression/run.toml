@@ -1,0 +1,37 @@
+# Every SV beside every gene within 1 Mb of it, and whether the SV's annotations say which gene it moves.
+data = "public 1000 Genomes genotypes and MAGE expression"
+
+[[step]]  # inputs.tsv of gene_sharing_expression has the files' checksums
+commit = "4416905699a0"
+run = """
+python -m benchmarks.fetch $DATA/public ped
+python -m benchmarks.bench_real.fetch_mage $DATA/mage
+mkdir -p $DATA/panels
+"""
+
+[[step]]
+commit = "4416905699a0"
+each = {N = "1-22"}
+run = """
+curl -fL --create-dirs --output-dir $DATA/panels --remote-name-all https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr{N}.filtered.SNV_INDEL_SV_phased_panel.vcf.gz https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/1kGP_high_coverage_Illumina.chr{N}.filtered.SNV_INDEL_SV_phased_panel.vcf.gz.tbi
+"""
+
+[[step]]  # the annotations' public tables
+commit = "4416905699a0"
+run = """
+mkdir -p $DATA/tables
+python -c "from sv_pgs.function_annotations import TABLES; print(*(t.address.format(chrom='chr' + str(n)) for t in TABLES.values() for n in (range(1, 23) if 'chrom' in t.address else [0])), sep='\\n')" > $OUT/addresses
+xargs -n 1 curl -fL --output-dir $DATA/tables -O < $OUT/addresses
+"""
+
+[[step]]
+commit = "4416905699a0"
+each = {N = "1-22"}
+run = "python -m benchmarks.function_expression find --chrom chr{N} --vcf $DATA/panels/1kGP_high_coverage_Illumina.chr{N}.filtered.SNV_INDEL_SV_phased_panel.vcf.gz --ped $DATA/public/20130606_g1k_3202_samples_ped_population.txt --mage $DATA/mage --tables $DATA/tables --out $OUT/found"
+
+[[step]]
+commit = "4416905699a0"
+run = """
+python -m benchmarks.function_expression judge $OUT/found --out $OUT
+python -m benchmarks.function_expression again $OUT/found --out $OUT
+"""

@@ -65,11 +65,8 @@ start was known before, and so was the simpler search's end.
 
 ## Making it again
 
-`benchmarks/prior_study/strong_ld.py` holds this comparison and the one of `../prior_untried`. From a clean checkout, on Linux:
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it.
 
-    git fetch origin tag experiment/prior_starts/85f23eea
-    uv run --with msprime python benchmarks/prior_study/strong_ld.py starts OUT --seeds 9 10 13 15
-
-With `--at-once 2` on 8 cores it takes about 15 minutes and less than 4 GB of memory. It writes `OUT/fits.tsv`. The fits here were made with a longer script
+It takes about 15 minutes on 8 cores and less than 4 GB of memory. The fits here were made with a longer script
 that did the same steps. This one has run once from a fresh checkout, for seeds 9 and 13: 9 of the 10 rows agree in all six digits of r2, and
 `better_start_first` of seed 13 gave .4228 in place of .4217.

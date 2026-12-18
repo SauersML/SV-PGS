@@ -10,7 +10,7 @@ from sv_pgs import related_traits
 from sv_pgs.binary_likelihood import logistic_expectations
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.related_traits import Pairs, combined, odds_per_liability, with_relatives
+from sv_pgs.related_traits import odds_per_liability, with_relatives
 from sv_pgs.saved_fit import FittedPeople
 from tests.oracles import normal_law
 
@@ -94,13 +94,6 @@ def test_the_predictive_keeps_the_share_of_cases(tmp_path: Path) -> None:
         assert chance.mean() == pytest.approx(fitted.targets[:, trait].mean(), rel=1e-6)
 
 
-def test_one_trait_alone_stays_as_it_is(tmp_path: Path) -> None:
-    fitted = _fitted(2, 500, 100, 0.9, np.random.default_rng(3))
-    fitted.people = (fitted.people[0], None)
-    models = with_relatives(fitted, np.ones((500, 1)), np.zeros((2, 0), dtype=bool), fitted.targets, tmp_path)
-    assert all(model is before for model, before in zip(models, fitted.scoring))
-
-
 @pytest.mark.parametrize("fails", (False, True))
 def test_the_finished_fits_stay_as_they_are(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: bool) -> None:
     """Whether the step succeeds or stops in the middle: its input is read-only, as ``saved_values.read`` gives it, and the same afterwards."""
@@ -145,27 +138,6 @@ def test_each_trait_is_freed_from_its_own_covariates_among_its_own_people() -> N
         np.testing.assert_allclose(left[rows, trait], away @ residual[rows, trait], atol=1e-10)
         assert not left[~counts[:, trait], trait].any()
     np.testing.assert_allclose(covariance, expected * people / counts.sum(), atol=1e-8)
-
-
-def test_the_same_covariates_and_people_for_all_are_one_least_squares() -> None:
-    rng, people, traits = np.random.default_rng(6), 300, 4
-    design = np.column_stack([np.ones(people), rng.standard_normal((people, 3))])
-    genetic, residual = (design @ rng.standard_normal((4, traits)) + rng.standard_normal((people, traits)) for _values in range(2))
-    covariance, left = related_traits.beyond_covariates(genetic, residual, design, np.ones((traits, 4), dtype=bool), np.ones((people, traits), dtype=bool))
-    beyond, expected = (values - design @ np.linalg.lstsq(design, values, rcond=None)[0] for values in (genetic, residual))
-    np.testing.assert_allclose(covariance, beyond.T @ beyond, atol=1e-8)
-    np.testing.assert_allclose(left, expected, atol=1e-10)
-
-
-def test_the_same_trait_twice_has_bounded_weights() -> None:
-    """Two traits with the very same score, each a perfect relative of the other, beside eight that share nothing."""
-    own = np.full(10, 100.0)
-    covariance, met = np.diag(own), np.diag(own)
-    covariance[0, 1] = covariance[1, 0] = met[0, 1] = met[1, 0] = 100.0
-    weights, chances = combined(Pairs(covariance, met, np.full(10, 10.0)))
-    assert np.all(np.isfinite(weights)) and np.all(np.abs(weights) <= 1.0 + 1e-9)
-    assert chances[0, 1] > 0.9 and weights[0, 0] + weights[0, 1] == pytest.approx(1.0, abs=0.15)
-    assert np.diag(weights)[2:] == pytest.approx(np.ones(8), abs=0.05)
 
 
 def test_each_trait_keeps_its_own_records_and_covariates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -8,8 +8,9 @@ import numpy as np
 import pytest
 
 from sv_pgs._typing import F64Array, NDArray, U8Array
+from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.copy_number import allele_count_decode, copy_number_codes_per_unit, modal_copy_numbers
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 
 def encode_copy_numbers(copy_numbers: NDArray, codes_per_unit: NDArray) -> U8Array:

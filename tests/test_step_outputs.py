@@ -25,8 +25,8 @@ from all_of_us.config import WorkspaceConfig
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES, STEP_VERSIONS
 from sv_pgs import stage2_wiring
+from sv_pgs.code_arrays import CodeArray, open_column
 from sv_pgs.config import TraitType
-from sv_pgs.dosage_store import CodeArray, open_column
 from sv_pgs.finished import RECORD
 from sv_pgs.fit_model import fit
 from sv_pgs.stage2_wiring import UNIT_VERSIONS

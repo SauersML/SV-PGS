@@ -118,23 +118,5 @@ have about three genes with two such SVs, which is why the whole genome is read.
 
 ## How to repeat it
 
-`inputs.tsv` lists the files with their sizes and SHA-256, 31 GB in all. They are
-
-- the phased panel of each autosome with its index, from `ftp.1000genomes.ebi.ac.uk`, folder `vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV`
-- `chr1.fa.gz` to `chr22.fa.gz`, from `hgdownload.soe.ucsc.edu`, folder `goldenPath/hg38/chromosomes`
-- `gencode.v38.basic.annotation.gtf.gz`, from `ftp.ebi.ac.uk`, folder `pub/databases/gencode/Gencode_human/release_38`
-
-With them in `PANELS`, and with 6009e080 or later:
-
-```
-alias run='uv run python -m'
-run benchmarks.fetch DATA ped
-run benchmarks.bench_real.fetch_mage MAGE
-for N in $(seq 22); do
-  run benchmarks.breaking_variants find --chrom chr$N --vcf PANELS/1kGP_high_coverage_Illumina.chr$N.filtered.SNV_INDEL_SV_phased_panel.vcf.gz \
-    --ped DATA/20130606_g1k_3202_samples_ped_population.txt --mage MAGE --gencode PANELS/gencode.v38.basic.annotation.gtf.gz --fasta PANELS/chr$N.fa.gz --out FOUND
-done
-run benchmarks.breaking_variants measure FOUND --mage MAGE --workers 7
-```
-
-The last command took 22 minutes with 7 workers, within 32 GB. It writes `variants.tsv` and `summary.tsv`.
+[`run.toml`](run.toml) has the commands, and `inputs.tsv` the files with their sizes and SHA-256, 31 GB in all. The script is no longer on main, and `run.toml` names a commit that holds it. Its last command took 22 minutes with 7
+workers, within 32 GB. It writes `variants.tsv` and `summary.tsv`.

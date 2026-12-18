@@ -1,0 +1,49 @@
+# fits.tsv, a row for each fit, and the script that made summary.tsv from it are at 4416905699a0.
+data = "made-up traits on public 1000 Genomes haplotypes"
+cores = 16
+memory_gb = 25
+
+[[step]]  # the ten; it ends with status 1 as long as one of them doesn't converge or finds nothing. At d8ded4db this script wasn't there yet
+commit = "7ebc3d52ca41"
+run = "python -m benchmarks.prior_study.convergence $OUT/ten || true"
+
+[[step]]  # the fresh traits, at each version that holds the script
+commit = "bf1e0094bd08"
+run = "python -m benchmarks.prior_study.convergence $OUT/bf1e0094 --people 10000 --hours 1.5 --jobs 4"
+
+[[step]]
+commit = "7ebc3d52ca41"
+run = "python -m benchmarks.prior_study.convergence $OUT/7ebc3d52 --people 10000 --hours 1.5 --jobs 4"
+
+[[step]]
+commit = "89fcd77b7efa"
+run = "python -m benchmarks.prior_study.convergence $OUT/89fcd77b --people 30000 --hours 2 --jobs 4"
+
+[[step]]  # and with the package of a version that doesn't
+commit = "7b2dfff0"
+each = {package = ["506a8515", "94c9d4b9", "22f9c7f3"]}
+run = """
+git checkout {package} -- sv_pgs
+python -m benchmarks.prior_study.convergence $OUT/{package} --people 10000 --hours 1.5 --jobs 4
+"""
+
+[[step]]  # five seeds of every trait
+commit = "4416905699a0"
+run = """
+python -m benchmarks.prior_study.cohort small $DATA
+python -m benchmarks.prior_study.traits --cohort $DATA/small
+"""
+
+[[step]]  # with Python 3.12
+commit = "experiment/convergence/66a2022b"
+each = {arm = ["oracle", "full", "one_density"]}
+run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/small --arm {arm} --train 5000 --scenarios infinitesimal sparse annotated wrong null classes structured sv_per_base sv_per_record binary_20 binary_5 --out $OUT/66a2022b"
+
+[[step]]
+commit = "experiment/convergence/66a2022b"
+each = {arm = ["one_gaussian", "full_sparse_start"]}
+run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/small --arm {arm} --train 5000 --scenarios infinitesimal sparse annotated --out $OUT/66a2022b"
+
+[[step]]
+commit = "experiment/convergence/66a2022b"
+run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/small --arm exact_gaussian --train 5000 --scenarios infinitesimal sparse annotated wrong null classes structured sv_per_base sv_per_record --out $OUT/66a2022b"

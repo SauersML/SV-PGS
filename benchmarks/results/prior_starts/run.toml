@@ -1,0 +1,9 @@
+data = "made up"
+cores = 8
+memory_gb = 4
+hours = 0.25
+
+[[step]]  # the script unpacks the versions it compares; a later one can't fit them
+commit = "385ee0d4c72d"
+with = ["msprime"]
+run = "python benchmarks/prior_study/strong_ld.py starts $OUT --seeds 9 10 13 15 --at-once 2"

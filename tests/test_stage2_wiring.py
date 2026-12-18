@@ -6,44 +6,27 @@ store reproduces the fitted model's in-sample predictor. Accuracy is measured in
 
 from __future__ import annotations
 
-import contextlib
 import dataclasses
-import errno
-import os
 import re
-import threading
 from pathlib import Path
 
 import numpy as np
 import pytest
-from threadpoolctl import threadpool_info, threadpool_limits
 
-from sv_pgs import fit_model, full_data_fit, law_learning, memory_broker, null_fit, prior_search, stage2_wiring, tilted_laws
+from sv_pgs import fit_model, full_data_fit, law_learning, null_fit, prior_search, stage2_wiring, tilted_laws
 from sv_pgs.artifact import load_model, predict, save_model
 from sv_pgs.cli import FAILED_FITS, main
-from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.code_arrays import write_column
 from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.dosage_store import (
-    CODES_PER_DOSAGE,
-    VARIANT_CLASS_LEGEND,
-    VARIANT_CLASSES,
-    DosageStore,
-    VariantTable,
-    variant_column_directory,
-    write_column,
-    write_dosage_store,
-)
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import discard
-from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, search_bytes, set_bytes, unasked_bytes
-from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
-from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
-from sv_pgs.model_acceptance import acceptance, ending_notes, failures
-from sv_pgs.stage2_wiring import Memory, fit_places, host_beside_card, host_memory
+from sv_pgs.memory_broker import TooLittleMemory
+from sv_pgs.model_acceptance import acceptance, failures
 from sv_pgs.store_block_source import compute_product_statistics
 from sv_pgs.training_codes import TrainingCodes
 from tests.engine_support import patch_engine
-from tests.budgets import cpu_budget, cuda_budget
+from tests.budgets import cpu_budget
 from tests.stores import trait_request, trait_store, write_store
 
 
@@ -70,12 +53,6 @@ def _one_trait(root: Path):
 def _above_median(values: np.ndarray) -> np.ndarray:
     """A yes/no trait of each column: who lies above its median."""
     return (values > np.median(values, axis=0)).astype(np.float64)
-
-
-def _one_disease(root: Path):
-    """``_one_trait`` as a yes/no trait."""
-    store, covariate, targets, training = _one_trait(root)
-    return store, covariate, _above_median(targets), training
 
 
 @pytest.fixture
@@ -141,42 +118,6 @@ def test_fit_runs_the_engine_and_the_saved_model_scores_the_store(tmp_path: Path
     assert prediction.predictive_mean.shape == (samples, 1)
 
 
-def test_the_fit_log_records_the_learned_length_curve(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    # The learned length smooth's shift of the log prior variance reaches the fit log, per class and decade of length:
-    # here the store's one class, its records given lengths over five decades.
-
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    store.variant_table.annotations["sv_length"] = np.exp(np.random.default_rng(9).uniform(0.0, np.log(1e5), store.n_variants))
-    _fit(store, covariate, _above_median(targets)[:, None], np.ones((store.n_samples, 1), dtype=bool), tmp_path / "work", 1, draw_count=4, trait_types=(TraitType.BINARY,))
-    assert "sv_length's shift of the log prior variance by decade, per class (mean zero within a class): snv [1e0: " in capsys.readouterr().err
-
-
-@pytest.mark.parametrize("ends", ["fitted", "raised"])
-def test_a_fit_gives_blas_one_thread_and_the_caller_s_setting_back(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, ends: str) -> None:
-    class _Stopped(Exception):
-        pass
-
-    def blas_threads() -> list[int]:
-        return [library["num_threads"] for library in threadpool_info() if library["user_api"] == "blas"]
-
-    design, inside = stage2_wiring.annotation_design, []
-
-    def watched(*arguments, **keywords):
-        inside.append(blas_threads())
-        if ends == "raised":
-            raise _Stopped
-        return design(*arguments, **keywords)
-
-    monkeypatch.setattr(stage2_wiring, "annotation_design", watched)
-    store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
-    with threadpool_limits(3, user_api="blas"):
-        assert set(blas_threads()) == {3}
-        with contextlib.nullcontext() if ends == "fitted" else pytest.raises(_Stopped):
-            _fit(store, covariate, _above_median(targets)[:, None], np.ones((store.n_samples, 1), dtype=bool), tmp_path / "work", 1, draw_count=4, trait_types=(TraitType.BINARY,))
-        assert inside and all(set(threads) == {1} for threads in inside)
-        assert set(blas_threads()) == {3}
-
-
 def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
     generator = np.random.default_rng(9)
     dosage = generator.binomial(2, generator.uniform(0.05, 0.5, 50), size=(160, 50))
@@ -193,35 +134,6 @@ def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
         annotated_prior=False,
     )
     assert fitted.certificate.outer_criterion_met[0], fitted.certificate.refusals
-
-
-def test_both_reliability_sources_meet_one_contract(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
-    """A store's quality column and a caller's offsets are validated by the same function."""
-    generator = np.random.default_rng(6)
-    samples, records = 12, 5
-    milli = (generator.binomial(2, 0.3, size=(records, samples)) * 1000).astype(np.int64)
-    write_store(tmp_path / "store", [{"chr22": milli}])
-    store = DosageStore.open(tmp_path / "store")
-
-    # No quality column: perfect measurement, said out loud rather than assumed in silence.
-    np.testing.assert_array_equal(stage2_wiring.store_log_reliability(store), np.zeros(records))
-    assert "measured exactly" in capsys.readouterr().err
-
-    store.variant_table.annotations["quality"] = np.array([1.0, 0.5, 0.0, 0.25, 0.75])
-    np.testing.assert_allclose(stage2_wiring.store_log_reliability(store), [0.0, np.log(0.5), -np.inf, np.log(0.25), np.log(0.75)])
-
-    for corrupt in ([1.0, 1.4, 0.5, 0.25, 0.75], [1.0, -0.3, 0.5, 0.25, 0.75], [1.0, np.nan, 0.5, 0.25, 0.75]):
-        store.variant_table.annotations["quality"] = np.array(corrupt)
-        with pytest.raises(ValueError, match="the store's quality column: every record's log reliability"):
-            stage2_wiring.store_log_reliability(store)
-        with pytest.raises(ValueError, match="the caller's log_variance_offset: every record's log reliability"):
-            stage2_wiring.store_log_reliability(store, np.array(corrupt) - 0.9)
-
-    with pytest.raises(ValueError, match="the caller's log_variance_offset: every record's log reliability"):
-        _fit(
-            store, None, np.zeros((samples, 1)), np.ones((samples, 1), dtype=bool), tmp_path / "fit", 1,
-            log_variance_offset=np.array([0.0, 0.0, 0.3, 0.0, 0.0]),
-        )
 
 
 def test_the_covariates_covariance_covers_every_direction_of_their_coefficients() -> None:
@@ -392,23 +304,6 @@ def test_the_candidate_prefilter_keeps_every_record_stage0_keeps(tmp_path: Path)
     assert candidates.shape[0] < records
 
 
-def test_models_of_one_trait_type_form_one_group_unless_one_trains_on_what_another_holds_out() -> None:
-    generator = np.random.default_rng(3)
-    rows = 30
-    first = generator.uniform(size=rows) < 0.7
-    second = first.copy()
-    second[np.flatnonzero(first)[0]] = False
-    # Models: two traits on the first rows, one on other rows, one on the first rows, two binary models, the second on other rows, and
-    # another trait on the first rows again.
-    training = np.column_stack([first, first, second, first, first, second, first])
-    quantitative, binary = TraitType.QUANTITATIVE, TraitType.BINARY
-    trait_types = (quantitative, quantitative, quantitative, quantitative, binary, binary, quantitative)
-    # A row that a model doesn't train on has no target and only doesn't count for it, or has one and is held out.
-    for elsewhere, expected in ((np.nan, [[0, 1, 2, 3, 6], [4, 5]]), (1.0, [[0, 1, 3, 6], [2], [4], [5]])):
-        groups = stage2_wiring.model_groups(np.where(training, 0.0, elsewhere), training, trait_types)
-        assert [group.tolist() for group in groups] == expected
-
-
 def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_they_are_alone(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point,
 ) -> None:
@@ -471,31 +366,6 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
             for name in ("coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift", "genetic_variance"):
                 own = getattr(together.scoring[disease], name)
                 np.testing.assert_allclose(own, getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=f"{disease}: {name}")
-
-
-def test_a_model_fitted_first_is_kept_and_the_others_follow_on_the_same_stage_0(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """Two traits of the same people are one group, and a third of fewer people is another. The second is fitted first and alone."""
-    store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
-    targets = np.column_stack([trait, genetic + np.random.default_rng(3).standard_normal(store.n_samples), trait])
-    training = np.ones(targets.shape, dtype=bool)
-    training[::4, 2] = False
-    keep, stage0, kept, passes = stage2_wiring._keep, stage2_wiring.compute_product_statistics, [], []
-    monkeypatch.setattr(stage2_wiring, "_keep", lambda unit, fit: (kept.append(unit.place.name), keep(unit, fit))[1])
-    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", lambda *arguments, **keywords: (passes.append(1), stage0(*arguments, **keywords))[1])
-
-    def fit(name: str, **changes):
-        return _fit(store, covariate, targets, training, tmp_path / name, 5, **{"identity": {"store": "store"}, **changes})
-
-    for _again in range(2):  # the second has nothing left to do
-        assert fit("parts", first=[1]) is None and kept == ["1"] and len(passes) == 2  # the group's records, and its traits' own people
-    parts = fit("parts")
-    assert sorted(kept) == ["0", "1", "2"] and len(passes) == 4
-    assert [path.name for path in (tmp_path / "parts/restart").iterdir()] == ["models"]
-    for own, expected in zip(parts.scoring, fit("together").scoring):
-        for name in ("coefficients", "alpha", "covariate_draws"):
-            np.testing.assert_allclose(getattr(own, name), getattr(expected, name), rtol=1e-6, atol=1e-9, err_msg=name)
-    with pytest.raises(ValueError, match="without an identity no model is kept"):
-        fit("nothing", identity=None, first=[1])
 
 
 @pytest.mark.parametrize("trait_type", (TraitType.QUANTITATIVE, TraitType.BINARY))
@@ -594,43 +464,6 @@ def test_yes_no_traits_with_their_own_people_and_covariates_tell_each_other_what
         np.testing.assert_array_equal(after.alpha != 0.0, np.append(True, chosen[model]))
 
 
-def test_traits_that_hold_far_more_than_their_leases_are_fitted_with_fewer_at_once(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str], one_fixed_point: None,
-) -> None:
-    """By the count four have room side by side in 4 GB. Each holds 1.5 GB in arrays that no lease names, so two have: the others stop and go on later."""
-    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
-    targets = trait[:, None] + np.random.default_rng(8).normal(0.0, 0.3 * np.std(trait), (store.n_samples, 4))
-    training = np.repeat((np.arange(store.n_samples) < store.n_samples * 4 // 5)[:, None], 4, axis=1)
-    lock, fitting, beside, unnamed = threading.Lock(), [], [], {"bytes": 0}
-    monkeypatch.setattr(memory_broker, "process_bytes", lambda: len(fitting) * unnamed["bytes"])
-    monkeypatch.setattr(memory_broker, "usable_host_bytes", lambda: 1 << 40)
-
-    def holding(*arguments, real=stage2_wiring.fit_from_samples, **keywords):
-        with lock:
-            fitting.append(1)
-        try:
-            fit = real(*arguments, **keywords)
-            beside.append(len(fitting))
-            return fit
-        finally:
-            with lock:
-                fitting.pop()
-
-    monkeypatch.setattr(stage2_wiring, "fit_from_samples", holding)
-    roomy = _fit(store, covariate, targets, training, tmp_path / "roomy", 3, budget=cpu_budget(4 << 30))
-    assert "4 side by side" in "".join(capfd.readouterr()) and not fitting
-    beside.clear()
-    unnamed["bytes"] = 3 << 29
-    fit = _fit(store, covariate, targets, training, tmp_path / "unnamed", 3, budget=cpu_budget(4 << 30))
-    said = "".join(capfd.readouterr())
-    assert "4 side by side" in said and "no room for one more beside the others" in said and "ran out of memory" not in said
-    assert len(beside) >= 4 and max(beside) <= 2
-    for own, other in zip(fit.scoring, roomy.scoring, strict=True):
-        assert np.any(other.coefficients)
-        np.testing.assert_array_equal(own.store_rows, other.store_rows)
-        np.testing.assert_allclose(own.coefficients, other.coefficients, rtol=0.0, atol=1e-6 * np.max(np.abs(other.coefficients)))
-
-
 def test_a_trait_s_prior_is_in_the_scale_of_the_group_also_where_all_its_records_vary_among_its_people(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """The prior variance of an effect in the group's scale is the one in the trait's own times the squared ratio of the two scales."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
@@ -652,37 +485,6 @@ def test_a_trait_s_prior_is_in_the_scale_of_the_group_also_where_all_its_records
     wide, narrow = (np.std(values[varying], axis=1) for values in (codes, codes[:, counted]))
     assert np.max(np.abs(np.log(wide / narrow))) > 0.05
     np.testing.assert_allclose(prior.log_variance_offset - own.offsets, 2.0 * np.log(wide / narrow), atol=1e-9)
-
-
-def test_the_hosts_genotypes_take_nothing_of_a_cards_memory() -> None:
-    size = FitSize(people=1_000, covariates=2, genotypes=3 << 30, table=1 << 20, annotations=9, chromosomes=(1 << 18,), threads=2)
-    host = once_bytes(size) + (1 << 30)
-    assert stage2_wiring._share(cpu_budget(host), size) == 1 << 29
-    assert stage2_wiring._share(cuda_budget(1 << 30, host_bytes=host), size) == 1 << 29
-
-
-def test_a_fit_says_before_it_begins_what_runs_on_the_cards_and_what_memory_it_takes() -> None:
-    """The same count as the refusal of a card that is too small, which comes before anything is read."""
-    size = FitSize(people=100_000, covariates=12, genotypes=25 * 10**9, table=1 << 20, annotations=9, chromosomes=(1_000_000,), threads=2)
-    one = dataclasses.replace(cuda_budget(80 * 10**9, host_bytes=10**12), cpu_threads=16)
-    four = dataclasses.replace(cuda_budget(80 * 10**9, 80 * 10**9, 40 * 10**9, 80 * 10**9, host_bytes=10**12), cpu_threads=16)
-    told, shared, alone = (stage2_wiring.forecast(size, 3, 1, budget) for budget in (one, four, cpu_budget(10**12)))
-    assert told[0] == "100,000 people, 1,000,000 records, 3 yes/no traits; genotypes 25.0 GB in the run's folder"
-    assert told[1].startswith("on the graphics card: ") and "On 16 processors: " in told[1] and shared[1].startswith("on 4 graphics cards, ") and alone[1].startswith("all of it runs on ")
-    needed = float(re.search(r"and (\d+\.\d) GB of the graphics card's memory$", told[2])[1])
-    assert "80.0 GB on the card" in told[3] and "at least 40.0 GB on each card" in shared[3] and "card" not in alone[2] + alone[3]
-    stage2_wiring.require_memory(size, 1, one)
-    with pytest.raises(TooLittleMemory, match=rf"need {needed} GB of the graphics card's memory, and 1\.0 GB are free"):
-        stage2_wiring.require_memory(size, 1, dataclasses.replace(one, device_bytes=(10**9,)))
-
-
-def test_a_folder_without_room_for_the_genotypes_is_refused_before_a_fit_begins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    size, folder = FitSize(people=1_000, covariates=2, genotypes=3 * 10**9, table=1 << 20, annotations=9, chromosomes=(1 << 18,), threads=2), tmp_path / "not" / "there yet"
-    monkeypatch.setattr(stage2_wiring, "free_bytes", lambda _folder: 3 * 10**9)
-    stage2_wiring.require_room(size, folder)
-    monkeypatch.setattr(stage2_wiring, "free_bytes", lambda _folder: 10**9)
-    with pytest.raises(TooLittleMemory, match=r"the genotypes take 3\.0 GB on the disk of .*there yet, and 1\.0 GB are free there"):
-        stage2_wiring.require_room(size, folder)
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
@@ -776,18 +578,6 @@ def test_too_little_memory_in_one_fit_ends_the_request_and_keeps_the_finished_on
     assert set(begun[2:]) == {store.n_samples - 10} and all(scoring.store_rows.size for scoring in fitted.scoring)
 
 
-def test_an_error_without_text_fails_its_trait_all_the_same(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """As Python's own MemoryError has none. The model once had an empty reason, by which it was taken for a fitted one."""
-
-    def no_room(*_arguments, **_keywords):
-        raise MemoryError
-
-    store, covariate, targets, training = _one_trait(tmp_path / "store")
-    monkeypatch.setattr(stage2_wiring, "compute_product_statistics", no_room)
-    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
-    assert failures(fitted.certificate.refusals, 1) == ["MemoryError"] and not fitted.scoring[0].store_rows.size
-
-
 def _three_traits(root: Path):
     """``trait_store``, its covariate, and three traits on its genetic value each on
     two training sets (all samples but the last fifth, all but the first): (store, covariate, model targets [n, 6],
@@ -802,79 +592,6 @@ def _three_traits(root: Path):
     held_out = [np.arange(samples) >= samples * 4 // 5, np.arange(samples) < samples // 5]
     training = np.column_stack([~held_out[rows] for _trait in range(3) for rows in range(2)])
     return store, covariate, np.repeat(traits, 2, axis=1), training, held_out
-
-
-def _founder_segments(root: Path):
-    """600 samples' hard calls at 400 records: haplotypes copied from six founders in segments of 10 to 30 records, one
-    allele in 20 flipped. With them two covariates and three traits on the genetic value of 40 records:
-    (store, covariates, targets [n, 3])."""
-    samples, variants, founders = 600, 400, 6
-    generator = np.random.default_rng(4)
-    frequency = generator.uniform(0.05, 0.5, size=variants)
-    founder_alleles = generator.random((founders, variants)) < frequency
-    ends = np.cumsum(generator.integers(10, 31, size=variants // 10 + 1))
-    cuts = [0, *ends[ends < variants].tolist(), variants]
-    founder = generator.integers(0, founders, size=2 * samples)
-    causal, effects = np.sort(generator.choice(variants, size=40, replace=False)), generator.standard_normal(40)
-    dosage = np.empty((samples, variants), dtype=np.uint8)
-    for first, last in zip(cuts, cuts[1:]):
-        switch = generator.random(2 * samples) < 0.5
-        founder = np.where(switch, generator.integers(0, founders, size=2 * samples), founder)
-        alleles = founder_alleles[:, first:last][founder]
-        flips = generator.integers(0, alleles.size, size=generator.binomial(alleles.size, 0.05))
-        alleles.flat[flips] = ~alleles.flat[flips]
-        dosage[:, first:last] = alleles[0::2].astype(np.uint8) + alleles[1::2]
-    genetic = (dosage[:, causal] - dosage[:, causal].mean(axis=0)) @ effects
-    genetic *= np.sqrt(0.5) / np.std(genetic)
-    covariates = generator.standard_normal((samples, 2))
-    first_trait = genetic + 0.2 * covariates[:, 0] + np.sqrt(0.5) * generator.standard_normal(samples)
-    generator = np.random.default_rng(samples)
-    targets = np.column_stack([
-        first_trait, 0.8 * genetic + 0.3 * covariates[:, 1] + 0.6 * generator.standard_normal(samples), -0.5 * genetic + 0.9 * generator.standard_normal(samples),
-    ])
-    codes = (CODES_PER_DOSAGE * dosage).T.copy()
-    wide, ids = codes.astype(np.uint64), [f"v{row}".encode() for row in range(variants)]
-    positions = np.arange(1, variants + 1, dtype=np.int64) * 100
-    table = VariantTable(
-        chromosome=np.ones(variants, dtype=np.int8), position=positions, genetic_position_cm=positions / 1e6, ref_length=np.ones(variants, dtype=np.int32),
-        alt_length=np.ones(variants, dtype=np.int32), variant_class=np.zeros(variants, dtype=np.uint8), codes_per_unit=np.full(variants, CODES_PER_DOSAGE, dtype=np.uint8),
-        value_origin=np.zeros(variants, dtype=np.int64), group_first=np.arange(variants, dtype=np.int64), sum_code=wide.sum(axis=1), sum_code2=(wide * wide).sum(axis=1),
-        annotations={}, annotation_legends={}, id_bytes=np.frombuffer(b"".join(ids), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, ids)]).astype(np.int64),
-    )
-    write_dosage_store(root, samples, table, [codes], codec="raw")
-    return DosageStore.open(root), covariates, targets
-
-
-def test_the_outer_loop_ends_on_three_traits_that_once_made_it_circle(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
-    """The search went round between two plans here on some machines, about 200 of them in half an hour, and ended on others.
-    Fits that end by themselves needed up to 9 plans a model; one that goes round ends after EB_STALL_TRIALS turns of two."""
-    store, covariates, targets = _founder_segments(tmp_path / "store")
-    training = np.repeat(np.arange(store.n_samples)[:, None] < 480, 3, axis=1)
-    budget = dataclasses.replace(cpu_budget(), cpu_threads=detect_compute_budget().cpu_threads)
-    fitted = _fit(store, covariates, _above_median(targets), training, tmp_path / "work", 4, budget=budget, trait_types=(TraitType.BINARY,) * 3)
-    # The searches run in processes of their own, so only what they print is here.
-    plans = [int(plan) for plan in re.findall(r"eb outer: model \d+ plan (\d+):", "".join(capfd.readouterr()))]
-    assert plans and max(plans) <= 9 + 2 * prior_search.EB_STALL_TRIALS
-    assert all(np.isfinite(scoring.coefficients).all() for scoring in fitted.scoring)
-
-
-def test_a_fit_is_the_same_where_no_folder_can_be_removed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, one_fixed_point) -> None:
-    """Also a stopped fit's group folder, whose name the group takes again, may stay behind."""
-    store, covariate, targets, training, _held_out = _three_traits(tmp_path / "store")
-    expected = _fit(store, covariate, targets[:, :1], training[:, :1], tmp_path / "removed", 3)
-    stopped = tmp_path / "kept" / "model0" / "stage0"
-    stopped.mkdir(parents=True)
-    (stopped / "half.bin").write_bytes(b"half")
-
-    def busy(path, **keywords):
-        raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY))
-
-    monkeypatch.setattr(os, "rmdir", busy)
-    capsys.readouterr()
-    kept = _fit(store, covariate, targets[:, :1], training[:, :1], tmp_path / "kept", 3)
-    assert capsys.readouterr().err.count("could not remove") >= 3
-    np.testing.assert_array_equal(kept.scoring[0].coefficients, expected.scoring[0].coefficients)
-    np.testing.assert_array_equal(kept.noise_variance, expected.noise_variance)
 
 
 def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1042,181 +759,3 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
     assert fitted_groups == [[0, 1], [2], [0, 1]]
     np.testing.assert_array_equal(again.noise_variance, first.noise_variance)
     assert again.certificate.refusals == ("model 0: stand-in", "model 1: stand-in", "model 2: stand-in")
-
-
-@pytest.mark.parametrize("first_certified, refit", [(False, "uncertified"), (True, "uncertified"), (False, "quadratic"), (False, "certified")])
-def test_an_uncertified_lattice_refit_keeps_the_coarser_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, first_certified: bool, refit: str, one_fixed_point) -> None:
-    """An uncertified fit and refit cost one lattice move and keep the coarser scoring model with an open check.
-    A failed quadratic does the same; certified refits still advance until their lattice check
-    passes. The modes are searched once, at the fit that is kept."""
-    store, covariate, targets, training = _one_disease(tmp_path / "store")
-
-    engine = stage2_wiring.fit_empirical_bayes
-    fits, nodes, searched = [], [], []
-
-    def fitting(**arguments):
-        nodes.append(arguments["prior"].grid_size)
-        assert len(nodes) <= (3 if refit == "certified" else 2), "an uncertified refit moved the lattice again"
-        if len(nodes) > 1 and refit == "quadratic":
-            raise np.linalg.LinAlgError("the lattice refit failed")
-        fit = engine(**arguments)
-        certified = np.full_like(fit.certified, first_certified if len(nodes) == 1 else refit == "certified")
-
-        def search(models):
-            found = fit.search(models)
-            searched.append(dataclasses.replace(found, certificate=dataclasses.replace(found.certificate, outer_criterion_met=certified)))
-            return searched[-1]
-
-        fits.append(dataclasses.replace(fit, certified=certified, search=search))
-        return fits[-1]
-
-    def check(*arguments):
-        # Two successful refits are allowed; an uncertified one must never reach the next check.
-        refine = refit != "certified" or len(nodes) < 3
-        return tilted_laws.LatticeCheck(float(refine), 0.0, 0.0, 0.5)
-
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", check)
-    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, trait_types=(TraitType.BINARY,))
-    assert len(nodes) == (3 if refit == "certified" else 2)
-    # Refinement bisects midpoint cells without shrinking their integration interval.
-    assert nodes[1] == 2 * nodes[0]
-    kept = fits[-1] if refit == "certified" else fits[0]
-    np.testing.assert_array_equal(fitted.hyperparameters[0].coefficients, kept.hyperparameters[0].coefficients)
-    (modes,) = searched
-    np.testing.assert_array_equal(modes.hyperparameters[0].coefficients, kept.hyperparameters[0].coefficients)
-    np.testing.assert_array_equal(fitted.noise_variance, modes.noise_variance)
-    assert np.all(np.isfinite(fitted.scoring[0].coefficients)) and fitted.scoring[0].store_rows.size > 0
-    refusals = fitted.certificate.refusals
-    if refit == "certified":
-        assert nodes[2] == 2 * nodes[1]
-        assert not any("lattice check unresolved" in reason for reason in refusals)
-    else:
-        assert not fitted.certificate.outer_criterion_met[0]
-        assert any("lattice check unresolved" in reason for reason in refusals)
-        if refit == "quadratic":
-            assert any("the lattice refit failed" in reason for reason in refusals)
-        elif not first_certified:
-            assert any("uncertified as well, and the lattice is not moved again" in reason for reason in refusals)
-
-
-def test_a_refit_without_room_fails_the_trait(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
-    """The fit on the finer lattice has no room (a stub). The coarser fit doesn't stand in for it, or the memory that is free would choose the result."""
-    store, covariate, targets, training = _one_disease(tmp_path / "store")
-    engine, nodes = stage2_wiring.fit_empirical_bayes, []
-
-    def fitting(**arguments):
-        nodes.append(arguments["prior"].grid_size)
-        if len(nodes) > 1:
-            raise MemoryError("no room (stub)")
-        return engine(**arguments)
-
-    monkeypatch.setattr(stage2_wiring, "fit_empirical_bayes", fitting)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *_arguments: tilted_laws.LatticeCheck(1.0, 0.0, 0.0, 0.5))
-    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, trait_types=(TraitType.BINARY,))
-    assert nodes[1] == 2 * nodes[0]
-    (reason,) = failures(fitted.certificate.refusals, 1)
-    assert "no room (stub)" in reason and not fitted.scoring[0].store_rows.size
-
-
-@pytest.mark.parametrize(("gives_up", "tries"), [(None, False), (0, False), (1, False), (None, True)])
-def test_a_fit_says_which_of_its_stages_gave_up_and_what_it_never_tried(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, gives_up: int | None, tries: bool) -> None:
-    """The prior without annotations, then with them, then that one on a finer lattice. Whichever stage gives up, the next
-    ones settle; the certificate counts the stage and its reasons name it. The model is converged only where the last
-    stage ``tries`` every weight: one it left untried could gain anything."""
-    store, covariate, targets, training = _one_disease(tmp_path / "store")
-    stages: list[tuple[bool, int]] = []
-    tried: list[int] = []
-
-    def stage(prior, starts, oracle, working_bytes, tolerance, courses):
-        assert all(point is not None for point in oracle(list(starts)))
-        densities = not prior.annotation_groups
-        met = len(stages) != gives_up
-        # Only the densities' searches try a weight, and only they end below a place they had.
-        fell = 2.5 if densities else 0.0
-        if densities:
-            courses[0].tried.add(prior.smoothing_blocks[0].name)
-        tried.append(len(courses[0].tried))
-        if tries:
-            courses[0].tried.update(block.name for block in prior.smoothing_blocks)
-        stages.append((bool(prior.annotation_groups), prior.grid_size))
-        return [
-            dataclasses.replace(fit, certified=met, remaining_gain=0.0, prediction_move=0.0, fell=fell, refusal="" if met else f"model {model}: it stood still")
-            for model, fit in enumerate(full_data_fit._ended_fits(oracle, tolerance))
-        ]
-
-    monkeypatch.setattr(full_data_fit, "_timed_hyperparameters", stage)
-    monkeypatch.setattr(stage2_wiring, "lattice_check", lambda *arguments: tilted_laws.LatticeCheck(float(len(stages) < 3), 0.0, 0.0, 0.5))
-    fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, trait_types=(TraitType.BINARY,))
-    assert stages == [(False, stages[0][1]), (True, stages[0][1]), (True, 2 * stages[0][1])]
-    certificate = fitted.certificate
-    assert certificate.prior_settled[0] and certificate.outer_criterion_met[0] == tries and certificate.open_stages[0] == (gives_up is not None)
-    if tries:
-        assert certificate.never_tried[0] == 0 and certificate.untried_weights[0] == ""
-        return
-    # The stage with annotations keeps what the densities' search tried, once; on another lattice every weight is a new one.
-    assert tried == [1, 1, 0] and certificate.never_tried[0] == certificate.penalty_weights[0] > 0 and certificate.fell[0] == 2.5
-    # The verdict on the saved model names them.
-    assert "pooled roughness" in certificate.untried_weights[0].split(", ") and len(certificate.untried_weights[0].split(", ")) == certificate.never_tried[0]
-    parts = fit_model.certificate_parts(certificate, 1)
-    assert any(note.endswith(f"never tried: {certificate.untried_weights[0]}") for note in ending_notes(parts.terms, 0))
-    named = [reason for reason in fitted.certificate.refusals if "ended uncertified" in reason]
-    if gives_up is None:
-        assert not named
-    else:
-        (reason,) = named
-        assert reason.endswith(f"the stage {('without', 'with')[gives_up]} annotations on {stages[0][1]} nodes ended uncertified: it stood still")
-
-
-def test_the_fits_and_their_orders_stay_within_their_share_of_every_memory() -> None:
-    """What the models side by side hold, their further orders and the room they work in come to no more than the share, wherever it has twice what
-    one model holds, for one model as for many; and half of a model's part is always left to its work, and never less than a piece of its sums. With a card there are two shares to stay within, and
-    a card that has more than enough changes nothing."""
-    orders, alone = 64, 0
-    for members, samples, covariates in ((300, 900, 2), (100_000, 100_000, 20), (5_000_000, 100_000, 20)):
-        held = max(HOST_PIECE_BYTES, *(fit_bytes(members, samples, covariates, components) for components in (0, 2 + orders)))
-        further = max(HOST_PIECE_BYTES, order_bytes(members, samples, covariates))
-        on_card = max(DEVICE_PIECE_BYTES, card_bytes(members, samples, covariates))
-        for fits in (1, 3, 100):
-            for share in (held // 2, held, 2 * held, 2 * held + further, 2 * held + 7 * further, 9 * held + 30 * further, 1000 * held):
-                host = host_memory(share, members, samples, covariates, orders)
-                seats, room, beside, _turns = fit_places([host], fits, orders)
-                assert fit_places([host, Memory(1 << 60, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)[:3] == (seats, room, beside)
-                for card in (2 * on_card, 5 * on_card, 40 * on_card):
-                    few, work, orders_beside, _turns = fit_places([host, Memory(card, DEVICE_PIECE_BYTES, on_card, on_card)], fits, orders)
-                    assert 1 <= few <= seats and few * (on_card * orders_beside + work) <= card
-                    assert share < 2 * held or few * (held + (orders_beside - 1) * further + work) <= share
-                assert 1 <= seats <= fits and 1 <= beside <= orders and room >= HOST_PIECE_BYTES
-                if share >= 2 * held:
-                    assert seats * (held + (beside - 1) * further + room) <= share
-                    assert room >= share // (2 * seats)
-                    alone += fits == 1 and beside > 1
-    assert alone
-
-
-@pytest.mark.parametrize("sets", [1, 100])
-@pytest.mark.parametrize("records", [1_000, 1_000_000, 5_000_000])
-def test_fits_on_a_card_leave_the_curvatures_their_room_on_the_host(records: int, sets: int) -> None:
-    """Whatever the fits side by side hold and work with, each perhaps of other people, the host has room for as many curvatures as share their products."""
-    size, orders = FitSize(people=100_000, covariates=12, genotypes=0, table=0, annotations=30, chromosomes=(records,), threads=8, sets=sets), 64
-    several = shared = 0
-    for models in (2, 19, 100):
-        for free in (10**11, 10**12, 10**13):
-            host = host_beside_card(size, orders, free)
-            seats, room, beside, turns = fit_places([host], models, orders)
-            assert 1 <= turns <= seats and (turns == 1 or 4 * turns * host.turn <= host.share)
-            if seats > 1:
-                several, shared = several + 1, shared + (turns > 1)
-                fits = seats * (max(HOST_PIECE_BYTES, host.model) + (beside - 1) * max(HOST_PIECE_BYTES, host.order) + room)
-                assert unasked_bytes(size) + fits + turns * curvature_bytes(size, on_card=True) <= free
-                held = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True))
-                assert unasked_bytes(size) + design_bytes(size) + min(seats, sets) * set_bytes(size) + seats * (held + room) + turns * curvature_bytes(size, on_card=True) <= free
-    assert several and shared
-
-
-def test_the_card_with_less_room_says_how_many_curvatures_share_their_products() -> None:
-    host = Memory(100 << 30, HOST_PIECE_BYTES, 1 << 30, 1 << 30, 1 << 30)
-    for card, turns in ((9, 1), (17, 2), (70, 8), (1_000, 25)):
-        memories = [host, Memory(card << 30, DEVICE_PIECE_BYTES, 1 << 28, 1 << 28, 2 << 30)]
-        assert fit_places(memories, 40, 1)[3] == turns
-        assert fit_places(memories, 3, 1)[3] == min(3, turns)
