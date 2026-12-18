@@ -58,6 +58,10 @@ COMMAND_AT = re.compile(r"`[^`\n]*\bpython3? -m benchmarks[^`\n]*` at `?[0-9a-f]
 """A command within a sentence, with its commit."""
 MEASURED = re.compile(r"r2|r\^2|AUC|±|standard error|interval|seconds|minutes|hours|\bGB\b|faster|slower|percent|%|times (?:as|the|more|less)|better by|worse by")
 LINK = re.compile(r"\]\((?:[^)]*/)?results/(\w+)")
+PAGE = re.compile(r"\]\(((?:\.\./)?docs/\w+\.md)")
+"""A page of the documentation, whose own numbers this index follows further."""
+FIT = re.compile(r"\bsv-pgs fit\b")
+"""In a section's own commands: its numbers are what they print."""
 DATA = (
     ("yeast", "public yeast crosses or strains"), ("evolve", "made up"), ("MAGE", "public 1000 Genomes genotypes and MAGE expression"),
     ("1000 Genomes", "traits made up on public 1000 Genomes haplotypes"), ("prior_study", "traits made up on public 1000 Genomes haplotypes"),
@@ -244,6 +248,9 @@ class Quote(NamedTuple):
     numbers: int
     """Paragraphs, list entries and tables with a measured number."""
     sources: list[str]
+    """Results."""
+    elsewhere: list[str]
+    """Other pages, or the section's own commands."""
     without: list[str]
     """The first words of each that names no result, neither itself nor its section or page."""
 
@@ -256,15 +263,17 @@ def blocks(section: str) -> Iterator[str]:
 
 def quotes_of(page: str, text: str) -> Iterator[Quote]:
     text = re.sub(r"<!-- results -->.*?<!-- /results -->", "", text, flags=re.DOTALL)
-    text = SEVERAL_LINES.sub("", VERSION.sub("", text))
+    text = SEVERAL_LINES.sub(lambda code: "<!-- its own commands -->" if FIT.search(code[0]) else "", VERSION.sub("", text))
     whole = re.search(r"Every fit behind this page is in .*?" + LINK.pattern, text)
     for section in re.split(r"\n(?=#{1,4} )", text):
         head = section.splitlines()[0].lstrip("# ") if section.startswith("#") else ""
         near = LINK.findall(section) + ([whole[1]] if whole else [])
         numbered = [block for block in blocks(section) if re.search(r"\d", re.sub(r"`[^`]*`", "", block)) and MEASURED.search(block)]
-        without = [] if near else [" ".join(re.sub(r"[|*`<>#]", " ", block).split()[:9]) for block in numbered]
+        elsewhere = [f"[{Path(target).name}]({target if target.startswith('../') else '../' + target})" for target in dict.fromkeys(PAGE.findall(section))]
+        elsewhere += ["its own commands"] if "<!-- its own commands -->" in section else []
+        without = [] if near or elsewhere else [" ".join(re.sub(r"[|*`<>#]", " ", block).split()[:9]) for block in numbered]
         if numbered:
-            yield Quote(page, head, len(numbered), list(dict.fromkeys(near)), without)
+            yield Quote(page, head, len(numbered), list(dict.fromkeys(near)), elsewhere, without)
 
 
 def table(columns: Sequence[str], rows: Iterable[Sequence[str]]) -> str:
@@ -281,7 +290,7 @@ def index(results: Sequence[Result], quotes: Sequence[Quote]) -> str:
 
     def standing(quote: Quote) -> str:
         parts = [f"{name}: {len(problems[name])} open" if problems.get(name) else name if name in problems else f"{name}: no such folder" for name in quote.sources]
-        return "; ".join([*parts, *(f"no source: “{words} …”" for words in quote.without)])
+        return "; ".join([*parts, *quote.elsewhere, *(f"no source: “{words} …”" for words in quote.without)])
 
     return f"""# Where the numbers come from
 

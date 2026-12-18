@@ -6,8 +6,9 @@ that says why.
 
 ## The genotype store
 
-`sv_pgs.dosage_store.write_dosage_store` writes a store from blocks of codes `[records, people]` and a `VariantTable` with
-one row per record, in ascending order of chromosome and position. `sv-pgs import` makes one from VCF, BCF, PLINK and BGEN files, with `sites.vcf.gz`, its
+`sv_pgs.dosage_store.write_dosage_store` writes a store from blocks of codes `[records, people]`, a `VariantTable` with
+one row per record, in ascending order of chromosome and position, and each record's REF and ALT, by which a model knows
+its records in another store. `sv-pgs import` makes one from VCF, BCF, PLINK and BGEN files, with `sites.vcf.gz`, its
 records without genotypes, in it. Such a store names its people as the files do.
 
 **Genotypes** are dosages of the ALT allele from 0 to 2, which `encode_dosage_milli` turns into codes.
@@ -104,8 +105,9 @@ An NPZ file with `sample_indices`, the people's columns in the store, each once 
 covariates without an intercept; and `covariate_names`, the model's names in the order of the file's columns. A model
 without covariates needs no names.
 
-A model scores another store only when both name their genome build, and hold the same
-variants and alleles in the same order and dosage units. Anything else is refused, never scored in part.
+A model scores another store only when both have the same genome build, variants and alleles in the same order and
+dosage units. Anything else is refused. `sv_pgs.other_records.carried_over` makes the model for a store with other
+records, as `sv-pgs score` does, if both have their `sites.vcf.gz`.
 
 ## The scores
 

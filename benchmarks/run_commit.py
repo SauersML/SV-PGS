@@ -25,11 +25,24 @@ def _run(step: Callable[..., dict[str, str]], *paths: Path) -> None:
     sys.exit(run(lambda _given: FAILED_FITS * bool(step(*paths, detect_compute_budget())), None))
 
 
+def overlap_group_first(starts: np.ndarray, ends: np.ndarray) -> np.ndarray:
+    """Each record's ``group_first``, by which a store keeps records together that no block may part, where no converter gave one: the first of the
+    records whose reference spans [start, max(end, start + 1)) overlap. ``starts`` are those of one chromosome's records in position order."""
+    starts = np.asarray(starts, dtype=np.int64)
+    if np.any(starts[1:] < starts[:-1]):
+        raise ValueError("overlap_group_first needs records in position order.")
+    reach = np.maximum.accumulate(np.maximum(np.asarray(ends, dtype=np.int64), starts + 1))
+    rows = np.arange(starts.size, dtype=np.int64)
+    # A record that starts before the furthest end reached so far opens no group.
+    rows[1:][starts[1:] < reach[:-1]] = 0
+    return np.maximum.accumulate(rows)
+
+
 def store(cohort: Path, work: Path) -> None:
     from sv_pgs.config import VariantClass
     from sv_pgs.copy_number import allele_count_decode
     from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, write_dosage_store
-    from sv_pgs.store_converter import overlap_group_first
+    from sv_pgs.example import made_up_alleles
 
     codes, records = np.load(cohort / "codes.npy", mmap_mode="r"), dict(np.load(cohort / "records.npz"))
     count, people = codes.shape
@@ -57,7 +70,7 @@ def store(cohort: Path, work: Path) -> None:
                      **{str(name): records[str(name)] for name in records.get("annotation_names", ("log_tss_distance", "in_gene", "in_exon"))}},
         annotation_legends={}, id_bytes=np.frombuffer(b"".join(ids), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, ids)]),
     )
-    write_dosage_store(work / "store", people, table, (np.asarray(codes[block]) for block in blocks), codec="zstd")
+    write_dosage_store(work / "store", people, table, made_up_alleles(table), (np.asarray(codes[block]) for block in blocks), genome_build="made-up", codec="zstd")
 
 
 def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:

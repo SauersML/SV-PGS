@@ -14,7 +14,7 @@ their authors run them:
 - ``ridge``: ridge regression on the individuals with its heritability by restricted maximum likelihood, one prior
   variance per dosage, on every record (GBLUP with the relationship matrix of VanRaden 2008).
 - ``logistic_ridge``: the same prior for the log odds of a yes/no trait, its variance by Laplace's approximation of the
-  likelihood. For yes/no traits only.
+  restricted likelihood. For yes/no traits only.
 - ``gblup``: the same with one prior variance per standard deviation, on the records with a minor allele frequency of 1%
   or more (the relationship matrix of GCTA, Yang et al. 2011).
 

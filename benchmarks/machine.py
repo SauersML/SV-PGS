@@ -1,6 +1,7 @@
 """What a result says about the machine it was made on."""
 import platform
 import re
+import subprocess
 from pathlib import Path
 
 
@@ -9,6 +10,12 @@ def processor() -> str:
     known = Path("/proc/cpuinfo")
     named = re.search(r"^model name\s*:\s*(.*?)\s*$", known.read_text(), re.MULTILINE) if known.exists() else None
     return named[1] if named else platform.processor() or platform.machine()
+
+
+def provenance() -> dict[str, str]:
+    """What a result depends on beside its arguments: this checkout's commit, the Python version and the processor."""
+    commit = subprocess.run(["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
+    return {"commit": commit or "not a checkout", "python": platform.python_version(), "processor": processor()}
 
 
 def peak_gb(start: bool = False) -> float:

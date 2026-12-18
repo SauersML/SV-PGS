@@ -47,7 +47,7 @@ from scipy.stats import norm
 
 from benchmarks import judge, profile_log
 from benchmarks.evolve import GROUPS, LENGTH, SAMPLE, SEED, STRENGTHS, TRAITS
-from benchmarks.machine import peak_gb
+from benchmarks.machine import peak_gb, provenance
 from benchmarks.prior_study.ceiling import _change, _weigh, linked
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
@@ -673,7 +673,6 @@ def finished(files: Sequence[Path], plan: str, region: str) -> set[tuple[str, st
 
 
 def fit(arguments: argparse.Namespace) -> None:
-    from benchmarks.prior_study.arms import provenance
 
     job = PLANS[arguments.plan] | {"name": arguments.plan, "fit_seed": arguments.fit_seed} | ({"traits": arguments.traits} if arguments.traits else {}) | ({"methods": arguments.methods} if arguments.methods else {})
     if arguments.region:

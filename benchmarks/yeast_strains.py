@@ -30,12 +30,15 @@ from scipy.stats import norm, rankdata
 
 from benchmarks import contest, judge, yeast_crosses
 from benchmarks.contest import records_of, write_cohort
-from benchmarks.expression_gain import ARMS, NOTABLE, discoveries, judged
 from benchmarks.fetch import File, fetched
 from benchmarks.prior_study.cohort import annotate
 from benchmarks.prior_study.traits import study_table
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
+ARMS = {"without": ".no_svs", "with": ""}
+DRAWS, SWAPS = 2000, 4000
+FALSE_DISCOVERY_RATE = 0.10
+NOTABLE = 0.01
 DEPOSIT, GENOMES = "https://zenodo.org/records/15698884/files", "http://1002genomes.u-strasbg.fr/files"
 SOURCES = {
     "small": File(f"{GENOMES}/1011Matrix.gvcf.gz", "2025-03-31", 5_831_975_825, "037773254154e74c36f9cd19d4fee0e413cd371f699b80b234cca59690f3a37e"),
@@ -221,6 +224,28 @@ def in_blocks(group: np.ndarray, blocks: int) -> np.ndarray:
         block[number] = sizes.argmin()
         sizes[block[number]] += counts[number]
     return block[label]
+
+
+def discoveries(p: np.ndarray) -> np.ndarray:
+    """Which tests pass Benjamini and Hochberg's false discovery rate."""
+    order = np.argsort(p)
+    passed = np.flatnonzero(p[order] <= FALSE_DISCOVERY_RATE * np.arange(1, p.size + 1) / p.size)
+    found = np.zeros(p.size, dtype=bool)
+    found[order[: passed.max() + 1 if passed.size else 0]] = True
+    return found
+
+
+def judged(base: np.ndarray, drop: np.ndarray, group: np.ndarray) -> dict[str, np.ndarray]:
+    """The gains of the traits and what is said of them, from the squared errors under the covariates alone and their drop once the SVs are there, both
+    [blocks of strains, traits]. The first of the means is the estimate; the others come from blocks and from traits' groups drawn again, each with replacement."""
+    rng, (blocks, count), groups = np.random.default_rng(0), base.shape, np.unique(group, return_inverse=True)[1]
+    gain = drop.sum(axis=0) / base.sum(axis=0)
+    drawn = rng.multinomial(blocks, np.full(blocks, 1 / blocks), DRAWS).astype(np.float64)
+    gains, number = np.vstack([gain, (drawn @ drop) / (drawn @ base)]), groups.max() + 1
+    weights = np.vstack([np.ones(count), rng.multinomial(number, np.full(number, 1 / number), DRAWS)[:, groups]])
+    swapped = rng.choice([-1.0, 1.0], (SWAPS, blocks)) @ drop / base.sum(axis=0)
+    return {"gain": gain, "p": (1 + np.sum(np.abs(swapped) >= np.abs(gain) - 1e-15, axis=0)) / (1 + SWAPS), "means": np.average(gains, weights=weights, axis=1),
+            "chance_above": np.mean(swapped > NOTABLE, axis=1), "chance_below": np.mean(swapped < -NOTABLE, axis=1)}
 
 
 def read(cohorts: Path, fits: Path, out: Path) -> None:

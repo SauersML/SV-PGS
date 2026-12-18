@@ -37,9 +37,7 @@ import argparse
 import contextlib
 import json
 import os
-import platform
 import resource
-import subprocess
 import tempfile
 import threading
 import time
@@ -56,9 +54,10 @@ from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
 from benchmarks import fitting, gibbs, judge
-from benchmarks.machine import processor
+from benchmarks.machine import provenance
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
+from benchmarks.run_commit import overlap_group_first
 from sv_pgs import full_data_fit, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
 from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS
@@ -67,6 +66,7 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, write_dosage_store
 from sv_pgs.effect_law import TRAIT, Nodes
+from sv_pgs.example import made_up_alleles
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.learned_fit import GivenLaw
@@ -80,7 +80,6 @@ from sv_pgs.scale_mixture import (
     prior_second_moment,
     scale_mixture_prior,
 )
-from sv_pgs.store_converter import overlap_group_first
 
 ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "one_density_true_start", "one_density_sparse_start", "full_sparse_start", "full_near_start")
 OF_MEASURED = ("full", "oracle", "exact_gaussian", "exact_oracle")
@@ -498,7 +497,7 @@ def write_store(root: Path, cohort: Cohort, classes: np.ndarray, annotations: di
         sum_code=sums[0], sum_code2=sums[1], annotations=annotations, annotation_legends={name: legend for name, legend in cohort.legends.items() if name in annotations},
         id_bytes=np.frombuffer(b"".join(names), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, names)]),
     )
-    write_dosage_store(root, cohort.training.size, table, (np.ascontiguousarray(np.asarray(cohort.codes[block])[:, cohort.training]) for block in blocks), codec="raw")
+    write_dosage_store(root, cohort.training.size, table, made_up_alleles(table), (np.ascontiguousarray(np.asarray(cohort.codes[block])[:, cohort.training]) for block in blocks), genome_build="made-up", codec="raw")
     return DosageStore.open(root)
 
 
@@ -849,12 +848,6 @@ def assess(cohort: Cohort, result: dict) -> dict:
         # The last class holds the variants that break or double a gene and the genes' own records.
         record["genes"] = genes.carriers(cohort, values[:, -1], means[:, -1])
     return record
-
-
-def provenance() -> dict[str, str]:
-    """What a fit's result depends on beside its arguments: this checkout's commit, the Python version and the processor."""
-    commit = subprocess.run(["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    return {"commit": commit or "not a checkout", "python": platform.python_version(), "processor": processor()}
 
 
 def share_of_gain(full: np.ndarray, base: np.ndarray, oracle: np.ndarray) -> tuple[float, float]:

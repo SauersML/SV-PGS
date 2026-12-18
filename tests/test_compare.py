@@ -62,7 +62,7 @@ def test_what_is_stored_is_not_fitted_again(tmp_path, monkeypatch):
 
     monkeypatch.setattr(compare.subprocess, "run", ended)
     monkeypatch.setattr(compare.os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
-    monkeypatch.setattr(compare.drivers, "provenance", lambda: {"processor": "one"})
+    monkeypatch.setattr(compare.machine, "processor", lambda: "one")
     level = compare.Level((), 0.02, 1, 60)
     known = compare.stored([tmp_path / "theirs.jsonl"])
     compare.fit([("middle", 1), ("middle", 2)], known, {"base": "", "new": ""}, level, 2, out, False)

@@ -149,6 +149,7 @@ def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
     from sv_pgs.config import VariantClass
     from sv_pgs.code_arrays import code_sums
     from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, write_dosage_store
+    from sv_pgs.example import made_up_alleles
     from sv_pgs.fit_model import fit
 
     trained, (records, people) = correctness.TRAINED, given.dosage.shape
@@ -164,7 +165,7 @@ def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
     budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), host_bytes=2 << 30, cpu_threads=given.threads)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         folder = Path(directory)
-        write_dosage_store(folder / "store", trained, table, iter([codes]), codec="raw")
+        write_dosage_store(folder / "store", trained, table, made_up_alleles(table), iter([codes]), genome_build="made-up", codec="raw")
         (folder / "fit").mkdir()
         with DosageStore.open(folder / "store") as store:
             model = fit(fitting.request(store, given.covariates[:trained], given.traits[:trained], np.ones(trained, dtype=bool), budget=budget, work_dir=folder / "fit", seed=given.seed))

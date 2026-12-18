@@ -4,7 +4,6 @@ to the bit whichever models share it, a layout over two devices (the residuals h
 sweep's, and the oracle's batched sweeps and calls on a store's held codes against the host oracle's."""
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -12,10 +11,11 @@ import pytest
 
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.device_sweep import MOMENTS, PANEL, CudaPanelKernels
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, detected_cards
 from tests.dense_sweep import oracle_sweep
 from tests.panel_kernels import PlainPanelKernels
-from tests.test_sweep_models import _NODES, assert_host_sweeps, assert_same_as_alone, batched_sweeps, sweep_problem
+from tests.sweep_problem import _NODES, sweep_problem
+from tests.test_sweep_models import assert_host_sweeps, assert_same_as_alone, batched_sweeps
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
@@ -74,16 +74,6 @@ def test_a_sweep_over_two_devices_is_the_one_device_sweep() -> None:
             np.testing.assert_array_equal(two_moments[name], moments[name])
 
 
-def _cuda_budget(device_count: int):
-    from sv_pgs.compute_budget import detect_compute_budget
-
-    budget = detect_compute_budget()
-    return replace(
-        budget, device_ids=budget.device_ids[:device_count], device_names=budget.device_names[:device_count],
-        device_bytes=budget.device_bytes[:device_count],
-    )
-
-
 def _store_oracles(tmp_path: Path, budget):
     """test_full_data_fit's two-trait oracle over one store and Stage 0, built on the host and on ``budget``'s CUDA
     devices (``stage2_wiring.stage2_source``: streamed on one, sharded over two), all on Stage 0's people, as in a fit."""
@@ -133,7 +123,7 @@ def test_the_oracle_s_batched_sweeps_and_calls_on_held_codes_are_the_host_oracle
     from sv_pgs.memory_broker import memory_scope
 
     monkeypatch.setattr(full_data_fit, "card_codes", lambda *_given: None)  # in panels on one card, too
-    budget = _cuda_budget(devices)
+    budget = detected_cards(devices)
     # Inside the fit's ledger, as the fits run: the panel Grams are admitted to each device's own pool.
     with memory_scope(budget):
         _batched_sweeps_and_calls(*_store_oracles(tmp_path, budget))

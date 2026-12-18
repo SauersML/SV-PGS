@@ -32,7 +32,7 @@ DRAWS = 128
 """The states of its posterior that a trait keeps."""
 READING = {
     "tables": (piece_sweeps._Tables, "table"), "what covariates explain": (piece_chains._Weighed, "at"), "the likelihood's terms": (piece_chains.PieceChains, "_tell"),
-    "products": (shared_rows.SharedRows, "back"), "draws": (piece_chains, "_drawn"), "residuals": (piece_sweeps.PieceSweeps, "_move_by"),
+    "products": (shared_rows.SharedRows, "back"), "draws": (piece_chains, "_drawn"), "residuals": (piece_chains._OneSet, "_move_by"),
 }
 OWN = {
     "the likelihood anew": (law_learning.Starts, "turn"), "laws at each record": (law_learning.Starts, "hold_at"), "steps of the laws": (law_learning, "each"),

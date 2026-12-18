@@ -12,7 +12,7 @@ from all_of_us.output_tables import read_table
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import STEP_NAMES
 from sv_pgs.dosage_store import DosageStore, HalfSamples
-from sv_pgs.store_converter import encode_dosage_milli
+from sv_pgs.dosage_store import encode_dosage_milli
 from tests.workspace import BUDGET, CHROMOSOMES, RECORDS, _bindings, _info, _persons, _Recorder, _Synthetic, _vcf_header, workspace  # noqa: F401 (fixture)
 
 BATCHES = {"first": slice(0, 30), "second": slice(30, None)}

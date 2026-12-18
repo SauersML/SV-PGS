@@ -7,6 +7,7 @@ import pytest
 
 from benchmarks import panel_cohort
 from benchmarks.prior_study.cohort import SUPERPOPS
+from benchmarks.run_commit import overlap_group_first
 from sv_pgs.dosage_store import DosageStore
 
 TRAINING, TEST, FIRST = 300, 60, 400
@@ -25,6 +26,19 @@ def parts(tmp_path):
             svtype=np.where(kind == 3, "INS", ""), in_gene=rng.random(count) < 0.5, in_exon=rng.random(count) < 0.1, log_tss_distance=rng.random(count),
         )
     return sorted(tmp_path.glob("chr*.npz"))
+
+
+def test_records_whose_reference_spans_overlap_are_in_the_group_of_the_first_of_them():
+    rng = np.random.default_rng(6)
+    for _ in range(50):
+        starts = np.sort(rng.integers(0, 60, 20))
+        ends = starts + rng.integers(0, 6, 20)
+        expected = []
+        for record, start in enumerate(starts):
+            before = [earlier for earlier in range(record) if max(ends[earlier], starts[earlier] + 1) > start]
+            expected.append(expected[before[0]] if before else record)
+        assert overlap_group_first(starts, ends).tolist() == expected
+    assert overlap_group_first(np.array([], dtype=int), np.array([], dtype=int)).size == 0
 
 
 def codes_and_table(folder):

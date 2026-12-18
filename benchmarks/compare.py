@@ -44,7 +44,7 @@ from typing import NamedTuple
 
 from scipy.stats import binom, t
 
-from benchmarks import drivers, hunt, one_strong_record, side_by_side, yardstick
+from benchmarks import drivers, hunt, machine, one_strong_record, side_by_side, yardstick
 from benchmarks.summarize import REPOSITORY, table_text
 
 STRONG = "one_strong_record"
@@ -134,7 +134,7 @@ def warm(trees: Mapping[str, str], limit: int) -> None:
 
 def fit(studies: Sequence[Study], held: Fits, trees: Mapping[str, str], level: Level, workers: int, out: Path, again: bool) -> None:
     """The fits of ``studies`` that ``held`` lacks join it and the file ``out``."""
-    about, places = {"processor": drivers.provenance()["processor"], "threads": level.threads, "run": out.stem}, side_by_side.Workers(workers, level.threads)
+    about, places = {"processor": machine.processor(), "threads": level.threads, "run": out.stem}, side_by_side.Workers(workers, level.threads)
 
     def run(study: Study) -> None:
         missing = [commit for commit in trees if again and held[commit].get(study, {}).get("run") != out.stem or study not in held[commit]]

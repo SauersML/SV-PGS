@@ -749,7 +749,7 @@ class TrainingCodes(SharedCodes):
         for name, chosen, most in (("candidates", self.candidates, store.n_variants), ("columns", self.columns, store.n_samples)):
             if chosen.ndim != 1 or not chosen.size or np.any(np.diff(chosen) <= 0) or np.any((chosen < 0) | (chosen >= most)):
                 raise ValueError(f"{name} must be ascending, distinct and in the store")
-        started, broker, disk = time.perf_counter(), current_broker(), Disk(folder, int(store.reader_threads))
+        started, broker, disk = time.perf_counter(), current_broker(), None  # a file on a network disk took fifteen times as long to write
         if broker is None:
             super().__init__(self.candidates.shape[0], self.columns.shape[0], disk=disk)
         else:

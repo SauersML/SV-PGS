@@ -20,6 +20,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, REPORT_PEOPLE, effect_report
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, save_fit, work_folder
 from sv_pgs.genotype_files import SITES_FILE
+from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.tables import People, missing_by_name, read_table, write_table
 
@@ -121,12 +122,15 @@ def _score_people(result: Path, store_path: Path, table: Path, output: Path, bes
         place = {name: row for row, name in enumerate(used["id"])}
         used_as = {trait: [used[trait][place[name]] or "new" if name in place else "new" for name in people.names] for trait in model.model_names}
         observed = {trait: people.trait(trait)[0] for trait in model.model_names if trait in people.table and any(people.table[trait])}
+        model, cost = carried_over(model, result / SITES_FILE, store, store_path / SITES_FILE)
+        for line in cost:
+            log(line)
         rows, measured = _scored(model, store, people, np.arange(len(people.names)), covariates, observed, used_as, budget)
     write_table(output, SCORE_COLUMNS, rows)
     nobody = "How good the scores are can only be said from people whose trait is known and who weren't in the fit, and here are none."
     if (result / ACCURACY).exists():
         nobody += f" {result / ACCURACY} says it for the people held out of the fit."
-    print("\n".join([*(_said_of_accuracy(measured, model) if measured else [nobody, ""]), *_doubts(model, failed), f"Scores: {output}"]))
+    print("\n".join([*(_said_of_accuracy(measured, model) if measured else [nobody, ""]), *cost, *_doubts(model, failed), f"Scores: {output}"]))
     if measured:
         write_table(beside, ACCURACY_COLUMNS, measured)
         print(f"Accuracy among the people who didn't train the model: {beside}")

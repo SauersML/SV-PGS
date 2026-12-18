@@ -340,7 +340,6 @@ _COPY_NUMBER = VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
     pytest.param({"variant_class": [_COPY_NUMBER]}, {"variant_class": [_COPY_NUMBER], "codes_per_unit": [63]}, id="dosage units"),
     pytest.param({}, {"pos": [200, 100]}, id="order"),
     pytest.param({}, None, id="missing variant"),
-    pytest.param({}, {}, id="other people"),
 ])
 def test_prediction_refuses_a_store_whose_records_are_not_the_model_s(tmp_path: Path, store_root: Path, trained: dict, scored: dict | None) -> None:
     _rewrite(store_root, **trained)
@@ -348,9 +347,7 @@ def test_prediction_refuses_a_store_whose_records_are_not_the_model_s(tmp_path: 
     records = _VARIANTS - 1 if scored is None else _VARIANTS
     write_store(tmp_path / "other", [{"chr22": np.random.default_rng(8).integers(0, 2001, size=(records, _SAMPLES))}])
     _rewrite(tmp_path / "other", **(scored or {}))
-    # The same records in another store, which names no alleles: whether they are swapped cannot be known.
-    message = "does not record its alleles" if scored == {} else "variant layout"
-    with DosageStore.open(tmp_path / "other") as store, pytest.raises(InputError, match=message):
+    with DosageStore.open(tmp_path / "other") as store, pytest.raises(InputError, match="variant layout"):
         predict(model, store, np.arange(4), np.zeros((4, _COVARIATES)), cpu_budget())
 
 
@@ -534,7 +531,7 @@ def test_the_report_is_a_table_of_the_model_s_types(tmp_path: Path, store_root: 
     ]
 
 
-def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -> None:
+def test_a_prediction_keeps_its_digits_where_effects_and_covariates_cancel(store_root: Path) -> None:
     model = _model(np.random.default_rng(54), store_root)
     with DosageStore.open(store_root) as store:
         samples = np.arange(store.n_samples)

@@ -45,7 +45,6 @@ def build_parser() -> argparse.ArgumentParser:
     reads.add_argument("files", nargs="+", type=Path, metavar="FILE", help=".vcf, .vcf.gz, .bcf, .bed (PLINK 1, with its .bim and .fam) or .bgen")
     reads.add_argument("store", type=Path, metavar="STORE", help="the new store, a folder")
     reads.add_argument("--svs", type=Path, metavar="TABLE", help="which records are structural variants, for files that don't say it: a table with the columns id, type (DEL, DUP, INS, INV, ...) and length")
-    reads.add_argument("--like", type=Path, metavar="STORE", help="for new people: take the records of this store, on which a model was fitted, so that the model can score them")
 
     fits = commands.add_parser("fit", help="Fit a score for each trait, and measure it on people held out.", description="Fit a score for each trait, measure it on people held out, and say what each type of variant contributes. A run that stopped goes on with the same command.")
     fits.add_argument("store", type=Path, metavar="STORE", help="what `sv-pgs import` wrote")
@@ -58,7 +57,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     scores = commands.add_parser("score", help="Score people with a fitted result.", description="Score the people of a table. Where the table has the trait too, the accuracy among those who didn't train the model is measured.")
     scores.add_argument("result", type=Path, metavar="RESULT", help="what `sv-pgs fit` wrote")
-    scores.add_argument("store", type=Path, metavar="STORE", help="the store with their genotypes: the one of the fit, or one made with `sv-pgs import --like`")
+    scores.add_argument("store", type=Path, metavar="STORE", help="the store with their genotypes: the one of the fit, or one that `sv-pgs import` made of other people's files")
     scores.add_argument("people", type=Path, metavar="PEOPLE", help="a table of the people to score, with a column id and the fit's covariates")
     scores.add_argument("output", type=Path, metavar="SCORES", help="the new table of scores")
 
@@ -127,7 +126,7 @@ def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
         raise InputError(f"{args.store} is not a store; `sv-pgs import FILE {args.store}` makes one from a VCF, BCF, PLINK or BGEN file")
     budget = detect_compute_budget(command)
     if args.command == "import":
-        import_genotypes(args.files, args.store, args.svs, args.like, budget.cpu_threads, budget.host_bytes)
+        import_genotypes(args.files, args.store, args.svs, budget.cpu_threads, budget.host_bytes)
         return {}
     from sv_pgs.results import check_fit, fit_people, score_people
 
