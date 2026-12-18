@@ -102,13 +102,14 @@ everybody in the fit, so the scores that it gives these people look better than 
 |---|---|
 | `id`, `trait` | |
 | `score` | the genetic score, against the average of the people in the fit: in the trait's own unit, or in log odds for a yes/no trait |
-| `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. **Usually too narrow**, the more so for yes/no traits: see below |
+| `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. **Too narrow for yes/no traits**: see below |
 | `prediction` | what score and covariates say together: the trait, or the chance to have it. `NA` for who lacks a covariate |
 | `observed` | the trait as the table of people has it |
 | `used_as` | what they were to the model that gives the score: `training`, `held out`, `new` for people whom the fit didn't know, or `not told` where the model is a version to give away, which doesn't say who trained it |
 
-**The range isn't repaired yet.** In simulated traits of 1,000 people and 600 variants it held the true genetic value of about 80 to 90% of the people for measured traits and of
-66 to 78% for yes/no traits, where it should be 90% ([the runs](../benchmarks/results/correctness/README.md)).
+**For measured traits the range is about right.** In simulated traits with a heritability of .5, learned from about 700 to 2,000 people, it held the true genetic value of 89 to 93% of new people
+([the runs](../benchmarks/results/ranges_of_scores/README.md)). A trait with little to find in a small study gets less: about 85% with 1,000 people and a heritability of .05.
+**For yes/no traits it is too narrow:** it held 66 to 78% ([the runs](../benchmarks/results/correctness/README.md)).
 
 The chance in `prediction` is that of people like those in the table. Where cases were collected on purpose, it is higher than in the
 population.
