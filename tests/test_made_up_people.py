@@ -7,6 +7,9 @@ One fit of seven traits of the same 1,000 people, a quarter of them held out:
 - ``strong``, a measured trait that five unlinked deletions make
 - ``luck``, a measured trait that no variant makes
 - ``disease``, a yes/no trait that the five deletions make too, which three people in ten have
+
+In the first four every variant's effect has the same variance per standard deviation, far from what is published for real traits: the hard case for a law that begins at the published slope. A second fit has the same four with
+effects that go with frequency as those of real traits do (``PUBLISHED``), under the same limits.
 """
 from __future__ import annotations
 
@@ -36,6 +39,8 @@ LINKED, DELETIONS = 240, 20
 ACTING = LINKED + np.array([2, 6, 9, 13, 17])
 RARE = LINKED + DELETIONS
 SMALL = ("height", "weight", "glucose", "missing")
+PUBLISHED = {f"{trait}, by frequency": float(power) for trait, power in zip(SMALL, np.random.default_rng([20, 1]).normal(-0.5, 0.15, 4))}
+"""The power of Var(genotype) that the variance of an effect per allele goes with: -.35 (Schoech et al. 2019) and -.58 (Zeng et al. 2021) are the means over real traits. In ``SMALL`` it is -1."""
 MEASURED = (*SMALL, "strong", "luck")
 TRAITS = (*MEASURED, "disease")
 NINE_IN_TEN = 1.6449  # standard deviations of a normal law to each side
@@ -72,13 +77,14 @@ class People:
     values: dict[str, np.ndarray]
     learned: dict[str, np.ndarray]  # whom each trait is learned from
     covariates: np.ndarray  # everybody's age, and the clinic at which ``missing`` was measured
+    sizes: dict[str, np.ndarray]  # how large each variant's effect of a standard deviation is expected to be beside the others', for the traits of small effects
 
     def cohort(self, name: str, traits: tuple[str, ...]) -> Path:
         """The file that asks for these traits."""
         training = np.column_stack([self.learned[trait] for trait in traits])
         np.savez(
             self.folder / name, research_ids=np.array([f"person{person}" for person in range(PEOPLE)]), store_columns=np.arange(PEOPLE), covariates=self.covariates,
-            covariate_names=np.array(["age", "clinic"]), covariate_columns=np.array([[True, trait == "missing"] for trait in traits]), training=training, model_names=np.array(traits),
+            covariate_names=np.array(["age", "clinic"]), covariate_columns=np.array([[True, trait.startswith("missing")] for trait in traits]), training=training, model_names=np.array(traits),
             targets=np.where(training, np.column_stack([self.values[trait] for trait in traits]), np.nan),
             trait_types=np.array([(TraitType.BINARY if trait == "disease" else TraitType.QUANTITATIVE).value for trait in traits]),
         )
@@ -93,9 +99,16 @@ class People:
         return self.fitted("together", TRAITS)
 
     @cached_property
-    def predicted(self) -> Prediction:
+    def by_frequency(self) -> FittedModel:
+        return self.fitted("by_frequency", tuple(PUBLISHED))
+
+    def seen_by(self, model: FittedModel) -> Prediction:
         """The people held out, as the model sees them."""
-        return predict(self.together, DosageStore.open(self.folder / "store"), np.arange(LEARN, PEOPLE), self.covariates[LEARN:], cpu_budget())
+        return predict(model, DosageStore.open(self.folder / "store"), np.arange(LEARN, PEOPLE), self.covariates[LEARN:], cpu_budget())
+
+    @cached_property
+    def predicted(self) -> Prediction:
+        return self.seen_by(self.together)
 
     def genetic(self, trait: str) -> np.ndarray:
         """The true genetic values of the people held out."""
@@ -103,7 +116,8 @@ class People:
 
     def effects_found(self, trait: str) -> tuple[np.ndarray, np.ndarray]:
         """Each variant's effect in the model and its variance there; a variant that the model leaves out has none."""
-        scoring, means, variances = self.together.scoring[TRAITS.index(trait)], np.zeros(self.columns.shape[1]), np.zeros(self.columns.shape[1])
+        model = self.by_frequency if trait in PUBLISHED else self.together
+        scoring, means, variances = model.scoring[model.model_names.index(trait)], np.zeros(self.columns.shape[1]), np.zeros(self.columns.shape[1])
         means[scoring.store_rows], variances[scoring.store_rows] = scoring.coefficients, scoring.posterior_draws.variance
         return means, variances
 
@@ -137,18 +151,27 @@ def people(tmp_path_factory: pytest.TempPathFactory) -> People:
     effects = {trait: own * np.sqrt(0.5) / (columns @ own).std() if trait in SMALL else own for trait, own in effects.items()}
     values = {trait: columns @ own + 0.3 * age + np.sqrt(0.5) * generator.standard_normal(PEOPLE) for trait, own in effects.items()}
     values["missing"] += 0.5 * clinic
+    # The same people, draws and noise, but a rare variant has more of an effect per allele and less of one per standard deviation. One that nobody carries has none.
+    sizes = dict.fromkeys(SMALL, np.ones(records)) | {trait: spread ** (1.0 + power) for trait, power in PUBLISHED.items()}
+    for trait, like in zip(PUBLISHED, SMALL):
+        own = effects[like] * sizes[trait]
+        effects[trait] = own * np.sqrt(0.5) / (columns @ own).std()
+        values[trait] = values[like] + columns @ (effects[trait] - effects[like])
     effects["disease"], liability = effects["strong"], columns @ effects["strong"] + 0.3 * age + np.sqrt(0.5) * generator.standard_normal(PEOPLE)
     values["disease"] = (liability > np.quantile(liability, 0.7)).astype(np.float64)
-    learned_from = {trait: learned for trait in TRAITS} | {"missing": learned & (generator.random(PEOPLE) > 1.0 / 3.0) & (columns[:, RARE] <= 0.0)}
-    return People(folder, columns, effects, values, learned_from, np.column_stack([age, clinic]))
+    missing = learned & (generator.random(PEOPLE) > 1.0 / 3.0) & (columns[:, RARE] <= 0.0)
+    learned_from = {trait: missing if trait.startswith("missing") else learned for trait in effects}
+    return People(folder, columns, effects, values, learned_from, np.column_stack([age, clinic]), sizes)
 
 
 def _exact(people: People, trait: str) -> np.ndarray:
-    """Each variant's exact posterior mean effect for one who knows that all effects are normal, how large they are and how much is noise."""
-    learned, variance = people.learned[trait], np.mean(np.square(people.effects[trait]))
-    covariates = np.linalg.qr(np.column_stack([np.ones(PEOPLE), people.covariates[:, : 1 + (trait == "missing")]])[learned])[0]
-    columns = people.columns[learned] - covariates @ (covariates.T @ people.columns[learned])
-    return columns.T @ np.linalg.solve(columns @ columns.T + 0.5 / variance * np.eye(columns.shape[0]), people.values[trait][learned])
+    """Each variant's exact posterior mean effect for one who knows that all effects are normal, how large they are, how that goes with frequency and how much is noise."""
+    learned, sizes = people.learned[trait], people.sizes[trait]
+    variance = np.mean(np.square(people.effects[trait][sizes > 0.0] / sizes[sizes > 0.0]))
+    covariates = np.linalg.qr(np.column_stack([np.ones(PEOPLE), people.covariates[:, : 1 + trait.startswith("missing")]])[learned])[0]
+    columns = people.columns[learned] * sizes
+    columns = columns - covariates @ (covariates.T @ columns)
+    return sizes * (columns.T @ np.linalg.solve(columns @ columns.T + 0.5 / variance * np.eye(columns.shape[0]), people.values[trait][learned]))
 
 
 def _r2(first: np.ndarray, second: np.ndarray) -> float:
@@ -165,14 +188,15 @@ def _same_to_the_last_bit(found: FittedModel, expected: FittedModel, trait: str)
     assert found.noise_variance[found.model_names.index(trait)] == expected.noise_variance[expected.model_names.index(trait)]
 
 
-@pytest.mark.parametrize("trait", SMALL)
+@pytest.mark.parametrize("trait", [*SMALL, *PUBLISHED])
 def test_new_people_get_nearly_the_best_possible_score(people: People, trait: str) -> None:
-    score, best = people.predicted.genetic.means[:, TRAITS.index(trait)], people.columns[LEARN:] @ _exact(people, trait)
+    of_all = people.seen_by(people.by_frequency) if trait in PUBLISHED else people.predicted
+    score, best = of_all.genetic.means[:, (tuple(PUBLISHED) if trait in PUBLISHED else TRAITS).index(trait)], people.columns[LEARN:] @ _exact(people, trait)
     assert _r2(score, best) > 0.95
     assert _r2(score, people.genetic(trait)) > _r2(best, people.genetic(trait)) - 0.03
 
 
-@pytest.mark.parametrize("trait", SMALL)
+@pytest.mark.parametrize("trait", [*SMALL, *PUBLISHED])
 def test_many_small_effects_are_those_of_the_exact_formula(people: People, trait: str) -> None:
     found, exact = people.effects_found(trait)[0], _exact(people, trait)
     assert _r2(found, exact) > 0.9 and found @ exact / (exact @ exact) == pytest.approx(1.0, abs=0.15)
