@@ -107,6 +107,17 @@ def test_a_trait_that_is_the_same_for_everybody_is_left_out_and_the_others_are_f
     assert "shoes: NO FIT" in (tmp_path / "beside" / SUMMARY).read_text() and "shoes" not in read_table(tmp_path / "beside" / PEOPLE)
 
 
+def test_somebody_hears_of_a_value_that_outweighs_all_others_and_of_a_trait_that_is_nearly_always_the_same() -> None:
+    heights = np.random.default_rng(2).normal(170.0, 10.0, 500)
+    assert results.said_of_values("height", heights, [str(value) for value in heights]) == []
+    heights[7] = 1_750_000.0
+    (line,) = results.said_of_values("height", heights, [str(value) for value in heights])
+    assert line.startswith("height: one person's value, 1750000.0, makes up 100.0% of its variance") and line.endswith("write NA there")
+    drinks = np.concatenate([np.zeros(470), np.arange(1.0, 31.0)])
+    (line,) = results.said_of_values("drinks", drinks, [str(value) for value in drinks])
+    assert line.startswith("drinks is 0 for 94.0% of the people. A yes/no trait")
+
+
 def test_a_result_is_not_written_into_the_store(tmp_path: Path) -> None:
     _records, store, _finished, table = _result(tmp_path)
     before = sorted(store.rglob("*"))

@@ -38,6 +38,7 @@ A line for each person, with the columns' names in the first line; tabs, semicol
 
 Write `NA` where a value isn't known. Who lacks a trait doesn't count for it; who lacks a covariate is left out of the fit. Somebody with several lines counts once,
 with the mean of the numbers and nothing where the words differ. A trait that is the same for everybody is left out, and the others are fitted.
+Where one person's value outweighs all others, as a height of 1750000 does, the fit says so: such a value hides everybody else's.
 
 **A table of new people**, for `sv-pgs score`, writes groups and yes/no traits as the table of the fit did. A group that the fit doesn't know is refused: `male` isn't `M`, and where a covariate has only two numbers, such as a
 sex of `1` and `2`, a `0` isn't one of them. But a table in which everybody has a `1` fits both ways of writing, so words such as `female` are safer. Somebody from a centre that wasn't

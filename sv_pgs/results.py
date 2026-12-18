@@ -179,6 +179,25 @@ def used_by(result: Path, people: People, traits: Sequence[str], new: bool = Fal
 # ---- The fit
 
 
+# Measured on 60 made-up traits of 150 to 500 people, 0 for all but the highest: where a tenth keeps its value the measured fit's score has an r2 of .25 and the yes/no fit's .32, where 3 in 100 do
+# .15 and .22. Between a tenth and all it isn't measured.
+_MOSTLY_ALIKE = 0.9
+"""From this share of people with one and the same value on, somebody hears that a measured trait is probably predicted better as a yes/no one."""
+
+
+def said_of_values(trait: str, values: F64Array, written: Sequence[str]) -> list[str]:
+    """What somebody should know about the known ``values`` of a measured ``trait``, as ``written`` in their table, before they trust its fit: it takes what the genotypes leave for bell-shaped."""
+    away = (values - values.mean()) ** 2
+    farthest, (kinds, counts) = int(np.argmax(away)), np.unique(values, return_counts=True)
+    lines = list[str]()
+    if away[farthest] > 0.5 * away.sum():
+        lines.append(f"{trait}: one person's value, {written[farthest]}, makes up {away[farthest] / away.sum():.1%} of its variance, and the more that is, the less the fit learns from all others. "
+                     "If it is a mistake, write NA there")
+    elif counts.max() >= _MOSTLY_ALIKE * values.size:
+        lines.append(f"{trait} is {kinds[np.argmax(counts)]:g} for {counts.max() / values.size:.1%} of the people. A yes/no trait, 1 for everybody else, is probably predicted better")
+    return lines
+
+
 def _request(
     store: DosageStore, people: People, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, budget: ComputeBudget, published: Sequence[Path],
 ) -> tuple[FitRequest, People, Reading, dict[str, str]]:
@@ -213,6 +232,11 @@ def _request(
         raise InputError(f"{people.path}: " + "; ".join(f"{trait}: {reason}" for trait, reason in silent.items()))
     for trait, reason in silent.items():
         tell(f"{trait} is left out: {reason}")
+    for trait, kind, column in zip(traits, kinds, targets.T):
+        own = np.flatnonzero(counted & np.isfinite(column))
+        if kind == TraitType.QUANTITATIVE and trait not in silent:
+            for line in said_of_values(trait, column[own], [people.column(trait)[row] for row in own]):
+                tell(line)
     good = [index for index, trait in enumerate(traits) if trait not in silent]
     traits, kinds, targets = [traits[index] for index in good], [kinds[index] for index in good], targets[:, good]
     known = np.isfinite(targets)
