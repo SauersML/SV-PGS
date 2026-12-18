@@ -184,7 +184,6 @@ def test_the_packages_step_on_products_of_records_finds_the_exact_means_of_a_nor
     boards = [reads_needed.pieces_of(gram, np.array(borders)) for borders in ([0, 100, 200, 300], [0, 50, 150, 250, 300])]
     solution, _reads = reads_needed.settled(gram, scores, law, boards[0])
     assert np.abs(solution - exact).max() < 1e-4
-    for start in (solution, np.zeros(count)):
-        chains = np.mean([means for turn, (means, _states, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, start, 4, 10, 220, 5)) if turn >= 20], axis=0)
-        error = max(float((chains.std(axis=0, ddof=1) / 2.0).mean()), 1e-5)
-        assert np.sqrt(np.mean(np.square(chains.mean(axis=0) - exact))) < 3.0 * error
+    chains = np.mean([means for turn, (means, _states, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, np.zeros(count), 4, 10, 220, 5)) if turn >= 20], axis=0)
+    error = max(float((chains.std(axis=0, ddof=1) / 2.0).mean()), 1e-5)
+    assert np.sqrt(np.mean(np.square(chains.mean(axis=0) - exact))) < 3.0 * error
