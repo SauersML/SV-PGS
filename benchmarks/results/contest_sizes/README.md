@@ -79,6 +79,12 @@ Two more rows stand beside the tools in `gaps.tsv`. The bar uses neither.
 | Commit | Why | Seeds were new to it |
 |---|---|---|
 | `0c139f4c` | `main` when the design was written | yes |
+| `6424fcc7` | learns a measured trait's law and takes its posterior means from samples of the effects; measured traits only | no: `0c139f4c` was read on them |
+
+**`6424fcc7`, written on 18 December 2026 at 01:22 (US Central), before its first fit.** It fits the measured traits of all four settings, each on the type of processor the other tools had for that seed.
+The bar is judged for `6424fcc7` as below, but over the two measured kinds alone, at every setting on which all tools and this version have ended. Yes/no traits wait for a version that samples them too.
+Expected in `r2`: with many acting variants at most 0.005 behind ridge regression at every setting, where `0c139f4c` was up to 0.037 behind; with few acting variants level with LDpred2 at 10,000 people and ahead
+of it with 30,000; slopes from 0.9 to 1.1 at heritability 0.05, and still above 1.1 at 0.008. If ridge regression stays surely ahead anywhere, that is a fault of how this version learns, and it goes on top of this page.
 
 `0c139f4c` holds a change to how the first statistics are summed (`b5d6f555`) that was suspected of costing accuracy. It doesn't: on the twenty traits of seeds 330 and 331 with 30,000 people its `r2` less that of the version before the change (`cabae850`) is +0.0002 on average (standard error 0.0007). It is from before the repair of the evidence, which can come out far too high and stop the search in a wrong place, in this and every earlier version.
 

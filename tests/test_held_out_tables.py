@@ -108,6 +108,40 @@ def test_the_traits_together_show_a_gain_that_the_predictable_ones_have(factor: 
     assert np.mean(above) > 0.9 if factor > 1.0 else np.mean(above) < 0.06
 
 
+@pytest.mark.parametrize("gaining", [0, 3])
+def test_the_second_number_sees_a_gain_of_a_few_badly_predicted_traits_that_the_first_misses(gaining: int) -> None:
+    """Three of 20 traits gain 20 % of a small r^2, or none does. Then a trait is named in about 5 % of the draws, also among those that nothing predicts."""
+    generator, families, error = np.random.default_rng(23), 400, 0.007
+    strengths = error * np.array([5.0, 5.0, 8.0, 12.0, 16.0, 20.0, 25.0, 30.0, 40.0, 40.0, *[0.0] * 10])
+    first, second, wrong = [], [], []
+    for _ in range(400):
+        tested = []
+        for trait, strength in enumerate(strengths):
+            shared, own = error / np.sqrt(families) * generator.standard_normal((2, families))
+            baseline, candidate = _drawn(strength, shared), _drawn(np.sqrt(1.2 if trait < gaining else 1.0) * strength, 0.97 * shared + np.sqrt(1.0 - 0.97**2) * own)
+            tested.append(Tested(("with_sv", "snv_indel"), ("all", "all"), f"t{trait:02d}", MAIN, 1.0, summand(candidate, None), summand(baseline, None)))
+        rows = [dict(zip(output_tables.ACROSS_TRAITS.columns, row)) for row in across_traits([*tested, *_of_everybody(tested)], 0, "")["across_traits.tsv"]]
+        named = {row["trait"] for row in rows[2:] if row["own_gains"] == "yes"}
+        assert rows[0]["own_gains"].startswith(f"{len(named)} of 20 traits") and all(trait in rows[0]["own_gains"] for trait in named)
+        assert named == {row["trait"] for row in rows[2:] if float(row["own_p"]) <= 0.05}
+        first.append(float(rows[0]["relative_ci_low"]) > 0.0)
+        second.append(bool(named))
+        wrong.append(bool(named - {f"t{trait:02d}" for trait in range(gaining)}))
+    assert np.mean(wrong) < 0.09 and (np.mean(second) > np.mean(first) + 0.2 if gaining else np.mean(second) > 0.01)
+
+
+def test_a_square_gives_its_correlation_back_with_the_sign() -> None:
+    generator = np.random.default_rng(24)
+    outcome, covariates, families = generator.normal(size=500), np.ones((500, 1)), np.arange(500)
+    scores = np.vstack([outcome + 3.0 * generator.normal(size=500), -outcome + 3.0 * generator.normal(size=500)])
+    squares = held_out_comparison.partial_r2s(outcome, scores, covariates, families)
+    for score, square in zip(scores, squares):
+        for one, scale in ((square, None), (square, 0.03)):
+            root = held_out_comparison.correlation_of(summand(one, scale))
+            assert root.estimate == pytest.approx(np.corrcoef(outcome, score)[0, 1], rel=1e-9)
+            assert root.standard_error == pytest.approx((1.0 - root.estimate**2) / np.sqrt(500), rel=0.15)
+
+
 def test_a_trait_that_does_not_count_has_a_row_with_the_reason_and_no_part_in_the_main_number() -> None:
     """Its SV arm lost half of its r^2 because it stopped early, or found nothing. The first row has the numbers it has without the trait."""
     generator, families = np.random.default_rng(22), 400
@@ -291,7 +325,8 @@ def test_the_report_reads_every_method_and_trait_on_the_same_families(tmp_path: 
     across = {tuple(row[key] for key in ("candidate", "baseline", "cell", "level", "trait")): row for row in tables["across_traits.tsv"] if row["people"] == EVERYBODY}
     together, one = (across["with_sv", "snv_indel", "all", "all", trait] for trait in ("all traits", "ldl"))
     assert together["led_by"].startswith("crossfit (50%)") and [together["share_of_sum"], one["share_of_sum"]] == ["1", "0.25"]
-    assert all(together[column] == one[column] for column in together if column not in ("trait", "share_of_sum", "counted", "led_by"))
+    assert all(together[column] == one[column] for column in together if column not in ("trait", "share_of_sum", "counted", "led_by", "own_p", "own_gains"))
+    assert together["own_gains"] == "3 of 3 traits: crossfit, ldl, ldl_again" and one["own_gains"] == "yes" and 0.0 < float(one["own_p"]) < 0.01
     crossfit = across["with_sv", "snv_indel", "all", "all", "crossfit"]
     assert {**crossfit, "trait": "", "share_of_sum": ""} == {**one, "trait": "", "share_of_sum": ""} and one["fold"] == "0"
     # Both r^2 are less their excess, about (1 - r^2)^2 / n here, which leaves the gain nearly as it was.

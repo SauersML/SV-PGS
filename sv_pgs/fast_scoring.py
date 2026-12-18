@@ -132,6 +132,11 @@ class ScoringModel:
     def draw_count(self) -> int:
         return int(self.posterior_draws.shape[1])
 
+    def of_covariates(self, covariates: F64Array) -> F64Array:
+        """What the ``covariates`` [people, covariates] and the intercept say about each person. It is added up for everybody in the same way, so that people with the same covariates get the same
+        number: a matrix product may round it by where in the matrix somebody stands."""
+        return self.alpha[0] + (covariates * self.alpha[1:]).sum(axis=1)
+
 
 def _parts(start: int, stop: int, count: int) -> list[tuple[int, int]]:
     """start..stop in at most ``count`` even non-empty runs."""
@@ -450,5 +455,5 @@ def score_linear_predictor(
     for model_index, model in enumerate(models):
         if model.alpha.shape[0] != covariate_matrix.shape[1] + 1:
             raise ValueError("each model's alpha must hold the intercept and one entry per covariate.")
-        linear_predictor[:, model_index] += model.alpha[0] + covariate_matrix @ model.alpha[1:]
+        linear_predictor[:, model_index] += model.of_covariates(covariate_matrix)
     return linear_predictor

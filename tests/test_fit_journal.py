@@ -353,6 +353,12 @@ def _another_processor(monkeypatch: pytest.MonkeyPatch, threads: int) -> Iterato
         numba.set_num_threads(before)
 
 
+def _told(fitted: tuple[Any, ...]) -> str:
+    """The bits of a fit's models and laws, a model's ``covariate_spread`` S as S S': its columns can have either sign."""
+    scoring, laws, _certificate = fitted
+    return _bits(([dataclasses.replace(own, covariate_spread=own.covariate_spread @ own.covariate_spread.T) for own in scoring], laws))
+
+
 def _measured_with_two_covariates(tmp_path: Path) -> Callable[[str], tuple[Any, ...]]:
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     training, covariates = np.arange(store.n_samples) < TRAINING, np.column_stack([covariate, np.random.default_rng(2).standard_normal(store.n_samples)])
@@ -381,7 +387,7 @@ def test_a_fit_goes_on_on_another_type_of_processor(tmp_path: Path, monkeypatch:
     expected = run("undisturbed")
     monkeypatch.setattr(stage2_wiring, "compute_product_statistics", noted)
     found, stops = stopped_at_every_save(tmp_path / "around", on_the_next, monkeypatch, every=5 * EVERY)
-    assert stops > 1 and len(made) == 2 and _bits(found) == _bits(expected)
+    assert stops > 1 and len(made) == 2 and _told(found) == _told(expected)
 
 
 def test_a_fit_does_not_go_on_with_other_columns_of_its_covariates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
@@ -402,7 +408,7 @@ def test_a_fit_does_not_go_on_with_other_columns_of_its_covariates(tmp_path: Pat
         found = run("stopped")
     told = "".join(capsys.readouterr())
     assert "changed: basis" in told and "goes on after" not in told
-    assert _bits(found) == _bits(run("undisturbed"))
+    assert _told(found) == _told(run("undisturbed"))
 
 
 def test_a_yes_or_no_fit_that_another_type_of_processor_began_stops_with_a_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

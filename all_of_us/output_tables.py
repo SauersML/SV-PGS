@@ -79,8 +79,8 @@ ALL_TRAITS = "all traits"
 """The row of ACROSS_TRAITS, and of HETEROGENEITY, that takes the traits together."""
 ACROSS_TRAITS = Table(
     "across_traits.tsv",
-    f"candidate baseline cell level trait people fold relative_gain relative_ci_low relative_ci_high {_INTERVAL} z p_value baseline_r2 share_of_sum",
-    notes="counted led_by",
+    f"candidate baseline cell level trait people fold relative_gain relative_ci_low relative_ci_high {_INTERVAL} z p_value baseline_r2 share_of_sum own_p",
+    notes="counted led_by own_gains",
 )
 """How much better the ``candidate`` predicts than the ``baseline`` over all traits, then in each of them, on the test ``fold`` alone
 (``WorkspaceConfig.test_fold``). The main number is the first row's ``relative_gain``: the candidate's partial r^2 summed over the traits, over the
@@ -92,7 +92,8 @@ people. ``estimate`` is the gain in r^2 itself, in a row for all traits the plai
 ``pgs_partial_r2`` of ACCURACY, the plain square: each is less its excess on average, and a yes/no trait's is on the scale of its liability at the share
 of cases among the cell's people (``held_out_comparison.summand``). One without signal is 0 on average, so it is often below 0 and stays so: cut there,
 the excess would come back. ``share_of_sum`` is a trait's part of the main number's weighted sum, below 0 with its r^2, and ``led_by`` names those that
-have more than half of it."""
+have more than half of it. ``own_gains`` is the second number: how many of the counted traits, and which, gain by a test of their own, whose one-sided
+p-value ``own_p`` is corrected for the number of traits, so that a trait without a gain is named in at most 5% of studies (``across_traits.OWN_GAIN_ERROR``)."""
 TRAIT_COVARIANCE = Table("trait_covariance.tsv", "candidate baseline cell level trait other_trait covariance")
 """The covariance of every two traits' gains in ACROSS_TRAITS, for a mean over the traits of several runs."""
 HETEROGENEITY = Table("heterogeneity.tsv", "trait candidate baseline cell levels estimates q degrees p_value")
