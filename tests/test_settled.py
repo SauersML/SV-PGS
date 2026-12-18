@@ -234,8 +234,7 @@ def of_the_learner(folder: Path, trait: str, values: np.ndarray | None, rounds: 
 
         def work(engine: learn_on_genotypes.Engine) -> None:
             _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
-            labels = engine.values[0] if learn_on_genotypes.yes_or_no(engine.values[0]) else None
-            told.append(learn(engine.main, engine.moments[0], columns, base, labels=labels, seed=seed, rounds=rounds, share=share, again=0).verdict)
+            told.append(learn(engine.trait, columns, base, seed=seed, rounds=rounds, share=share, again=0).verdict)
 
         learn_on_genotypes.on_genotypes(problem, seed, work, None if values is None else values[None])
     print(told[0])

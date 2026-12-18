@@ -169,11 +169,11 @@ def test_a_size_without_a_density_ends_the_draw() -> None:
 def test_more_draws_than_the_chains_leave_are_refused_before_any_read():
     """The columns past the last state would stay as the file was made, without a word."""
     chains, target = 4, np.zeros(3)
-    main = SimpleNamespace(projected_targets=[target], residual_dimension=[2], sites=[None])
+    trait = SimpleNamespace(target=target, degrees=2, labels=None)
     draws = np.empty((5, chains * READS + 1), dtype=np.float32)
     # Chains without anything to read: a walk that got as far as a read would stop with another error.
     with pytest.raises(ValueError, match="33 draws need 9 states of each of 4 chains"):
-        _Sampling(main, 0, draws, 1, 0)._walk(SimpleNamespace(model_count=chains), [target], [lambda _place: 0.0] * chains)
+        _Sampling(trait, draws, [1], 0)._walk(SimpleNamespace(model_count=chains), [target], [lambda _place: 0.0] * chains)
 
 
 def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():

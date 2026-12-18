@@ -75,9 +75,8 @@ def sampled(traits: list[SimpleNamespace], reads: int, seed: int) -> list[Poster
 
     def run(number: int, seat) -> None:
         trait, sets = traits[number], np.arange(CHAINS) * 2 // CHAINS
-        main = SimpleNamespace(
-            gaussian=SimpleNamespace(count=PassCount()), residual_dimension=[trait.degrees], projected_targets=[trait.target], sites=[None], noise=[1.0],
-            _image=lambda values, _model: trait.design @ values,
+        read = SimpleNamespace(
+            gaussian=SimpleNamespace(count=PassCount()), degrees=trait.degrees, target=trait.target, labels=None, noise=1.0, explained=lambda effects: trait.design @ effects,
         )
 
         def begun() -> _Beginning:
@@ -86,7 +85,7 @@ def sampled(traits: list[SimpleNamespace], reads: int, seed: int) -> list[Poster
                 noise=np.ones(CHAINS), priors=[size_prior] * CHAINS, expected=np.ones((1, 6)),
             )
 
-        found[number] = _Sampling(main, 0, np.empty((6, CHAINS * STATES), dtype=np.float32), seed, 50).posterior(begun)
+        found[number] = _Sampling(read, np.empty((6, CHAINS * STATES), dtype=np.float32), [seed, 0], 50).posterior(begun)
 
     with pytest.MonkeyPatch.context() as patched:
         patched.setattr(posterior_chains, "READS", reads)

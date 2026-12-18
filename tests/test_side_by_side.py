@@ -9,14 +9,15 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import dual_solve, full_data_fit
+from sv_pgs import dual_solve, full_data_fit, trait_data
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.dual_solve import BlockWork
-from sv_pgs.full_data_fit import _back_and_there, _products, _times, _transposed_products, _transposed_times, _weighed_columns
+from sv_pgs.full_data_fit import _back_and_there, _transposed_products, _transposed_times, _weighed_columns
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import TieGroups
+from sv_pgs.trait_data import genotype_products, genotypes_times
 from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource
 from tests.test_dual_solve import _coded_problem, _CodeTileSource
@@ -39,7 +40,7 @@ def _fit(steps: int, answers: dict):
     def run(job: int, source) -> None:
         values = np.random.default_rng([2, job]).normal(size=(30, 1 + job % 2))
         for _step in range(steps + job):
-            values = _transposed_times(source, _times(source, values)) / 40.0
+            values = _transposed_times(source, genotypes_times(source, values)) / 40.0
         answers[job] = values
 
     return run
@@ -67,10 +68,10 @@ def test_nobody_waits_for_long_for_a_fit_that_works_apart() -> None:
             with source.apart():
                 assert others.acquire(timeout=60) and others.acquire(timeout=60)
                 with source.in_step():
-                    answers[job] = _times(source, values)
+                    answers[job] = genotypes_times(source, values)
             return
         for _step in range(5):
-            values = _transposed_times(source, _times(source, values)) / 40.0
+            values = _transposed_times(source, genotypes_times(source, values)) / 40.0
         answers[job] = values
         others.release()
 
@@ -86,11 +87,11 @@ def test_a_fit_apart_shares_a_read_when_it_asks_in_time() -> None:
         with seat.apart() if job == 0 else contextlib.nullcontext():
             if job == 0:
                 asked.wait(60)
-                _times(seat, np.ones((30, 1)))
+                genotypes_times(seat, np.ones((30, 1)))
             else:
                 seat.meeting._read_seconds = 60.0
                 asked.set()
-                _times(seat, np.ones((30, 1)))
+                genotypes_times(seat, np.ones((30, 1)))
 
     side_by_side(source, range(2), 2, run)
     assert source.reads == [2]
@@ -122,7 +123,7 @@ def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
             for step in range(4 if job < 3 else 9):
                 with source.turn() if job < 3 and step == 1 else contextlib.nullcontext():
                     within.append((job, step == 1))
-                    values = _transposed_times(source, _times(source, values)) / 40.0
+                    values = _transposed_times(source, genotypes_times(source, values)) / 40.0
                     within.append((job, False))
             answers[job] = values
 
@@ -151,7 +152,7 @@ def test_as_many_have_their_turn_at_once_as_the_memory_has_room_for() -> None:
             inside.add(job)
             most.append(len(inside))
             three.wait()
-            _times(source, np.ones((30, 1)))
+            genotypes_times(source, np.ones((30, 1)))
             inside.discard(job)
         try:
             with source.turn(1_001):
@@ -199,7 +200,7 @@ def test_as_many_have_their_turn_on_the_card_as_were_counted_and_share_their_rea
             most.append(len(inside))
             seat.meeting._read_seconds = 60.0
             for _step in range(3):
-                _times(seat, np.ones((30, 1)))
+                genotypes_times(seat, np.ones((30, 1)))
             inside.discard(job)
 
     side_by_side(source, range(4), 4, fit, 2)
@@ -216,7 +217,7 @@ def _with_room_for(most: int, begun: list[int], beside: list[int], ended: dict[i
             begun.append(job)
             inside.add(job)
         for step in range(3 + job):
-            _times(seat, np.ones((30, 1)))
+            genotypes_times(seat, np.ones((30, 1)))
             with lock:
                 if len(inside) > most:
                     inside.discard(job)
@@ -256,7 +257,7 @@ def test_a_turn_ends_with_the_fit_that_fails_in_it() -> None:
     def fit(job: int, source) -> None:
         try:
             with source.turn():
-                _times(source, np.ones((30, 1)))
+                genotypes_times(source, np.ones((30, 1)))
                 if job == 0:
                     raise FloatingPointError("this one")
         except FloatingPointError:
@@ -306,7 +307,7 @@ def test_a_round_is_one_read_whatever_the_fits_ask_for_and_work_that_fails_leave
     fifth that it fails alone too."""
     source, answers = _Counted(), {}
     generator = np.random.default_rng(3)
-    asked = [(_products, generator.normal(size=(30, 2))), (_transposed_products, generator.normal(size=(40, 1)))] * 2
+    asked = [(genotype_products, generator.normal(size=(30, 2))), (_transposed_products, generator.normal(size=(40, 1)))] * 2
 
     def breaks(_source, _requests) -> BlockWork:
         def block(start: int, *_arguments) -> None:
@@ -330,7 +331,7 @@ def test_a_round_is_one_read_whatever_the_fits_ask_for_and_work_that_fails_leave
 def test_the_curvatures_products_are_the_dense_ones_beside_others_as_alone() -> None:
     """Two fits with weights of their own begin their solves in one read and make a step in the next."""
     source, answers = _Counted(), {}
-    generator, dense = np.random.default_rng(5), _times(_Counted(), np.eye(30))
+    generator, dense = np.random.default_rng(5), genotypes_times(_Counted(), np.eye(30))
     first = [
         (generator.normal(size=(30, 3)), generator.uniform(size=30), generator.normal(size=(3, width)), np.array(strong, dtype=np.int64), np.full(len(strong), 0.5))
         for width, strong in ((3, [0, 13, 29]), (2, []))
@@ -357,7 +358,7 @@ def test_a_job_that_raises_stops_those_that_wait() -> None:
             raise KeyboardInterrupt
         begun.set()
         for _step in range(1_000_000):
-            _times(source, np.ones((30, 1)))
+            genotypes_times(source, np.ones((30, 1)))
 
     with pytest.raises(KeyboardInterrupt):
         side_by_side(_Counted(), [0, 1], 2, run)
@@ -384,7 +385,7 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
         ) for draws in (4, 7)
     ]
     wanted = {
-        full_data_fit._products: rights,
+        trait_data.genotype_products: rights,
         full_data_fit._transposed_products: lefts,
         full_data_fit._variance_sums: [(variances[:, model], weighted[model], factor[model], rights[2][:, model]) for model in range(2)],
         full_data_fit._draw_covariates: [(law, ties, rights[2][:, model], weighted[model], 1 << 20) for model, law in enumerate(laws)],
@@ -416,7 +417,7 @@ def test_a_predictors_variance_sums_are_those_of_regressions_held_for_all_record
     expected = np.eye(covariates.shape[1]) + (regressions.T * variance) @ regressions
     np.testing.assert_allclose(moment, expected, rtol=0.0, atol=1e-12 * np.abs(expected).max())
     for own, right in ((image, variance[:, None] * regressions), (fitted[:, None], mean[:, None])):
-        expected = _times(source, right)
+        expected = genotypes_times(source, right)
         np.testing.assert_allclose(own, expected, rtol=0.0, atol=1e-10 * np.abs(expected).max())
 
 
@@ -454,18 +455,18 @@ def _with_jobs_of_its_own(answers: dict, raising: int | None = None):
     def run(fit: int, source) -> None:
         def own(job: int, seat) -> None:
             if (fit, job) == (0, raising):
-                _times(seat, np.ones((30, 1)))
+                genotypes_times(seat, np.ones((30, 1)))
                 raise FloatingPointError("a fit's own job")
-            parts[job] = _transposed_times(seat, _times(seat, begun * (job + 1.0))) / 40.0
+            parts[job] = _transposed_times(seat, genotypes_times(seat, begun * (job + 1.0))) / 40.0
 
         begun, parts = np.random.default_rng([4, fit]).normal(size=(30, 1)), {}
-        begun = _transposed_times(source, _times(source, begun)) / 40.0
+        begun = _transposed_times(source, genotypes_times(source, begun)) / 40.0
         try:
             side_by_side(source, range(3), 2, own)
         except FloatingPointError as error:
             answers[fit] = str(error)
             return
-        answers[fit] = _times(source, sum(parts[job] for job in range(3)))
+        answers[fit] = genotypes_times(source, sum(parts[job] for job in range(3)))
 
     return run
 

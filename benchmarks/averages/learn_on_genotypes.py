@@ -39,8 +39,9 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.fit_model import DRAW_COUNT
-from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, moments_on_log_odds
+from sv_pgs.full_data_fit import moment_starts, moments_on_log_odds
 from sv_pgs.scale_mixture import MomentStart
+from sv_pgs.trait_data import Trait
 
 
 def yes_or_no(values: np.ndarray) -> bool:
@@ -50,7 +51,8 @@ def yes_or_no(values: np.ndarray) -> bool:
 class Engine(NamedTuple):
     """Traits on the package's genotypes. All arrays over records are in the fit's own order of its members."""
 
-    main: Any
+    trait: Trait
+    """The first one."""
     rows: np.ndarray
     """Each record's row in the store."""
     scales: np.ndarray
@@ -62,8 +64,8 @@ class Engine(NamedTuple):
     """Of each trait, what Stage 0 says; for a yes/no one on the log odds."""
     values: np.ndarray
     """Of each trait, everybody's [traits, people of the fit]."""
-    main_of: Callable[[int, Any], Any]
-    """The ``main`` of one of the traits, by its number, with its genotypes from a source: this one, or a seat there (``side_by_side``)."""
+    trait_of: Callable[[int, Any], Trait]
+    """One of the traits, by its number, with its genotypes from a source: the first one's, or a seat there (``side_by_side``)."""
 
     @property
     def levels(self) -> np.ndarray:
@@ -83,12 +85,12 @@ class Engine(NamedTuple):
     @property
     def stretches(self) -> list[np.ndarray]:
         """The records of each piece, along the genome."""
-        return np.split(self.main.pieces.members, self.main.pieces.bounds[1:-1])
+        return np.split(self.trait.pieces.members, self.trait.pieces.bounds[1:-1])
 
 
 def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], values: np.ndarray | None = None, on_card: bool = False) -> None:
     """``work`` on the package's engine for ``problem`` as Stage 0 leaves it: for its own trait, or for several with these ``values`` [trait][person], all of the same people and covariates.
-    Stage 0 takes them together; the ``main`` of the engine is the first one's. ``on_card``: the genotypes go to the machine's card, where the package itself would sample a measured trait on the
+    Stage 0 takes them together. ``on_card``: the genotypes go to the machine's card, where the package itself would sample a measured trait on the
     processors."""
     values = (problem.values[None] if values is None else values)[:, problem.training].T
     of_one, of_all, ended = stage2_wiring._target_view, [], []
@@ -97,24 +99,24 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
         of_all.append(statistics)
         return of_one(statistics, target)
 
-    def begun(gaussian: Any, statistics: Any, *_records: Any, draw_count: int, working_bytes: int, seed: int, **_rest: Any) -> None:
+    def begun(gaussian: Any, statistics: Any, *_records: Any, **_rest: Any) -> None:
         try:
             moments = moment_starts(of_all[0], np.zeros(of_all[0].ties.member_count), np.repeat(gaussian.training_counts, of_all[0].score.shape[1]))
             if len(moments) != values.shape[1]:
                 raise ValueError(f"the covariates explain {values.shape[1] - len(moments)} of the traits")
-            noises = [moment.noise for moment in moments]
-
-            def main_of(trait: int, source: Any) -> Any:
-                own = DualGaussian(source=source, training=gaussian.training, targets=values[:, [trait]], covariates=gaussian.adjusted)
-                return _FullDataMeanField(own, of_one(of_all[0], trait), None, draw_count, working_bytes, seed, np.array([noises[trait]]))
-
-            main = _FullDataMeanField(gaussian, statistics, None, draw_count, working_bytes, seed, np.array([noises[0]]))
             # Stage 0 has a yes/no trait's zeros and ones, whose moments say how large the effects on the log odds are.
             moments = [moments_on_log_odds(moment, BernoulliSites.start(own)) if yes_or_no(own) else moment for moment, own in zip(moments, values.T, strict=True)]
-            people = int(main.training_counts[0])
+
+            def made(number: int, own: DualGaussian) -> Trait:
+                return Trait.of(own, statistics, moments[number], labels=values[:, number] if yes_or_no(values[:, number]) else None)
+
+            def trait_of(number: int, source: Any) -> Trait:
+                return made(number, DualGaussian(source=source, training=gaussian.training, targets=values[:, [number]], covariates=gaussian.adjusted))
+
+            trait = made(0, gaussian)
             work(Engine(
-                main, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), np.maximum(main.member_squares[:, 0] / people, 1e-9), people,
-                moments, values.T, main_of,
+                trait, np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), np.maximum(trait.squares / trait.people, 1e-9), trait.people,
+                moments, values.T, trait_of,
             ))
             ended.append(None)
         except Exception as error:  # the package would take an error of arithmetic for a trait without a fit
@@ -234,9 +236,9 @@ def main(arguments: list[str] | None = None) -> None:
                     "commit": commit(), "records": engine.rows.size, "people": engine.people, "outside": problem.test.size, "pieces": len(engine.stretches), "columns": design.names,
                     "processors": len(os.sched_getaffinity(0)), "seconds": round(ready, 1), "peak_gb": peak(),
                 }), flush=True)
-                (rounds, share), labels = given.rounds, engine.values[0] if yes_or_no(engine.values[0]) else None
+                rounds, share = given.rounds
                 found, late, _noise, starts, settled = law_learning.learn(
-                    engine.main, engine.moments[0], columns, base, labels=labels, starts=given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, again=given.again,
+                    engine.trait, columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, again=given.again,
                 )
                 print("SETTLED", trait, json.dumps(settled._asdict()), flush=True)
                 here = time.perf_counter()
