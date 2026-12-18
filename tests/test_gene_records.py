@@ -7,10 +7,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from all_of_us.effects import variant_effects
 from sv_pgs.artifact import load_model, save_model
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.draw_laws import SampledDraws
+from sv_pgs.effects_by_type import ALL, effect_report
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 from sv_pgs.fit_model import fit, needed_memory
 from sv_pgs.function_annotations import GENE_CHANGES
@@ -84,6 +86,12 @@ def test_a_score_stays_the_same_when_the_genes_effects_go_to_their_variants(stor
     changing = sorted({row for row, _gene, _copies in store.gene_copies} & set(found.store_rows.tolist()))
     assert [line["variant"] for line in lines] == store.variant_table.variant_ids(np.array(changing))
     assert all(np.isclose(line["own"] + line["through_genes"], line["effect"]) and line["genes"] for line in lines)
+    among, drawn = found.posterior_draws.genes.tile(0, found.store_rows.size)
+    left = np.asarray(found.posterior_draws.effects, dtype=np.float64)
+    left[among] -= drawn
+    own = np.zeros_like(left)
+    own[np.searchsorted(found.store_rows, genes.store_row[rows][genes.store_row[rows] >= 0])] = effects[genes.store_row[rows] >= 0]
+    assert np.allclose(left, own, atol=1e-5)
     kept = found.posterior_draws.subset(~untouched)
     assert np.array_equal(kept.through_genes, through[~untouched]) and np.array_equal(SampledDraws.from_arrays(kept.arrays()).through_genes, kept.through_genes)
 
@@ -109,6 +117,11 @@ def test_a_fit_finds_what_a_genes_variants_share_and_gives_it_to_them(tmp_path: 
     save_model(tmp_path / "model", fit(request))
     (scoring,) = load_model(tmp_path / "model").scoring
     law, own = scoring.posterior_draws, np.isin(scoring.store_rows, taking)
+    (lines,) = effect_report([load_model(tmp_path / "model")], store, np.flatnonzero(training), {}, 10**9, 2)
+    shares = {(line[2], line[4]): line[5] for line in lines if line[4].startswith("share")}
+    assert 0.5 < shares[ALL, "share_through_genes"] < 1.0
+    said = variant_effects(scoring, table.codes_per_unit)
+    assert np.allclose(said.through_genes[own], said.through_genes[own][0], rtol=1e-5) and np.all(said.through_genes[~own] == 0.0)
     assert scoring.store_rows.max() < store.n_variants and own.sum() == taking.size
     assert np.all(law.through_genes[own] > 0.0) and np.all(law.through_genes[~own] == 0.0)
     assert np.isclose(np.ptp(law.through_genes[own] / scoring.signed_scales[own]), 0.0, atol=1e-6)  # a copy counts the same whichever variant takes it
