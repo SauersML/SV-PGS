@@ -1,8 +1,8 @@
 # Can the effects' law be learned from the genotypes, without the products of all records with each other?
 
 **Answer.** Yes for 10,000 people and 10,000 records, if every round draws all effects anew: the r2 is then .0003 below that of the same learner with all products (standard error .0006). With an eighth of the genome
-a round it isn't as good at this size, .0036 below on average (standard error .0033) and .055 for one trait. With 100,000 people and 100,000 records an eighth a round is as good as with all products on the two
-traits we tried, within .006 in r2, and it takes 3.4 GB. From the start `few` it comes within .002 of the true law. From the far start `wide` one of the two stays .016 below it, as it does with all products.
+a round it isn't as good at this size, .0036 below on average (standard error .0033) and .055 for one trait. With 100,000 people and 100,000 records an eighth a round is enough on the two
+traits we tried: the r2 is within .006 of the true law's after 65 rounds and within .005 after 260, from both starts, in 3.3 GB. But only after 260 rounds do the learned laws stand still, so only then can one tell without the truth.
 
 **Why.** The learner `benchmarks/averages/learn_law.py` finds the law of the effects from samples of them. It needs the product of every record with every other one, which is 40 GB for 100,000 records and 4 TB for a
 million. `benchmarks/averages/learn_on_genotypes.py` takes the same steps, but its samples come from the package's own chains, which go through the genotypes piece by piece and keep what is left of the trait
@@ -28,23 +28,28 @@ to .008. We looked at the groups only after the result.
 
 ## With 100,000 people and 100,000 records
 
-Two traits, one draw of each, 65 rounds of an eighth. The bars, again from before the first number: r2 within .01 of that with the true law, in the same chains; and that difference within .01 of the one that
-the learner with all products has with the same schedule ([`learning_schedules`](../learning_schedules/README.md)).
+Two traits, one draw of each, an eighth of the genome a round, at commit 17d09b91. The bar, from before the first number: r2 within .01 of that with the true law, in the same chains. After its rounds each trait is asked
+whether it has settled (`sv_pgs/settled.py`): the scores from both starts agree, or the trait can't tell their laws apart, and the laws' numbers no longer move. The table has r2 less that with the true law.
 
-| Trait, start | r2 | less the true law | with all products | the last rounds' means, less |
-|---|---|---|---|---|
-| `measured_0`, `few` | .7034 | +.0011 | -.0045 | **-.0032** |
-| `measured_0`, `wide` | .6885 | **-.0164** | -.0146 | **-.0127** |
-| `published_0`, `few` | .9253 | +.0004 | -.0012 | **-.0029** |
-| `published_0`, `wide` | .9225 | -.0026 | -.0021 | **-.0068** |
+| Trait, start | 65 rounds | 130 rounds | 260 rounds |
+|---|---|---|---|
+| `measured_0`, `few` | +.0007 | +.0018 | +.0008 |
+| `measured_0`, `wide` | -.0060 | -.0041 | +.0003 |
+| settled? | no | no | **yes** |
+| seconds for both starts | 40 | 64 | 125 |
+| `published_0`, `few` | -.0030 | -.0007 | -.0045 |
+| `published_0`, `wide` | +.0012 | -.0013 | -.0011 |
+| settled? | no | no | **yes** |
+| seconds for both starts | 39 | 64 | 109 |
 
-- **The one miss is the start's, not the schedule's or the genotypes'.** From `wide` the learner with all products ends .0219 below the true law on this trait even after 60 full rounds.
-- **The effects' means over the last 32 rounds can't replace reads of their own.** They come for free with the learning, and were to be within .001 of ten reads under the final law. All four miss that.
-  Between endlessly many chains they are still .0014 to .0101 below, so the chains' chance explains only a part of it.
-- **Learning took 69 and 68 seconds for both starts of a trait** on 16 processors, of which 37 and 36 were reads. A read in which everything moves takes 2.1 to 2.2 seconds, one with an eighth .3. The first two reads take
-  16 to 18 seconds together; each piece is set up once in them, but we haven't measured how much of the time that is. The ten reads for the means took 22 and 21 seconds more, and what comes before the chains 17 and 15. The learner with all
-  products needs 23 to 26 seconds, without the time for the products.
-- **The whole program took at most 3.4 GB.**
+- **All twelve are within the bar.** Each "no" has a law that still moved, by 1.5 to 3.4 standard errors over the last quarter of the rounds, where 1 is allowed. For `measured_0` after 65 rounds the scores from the two starts were
+  also too far apart, by .008 in r2.
+- **A fixed number of rounds is therefore a poor rule.** Since commit 56c687bd a trait that hasn't settled gets as many rounds again as it has had, up to 520 in all. That commit also has other steps from one law to the next. It isn't
+  measured here yet.
+- **An earlier commit missed the bar.** At f08f85f6 `measured_0` ended .0164 below the true law from `wide` after 65 rounds. The learner changed in many places between the two commits, and we haven't tested which change made the difference.
+- **The effects' means over the last half of the rounds can't replace reads of their own.** They come for free with the learning, and were to be within .001 of ten reads under the final law. Only 2 of the twelve are.
+- **What comes on top of the learning:** ten reads for the means take 21 to 28 seconds, and what comes before the chains 17 to 26, on 16 processors.
+- **The whole program took at most 3.3 GB.**
 
 **What this doesn't show.**
 
@@ -68,8 +73,8 @@ the learner with all products has with the same schedule ([`learning_schedules`]
 
 The last three took 46, 15 and 8 minutes and at most 1.1 GB on 16 processors, the first of them beside the other two. Every line `LEARNED` they print is a row of `fits.tsv`.
 
-The large cohort, in commit f08f85f6; a line `LEARNED` is three rows here, and the last command took 4.5 minutes for both traits:
+The large cohort, in commit 17d09b91; a line `LEARNED` is two rows here. The last command took 3.7, 4.5 and 6.9 minutes for both traits, with 65, 130 and 260 rounds. Later commits need `--again 0` for a fixed number:
 
     uv run python -m benchmarks.law_test cohort SOURCE COHORT
     uv run python benchmarks/run_commit.py store COHORT COHORT/work
-    uv run python -m benchmarks.averages.learn_on_genotypes COHORT COHORT/work/store OUT measured_0 published_0 --starts few wide --rounds 65/8 --truth
+    uv run python -m benchmarks.averages.learn_on_genotypes COHORT COHORT/work/store OUT measured_0 published_0 --starts few wide --rounds 65/8 --truth  # and 130/8, 260/8
