@@ -49,11 +49,11 @@ def test_the_ceiling_is_the_integral(link, copy):
 
 
 def test_the_ridge_is_that_of_the_other_methods():
-    rng, people, count = np.random.default_rng(6), 1_200, 80
+    rng, people, count = np.random.default_rng(6), 600, 800  # with fewer people than records ``methods`` has a solver of its own
     codes = (rng.binomial(2, rng.uniform(0.05, 0.5, (count, 1)), (count, people)) * 127).astype(np.uint8)
     dosages, covariates = codes.astype(np.float32) / 127, rng.standard_normal((people, 2))
-    values = (0.2 * rng.standard_normal(count) @ dosages + 0.4 * covariates[:, 0] + rng.logistic(size=people) > 2.0).astype(float)
+    values = (0.06 * rng.standard_normal(count) @ dosages + 0.4 * covariates[:, 0] + rng.logistic(size=people) > 2.0).astype(float)
     _, effects, _ = methods.logistic_ridge(codes, covariates, values)
-    found, variance = yes_no_judge.ridge(dosages, covariates, values, 1e-4, 3.0)
+    found, variance, _ = yes_no_judge.ridge(dosages, covariates, values, 1e-6, 0.05)
     print(variance, np.corrcoef(found, effects)[0, 1], found @ effects / (effects @ effects))
-    assert np.corrcoef(found, effects)[0, 1] > 0.999 and abs(found @ effects / (effects @ effects) - 1) < 0.05
+    assert np.corrcoef(found, effects)[0, 1] > 0.999 and abs(found @ effects / (effects @ effects) - 1) < 0.15  # the variance is found to an eighth of its logarithm
