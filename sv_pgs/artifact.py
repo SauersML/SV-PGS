@@ -112,8 +112,6 @@ MODEL_FORMAT = "svpgs-model v13"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
-_RANGES_AT_ONCE = 4096
-"""The people whose draws are copied and sorted together."""
 _DRAW_LAW_PREFIX = "draw_law"
 """Each scoring model's draw law is saved as its arrays under this name: a mixture's parameters, or a sampled posterior's draws themselves."""
 
@@ -590,8 +588,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     ends = np.empty((2, *variances.shape))
 
     def linear_variance(index: int, deviations: F64Array) -> None:
-        for part in np.array_split(np.arange(samples.size), -(-samples.size // _RANGES_AT_ONCE)):
-            ends[:, part, index] = range_of(deviations[:, part[0] : part[-1] + 1].T)
+        ends[..., index] = range_of(deviations.T)
         # A draw moves the linear predictor by its genetic score's and its covariate coefficients' moves together.
         scoring = model.scoring[index]
         deviations += (scoring.covariate_draws - scoring.alpha[:, None]).T @ design.T

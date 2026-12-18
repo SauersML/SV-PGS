@@ -127,7 +127,6 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('memory_broker.py', '_M_MMAP_MAX'): ('spec', frozenset({-4}), 'glibc malloc/malloc.h: M_MMAP_MAX is mallopt parameter -4 (M_TRIM_THRESHOLD -1); the values set, 0 mmap chunks and trim (size_t)-1, are derived in the module docstring (Host allocator)'),
     ('memory_broker.py', '_CUPY_ALLOCATION_ALIGNMENT'): ('spec', frozenset({512}), "CuPy's memory pool rounds every allocation to 512 bytes (cupy/cuda/memory.pyx, _round_size)"),
     ('draw_laws.py', 'LEVEL'): ('definitional', frozenset({0.9}), 'how often a range is to hold the truth; no fit reads it'),
-    ('artifact.py', '_RANGES_AT_ONCE'): ('platform', frozenset({4096}), "people whose draws are copied and sorted together: 2 MB for 64 draws, and no range depends on it"),
     ('draw_laws.py', '_PHILOX_MULTIPLIERS'): ('spec', frozenset({0xD2511F53, 0xCD9E8D57}), 'Philox4x32 round multipliers (Salmon, Moraes, Dror and Shaw 2011; Random123 philox.h)'),
     ('draw_laws.py', '_PHILOX_WEYL'): ('spec', frozenset({0x9E3779B9, 0xBB67AE85}), 'Philox4x32 Weyl key increments (Salmon et al. 2011; Random123 philox.h)'),
     ('draw_laws.py', '_PHILOX_ROUNDS'): ('spec', frozenset({10}), 'Philox4x32-10: the ten rounds Salmon et al. 2011 recommend (Crush-resistant with margin)'),
