@@ -102,6 +102,9 @@ class History:
         return bool((known := self.full(commit)) and git("ls-tree", known, file))
 
 
+PLAN, UNREAD = "no answer yet, no fits here, and no version named", "no answer yet and no fits here, but the page names versions: read it, it can hold numbers"
+
+
 class Result(NamedTuple):
     name: str
     scripts: list[str]
@@ -194,8 +197,8 @@ def read_result(folder: Path, history: History) -> Result:
         time = f"{recipe['hours']:g} h on {recipe['cores']} cores"
     if not time:
         problems.append("doesn't say how long it takes")
-    if not answered and not fitted:  # what a plan lacks isn't missing yet, and the versions it names have no numbers in it
-        problems = ["a plan, no numbers yet"]
+    if not answered and not fitted:  # what a plan lacks isn't missing yet
+        problems = [UNREAD if commits else PLAN]
     return Result(folder.name, scripts, commits, history.day[known[commits[0]]] if commits and known[commits[0]] else "",
                   any(whole in history.sampled for whole in known.values()), bool(fitted) or answered and bool(re.search("SV-PGS|the package", page)),
                   spread(row.get("seed") or "" for row in rows), data, time, problems)
@@ -276,7 +279,8 @@ Made by `python -m benchmarks.index` from the pages, the results' folders and gi
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
 - **{clean} of {len(results)} results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
-- **{sum("a plan" in problem for one in results for problem in one.problems)} are plans** without a number yet.
+- **{sum(one.problems == [PLAN] for one in results)} have no answer, no fits and name no version.** {sum(one.problems == [UNREAD] for one in results)} more have no answer and no fits here, but name versions, so numbers may stand
+  on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
 - **{sum(not one.sampled for one in package)} of the {len(package)} about the package's fits** name no commit since {SAMPLED} (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
 - **{lost} of {numbers} paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
