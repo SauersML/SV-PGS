@@ -1,0 +1,18 @@
+== 100,000 people
+      24.9 s: 323 people, 3 sizes: -5180.550 -> -5180.547, left 1.2e+02, 13 E-steps, 0.42 s; exponent 0.884, u 1.73, sizes [1.508e+02 7.797e+05 4.753e+08], shares [9.96e-01 4.42e-03 2.04e-18], rounding 1.6e-07
+      25.9 s: 5888 people, 2 sizes: -90868.140 -> -90785.116, left 1.2e-02, 8 E-steps, 0.50 s; exponent 0.801, u 1.80, sizes [1.430e+02 6.018e+05], shares [1. 0.], rounding 1.6e-07
+[2026-12-18 08:15:46 | 1m0s | peak 579 MB | 305 MB] still at compiled.py:48 launch
+[2026-12-18 08:16:46 | 2m0s | peak 579 MB | 282 MB] still at compiled.py:48 launch
+[2026-12-18 08:17:46 | 3m0s | peak 579 MB | 273 MB] still at compiled.py:48 launch
+[2026-12-18 08:18:46 | 4m0s | peak 579 MB | 283 MB] still at compiled.py:48 launch
+[2026-12-18 08:19:46 | 5m0s | peak 579 MB | 298 MB] still at compiled.py:48 launch
+[2026-12-18 08:20:46 | 6m0s | peak 579 MB | 313 MB] still at compiled.py:48 launch
+[2026-12-18 08:21:46 | 7m0s | peak 579 MB | 285 MB] still at compiled.py:48 launch
+[2026-12-18 08:22:46 | 8m0s | peak 579 MB | 266 MB] still at compiled.py:48 launch
+[2026-12-18 08:23:46 | 9m0s | peak 579 MB | 267 MB] still at compiled.py:48 launch
+[2026-12-18 08:24:46 | 10m0s | peak 579 MB | 273 MB] still at compiled.py:48 launch
+[2026-12-18 08:25:46 | 11m0s | peak 579 MB | 306 MB] still at compiled.py:48 launch
+[2026-12-18 08:26:46 | 12m0s | peak 579 MB | 276 MB] still at compiled.py:48 launch
+[2026-12-18 08:27:46 | 13m0s | peak 579 MB | 309 MB] still at compiled.py:48 launch
+[2026-12-18 08:28:46 | 14m0s | peak 579 MB | 305 MB] still at compiled.py:48 launch
+ended 124
