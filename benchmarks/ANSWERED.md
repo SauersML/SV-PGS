@@ -1,0 +1,18 @@
+# Questions whose folders have left
+
+Each had a folder in `results/`, with its question, its rule and what was expected. All of them stand at 6337da87: `git show 6337da87:benchmarks/results/NAME/README.md` shows the page. "No" counts as much as
+"yes". Numbers marked with * were on no page and in no table; the program named makes them.
+
+## Answered
+
+| Question | Answer | Name | Version |
+|---|---|---|---|
+| Are many yes/no traits of the same people as good when fitted at once, and how much cheaper? | As good, and not cheaper, in one small run: with eight traits, 15,000 people and 30,000 records r2 is .0003 lower on average*, the scores differ by at most .045 of their spread*, where .125 was allowed, and a trait costs .65 core hours together and .63 alone*. Only one of the eight converged, either way. At the planned size, 30,000 people and 100,000 records, seven of eight fits ended alone, and eight together didn't within five hours. By `many_traits.py` | many_traits | ddc6839d; the planned size d0df6722 |
+
+## Asked, and not answered
+
+| Question | How far it came | Name | Version |
+|---|---|---|---|
+| Is a whole fit cheaper with a graphics card? | On 36 cores three of four yes/no traits with 100,000 people and records ended, after 4,676, 5,586 and 2,552 s*, and the fourth not within more than six hours. The same fit never ran on a card. By `speed.py` | card_fits | cf7720ad |
+| Does a card solve many small matrices at once faster than processors? | 500 of size 1,000 took 3.74 s on 36 cores and 1.27 s on 63 faster ones. No card was measured. By `batched_factors.py` | batched_factors | c948f67c |
+| Does a whole genome show which prior a trait has? | Only trials ran, 20 data sets in two regions: with 100,000 people a quarter of a megabase hardly tells the priors apart, the best evidence of each lies within .3 nats of no effects at all*. How many regions it takes isn't known. By `prior_study/many_regions.py` | many_regions | 6337da87 has the program |

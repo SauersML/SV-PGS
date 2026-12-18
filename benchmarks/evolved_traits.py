@@ -425,16 +425,16 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
     posterior's draws, the mean over them, and the truth from the true ``effects`` per allele. All of it is about the people in training and the records that
     were fitted. ``share`` is the report's, ``variance`` that share of the draw's genetic variance, and ``apart`` the sum of the records' own variances, without LD."""
     from benchmarks.variant_effects import WORKING_BYTES, known
-    from sv_pgs.effects_by_type import ALL, Layout, covariances, drawn, quantities, variant_types
+    from sv_pgs.effects_by_type import ALL, Fitted, Layout, covariances, drawn, quantities, variant_types
 
     rows, records = np.asarray(scoring.store_rows), people.records
-    frequency, length, unit = records["frequency"][rows], records["sv_length"][rows].astype(np.float64), CODES_PER_ALLELE / np.asarray(scoring.signed_scales, dtype=np.float64)
+    frequency, length, scales = records["frequency"][rows], records["sv_length"][rows].astype(np.float64), np.asarray(scoring.signed_scales, dtype=np.float64) / CODES_PER_ALLELE
     classes = np.char.replace(np.array(CLASSES)[records["kind"][rows]], "sv_", "").astype(object)
     layout = Layout.of(variant_types(classes, length), records["chromosome"][rows], records["position"][rows], frequency, length)
 
-    def genotypes(start: int, stop: int) -> np.ndarray:
-        dosages = people.genotypes[rows[start:stop], : people.training].astype(np.float32)
-        return (dosages - dosages.mean(axis=1, keepdims=True)) * unit[start:stop, None].astype(np.float32)
+    def centred(some: np.ndarray) -> np.ndarray:
+        dosages = people.genotypes[some, : people.training].astype(np.float32)
+        return dosages - dosages.mean(axis=1, keepdims=True)
 
     def numbers(found: Mapping[tuple[str, str], np.ndarray], apart: np.ndarray) -> dict[str, np.ndarray]:
         whole = found[ALL, "genetic_variance"]
@@ -443,7 +443,7 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
             told |= {f"{kind} share": found[kind, "share"], f"{kind} variance": found[kind, "share"] * whole, f"{kind} apart": apart[group].sum(axis=0)}
         return told
 
-    tally, values = drawn(scoring.posterior_draws, unit, layout, genotypes, people.training, WORKING_BYTES, 1)
+    (tally, values), = drawn([Fitted(scoring.posterior_draws, rows, scales, layout)], centred, np.ones(len(people.genotypes)), people.training, WORKING_BYTES, 1)
     draws = numbers(quantities(tally, covariances(values)), tally.held.sum(axis=2))
     true, own = effects[rows], effects[rows] ** 2 * 2 * frequency * (1 - frequency)
     members = [np.flatnonzero(layout.index == kind) for kind in range(len(layout.types))]

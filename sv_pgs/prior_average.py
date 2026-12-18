@@ -21,6 +21,8 @@ VALUE_SPACINGS = 2
 HERITABILITY_STEP = 0.25
 """The spacing in log variance of the sums behind a prior's expected heritability (``expected_heritability``). The trapezoid rule's error in
 the integral is of the order exp(-pi^2 / step), and sharing a record between two scales moves its variance by at most step^2 / 8, under 1%."""
+# Chosen by hand: the median of the prior on h / (1 - h), chosen among four priors by a rule set beforehand on simulated yes/no traits with few cases: learn it
+# from the traits of a cohort.
 HERITABILITY_MEDIAN_ODDS = 0.1
 """The median of h / (1 - h) under the prior on a trait's heritability h (``heritability_prior``). An even prior on h has nine tenths of its mass
 above .1 and lost more in simulated yes/no traits with few cases."""

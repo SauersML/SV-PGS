@@ -65,6 +65,7 @@ from sv_pgs.finished import RECORD, bytes_digest, sync
 from sv_pgs.progress import timing
 
 LOGGER = logging.getLogger(__name__)
+# The exit status by which a job tells run_step.sh that it made its part; 0 to 3 have other meanings.
 PART = 4
 """The exit status of a job that made its part of a step, a store shard's or an arm's, where another job makes the rest
 (launcher/workspace/run_step.sh)."""

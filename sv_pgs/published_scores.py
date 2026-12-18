@@ -21,12 +21,15 @@ from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
 from sv_pgs.yes_no_terms import Reference, about
 
+# A study with 10,000 cases explains .13 of a log odds variance of .65, .29 squared, where 5,300 variants act (benchmarks/few_cases_sources.py).
 WIDE = 0.3
 """The standard deviation of a weight that isn't 0, before any is seen: a score that explains .09 of a measured trait, or of a variance of 1 on the log odds."""
 
+# The fewest whole degrees of freedom with which the widths have a mean and a weight, by Student's law, a variance well inside them.
 WORTH = 4.0
 """How many weights that belief counts for."""
 
+# How long the sampler of the weights runs, chosen by hand: end it by its own error, once that is small against the weights' spread.
 SWEEPS, BETWEEN = 1_000, 10
 """The sweeps over all weights before those that count, and from one draw to the next."""
 

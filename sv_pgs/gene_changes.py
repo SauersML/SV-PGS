@@ -31,6 +31,8 @@ CODE = dict(zip(
 ))
 """The standard genetic code: the amino acid of each codon."""
 COMPLEMENT = str.maketrans("ACGT", "TGCA")
+# The 50-nucleotide rule of nonsense-mediated decay: an RNA whose reading ends more than about 50 bases before its last exon junction is destroyed (Nagy and
+# Maquat 1998, Trends Biochem Sci 23:198).
 NEAR_LAST_JUNCTION = 50
 """The cell destroys an RNA whose reading ends more than about this many bases before its last exon junction."""
 
@@ -127,6 +129,7 @@ def _small_change(transcript: Transcript, position: int, ref: str, alt: str, seq
         inserted = coding.size if len(ref) == len(alt) else len(alt) if any(start < first + bool(ref) and first < end for start, end in transcript.coding) else 0
         if not (inserted or coding.size):
             return None
+        # Bases of a codon.
         if (inserted - coding.size) % 3 == 0:
             return OTHER_PROTEIN, max(inserted, coding.size) / transcript.read.size
         change, base = "frameshift", int(coding[0]) if coding.size else first

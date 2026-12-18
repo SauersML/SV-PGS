@@ -35,18 +35,16 @@ import shutil
 import subprocess
 import sys
 import tempfile
-import threading
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from queue import Queue
 from statistics import fmean, median, stdev
 from typing import NamedTuple
 
 from scipy.stats import binom, t
 
-from benchmarks import drivers, hunt, one_strong_record, yardstick
+from benchmarks import drivers, hunt, one_strong_record, side_by_side, yardstick
 from benchmarks.summarize import REPOSITORY, table_text
 
 STRONG = "one_strong_record"
@@ -136,30 +134,21 @@ def warm(trees: Mapping[str, str], limit: int) -> None:
 
 def fit(studies: Sequence[Study], held: Fits, trees: Mapping[str, str], level: Level, workers: int, out: Path, again: bool) -> None:
     """The fits of ``studies`` that ``held`` lacks join it and the file ``out``."""
-    about, free = {"processor": drivers.provenance()["processor"], "threads": level.threads, "run": out.stem}, Queue()
-    lock = threading.Lock()
-    processors = sorted(os.sched_getaffinity(0))
-    for worker in range(workers):
-        free.put(processors[worker * level.threads : (worker + 1) * level.threads])
+    about, places = {"processor": drivers.provenance()["processor"], "threads": level.threads, "run": out.stem}, side_by_side.Workers(workers, level.threads)
 
     def run(study: Study) -> None:
         missing = [commit for commit in trees if again and held[commit].get(study, {}).get("run") != out.stem or study not in held[commit]]
         if not missing:
             return
-        mine, order = free.get(), missing if study[1] % 2 else missing[::-1]  # neither version is always the second one on a warm machine
-        try:
-            task = json.dumps([study, {commit: trees[commit] for commit in order}, level.limit])
-            environment = os.environ | dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS"), str(level.threads))
-            ended = subprocess.run([sys.executable, "-m", "benchmarks.compare", "one", task], cwd=REPOSITORY, capture_output=True, text=True, env=environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
-        finally:
-            free.put(mine)
+        order = missing if study[1] % 2 else missing[::-1]  # neither version is always the second one on a warm machine
+        task = json.dumps([study, {commit: trees[commit] for commit in order}, level.limit])
+        with places.place() as place:
+            ended = subprocess.run([sys.executable, "-m", "benchmarks.compare", "one", task], cwd=REPOSITORY, capture_output=True, **place)
         if ended.returncode:
             raise SystemExit(f"{study}: {ended.stderr[-2000:]}")
-        with lock, out.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(json.loads(ended.stdout.splitlines()[-1]) | about) + "\n")
+        side_by_side.add(out, json.loads(ended.stdout.splitlines()[-1]) | about)
 
-    with ThreadPoolExecutor(workers) as pool:
-        list(pool.map(run, studies))
+    places.each(run, studies)
     for commit, lines in stored([out] if out.exists() else []).items():
         held[commit].update(lines)
 
@@ -169,7 +158,7 @@ def stored(files: Iterable[Path]) -> Fits:
     held: Fits = defaultdict(dict)
     truth: dict[Study, list[float]] = {}
     for path in files:
-        for line in hunt.read(path):
+        for line in side_by_side.read(path):
             study = line["setting"], line["seed"]
             variance = line.get("genetic_variance", [])
             if not all(math.isclose(old, new, rel_tol=1e-4) for old, new in zip(truth.setdefault(study, variance), variance)):

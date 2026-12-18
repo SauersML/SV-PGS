@@ -1,6 +1,7 @@
 # On 24 fresh traits per scenario, where is SV-PGS more accurate than other methods, and where less?
 
-*None of these traits had been drawn when this page was written.*
+*None of these traits had been drawn when this page was written. State on 17 December 2026: every other method has been fitted to all 240 traits, and nobody has read a result. SV-PGS has not run on them. It will once,
+on a commit named beforehand.*
 
 The working table (`../contest`) has five traits in each of its ten scenarios, too few to tell SV-PGS from the best other method in eight of them, and
 SV-PGS's prior was developed on those traits. Here every scenario gets 24 traits that nobody has used, seeds 40 to 63, and every method is fitted to

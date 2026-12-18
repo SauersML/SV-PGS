@@ -27,8 +27,12 @@ from sv_pgs.shared_codes import HeldRecords
 from sv_pgs.visits import SUMS
 from sv_pgs.yes_no_terms import BEYOND, CURVE, DEVIATIONS, _points
 
+# A launch's threads: eight warps of 32, a power of two as the kernels' sums over a block need; no result depends on it.
 _THREADS = 256
+# The threads of a warp, each of which takes one size of the points; no result depends on it.
 _LANES = 32
+# The variance of people's scores that pieces drawn at once may add: of four of 976 pieces, calculated and in the test of the closed form; it decides how many
+# are drawn at once.
 _ADDED = 0.003
 """The most that drawing pieces at once may add to the variance of people's scores, as a share of it."""
 
@@ -62,6 +66,8 @@ def laid_out_bytes(people: int, records: int, covariates: int, columns: int, car
     factors = 2 * max(columns, covariates) * max(own, width)
     products = half * (width * own + factors) + single * max(factors, width**2)
     tables = (short * PIECE**2 + whole * PIECE**2 // WORD) * -(-(1 + -(-records // PIECE)) // parts)
+    # The arrays with one int32 a record: its place in its packed piece, its row, its way into the tile, its number, its place among the sums and where its
+    # partners begin.
     return products + 2 * (tables + records * (6 * whole + 2 * single + 2 * long + double)) + single * covariates * own
 
 
@@ -74,6 +80,7 @@ def sampler_bytes(people: int, records: int, covariates: int, traits: int, chain
     by_record = records * (single * (columns + traits * (2 + terms)) + whole + columns) + kept * single * laws * traits * sets
     crossing = 0 if parts == 1 else 2 * double
     by_group = columns * width * (2 * double + single * (laws + points * (1 + numbers)) + crossing)
+    # A trait's weights, start and target by person, and what a column's sums hold beside the covariates.
     by_person = own * (single * (columns + 3 * traits)) + double * columns * max(own // GROUP, -(-people // CHUNK)) * (3 + covariates)
     return by_record + by_group + by_person + tables_bytes(own, width, -(-width // PIECE // parts), PIECE, covariates, lacked)
 
@@ -217,6 +224,7 @@ class Likelihoods:
         """What the ``people``, who have the weights of the log odds that the likelihoods are written ``about``, say there, for a run of the ``laws``: as many of each trait. ``squares``
         [record][trait] are the records' at these weights, and ``effects`` [record][column] those in the log odds: the mean of each trait's columns. Both are on the card in float32."""
         chance, traits, terms = about.chance, len(about.chance), self.terms[:, laws]
+        # The fourth derivative of log(1 + e^eta) is p (1 - p) (1 - 6 p (1 - p)).
         columns = cupy.concatenate([people.weights, people.weights * (1.0 - 2.0 * chance), people.weights * (1.0 - 6.0 * chance * (1.0 - chance)), about.pull])
         totals = people.share.sum_of_chunks(cupy, by_chunk(cupy, columns, cupy.ones_like(columns[:1])))[:, 0]
         each, chains, far = terms.shape[1] // traits, effects.shape[1] // traits, []

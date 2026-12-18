@@ -37,19 +37,25 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader
 from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker
 from sv_pgs.progress import GB, timing
 
+# 8-bit store code offset.
 SIGNED_CODE_OFFSET = 127
 """``s = code - SIGNED_CODE_OFFSET`` lies in [-127, 127] for every stored code."""
+# Records whose rows are looked up at once: longer runs have more different rows, shorter ones a byte a person more often; it changes memory and time alone.
 RUN = 32
 """The most records of a run."""
+# Records with at most 3^8 = 6,561 rows of whole genotypes, whose numbers fit in 2 bytes; it changes memory and time alone.
 PART = 8
 """The records of a part of a run. A row of a run is held as the places of its parts among the different rows of each part."""
 PARTS = RUN // PART
+# Records whose lists stand together, a block of people at a time; it changes memory and time alone.
 GROUP = 512
 """The records whose runs and lists stand together: the lists by people first, then by record."""
 PEOPLE = 1024
 """The people of a block, who stand together in every list and table: their part of 64 float64 columns fills half a core's second-level cache."""
+# Threads of a warp on an NVIDIA card (CUDA C++ Programming Guide).
 WARP = 32
 """The threads of a card that work in step. They read a word of 2-bit places each."""
+# Places of 2 bits in a word of 32.
 WORD = 16
 """The people whose places are a word of 4 bytes."""
 _ENTRY = np.dtype(np.uint16).itemsize + np.dtype(np.int8).itemsize
@@ -66,7 +72,9 @@ _HALF = CODES_PER_DOSAGE // 2
 """The most a code lies above the whole genotype that is nearest to it."""
 _SPREAD = np.uint64(0x9E3779B97F4A7C15)
 """2^64 over the golden ratio: the upper half of a key's product with it says where the key stands (Knuth, volume 3, section 6.4)."""
+# Half the bits of a word of 64.
 _HALF_WORD = np.uint64(32)
+# Tables counted in by turns, so that no count waits for the one before; it changes the time alone.
 _TABLES = 4
 """The tables ``_count`` counts in by turns."""
 
@@ -379,6 +387,7 @@ def _share(tile, members, slot, near, split, rows, table, edges, spot, found):
                 length //= 2
 
 
+# A mebibyte: long enough that a disk is busy with reading and not with being asked, short enough that many threads share a block; it changes the time alone.
 _AT_ONCE = 1 << 20
 """The bytes that a thread reads at a time."""
 
