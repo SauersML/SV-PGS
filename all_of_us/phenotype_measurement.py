@@ -44,7 +44,7 @@ nats, and the persons' log-likelihoods together are off by at most its square.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import NamedTuple
 
 import numba
@@ -292,9 +292,9 @@ def _place_nodes(own, centre, smooth, near, step, middle, levels, spacings):
                     slopes_moved[occasion] = rise
                 miss = step - move / smooth - np.log(ratio)
                 move += miss / density
-                if not miss * miss > _HALF_PRECISION:
+                if not miss * miss > _EPSILON:
                     break
-            # The last move is within half of double precision of the place; the density and the ratios follow it to first order.
+            # The last move is within double precision of the place; the density and the ratios follow it to first order.
             levels[last + side], spacings[last + side] = levels[last] + side * move, step / (density + bend * miss / density)
             for occasion in range(own.shape[0]):
                 slopes[occasion] = reached[occasion] * (1.0 + slopes_moved[occasion] * miss / density)
@@ -358,7 +358,7 @@ def _person_posterior(
     near, side = grid[4, person], grid[5, person]
     log_prior = -0.5 * (_LOG_TWO_PI + np.log(level_variance))
     # 3, 0.25: moments m = 0, 1, 2; the relative tolerance split: half to the trapezoid rule, a quarter to each truncated tail.
-    log_totals, tail = np.empty(3), np.empty(3)
+    log_totals, tail, again = np.empty(3), np.empty(3), False
     if searching or not abs(centre) < smooth:
         # From the likeliest of the prior's mean and the readings: a way from elsewhere could take any number of nodes.
         highest = -np.inf
@@ -407,22 +407,30 @@ def _person_posterior(
         growth, turns = np.empty(count), np.empty(count)
         certified, needed = _certified_step(own, levels, spacings, smooth, near, step, level_variance, log_prior, log_shares, heights, rates, growth, turns)
         held, reach = step <= certified, near
-        # The nodes close up within ``near`` of a reading. Twice or half of it is tried on these nodes, and taken where it needs fewer.
-        while (held or searching) and near * 2.0**side >= narrowest:
-            trial, fewer = _certified_step(
-                own, levels, spacings, smooth, near * 2.0**side, step, level_variance, log_prior, log_shares, heights, rates, growth, turns
-            )
-            if not fewer < needed:
+        if held and again:
+            break
+        # The nodes close up within ``near`` of a reading. Twice or half of it is tried on these nodes, and taken where it needs at least one
+        # fewer: far beyond ``smooth`` ever larger ones need ever so slightly fewer. A step that isn't certified may come from a model whose noise
+        # was wider, so there it goes as far as that helps, and in further passes only closer, which ends.
+        whole, way = searching or not held, -1.0 if again else side
+        for _turn in range(2 if whole and not again else 1):
+            while near * 2.0**way >= narrowest:
+                trial, fewer = _certified_step(
+                    own, levels, spacings, smooth, near * 2.0**way, step, level_variance, log_prior, log_shares, heights, rates, growth, turns
+                )
+                if not np.ceil(fewer) < np.ceil(needed):
+                    break
+                near, certified, needed = near * 2.0**way, trial, fewer
+                if not whole:
+                    break
+            if near != reach:
                 break
-            near, certified, needed = near * 2.0**side, trial, fewer
-            if not searching:
-                break
-        if near == reach:
-            side = -side
+            way = -way
+        side = way if near != reach else -side
         if held and (near == reach or not searching):
             break
         # The tangent may meet the share a little past the certified step: shrinking by the tolerance more leaves room below it.
-        step, searching = certified / (1.0 + tolerance), False
+        step, again = certified / (1.0 + tolerance), True
     # The next grid's reaches are these, halved while their tail bounds hold.
     below, above = centre - levels[0], levels[-1] - centre
     while 0.5 * below >= spacings[middle] and _tail_holds(own, centre - 0.5 * below, -1, 0.5 * below, step, step * smooth, level_variance, bounds, heights, rates, tail):
@@ -505,9 +513,9 @@ def level_posterior(
     followed: at a distance e from a reading its broad components bend slowly and its narrow ones are gone, up to a height near e.
 
     ``start`` sets only the cost: each side's reach doubles until its tail bound holds, a step above its certified one shrinks to it, and
-    d moves by a factor of 2 a call where that needs fewer nodes. Without one a person begins at the likeliest of 0 and their readings,
-    with the smallest d, which then doubles while that needs fewer. A person who needs more nodes than NODE_BYTES holds ends with
-    PastMemoryBudget.
+    d moves by a factor of 2 where that needs fewer nodes, by as many as help where the step had to shrink. Without one a person begins
+    at the likeliest of 0 and their readings, with the smallest d, which then doubles while that needs fewer. A person who needs more
+    nodes than NODE_BYTES holds ends with PastMemoryBudget.
     """
     # 4, 3, 7: a quarter of the relative tolerance to each truncated tail (budget ln(4 / tolerance)); a person's three summary entries and three sums an
     # occasion; the seven numbers that a node holds.
@@ -548,12 +556,13 @@ class _Point:
     parameters: F64Array
     value: float  # the log-likelihood with u's prior
     gradient: F64Array
-    information: F64Array  # the persons' scores' products, and the curvature of u's prior
+    information: F64Array  # the persons' scores' products, and u's prior's score squared with its curvature
     level_variance: float
     rounding: float
     variances: F64Array
     log_masses: F64Array
     posterior: LevelPosterior
+    short: float = 0.0  # what the next step promises where a climb ended because no step gained; 0 at a maximum
 
 
 class _Model:
@@ -636,7 +645,9 @@ class _Model:
         share = float(scipy.special.expit(log_ratio))
         gradient, information = scores.sum(axis=0), scores.T @ scores
         gradient[self.ratio_place] += 1.0 - 2.0 * share
-        information[self.ratio_place, self.ratio_place] += 2.0 * share * (1.0 - share)
+        information[self.ratio_place, self.ratio_place] += _prior_information(share)
+        if not np.all(np.isfinite(information)):
+            return None
         value = float(posterior.log_likelihood.sum()) + _log_share_prior(log_ratio)
         return _Point(parameters, value, gradient, information, level_variance, float(np.mean(rounding)), variances, log_masses, posterior)
 
@@ -645,30 +656,35 @@ class _Model:
 
         A step is Newton's with the scores' products for the curvature, and from the second one on with what the gradients of the last two
         points say about it along the step between them (Broyden, Fletcher, Goldfarb and Shanno), in units of each parameter's own curvature.
-        A step that gains less than a quarter of what it promises is damped sixteen times as much and tried again, and the
-        curvature is then taken anew from the scores (the factors set only the cost). The gradient is exact, so a step short enough gains what it
-        promises. The climb ends where the undamped step promises less than FIT_TOLERANCE, or a damped one less than the likelihood's own error."""
+        Where such a step gains less than a quarter of what it promises, or promises nothing, the curvature is taken anew from this point's scores.
+        A step of theirs that gains too little is damped sixteen times as much and tried again (the factors set only the cost). The gradient is
+        exact, so a step short enough gains what it promises. The climb ends where the undamped step promises less than FIT_TOLERANCE, or where no
+        step has gained and a damped one promises less than the likelihood's own error (``short``)."""
         free = np.setdiff1d(np.arange(point.parameters.size), held)
-        curvature = point.information
+        curvature, damping, ahead = point.information, 0.0, 0.0
         while True:
-            own = curvature[np.ix_(free, free)]
+            anew, own = curvature is point.information, curvature[np.ix_(free, free)]
             scale = 1.0 / np.sqrt(np.maximum(np.diag(own), np.finfo(np.float64).tiny))
             values, vectors = np.linalg.eigh(scale[:, None] * own * scale)
-            along, damping = vectors.T @ (scale * point.gradient[free]), 0.0
-            while True:
-                sizes = np.maximum(values, 0.0) + damping
-                inverse = np.divide(1.0, sizes, out=np.zeros_like(sizes), where=sizes > sizes.size * _EPSILON)
-                promised = float(np.square(along) @ (inverse - 0.5 * np.maximum(values, 0.0) * np.square(inverse)))
-                if promised < (FIT_TOLERANCE if damping == 0.0 else FIT_TOLERANCE**2):
-                    return point
+            values, along = np.maximum(values, 0.0), vectors.T @ (scale * point.gradient[free])
+            sizes = values + damping
+            inverse = np.divide(1.0, sizes, out=np.zeros_like(sizes), where=sizes > sizes.size * _EPSILON)
+            promised = float(np.square(along) @ (inverse - 0.5 * values * np.square(inverse)))
+            ahead = promised if damping == 0.0 else ahead
+            reached = None
+            if promised < (FIT_TOLERANCE if damping == 0.0 else FIT_TOLERANCE**2):
+                if anew:
+                    return point if damping == 0.0 else replace(point, short=ahead)
+            else:
                 step = np.zeros(point.parameters.size)
                 step[free] = scale * (vectors @ (along * inverse))
                 reached = self.at(point.parameters + step, point.posterior.grid)
-                # 0.25, 16: the damping's factor and the part of the promised gain that a step must reach: every step taken rises and the undamped one certifies
-                # the end, so they change the time alone.
-                if reached is not None and reached.value - point.value > 0.25 * promised:
-                    break
-                damping = max(16.0 * damping, 1.0 / 16.0)
+            # 0.25, 16: the part of the promised gain that a step must reach and the damping's factor: every step taken rises and the undamped one
+            # certifies the end, so they change the time alone.
+            if reached is None or not reached.value - point.value > 0.25 * promised:
+                damping = max(16.0 * damping, 1.0 / 16.0) if anew else 0.0
+                curvature = point.information
+                continue
             curvature = curvature if damping == 0.0 else reached.information
             bent, turned = np.zeros(step.size), curvature @ step
             bent[free] = (point.gradient - reached.gradient)[free]
@@ -676,7 +692,7 @@ class _Model:
                 if step @ turned > 0.0:
                     curvature = curvature - np.outer(turned, turned) / (step @ turned)
                 curvature = curvature + np.outer(bent, bent) / (bent @ step)
-            point = reached
+            point, damping = reached, 0.0
 
     def evidence(self, point: _Point) -> float:
         return point.value - 0.5 * point.parameters.size * float(np.log(self.occasions.values.size))
@@ -727,6 +743,12 @@ def _log_share_prior(log_ratio: float) -> float:
     return float(log_ratio - 2.0 * np.logaddexp(0.0, log_ratio))
 
 
+def _prior_information(share: float) -> float:
+    """The curvature of u's prior and its score squared, 2 s (1 - s) + (1 - 2 s)^2 at the share s: between a half and 1. The curvature
+    alone vanishes where the level's variance does, and a step from there would have no scale."""
+    return 1.0 - 2.0 * share * (1.0 - share)
+
+
 def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
     """The levels' posterior averaged over the share, which the readings may leave open.
 
@@ -737,7 +759,7 @@ def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
     place, share = model.ratio_place, float(scipy.special.expit(point.parameters[model.ratio_place]))
     others = np.setdiff1d(np.arange(point.parameters.size), (*model.held, place))
     across = point.information[others, place]
-    left = point.information[place, place] - 2.0 * share * (1.0 - share) - float(across @ scipy.linalg.pinvh(point.information[np.ix_(others, others)]) @ across)
+    left = point.information[place, place] - _prior_information(share) - float(across @ scipy.linalg.pinvh(point.information[np.ix_(others, others)]) @ across)
     # 3: the standard logistic's variance, pi^2 / 3.
     step = 1.0 / float(np.sqrt(max(left, 0.0) + 3.0 / np.pi**2))
     points = {0: point}
@@ -755,6 +777,9 @@ def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
             if np.exp(values[-1] - values.max()) < SHARE_TOLERANCE * np.exp(values - values.max()).sum():
                 break
             number += side
+    short = max(known.short for known in points.values())
+    if short:
+        LOGGER.warning("a measured trait's fit may end short of its maximum: its next step promised %.3g nats, and none gained", short)
     weights = scipy.special.softmax([known.value for known in points.values()])
     mean, square, reliability = np.zeros((3, model.occasions.person_count))
     noise, variance, share_of_level = 0.0, 0.0, []
