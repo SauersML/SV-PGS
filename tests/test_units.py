@@ -1,4 +1,4 @@
-"""A unit (``sv_pgs.units``) is whole or not there wherever the process that makes it stops, and is never taken for one of other facts."""
+"""A unit (``sv_pgs.finished``) is whole or not there wherever the process that makes it stops, and is never taken for one of other facts."""
 from __future__ import annotations
 
 import errno
@@ -14,8 +14,8 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import units
-from sv_pgs.units import RECORD, Unit, clean, empty, facts, remove_tree
+from sv_pgs import finished
+from sv_pgs.finished import RECORD, Unit, clean, empty, facts, remove_tree
 
 
 def _make(unit: Unit, content: str) -> None:
@@ -165,7 +165,7 @@ def test_a_directory_is_removed_after_the_cycles_that_map_its_files_are_collecte
         assert mapping() is None, "LD file is still mapped when scratch is removed"
         remove(directory, **keywords)
 
-    monkeypatch.setattr(units.shutil, "rmtree", nfs_remove)
+    monkeypatch.setattr(finished.shutil, "rmtree", nfs_remove)
     was_enabled = gc.isenabled()
     gc.disable()
     try:

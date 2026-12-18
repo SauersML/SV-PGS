@@ -16,7 +16,7 @@ from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.mirror import PushIncomplete, fetch_restart, fetch_units, push
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import BASES, BATCHES, CARRIED, COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, STEP_NAMES, Finished, Run, fetch_step
-from sv_pgs.units import RECORD, Unit, facts
+from sv_pgs.finished import RECORD, Unit, facts
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import BUDGET, _Recorder, _bindings, make_workspace
 

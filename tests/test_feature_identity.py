@@ -1,4 +1,4 @@
-"""A store's variants are known by their exact alleles (``feature_identity``), so a model scores only the records it was fitted on."""
+"""A store's variants are known by their exact alleles (``sv_pgs.finished``), so a model scores only the records it was fitted on."""
 import json
 
 import numpy as np
@@ -6,7 +6,7 @@ import pytest
 
 from sv_pgs.artifact import predict
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.feature_identity import IDENTITY_FILE, chromosome_identity
+from sv_pgs.finished import IDENTITY_FILE, chromosome_identity
 from tests.budgets import cpu_budget
 from tests.test_artifact import _model
 from tests.stores import write_store

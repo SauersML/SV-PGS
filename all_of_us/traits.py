@@ -19,7 +19,7 @@ from all_of_us.phenotypes import (
     trait_named,
 )
 from all_of_us.run import RESTART_DIRECTORY, STEP_VERSIONS, TABLES, Run
-from sv_pgs.units import Unit, clean, empty, facts
+from sv_pgs.finished import Unit, clean, empty, facts
 
 if TYPE_CHECKING:
     from google.cloud import bigquery

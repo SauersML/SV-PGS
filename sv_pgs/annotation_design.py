@@ -25,8 +25,8 @@ from scipy.interpolate import BSpline
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import VariantClass
-from sv_pgs.content_identity import named_digest
 from sv_pgs.effect_law import FREQUENCY_SLOPE, OwnColumns
+from sv_pgs.finished import named_digest
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.scale_mixture import AnnotationGroup, _sum_to_zero_rows
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
