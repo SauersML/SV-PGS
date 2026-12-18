@@ -349,7 +349,8 @@ class _Rounds:
         self._rounds, self._late = rounds, rounds - rounds // 2
         if rounds // 2 < len(self._sets):
             raise ValueError(f"the last {rounds // 2} of the rounds can't move all of {len(self._sets)} sets of pieces")
-        self._clock, self._moved = time.perf_counter(), 0
+        # For the time left: the seconds that this part's rounds have read and the pieces that moved in them. The way to the first laws makes the tables and compiles the loops, which no round does again.
+        self._spent, self._moved = 0.0, 0
         for update in self._updates:
             update.begin(len(part), rounds)
 
@@ -379,21 +380,21 @@ class _Rounds:
         """From no effects to those of the first laws."""
         self._ready(anew=self._rounds < _FIRST_TURN or self._part is not self._plan[0][0])
         self._starts.read(self._part)
-        self._moved += len(self._part)
 
     def _round(self, turn: int, pool: ThreadPoolExecutor) -> None:
         starts, updates, keep = self._starts, self._updates, turn >= self._late
         self._ready(anew=turn > 0 and turn in (self._rounds // _FIRST_TURN, self._late))
         moved = self._part if turn == 0 else self._sets[turn % len(self._sets)]
         places = [self._places[stretch] for stretch in moved]
+        began = time.perf_counter()
         starts.read(moved, keep=keep)
-        self._moved += len(moved)
+        self._spent, self._moved = self._spent + time.perf_counter() - began, self._moved + len(moved)
         if self._explained is not None and keep:
             self._explained.add(starts.explained(), 2 * (turn - self._late) // (self._rounds - self._late))
         gains = each(pool, lambda update, slopes: update.take(places, slopes), updates, starts.slopes(moved, updates[0].pieces))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
             if to_do := (self._rounds - turn - 1) * len(self._part) / len(self._sets):
-                left = (time.perf_counter() - self._clock) * to_do / self._moved
+                left = self._spent * to_do / self._moved
                 tell(f"learning how large effects are: round {turn + 1} of {self._rounds}{self._where}, about {spelled(left)} left for these rounds")
             farthest, odds = [None] * len(updates), ""
             if starts.trait.labels is not None:  # a chain that runs away shows here

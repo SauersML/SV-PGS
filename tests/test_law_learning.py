@@ -4,6 +4,7 @@ from __future__ import annotations
 import weakref
 from copy import copy
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -15,6 +16,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.law_learning import CHAINS, FIRST, GROWS, NUMBERS, PASSES, RUN, STARTS, Learned, Starts, growing, learn
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.piece_chains import chains_bytes
+from sv_pgs.progress import spelled
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.trait_data import MomentStart, Trait
@@ -135,6 +137,28 @@ def test_a_law_is_learned_from_more_and_more_of_the_genome_and_at_last_from_all_
         assert runs[0, 0] >= 0 and runs[-1, -1] < count and np.all(np.diff(runs, axis=1) == 1)
         # Evenly: no gap between two runs is longer than another by more than what the whole numbers make of it.
         assert np.all(np.diff(part) > 0) and np.ptp(np.diff(runs[:, 0])) <= 1
+
+
+def test_the_time_left_leaves_out_what_only_the_first_read_and_the_first_step_take(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a new machine both compile their loops, which takes minutes."""
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    now, told, read, take = [0.0], list[str](), Starts.read, effect_law.Update.take
+
+    def reading(starts: Starts, stretches: Any = None, keep: bool = False) -> None:
+        now[0] += len(stretches) if now[0] else 1000.0
+        read(starts, stretches, keep)
+
+    def taking(update: effect_law.Update, moved: Any, slopes: Any) -> float:
+        now[0] += 0.0 if update.by_round else 500.0
+        return take(update, moved, slopes)
+
+    monkeypatch.setattr(law_learning, "time", SimpleNamespace(perf_counter=lambda: now[0]))
+    monkeypatch.setattr(law_learning, "tell", told.append)
+    monkeypatch.setattr(Starts, "read", reading)
+    monkeypatch.setattr(effect_law.Update, "take", taking)
+    count = len(Made(tmp_path / "store", "").learnt(False).chains.stretches)
+    # A second a piece. The first of eight rounds moves all of them, each of the seven others half of them.
+    assert told[0].startswith("learning how large effects are: round 1 of 8, ") and f"about {spelled(3.5 * count)} left" in told[0]
 
 
 @pytest.mark.parametrize("yes_no", [False, True])
