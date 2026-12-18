@@ -498,6 +498,7 @@ class CardStarts(_Fit):
         super().__init__(source, *source.together(_seated, _Asked(trait, columns, base, count, chains, passes, before, seed), last=True))
         self.trait, self.count, self._columns, self._base, self._laws = trait, count, columns, base, _Laws()
         self.noise, self.seconds, self._visits, self._often = np.full(count, trait.noise), 0.0, np.zeros(trait.own.size), passes * chains // 2
+        self._chains = count * chains
         own = {piece: members[trait.own[members]] for piece, members in enumerate(self._shared.pieces) if trait.own[members].any()}
         self._pieces, self.stretches = list(own), list(own.values())
         self._slopes: dict[int, list[F64Array]] = {}
@@ -536,6 +537,7 @@ class CardStarts(_Fit):
         began, moved = time.perf_counter(), range(len(self.stretches)) if stretches is None else stretches
         groups = self._sets[tuple(moved)]
         self.noise, self._slopes = self._call("learn", _Read(self._laws, self.noise, groups, keep), last=True)
+        self.trait.main.gaussian.count.note(self._chains, "learning")
         self.seconds += time.perf_counter() - began
         if keep:
             self._visits[np.concatenate([self._shared.pieces[piece] for group in groups for piece in self._shared.groups[group]])] += 1.0
