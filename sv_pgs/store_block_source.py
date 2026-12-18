@@ -290,11 +290,9 @@ BLOCK_RECORDS = 8192
 processors this pass took 10.5 s at 512, 5.3 s at 2,048 and 3.4 s at 8,192."""
 
 PROBES = 32
-"""The most random columns for the sizes. A sum over all records of ||G e_j||^2 comes out with a relative standard error of at most
-sqrt(2 / PROBES), and with r equal eigenvalues of G of sqrt(2 / (PROBES r)). Only a fit's start reads such sums."""
-PROBED = BLOCK_RECORDS
-"""The records that need them all. Records of different blocks are in LD by chance alone, so r grows with the records, and of more of them
-fewer columns are as good: one from PROBES * PROBED = 262,144 records on."""
+"""The random columns for the sizes. A sum over all records of ||G e_j||^2 comes out with a relative standard error of at most
+sqrt(2 / PROBES), and with r equal eigenvalues of G of sqrt(2 / (PROBES r)). More records don't make r large: G can have one eigenvalue far above
+the others, and with one column the sums over 262,144 records came out between .13 and 3.1 times those of 32. Only a fit's start reads them."""
 
 _EXACT, _ESTIMATE = float(np.finfo(np.float64).eps) / 2.0, float(np.finfo(np.float32).eps)
 """The relative errors a card's products are allowed: of the scores and copies, and of the sizes. The processors' are exact in both."""
@@ -390,12 +388,12 @@ def compute_product_statistics(
 ) -> GenotypeSufficientStatistics:
     """Stage 0, what a fit takes from the genotypes of its training set before it starts: the active records with their means and scales,
     which of them are copies of another, their products with the covariates and targets, and the sizes of the Gram's columns for the
-    start of the empirical Bayes. It takes about n (k + T + 1) products a record and at most 2 n PROBES more, and no Gram.
+    start of the empirical Bayes. It takes about n (k + T + 2 PROBES) products a record, and no Gram.
 
     - A block at a time, X_b' times an orthonormal basis of the covariates, the targets and one random column, and the copies (``_copies``). The
       packed codes come with their moments, exact integers. A record is active if it varies, and not only as the covariates do: one whose
       carriers are exactly the members of an ancestry group has no effect the data could tell from the group's.
-    - Without the copies, X times a few random columns (``PROBES``), and X' times that sum less the covariates' part. With G = X'X and independent
+    - Without the copies, X times PROBES random columns, and X' times that sum less the covariates' part. With G = X'X and independent
       standard normal w, E (G w)_j^2 = ||G e_j||^2, so the mean square over the probes estimates each column's size, with every record it is
       in LD with, near or far.
 
@@ -465,13 +463,13 @@ def compute_product_statistics(
     first_pass = time.perf_counter() - started
     found["square_columns"] = [np.zeros(rows.size) for rows in chosen]
     if target_count:
-        source, left, probes = source_of(chosen), None, -(-PROBES * PROBED // max(PROBED, sum(rows.size for rows in chosen)))
-        total = source.array_module.zeros((codes.people, probes))
+        source, left = source_of(chosen), None
+        total = source.array_module.zeros((codes.people, PROBES))
         for tile in _tiles(source, chosen):
             if tile is not None:
-                tile.accumulate_matmat(source.array_module.asarray(random_rows(rng, tile, probes)), total, _ESTIMATE)
+                tile.accumulate_matmat(source.array_module.asarray(random_rows(rng, tile, PROBES)), total, _ESTIMATE)
         own_image = to_host(total)[counted]
-        image = np.zeros((codes.people, probes))
+        image = np.zeros((codes.people, PROBES))
         image[counted] = own_image - product(basis, cross(basis, own_image))
         for block, tile in enumerate(_tiles(source, chosen)):
             if tile is not None:
