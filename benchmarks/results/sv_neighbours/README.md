@@ -89,7 +89,7 @@ R comes from the 2,590 founders of the 1000 Genomes: 17 stretches of two million
 
 156 of the SVs were measured before, with other folds and with 300 small variants of each stretch hidden ([haplotype_effects](../haplotype_effects/README.md)). The two R correlate at .982; .98 was asked for beforehand. Weighted by variance the averages are .769 and .768. From 1 % frequency on no SV differs by more than .04.
 Rare ones can differ much: the largest difference, .40, is an SV that 5 of 5,180 haplotypes carry, so its R depends on which of the five are in the same fold. The twelve that differ most are all in tandem repeats and rarer than .4 %. A single rare SV's R is therefore a rough number; the averages aren't.
-`benchmarks/as_typed.py` solves for all records of a window together. It is meant for studies with far more people than the 1000 Genomes have, and it hasn't been held against these numbers.
+Given the same covariance, solving for all records of a window together (`benchmarks/as_typed.py`) gives the same parts for one SV and its small variants; `tests/test_as_typed.py` checks it with 1 and 40 neighbours. The two weren't compared on these people, and SVs that stand in for each other are left out here.
 
 Guessed before the run, at .9: deletions .45, insertions .40, repeats .25, the typical SV under .05. Found: .62, .58, .36 and .12. All four were too low.
 
