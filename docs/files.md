@@ -19,6 +19,7 @@ The files of the Python functions and of the biobank pipeline are on [another pa
 - **A missing genotype** gets the mean of the other people's.
 - **Structural variants** are recognised in a VCF by their alleles, `SVTYPE`, `SVLEN` and `END`. PLINK and BGEN files can't say these:
   give a table with `--svs`, with the columns `id` (as in the genotype file), `type` (`DEL`, `DUP`, `INS`, `INV` and so on) and `length`.
+  Letters such as `A` and `B` in place of their alleles will do, also for new people's files: see [below](#new-people-sv-pgs-score-result-new_store-people-scores).
 - **The genome build** is read from a VCF's header, where it gives the length of any chromosome. For other files say it with `--build GRCh38` (or `GRCh37`, `T2T-CHM13`). For
   GRCh38, also called hg38, a fit knows what each variant does to genes; for the others it does without.
 
@@ -174,6 +175,9 @@ model's variants among theirs and says how many are there, and how much of the s
 
 - **The same variant** has the same position and the same two alleles. An SV without a sequence, such as `<DEL>`, also needs the same end or length. One that is only near counts
   as missing.
+- **Letters for an SV,** such as `A` and `B` in a PLINK file: the SV is found by its position and its ID, or by its position, type and length if `sv-pgs import` got them with `--svs`. Which letter is
+  the SV follows from how common each is, and from the rule that the file's other SVs show. Where neither settles it, the SV counts as missing. `score` says how many SVs are missing, and how much of
+  the score's variance they carry at most.
 - **The other allele counted,** as PLINK does where it is rarer, or the other strand: recognised and turned round. Where that can't be told, as for an A/T variant in a file with
   strands mixed, the variant counts as missing.
 - **A missing variant** gets what is expected of it, for everybody: the average of the people in the fit. If the file lists only what somebody has, as a VCF of one person does, a variant that
