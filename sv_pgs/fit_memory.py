@@ -25,7 +25,7 @@ from sv_pgs.law_learning import NUMBERS, laws_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_chains import chains_bytes, explained_bytes
-from sv_pgs.piece_sweeps import table_bytes
+from sv_pgs.piece_sweeps import PIECE, table_bytes
 from sv_pgs.posterior_chains import summing_bytes
 from sv_pgs.shared_rows import sums_bytes
 
