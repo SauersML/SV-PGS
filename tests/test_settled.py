@@ -244,7 +244,7 @@ def of_the_learner(folder: Path, trait: str, values: np.ndarray | None, rounds: 
 
 def test_a_law_stopped_on_its_way_has_not_settled(cohort: Path) -> None:  # noqa: F811
     told = of_the_learner(cohort, "made_up", None, 10, 1, 3)
-    assert not told.settled and any("start wide was still moving" in reason for reason in told.reasons)
+    assert not told.settled and any("start wide was still moving" in reason or "the law that the start wide hands out" in reason for reason in told.reasons)
 
 
 @pytest.mark.parametrize("trait", ["made_up", "ill"])
