@@ -1,14 +1,10 @@
 # How many passes over the genome does a learner of the effects' law need?
 
-<!-- version -->
-*Made with d74448e6 (2026-12-17). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
-<!-- /version -->
-
 **Answer.** About nine do what sixty did, on three simulated traits with 100,000 people and 100,000 records. One full pass and then 64 rounds in which only an eighth of the genome moves, another one each time, give a
 mean r2 of .0005 more than 60 full rounds; the worst of six cases loses .0037. Five passes lose .0017 on average and .0086 in the worst case. There is one draw of each trait.
 
 **Question.** The learner ([`learn_law`](../../averages/learn_law.py)) samples the effects with the law held, takes the slope of the exact evidence from the samples, and moves the law's numbers. A round over the whole genome is what costs time in a
-large study, and the slopes of the parts that don't move can be kept while the law stays near. How few passes are enough?
+large study, and the slopes of the parts that don't move can be kept while the law stays near. How few passes are enough? Nothing here comes from the package's fit: the learner is the benchmark's own, and the package took over the answer, one full pass and then eighths.
 
 **Compared.** Three traits of [`law_test`](../../law_test.py), draw 0 each, on its full cohort of 100,000 records, and five schedules from two starts: `few`, from which the learner is used, and `wide`, which begins far from any
 of these laws and shows how well a schedule finds its way. Every learned law is judged by the r2 of the effects' means under it with the true genetic value of people outside the fit, from chains that are the same for all.

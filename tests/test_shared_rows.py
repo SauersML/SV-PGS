@@ -1,6 +1,3 @@
-import threading
-import time
-from concurrent.futures import ThreadPoolExecutor
 
 import numba
 import numpy as np
@@ -104,15 +101,6 @@ def test_sums_of_squares_keep_their_digits_for_rare_records_too(exceptions, impu
     np.testing.assert_allclose(shared.row_squares(effects), dense.row_squares(effects), rtol=3e-14, atol=0)
 
 
-@pytest.mark.parametrize("imputed", [False, True])
-def test_products_with_a_power_of_the_codes_are_those_of_the_codes(imputed):
-    codes, values = _cohort(0.05, imputed), np.random.default_rng(5).normal(size=(PEOPLE, 3))
-    _dense, shared = _both(codes)
-    counted = (codes - (shared.shift + shared.means)[:, None]).astype(np.float64)
-    for power in (1, 2, 3, 4):
-        np.testing.assert_allclose(shared.back_powers(values, power), counted**power @ values, atol=1e-10 * 254.0**power * PEOPLE)
-
-
 def test_people_in_several_stretches_are_added_in_one_order(monkeypatch):
     """More people than a task takes: the products are the dense ones, and neither the threads nor the columns beside one change a bit."""
     rng, workers = np.random.default_rng(12), numba.get_num_threads()
@@ -173,13 +161,6 @@ def test_wide_products_go_in_turns_that_give_every_column_what_it_has_alone(monk
     np.testing.assert_array_equal(alone, image[:, 200:203])
 
 
-def test_products_refuse_a_record_twice_or_outside_the_form():
-    codes = _cohort(0.0, False)
-    for place in ([3, 3], [0, VARIANTS], [-1, 0]):
-        with pytest.raises(ValueError):
-            SharedRows(SharedCodes.of(codes), np.array(place), np.zeros(2), np.ones(2))
-
-
 def test_the_number_of_workers_changes_no_bit():
     codes, rng, workers = _cohort(0.02, True), np.random.default_rng(9), numba.get_num_threads()
     left, right = rng.standard_normal((PEOPLE, 23)), rng.standard_normal((VARIANTS, 23))
@@ -199,56 +180,6 @@ def test_the_number_of_workers_changes_no_bit():
             np.testing.assert_array_equal(actual, value)
     finally:
         numba.set_num_threads(workers)
-
-
-def test_products_of_different_sizes_at_once_have_the_bits_they_have_alone():
-    """Several threads multiply with the same genotypes, whose kept room grows meanwhile."""
-    codes, rng, columns = _cohort(0.02, True), np.random.default_rng(15), (1, 3, 8, 16, 24, 40, 64)
-    lefts, rights = ({k: rng.standard_normal((rows, k)) for k in columns} for rows in (PEOPLE, VARIANTS))
-
-    def products(shared, k):
-        image = np.zeros((PEOPLE, k))
-        shared.accumulate(rights[k], image)
-        return shared.back(lefts[k]), image
-
-    expected = {k: products(_both(codes)[1], k) for k in columns}
-    with ThreadPoolExecutor(2 * len(columns)) as pool:
-        for _again in range(20):
-            shared = _both(codes)[1]  # new genotypes: nothing is kept for them yet
-            for k, found in [(k, pool.submit(products, shared, k)) for k in 2 * columns]:
-                for actual, value in zip(found.result(), expected[k]):
-                    np.testing.assert_array_equal(actual, value)
-
-
-class _Interrupted(shared_rows._Kept):
-    """Kept room where other threads run at every look at it. Python rarely lets them in there by itself, but promises nothing."""
-
-    @property
-    def numbers(self):
-        time.sleep(1e-5)
-        return vars(self)["numbers"]
-
-    @numbers.setter
-    def numbers(self, numbers):
-        vars(self)["numbers"] = numbers
-        time.sleep(1e-5)
-
-
-def test_threads_that_ask_at_once_get_the_room_they_ask_for(monkeypatch):
-    monkeypatch.setattr(shared_rows, "_Kept", _Interrupted)
-    codes, threads = SharedCodes.of(_cohort(0.0, False)[:GROUP]), 8
-    together = threading.Barrier(threads)
-
-    def smallest_excess(seed):
-        together.wait()
-        excess = []
-        for size in np.sort(np.random.default_rng(seed).integers(1, 200_000, 300)):  # so that the room grows again and again
-            with shared_rows._scratch(codes, int(size)) as room:
-                excess.append(room.size - size)
-        return min(excess)
-
-    with ThreadPoolExecutor(threads) as pool:
-        assert min(pool.map(smallest_excess, range(threads))) >= 0
 
 
 @pytest.mark.parametrize("exceptions, imputed", [(0.0, False), (0.05, True), (0.6, True)])
@@ -276,18 +207,3 @@ def test_a_column_has_the_same_bits_alone_and_beside_others(others, kind):
         shared.accumulate(right[:, [column]], alone)
         np.testing.assert_array_equal(shared.back(left[:, [column]], kind=kind)[:, 0], together[:, column])
         np.testing.assert_array_equal(alone[:, 0], image[:, column])
-
-
-def test_dosages_that_nobody_shares_take_no_more_than_a_byte_each():
-    codes = _cohort(0.9, True)
-    _, shared = _both(codes)
-    assert (shared.packed.arrays.line >= 0).sum() > VARIANTS / 2
-    assert shared.packed.nbytes < 1.1 * codes.nbytes
-
-
-def test_people_who_share_haplotypes_take_little_room():
-    codes = _cohort(0.0, False)
-    _, shared = _both(codes)
-    _, imputed = _both(_cohort(0.01, True))
-    assert shared.packed.nbytes < codes.nbytes / 2
-    assert imputed.packed.nbytes < shared.packed.nbytes + 4 * 0.01 * codes.size

@@ -25,19 +25,16 @@ import dataclasses
 import gzip
 import json
 import math
-import os
 import pickle
 import subprocess
 import sys
 import tempfile
-import threading
 import time
 import traceback
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
-from queue import Queue
 from statistics import NormalDist, fmean, median, stdev
 
 import numpy as np
@@ -45,7 +42,7 @@ from scipy.linalg import cho_solve, cholesky, solve_triangular
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
-from benchmarks import drivers, failures, profile_log
+from benchmarks import drivers, failures, profile_log, side_by_side
 from benchmarks.summarize import read_table, table_text
 
 KNOBS = drivers.KNOBS | {
@@ -227,7 +224,7 @@ def engine(path: Path, limit: int, law: str = "learned") -> None:
 def fitted(study: drivers.Study, keep: Path, limit: int, law: str = "learned") -> dict[str, object]:
     """One trait's fit. One that the package calls failed has no genetic effects: its r2 is 0, and ``refusals`` says why. One that is stopped
     at the limit or crashes has no score: ``why`` says so, and ``log`` how many rounds and sweeps it had made. Both keep the ``last`` lines of their log."""
-    from sv_pgs.data import InputError
+    from sv_pgs.config import InputError
 
     started = time.perf_counter()
     try:
@@ -394,39 +391,24 @@ def next_points(points: np.ndarray, surface: Surface, rng: np.random.Generator, 
 # The runs.
 
 
-def read(path: Path) -> list[dict]:
-    """The studies in a file, without a last line that another run is still writing."""
-    text = path.read_text(encoding="utf-8")
-    return [json.loads(line) for line in text[: text.rfind("\n") + 1].splitlines()]
-
-
 class Runner:
     """Studies side by side, each in a process and on processors of its own, their lines added to one file."""
 
     def __init__(self, out: Path, engines: Mapping[str, str], workers: int, threads: int, limit: int, ladder: bool = False, laws: Mapping[str, str] | None = None) -> None:
-        self.out, self.engines, self.workers, self.threads, self.limit, self.ladder, self.laws = out, engines, workers, threads, limit, ladder, laws or {}
-        processors, self.free = sorted(os.sched_getaffinity(0)), Queue()
-        for worker in range(workers):
-            self.free.put(processors[worker * threads : (worker + 1) * threads])
-        self.environment = os.environ | {name: str(threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
-        self.about, self.lock = {name: value for name, value in drivers.provenance().items() if name != "commit"} | {"cores": threads}, threading.Lock()
+        self.out, self.engines, self.workers, self.threads, self.limit, self.ladder, self.laws = out, engines, side_by_side.Workers(workers, threads), threads, limit, ladder, laws or {}
+        self.about = {name: value for name, value in drivers.provenance().items() if name != "commit"} | {"cores": threads}
 
     def __call__(self, knobs: Knobs, seed: int, more: Mapping[str, object], keep: bool = True, others: Mapping[str, list] | None = None) -> None:
-        mine = self.free.get()
-        try:
-            task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "limit": self.limit, "ladder": self.ladder, "others": others, "laws": dict(self.laws)})
-            command = [sys.executable, "-m", "benchmarks.hunt", "one", task]
-            ended = subprocess.run(command, capture_output=True, text=True, env=self.environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
-        finally:
-            self.free.put(mine)
+        task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "limit": self.limit, "ladder": self.ladder, "others": others, "laws": dict(self.laws)})
+        with self.workers.place() as place:
+            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "one", task], capture_output=True, **place)
         lines = ended.stdout.splitlines()
         if ended.returncode or not lines:
             print("no result:", dict(more), seed, *ended.stderr.splitlines()[-3:], flush=True)
             return
         row = json.loads(lines[-1])
         if keep:
-            with self.lock, self.out.open("a", encoding="utf-8") as handle:
-                handle.write(json.dumps(dict(more) | row | self.about) + "\n")
+            side_by_side.add(self.out, dict(more) | row | self.about)
         told = {name: [round(fit["r2"], 3) for fit in row[name]] for name in RIVALS} | {name: ["no end" if not scored(fit) else "failed" if fit["converged"] == "failed" else round(fit["r2"], 3) for fit in fits] for name, fits in row["engines"].items()}
         print(*[f"{name} {value}" for name, value in more.items() if name != "point"], seed, told, f"{sum(fit.get('seconds', 0) for fits in row['engines'].values() for fit in fits):.0f} s", flush=True)
 
@@ -439,21 +421,21 @@ def search(folder: Path, goal: str, number: int, minutes: float, runner: Runner)
     """Studies until the time is over. Every search on ``folder`` learns from the rows of all, unless its ``goal`` is ``RANDOM``."""
     end, rng, begun, theta = time.monotonic() + 60 * minutes, np.random.default_rng([drivers.SEED, number]), 0, None
     runner.warm()
-    with ThreadPoolExecutor(runner.workers) as pool:
+    with ThreadPoolExecutor(runner.workers.count) as pool:
         waiting: list = []
         while time.monotonic() < end:
-            rows = [row for path in sorted(folder.glob("search.*.jsonl")) for row in read(path)]
+            rows = [row for path in sorted(folder.glob("search.*.jsonl")) for row in side_by_side.read(path)]
             if goal == RANDOM or len(rows) < RANDOM_FIRST:
-                points = [at_random(rng) for _ in range(2 * runner.workers)]
+                points = [at_random(rng) for _ in range(2 * runner.workers.count)]
             else:
                 known = np.array([row["point"] for row in rows])
                 surface = Surface(np.array([coordinates(row["knobs"]) for row in rows]), np.array([aim(row, goal) for row in rows]), theta)
                 theta = surface.theta
-                points = next_points(known, surface, rng, 2 * runner.workers)
+                points = next_points(known, surface, rng, 2 * runner.workers.count)
             for point in points:
                 waiting.append(pool.submit(runner, setting(point), SEARCH_SEEDS + 100_000 * number + begun, {"aim": goal, "point": point.tolist()}))
                 begun += 1
-            while sum(not task.done() for task in waiting) > runner.workers and time.monotonic() < end:
+            while sum(not task.done() for task in waiting) > runner.workers.count and time.monotonic() < end:
                 time.sleep(5)
         for task in waiting:
             task.cancel()
@@ -468,8 +450,7 @@ def confirm(names: Sequence[str], seeds: range, minutes: float, runner: Runner, 
         if time.monotonic() < end:
             runner(MIDDLE | SETTINGS[task[1]] | moved, CONFIRM_SEEDS + task[0], {"setting": " ".join([task[1], *[f"{name}={value:g}" for name, value in moved.items()]])})
 
-    with ThreadPoolExecutor(runner.workers) as pool:
-        list(pool.map(fit, [(seed, name) for seed in seeds for name in names]))
+    runner.workers.each(fit, [(seed, name) for seed in seeds for name in names])
 
 
 # The tables.
@@ -567,7 +548,7 @@ def main() -> None:
     elif arguments.command == "engine":
         engine(arguments.study, arguments.limit, arguments.law)
     elif arguments.command == "fits":
-        studies = sorted((study for path in arguments.lines for study in read(path)), key=lambda study: (study["setting"], study["seed"]))
+        studies = sorted((study for path in arguments.lines for study in side_by_side.read(path)), key=lambda study: (study["setting"], study["seed"]))
         (arguments.folder / "fits.tsv").write_text(table_text(FITS, (row for study in studies for row in rows_of(study))), encoding="utf-8")
     else:
         runner = Runner(arguments.folder / f"{arguments.command}.{arguments.number}.jsonl", dict(pair.split("=", 1) for pair in arguments.engines), arguments.workers, arguments.threads, arguments.limit, getattr(arguments, "ladder", False))

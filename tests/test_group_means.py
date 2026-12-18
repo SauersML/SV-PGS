@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs.group_means import drawn_means
+from sv_pgs.store_converter import drawn_means
 
 
 @pytest.mark.parametrize("differentiation", [0.0, 0.02, 0.2])

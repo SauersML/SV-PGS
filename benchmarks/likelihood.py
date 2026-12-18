@@ -29,7 +29,7 @@ from scipy.special import expit, logit
 from scipy.stats import norm
 
 from all_of_us.probability_calibration import FrozenCalibration
-from benchmarks import compare_commits, methods
+from benchmarks import judge, methods
 
 SHARES = (0.005, 0.01, 0.02, 0.05, 0.1, 0.2)
 SOURCES = tuple(product(("0.5", "1", "2", "5"), (300, 301)))
@@ -96,7 +96,7 @@ def judged(cohort: Path, name: str, way: str, out: Path) -> dict[str, float | st
         alone = methods.covariates_alone(covariates[trained], traits[f"{name}_yesno"][trained])
         score, prediction = (np.ravel(scores[key])[new[scored]] for key in ("genetic_mean", "predictive_mean"))
     covariates = covariates[new]
-    plain, beyond, true = alone[0] + covariates @ alone[1:], compare_commits.score_beyond(covariates, score), compare_commits.beyond(covariates, genetic)
+    plain, beyond, true = alone[0] + covariates @ alone[1:], judge.score_beyond(covariates, score), judge.beyond(covariates, genetic)
     direct = None
     if way == "yesno":
         prediction = direct = logit(np.clip(prediction, 1e-15, 1 - 1e-15))
@@ -109,7 +109,7 @@ def judged(cohort: Path, name: str, way: str, out: Path) -> dict[str, float | st
         return {"saved": loss(plain) - loss(log_odds), "top": float(chance[top].mean() / risk[judged_on][top].mean())}
 
     found |= {
-        "ended": "yes", "r2": float(np.corrcoef(beyond, true)[0, 1] ** 2) if beyond.any() else 0.0, "auc": expected_auc(beyond, risk),
+        "ended": "yes", "r2": judge.accuracy(true, beyond)[0], "auc": expected_auc(beyond, risk),
         "auc_gain": expected_auc(prediction[judged_on], risk[judged_on]) - expected_auc(plain[judged_on], risk[judged_on]),
         "scored": str(bool(beyond.std() > 0)), **risks(FrozenCalibration.fit(prediction[fitted], outcome[fitted]).logits(prediction)),
         **({f"direct_{key}": value for key, value in risks(direct).items()} if direct is not None else {}),

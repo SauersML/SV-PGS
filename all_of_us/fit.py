@@ -27,7 +27,7 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, 
 from sv_pgs.finished import Unit, clean, empty, facts, places
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.model_acceptance import acceptance, unscorable_codes
-from sv_pgs.phase_timer import GB, timing
+from sv_pgs.progress import GB, timing
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 LOGGER = logging.getLogger(__name__)
@@ -332,6 +332,7 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
                 f", now those of {', '.join(run.first_traits)}" if run.first_traits else "",
             )
             fitted = run.bindings.fit(request)
+            # Seconds per hour.
             hours = (time.perf_counter() - started) / 3600.0
             if fitted is None:
                 LOGGER.info("workspace pipeline: the %s fit of %s took %.2f h in this run; the others are left", arm, ", ".join(run.first_traits), hours)

@@ -14,6 +14,7 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
+from types import SimpleNamespace
 from typing import Any, Callable, NamedTuple, Sequence
 
 import numpy as np
@@ -23,13 +24,16 @@ from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.effect_law import second_moment
 from sv_pgs.fit_journal import Apart, arrived, once, pause
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_chains import SUMS, PieceChains, averaging_bytes, chains_of
-from sv_pgs.piece_sweeps import Part
+from sv_pgs.piece_chains import PieceChains, averaging_bytes, chains_of
 from sv_pgs.prior_average import expected_heritability, law_heritability, size_prior
 from sv_pgs.progress import log
 from sv_pgs.saved_values import Settled
 from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
+from sv_pgs.trait_data import Trait
+from sv_pgs.visits import SUMS
 
+# Chosen by hand: how long a posterior is sampled, enough on small problems and real haplotypes: go on until the chains' own error, which the log states, is
+# below what the scorer needs.
 CHAINS, PASSES, BURN, READS = 32, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
 
@@ -47,15 +51,6 @@ def sampling_save_bytes(members: int, people: int) -> int:
     """The copy of a sampling that is saved: its chains' effects and their residuals, within a read also as its pieces have left them, their halves' sums and one of their signs. The draws are not in it."""
     single, double = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize
     return CHAINS * (single * members + (single + double) * people) + double * (_HALVES * len(SUMS) + 1) * members
-
-
-def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
-    """``chains`` chains of ``part``'s only model on ``main``'s genotypes, with their sums in ``groups`` groups, one after the other."""
-    every = np.arange(chains)
-    return kind(
-        main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted], [chains_of(part, chains)], names=np.column_stack([0 * every, every]),
-        sets=every * groups // chains, passes=passes, seed=seed,
-    )
 
 
 def _factor(log_density: Callable[[float], float], random: np.random.Generator) -> float:
@@ -116,14 +111,24 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
     """The posterior of ``model`` at ``hyperparameters`` with any overall size, from its fixed point in ``main``. ``draws`` [members, K] takes its draws. ``own``: the trait's own records where
     ``main``'s are a group's."""
 
+    sites = main.sites[model]
+    trait = SimpleNamespace(  # what the chains read of a ``Trait``, in the metric of the fixed point
+        gaussian=main.gaussian, target=main.projected_targets[model], degrees=int(main.residual_dimension[model]), noise=float(main.noise[model]),
+        labels=None if sites is None else sites.labels, explained=lambda effects: main._image(effects[:, None], model)[:, 0],
+    )
+
     def begun() -> _Beginning:
-        part = main._part({model: hyperparameters})
+        part, every = main._part({model: hyperparameters}), np.arange(CHAINS)
         return _Beginning(
-            chains=lambda: chains_from(main, part, CHAINS, _HALVES, PASSES, seed), noise=np.full(CHAINS, float(main.noise[model])),
-            priors=[size_prior(expected_heritability(main.prior, hyperparameters.coefficients, own))] * CHAINS, expected=prior_second_moment(main.prior, hyperparameters)[None],
+            chains=lambda: PieceChains(
+                main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted], [chains_of(part, CHAINS)], names=np.column_stack([0 * every, every]), sets=every * _HALVES // CHAINS,
+                passes=PASSES, seed=seed,
+            ),
+            noise=np.full(CHAINS, trait.noise), priors=[size_prior(expected_heritability(main.prior, hyperparameters.coefficients, own))] * CHAINS,
+            expected=prior_second_moment(main.prior, hyperparameters)[None],
         )
 
-    return _Sampling(main, model, draws, seed, BURN).posterior(begun)
+    return _Sampling(trait, draws, [seed, model], BURN).posterior(begun)
 
 
 def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN) -> Posterior:
@@ -138,7 +143,7 @@ def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN) ->
             expected=np.stack([np.where(trait.own, second_moment(law) / trait.left, 0.0) for law in starts.laws]),
         )
 
-    return _Sampling(starts.trait.main, 0, draws, seed, burn).posterior(begun)
+    return _Sampling(starts.trait, draws, [seed, 0], burn).posterior(begun)
 
 
 class _Beginning(NamedTuple):
@@ -161,15 +166,15 @@ class _Walk(NamedTuple):
 
 
 class _Sampling:
-    """The chains of ``model``, which leave their states in ``draws``; their first ``burn`` reads don't count. In a fit that was stopped between two reads, or within one, they go on from there, to the
+    """The chains of a ``trait``, which leave their states in ``draws``; their first ``burn`` reads don't count. In a fit that was stopped between two reads, or within one, they go on from there, to the
     bit (``fit_journal``)."""
 
     journal_midway = True
 
-    def __init__(self, main: Any, model: int, draws: F32Array, seed: int, burn: int) -> None:
-        self._main, self._model, self._draws, self._burn = main, model, draws, burn
+    def __init__(self, trait: Trait, draws: F32Array, seed: Sequence[int], burn: int) -> None:
+        self._trait, self._draws, self._burn = trait, draws, burn
         self._moving: PieceChains | None = None
-        self._random, self._noise = np.random.default_rng([seed, model]), np.empty(0)
+        self._random, self._noise = np.random.default_rng(seed), np.empty(0)
         self._noises: list[F64Array] = []
         self._sizes: list[F64Array] = []
         self._above, self._drawn = np.zeros(len(draws), dtype=np.int64), 0
@@ -182,20 +187,20 @@ class _Sampling:
         return replace(found, draws=self._draws)
 
     def _sampled(self, beginning: _Beginning) -> Posterior:
-        main, model, draws, broker = self._main, self._model, self._draws, current_broker()
+        trait, draws, broker = self._trait, self._draws, current_broker()
         # The chains that learned a law go before these are made, so nothing is asked for that they still have.
         self._noise, self._moving = beginning.noise, beginning.chains()
         with broker.reserve(HOST, summing_bytes(len(beginning.expected), draws.shape[0]), "a posterior's sums") if broker is not None else nullcontext():
-            self._walk(self._moving, [np.asarray(main.projected_targets[model], dtype=np.float64)] * len(beginning.expected), beginning.priors)
+            self._walk(self._moving, [trait.target] * len(beginning.expected), beginning.priors)
             # The chains are most of what this holds, and they go with the walk.
             averages, self._moving = self._moving.last_averages(), None
-            return _ended(main, model, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes)), beginning.expected, draws)
+            return _ended(trait, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes)), beginning.expected, draws)
 
     def _walk(self, moving: PieceChains, targets: Sequence[Any], priors: Sequence[Callable[[float], float]]) -> None:
-        """All reads of the ``moving`` chains. ``targets``: the model's target as they take it. ``priors``: each chain's prior of its size."""
-        main, model, draws, random, burn = self._main, self._model, self._draws, self._random, self._burn
-        draw_count, chains, degrees = draws.shape[1], moving.model_count, float(main.residual_dimension[model])
-        whole, measured = float(np.sum(np.square(main.projected_targets[model], dtype=np.float64))), main.sites[model] is None
+        """All reads of the ``moving`` chains. ``targets``: the trait's target as they take it. ``priors``: each chain's prior of its size."""
+        trait, draws, random, burn = self._trait, self._draws, self._random, self._burn
+        draw_count, chains, degrees = draws.shape[1], moving.model_count, float(trait.degrees)
+        whole, measured = float(np.sum(np.square(trait.target))), trait.labels is None
         states = -(-draw_count // chains)
         if states > READS:
             raise ValueError(f"{draw_count} draws need {states} states of each of {chains} chains, which leave one after each of {READS} reads")
@@ -204,7 +209,7 @@ class _Sampling:
 
         def turn(read: int) -> None:
             moving.read(self._noise)
-            main.gaussian.count.note(chains, "sampling")
+            trait.gaussian.count.note(chains, "sampling")
             rescaled(moving, targets, whole, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
@@ -250,16 +255,16 @@ class _Sampling:
         }
 
 
-def _ended(main: Any, model: int, walk: _Walk, expected: F64Array, draws: F32Array) -> Posterior:
+def _ended(trait: Trait, walk: _Walk, expected: F64Array, draws: F32Array) -> Posterior:
     """The posterior that the chains' ``walk`` found. ``expected`` [laws, members]: each effect's variance at a size of 0 under each law that as many of the chains had, one after the other."""
     averages, noises, sizes, chains = walk.averages, walk.noises, walk.sizes, walk.sizes.shape[1]
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
     spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (READS * chains)
-    wrong, whole = (float(np.sum(np.square(main._image(values, model)))) for values in (apart[:, None], mean[:, None]))
+    wrong, whole = (float(np.sum(np.square(trait.explained(effects)))) for effects in (apart, mean))
     error = wrong / whole if whole else 0.0
     log(
-        f"posterior: model {model}: {chains} chains, {READS} reads of {PASSES} passes that count; noise {np.mean(noises):.6g} from {float(main.noise[model]):.6g} at first; "
+        f"posterior: {chains} chains, {READS} reads of {PASSES} passes that count; noise {np.mean(noises):.6g} from {trait.noise:.6g} at first; "
         f"variances times {np.exp(np.mean(sizes)):.3g}, {np.std(sizes):.2g} either way in the log; "
         f"the chains' error is {error:.3g} of the score's variance"
     )

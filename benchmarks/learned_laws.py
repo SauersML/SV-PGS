@@ -15,11 +15,10 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Callable, Iterable, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from statistics import fmean, geometric_mean, median
 
-from benchmarks import drivers, hunt, yardstick
+from benchmarks import drivers, hunt, side_by_side, yardstick
 from benchmarks.summarize import REPOSITORY, Row, read_table, table_text
 
 FOLDER = REPOSITORY / "benchmarks" / "results" / "learned_laws"
@@ -124,10 +123,9 @@ def fit(folder: Path, commits: Mapping[str, str], laws: Sequence[str], settings:
             if time.monotonic() < end:
                 runner(hunt.MIDDLE | hunt.SETTINGS[task[1]], task[0], {"setting": task[1]}, others=others.get((task[1], task[0])))
 
-        with ThreadPoolExecutor(workers) as pool:
-            list(pool.map(one, [(seed, setting) for seed in seeds for setting in settings]))
+        runner.workers.each(one, [(seed, setting) for seed in seeds for setting in settings])
     if out.exists():
-        add(rows_of(hunt.read(out), short))
+        add(rows_of(side_by_side.read(out), short))
 
 
 def main() -> None:
@@ -147,7 +145,7 @@ def main() -> None:
     if given.command == "fit":
         fit(given.folder, dict(given.versions), given.laws, given.settings, range(*given.seeds), given.minutes, given.workers)
     else:
-        add(rows_of(hunt.read(given.lines), dict(given.versions)))
+        add(rows_of(side_by_side.read(given.lines), dict(given.versions)))
     for name, text in tables(FOLDER).items():
         (FOLDER / name).write_text(text, encoding="utf-8")
         print(name, text, sep="\n")

@@ -1,0 +1,27 @@
+# Nobody has run these steps again yet.
+# Without LD first, then the weak yes/no traits with LD. The scripts stand at the commits where the rows were made; later ones can't fit these versions.
+data = "made up"
+cores = 16
+memory_gb = 10
+hours = 0.3
+
+[[step]]
+commit = "8ec69078d4b9"
+run = """
+git checkout 1d86522e -- sv_pgs
+python -m benchmarks.prior_study.unlinked --method 'three starts' --commit $(git rev-parse 1d86522e) --slopes 0 1 2 --shares 0.05 0.2 1 --seeds 500 530 --workers 16 > $OUT/three.tsv
+"""
+
+[[step]]
+commit = "8ec69078d4b9"
+run = """
+git checkout 1bb5c991 -- sv_pgs
+python -m benchmarks.prior_study.unlinked --method 'one start' --commit $(git rev-parse 1bb5c991) --slopes 0 1 2 --shares 0.05 0.2 1 --seeds 500 530 --workers 16 > $OUT/one.tsv
+"""
+
+[[step]]
+commit = "experiment/prior_one_start/15d1d87c"
+run = """
+for c in 156b8488 396cccdb; do mkdir -p $OUT/$c; git archive $c sv_pgs tests benchmarks pyproject.toml | tar -x -C $OUT/$c; done
+python benchmarks/weak_yes_no_seeds.py all 4 8 $OUT
+"""

@@ -3,8 +3,8 @@
     python3 benchmarks/profile_log.py progress-task0.full.log [--all]
     python -m benchmarks.profile_log fit.log --row [--model MODEL]
 
-It reads the ``timing:`` lines (sv_pgs/phase_timer.py), the ``resources:`` line of each minute (launcher/workspace/
-sample_resources.py) and the lines that say where a silent driver is (sv_pgs/progress.py), and prints, in offsets from the
+It reads the ``timing:`` lines and those that say where a silent driver is (sv_pgs/progress.py), and the ``resources:`` line of each
+minute (launcher/workspace/sample_resources.py), and prints, in offsets from the
 log's start:
 1. each phase's start and seconds, its GPU use (median, 95th percentile), CPU share, transfer rates and peak memory;
 2. the phases that repeat: count, total, median, 95th percentile and largest seconds (--all lists each one under 1);

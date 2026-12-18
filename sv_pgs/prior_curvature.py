@@ -17,8 +17,7 @@ from sv_pgs.fit_journal import named, tell
 from sv_pgs.host_kernels import _block_side, _launch_blas, row_kernel, workers_for
 from sv_pgs.shared_arrays import shared
 from sv_pgs.memory_broker import _CUPY_ALLOCATION_ALIGNMENT, HOST_PIECE_BYTES, current_broker, device_pool, grantable, to_host
-from sv_pgs.phase_timer import part
-from sv_pgs.progress import log
+from sv_pgs.progress import log, part
 from sv_pgs.scale_mixture import _EPSILON, ScaleMixturePrior, _Anchor, _density_and_scale, class_log_density, log_scale
 from sv_pgs.tilted_laws import (
     _DEVICE, _RECORD_PARTS, _ROWS_TOGETHER, _STEP_CACHE, Cavity, _class_terms, _condensed, _data_objective,

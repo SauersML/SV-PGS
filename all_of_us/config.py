@@ -14,7 +14,8 @@ from all_of_us import measurement_model
 from all_of_us.cohort import CALLED_SOURCE, LONG_READ_SOURCE
 from all_of_us.phenotypes import DiseaseDefinition, disease_of, trait_named, workspace_client
 from sv_pgs import artifact, fit_model
-from sv_pgs.dosage_store import Codec, chromosome_number
+from sv_pgs.code_arrays import Codec
+from sv_pgs.dosage_store import chromosome_number
 
 ARMS = ("snv_indel", "with_sv")
 """The study's two arms, fitted on the same people, folds and seeds, so that their held-out predictions are paired: ``snv_indel``

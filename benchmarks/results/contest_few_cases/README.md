@@ -1,5 +1,8 @@
 # With few cases or weak power, is SV-PGS as accurate as the best other method?
 
+**Answer.** Not so far, on the first three of twelve seeds: `1c515e1e` is surely ahead of the best other method in none of 22 kinds of trait, surely behind in two (both to ridge regression) and lower on average in 16. It gives
+no score in 4 of the 41 yes/no traits where ridge regression finds something. Later versions fitted to the yes/no traits of these seeds were not surely ahead anywhere either. SV-PGS has not run on the other nine seeds, nor on the final test.
+
 *None of these traits had been drawn when this page was written.*
 
 **What is compared.** SV-PGS with ridge regression, logistic ridge regression, LDpred2, BayesR, MegaPRS and bigstatsr's lasso on 22 kinds of traits:

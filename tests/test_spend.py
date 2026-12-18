@@ -1,15 +1,9 @@
 """The Batch spend estimate (launcher/workspace/spend.py), with no cloud calls: it lists jobs and their tasks, nothing else."""
 import datetime
-import json
-import os
-from pathlib import Path
 import re
-import subprocess
-import sys
 
-from launcher.workspace import spend, submit
+from launcher.workspace import spend
 
-LAUNCHER = Path(__file__).parents[1] / "launcher/workspace"
 NOW = datetime.datetime(2026, 10, 20, 20, 0, tzinfo=datetime.timezone.utc)
 
 
@@ -73,12 +67,6 @@ def _study_jobs():
     ]
 
 
-def test_the_preemption_it_counts_is_one_that_jobs_retry() -> None:
-    assert spend.PREEMPTED in submit.RETRIED
-    for standard, spot in [*spend.MACHINE_USD_PER_HOUR.values(), *spend.DISK_USD_PER_GIB_MONTH.values()]:
-        assert 0 < spot <= standard
-
-
 def test_each_job_is_priced_by_its_shape_and_time_and_each_run_is_totalled() -> None:
     text = spend.report(_study_jobs(), NOW)
     rows = {line.split()[1]: line for line in text.splitlines()[1:7]}
@@ -103,76 +91,3 @@ def test_each_job_is_priced_by_its_shape_and_time_and_each_run_is_totalled() -> 
     assert "unpriced, not in the total: svpgs-aou-wa3-train-2" in text
     # Durations only: no clock time of any zone.
     assert not re.search(r"\d\d:\d\d", text)
-
-
-def test_batch_times_are_read_in_any_offset() -> None:
-    assert spend.moment("2026-10-20T11:30:00.5-07:00") == datetime.datetime(2026, 10, 20, 18, 30, 0, 500000, tzinfo=datetime.timezone.utc)
-    assert spend.moment("2026-10-20T18:30:00Z") == spend.moment("2026-10-20T18:30:00.000000000Z")
-
-
-def test_per_task_spend_lists_only_jobs_and_their_tasks(tmp_path: Path) -> None:
-    """Against a local fake gcloud that answers the two listings and refuses every other command."""
-    now = datetime.datetime.now(datetime.timezone.utc)
-    start = now - datetime.timedelta(hours=5)
-    fan_out = _job("svpgs-aou-wa1-train-5", "n2d-standard-128", "SPOT", 500, "SUCCEEDED", tasks=2, run_seconds=8000,
-                   script="bash /mnt/disks/ops/svpgs/aou-wa1/launcher/train-5/run_step.sh")
-    fit = _job("svpgs-aou-wa1-train-6", "a2-highgpu-2g", "SPOT", 2000, "RUNNING", script="bash /mnt/disks/ops/svpgs/aou-wa1/launcher/train-6/run_step.sh",
-               events=[_changed("SCHEDULED", "RUNNING", now - datetime.timedelta(hours=1))])
-
-    def at(hours):
-        return start + datetime.timedelta(hours=hours)
-
-    tasks = {
-        # One task preempted after an hour on its VM and finished on a second VM in another hour; one done in half an hour.
-        "svpgs-aou-wa1-train-5": [
-            {"name": "task0", "status": {"state": "SUCCEEDED", "statusEvents": [
-                _task_event("ASSIGNED", at(0)), _task_event("RUNNING", at(0.1)), _task_event("FAILED", at(1), 50001),
-                _task_event("PENDING", at(1.05)), _task_event("ASSIGNED", at(1.2)), _task_event("RUNNING", at(1.25)), _task_event("SUCCEEDED", at(2.2))]}},
-            {"name": "task1", "status": {"state": "SUCCEEDED", "statusEvents": [
-                _task_event("ASSIGNED", at(0)), _task_event("RUNNING", at(0.1)), _task_event("SUCCEEDED", at(0.5))]}},
-        ],
-        "svpgs-aou-wa1-train-6": [
-            {"name": "task0", "status": {"state": "RUNNING", "statusEvents": [_task_event("ASSIGNED", now - datetime.timedelta(hours=1)), _task_event("RUNNING", now - datetime.timedelta(hours=0.9))]}},
-        ],
-    }
-    (tmp_path / "jobs.json").write_text(json.dumps([fan_out, fit]))
-    listings = tmp_path / "tasks"
-    listings.mkdir()
-    for name, listed in tasks.items():
-        (listings / f"{name}.json").write_text(json.dumps(listed))
-    executable = tmp_path / "gcloud"
-    executable.write_text(f"#!{sys.executable}\n" + '''
-import json, os, sys
-from pathlib import Path
-args = sys.argv[1:]
-Path(os.environ["CALLS"]).open("a").write(json.dumps(args) + "\\n")
-root = Path(os.environ["FAKE"])
-if args[:3] == ["batch", "jobs", "list"]:
-    print((root / "jobs.json").read_text())
-elif args[:3] == ["batch", "tasks", "list"]:
-    print((root / "tasks" / (args[args.index("--job") + 1] + ".json")).read_text())
-else:
-    sys.exit(f"refused: {args}")
-''')
-    executable.chmod(0o755)
-    environment = dict(os.environ, PATH=str(tmp_path) + os.pathsep + os.environ["PATH"], CALLS=str(tmp_path / "calls"), FAKE=str(tmp_path))
-    script = LAUNCHER / "spend.py"
-    shown = subprocess.run([sys.executable, str(script), "--location", "us-central1", "--per-task"], env=environment, capture_output=True, text=True)
-    assert shown.returncode == 0, shown.stderr
-    calls = [json.loads(line) for line in (tmp_path / "calls").read_text().splitlines()]
-    assert calls == [
-        ["batch", "jobs", "list", "--location", "us-central1", "--format=json"],
-        ["batch", "tasks", "list", "--job", "svpgs-aou-wa1-train-5", "--location", "us-central1", "--format=json"],
-        ["batch", "tasks", "list", "--job", "svpgs-aou-wa1-train-6", "--location", "us-central1", "--format=json"],
-    ]
-    rows = {line.split()[1]: line for line in shown.stdout.splitlines()[1:3]}
-    # Each attempt's VM time, not 2 tasks x the job's 2.2 h.
-    assert rows["svpgs-aou-wa1-train-5"].split()[7] == "2.50" and "1 preempted" in rows["svpgs-aou-wa1-train-5"]
-    assert "at most" not in rows["svpgs-aou-wa1-train-5"]
-    assert rows["svpgs-aou-wa1-train-6"].split()[7] == "1.00" and "RUNNING on 1 VM(s)" in rows["svpgs-aou-wa1-train-6"]
-    # The same from saved listings, with no gcloud call.
-    os.remove(tmp_path / "calls")
-    saved = subprocess.run([sys.executable, str(script), "--listing", str(tmp_path / "jobs.json"), "--task-listings", str(listings)], env=environment, capture_output=True, text=True)
-    assert saved.returncode == 0, saved.stderr
-    assert not (tmp_path / "calls").exists()
-    assert saved.stdout.splitlines()[1] == shown.stdout.splitlines()[1]

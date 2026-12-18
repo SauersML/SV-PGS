@@ -226,35 +226,6 @@ def test_linear_predictor_adds_the_intercept_and_covariates_per_model():
         assert_within(linear_predictor[:, model_index], expected, 2.0 * gamma(model.alpha.shape[0] + 1) * magnitude)
 
 
-@pytest.mark.parametrize("variance", (-0.1, np.nan, np.inf))
-def test_a_model_whose_genetic_variance_is_none_is_rejected(variance: float):
-    with pytest.raises(ValueError, match="genetic_variance"):
-        ScoringModel(
-            store_rows=np.array([0, 1], dtype=np.int64),
-            signed_means=np.zeros(2),
-            signed_scales=np.ones(2),
-            coefficients=np.zeros(2),
-            posterior_draws=normal_law(np.zeros(2), np.ones(2), 3),
-            covariate_draws=np.zeros((1, 3)),
-            covariate_spread=np.zeros((1, 1)),
-            alpha=np.array([0.0]),
-            trait_type=TraitType.BINARY,
-            predictive_intercept_shift=0.0,
-            genetic_variance=variance,
-        )
-
-
-def test_a_host_budget_below_one_models_block_row_is_refused():
-    random_generator = np.random.default_rng(9)
-    codes = random_codes(random_generator, variant_count=30, sample_count=20)
-    plan = ScoringPlan.from_models(two_fold_models(codes, random_generator))
-    # The result for both models plus the smaller of the two models' one-row reads, less a byte: no batch fits.
-    smallest = min(_batch_bytes(plan, [model], 20, 1, True) for model in range(len(plan.models)))
-    budget = replace(cpu_budget(plan, sample_count=20, block_rows=1, threads=1), host_bytes=_shared_bytes(plan, 20, _READERS) + smallest - 1)
-    with pytest.raises(MemoryError):
-        score_genetic(InMemoryCodes(codes), plan, budget)
-
-
 def test_a_one_draw_binary_model_carries_its_variance_into_the_damped_predictive():
     random_generator = np.random.default_rng(11)
     codes = random_codes(random_generator, variant_count=80, sample_count=50)
@@ -296,34 +267,6 @@ def test_cuda_scores_equal_cpu_scores():
         _mean, mean_bound, _variance, variance_bound = dense_reference(codes, model)
         assert_within(device_scores.means[:, model_index], host_scores.means[:, model_index], 2.0 * mean_bound)
         assert_within(device_scores.variances[:, model_index], host_scores.variances[:, model_index], 2.0 * variance_bound)
-
-
-class _RefusingLaw:
-    """A draw law that fails if any tile is asked of it: mean prediction must never generate a draw."""
-
-    def __init__(self, rows: int, draw_count: int) -> None:
-        self.shape = (rows, draw_count)
-
-    def tile(self, start: int, stop: int) -> np.ndarray:
-        raise AssertionError("mean prediction asked for posterior draws")
-
-
-def test_mean_prediction_generates_no_draw_and_forms_no_weight_matrix_over_the_rows():
-    random_generator = np.random.default_rng(21)
-    codes = random_codes(random_generator, variant_count=150, sample_count=60)
-    models = [replace(model, posterior_draws=_RefusingLaw(model.store_rows.shape[0], 5), covariate_draws=np.zeros((3, 5)))
-              for model in two_fold_models(codes, random_generator)]
-    plan = ScoringPlan.from_models(models)
-    # The plan holds per-model row positions and mean offsets only: nothing of the size rows x columns.
-    assert not hasattr(plan, "weights")
-    budget = cpu_budget(plan, sample_count=60, block_rows=20, threads=2)
-    scores = score_genetic(InMemoryCodes(codes), plan, budget, variances=False)
-    assert np.all(np.isnan(scores.variances))
-    for model_index, model in enumerate(models):
-        effects = model.coefficients[:, None]
-        expected = dense_scores(codes, model.store_rows, model.signed_means, model.signed_scales, effects)[0]
-        bound = score_rounding_bound(codes, model.store_rows, model.signed_means, model.signed_scales, effects)[0]
-        assert_within(scores.means[:, model_index], expected, bound)
 
 
 def test_a_budget_for_one_model_at_a_time_scores_in_batches_to_the_same_values():

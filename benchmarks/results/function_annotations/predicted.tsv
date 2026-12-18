@@ -8,13 +8,3 @@ share	0.05	all	10000	all	r2	exact, true size alone - exact, one for all	0.06	f52
 share	0.05	all	10000	all	r2	exact, size alone from annotations - exact, one for all	0.05	f5243ea7	0.02	0.08
 share	0.05	all	10000	all	r2	exact, true size in classes - exact, averages	0.036	ee1f0360	0.018	0.047
 share	0.05	all	10000	all	r2	exact, size in classes from annotations - exact, averages	0.028	ee1f0360	0.012	0.037
-share	0.05	all	10000	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0.02	dd9e21c6	0.0	0.05
-share	0.05	all	10000	all	r2	every weight tried, useless - every weight tried, none	-0.0005	dd9e21c6	-0.001	0.0002
-share, 200 cases	0.05	all	10000	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0.0	dd9e21c6	-0.02	0.03
-share, 1000 cases	0.05	all	10000	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0.01	dd9e21c6	-0.01	0.04
-share, 5000 cases	0.05	all	10000	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0.02	dd9e21c6	0.0	0.05
-share	0.05	all	10000	all	r2 per r2_base	every weight tried, three annotations - every weight tried, none	0.015	dd9e21c6	0.0	0.04
-share	0.05	all	10000	all	r2 per r2_base	every weight tried, class of SVs - every weight tried, none	0.04	dd9e21c6	0.0	0.12
-share	0.05	all	10000	all	r2 per r2_base	every weight tried, three annotations and class of SVs - every weight tried, three annotations	0.03	dd9e21c6	0.0	0.1
-share	0.05	all	10000	all	r2 per r2_base	density by length, none - main, none	0.025	0f792f8b	-0.005	0.08
-share	0.05	all	10000	all	r2 per r2_base	density by length, three annotations - main, three annotations	0.02	0f792f8b	-0.005	0.07

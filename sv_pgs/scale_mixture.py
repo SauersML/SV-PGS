@@ -41,7 +41,7 @@ with no point mass at zero.
   variance v = u e^t in the kernel, so a density with its mass below the floor
   is a near-zero effect, never a point mass at zero.
 - o_j is the unit offset, log Var(D_j) of the stored column D_j, a calibrated
-  conditional mean of its genotype (``imputation_reliability``), with
+  conditional mean of its genotype (``annotation_design.standardized_terms``), with
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
   To it a fit adds two numbers, each learned before anything else of the
@@ -479,7 +479,7 @@ def initial_hyperparameters(prior: ScaleMixturePrior, mean_variance: float | Non
     where V rises; a unit weight was an arbitrary start, deep in the near-collapse regime on real genes).
 
     It is centred on the lattice unless ``mean_variance`` is given: the start's mean of e^t over the lattice, so that
-    every prior variance E[beta_j^2] starts at mean_variance u_j (``moment_start``). The centre then moves along the
+    every prior variance E[beta_j^2] starts at mean_variance u_j (``trait_data.moment_start``). The centre then moves along the
     lattice until the lattice mean equals it (the mean rises with the centre), or stops at the lattice's end nearer a
     target beyond its reach. The start only moves the fit's first iterate, never its certified answer.
     """
@@ -530,56 +530,6 @@ def _log_normalized(log_weights: F64Array, axis: int) -> F64Array:
     reads that as curvature of either sign."""
     log_weights = log_weights - np.max(log_weights, axis=axis, keepdims=True)
     return log_weights - np.log(np.sum(np.exp(log_weights), axis=axis, keepdims=True))
-
-
-@dataclass(frozen=True)
-class MomentStart:
-    """Where EB starts on a trait: its phenotypic variance split into genetic and noise parts.
-
-    ``heritability`` is the share of y's residual variance (after the covariates) the start gives the genotypes,
-    ``genetic_variance`` and ``noise`` its two parts per sample, and ``mean_variance`` the start's mean of e^t, so
-    that every E[beta_j^2] starts at mean_variance u_j (``initial_hyperparameters``); ``resolution`` is the moment
-    estimate's standard error under no signal.
-    """
-
-    heritability: float
-    genetic_variance: float
-    noise: float
-    mean_variance: float
-    resolution: float
-
-
-def moment_start(
-    *, target_square: float, residual_dimension: float, score_square: float, gram_trace: float, weighted_diagonal: float, weighted_square: float, gram_square: float
-) -> MomentStart:
-    """The EB start from Haseman-Elston moments: the genetic variance can never exceed the phenotypic.
-
-    With y (after the covariates, in r = n - k dimensions) = X beta + e, beta_j independent with variance c u_j and
-    e ~ N(0, sigma^2 I), and G = X'X, the two moments are exact for a fixed design:
-        E[y'y]       = sigma^2 r      + c sum_j u_j G_jj           (``target_square``, ``weighted_diagonal``)
-        E[||X'y||^2] = sigma^2 tr G   + c sum_j u_j ||G e_j||^2    (``score_square``, ``gram_trace``, ``weighted_square``).
-    The first is held exactly, V_y = y'y / r = sigma^2 + c sum_j u_j G_jj / r, so the split always satisfies the
-    variance bound; the second then gives the heritability h^2 = c sum_j u_j G_jj / y'y. Under no signal ||X'y||^2
-    has variance 2 sigma^4 ||G||_F^2 (``gram_square``), which makes h^2's standard error the resolution s: the start
-    stays inside [s, 1 - s], at one resolution from either end the data cannot tell apart from it. Where the moments
-    cannot place h^2 at all (s >= 1/2, or no curvature between the two moments), it is 1/2: the minimax point of the
-    feasible interval [0, 1], the start whose largest distance to any heritability the data allow is least.
-    """
-    total = target_square / residual_dimension
-    denominator = target_square * weighted_square / weighted_diagonal - total * gram_trace
-    if denominator > 0.0:
-        resolution = float(np.sqrt(2.0 * gram_square) * total / denominator)
-        estimate = (score_square - total * gram_trace) / denominator
-    else:
-        resolution, estimate = np.inf, 0.5
-    heritability = 0.5 if resolution >= 0.5 else float(np.clip(estimate, resolution, 1.0 - resolution))
-    return MomentStart(
-        heritability=heritability,
-        genetic_variance=heritability * total,
-        noise=(1.0 - heritability) * total,
-        mean_variance=heritability * target_square / weighted_diagonal,
-        resolution=resolution,
-    )
 
 
 def _density_and_scale(prior: ScaleMixturePrior, coefficients: F64Array) -> tuple[F64Array, F64Array]:

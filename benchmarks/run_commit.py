@@ -19,7 +19,7 @@ import numpy as np
 def store(cohort: Path, work: Path) -> None:
     from sv_pgs.config import VariantClass
     from sv_pgs.copy_number import allele_count_decode
-    from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, code_sums, write_dosage_store
+    from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, write_dosage_store
     from sv_pgs.store_converter import overlap_group_first
 
     codes, records = np.load(cohort / "codes.npy", mmap_mode="r"), dict(np.load(cohort / "records.npz"))
@@ -31,7 +31,7 @@ def store(cohort: Path, work: Path) -> None:
     }
     legend = np.array([VARIANT_CLASSES.index(classes[str(name)]) for name in records["class_names"]], dtype=np.uint8)
     blocks = [slice(start, min(start + 4096, count)) for start in range(0, count, 4096)]
-    sums = [code_sums(np.asarray(codes[block])) for block in blocks]
+    sums = [(np.sum(codes[block], axis=1, dtype=np.int64), np.einsum("ij,ij->i", codes[block], codes[block], dtype=np.int64)) for block in blocks]
     groups = np.zeros(count, dtype=np.int64)
     for chromosome in np.unique(records["chromosome"]):
         rows = np.flatnonzero(records["chromosome"] == chromosome)
@@ -78,7 +78,7 @@ def whole(cohort: Path, work: Path, count: str, cap: str, orders: str, *names: s
         widest = stage2_wiring._block_cap
         stage2_wiring._block_cap = lambda *given: min(int(cap), widest(*given))
     else:
-        from sv_pgs.product_statistics import BLOCK_RECORDS
+        from sv_pgs.store_block_source import BLOCK_RECORDS
 
         if int(cap) != BLOCK_RECORDS:
             sys.exit(f"the blocks of this commit have {BLOCK_RECORDS} records, and a cap of {cap} changes nothing")

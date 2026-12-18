@@ -16,7 +16,7 @@ block:
   popped imputed DS (FORMAT gate G4, background removed), as a plain imputation tool's DS (G4
   where the file writes GP), or as hard calls (the long-read panel members' half), and encoded;
   then a half's batches side by side in batch order, no-calls filled with what the measured people
-  of the whole store say of the ancestry group (``group_means``), written as the half's shards.
+  of the whole store say of the ancestry group (``drawn_means``), written as the half's shards.
 - ``write_store_manifest``: the MANIFEST with each half's measurement and the gate results.
 
 Everything here is AoU panel-derived site structure or genotype-derived data once applied
@@ -36,29 +36,26 @@ from cyvcf2 import VCF
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray, U8Array
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE, Codec, write_column
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
-    DEFAULT_INNER_CHUNK_ROWS,
-    MAXIMUM_CODE,
     MAXIMUM_DOSAGE_MILLI,
-    MISSING_CODE,
-    Codec,
     HalfSamples,
     encode_dosage_milli,
     statistic_column_directory,
-    write_column,
     write_half_codes,
     write_half_samples,
     write_manifest,
 )
-from sv_pgs.group_means import drawn_means
 from sv_pgs.variant_typing import trimmed_allele_cores
 
 # GLIMPSE2 --err-imp of the aou2 imputation.
 IMPUTATION_ERROR_RATE = 1e-3
 # pop keeps at most this many of a bubble's paths per haplotype (max_alleles).
+# pop-glimpse2 max_alleles of the aou2_50k imputation run.
 MAXIMUM_KEPT_PATHS = 10
+# uint32 maximum as the no-locus sentinel.
 NO_LOCUS = np.uint32(0xFFFFFFFF)
 # GP is written to 3 decimals, so its thousandths sum to 1000 within one unit of rounding.
 GENOTYPE_PROBABILITY_SUM_SLACK_MILLI = 1
@@ -109,6 +106,7 @@ def background_milli(kept_paths: NDArray, carrying_paths: NDArray) -> I64Array:
         raise ValueError(f"carrying paths must lie in [0, kept paths] and kept paths in [0, {MAXIMUM_KEPT_PATHS}].")
     odds = IMPUTATION_ERROR_RATE / (1.0 - IMPUTATION_ERROR_RATE)
     background = carrying * odds / (1.0 + kept * odds)
+    # Milli units of a diploid dosage.
     return np.floor(np.column_stack([1000.0 * background, 2000.0 * background]) + 0.5).astype(np.int64)
 
 
@@ -456,6 +454,7 @@ def _round_dosages(dosage, milli):
     """DS [samples, 1] in thousandths into ``milli``; how many samples have none, and how many one outside [0, 2]."""
     missing = outside = 0
     for sample in range(milli.shape[0]):
+        # Milli units of a diploid dosage.
         value = np.rint(np.float64(dosage[sample, 0]) * 1000.0)
         if not np.isfinite(value):
             missing += 1
@@ -473,6 +472,7 @@ def _probability_gaps(milli, probabilities):
     sum_gap = dosage_gap = 0.0
     two_decimals = True
     for sample in range(milli.shape[0]):
+        # 1000: milli units of a diploid dosage.
         reference = np.rint(np.float64(probabilities[sample, 0]) * 1000.0)
         single = np.rint(np.float64(probabilities[sample, 1]) * 1000.0)
         double = np.rint(np.float64(probabilities[sample, 2]) * 1000.0)
@@ -505,6 +505,7 @@ def _gated_dosage_milli(record: Any, path: Path, row: int, slacks: Callable[[boo
     milli = _dosage_milli(record, path, row)
     probabilities = record.format("GP")
     _gate(probabilities is not None, path, row, "GP missing")
+    # Genotype probabilities of a diploid sample at a biallelic record.
     _gate(probabilities.shape[1] == 3, path, row, "GP needs 3 values a sample")
     sum_gap, dosage_gap, two_decimals = _probability_gaps(milli, probabilities)
     _gate(not np.isnan(sum_gap), path, row, "a GP is missing")
@@ -706,6 +707,28 @@ def decode_called_batch(
     stays MISSING_CODE until ``assemble_half``.
     """
     return _decode_records(vcf_path, expected, sample_groups, group_count, codes_path, _called_dosage_milli, None)
+
+
+def drawn_means(sums: NDArray, counts: NDArray, variance: F64Array) -> F64Array:
+    """What to expect of a person nobody measured, from the people measured in their ancestry group and in the others: each group's
+    mean [records, groups] from its ``sums`` over ``counts`` people, drawn towards the groups' common mean.
+
+    The mean of n people keeps the weight n r / (n r + 1). ``variance`` [records] is that of a person's value about the common mean,
+    and r the groups' own beside it, such that the means depart from the common one as much as both say (Paule and Mandel 1982)."""
+    counts = np.asarray(counts, dtype=np.float64)
+    means = sums / np.maximum(counts, 1.0)
+    due = (np.count_nonzero(counts, axis=1, keepdims=True) - 1) * variance[:, None]
+    ratio, weight = np.zeros_like(due), np.zeros_like(means)
+    while True:
+        known = counts / (counts * ratio + 1.0)
+        common = (known * means).sum(axis=1, keepdims=True) / known.sum(axis=1, keepdims=True)
+        squares = known * (means - common) ** 2
+        excess, slope = np.maximum(squares.sum(axis=1, keepdims=True) - due, 0.0), (known * squares).sum(axis=1, keepdims=True)
+        # Newton's steps on a convex falling function come up to its root from below, and square the error once they are near.
+        ratio += np.divide(excess, slope, out=np.zeros_like(slope), where=slope > 0.0)
+        before, weight = weight, counts * ratio / (counts * ratio + 1.0)
+        if np.all(weight - before <= np.sqrt(np.finfo(np.float64).eps)):
+            return common + weight * (means - common)
 
 
 def no_call_fill(group_sums: I64Array, group_counts: I64Array) -> NDArray:

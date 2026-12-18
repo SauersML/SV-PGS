@@ -15,8 +15,8 @@ from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw, nodes_of
 from sv_pgs.fit_model import fit
 from sv_pgs.learned_fit import GivenLaw
-from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.stage2_wiring import _dosage_variance, _law_columns, _LawRecords
+from sv_pgs.store_block_source import compute_product_statistics
 from tests.budgets import cpu_budget
 from tests.stores import all_codes, trait_request, trait_store
 from tests.test_stage2_wiring import _fit
@@ -98,7 +98,7 @@ def test_a_law_s_variance_per_allele_goes_by_the_trait_s_own_people_whatever_the
     )
     members, units = np.asarray(group.active_rows), store.variant_table.codes_per_unit
     none = np.zeros(members.size)
-    law = LawColumns.of(_dosage_variance(group, units), none, none.astype(bool), np.full(members.size, np.nan), {}, {})
+    law = LawColumns.of(_dosage_variance(group, units), none, none.astype(bool), np.full(members.size, np.nan), {}, {}, {})
     records = _LawRecords.of(its_own, members, units, law)
     assert rarest in members and rarest not in members[records.places] and records.scale[np.searchsorted(members, rarest)] == 0.0
     varies = codes[members[records.places]][:, own]
@@ -136,4 +136,5 @@ def test_a_long_deletion_is_structural_whether_or_not_the_store_states_its_lengt
     law = _law_columns(SimpleNamespace(variant_table=table), group, np.zeros(4), True)
     step, length = (law.others[:, law.names.index(name) - 1] for name in ("SV", "SV length"))
     np.testing.assert_allclose(step - step[0], [0.0, 1.0, 0.0, 1.0], atol=1e-12)
+    np.testing.assert_allclose(law.others[:, law.names.index("indel") - 1], [-0.25, -0.25, 0.75, -0.25], atol=1e-12)
     assert length[1] - length[3] == pytest.approx(np.log(999.0 / 300.0) / law.spreads[law.names.index("SV length")])

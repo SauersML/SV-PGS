@@ -28,22 +28,28 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.host_kernels import WIDEST, _growths, _logarithms
 from sv_pgs.piece_sweeps import _exponentials, _largest
-from sv_pgs.single_precision import WIDEST, _growths, _logarithms
 
+# A node of .2 standard errors: over 48 laws and 10 records with few cases the likelihood as a parabola across it was off by at most .005 nats.
 NARROW = 0.2**2
 """The variance of a node, in squared units, up to which the likelihood is a parabola across it."""
 
+# Even points one deviation apart sum a normal density to 1e-8; .3 of the size leaves room for the likelihood beside it, and .15 around zero lies below the
+# narrowest wide node.
 _CLOSE, _INNER = 0.3, 0.5
 """How far a point is from the next: ``_CLOSE`` of its size, or of ``_INNER`` around zero, and one unit at most. A sum over a normal density at even points one of its deviations apart is right to 1e-8, and a
 likelihood has no peak narrower than a unit."""
 
+# A normal law has 6e-7 of its mass beyond five deviations; ten standard errors past the best effect a likelihood is e^-50 of its peak, or flat.
 DEVIATIONS, BEYOND = 5.0, 10.0
 """The points go out to so many deviations of the widest node, and further where the likelihood pulls an effect out (``_end``). ``BEYOND`` so many units past the best effect of any record no likelihood has a peak, and they are further apart again."""
 
+# Steps of a fourth-order rule between two points: their error is far below what the sums over the points are off by.
 _PARTS = 8
 """The steps of Runge and Kutta's fourth order from one point to the next."""
 
+# The curve differs from the one at the bound by less than 1e-4 of itself within 30 standard errors, and a smaller c would lose digits of single precision.
 _FLATTEST, _RAREST = 1e-3, 1e-6
 """The least c, per standard error, and the least q. Below them K is what it is at them to single precision."""
 
@@ -146,6 +152,7 @@ class Asked(NamedTuple):
     @classmethod
     def about(cls, reference: Reference, covariates: F64Array) -> Asked:
         weights, spread = reference.weights, reference.chance * (1.0 - reference.chance)
+        # The fourth derivative of log(1 + e^x) is p (1 - p) (1 - 6 p (1 - p)).
         curved = np.column_stack([weights, weights * (1.0 - 2.0 * reference.chance), weights * (1.0 - 6.0 * spread)])
         linear = np.column_stack([curved, reference.pull, weights[:, None] * covariates])
         return cls(linear, linear.sum(axis=0), curved, reference.factor)
@@ -156,6 +163,7 @@ def terms_of(codes: Any, asked: Asked) -> Terms:
     divided by a standard error."""
     linear, whole, curved, factor = asked
     first, shift = codes.back_powers(linear, 1), codes.shift
+    # The third and fourth power of the codes, for the third and fourth derivative.
     powers = np.stack([np.broadcast_to(whole[:3], (first.shape[0], 3)), first[:, :3], *(codes.back_powers(curved, power) for power in (2, 3, 4))])
     products = (first[:, 3:] + shift[:, None] * whole[3:]) / codes.scales[:, None]
     plain = (powers[2, :, 0] + shift * (2.0 * powers[1, :, 0] + shift * whole[0])) / np.square(codes.scales)
@@ -258,6 +266,7 @@ def _points(reach, end):
             second = _apart(at + 0.5 * first / _PARTS, reach)
             third = _apart(at + 0.5 * second / _PARTS, reach)
             fourth = _apart(at + third / _PARTS, reach)
+            # The weights of the classical Runge-Kutta rule.
             at += (first + 2.0 * second + 2.0 * third + fourth) / (6.0 * _PARTS)
         if count == far.shape[0]:
             longer = np.empty(2 * count)

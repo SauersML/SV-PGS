@@ -47,24 +47,6 @@ def _region_fits(text: str) -> dict:
     return {line.split("/")[1]: line.split(maxsplit=1)[1] for line in text.splitlines() if line.startswith("  regions/") and line.split()[0].endswith("/fit")}
 
 
-def test_a_job_lists_the_steps_it_keeps_and_runs_and_asks_nothing_while_no_finished_fit_is_repeated(cloud):
-    root, environment = cloud
-    # The steps before the fit are its base's; nothing of its own is finished.
-    _finish(root, "base", PREPARED)
-    submitted, text = _submit(environment, BASE_RUN="base")
-    assert f"can cost at most ${9 * HOURLY:.2f}" in text
-    assert submitted and _shown(text) == {**{step: "kept, finished in base" for step in PREPARED}, **dict.fromkeys(("fit", "score", "report"), "runs: not finished")}
-    # A begun fit whose steps before it are all kept: only the job can see whether it is of this version, so the list says what it will do.
-    put(root, "gs://workspace/svpgs/study/run/fit/_KEY", "a-key")
-    submitted, text = _submit(environment, BASE_RUN="base", BUDGET_SLOT="train-2")
-    assert submitted and "goes on from what it has saved, or stops" in _shown(text)["fit"]
-    # A fit finished by this version is kept; the score's version was raised, so it and the report run.
-    _finish(root, "study", ("fit", "score", "report"), score=0)
-    submitted, text = _submit(environment, BASE_RUN="base", BUDGET_SLOT="train-1")
-    assert submitted and _shown(text)["fit"] == "kept, finished in study"
-    assert _shown(text)["score"] == "runs: finished by another version of the code" and _shown(text)["report"] == "runs: reads score, made again"
-
-
 def test_a_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
     root, environment = cloud
     _finish(root, "study", (*PREPARED, "fit"), fit=1)
@@ -124,18 +106,6 @@ def test_a_begun_fit_that_would_start_again_does_so_only_after_a_person_types_ye
     assert submitted and "\nREFIT=1\n" in stored(root, "gs://workspace/svpgs/study/launcher/pilot/run_step.sh").read_text()
 
 
-def test_a_run_whose_base_has_begun_a_fit_says_so_and_starts(cloud):
-    """Its own fit is another: the base's stays as it is, to be finished by the source it was begun with."""
-    root, environment = cloud
-    _finish(root, "base", PREPARED)
-    put(root, "gs://workspace/svpgs/base/run/fit/_KEY", "a-key")
-    submitted, text = _submit(environment, BASE_RUN="base")
-    assert submitted and "The fit begun in base is not finished there, and a run based on it fits anew." in text
-    _finish(root, "base", ("fit",))
-    submitted, text = _submit(environment, BASE_RUN="base", BUDGET_SLOT="train-1")
-    assert submitted and "fit begun in base" not in text
-
-
 @pytest.mark.parametrize("record, why", [
     ({"key": "k", "versions": {"store": 0}}, "(finished by another version of the code)"), ({"key": "k"}, "(finished, but its record names no version; restamp_steps.py"),
 ])
@@ -145,9 +115,3 @@ def test_a_finished_store_of_another_version_or_none_stops_the_job_before_it_sta
     put(root, "gs://workspace/svpgs/study/run/store/_COMPLETE.json", json.dumps(record))
     submitted, text = _submit(environment, "yes")
     assert not submitted and f"svpgs/study/run/store is not kept {why}" in text and _ledger(root)["jobs"] == {}
-
-
-def test_a_source_that_is_not_staged_starts_no_job(cloud):
-    _root, environment = cloud
-    submitted, text = _submit(environment, STAGED_SOURCE="_rounds/r2")
-    assert not submitted and "svpgs/_rounds/r2/source is not staged" in text

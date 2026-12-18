@@ -1,5 +1,5 @@
 // Gibbs sampling of all effects, for many traits and several chains of each at once: every record's effect is drawn given all others. It is the sampler of
-// piece_chains.py on a card.
+// visits.py on a card.
 //
 // A column is a chain of the trait that ``owner`` names. ``draw`` walks through a piece's records in order, one at a time: the products x'r are exact when it
 // begins, and each step is passed on to the later records by the records' correlation without what the covariates explain, times the trait's exact x'Wx. A measured trait

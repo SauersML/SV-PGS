@@ -1,0 +1,64 @@
+# Nobody has run these steps again yet.
+# The expectations, the 670 fits and the verdicts.
+data = "made-up traits on public 1000 Genomes haplotypes"
+cores = 8
+memory_gb = 5  # of a fit
+hours = 21     # 20 of them for the fits, one after another on 4 cores
+
+[[step]]
+commit = "4416905699a0"
+run = """
+python -m benchmarks.prior_study.cohort wide $DATA
+python -m benchmarks.prior_study.traits --cohort $DATA/wide --seeds 18 --heritabilities 0.05 --scenarios sv_10_often
+python -m benchmarks.prior_study.traits --cohort $DATA/wide --seeds 18 --heritabilities 0.2 --scenarios sv_10_often sv_10_often_binary_50 sv_10_often_binary_10 sv_10_often_binary_2
+python -m benchmarks.prior_study.tagging --cohort $DATA/wide --out $OUT/tags
+"""
+
+[[step]]
+commit = "4416905699a0"
+each = {r2 = ["0", "0.5", "0.8", "0.9", "0.95", "0.99", "1"]}
+run = "python -m benchmarks.sv_study_by_trait --cohort $DATA/wide --measurement tagged_{r2} --seeds $(seq 0 13) --workers 8 --out $OUT/tagged_{r2}"
+
+[[step]]
+commit = "4416905699a0"
+each = {people = ["100", "300", "1000", "3000"]}
+run = "python -m benchmarks.sv_study_by_trait --cohort $DATA/wide --trained EUR+AFR_admixed:{people} --seeds $(seq 0 13) --workers 8 --out $OUT/mix_{people}"
+
+[[step]]
+commit = "4416905699a0"
+run = """
+python -m benchmarks.sv_study_by_trait --cohort $DATA/wide --heritability 0.2 --trained all --seeds $(seq 0 17) --workers 8 --out $OUT/cases_measured
+for K in 0.5 0.1 0.02; do
+  python -m benchmarks.sv_study_by_trait --cohort $DATA/wide --heritability 0.2 --cases $K --trained all --seeds $(seq 0 17) --workers 8 --out $OUT/cases_$K
+done
+python -m benchmarks.sv_pays predict --tags $OUT/tagged_* --mixes $OUT/mix_* --cases $OUT/cases_* --commit 4416905699a0 --out $OUT
+"""
+
+[[step]]  # the fits, each on 4 cores
+commit = "b69653a60e98"
+each = {measurement = ["truth", "without_svs", "misread_0.95", "misread_0.8", "misread_0.5", "misread_0.2", "missed_0.8", "missed_0.5"], seed = "0-17"}
+run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm one_density --measurement {measurement} --train 10000 --train-group all --scenarios sv_10_often --heritabilities 0.05 --seeds {seed} --out $OUT/fits"
+
+[[step]]
+commit = "b69653a60e98"
+each = {measurement = ["truth", "without_svs", "tagged_0", "tagged_0.5", "tagged_0.8", "tagged_0.9", "tagged_0.95", "tagged_0.99", "tagged_1"], seed = "0-13"}
+run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm one_density --measurement {measurement} --train 10000 --train-group EUR --scenarios sv_10_often --heritabilities 0.05 --seeds {seed} --out $OUT/fits"
+
+[[step]]
+commit = "b69653a60e98"
+each = {people = ["100", "300", "1000", "3000"], measurement = ["truth", "without_svs"], seed = "0-13"}
+run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm one_density --measurement {measurement} --train 10000 --train-group EUR+AFR_admixed:{people} --scenarios sv_10_often --heritabilities 0.05 --seeds {seed} --out $OUT/fits"
+
+[[step]]
+commit = "a6be28f865e5"
+each = {arm = ["one_density", "oracle"], measurement = ["truth", "without_svs"], scenario = ["sv_10_often", "sv_10_often_binary_50", "sv_10_often_binary_10", "sv_10_often_binary_2"], seed = "0-17"}
+run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm {arm} --measurement {measurement} --train 10000 --train-group all --scenarios {scenario} --heritabilities 0.2 --seeds {seed} --out $OUT/fits"
+
+[[step]]  # verdicts.tsv and summary.tsv, made in the checkout from the new rows
+commit = "4416905699a0"
+run = """
+python -m benchmarks.sv_pays rows --cohort $DATA/wide --results $OUT/fits --tagging $OUT/tags/tagging.npz --out $OUT
+cp $OUT/predicted.tsv $OUT/fits.tsv $OUT/held.tsv benchmarks/results/sv_pays
+python -m benchmarks.summarize sv_pays
+cp benchmarks/results/sv_pays/verdicts.tsv benchmarks/results/sv_pays/summary.tsv $OUT
+"""

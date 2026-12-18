@@ -22,7 +22,7 @@ from functools import cache
 from pathlib import Path
 from typing import Any, Literal
 
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError
 from sv_pgs.progress import log, process_bytes
 
 _CGROUP_V1_UNLIMITED = (2**63 - 1) // os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PAGE_SIZE")
@@ -38,6 +38,7 @@ def _detect_available_host_ram_bytes() -> int:
             if key == "MemAvailable:":
                 if unit != ["kB"]:
                     raise RuntimeError(f"/proc/meminfo reports MemAvailable in {unit}, not kB")
+                # /proc/meminfo reports kB.
                 return int(value) * 1024
     raise RuntimeError("/proc/meminfo has no MemAvailable line (Linux 3.14+ is required)")
 
@@ -172,6 +173,7 @@ def _address_space_headroom_bytes(status_file: Path = Path("/proc/self/status"))
                 key, value, unit = line.split()
                 if unit != "kB":
                     raise RuntimeError(f"{status_file} reports VmSize in {unit}, not kB")
+                # /proc/self/status reports VmSize in kB.
                 return max(int(soft) - int(value) * 1024, 0)
     raise RuntimeError(f"{status_file} has no VmSize line")
 
@@ -195,6 +197,8 @@ def usable_host_bytes() -> int:
     return min(limits)
 
 
+# A third of the 645 MB outside the pool with which three fits side by side ran out of their count on an H100; it decides how many traits go side by side and
+# nothing else.
 LIBRARIES_BYTES = 215_000_000
 """What cuBLAS and cuSOLVER are taken to keep on a card for each thread that calls them, for as long as it lives. Three fits side by side on an H100 had 645 MB
 or more outside CuPy's pool. A product and a factorization in float64 alone took 46 to 50 MB a thread on an A100 (CuPy 13.6, driver 580)."""

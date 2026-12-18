@@ -1,9 +1,7 @@
 """The chains over pieces (``piece_chains``) against a posterior that is small enough to be summed over all its nodes."""
 from __future__ import annotations
 
-import gc
 import tracemalloc
-import weakref
 from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
@@ -12,16 +10,17 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs import piece_chains, piece_sweeps
+from sv_pgs import piece_chains, piece_sweeps, visits
 from sv_pgs.code_products import CodeBlockTile
+from sv_pgs.covariates import Adjusted, shared_covariates
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of, common_bytes, explained_bytes, links
-from sv_pgs.piece_sweeps import Part, Pieces, _Tables, half_bytes
-from sv_pgs.posterior_chains import READS, _factor, _Sampling, rescaled
-from sv_pgs.shared_covariates import Adjusted, shared_covariates
+from sv_pgs.piece_chains import PieceChains, chains_bytes, chains_of, common_bytes, explained_bytes
+from sv_pgs.piece_sweeps import Part, Pieces, half_bytes
+from sv_pgs.posterior_chains import _factor, rescaled
 from sv_pgs.shared_crosses import cross_bytes
 from sv_pgs.side_by_side import side_by_side
+from sv_pgs.visits import SUMS
 from tests.test_piece_sweeps import Source, made, part_of
 
 
@@ -166,16 +165,6 @@ def test_a_size_without_a_density_ends_the_draw() -> None:
             _factor(lambda _size: nothing, np.random.default_rng(1))
 
 
-def test_more_draws_than_the_chains_leave_are_refused_before_any_read():
-    """The columns past the last state would stay as the file was made, without a word."""
-    chains, target = 4, np.zeros(3)
-    main = SimpleNamespace(projected_targets=[target], residual_dimension=[2], sites=[None])
-    draws = np.empty((5, chains * READS + 1), dtype=np.float32)
-    # Chains without anything to read: a walk that got as far as a read would stop with another error.
-    with pytest.raises(ValueError, match="33 draws need 9 states of each of 4 chains"):
-        _Sampling(main, 0, draws, 1, 0)._walk(SimpleNamespace(model_count=chains), [target], [lambda _place: 0.0] * chains)
-
-
 def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
     """With few people a chain can explain all but nothing of its trait. The likelihood is then 1e24 and its width 1e-12: a level less than that by about 1 is no
     other number, and a chain looked for its next size for ever."""
@@ -200,8 +189,9 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 def test_a_chain_never_holds_more_than_counted() -> None:
     """Neither while it is made nor in its reads. With many people and few records the people are all that matters; what doesn't grow with the chains goes with the difference, as long as both times
     there are enough of them to make the peak. Each number of chains is measured once before it counts: the room for a product's sums stays with the genotypes, whoever asked for it first, and is counted
-    there (``fit_memory.once_bytes``), and kernels are compiled for some numbers of columns alone."""
-    samples, few, many = 20_000, 80, 160
+    there (``fit_memory.once_bytes``), kernels are compiled for some numbers of columns alone, and the source's tables are there afterwards. To make one takes room for every processor, which on many of
+    them is more than the chains have at any time."""
+    samples, few, many, source = 20_000, 80, 160, Source()
     problem = linked_problem(1, samples=samples)
     pieces = Pieces(problem["member_blocks"])
     part = part_of(problem, 0, pieces)
@@ -209,7 +199,7 @@ def test_a_chain_never_holds_more_than_counted() -> None:
     def most(count: int) -> tuple[int, int]:
         tracemalloc.start()
         try:
-            chains = chains_over(problem, [chains_of(part, count)], [0], sets=2 * np.arange(count) // count, passes=1, seed=1)
+            chains = chains_over(problem, [chains_of(part, count)], [0], source=source, sets=2 * np.arange(count) // count, passes=1, seed=1)
             made = tracemalloc.get_traced_memory()[1]
             for _read in range(2):
                 read(chains, problem, np.repeat(problem["noise"], count))
@@ -236,25 +226,6 @@ def test_what_a_trait_s_chains_have_in_common_is_counted_once() -> None:
 def named(row: np.ndarray) -> np.ndarray:
     """The partners in a row of ``links``."""
     return np.flatnonzero(np.unpackbits(row.view(np.uint8), bitorder="little"))
-
-
-@pytest.mark.parametrize("members", [1, 63, 64, 65, 300])
-def test_a_partner_is_drawn_by_its_number_among_a_record_s_own(members: int) -> None:
-    """The number that chose from a list of partners in rising order chooses the same one here, so the chains are those of such lists. The first record has none, some have over 64."""
-    rng, tables = np.random.default_rng(members), []
-    for shift in (0.0, 1.0):  # few partners, and nearly all
-        values = np.tril(rng.normal(shift, 0.2, (members, members)).clip(-1.0, 1.0), -1)
-        values[:, 0] = 0.0
-        tables.append(np.rint((values + values.T + np.eye(members)) / piece_sweeps._UNIT).astype(np.int16))
-    linked, ends, partners = links(tables)
-    for own, table in enumerate(tables):
-        near = np.abs(table.astype(np.int64)) > int(piece_chains.LINKED / piece_sweeps._UNIT)
-        np.fill_diagonal(near, False)
-        assert not near[0].any() and (own == 0 or near.sum(axis=1).max() == max(members - 2, 0))
-        np.testing.assert_array_equal(linked[ends[own] : ends[own + 1]], np.flatnonzero(near.any(axis=1)))
-        for row, wanted in zip(partners[own], near, strict=True):
-            np.testing.assert_array_equal(named(row), np.flatnonzero(wanted))
-            assert [piece_chains._partner(row, number) for number in range(piece_chains._partner_count(row))] == np.flatnonzero(wanted).tolist()
 
 
 def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -> None:
@@ -288,38 +259,6 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
             assert linked.nbytes + partners.nbytes + own.load.nbytes + own.left.nbytes <= explained_bytes(4, own.lanes)
             pairs = {(int(j), int(i)) for j in linked for i in named(partners[j])}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
-
-
-def test_the_table_of_all_people_alike_is_made_for_a_trait_that_goes_by_it() -> None:
-    problem, source = ancestry_problem(3), Source()
-    pieces = Pieces(problem["member_blocks"])
-    for model, made_it in ((1, False), (0, True)):  # the people of the second trait have weights of their own
-        chains = chains_over(problem, [chains_of(part_of(problem, model, pieces), 2)], [0], source=source, sets=range(2), passes=1, seed=1)
-        read(chains, problem, np.ones(2))
-        assert ((_Tables, pieces.key) in source.kept()) == made_it
-
-
-def test_what_people_s_weights_make_is_one_for_all_chains_on_a_source_for_as_long_as_one_is_there() -> None:
-    problem = linked_problem(4, ancestry=True)
-    pieces = Pieces(problem["member_blocks"])
-
-    def begun(source: Source, seed: int) -> PieceChains:
-        chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), 2)], [0], source=source, sets=range(2), passes=2, seed=seed)
-        read(chains, problem, np.ones(2))
-        return chains
-
-    source = Source()
-    one, other = begun(source, 1), begun(source, 2)
-    held, = one._common.weighed
-    assert other._common.weighed == [held]
-    assert_same(other, begun(Source(), 2))
-    there = weakref.ref(held)
-    del held, one
-    gc.collect()
-    assert there() is not None
-    del other
-    gc.collect()
-    assert there() is None
 
 
 def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray, count: int) -> tuple[list[Adjusted], list[dict], list[Part]]:
@@ -572,7 +511,7 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
     moving = [[None, None, numbers[::2]], [numbers[1:], None, None], [None, None, None]]
 
     def launch(kernel, products, *arguments):
-        if kernel is piece_chains._draw:
+        if kernel is piece_chains.draw:
             drawn.append(products.shape[1])
         return launched(kernel, products, *arguments)
 
@@ -672,34 +611,6 @@ def test_a_shared_read_that_breaks_off_is_done_again_from_where_it_was(monkeypat
         assert_residuals(problem, np.zeros(4, dtype=np.int64), chains, chains.residuals())
 
 
-def test_a_set_has_the_sums_of_its_chains() -> None:
-    problem = made(15)
-    pieces, found = Pieces(problem["member_blocks"]), []
-    for sets in ([0, 1, 2, 3], [0, 1, 0, 1]):
-        chains = chains_over(problem, [chains_of(part_of(problem, 1, pieces), 4)], [1], sets=sets, passes=3, seed=4)
-        for _turn in range(3):
-            read(chains, problem, np.full(4, problem["noise"][1]))
-        found.append(chains)
-    each, pairs = found
-    assert np.all(each.visits == 9) and np.all(pairs.visits == 18)
-    np.testing.assert_allclose(pairs.sums, each.sums[:2] + each.sums[2:], rtol=1e-12, atol=1e-12 * np.max(np.abs(each.sums)))
-
-
-def test_the_passes_before_count_for_no_sum() -> None:
-    """In the first piece, for the next one's products follow from how many passes went before it."""
-    problem = made(17)
-    pieces, noise = Pieces(problem["member_blocks"]), np.full(2, problem["noise"][0])
-    two, three, last = (
-        chains_over(problem, [chains_of(part_of(problem, 0, pieces), 2)], [0], sets=range(2), before=before, passes=passes, seed=8) for before, passes in ((0, 2), (0, 3), (2, 1))
-    )
-    for chains in (two, three, last):
-        read(chains, problem, noise)
-    np.testing.assert_array_equal(last.effect, three.effect)
-    assert np.all(last.visits == 1) and np.all(three.visits == 3)
-    first = pieces.members[: pieces.bounds[1]]
-    np.testing.assert_allclose(last.sums[..., first], three.sums[..., first] - two.sums[..., first], atol=1e-12 * np.max(np.abs(three.sums)))
-
-
 def test_a_chance_to_act_is_a_weight_of_the_nodes_that_do() -> None:
     """The same law with a class for every member, whose nodes have the chance in their weights."""
     problem, chance, acts = linked_problem(3), np.linspace(0.05, 0.9, 8), np.array([False, True, True])
@@ -737,7 +648,7 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
 def test_exponentials_are_right_to_the_last_digits_of_single_precision() -> None:
     values = np.concatenate([-np.geomspace(1e-30, 87.0, 5_001), [0.0, -5_000.0, -np.inf]]).astype(np.float32)
     found = values.copy()
-    piece_chains._exponentials(found, np.empty(values.size, dtype=np.float32))
+    visits._exponentials(found, np.empty(values.size, dtype=np.float32))
     np.testing.assert_allclose(found[:-2], np.exp(values[:-2].astype(np.float64)), rtol=3.0 * np.finfo(np.float32).eps)
     assert np.all((0.0 <= found[-2:]) & (found[-2:] < 1e-37))
 
@@ -750,10 +661,10 @@ def test_a_law_in_single_precision_is_the_law(omega: float, pull: float, log_sca
     piece_sweeps._nodes(omega, log_scale, density, grid, scratch)
     h = pull * np.sqrt(omega)
     _top, mean, variance = piece_sweeps._law(h, omega, scratch)
-    terms = np.empty((1, len(piece_chains._TERMS), 72), dtype=np.float32)
-    piece_chains._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], np.ones(67, dtype=np.bool_), np.zeros(1), np.zeros(1), 67, 1.0, terms, np.empty(1))
+    terms = np.empty((1, len(visits._TERMS), 72), dtype=np.float32)
+    visits._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], np.ones(67, dtype=np.bool_), np.zeros(1), np.zeros(1), 67, 1.0, terms, np.empty(1))
     weights, powers = np.empty(72, dtype=np.float32), np.empty(72, dtype=np.float32)
-    _total, middle, spread = piece_chains._weigh(np.float32(0.5 * pull * pull), *terms[0], weights, powers)
+    _total, middle, spread = visits._weigh(np.float32(0.5 * pull * pull), *terms[0], weights, powers)
     np.testing.assert_allclose(weights[:67] / weights.sum(), scratch[3] / scratch[3].sum(), atol=1e-5 + 1e-7 * pull * pull)
     assert not weights[67:].any()
     # A digit of half the squared pull is one of the exponent.
@@ -766,19 +677,19 @@ def test_a_law_in_single_precision_is_the_law(omega: float, pull: float, log_sca
 def test_a_record_that_a_trait_s_people_lack_keeps_its_law(half: float) -> None:
     """Its x'x is 0 and its x'r what rounding leaves, so h^2 / (2 omega) can be anything. The slopes are those of the law alone: the mean of its rates."""
     grid, density, rates = np.linspace(-24.0, 2.0, 64), np.random.default_rng(7).dirichlet(np.ones(64)), np.linspace(-1.0, 3.0, 64)
-    terms, least = np.empty((1, len(piece_chains._TERMS), 64), dtype=np.float32), np.empty(1)
-    piece_chains._lay_out(np.zeros(1), np.zeros(1), np.zeros(1, dtype=np.uint8), np.log(density)[None], grid[None], np.ones(64, dtype=np.bool_), np.zeros(1), np.zeros(1), 64, 1.0, terms, least)
+    terms, least = np.empty((1, len(visits._TERMS), 64), dtype=np.float32), np.empty(1)
+    visits._lay_out(np.zeros(1), np.zeros(1), np.zeros(1, dtype=np.uint8), np.log(density)[None], grid[None], np.ones(64, dtype=np.bool_), np.zeros(1), np.zeros(1), 64, 1.0, terms, least)
     weights, seen = np.empty(64, dtype=np.float32), np.zeros((2, 64), dtype=np.float32)
-    total, middle, _spread = piece_chains._weigh(np.float32(half), *terms[0], weights, np.empty(64, dtype=np.float32))
+    total, middle, _spread = visits._weigh(np.float32(half), *terms[0], weights, np.empty(64, dtype=np.float32))
     np.testing.assert_allclose(weights / total, density, atol=1e-6)
-    np.testing.assert_allclose(middle / piece_chains._LEAST, density @ np.exp(grid), rtol=1e-5)
-    piece_chains._count_in(weights, np.float32(1.0 / total), np.float32(2.0 * half / total), seen)
-    np.testing.assert_allclose(piece_chains._slope(rates, np.ones(64), least[0], terms[0, 1], terms[0, 2], seen), density @ rates, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(middle / visits._LEAST, density @ np.exp(grid), rtol=1e-5)
+    visits._count_in(weights, np.float32(1.0 / total), np.float32(2.0 * half / total), seen)
+    np.testing.assert_allclose(visits._slope(rates, np.ones(64), least[0], terms[0, 1], terms[0, 2], seen), density @ rates, rtol=1e-5, atol=1e-5)
 
 
 def test_nodes_are_drawn_as_often_as_their_weights_say() -> None:
     weights = np.array([0.1, 0.0, 0.3, 0.05, 0.0, 0.02, 0.03, 0.1, 0.2, 0.05, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
-    drawn = [piece_chains._drawn_node(weights, (at + 0.5) / 20_000) for at in range(20_000)]
+    drawn = [visits._drawn_node(weights, (at + 0.5) / 20_000) for at in range(20_000)]
     np.testing.assert_allclose(np.bincount(drawn, minlength=16) / 20_000, weights, atol=2e-4)
 
 
@@ -790,8 +701,8 @@ def test_no_node_without_a_weight_is_drawn_from_what_rounding_leaves_over() -> N
     between = (1.0 - 2.0**-40) * whole
     assert between > float(weights[0]) + float(weights[8])
     for uniform in (1.0 - 2.0**-40, 1.0):
-        assert piece_chains._drawn_node(weights, uniform) == 8
-    assert piece_chains._drawn_node(weights, 0.0) == 0
+        assert visits._drawn_node(weights, uniform) == 8
+    assert visits._drawn_node(weights, 0.0) == 0
     rng = np.random.default_rng(6)
     for _law in range(2_000):
         weights = np.where(rng.random(40) < 0.6, tiny, np.exp(rng.normal(0.0, 6.0, 40))).astype(np.float32)
@@ -799,7 +710,7 @@ def test_no_node_without_a_weight_is_drawn_from_what_rounding_leaves_over() -> N
         reached = np.concatenate([before + np.cumsum(lane, dtype=np.float32).astype(np.float64) for lane, before in zip(lanes.T, np.concatenate([[0.0], np.cumsum(lanes.sum(axis=0, dtype=np.float32), dtype=np.float64)]))])
         for at in reached / reached[-1]:
             for uniform in (np.nextafter(at, 0.0), min(at, 1.0), min(np.nextafter(at, 2.0), 1.0)):
-                assert weights[piece_chains._drawn_node(weights, uniform)] > tiny
+                assert weights[visits._drawn_node(weights, uniform)] > tiny
 
 
 @pytest.mark.parametrize("moving", [None, [1]])

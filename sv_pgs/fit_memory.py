@@ -20,32 +20,39 @@ import numpy as np
 from sv_pgs.band_solve import RANK
 from sv_pgs.dosage_store import VariantTable
 from sv_pgs.effect_law import SPREAD
-from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, state_bytes, turn_bytes
+from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
-from sv_pgs.phase_timer import GB
 from sv_pgs.piece_chains import chains_bytes, explained_bytes, widest_set
 from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
 from sv_pgs.posterior_chains import sampling_save_bytes, summing_bytes
-from sv_pgs.product_statistics import BLOCK_RECORDS
+from sv_pgs.progress import GB
 from sv_pgs.shared_rows import sums_bytes
+from sv_pgs.store_block_source import BLOCK_RECORDS
+from sv_pgs.trait_data import trait_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
+# Chosen by hand: 1 GB: measured (benchmarks.held_memory --plain); replaced once the process's own memory is read before a fit and its compiled kernels' is
+# counted.
 PROCESS_BYTES = 1 << 30
 """What a process takes whatever its data: Python, the libraries, the compiled kernels and the threads' stacks."""
 
+# Chosen by hand: 256 MB: a guess until the first groups have said what theirs hold (their progress lines).
 OWN_PROCESS_BYTES = 1 << 28
 """What the process of a search for a prior takes whatever its data (``own_process``): Python, the libraries and the kernels it uses."""
 
 
+# Chosen by hand: the most of 2,449 measured solves; replaced once a curvature's columns are made in pieces and no longer held for every record.
 CURVATURE_COLUMNS = 189
 """The most columns that one of 2,449 curvatures was solved for."""
 
+# Chosen by hand: the most of 1,336 solves over the records; to be replaced by what fits with the solve over the people have.
 CURVATURE_STRONG = 242
 """The most records that one of 1,336 curvatures solved for by themselves, each with a column over the people beside the others. They were solved over the records; how many a long
 fit has where the solve is over the people isn't known yet."""
 
+# Chosen by hand: three times the most of 2,449 solves over the records; to be replaced by what fits with the solve over the people take.
 CURVATURE_PRODUCTS = 12
 """The products of a curvature's solve, each of which leaves a block of its columns over the people. How many it takes isn't known before it ends. No long fit has been
 counted with the solve over the people yet, so this is three times what the most needed over the records, which had a preparation."""
@@ -136,7 +143,7 @@ def coming_bytes(size: FitSize) -> int:
 
 
 def held_genotypes_bytes(size: FitSize) -> int:
-    """What a fit asks the ledger for to have its genotypes (``training_codes``)."""
+    """What a fit asks the ledger for to have its genotypes (``TrainingCodes``)."""
     return size.places + (size.genotypes if size.on_memory else 0)
 
 
@@ -207,8 +214,8 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     sampled = chains_bytes(learning.sampling, records, people, nodes) + laws_bytes(starts, records, learning=False) + beside
     # While a piece is drawn each trait can have a table of its own people's correlations.
     drawn = np.dtype(np.int16).itemsize * min(PIECE, records) ** 2 if size.tables else 0
-    # No prior is searched, so a model is its state alone. Each fit has a thread of its own, which works by pieces as the others do.
-    traits = learning.traits * (state_bytes(people, records, 0) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
+    # Each fit has a thread of its own, which works by pieces as the others do.
+    traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(own) + explained_bytes(records, size.covariates))

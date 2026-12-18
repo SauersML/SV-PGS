@@ -57,11 +57,6 @@ Everything said about the correction can be repeated only from those last three 
 
 ## Run it again
 
-```
-git fetch origin tag experiment/binary/ecc5f118
-uv run python -m benchmarks.polygenic_binary --commit experiment/binary/ecc5f118 --out fits.tsv --workers 8
-```
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it.
 
-This takes 15 to 40 minutes on 16 cores, by processor, and 2 GB of memory for each fit; main takes about half of that. `--methods` adds `quantitative` and `ridge`, `--cases 0.01` the
-rare trait. For a kernel, set `OPENBLAS_CORETYPE` to its name; those fits had `OPENBLAS_NUM_THREADS`, `OMP_NUM_THREADS` and `NUMBA_NUM_THREADS` at 1. The
-oldest fits had `--limit 1200`. In rows made before the script stored them, the Python version, the threads, the memory and the kernel are empty.
+A version takes 15 to 40 minutes on 16 cores, by processor, and 2 GB of memory for each fit. In rows made before the script stored them, the Python version, the threads, the memory and the kernel are empty.

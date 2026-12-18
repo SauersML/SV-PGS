@@ -15,7 +15,8 @@ from __future__ import annotations
 import numpy as np
 
 from sv_pgs._typing import I64Array, NDArray, U8Array
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE
+from sv_pgs.code_arrays import MAXIMUM_CODE
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 
 def modal_copy_numbers(copy_numbers: NDArray, called: NDArray) -> I64Array:

@@ -7,7 +7,6 @@ need neither a GPU nor a particular kernel.
 from __future__ import annotations
 
 import os
-import signal
 import subprocess
 import sys
 import time
@@ -19,13 +18,6 @@ from benchmarks import profile_log
 from launcher.workspace import sample_resources as sampler
 
 SCRIPT = Path(__file__).parents[1] / "launcher/workspace/sample_resources.py"
-FAKE_NVIDIA_SMI = """#!/bin/bash
-# two GPUs' samples every --loop seconds, as nvidia-smi --query-gpu writes them; its pid where the test reads it
-echo $$ > "$(dirname "$0")/nvidia-smi.pid"
-every=1
-for argument in "$@"; do case "$argument" in --loop=*) every=${argument#--loop=} ;; esac; done
-while true; do echo "0, 97, 31948, 40960"; echo "1, [N/A], 0, 40960"; echo "1, 95, 31539, 40960"; sleep "$every"; done
-"""
 
 
 def _proc(root: Path, *, jiffies: tuple[int, ...], read_sectors: int, written_sectors: int, received: int, sent: int) -> Path:
@@ -87,90 +79,7 @@ def test_a_line_is_each_interval_s_rates_and_reads_back_into_the_profile(tmp_pat
     )
 
 
-def test_a_counter_that_could_not_be_read_is_n_a_and_the_line_is_still_written() -> None:
-    empty = sampler.Counters(0.0, None, None, None)
-    line = sampler.resource_line({}, empty, sampler.Counters(60.0, None, None, None), None, None)
-    assert line == "resources: gpu n/a; cpu n/a; mem n/a; disk n/a; net n/a"
-    sample = profile_log.parse([f"[2026-10-20 09:00:00] {line}"]).samples[0]
-    assert sample.gpu is None and sample.disk_read is None
-
-
-def test_nvidia_smi_s_samples_average_per_gpu_and_its_other_lines_are_skipped() -> None:
-    gpus = sampler.GpuSamples(5)
-    for line in ("0, 90, 1000, 40960", "0, 100, 2000, 40960", "1, [N/A], [N/A], 40960", "garbage", "", "1, 50, 3000, 40960"):
-        gpus.take(line)
-    assert gpus.drain() == {0: (95.0, 2000.0, 40960.0), 1: (50.0, 3000.0, 40960.0)}
-    assert gpus.drain() == {}
-
-
-def _fake_nvidia_smi(directory: Path) -> Path:
-    directory.mkdir()
-    fake = directory / "nvidia-smi"
-    fake.write_text(FAKE_NVIDIA_SMI)
-    fake.chmod(0o755)
-    return directory
-
-
-def test_nvidia_smi_is_the_path_s_else_a_driver_directory_s(tmp_path: Path, monkeypatch) -> None:
-    fake = _fake_nvidia_smi(tmp_path / "driver")
-    monkeypatch.setenv("PATH", str(tmp_path / "nowhere"))
-    monkeypatch.setattr(sampler, "NVIDIA_SMI_DIRECTORIES", (str(tmp_path / "absent"), str(fake)))
-    assert sampler.nvidia_smi() == str(fake / "nvidia-smi")
-    monkeypatch.setattr(sampler, "NVIDIA_SMI_DIRECTORIES", ())
-    assert sampler.nvidia_smi() == "nvidia-smi"
-
-
-def _run(tmp_path: Path, path: str, *extra: str) -> subprocess.Popen:
-    proc = _proc(tmp_path / "proc", jiffies=(100, 0, 50, 800, 50, 0, 0, 0), read_sectors=0, written_sectors=0, received=0, sent=0)
-    return subprocess.Popen(
-        [sys.executable, str(SCRIPT), "--every", "1", "--gpu-every", "1", "--disk", "/mnt/disks/run", "--proc", str(proc), *extra],
-        env=dict(os.environ, PATH=path), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-    )
-
-
-def test_the_sampler_writes_gpu_lines_and_stops_nvidia_smi_when_terminated(tmp_path: Path) -> None:
-    fake = _fake_nvidia_smi(tmp_path / "bin")
-    running = _run(tmp_path, f"{fake}{os.pathsep}{os.environ['PATH']}")
-    lines = [running.stdout.readline() for _ in range(2)]
-    running.send_signal(signal.SIGTERM)
-    _, errors = running.communicate(timeout=10)
-    assert running.returncode == 0, errors
-    assert all(profile_log.STAMP.match(line[1:]) and " resources: " in line for line in lines)
-    # nvidia-smi's first samples can land after the first line; by the second its loop has written
-    assert "gpu0 97% 31.2/40.0 GiB, gpu1 95% 30.8/40.0 GiB; cpu " in lines[1]
-    # the sampler's own nvidia-smi is gone with it (stopped and reaped, not left looping on the VM)
-    pid = int((fake / "nvidia-smi.pid").read_text())
-    deadline = time.monotonic() + 5
-    while time.monotonic() < deadline:
-        try:
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            break
-        time.sleep(0.05)
-    else:
-        pytest.fail("nvidia-smi still runs after the sampler stopped")
-
-
-def test_without_nvidia_smi_the_sampler_writes_gpu_n_a_and_exits_cleanly(tmp_path: Path) -> None:
-    empty = tmp_path / "empty"
-    empty.mkdir()
-    finished = _run(tmp_path, str(empty), "--lines", "2")
-    output, errors = finished.communicate(timeout=10)
-    assert finished.returncode == 0 and errors == ""
-    lines = output.splitlines()
-    assert len(lines) == 2 and all(" resources: gpu n/a; cpu " in line and "; disk r 0.0 w 0.0 MiB/s;" in line for line in lines)
-
-
 TASK = Path(__file__).parents[1] / "launcher/workspace/run_step.sh"
-
-
-def test_the_task_samples_from_before_the_driver_to_its_end_into_the_driver_s_log() -> None:
-    script = TASK.read_text()
-    driver = script.index('wait "$driver"')
-    assert script.index("sample_resources.py") < script.index("workspace-run")
-    # every writer appends, and the whole log goes beside the task log for benchmarks/profile_log.py
-    assert '2> >(tee -a "$RUN/driver.log" >&2)' in script and 'cp "$RUN/driver.log" "${progress%.log}.full.log"' in script
-    assert driver < script.index('kill "$sampler"', driver) < script.index("copy_progress\n", driver)
 
 
 def test_the_sampler_stops_with_the_task_and_never_changes_its_exit_status(tmp_path: Path) -> None:

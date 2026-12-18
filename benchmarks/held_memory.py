@@ -193,12 +193,11 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen. ``measured``: the share of the people, others for each trait, who have the measured one, 0 for yes/no traits."""
     if not plain:
         tracemalloc.start(FRAMES)
-    from benchmarks import held_memory
+    from benchmarks import fitting, held_memory
     from sv_pgs import full_data_fit, law_learning, learned_fit, memory_broker, stage2_wiring
-    from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.fit_model import FitRequest, fit
+    from sv_pgs.fit_model import fit
     from sv_pgs.own_process import OwnProcess
 
     if sweeps:
@@ -236,12 +235,10 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     with np.errstate(divide="ignore"):
         reliability = np.log(np.asarray(store.variant_table.annotations["quality"], dtype=np.float64))
     reliability[records:] = -np.inf
-    request = FitRequest(
-        store=store, store_columns=rows, covariates=table["covariates"][rows], covariate_names=tuple(map(str, table["covariate_names"])),
-        covariate_columns=np.ones((count, table["covariates"].shape[1]), dtype=bool), targets=targets,
-        training=np.isfinite(targets), model_names=tuple(f"{name} {number}" for number, name in enumerate(names)),
-        trait_types=(TraitType.QUANTITATIVE if measured else TraitType.BINARY,) * count, research_ids=tuple(f"person{row}" for row in rows),
-        log_variance_offset=reliability, budget=detect_compute_budget(), work_dir=out / "work", seed=1, mode_orders=orders,
+    request = fitting.request(
+        store, table["covariates"][rows], targets, np.isfinite(targets), store_columns=rows, covariate_names=tuple(map(str, table["covariate_names"])),
+        model_names=tuple(f"{name} {number}" for number, name in enumerate(names)), trait_types=(TraitType.QUANTITATIVE if measured else TraitType.BINARY,) * count,
+        research_ids=tuple(f"person{row}" for row in rows), log_variance_offset=reliability, work_dir=out / "work", seed=1, mode_orders=orders,
     )
     watch.start()
     try:

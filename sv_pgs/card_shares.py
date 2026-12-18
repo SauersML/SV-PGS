@@ -18,6 +18,7 @@ from typing import Any, TypeVar
 from sv_pgs.compute_budget import _cupy_device_context
 from sv_pgs.packed_genotypes import GROUP
 
+# The people of one block of threads in a move, CHUNK in cuda/genotypes.cu: 32 for each of 256 threads; it orders the terms of a sum.
 CHUNK = 8_192
 """The people whose terms a sum over people takes together, as in ``cuda/genotypes.cu``."""
 

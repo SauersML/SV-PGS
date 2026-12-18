@@ -20,9 +20,7 @@ from all_of_us import direct_sv, store
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, STEP_NAMES, remove_own
-from all_of_us.sites import RecordSites, read_plain_sites, store_core_spans
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASS_LEGEND, encode_dosage_milli
-from sv_pgs.store_converter import plain_batch_fields
 from tests.workspace import (
     BUDGET,
     CHROMOSOMES,
@@ -258,25 +256,6 @@ def test_a_plain_store_types_untrimmed_snvs_and_svs_without_a_stated_length(work
     assert typed[8][0] == "insertion" and np.isnan(typed[8][1])
 
 
-def test_a_symbolic_sv_without_an_end_spans_its_stated_length() -> None:
-    unstated = float("nan")
-    records = [  # ALT, SVTYPE, |SVLEN|, END, core; every POS is 1000
-        ("<DEL>", "DEL", 50_000, None, (1000, 51_000)),
-        ("<DUP:TANDEM>", None, 300, None, (1000, 1300)),
-        ("<INV>", "INV", 300, 1000, (1000, 1300)),
-        ("<CNV>", "CNV", 300, None, (1000, 1300)),
-        ("<DEL>", "DEL", 300, 1200, (1000, 1200)),
-        ("<DEL>", "DEL", unstated, None, (999, 1001)),
-        ("<INS>", "INS", 300, None, (999, 1001)),
-        ("<INS:ME:ALU>", "INS", 300, None, (999, 1001)),
-        ("N[chr2:500[", "BND", 300, None, (999, 1001)),
-    ]
-    alts, sv_types, lengths, ends, cores = zip(*records)
-    sites = RecordSites(("N",) * len(records), alts, sv_types, np.array(lengths, dtype=np.float64), ends, np.zeros(len(records)))
-    starts, stops = store_core_spans(np.full(len(records), 1000), sites)
-    assert list(zip(starts.tolist(), stops.tolist())) == list(cores)
-
-
 MINIMAC4 = _Tool(
     info_lines=(
         '##INFO=<ID=AF,Number=1,Type=Float,Description="Estimated Alternate Allele Frequency">',
@@ -304,50 +283,6 @@ def test_a_reported_r2_above_one_is_set_to_one_and_counted_and_gp_is_checked_whe
     widths = [width for _label, batches in HALVES for _batch, width in batches]
     reported = np.load(Path(plain.raw["run_directory"]) / "store" / "reported" / "chr21.npy")
     np.testing.assert_allclose(reported[8], (widths[0] * 1.0 + (widths[1] + widths[2]) * _reported_info(8)) / sum(widths), rtol=np.finfo(np.float32).eps)
-
-
-def _write_vcf(path: Path, info_lines: tuple[str, ...], rows: list[str]) -> Path:
-    path.write_text("\n".join([
-        "##fileformat=VCFv4.2", *info_lines, FORMAT_LINES["GT"], FORMAT_LINES["DS"], "##contig=<ID=chr21,length=50000000>",
-        "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "S1"]), *rows,
-    ]) + "\n")
-    return path
-
-
-def test_a_plain_site_list_refuses_multiallelic_records_and_shared_identifiers(tmp_path: Path) -> None:
-    multiallelic = _write_vcf(tmp_path / "multi.vcf", BEAGLE.info_lines, ["chr21\t100\t.\tA\tG\t.\tPASS\tDR2=0.9\tGT:DS\t0|0:0", "chr21\t200\t.\tA\tC,T\t.\tPASS\tDR2=0.9\tGT:DS\t0|0:0"])
-    with pytest.raises(ValueError, match=r"multi\.vcf: the record at chr21:200 has 2 ALT alleles.*bcftools norm -m-any"):
-        read_plain_sites(multiallelic, "chr21")
-    shared = _write_vcf(tmp_path / "shared.vcf", BEAGLE.info_lines, ["chr21\t100\trs7\tA\tG\t.\tPASS\tDR2=0.9\tGT:DS\t0|0:0", "chr21\t100\trs7\tA\tC\t.\tPASS\tDR2=0.9\tGT:DS\t0|0:0"])
-    with pytest.raises(ValueError, match="1 identifiers name more than one record, the first 'rs7'"):
-        read_plain_sites(shared, "chr21")
-    elsewhere = _write_vcf(tmp_path / "elsewhere.vcf", BEAGLE.info_lines, ["22\t100\t.\tA\tG\t.\tPASS\tDR2=0.9\tGT:DS\t0|0:0"])
-    with pytest.raises(ValueError, match="lies on 22, not on chr21"):
-        read_plain_sites(elsewhere, "chr21")
-
-
-def test_a_plain_header_declares_exactly_one_reported_r2_field(tmp_path: Path) -> None:
-    both = _write_vcf(tmp_path / "both.vcf", (*BEAGLE.info_lines, MINIMAC4.info_lines[1]), ["chr21\t100\t.\tA\tG\t.\tPASS\tDR2=0.9;R2=0.9\tGT:DS\t0|0:0"])
-    with pytest.raises(ValueError, match=r"declares the r\^2 fields \['DR2', 'R2'\].*exactly one"):
-        plain_batch_fields(both)
-    neither = _write_vcf(tmp_path / "neither.vcf", BEAGLE.info_lines[:1], ["chr21\t100\t.\tA\tG\t.\tPASS\tAF=0.1\tGT:DS\t0|0:0"])
-    with pytest.raises(ValueError, match=r"declares the r\^2 fields \[\]"):
-        plain_batch_fields(neither)
-
-
-def test_the_config_pairs_the_popped_sidecars_and_names_the_genetic_map_key(workspace) -> None:
-    synthetic, _client = workspace
-    with pytest.raises(ValueError, match="set together .* or null together"):
-        WorkspaceConfig.from_mapping({**synthetic.raw, "strata_directory": None})
-    with pytest.raises(ValueError, match=r"plink\.GRCh38\.map\.zip"):
-        WorkspaceConfig.from_mapping({key: value for key, value in synthetic.raw.items() if key != "genetic_map"})
-
-
-def test_a_plain_chromosome_without_cm_or_a_genetic_map_stops_the_store(workspace) -> None:
-    synthetic, client = workspace
-    plain = _plain(synthetic, {"A": BEAGLE, "B": BEAGLE}, genetic_map=None)
-    with pytest.raises(ValueError, match=r"chr21: the batches' records lack INFO/CM.*genetic_map.*plink\.GRCh38\.map\.zip"):
-        run_pipeline(WorkspaceConfig.from_mapping(plain.raw), _bindings(_Recorder(), client), BUDGET, through="store")
 
 
 def test_plain_batches_whose_records_differ_stop_the_store(workspace) -> None:

@@ -25,6 +25,7 @@ from scipy.special import logsumexp
 from scipy.stats import norm
 from threadpoolctl import threadpool_limits
 
+from benchmarks.judge import accuracy
 from benchmarks.prior_study.many_regions import MEGABASES, PIECES, SEED, TRAIN, ascent, components, label, linked_effects, shape_of
 from benchmarks.prior_study.published_prior import INDEPENDENT_PIECES
 from sv_pgs.binary_likelihood import logistic_expectations
@@ -132,7 +133,7 @@ def solve(arguments: argparse.Namespace) -> None:
             width = (weight @ np.stack([row[1] for row in found])).astype(np.float32) @ squares + weight @ np.square(each - mean) + 1 / omega.sum()
         scores = effects.astype(np.float32) @ test
         np.savez(arguments.out / f"cohort{arguments.cohort}_{trait}.npz", bound=bound, term=term, scores=scores, truth=genetic[TRAIN:], sick=sick[TRAIN:], case_count=int(y.sum()), sweeps=np.array([row[4] for row in found]), law=json.dumps(law))
-        r2 = np.square([np.corrcoef(score, genetic[TRAIN:])[0, 1] if score.std() > 0 else 0.0 for score in (weight @ scores, *scores)])
+        r2 = np.array([accuracy(genetic[TRAIN:], score)[0] for score in (weight @ scores, *scores)])
         top = int(np.argmax(bound + term))
         print("DISEASE", arguments.cohort, trait, json.dumps({name: round(value, 4) for name, value in law.items()} | {"case_count": int(y.sum()), "r2": round(float(r2[0]), 4), "best r2 of a prior": round(float(r2[1:].max()), 4), "picked": f"{label(CANDIDATES[settings[top][0]])} at {LEVELS[settings[top][1]]:g}", "seconds": round(time.perf_counter() - began)}), flush=True)
 
@@ -163,7 +164,7 @@ def share(arguments: argparse.Namespace) -> None:
     table = {}
     for arm, logs in arms.items():
         weight = np.exp(logs - logsumexp(logs, axis=1, keepdims=True))
-        table[arm] = np.array([np.corrcoef(weight[d] @ row["scores"], row["truth"])[0, 1] ** 2 for d, row in enumerate(rows)])
+        table[arm] = np.array([accuracy(row["truth"], weight[d] @ row["scores"])[0] for d, row in enumerate(rows)])
     cases, base = np.array([law["cases"] for law in laws]), table["alone, bound + term"]
     for arm, found in table.items():
         apart = found - base

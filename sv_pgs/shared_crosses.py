@@ -21,8 +21,9 @@ import numba
 import numpy as np
 from numpy.typing import NDArray
 
+from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.compiled import compiled
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import _launch_blas
 from sv_pgs.shared_codes import _COPIES, _ROWS_OF_A_BLOCK, GROUP, PART, PARTS, PEOPLE, RUN, SIGNED_CODE_OFFSET
 from sv_pgs.shared_rows import SharedRows, _away
@@ -34,10 +35,12 @@ _MOST = np.iinfo(np.int32).max // ((MAXIMUM_CODE - SIGNED_CODE_OFFSET) ** 2 * PE
 _FULL = np.iinfo(np.int16).max // (MAXIMUM_CODE - SIGNED_CODE_OFFSET)
 """The people whose codes 16 bits add up, whatever they are."""
 
+# A code of 8 bits times a share has 24, so with an offset it is exact in 32, and a person with a 65,536th of the largest weight still counts.
 _SHARE_BITS = 16
 WHOLE = 1 << _SHARE_BITS
 """The share of a person who counts in full. A code times a share has 24 bits."""
 
+# The golden section (sqrt(5) - 1) / 2, whose multiples lie most evenly between 0 and 1 (Knuth, The Art of Computer Programming, volume 3, section 6.4).
 _NEXT = round(WHOLE * (np.sqrt(5.0) - 1.0) / 2.0) | 1
 """From one person's offset to the next: the golden section of ``WHOLE``, which spreads those of any people who come after each other evenly, and odd, so that all are used."""
 

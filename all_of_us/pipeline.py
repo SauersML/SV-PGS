@@ -62,9 +62,10 @@ from all_of_us.store import NO_CALL_FILL, store_inputs, store_step
 from all_of_us.traits import phenotype_inputs, phenotypes_step
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.finished import RECORD, bytes_digest, sync
-from sv_pgs.phase_timer import timing
+from sv_pgs.progress import timing
 
 LOGGER = logging.getLogger(__name__)
+# The exit status by which a job tells run_step.sh that it made its part; 0 to 3 have other meanings.
 PART = 4
 """The exit status of a job that made its part of a step, a store shard's or an arm's, where another job makes the rest
 (launcher/workspace/run_step.sh)."""
@@ -148,7 +149,7 @@ def _give_up_others(run: Run, step: Step, key: str) -> None:
 
 def _run_step(run: Run, step: Step) -> dict[str, Any] | None:
     """``_made``'s summary of ``step``. Whichever way it ends, one line ``timing: step_<name> <seconds> s
-    state=<reused|computed|part|failed>`` (``phase_timer``) says so, its seconds from before its key: a step reused costs
+    state=<reused|computed|part|failed>`` (``sv_pgs.progress``) says so, its seconds from before its key: a step reused costs
     its key's input digests, and a step made again where a copy of it was meant to be reused shows as computed. So a
     run's progress log names each step it passed, and benchmarks/round_timeline.py checks that no step went unlogged."""
     started = time.perf_counter()

@@ -16,11 +16,12 @@ import pytest
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.full_data_fit import covariate_residual_variance, moment_starts, scoring_models, stage0_lattice
+from sv_pgs.full_data_fit import scoring_models, stage0_lattice
 from sv_pgs.scale_mixture import scale_mixture_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.trait_data import moment_starts
 from tests.budgets import cpu_budget
-from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_problem, trait_store
+from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, covariate_residual_variance, training_statistics, trait_problem, trait_store
 
 
 def test_stage2_by_mean_field_is_certified_and_scores_the_held_out_samples(tmp_path: Path) -> None:
@@ -156,14 +157,6 @@ def test_an_empirical_bayes_past_its_allowance_ends_at_its_best_state_uncertifie
     # The returned state is the best ELBO the stage solved, and still the trait's: certified or not, it scores.
     assert float(oracle.elbo[0]) >= highest[0] - 0.5 / DRAWS
     assert np.corrcoef(ended.member_mean[:, 0], unbounded.member_mean[:, 0])[0, 1] > 0.5
-
-
-def test_the_residual_variance_ignores_redundant_covariates_and_people_held_out() -> None:
-    outcome = np.array([1.0, 3.0, 2.0, 6.0, np.nan])[:, None]
-    covariates = np.ones((5, 2))
-    covariates[-1] = np.nan
-    actual = covariate_residual_variance(outcome, np.array([1.0, 1.0, 1.0, 1.0, 0.0])[:, None], covariates)
-    np.testing.assert_allclose(actual, np.var(outcome[:4], ddof=1))
 
 
 def test_stage2_by_mean_field_carries_tie_members(tmp_path: Path) -> None:

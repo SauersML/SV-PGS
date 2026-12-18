@@ -2,8 +2,7 @@
 
 A fit asks its source for a product or a sweep with ``together(work, request)``. Alone, it has its answer at once. Beside others
 it waits until every fit in step with it has asked for something; one read then answers them all, each kind of work once over all
-its requests. An answer is the same to the bit whichever share the read. A whole fit is the same to the bit whenever the same ones run together, but
-alone its last digits are others than beside them: by up to 1e-8 of an array's largest value in small fits, and where they part is not known.
+its requests. An answer is the same to the bit whichever share the read, and so is a whole fit alone or beside others.
 
 A fit is in step but where it works for long by itself, as on its prior. Of those ``apart`` nobody knows when they ask again. So the others wait for
 them no longer than a read takes: the machine is then theirs for up to half of the time, and one that never ends holds nobody up.
@@ -40,8 +39,7 @@ from sv_pgs.fit_journal import carried
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.memory_broker import HOST, begin, current_broker
 from sv_pgs.own_process import OwnProcess
-from sv_pgs.phase_timer import timing
-from sv_pgs.progress import log
+from sv_pgs.progress import log, timing
 from sv_pgs.shared_codes import HeldRecords
 
 

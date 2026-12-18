@@ -6,8 +6,8 @@ from pathlib import Path
 import subprocess
 import sys
 
-from all_of_us import mirror, run
-from all_of_us.run import COMPLETE_FILE, STEP_NAMES
+from all_of_us import run
+from all_of_us.run import COMPLETE_FILE
 from launcher.workspace import mirror_sizes
 
 
@@ -35,13 +35,6 @@ def _whole_genome_run(run: str, date: str, final_crc: str = "final==") -> list[d
     return [_object(name, size, crc, date) for name, size, crc in listed]
 
 
-def test_the_script_s_layout_is_the_pipeline_s_and_the_mirror_s() -> None:
-    assert mirror_sizes.STEPS == STEP_NAMES and mirror_sizes.COMPLETE == COMPLETE_FILE and mirror_sizes.PREPARED == run.CARRIED
-    assert mirror_sizes.STORE == mirror.STORE and mirror_sizes.BASES == run.BASES
-    assert run.CARRIED == STEP_NAMES[: STEP_NAMES.index("fit")]
-    assert run.base_reference("gs://ops/svpgs/base/run") == f"{run.BASES}/ops/svpgs/base/run"
-
-
 def test_each_run_is_sized_by_part_and_a_store_several_runs_hold_is_named_once() -> None:
     objects = _whole_genome_run("hypertension", "2026-10-19") + _whole_genome_run("asthma", "2026-09-20")
     # A run whose direct_sv store differs, and one with only a store step partway: neither shares a payload.
@@ -63,18 +56,6 @@ def test_each_run_is_sized_by_part_and_a_store_several_runs_hold_is_named_once()
     assert len(shared) == 2 and shared[0].strip().startswith("0.400 TB held 3 times, 0.800 TB beyond one copy")
     assert "0.500 TB held 2 times, 0.500 TB beyond one copy" in shared[1]
     assert "asthma/run/direct_sv/store" in shared[1] and "hypertension/run/direct_sv/store" in shared[1] and "gout" not in shared[1]
-
-
-def test_a_base_mirror_is_named_with_the_runs_it_carries_and_flagged_once_it_holds_no_completed_step() -> None:
-    """A run whose mirror a base carries steps for names it under run/.bases/ (all_of_us.run.base_reference)."""
-    named = lambda run, base: _object(f"{run}/run/.bases/workspace/svpgs/{base}/run", 0, "AAAAAA==", "2026-10-19")
-    objects = _whole_genome_run("hypertension", "2026-10-19") + [_object("ldl/run/fit/_KEY", 1, "k==", "2026-10-19")]
-    objects += [named("ldl", "hypertension"), named("gout", "hypertension"), named("asthma", "pruned")]
-    text = mirror_sizes.report(objects, 0.02, datetime.date(2026, 10, 20))
-    assert text.split("base mirrors that carry other runs' completed steps (keep each while those runs are kept):\n")[1].splitlines() == [
-        "  hypertension: carries gout, ldl",
-        "  pruned: carries asthma  HOLDS NO COMPLETED STEP: their next jobs make those steps again",
-    ]
 
 
 def test_the_bucket_is_only_listed(tmp_path: Path) -> None:

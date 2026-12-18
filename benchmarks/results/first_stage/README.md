@@ -86,20 +86,8 @@ before the fits: the stage earns its place if fewer traits end at nothing where 
 
 ## Making it again
 
-From a clean checkout, on Linux. The people are mosaics of public haplotypes (`benchmarks/prior_study/README.md`). They and their traits are made on the
-main branch; the last command then fits one trait with one version:
-
-    uv run --locked python -m benchmarks.prior_study.cohort small COHORT
-    uv run --locked python -m benchmarks.prior_study.traits --cohort COHORT/small
-    git fetch origin tag experiment/first_stage/fcd0115f && git checkout fcd0115f
-    uv run --locked python -m benchmarks.prior_study.arms fit --cohort COHORT/small --arm full --train 5000 --scenarios infinitesimal --heritabilities 0.007 --seeds 1 --out OUT
-
-The 27 fresh traits, first with main's package and then without the stage:
-
-    git checkout 7ebc3d52
-    uv run --locked python -m benchmarks.prior_study.convergence FOLDER --people 10000 --hours 1.5 --jobs 4
-    git fetch origin tag experiment/first_stage/706add37 && git checkout 706add37 -- sv_pgs
-    uv run --locked python -m benchmarks.prior_study.convergence FOLDER --people 10000 --hours 1.5 --jobs 4
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it. The people are mosaics of public haplotypes
+([`prior_study`](../../prior_study/README.md)).
 
 `ridge` is `--arm exact_gaussian`, and a method that ends in `_one_density` is `--arm one_density`. A fit takes 26 to 509 s on 4 cores and less than 4 GB of memory. The traits that nobody chose were fitted by the contest's
 command (`../contest`), without the stage at f614e62c and with it at 506a8515, on 8 cores. `no_stage_goes_on` is 5b690bb7 with the change that 41e4f98c makes. `evidence`, the criterion V at a fit's last end, was printed by a line added to the fit; the rest is in its `result.json`.

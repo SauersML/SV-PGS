@@ -30,7 +30,7 @@ import numpy as np
 
 from benchmarks.averages.learn_law import SIDE_BY_SIDE, Law, Products, columns_of, each, spread_of, told, true_law
 from benchmarks.averages.yes_no import YesNo
-from benchmarks.contest import processor
+from benchmarks.machine import processor
 from benchmarks.law_test import Trait, commit
 from sv_pgs.effect_law import Update, slopes_of
 

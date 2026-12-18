@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sv_pgs.artifact import write_effects, write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError
 from sv_pgs.fit_model import cohort_request, memory_report, write_model
 from sv_pgs.function_annotations import TABLES, annotate_store
 from sv_pgs.gpu_guard import is_cuda_error
@@ -95,6 +95,7 @@ def _resolve_version_info() -> tuple[str, str]:
     return pkg_ver, git_sha
 
 
+# The first exit status that is free: 0 is success, 1 an uncaught error, 2 a usage error (argparse).
 FAILED_FITS = 3
 """The exit status of a command that wrote its output, but without some traits, which have no fit."""
 
@@ -159,6 +160,7 @@ def run(command: Callable[[list[str] | None], int], argv: list[str] | None, pack
         detail = str(exc).strip()
         sys.stderr.write(f"[sv-pgs] interrupted{': ' + detail if detail else ''}\n")
         sys.stderr.flush()
+        # POSIX exit status 128 + SIGINT.
         return 130
 
 

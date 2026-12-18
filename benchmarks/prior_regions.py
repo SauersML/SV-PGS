@@ -32,7 +32,6 @@ import contextlib
 import dataclasses
 import json
 import resource
-import tempfile
 import time
 import traceback
 from collections.abc import Iterator
@@ -42,25 +41,21 @@ from types import SimpleNamespace
 import numpy as np
 from scipy.stats import norm
 
-from benchmarks import simulate
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks import fitting, simulate
+from benchmarks.judge import accuracy, beyond, score_beyond
 from benchmarks.prior_study.arms import (
     density_hyperparameters,
     given_prior,
     learning_watched,
     replaced,
 )
-from sv_pgs import full_data_fit, phase_timer, stage2_wiring
-from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.config import TraitType
-from sv_pgs.dosage_store import DosageStore
+from sv_pgs import full_data_fit, progress, stage2_wiring
+from sv_pgs.dosage_store import DosageStore, StoreRowReader
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD
-from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.scale_mixture import (
     MixtureHyperparameters, ScaleMixturePrior, class_log_density, log_normal_hyperparameters, log_scale,
     prior_second_moment, scale_mixture_prior, transfer_hyperparameters,
 )
-from sv_pgs.store_rows import StoreRowReader
 
 REGIONS = 64
 """Of as many records each, in a row."""
@@ -174,13 +169,7 @@ class Problem:
     def fitted(self, seed: int, orders: int | None = None) -> stage2_wiring.FittedModels:
         """The package's fit, with whatever stands in for its parts at the time."""
         covariates = np.column_stack([np.ones(self.training.size), self.covariates[self.training]])
-        values = self.values[self.training][:, None]
-        with tempfile.TemporaryDirectory(prefix="prior_regions_", ignore_cleanup_errors=True) as place:
-            return stage2_wiring.fit_models(
-                store=self.store, store_columns=self.training, covariates=covariates, covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool),
-                targets=values, training=np.ones(values.shape, dtype=bool), trait_types=[TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE],
-                log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=seed, draw_count=DRAW_COUNT, mode_orders=orders,
-            )
+        return fitting.inside(self.store, self.training, covariates, self.values[self.training][:, None], seed=seed, mode_orders=orders)
 
 
 class Seen(Exception):
@@ -332,16 +321,18 @@ def begun_open() -> Iterator[None]:
 def seconds_kept() -> Iterator[dict[str, list[float]]]:
     """Each phase's seconds, in their order, from the lines the package logs, and under ``solves`` those of each search inside its solves."""
     seconds: dict[str, list[float]] = {}
-    said = phase_timer.log
+    said = progress.log
 
     def kept(line: str) -> None:
         said(line)
+        if not line.startswith("timing: "):
+            return
         _word, phase, value, _unit, *extra = line.split()
         seconds.setdefault(phase, []).append(float(value))
         if phase == "eb":
             seconds.setdefault("solves", []).append(float(dict(part.split("=") for part in extra)["solve"]))
 
-    with replaced(phase_timer, required=False, log=kept):
+    with replaced(progress, required=False, log=kept):
         yield seconds
 
 
@@ -448,11 +439,9 @@ def solved(problem: Problem, whole: Whole, hyperparameters: MixtureHyperparamete
     truth, outcome = beyond(covariates, problem.genetic[problem.test]), beyond(covariates, problem.values[problem.test])
     own = [score_beyond(covariates, score) for score in scores]
 
-    def r2(score: np.ndarray, against: np.ndarray) -> float:
-        return float(np.corrcoef(score, against)[0, 1] ** 2) if score.any() else 0.0
-
+    r2, slope = accuracy(truth, own[1])
     return {
-        "r2": r2(own[1], truth), "r2_single": r2(own[0], truth), "r2_trait": r2(own[1], outcome), "slope": float(own[1] @ truth / (own[1] @ own[1])) if own[1].any() else float("nan"),
+        "r2": r2, "r2_single": accuracy(truth, own[0])[0], "r2_trait": accuracy(outcome, own[1])[0], "slope": slope,
         "expected_variance": float(prior_second_moment(prior, hyperparameters).sum()), "bound": single["bound"], "noise": float(fit.noise_variance[0]), "solutions": int(fit.certificate.mixture_components[0]), "seconds_last_solve": seconds,
     }
 

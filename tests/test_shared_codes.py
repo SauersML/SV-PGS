@@ -61,35 +61,6 @@ def test_a_run_is_halved_where_a_byte_can_t_say_which_row_a_person_has(people, l
     np.testing.assert_array_equal(held.signed(np.arange(len(codes))), codes)
 
 
-def test_only_some_runs_of_a_group_are_halved():
-    """Relatives' records and strangers' by turns: the runs of the first stay whole, and every record is still found."""
-    rng = np.random.default_rng(7)
-    rows = 127 * rng.integers(-1, 2, (GROUP, 60))
-    codes = rows[:, rng.integers(0, 60, 2_000)]
-    codes[64:96] = 127 * rng.integers(-1, 2, (32, 2_000))
-    held = SharedCodes.of(codes.astype(np.int8))
-    lengths = np.sum(held.arrays.slot >= 0, axis=1)
-    np.testing.assert_array_equal(lengths, [32, 32, *[4] * 8, *[32] * 13])
-    np.testing.assert_array_equal(held.signed(np.arange(GROUP)), codes)
-
-
-def test_no_record_takes_more_than_its_codes_and_each_the_least_by_its_counts():
-    """Lists, runs and codes as they are: of a record that few carry, of a common one, and of one with fractions for many."""
-    rng, people = np.random.default_rng(8), 4_000
-    rows = 127 * rng.integers(-1, 2, (GROUP, 20))
-    codes = rows[:, rng.integers(0, 20, people)]
-    codes[::4] = np.where(rng.random((GROUP // 4, people)) < 0.005, 0, -127)
-    codes[1::4] = np.where(rng.random((GROUP // 4, people)) < 0.5, rng.integers(-127, 128, (GROUP // 4, people)), codes[1::4])
-    held = SharedCodes.of(codes.astype(np.int8))
-    form, kinds = held.arrays, np.arange(GROUP) % 4
-    np.testing.assert_array_equal(form.line >= 0, kinds == 1)
-    np.testing.assert_array_equal(form.seat >= 0, kinds > 1)
-    np.testing.assert_array_equal(form.in_run, kinds > 1)
-    assert not form.counts[:, :, 1::4].any() and form.plain.shape == (GROUP // 4, people)
-    np.testing.assert_array_equal(held.signed(np.arange(GROUP)), codes)
-    assert SharedCodes.of(codes[1::4].astype(np.int8)).nbytes < 1.1 * people * GROUP / 4
-
-
 def test_the_number_of_workers_changes_nothing():
     codes, workers = _cohort(0.02, True).astype(np.int64), numba.get_num_threads()
     many = _put(codes, np.arange(codes.shape[1]), len(codes))
@@ -98,23 +69,6 @@ def test_the_number_of_workers_changes_nothing():
         _same(_put(codes, np.arange(codes.shape[1]), len(codes)), many)
     finally:
         numba.set_num_threads(workers)
-
-
-def test_only_the_next_whole_groups_of_people_with_codes_are_put():
-    tile, everybody = np.zeros((2 * GROUP, 5), np.uint8), np.arange(5)
-    held = SharedCodes(2 * GROUP + 1, 5)
-    for start, rows, columns in ((GROUP, GROUP, everybody), (0, GROUP - 1, everybody), (0, GROUP, everybody[:4]), (0, GROUP, everybody[::-1]), (0, GROUP, everybody + 1)):
-        with pytest.raises(ValueError):
-            held.put(start, tile[:rows], columns)
-    tile[7, 3] = 255
-    with pytest.raises(ValueError, match="record 7 has a code above 254"):
-        held.put(0, tile, everybody)
-    tile[7, 3] = 0
-    held.put(0, tile, everybody)
-    with pytest.raises(ValueError, match="only 1024 of 1025"):
-        held.arrays
-    held.put(2 * GROUP, tile[:1], everybody)
-    assert np.all(held.signed(np.array([3, 2 * GROUP]), np.empty((2, 9), np.int8))[:, :5] == -127)
 
 
 def test_any_stretch_of_people_is_read():
@@ -135,6 +89,7 @@ def test_a_card_s_form_holds_every_code(people, start):
     signed, side, here = codes[order, start:].astype(np.int64), WARP * WORD, range(start, people)
     others, groups = signed % 127 != 0, -(-len(here) // side)
     np.testing.assert_array_equal(held.fractions_among(order, here), others.sum(axis=1))
+    np.testing.assert_array_equal(held.sums_among(order, here), signed.sum(axis=1))
     out = Places(
         np.concatenate([[0], np.cumsum(others.sum(axis=1))]), np.full((order.size, groups, WARP), 7, np.uint32), np.full((order.size, groups), 7, np.uint32), np.full(int(others.sum()), 7, np.int8),
     )

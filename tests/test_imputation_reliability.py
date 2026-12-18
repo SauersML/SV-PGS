@@ -1,7 +1,7 @@
 import numpy as np
 import pytest
 
-from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
+from sv_pgs.annotation_design import checked_log_reliability, standardized_terms
 
 
 def test_a_calibrated_dosage_is_not_shrunk_twice_the_audits_counterexample():

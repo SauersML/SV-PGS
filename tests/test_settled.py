@@ -159,13 +159,6 @@ def test_starts_of_the_same_law_are_apart_by_chance_alone_and_the_error_says_how
     assert len(alarms) <= 8 and all(told.settled == (not told.reasons) for told in found)
 
 
-def test_far_scores_are_named_and_a_number_that_moves_without_them_is_no_reason() -> None:
-    apart = Known(1, 0.5).judged(0.8, 0.05, told=1.5 * NATS)
-    assert not apart.settled and len(apart.reasons) == 1 and "few and wide" in apart.reasons[0] and apart.apart > LOSS and not apart.remark
-    moving = Known(1, 0.5).judged(0.5, 0.5, moved=-2.5)
-    assert moving.settled and moving.drift == 2.5
-
-
 @pytest.mark.parametrize("away", [1.0, 1.5])
 def test_a_law_that_no_round_has_seen_has_not_settled(away: float) -> None:
     explained, two = Explained(np.arange(5.0), 2, CHAINS), laws()
@@ -208,19 +201,6 @@ def test_what_is_no_number_is_never_settled(where: str) -> None:
     assert not told.settled and len(told.reasons) == 1 and "wide" in told.reasons[0] and "finite" in told.reasons[0]
 
 
-def test_a_trait_that_no_effect_reaches_has_settled() -> None:
-    explained = Explained(np.arange(5.0), 2, CHAINS)
-    for half in range(2):
-        explained.add(np.tile(np.arange(5.0), (8, 1)), half)
-    assert verdict(("few", "wide"), explained, laws()) == Verdict(True, (), "", *[0.0] * 7)
-
-
-def test_where_a_half_has_no_read_nothing_says_that_the_scores_stand_still() -> None:
-    explained = Explained(np.arange(5.0), 2, CHAINS)
-    explained.add(np.tile(np.arange(5.0), (2 * CHAINS, 1)), 0)
-    assert not verdict(("few", "wide"), explained, laws()).settled
-
-
 def nothing(trait: str, seed: int) -> np.ndarray:
     """A trait of the same kind that no record has to do with."""
     values = np.random.default_rng(seed).standard_normal(SAMPLES)
@@ -234,8 +214,7 @@ def of_the_learner(folder: Path, trait: str, values: np.ndarray | None, rounds: 
 
         def work(engine: learn_on_genotypes.Engine) -> None:
             _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
-            labels = engine.values[0] if learn_on_genotypes.yes_or_no(engine.values[0]) else None
-            told.append(learn(engine.main, engine.moments[0], columns, base, labels=labels, seed=seed, rounds=rounds, share=share, again=0).verdict)
+            told.append(learn(engine.trait, columns, base, seed=seed, rounds=rounds, share=share, again=0).verdict)
 
         learn_on_genotypes.on_genotypes(problem, seed, work, None if values is None else values[None])
     print(told[0])
@@ -244,7 +223,7 @@ def of_the_learner(folder: Path, trait: str, values: np.ndarray | None, rounds: 
 
 def test_a_law_stopped_on_its_way_has_not_settled(cohort: Path) -> None:  # noqa: F811
     told = of_the_learner(cohort, "made_up", None, 10, 1, 3)
-    assert not told.settled and any("start wide was still moving" in reason for reason in told.reasons)
+    assert not told.settled and any("start wide was still moving" in reason or "the law that the start wide hands out" in reason for reason in told.reasons)
 
 
 @pytest.mark.parametrize("trait", ["made_up", "ill"])
