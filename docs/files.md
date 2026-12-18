@@ -43,6 +43,22 @@ genotypes, which `plink2 --pca` makes. Without them a score can learn where peop
 **Relatives** make a score look better than it is if one trains and the other is held out. The fit doesn't look for them. Give them the same
 `family`, or leave one of each pair out.
 
+## A published score: `--published-score FILE`
+
+A trait with few cases says little about its variants by itself. A score that others made from a large study can say more, and the fit can build on it: it learns from your people how much the
+score counts for each of your traits, and their own effects beside it. Give the option once for each score. A score of a related trait does as well.
+
+- **The file** is one of the [PGS Catalog](https://www.pgscatalog.org), as you download it, packed or not. For genotypes on GRCh38 take the one that ends with `_hmPOS_GRCh38.txt.gz`. A file on another
+  build is refused, not converted.
+- **One of your own** has the same form: a line `#genome_build=GRCh38`, then a table with the columns `chr_name`, `chr_position`, `effect_allele`, `other_allele` and `effect_weight`, the weight for each copy
+  of the effect allele. For a yes/no trait these are logarithms of odds ratios.
+- **Association results are no score.** A table with `beta` and `p_value` counts what linked variants share many times over. Give a score that was made from it.
+- **Nobody of your people may have been in the study behind the score.** Then the score knows them already: the accuracy comes out too high, and the score counts for too much in new people as well. No
+  file says who was in a study, so the program can't see it.
+- **The variants** are found by position and both alleles. The command says how many are there and how much of the score they carry. One that your genotypes lack is missing for new people too.
+- **In the model** the score is part of the variants' effects, so `sv-pgs score` needs no file. `summary.txt` says how much each score counts for each trait, with the standard error. A score that says
+  nothing about a trait gets a weight near 0 and costs about as much as one more covariate.
+
 ## The result: `sv-pgs fit STORE PEOPLE RESULT`
 
 The traits are fitted twice. **A first model** learns without one in five people and is measured on these. **The model itself** then learns from everybody. So the accuracy is that of a model from four fifths
