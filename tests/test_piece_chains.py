@@ -196,9 +196,10 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 
 
 def test_a_chain_never_holds_more_than_counted() -> None:
-    """Neither while it is made nor in its reads. With many people and few records the people are all that matters; what doesn't grow with the chains goes with the difference.
-    The room for a product's sums stays with the genotypes, whoever asked for it first, and is counted there (``fit_memory.once_bytes``)."""
-    samples = 20_000
+    """Neither while it is made nor in its reads. With many people and few records the people are all that matters; what doesn't grow with the chains goes with the difference, as long as both times
+    there are enough of them to make the peak. Each number of chains is measured once before it counts: the room for a product's sums stays with the genotypes, whoever asked for it first, and is counted
+    there (``fit_memory.once_bytes``), and kernels are compiled for some numbers of columns alone."""
+    samples, few, many = 20_000, 80, 160
     problem = linked_problem(1, samples=samples)
     pieces = Pieces(problem["member_blocks"])
     part = part_of(problem, 0, pieces)
@@ -214,9 +215,10 @@ def test_a_chain_never_holds_more_than_counted() -> None:
         finally:
             tracemalloc.stop()
 
-    most(40)
-    counted = chains_bytes(40, 8, samples, 3) - chains_bytes(8, 8, samples, 3)
-    made, whole = np.subtract(most(40), most(8))
+    for count in (few, many):
+        most(count)
+    counted = chains_bytes(many, 8, samples, 3) - chains_bytes(few, 8, samples, 3)
+    made, whole = np.subtract(most(many), most(few))
     assert made <= whole <= 1.001 * counted <= 1.05 * whole
 
 
