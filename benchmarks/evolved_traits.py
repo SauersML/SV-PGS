@@ -36,15 +36,14 @@ from itertools import product
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-import numba
 import numpy as np
-from scipy.special import ndtr, ndtri
 from scipy.stats import norm
 
 from benchmarks import judge, profile_log, side_by_side
+from benchmarks.best_score import walk
 from benchmarks.evolve import GROUPS, LENGTH, SAMPLE, SEED, STRENGTHS, TRAITS
 from benchmarks.machine import peak_gb, provenance
-from benchmarks.prior_study.ceiling import _change, _weigh, linked
+from benchmarks.prior_study.ceiling import linked
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
 from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
@@ -292,69 +291,6 @@ def density_of(effects: np.ndarray, weights: np.ndarray, variances: np.ndarray) 
     return float(np.log(np.maximum(np.where(effects == 0, weights[:, 0], acting), 1e-300)).sum())
 
 
-@numba.njit(cache=True, nogil=True)
-def _sweep(seed, field, gram, noise, offset, conditional, beta, component, starts, partners, mean, square, counts):
-    """One sweep in place over effects that are zero or normal with one of several variances: a new value for each, then moves to linked records.
-    ``offset`` and ``conditional`` [variances, records] are what ``ceiling`` has for one."""
-    np.random.seed(seed)
-    sizes, chances = offset.shape[0], np.empty(offset.shape[0])
-    for j in range(beta.size):
-        shift = (field[j] + gram[j, j] * beta[j]) / noise
-        highest = 0.0
-        for k in range(sizes):
-            chances[k] = offset[k, j] + 0.5 * shift * shift * conditional[k, j]
-            highest = max(highest, chances[k])
-        total = np.exp(-highest)
-        for k in range(sizes):
-            chances[k] = np.exp(chances[k] - highest)
-            total += chances[k]
-        if counts:
-            for k in range(sizes):
-                centre = conditional[k, j] * shift
-                mean[j] += chances[k] / total * centre
-                square[j] += chances[k] / total * (centre * centre + conditional[k, j])
-        target, value, picked = np.random.random() * total, 0.0, -1
-        for k in range(sizes):
-            target -= chances[k]
-            if target < 0:
-                picked, value = k, conditional[k, j] * shift + np.sqrt(conditional[k, j]) * np.random.standard_normal()
-                break
-        if value != beta[j]:
-            _change(field, gram[j], value - beta[j])
-            beta[j] = value
-        component[j] = picked
-    active = np.flatnonzero(beta)
-    room = 1
-    for j in range(beta.size):
-        room = max(room, starts[j + 1] - starts[j])
-    here, there = np.empty(room), np.empty(room)
-    for _ in range(active.size):
-        place = np.random.randint(active.size)
-        j = active[place]
-        k_size, first, last = component[j], starts[j], starts[j + 1]
-        leaving = _weigh(field, gram, noise, offset[k_size], conditional[k_size], beta, partners, first, last, j, here)
-        target, running, taken = np.random.random(), 0.0, first
-        for at in range(first, last):
-            weight = np.exp(here[at - first] - leaving)
-            if weight > 0.0:
-                taken = at
-                running += weight
-                if running >= target:
-                    break
-        k = partners[taken]
-        if k != j:
-            returning = _weigh(field, gram, noise, offset[k_size], conditional[k_size], beta, partners, starts[k], starts[k + 1], j, there)
-            if np.log(np.random.random()) >= leaving - returning:
-                continue
-        shift = (field[k] + gram[j, k] * beta[j]) / noise
-        value = conditional[k_size, k] * shift + np.sqrt(conditional[k_size, k]) * np.random.standard_normal()
-        _change(field, gram[j], -beta[j])
-        _change(field, gram[k], value)
-        beta[j], component[j] = 0.0, -1
-        beta[k], component[k] = value, k_size
-        active[place] = k
-
-
 @dataclasses.dataclass(frozen=True)
 class Design:
     """The people in training as the exact sampler and ridge regression need them."""
@@ -379,24 +315,15 @@ class Design:
     def posterior(self, outcome: np.ndarray, noise: float, weights: np.ndarray, variances: np.ndarray, seed: int) -> tuple[np.ndarray, np.ndarray]:
         """Each effect's posterior mean and mean square. ``weights`` [records, 1 + variances] is each one's prior. A yes/no outcome says whether
         a normal liability with variance ``noise`` around the genetic value and the covariates is above zero (Albert and Chib 1993)."""
-        rng = np.random.default_rng(seed)
-        level = np.diag(self.gram)
-        ratio = variances[:, None] * level / noise
-        conditional = 1 / (1 / variances[:, None] + level / noise)
+        level, binary = np.diag(self.gram), np.unique(outcome).size == 2
+        scale, ratio = noise if binary else 1.0, variances[:, None] * level / noise  # a liability's noise has variance 1 in ``walk``
+        conditional = 1 / (1 / variances[:, None] + level / noise) / scale
         with np.errstate(divide="ignore"):
             offset = np.log(weights[:, 1:].T) - np.log(np.maximum(weights[:, 0], 1e-12)) - 0.5 * np.log1p(ratio)
-        records, binary = level.size, np.unique(outcome).size == 2
-        beta, component, mean, square = np.zeros(records), np.full(records, -1), np.zeros(records), np.zeros(records)
-        field, linear, width = (self.dosages @ (outcome - outcome.mean()).astype(np.float32)).astype(np.float64), np.zeros(outcome.size), np.sqrt(noise)
-        for sweep in range(BURN + SWEEPS):
-            if binary:
-                chance, centre = rng.random(outcome.size), linear / width
-                liability = linear + width * np.where(outcome > 0.5, -ndtri(chance * ndtr(centre)), ndtri(chance * ndtr(-centre)))
-                field = (self.dosages @ (liability - linear).astype(np.float32)).astype(np.float64)
-            _sweep(int(rng.integers(2**31)), field, self.gram, noise, offset, conditional, beta, component, *self.near, mean, square, sweep >= BURN)
-            if binary:
-                linear = self.basis @ (self.basis.T @ liability + width * rng.standard_normal(self.basis.shape[1])) + beta.astype(np.float32) @ self.dosages
-        return mean / SWEEPS, square / SWEEPS
+        tally, outcome, noise = np.zeros((3, level.size)), outcome if binary else outcome - outcome.mean(), None if binary else noise
+        for _effects in walk(self.dosages, self.basis, outcome, self.gram, noise, (offset, conditional), self.near, BURN, SWEEPS, seed, tally):
+            pass
+        return np.sqrt(scale) * tally[0] / SWEEPS, scale * tally[2] / SWEEPS
 
 
 @contextlib.contextmanager

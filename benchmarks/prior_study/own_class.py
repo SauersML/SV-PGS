@@ -117,15 +117,15 @@ def learned_mean(gram, score, noise, level, group, rule, starts, partners, burn,
     ``LEANING`` that is how often the class was held at the smallest width. ``begin`` is the class's share in the first sweep."""
     np.random.seed(seed)
     records = score.size
-    beta, field, mean, present = np.zeros(records), score.copy(), np.zeros(records), np.zeros(records)
-    conditional, offset, causal, variance = np.zeros(records), np.full(records, -np.inf), np.where(group == 1, begin, CAUSAL), level.copy()
+    beta, which, field, tally = np.zeros(records), np.zeros(records, dtype=np.int64), score.copy(), np.zeros((3, records))
+    conditional, offset, causal, variance = np.zeros((1, records)), np.full((1, records), -np.inf), np.where(group == 1, begin, CAUSAL), level.copy()
     counted, learned, shared = np.zeros((2, 3)), np.zeros((2, 2)), 0
     place, width = np.array([[np.log(CAUSAL / (1.0 - CAUSAL)), 0.0], [np.log(begin / (1.0 - begin)), 0.0]]), 1.0
-    conditional_terms(gram, noise, causal, variance, conditional, offset)
+    conditional_terms(gram, noise, causal, variance, conditional[0], offset[0])
     room = int(np.diff(starts).max())
     here, there = np.empty(room), np.empty(room)
     for sweep in range(burn + sweeps):
-        sweep_once(field, gram, noise, offset, conditional, beta, starts, partners, here, there, mean, present, sweep >= burn)
+        sweep_once(field, gram, noise, offset, conditional, beta, which, starts, partners, here, there, tally, sweep >= burn)
         counted[:] = 0.0
         for j in range(records):
             if level[j] > 0.0:
@@ -154,9 +154,9 @@ def learned_mean(gram, score, noise, level, group, rule, starts, partners, burn,
             if sweep >= burn:
                 learned[g, 0] += share
                 learned[g, 1] += np.log(size)
-        conditional_terms(gram, noise, causal, variance, conditional, offset)
+        conditional_terms(gram, noise, causal, variance, conditional[0], offset[0])
         shared += int(one and sweep >= burn)
-    return mean / sweeps, learned / sweeps, shared / sweeps
+    return tally[0] / sweeps, learned / sweeps, shared / sweeps
 
 
 def drawn(kind: str, size: int, seed: int, structural: np.ndarray, spread: np.ndarray, frequency: np.ndarray, heritability: float) -> dict[str, np.ndarray]:
