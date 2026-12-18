@@ -33,7 +33,7 @@ BUCKET = "ops-bucket"
 
 FAKE_SUBMIT = """import json, os, sys
 names = '''RUN_ID BUDGET_SLOT THROUGH STAGED_SOURCE BASE_RUN FIT_ARMS MACHINE_TYPE GPU_TYPE GPU_COUNT PROVISIONING_MODEL
-  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME MAX_RUN_HOURS PROJECT_ID'''.split()
+  MAX_RETRIES RUN_DISK_TYPE RUN_DISK_GB SHARED_RUNTIME MAX_RUN_HOURS PROJECT_ID TASK_COUNT STORE_SHARDS'''.split()
 for file, line in (("submitted.jsonl", json.dumps({name: os.environ.get(name, "") for name in names})), ("commands.log", sys.argv[1])):
     with open(os.environ["FAKE_CLOUD"] + "/" + file, "a") as log:
         log.write(line + "\\n")

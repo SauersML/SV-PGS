@@ -233,6 +233,19 @@ def test_a_fit_goes_on_while_its_save_is_written_and_the_save_is_what_it_was_the
 
 
 @pytest.mark.parametrize("fails", range(6))
+def test_a_save_that_is_asked_for_comes_at_the_next_pause_and_once(tmp_path: Path) -> None:
+    folder = tmp_path / "journal"
+    with keeping(folder, FACTS):
+        once("first", lambda: 1)
+        pause()
+        assert not list(folder.glob("course*"))
+        fit_journal.save_soon()
+        pause()
+        once("second", lambda: 2)
+        pause()
+    assert [place.name for place in folder.glob("course*")] == ["course1"]
+
+
 def test_a_stop_while_a_save_is_written_leaves_the_one_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: int) -> None:
     """In each of its files, and once all are there but those of the save before aren't gone."""
     made: list[int] = []
