@@ -75,10 +75,10 @@ class Provenance:
 
 
 def code_digest() -> str:
-    """SHA-256 over every ``sv_pgs`` source file, in path order, each prefixed by its path."""
+    """SHA-256 over every ``sv_pgs`` source file, the cards' kernels among them, in path order, each prefixed by its path."""
     package = Path(__file__).parent
     digest = hashlib.sha256()
-    for path in sorted(package.rglob("*.py")):
+    for path in sorted(path for path in package.rglob("*") if path.suffix in (".py", ".cu", ".h")):
         digest.update(path.relative_to(package).as_posix().encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
@@ -123,9 +123,10 @@ def problem_digest(
     seed: int,
 ) -> str:
     """SHA-256 of the fitting problem beyond the code and the store: each cohort row's (research ID, store column) in row order,
-    the covariate values, and every model's name, trait type, covariate columns, training mask and targets, the ones outside its
-    training set zeroed as ``fit_model.fit`` passes them."""
-    mask = np.asarray(training, dtype=bool)
+    the covariate values, and every model's name, trait type, covariate columns, training mask and targets. Outside its training set
+    a target only says whether the person is held out or has none, NaN: the genotypes of those without one count in the fit
+    (``stage2_wiring.model_groups``)."""
+    mask, values = np.asarray(training, dtype=bool), np.asarray(targets, dtype="<f8")
     return named_digest(
         {
             "binding": np.array([f"{research_id}\t{column}" for research_id, column in zip(research_ids, np.asarray(store_columns).tolist())]),
@@ -135,7 +136,8 @@ def problem_digest(
             "covariate_columns": np.asarray(covariate_columns, dtype=bool),
             "covariates": np.asarray(covariates, dtype="<f8"),
             "training": mask,
-            "targets": np.where(mask, np.asarray(targets, dtype="<f8"), 0.0),
+            "targets": np.where(mask, values, 0.0),
+            "held_out": np.isfinite(values) & ~mask,
             "draw_count": str(int(draw_count)),
             "seed": str(int(seed)),
         }

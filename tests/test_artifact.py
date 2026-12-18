@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from sv_pgs import artifact
 from sv_pgs.artifact import (
     MODEL_FORMAT,
     FittedModel,
@@ -269,6 +271,18 @@ def test_the_cohort_digest_ignores_order_and_refuses_repeats() -> None:
     assert cohort_digest(["a", "b", "c"]) == cohort_digest(["c", "a", "b"])
     with pytest.raises(ValueError, match="repeats"):
         cohort_digest(["a", "a"])
+
+
+def test_the_code_digest_changes_with_a_kernel_of_a_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    package = tmp_path / "sv_pgs"
+    shutil.copytree(Path(artifact.__file__).parent, package, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(artifact, "__file__", str(package / "artifact.py"))
+    found = {code_digest()}
+    for name in ("draw.cu", "moves.h"):
+        with open(package / "cuda" / name, "a", encoding="utf-8") as kernel:
+            kernel.write("// another kernel\n")
+        found.add(code_digest())
+    assert len(found) == 3
 
 
 def test_prediction_equals_the_standardized_scores_read_from_the_store(tmp_path: Path, store_root: Path) -> None:
