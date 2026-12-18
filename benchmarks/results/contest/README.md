@@ -64,7 +64,7 @@ gains .091 (-.076 to +.257) and in `sv_per_record` .018 (-.014 to +.049): neithe
 - Two of SV-PGS's fits, `annotated` and `infinitesimal` with seed 0, were repeated from a fresh clone and came out .001 lower in r2. They had 24 GB; the
   fits in the table ran eight side by side in 80 GB. Whether the memory is the cause is not known yet. Ridge regression repeated exactly.
 - Seeds 20 to 29 of `binary_5` and `binary_20` exist too. Nobody has read a score of them. They stay closed until the repair of SV-PGS's yes/no fits is
-  finished, and then decide those two scenarios. Fresh traits for all ten scenarios are next (`contest_fresh` at 372fbf2d).
+  finished, and then decide those two scenarios. Fresh traits for all ten scenarios are next (`../contest_fresh`).
 
 ## Make it again
 
