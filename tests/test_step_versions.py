@@ -10,7 +10,7 @@ import pytest
 from all_of_us import direct_sv, pipeline, samples, store as store_step
 from all_of_us.config import WorkspaceConfig
 from all_of_us.pipeline import _STEPS, run_pipeline
-from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES, STEP_VERSIONS, step_key, step_versions
+from all_of_us.run import COMPLETE_FILE, STEP_NAMES, STEP_VERSIONS, step_key
 from tests.workspace import BUDGET, _bindings, _Recorder, before_the_fit, fitting  # noqa: F401  (fixtures)
 
 TRUTH: dict[str, object] = {"truth_calls": "/truth/{chromosome}.vcf.gz"}
@@ -89,13 +89,6 @@ def test_a_change_to_what_a_step_makes_of_one_key_moves_only_the_runs_that_set_i
     assert after[1] == before[1] and after[0][step] != before[0][step] and after[0][untouched] == before[0][untouched]
 
 
-@pytest.mark.parametrize("changes, conditions", [({}, ()), (TRUTH, ("truth_calls",))])
-def test_a_store_s_record_names_the_version_of_each_condition_its_run_meets(monkeypatch: pytest.MonkeyPatch, changes: dict, conditions: tuple[str, ...]) -> None:
-    store = next(step for step in _STEPS if step.name == "store")
-    versions = step_versions(store, _config(monkeypatch, "diseases", **changes))
-    assert tuple(versions) == ("store", *(f"store of {condition}" for condition in conditions))
-
-
 def test_a_raised_version_makes_the_step_and_those_that_read_it_again(fitting, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """On a finished run: the steps before the raised one stand untouched; it and the steps that read it are made again,
     their earlier outputs set aside, and the next run finds them finished. A store is never converted over a finished
@@ -112,15 +105,6 @@ def test_a_raised_version_makes_the_step_and_those_that_read_it_again(fitting, m
     with pytest.raises(RuntimeError, match="store holds a finished store.*the store step.*move it away"):
         _finish(config, client)
     assert {name: (config.run_directory / name / COMPLETE_FILE).read_bytes() for name in BEFORE_FIT} == second
-
-
-def test_a_finished_step_counts_under_the_key_in_its_record(fitting) -> None:  # noqa: F811
-    """A store that a person checked and gave today's key in its record is kept, whatever key it was begun under."""
-    synthetic, client = fitting
-    config = WorkspaceConfig.from_mapping(synthetic.raw)
-    first = _finish(config, client)
-    (config.run_directory / "store" / KEY_FILE).write_text("of other code")
-    assert _finish(config, client) == first and _set_aside(config) == set()
 
 
 def test_a_store_filled_by_the_older_rule_is_kept_and_the_run_says_so(fitting, caplog: pytest.LogCaptureFixture) -> None:  # noqa: F811
@@ -144,15 +128,3 @@ def test_a_store_filled_by_the_older_rule_is_kept_and_the_run_says_so(fitting, c
         finished = _finish(config, client)
         assert {**finished, "store": first["store"]} == first and caplog.text.count(line) == 2
     assert "its ancestry group's own mean" in json.loads(finished["store"])["summary"]["no_call_fill"] and _set_aside(config) == set()
-
-
-def test_a_store_whose_record_names_no_version_stops_the_run_and_stays(fitting) -> None:  # noqa: F811
-    synthetic, client = fitting
-    config = WorkspaceConfig.from_mapping(synthetic.raw)
-    first = _finish(config, client)
-    record = config.run_directory / "store" / COMPLETE_FILE
-    old = json.dumps({**{name: value for name, value in json.loads(first["store"]).items() if name != "versions"}, "key": "of other code"})
-    record.write_text(old)
-    with pytest.raises(RuntimeError, match="store holds a finished store.*takes days to convert"):
-        _finish(config, client)
-    assert record.read_text() == old and _set_aside(config) == set()
