@@ -37,6 +37,8 @@ SMALL = (SNV, SHORT_INDEL)
 """The types every other one is compared with."""
 ALL, ALL_STRUCTURAL, ALL_SMALL = "all", "all_structural", "small"
 """Every record; and every one of 50 bp or more outside repeats with every copy number."""
+# 20, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 10, 12, 0.03, 0.8, 0.95: what the report on effects by type counts and compares
+# (benchmarks/results/variant_effects); no fit reads it.
 PARTNERS = 20
 """The small variants each other one is compared with: the nearest in its bin of frequency."""
 FREQUENCY_EDGES = (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
@@ -47,6 +49,7 @@ SIZES = (0.01, 0.03, 0.1)
 """The effects per allele, in standard deviations of the trait, above which variants are counted."""
 HELD = (0.5, 0.8, 0.95)
 """The parts of a type's variance whose fewest variants are counted."""
+# Squared effects from e^-80 to e^20, 100 / 5,000 = 2% apart: variants within 2% count as equal.
 LOG_SQUARES = np.linspace(-80.0, 20.0, 5_001)
 """The bins in which squared effects are counted, on the natural logarithm: 2% wide."""
 
@@ -181,6 +184,7 @@ class Tally:
         concentrated (O'Connor et al. 2019, AJHG 105:456)."""
         counts, held = (table[group].sum(axis=0) for table in (self.counts, self.held))
         squares = np.sum(np.divide(held * held, counts, out=np.zeros_like(held), where=counts > 0), axis=1)
+        # A normal variable's fourth moment over its squared second.
         return 3.0 * np.divide(held.sum(axis=1) ** 2, squares, out=np.full(self.draws, np.nan), where=squares > 0)
 
     def slope(self, what: str, group: list[int]) -> F64Array:
@@ -291,6 +295,7 @@ def verdict(quantity: str, low: float, high: float) -> str:
     if not (np.isfinite(low) and np.isfinite(high)):
         return ""
     if quantity.startswith(("variants_with_", "effective_")):
+        # What the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it.
         return UNKNOWN if high > 4.0 * low else ""
     if quantity == "variance_beyond_small":
         return "above" if low > 0 else "below" if high < 0 else "not clear"
@@ -353,6 +358,7 @@ STATUS = "experimental, no interval"
 """What every row says of itself until intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives neither
 an interval nor a ``verdict``."""
 LOW = "usually too small in simulated traits, and the part of SVs the most (docs/formats.md)"
+# What the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it.
 FARTHEST = 100.0
 """A ratio whose interval's ends are more than this many times apart is given no number."""
 UNDETERMINED = "not determined by these data (variance_beyond_small says by how much the variance differs)"

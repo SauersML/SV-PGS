@@ -40,13 +40,16 @@ accuracy. A caller's error budget asks for fewer (``operand_digits_for``)."""
 _DIGIT_HALF = 1 << (DIGIT_BITS - 1)
 _DIGIT_MASK = (1 << DIGIT_BITS) - 1
 
+# int32 range 2^31 - 1.
 INT32_EXACT_DIGIT_ROWS = (2**31 - 1) // (SIGNED_CODE_OFFSET * _DIGIT_HALF)
 """Largest sample count whose int32 sum of ``s_i d_i`` (|d| <= 64) cannot overflow (264,208)."""
 
+# 8, 4: byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
 _FLOAT64_BYTES = 8
 _INT32_BYTES = 4
 
 
+# 3, 10, 72: cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h).
 _CUDA_R_8I = 3
 _CUDA_R_32I = 10
 _CUBLAS_COMPUTE_32I = 72
@@ -72,6 +75,7 @@ def int8_products(cupy: ModuleType, left: Any, right: Any, output: Any) -> None:
 
 def _digit_working_bytes(digit_count: int) -> int:
     """Bytes per entry for the digits and the fp64 buffers of the split and the sums, more than the split itself needs."""
+    # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
     return digit_count + 4 * _FLOAT64_BYTES
 
 
@@ -560,6 +564,7 @@ class CodeBlockTile:
         columns = int(operand.shape[1])
         if columns > 1:
             variants, samples = (int(extent) for extent in self._codes.shape)
+            # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
             per_column = (
                 2 * _FLOAT64_BYTES * samples
                 + variants * (4 * _FLOAT64_BYTES + OPERAND_DIGITS * _INT32_BYTES)
@@ -584,6 +589,7 @@ class CodeBlockTile:
         operand_bytes = _FLOAT64_BYTES * columns * samples
         # fixed: the operand, the total, the integer products and two fp64 recombination terms;
         # per sample: the digit split of its operand row
+        # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
         fixed = operand_bytes + variants * columns * (3 * _FLOAT64_BYTES + OPERAND_DIGITS * _INT32_BYTES)
         chunk = self._sample_chunk(fixed, _digit_working_bytes(OPERAND_DIGITS) * columns, INT32_EXACT_DIGIT_ROWS)
         chunks = ((start, min(start + chunk, samples), *operand_digits(padded[start : start + chunk], xp)) for start in range(0, samples, chunk))
@@ -596,6 +602,7 @@ class CodeBlockTile:
         xp = self._array_module
         variants = int(left_codes.shape[0])
         chunk_rows = sum(stop - start for start, stop, _, _ in chunks)
+        # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
         per_column = variants * (4 * _FLOAT64_BYTES + digit_count * _INT32_BYTES) + 2 * digit_count * chunk_rows
         out = xp.empty((variants, columns), dtype=xp.float64) if columns > 1 else None
         width = self._column_block(columns, per_column)
@@ -640,6 +647,7 @@ class CodeBlockTile:
         self._check_operand(operand)
         variants = int(self._codes.shape[0])
         # fixed: the total, the integer products and two fp64 recombination terms
+        # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
         self._require_workspace(variants * operand.columns * (3 * _FLOAT64_BYTES + operand.digit_count * _INT32_BYTES))
         return self._digit_products(self._codes, operand.chunks, operand.columns, operand.digit_count)[: self._variant_count]
 
@@ -651,6 +659,7 @@ class CodeBlockTile:
         # fixed: the int16 squares, their two int8 halves, the total, the integer products and two
         # fp64 recombination terms
         code_bytes = int(self._codes.size)
+        # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
         self._require_workspace(4 * code_bytes + variants * operand.columns * (3 * _FLOAT64_BYTES + operand.digit_count * _INT32_BYTES))
         (high, high_weight), (low, low_weight) = _square_digits(xp, self._codes)
         return (
@@ -674,6 +683,8 @@ class CodeBlockTile:
         # fixed: the operand, its digits and the output; per sample: its variant-contiguous codes,
         # its integer products and three fp64 recombination terms; squared, also the int16 squares and their int8 digits
         fixed = _FLOAT64_BYTES * variants * columns + digit_columns * variants + output_bytes
+        # Byte accounting of a sample: three float64 recombination terms, and for the squares its codes, their int16 squares, the shifted copy of these and an
+        # int8 digit.
         per_sample = (6 if squared else 1) * variants + _INT32_BYTES * digit_columns + 3 * _FLOAT64_BYTES * columns
         chunk = self._sample_chunk(fixed, per_sample, samples)
         products = xp.empty((chunk, digit_columns), dtype=xp.int32, order="F")

@@ -45,22 +45,29 @@ NUMBERS = len(effect_law.TRAIT)
 STARTS = ("few", "wide")
 """Two starts of ``effect_law.start`` on different sides of the answer."""
 
+# Nine passes over the genome, chosen by hand among schedules of the learner with a table of all pairs, where half as many lost r2
+# (benchmarks/results/learning_schedules): begin with as many as the steps' own error asks for.
 ROUNDS, SHARE = 65, 8
 """How many rounds a law gets at first, and that an eighth of its pieces moves in each: nine passes over them, as the first round reads all twice."""
 
+# How often a trait that hasn't settled gets as many rounds again, chosen by hand: end where the way of its laws says that more rounds won't settle it.
 AGAIN = 3
 """How often a trait that hasn't settled gets as many rounds again as it has had: 520 in all at most."""
 
+# How much of the genome a law begins on, chosen by hand: as much as tells its numbers within a step, from the people and the heritability.
 FIRST, GROWS, RUN = 96, 8, 8
 """A law begins on so many pieces of the genome, about 100,000 records, and goes on with so many times more, until what would come next is over half of it: then with all. ``RUN`` pieces follow each other in
 the genome, so that what LD brings in from pieces without effects comes at few borders."""
 
+# How often a round draws the effects that move, chosen by hand: as often as makes the slopes' own error smallest for the time of a read.
 PASSES = 10
 """How often a round draws the effects that move."""
 
+# The share of a round's passes before those that count, chosen by hand: end it by the sampler's own error.
 _BEFORE = 8
 """One part in so many of a round's passes goes before those that count."""
 
+# When a yes/no trait's likelihood is first written anew, chosen by hand: as soon as its log odds have left the last ones by more than the terms bear.
 _FIRST_TURN = 20
 """After one part in so many of the rounds a yes/no trait's likelihood is written anew."""
 

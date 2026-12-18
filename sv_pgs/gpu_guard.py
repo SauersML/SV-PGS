@@ -18,6 +18,7 @@ from typing import Any, Callable
 
 from sv_pgs.progress import log
 
+# Chosen by hand: operations in a fault report: list those since the last wait that every device finished, which are the ones that can have failed.
 TRAIL = 128
 """Operations in a fault's report."""
 _ON = os.environ.get("SVPGS_GPU_GUARD", "0").strip() != "0"

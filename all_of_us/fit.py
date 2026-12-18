@@ -332,6 +332,7 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
                 f", now those of {', '.join(run.first_traits)}" if run.first_traits else "",
             )
             fitted = run.bindings.fit(request)
+            # Seconds per hour.
             hours = (time.perf_counter() - started) / 3600.0
             if fitted is None:
                 LOGGER.info("workspace pipeline: the %s fit of %s took %.2f h in this run; the others are left", arm, ", ".join(run.first_traits), hours)

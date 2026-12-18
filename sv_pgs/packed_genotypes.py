@@ -21,6 +21,7 @@ from sv_pgs.shared_codes import WARP, WORD, Places, SharedCodes
 GROUP = WARP * WORD
 """The people whose words a warp takes. A record's arrays end with a whole group."""
 
+# A launch's threads: eight warps of 32; no result depends on it.
 _THREADS = 256
 
 
