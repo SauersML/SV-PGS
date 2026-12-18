@@ -164,11 +164,13 @@ next = "nothing in the fit can bring them back. It takes calls from long reads, 
 
 [[place]]
 place = "People from other files"
-what = "An SV is found again only if its position is the same to the base and so is its end or its length, or its bases. One that was called with other ends, or has its bases in one file and is called `<DEL>` in the other, counts as missing"
+what = "A model finds its SVs in somebody's files by position and end, length, ID or bases. One that was called with other ends, or that has its bases in one file and is called `<DEL>` in the other, counts as missing"
+calculated = "called_by_another"
+at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
-found = "a model of one public call set, scored in another"
+found = "the same 3,202 people in two public lists of SVs, from short reads alone (GATK-SV) and told from assembled genomes (PanGenie), six chromosomes: not one record is the same in both. A single one fits by kind, place and size for .48 of what the SVs of the first are worth, and for .26 the other way round, with a mean correlation of .74 and .73. Under a frequency of .1% it is .02 and .23, with .36 and .40. At most: small variants beside such an SV tell part of it. Only for people outside the study whose SVs were called in another way"
 file = "sv_pgs/other_records.py"
-next = "the same 3,202 people called twice (`benchmarks/sv_sites.py`); a first run failed because the files came too slowly. Could reach the top three, but only for people outside the study"
+next = "what such a record adds to the small variants beside it is measured next. Those are to stand in for every missing variant"
 
 [[place]]
 place = "One strong rare SV in a trait with few cases"
