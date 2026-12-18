@@ -37,8 +37,8 @@ FILE = Path(__file__).with_name("known_genes.npz")
 BUILD = "GRCh38"
 SOURCES = ("genes", "tolerance", "elements")
 """The public tables (``function_annotations.TABLES``) that the package's is made from."""
-# Human autosomes, chr1 to chr22: a store has no others.
-_AUTOSOMES = tuple(f"chr{number}" for number in range(1, 23))
+# Human autosomes, chr1 to chr22, and chrX: a store has no others.
+CHROMOSOMES = (*(f"chr{number}" for number in range(1, 23)), "chrX")
 _COPY_NUMBER, _SNV = (VARIANT_CLASSES.index(kind) for kind in (VariantClass.COPY_NUMBER, VariantClass.SNV))
 
 
@@ -55,28 +55,33 @@ class KnownGenes:
 
 
 def _packed(bounds: NDArray) -> NDArray:
-    """The [parts, 2] as steps from each bound to the next, which take a fraction of the room once they are compressed."""
-    return np.diff(np.asarray(bounds, dtype=np.int64).ravel(), prepend=0).astype(np.int32)
+    """The [parts, 2] as the gap before each part and its length, [gap or length, byte, part]. Bytes of one kind stand together, since they compress best like that."""
+    steps = np.diff(np.asarray(bounds, dtype=np.int64).ravel(), prepend=0).astype("<i4")
+    return np.ascontiguousarray(steps.view(np.uint8).reshape(-1, 2, steps.itemsize).transpose(1, 2, 0))
 
 
 def _unpacked(steps: NDArray) -> I64Array:
-    return np.cumsum(steps, dtype=np.int64).reshape(-1, 2)
+    return np.cumsum(np.ascontiguousarray(steps.transpose(2, 0, 1)).view("<i4").ravel(), dtype=np.int64).reshape(-1, 2)
 
 
 def _arrays(reference: Reference) -> dict[str, NDArray]:
     genes = reference.genes
     names = [gene.gene.partition(".")[0] for gene in genes]
     none = np.zeros((0, 2), dtype=np.int64)
+    exons, coding = (np.concatenate([none, *(getattr(gene, parts) for gene in genes)]) for parts in ("exons", "coding"))
+    # Nearly every coding part is a whole exon: each is kept as the exon that it begins in and what it lacks of that one at either end.
+    before = np.cumsum([0, *(len(gene.exons) for gene in genes)])
+    of_exon = np.concatenate([none[:, 0], *(start + np.searchsorted(gene.exons[:, 0], gene.coding[:, 0], side="right") - 1 for start, gene in zip(before.tolist(), genes))])
     return {
         "gene": np.array(names, dtype=np.bytes_), "forward": np.array([gene.forward for gene in genes], dtype=bool),
         "tolerance": np.array([reference.tolerance.get(name, np.nan) for name in names], dtype=np.float32),
         "exon_count": np.array([len(gene.exons) for gene in genes], dtype=np.int16), "coding_count": np.array([len(gene.coding) for gene in genes], dtype=np.int16),
-        "exons": _packed(np.concatenate([none, *(gene.exons for gene in genes)])), "coding": _packed(np.concatenate([none, *(gene.coding for gene in genes)])),
+        "exons": _packed(exons), "coding_exon": np.diff(of_exon, prepend=0).astype(np.int16), "coding_lacks": (coding - exons[of_exon]).T.astype(np.int32),
         **{name: _packed(np.column_stack(bounds)) for name, bounds in reference.elements.items()},
     }
 
 
-def write_known_genes(folder: Path, out: Path, chromosomes: Sequence[str] = _AUTOSOMES, processes: int = 1) -> None:
+def write_known_genes(folder: Path, out: Path, chromosomes: Sequence[str] = CHROMOSOMES, processes: int = 1) -> None:
     """Make the table ``out`` from the public files in ``folder``, with their addresses, versions, terms and digests in it. The same files give the same bytes."""
     references = [Reference(folder, chrom) for chrom in chromosomes]
     with ProcessPoolExecutor(processes) as pool:
@@ -93,7 +98,9 @@ def read_known_genes(path: Path, chrom: str) -> KnownGenes:
     with np.load(path) as table:
         own = {name.partition(".")[2]: table[name] for name in table.files if name.startswith(f"{chrom}.")}
     names = [name.decode() for name in own["gene"].tolist()]
-    exons, coding = (np.split(_unpacked(own[parts]), np.cumsum(own[count], dtype=np.int64)[:-1]) for parts, count in (("exons", "exon_count"), ("coding", "coding_count")))
+    exons = _unpacked(own["exons"])
+    coding = exons[np.cumsum(own["coding_exon"], dtype=np.int64)] + own["coding_lacks"].T
+    exons, coding = (np.split(parts, np.cumsum(own[count], dtype=np.int64)[:-1]) for parts, count in ((exons, "exon_count"), (coding, "coding_count")))
     return KnownGenes(
         [Transcript(name, bool(ahead), *parts) for name, ahead, *parts in zip(names, own["forward"], exons, coding)],
         {name: float(value) for name, value in zip(names, own["tolerance"]) if np.isfinite(value)},
@@ -146,10 +153,10 @@ def gene_columns(table: VariantTable, rows: slice, lengths: F64Array, known: Kno
     return around(first.size, changed_spans(first, stop, kind == "INV"), changes, known), changes
 
 
-def add_gene_columns(store: DosageStore, file: Path = FILE) -> None:
+def add_gene_columns(store: DosageStore, file: Path | None = None) -> None:
     """Give the opened ``store``'s table of records the columns that say what each does to genes and regulatory elements. The store on the disk stays as it is. A column
-    that it has already stays, and one that ``sv-pgs annotate`` made has all of them."""
-    table = store.variant_table
+    that it has already stays, and one that ``sv-pgs annotate`` made has all of them. ``file`` is the package's table unless it is given."""
+    table, file = store.variant_table, file or FILE
     if "gene_change" in table.annotations:
         return
     lengths, parts, counts = record_lengths(table), [], np.zeros(len(LEGENDS["gene_change"]), dtype=np.int64)

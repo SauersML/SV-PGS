@@ -35,6 +35,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import remove_tree
 from sv_pgs.first_fit import Ended
 from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
+from sv_pgs.known_genes import add_where_known
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.progress import log, tell
 from sv_pgs import stage2_wiring
@@ -362,6 +363,7 @@ def cohort_request(store_path: str | Path, cohort_path: str | Path, work_dir: Pa
     arrays = read_arrays(cohort_path, names)
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
+    add_where_known(store)
     return FitRequest(
         store=store,
         store_columns=arrays["store_columns"],
