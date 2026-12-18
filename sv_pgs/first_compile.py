@@ -145,7 +145,9 @@ def _side_by_side(rows: Sequence[tuple[str, Sequence[Any]]], processes: int, fol
                 return
 
     with ExitStack() as ended, ThreadPoolExecutor(processes) as threads:
-        helpers = [ended.enter_context(_helper()) for _ in range(processes)]
+        helpers = [_helper() for _ in range(processes)]
+        for helper in helpers:
+            ended.callback(helper.communicate)  # closes its pipes, also those that nobody reads any more
         try:
             running = [threads.submit(work, helper) for helper in helpers]
             while wait(running, timeout=SAID_EVERY).not_done:
