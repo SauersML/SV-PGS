@@ -119,6 +119,8 @@ model scores that store and no other.
   Those of a measured trait, whose effects are sampled, held 80 to 89% in the same kind of data.
 - `genetic_low`, `genetic_high`: the ends of the score's 90% range, straight from the same 64 draws, so it can be lopsided. It is a range for the person's genetic value, as far as the store's
   variants carry it, and not for the trait, which varies much more. It holds the truth a little more often than the score plus or minus 1.64 standard deviations (measured traits: .5 to 1.1 points).
+  The 90% is an average over traits, not a promise for each. A trait with little to find in a small study gets less even where the law of its effects is known, because how much there is to find
+  is not: with 1,000 people, 600 records and a heritability of .05 the range then holds about 85%, with one of .5 about 90%.
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
