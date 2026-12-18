@@ -54,9 +54,12 @@ def test_ridge_is_the_contests_and_reaches_what_it_promises(tmp_path):
     for trait, outcome in outcomes.items():
         score = np.load(tmp_path / "fits" / tmp_path.name / trait / "ridge.npz")["genetic_mean"]
         reached.append(np.corrcoef(score, outcome[~training])[0, 1] ** 2)
-    means, effects = methods.ridge(codes[:, training], covariates[training], outcomes[trait][training], standardized=False)
-    known = effects @ (codes[:, ~training] / CODES_PER_DOSAGE - means[:, None])
-    assert score == pytest.approx(known - known.mean(), abs=1e-3 * known.std())
+    yeast_crosses.ridge(tmp_path, tmp_path / "fits", cross[~training], standardized=True)
+    for standardized, name in ((False, "ridge"), (True, "ridge_standardized")):
+        score = np.load(tmp_path / "fits" / tmp_path.name / trait / f"{name}.npz")["genetic_mean"]
+        means, effects = methods.ridge(codes[:, training], covariates[training], outcomes[trait][training], standardized=standardized)
+        known = effects @ (codes[:, ~training] / CODES_PER_DOSAGE - means[:, None])
+        assert score == pytest.approx(known - known.mean(), abs=1e-3 * known.std())
     assert np.mean([row["expected"] for row in promised]) == pytest.approx(np.mean(reached), abs=0.02) and np.mean(reached) > 0.05
 
 
@@ -72,3 +75,21 @@ def test_tables_of_some_traits_count_those_alone(tmp_path: Path) -> None:
     assert summary.loc["strains: SV-PGS less ridge, share explained", "value"] == pytest.approx(0.02)
     assert summary.loc["strains: traits for which SV-PGS explains more than ridge, of 1", "value"] == 1
     assert np.isnan(summary.loc["crosses: SV-PGS less ridge, share explained", "value"])
+
+
+def test_ridge_in_each_cross_is_that_crosss_own(tmp_path):
+    rng = np.random.default_rng(5)
+    cross, training = np.tile(np.repeat(np.arange(2), 60), 2), np.arange(240) < 120
+    codes = (rng.random((300, 240)) < rng.random((300, 1))).astype(np.uint8) * np.uint8(2 * CODES_PER_DOSAGE)
+    outcome = rng.standard_normal(300) @ codes.astype(float) / 1e3 + rng.standard_normal(240)
+    for name, values in (("codes", codes), ("cross", cross)):
+        np.save(tmp_path / f"{name}.npy", values)
+    np.savez(tmp_path / "people.npz", training=training)
+    np.savez(tmp_path / "traits.npz", growth=outcome)
+    yeast_crosses.ridge_in_crosses(tmp_path, tmp_path / "fits", cross[~training])
+    score = np.load(tmp_path / "fits" / tmp_path.name / "growth" / "ridge_in_crosses.npz")["genetic_mean"]
+    for number in range(2):
+        learned, scored = training & (cross == number), ~training & (cross == number)
+        means, effects = methods.ridge(codes[:, learned], np.zeros((60, 0)), outcome[learned], standardized=False)
+        known = effects @ (codes[:, scored] / CODES_PER_DOSAGE - means[:, None])
+        assert score[cross[~training] == number] == pytest.approx(known, abs=1e-3 * known.std())

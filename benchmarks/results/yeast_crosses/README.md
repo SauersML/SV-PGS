@@ -1,11 +1,15 @@
 # Real traits of 13,950 yeast offspring: is SV-PGS better than ridge regression, and how long does it take?
 
-*Fits end, and no score has been read. In a trial of their cost on 17 December 2026 (57ba366e, cohort `strains`, 4 cores each) 8 of 13 ended, after 10 to 26 minutes and with at most 4.5 GB; 5 were still going after 25 minutes. All 38 traits, each held out in both ways below, would take about 100 core hours or more, and ridge regression has to be fitted again. So eight traits come first, by the rule [below](#eight-traits-first). The split, the rule and the expectations on this page were written before anyone had looked at a score.*
+*Eight of the 38 traits are fitted, by the rule [below](#eight-traits-first). All 38, each held out in both ways, would take about 40 core hours for SV-PGS at f948bbdf2 and 22 for ridge regression. The
+split, the rules and the expectations on this page were written before anyone had looked at a score; what was added afterwards says so.*
 
 **Question.** With few individuals and very many variants, and linkage as strong as it gets: how much more does SV-PGS
 explain than ridge regression, does it still when whole families are new, and where does its time go?
 
-**Answer.** Not known yet.
+**Answer so far.** In new offspring of known crosses SV-PGS explains .073 more than ridge regression (95% interval .057 to .088 over the 16 crosses): .454 against .381 on average, more in each of the
+eight traits and in each cross. It also explains .026 more (.015 to .037) than the authors' loci. **But ridge regression doesn't pass its own check:** its r2 is .109 below what it should reach (rule 2), so
+how much of the gain is SV-PGS's merit and how much this ridge regression's weakness isn't known yet. Whole new crosses aren't fitted yet. A fit of 11,159 offspring and 310,240 records took 8 minutes on
+4 cores and 4.5 GB, and all eight settled.
 
 **The data.** Bloom et al., eLife 2019;8:e49212: 16 crosses among 16 yeast strains, about 870 haploid offspring each, and 38 growth traits, measured for
 all of them. The crosses form a ring in which each parent has offspring with its two neighbours. Within a cross neighbouring variants change
@@ -47,6 +51,17 @@ outcome's variance within the crosses, so a score of the wrong size loses too.
 - **Fits without a score.** Rule 3 holds: they are named and left out for both methods. With fewer than six traits left there is no answer.
 - **Expected.** The .015 of `predicted.tsv` (.005 to .03).
 - **Afterwards.** If the interval lies above 0, eight fits follow in which whole crosses are new. If not, the first question is why.
+
+## Why does ridge regression stay below its promise?
+
+*Written on 18 December 2026, after the eight traits' scores were read and before any of these fits.* The promise holds for effects of any distribution, as long as it is the same for every record. The authors
+found that rare variants act more strongly than frequent ones in these crosses, and then it isn't. Three fits on the same offspring tell:
+
+- **`simulated`**, whose causal records were drawn at random. If ridge regression reaches the .391 of `expected.tsv` there within .03, it is calculated as it should be.
+- **Ridge regression per standard deviation** (`--as standardized`), which lets rare variants act more strongly. Guess: .04 more than per dosage.
+- **Ridge regression in each cross alone** (`--as in_crosses`), where a record may act differently in every cross. Guess: .02 more.
+
+If one of them comes within .02 of SV-PGS, the gain was mostly the weakness of ridge regression per dosage, and the answer above will say so. From then on SV-PGS is compared with the best of the three.
 
 ## What was expected
 

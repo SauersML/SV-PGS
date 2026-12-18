@@ -33,15 +33,17 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import remove_tree
+from sv_pgs.first_compile import compile_first
 from sv_pgs.first_fit import Ended
-from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
 from sv_pgs.known_genes import add_where_known
 from sv_pgs.progress import log, tell
 from sv_pgs.published_parts import parts_of, with_published
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.score_files import PublishedScore
 from sv_pgs import stage2_wiring
+from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
+from sv_pgs.trait_fit import FitCertificate
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
 # Chosen by hand: the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the
@@ -298,6 +300,8 @@ def memory_report(request: FitRequest) -> str:
 def fit(request: FitRequest) -> FittedModel | None:
     """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later. Each has a fit of its own; then the yes/no traits of the same
     people learn from each other (``related_traits``)."""
+    # A measured trait is fitted on the processors, also beside a card, and a yes/no trait only without one.
+    compile_first({TraitType(kind).value for kind in request.trait_types if kind == TraitType.QUANTITATIVE or not request.budget.device_ids}, request.budget.cpu_threads)
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key, sites = request.store.digest, sites_digest(request.store.root)
     identity = fit_identity(request, store_key)

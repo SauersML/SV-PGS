@@ -16,12 +16,12 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.effect_law import TRAIT, Nodes, OwnColumns, SavedLaw, factors
 from sv_pgs.first_fit import Ended
-from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, state_digest
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.posterior_chains import sample_further
 from sv_pgs.progress import log, timing
 from sv_pgs.store_block_source import GenotypeSufficientStatistics
 from sv_pgs.trait_data import DualGaussian, Trait, moment_starts
+from sv_pgs.trait_fit import FitCertificate, FullDataFit, _filed, state_digest
 
 GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
 """A law from outside for the records of a fit, given their rows in the store, their standard deviations in codes and the shares of their variances that the covariates leave among the trait's people."""

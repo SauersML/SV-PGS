@@ -8,7 +8,7 @@ A hundred cases among 100,000 people say next to nothing about a hundred thousan
 leave: a measured trait's values less them, a yes/no trait's likelihood about them (``law_learning.Trait.outside``).
 
 A weight, per standard deviation of its score, is 0 or from a normal distribution around 0. How often it is 0 and how wide the others are is learned over all traits and scores together, so among many
-studies of something else each costs little. The people of a study must not be among the fit's: their own noise is in its effects, and the weight would be too large."""
+studies of something else each costs little. ``sv-pgs fit --published-score`` takes each score as one more covariate instead (``sv_pgs.published_parts``), whose weight can't be 0. The people of a study must not be among the fit's: their own noise is in its effects, and the weight would be too large."""
 from __future__ import annotations
 
 from collections.abc import Sequence

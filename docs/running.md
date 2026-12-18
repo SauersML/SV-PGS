@@ -4,7 +4,8 @@
 
 `sv-pgs fit ... --check` reads the files, says whom the fit would learn from and how much memory it needs and finds, and stops. The fit says
 the same before it begins, and ends at once where the machine is too small. Memory doesn't grow with the number of traits: a finished one waits on
-the disk.
+the disk. Files that the fit has open show up in its memory on top of that number, up to 3 GB with 5 million variants. The system
+drops them when memory is short.
 
 While it runs, the fit keeps a small copy of the genotypes it uses, in memory if one trait has room beside it. Otherwise the fit reads it from a file in the result's folder,
 which takes about a tenth longer and far less memory. The first line that `--check` says about memory tells which of the two it is on this machine and how large the copy is. A fit
