@@ -17,7 +17,7 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.effect_law import nodes_of, second_moment
 from sv_pgs.full_data_fit import (
     AveragedPriors, _Average, _average, _average_priors, _Component, _drawn_posterior, _FullDataMeanField, _Held, _mixed, _mode_mixture, _Peak, _Prior, fit_empirical_bayes,
-    moment_starts, stage0_lattice,
+    stage0_lattice,
 )
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.prior_average import expected_heritability, heritability_prior, law_heritability, size_prior, variance_walk
@@ -27,6 +27,7 @@ from sv_pgs.scale_mixture import (
     prior_second_moment, scale_mixture_prior,
 )
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.trait_data import moment_starts
 from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_store
 

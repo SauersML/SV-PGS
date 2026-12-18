@@ -39,9 +39,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.fit_model import DRAW_COUNT
-from sv_pgs.full_data_fit import moment_starts, moments_on_log_odds
-from sv_pgs.scale_mixture import MomentStart
-from sv_pgs.trait_data import Trait
+from sv_pgs.trait_data import MomentStart, Trait, moment_starts, moments_on_log_odds
 
 
 def yes_or_no(values: np.ndarray) -> bool:

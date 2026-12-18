@@ -27,8 +27,9 @@ from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from sv_pgs import effect_law, law_learning, learned_fit, piece_chains, posterior_chains, stage2_wiring
-from sv_pgs.full_data_fit import FullDataFit, moment_starts
+from sv_pgs.full_data_fit import FullDataFit
 from sv_pgs.piece_chains import SUMS, PieceChains, _drawn
+from sv_pgs.trait_data import moment_starts
 
 LEARNED = "learned"
 _PARTS = ("products", "draws", "residuals")
