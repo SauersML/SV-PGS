@@ -52,6 +52,7 @@ _TOLD_EVERY = 60.0
 _NOT_A_VARIANT = ("*", "<*>", "<NON_REF>")
 _ASSEMBLIES = {248_956_422: "GRCh38", 249_250_621: "GRCh37", 248_387_328: "T2T-CHM13"}
 """Genome builds by the length of their chromosome 1."""
+BUILDS = tuple(_ASSEMBLIES.values())
 
 
 def declared_header_fields(path: str | Path) -> set[tuple[str, str]]:
@@ -762,9 +763,9 @@ def stated_svs(path: Path | None) -> dict[str, tuple[str, float]]:
     return {name: (kind.upper(), length) for name, kind, length in zip(table["id"], table["type"], lengths)}
 
 
-def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, threads: int, memory_bytes: int) -> None:
+def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, threads: int, memory_bytes: int, build: str | None = None) -> None:
     """``sv-pgs import``: write the genotypes of ``files`` as the store ``store``, for the people whom all of them have. ``svs`` is a table of the types and lengths of
-    structural variants, for files that can't say them."""
+    structural variants, for files that can't say them, and ``build`` (BUILDS) the genome build of files that don't say it."""
     if store.exists():
         raise FileExistsError(f"{store} exists already. Choose another name, or delete it")
     for path in files:
@@ -774,15 +775,18 @@ def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, threa
     folder.mkdir(parents=True, exist_ok=True)
     with kept_in(folder / "log.txt"):
         tell(f"import: working in {folder}. You can stop it at any time; the same command goes on from there")
-        _import(files, folder, svs, threads, memory_bytes)
+        _import(files, folder, svs, threads, memory_bytes, build)
     os.rename(folder / "store", store)
     remove_tree(folder)
     tell(f"import: done, {store} is ready for `sv-pgs fit` and `sv-pgs score`")
 
 
-def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int, memory_bytes: int) -> None:
+def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int, memory_bytes: int, build: str | None) -> None:
     """Write the store into ``folder``, where the pieces are kept too."""
     sources = [Source.of(path) for path in files]
+    said = {source.build: source.path.name for source in sources if source.build} | ({build: "--build"} if build else {})
+    if len(said) > 1:
+        raise InputError("the genotypes are of different genome builds: " + ", ".join(f"{name} says {one}" for one, name in said.items()))
     people, stated = _people(sources), stated_svs(svs)
     # Half of the memory for the codes that the processes hold, a byte for each person and record.
     at_once = max(DEFAULT_INNER_CHUNK_ROWS, min(PIECE_RECORDS, memory_bytes // (2 * threads * len(people))))
@@ -796,7 +800,7 @@ def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int,
         raise InputError(f"{', '.join(str(path) for path in files)}: no records on chromosomes 1 to 22")
     tell(f"reading {len(people):,} people from {', '.join(path.name for path in files)} on {threads} processors")
     _read_all(works, _Reading(read_from, len(people), stated, at_once), threads)
-    _write_store(works, people, folder / "store", next((source.build for source in sources if source.build), "not stated"), [path.name for path in files], stated, threads)
+    _write_store(works, people, folder / "store", next(iter(said), "not stated"), [path.name for path in files], stated, threads)
 
 
 def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: str, names: list[str], stated: StatedSvs, threads: int) -> None:

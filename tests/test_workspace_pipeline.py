@@ -25,6 +25,7 @@ from all_of_us.phenotypes import disease_named, phenotype_fingerprint, prepare_s
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES, read_config
 from all_of_us.traits import phenotype_inputs, phenotypes_step
+from benchmarks import profile_log
 from benchmarks.bench_real import aou_rivals
 from sv_pgs import artifact, fit_model
 from sv_pgs.config import TraitType
@@ -74,6 +75,29 @@ def test_the_production_bindings_hand_the_fit_step_s_request_to_the_real_fitter(
     assert parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD and parameter.default is inspect.Parameter.empty
     # The request the fit step builds is the fitter's own class, not a copy of its fields.
     assert FitRequest is fit_model.FitRequest is FitRequest
+
+
+def test_a_run_with_the_package_s_own_fit_does_nothing_the_second_time_but_look_at_its_inputs(workspace, capsys) -> None:
+    """The one run here with the real measurement model, fit and scorer. Started again it reuses every step, and a reused step takes no time for
+    anything but its key and what its input files are: at full size, genotypes that are read for nothing cost hours."""
+    from all_of_us.config import workspace_bindings
+
+    synthetic, client = workspace
+    config = WorkspaceConfig.from_mapping(synthetic.raw | {
+        "cross_fit": False, "direct_sv": {"gatksv_calls": synthetic.gatksv_pattern},
+        "panel": {"primary_fold": 0, "weights": {name: 1.0 for name in synthetic.raw["diseases"] + synthetic.raw["traits"]}},
+    })
+    logs = []
+    for _start in range(2):
+        run_pipeline(config, dataclasses.replace(workspace_bindings(), bigquery_client=lambda: client), BUDGET)
+        logs.append(capsys.readouterr().err.splitlines())
+    first, second = (profile_log.parse(log).phases for log in logs)
+    for phases, state in ((first, "computed"), (second, "reused")):
+        assert [(phase.name, phase.extra["state"]) for phase in phases if phase.name.startswith("step_")] == [(f"step_{step}", state) for step in STEP_NAMES]
+    assert sum("] stage2 wiring: group " in line for line in logs[0]) == 4  # two traits, each with and without SVs
+    assert sum(int(phase.extra["models"]) for phase in first if phase.name == "score_batch") == 4
+    looks = {f"{step}_key" for step in STEP_NAMES} | {"bytes_digest", "genotype_file_fingerprint"}
+    assert {phase.name for phase in second if not phase.name.startswith("step_")} <= looks
 
 
 def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:

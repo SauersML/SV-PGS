@@ -1,0 +1,110 @@
+"""The gene columns that a fit adds by itself, against those that ``sv-pgs annotate`` reads from the alleles and the genome's sequence."""
+from __future__ import annotations
+
+import dataclasses
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sv_pgs.code_arrays import write_column
+from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, VARIANT_CLASSES, DosageStore, variant_column_directory
+from sv_pgs.function_annotations import GENE_CHANGES, annotate_store, variant_of
+from sv_pgs.known_genes import FILE, SOURCES, add_gene_columns, changed_bases, read_known_genes, write_known_genes
+from sv_pgs.variant_typing import variant_class_and_length
+from tests.test_function_annotations import made, records, write_inputs  # noqa: F401  (made: a fixture)
+
+COLUMNS = ("gene_change", "coding_share", "gene_tolerance", "log_tss_distance", "promoters", "enhancers")
+
+
+def said(info: str) -> dict[str, str]:
+    return dict(part.split("=") for part in info.split(";") if "=" in part)
+
+
+def typed(rows: list[tuple], folder: Path) -> tuple[Path, Path]:
+    """The store and the VCF of these records, each record with its class and length as an import writes them."""
+    store, sites = write_inputs(folder, rows)
+    classes, lengths = [], []
+    for position, ref, alt, info, *_ in rows:
+        given = said(info)
+        kind, length = variant_class_and_length(
+            pos=position, ref=ref, alt=alt, svtype=given.get("SVTYPE"), svlen=float(given["SVLEN"]) if "SVLEN" in given else None, info_end=int(given["END"]) if "END" in given else None,
+        )
+        classes.append(VARIANT_CLASSES.index(kind))
+        lengths.append(length)
+    write_column(variant_column_directory(store, "chr22", "variant_class"), np.array(classes, dtype=np.uint8), {"legend": VARIANT_CLASS_LEGEND})
+    write_column(variant_column_directory(store, "chr22", "sv_length"), np.array(lengths, dtype=np.float64), {})
+    return store, sites
+
+
+@pytest.fixture
+def known(made: dict, tmp_path: Path) -> Path:  # noqa: F811
+    write_known_genes(made["folder"], tmp_path / "known.npz", ("chr22",))
+    return tmp_path / "known.npz"
+
+
+def test_a_fit_says_of_each_record_what_the_sequence_says(made: dict, known: Path, tmp_path: Path) -> None:  # noqa: F811
+    rows = records(made["bases"])
+    store, sites = typed(rows, tmp_path)
+    with DosageStore.open(store) as opened:
+        add_gene_columns(opened, known)
+        found, legends = dict(opened.variant_table.annotations), opened.variant_table.annotation_legends
+        first, stop, kind, _gained = changed_bases(opened.variant_table, slice(None), np.asarray(found["sv_length"]))
+    annotate_store(store, sites, made["folder"], tmp_path / "genes.tsv.gz")
+    with DosageStore.open(store) as opened:
+        exact = dict(opened.variant_table.annotations)
+        add_gene_columns(opened, known)
+        assert dict(opened.variant_table.annotations).keys() == exact.keys()
+    assert legends["gene_change"] == GENE_CHANGES
+    for index, (position, ref, alt, info, *_) in enumerate(rows):
+        given = said(info)
+        variant = variant_of(position, ref, alt, given.get("SVTYPE"), abs(float(given["SVLEN"])) if "SVLEN" in given else None, int(given["END"]) if "END" in given else None)
+        assert (first[index], stop[index], kind[index]) == (variant.first, variant.stop, variant.kind), (position, alt)
+    replaced = np.array([len(ref) == len(alt) == 1 for _position, ref, alt, *_ in rows]) & (exact["coding_share"] > 0)
+    assert np.count_nonzero(replaced) == 3
+    assert {GENE_CHANGES[code] for code in found["gene_change"][replaced]} == {"coding base"}
+    for name in COLUMNS:
+        same = ~replaced if name in ("gene_change", "coding_share") else np.ones(len(rows), dtype=bool)
+        np.testing.assert_allclose(found[name][same], exact[name][same], rtol=1e-6, err_msg=name)
+
+
+def test_a_written_out_duplication_doubles_the_bases_behind_it(made: dict, known: Path, tmp_path: Path) -> None:  # noqa: F811
+    """An allele with all its bases and SVTYPE=DUP is no insertion that breaks a gene: here it doubles the whole one."""
+    bases = made["bases"]
+    whole = (2_050, bases[2_049], bases[2_049:2_700], "SVTYPE=DUP;SVLEN=650")
+    store, _sites = typed([(*whole, [], "", 0.0, "")], tmp_path)
+    with DosageStore.open(store) as opened:
+        add_gene_columns(opened, known)
+        table = opened.variant_table
+    assert GENE_CHANGES[table.annotations["gene_change"][0]] == "copy added"
+    assert table.annotations["coding_share"][0] == pytest.approx(np.log(2.0))
+
+
+def test_what_a_store_has_already_stays(made: dict, known: Path, tmp_path: Path) -> None:  # noqa: F811
+    store, _sites = typed(records(made["bases"]), tmp_path)
+    with DosageStore.open(store) as opened:
+        mine = np.arange(opened.n_variants, dtype=np.float64)
+        opened.variant_table = dataclasses.replace(opened.variant_table, annotations=opened.variant_table.annotations | {"log_tss_distance": mine})
+        add_gene_columns(opened, known)
+        np.testing.assert_array_equal(opened.variant_table.annotations["log_tss_distance"], mine)
+        assert set(COLUMNS) <= set(opened.variant_table.annotations)
+
+
+def test_the_same_files_give_the_same_table(made: dict, known: Path, tmp_path: Path) -> None:  # noqa: F811
+    write_known_genes(made["folder"], tmp_path / "again.npz", ("chr22",))
+    assert (tmp_path / "again.npz").read_bytes() == known.read_bytes()
+
+
+@pytest.mark.skipif(not FILE.exists(), reason="the package's table isn't made yet")
+def test_the_package_has_the_genes_of_every_autosome() -> None:
+    with np.load(FILE) as table:
+        assert all(name in str(table["sources"]) for name in SOURCES)
+    genes = {f"chr{number}": read_known_genes(FILE, f"chr{number}") for number in range(1, 23)}
+    assert 17_000 < sum(len(known.genes) for known in genes.values()) < 20_000
+    for known in genes.values():
+        assert all(gene.coding[0, 0] >= gene.exons[0, 0] and gene.coding[-1, 1] <= gene.exons[-1, 1] for gene in known.genes)
+        assert np.all(np.diff([gene.start for gene in known.genes]) >= 0)
+        assert min(len(bounds[0]) for bounds in known.elements.values()) > 100
+    # BRCA1 is read backwards, has 22 coding exons, and lies on chromosome 17 (GRCh38, 43,044,295 to 43,125,364).
+    (brca1,) = [gene for gene in genes["chr17"].genes if gene.gene == "ENSG00000012048"]
+    assert not brca1.forward and len(brca1.coding) == 22 and (brca1.exons[0, 0], brca1.exons[-1, 1]) == (43_044_294, 43_125_364)

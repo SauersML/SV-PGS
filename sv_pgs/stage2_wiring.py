@@ -9,8 +9,8 @@ has alone. The genotypes are those of everybody whom the group doesn't hold out,
 among them. So the sums of a model run over the same people and records whichever models are beside it, and it is the same to the bit alone. Each model has a
 fit of its own, with its lattice, hyperparameters, noise and certificate. They run side by side (``side_by_side``) and share every pass over the genotypes, and one that fails costs no other.
 
-A group's genotypes are read from the store once and stay in the run's folder for its whole fit, in memory as far as there is room (``TrainingCodes``). A group for
-which the host or that folder has no room has no fit, and says how much it needs. A binary model is fitted on its quadratic sites
+A group's genotypes are read from the store once and stay in memory for its whole fit (``TrainingCodes``). A group for
+which the host has no room has no fit, and says how much it needs. A binary model is fitted on its quadratic sites
 (``binary_likelihood``), and its reported noise variance is that problem's known unit noise, which its predictive never reads.
 
 Every fit sweeps the genotypes and is made once: one that misses its criterion returns its own state and says why. Where the records are
@@ -268,7 +268,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 11}
+UNIT_VERSIONS = {"stage0": 12}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -387,7 +387,7 @@ def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, lea
         )
         free, more = f"{free}, and at least {budget.working_bytes / GB:.1f} GB on each card", "On several cards nothing runs side by side."
     return [
-        f"{size.people:,} people, {size.records:,} records, {models} {'yes/no' if learning is None else 'measured'} trait{'' if models == 1 else 's'}; genotypes {size.genotypes / GB:.1f} GB in the run's folder",
+        f"{size.people:,} people, {size.records:,} records, {models} {'yes/no' if learning is None else 'measured'} trait{'' if models == 1 else 's'}; genotypes {size.genotypes / GB:.1f} GB in {'memory' if size.on_memory else "the run's folder"}",
         where,
         f"one trait after the other, however many: {needed}",
         f"free here: {free}. {more}",

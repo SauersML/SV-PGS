@@ -9,6 +9,7 @@ import time
 import numpy as np
 import pytest
 
+from benchmarks.run_commit import made_up_alleles
 from sv_pgs.code_arrays import MAXIMUM_CODE, CodeArray, CodeShardWriter, code_sums, create_code_array, open_column, write_column
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import (
@@ -22,7 +23,6 @@ from sv_pgs.dosage_store import (
     variant_column_directory,
     write_dosage_store,
 )
-from sv_pgs.example import made_up_alleles
 from tests.budgets import cpu_budget
 from tests.stores import INNER_ROWS, SHARD_ROWS, write_store
 

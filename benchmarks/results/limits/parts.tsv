@@ -1,0 +1,43 @@
+records	trait	machine	part	chains	calls	read_gb	written_gb	through	instructions	seconds	commit	processor	next
+1000000	measured	processors	Genotypes from the disk		1	6.31	0	disk	0.2	68.1	76b07aec	EPYC 7763	the packed form itself lies in a file since 1b7b3fea; not timed at this size
+1000000	measured	processors	Sums with covariates and trait		2	6.31	0	memory	24	11.8	76b07aec	EPYC 7763	together with the reading
+1000000	measured	processors	Tables of the records' products		1	6.31	1.05	memory	240	68	ea08d964	EPYC 7763	count pairs of rows, not people
+1000000	measured	processors	Learning: way back X'r	8	10	6.31	0.06	memory	8	2.48	11dfdba0	not noted	one pass over the people for a piece's steps and the next piece's products, in single precision
+1000000	measured	processors	Learning: forward X d	8	10	6.31	0	memory	8	1.46	11dfdba0	not noted	the same pass
+1000000	measured	processors	Learning: residuals	8	10	9.4	3.1	cache	0.5	1.97	11dfdba0	not noted	the same pass; what covariates explain comes off the products, not the people
+1000000	measured	processors	Learning: draws	8	10	164	0	cache	40	11.25	11dfdba0	not noted	all chains in one instruction; more threads than chains
+1000000	measured	processors	Learning: around the draws	8	10	1.3	2.3	memory	1	6.41	11dfdba0	not noted	no copies, no Python between pieces
+1000000	measured	processors	Learning: the law's own steps, by difference		1	0.1	0.1	memory	10	70.9	76b07aec	EPYC 7763	a profile
+1000000	measured	processors	Sampling: way back X'r	32	10	6.31	0.25	memory	32	5.17	11dfdba0	not noted	one pass over the people for a piece's steps and the next piece's products, in single precision
+1000000	measured	processors	Sampling: forward X d	32	10	6.31	0	memory	32	3.46	11dfdba0	not noted	the same pass
+1000000	measured	processors	Sampling: residuals	32	10	37.6	12.5	cache	2	3.66	11dfdba0	not noted	the same pass
+1000000	measured	processors	Sampling: draws	32	10	655	0	cache	160	29.11	11dfdba0	not noted	all chains in one instruction
+1000000	measured	processors	Sampling: around the draws	32	10	4.2	5.2	memory	4	7.53	11dfdba0	not noted	no copies, no Python between pieces
+1000000	measured	processors	Digest of the files, journal, results		1	7.46	0	memory	8	15.3	76b07aec	EPYC 7763	a profile
+100000	measured	processors	Genotypes from the disk		1	0.63	0	disk	0.02	5.8	b08edabc	EPYC 9534	as above
+100000	measured	processors	Sums with covariates and trait		2	0.63	0	memory	2.4	1.75	b08edabc	EPYC 9534	together with the reading
+100000	measured	processors	Tables of the records' products		1	0.63	0.11	memory	24	5.8	b08edabc	EPYC 9534	count pairs of rows, not people
+100000	measured	processors	Way back X'r, all 20 reads	8, 32	1	12.6	0.3	memory	40	13.3	b08edabc	EPYC 9534	one pass over the people for a piece's steps and the next piece's products, in single precision
+100000	measured	processors	Forward X d, all 20 reads	8, 32	1	12.6	0	memory	40	5.6	b08edabc	EPYC 9534	the same pass
+100000	measured	processors	Residuals, all 20 reads	8, 32	1	47	15.6	cache	2.5	4.1	b08edabc	EPYC 9534	the same pass
+100000	measured	processors	Draws, all 20 reads	8, 32	1	819	0	cache	200	23.6	b08edabc	EPYC 9534	all chains in one instruction
+100000	measured	processors	A piece's table from its products, all 20 reads		1	8.2	2.1	cache	1	1.0	b08edabc	EPYC 9534	keep it, or only its rows that act
+100000	measured	processors	Outside the kernels, digest and journal in it		1	2.4	0.1	memory	3	18.3	b08edabc	EPYC 9534	a profile
+1000000	yes/no	processors	Tables at the people's weights, a trait		3	6.31	1.05	memory	240	75	ea08d964	EPYC 7763	traits with nearly the same weights share them
+1000000	yes/no	processors	Learning: draws of a read	8	10	164	0	cache	96	20	906c0c47	EPYC 9534	one loop for all points (ee91532d), not timed yet
+1000000	yes/no	processors	Sampling: draws of a read	32	10	655	0	cache	384	40	906c0c47	EPYC 9534	the same
+100000	8 measured	processors	A read of the sampling, 8 traits	256		73	28	memory	181	43	73a17071	EPYC 7763	people in tiles that stay in the cache, both products in one pass
+98304	measured	v100	Draws	1		2.013	0	memory	0.544	0.694	c112d02f	V100	columns that share a table read its rows together
+98304	measured	v100	Decoding	1		2.466	19.73	memory	0.0	0.0713	c112d02f	V100	none
+98304	measured	v100	Way back X'r	1		19.73	0	memory	0.308	0.0385	c112d02f	V100	none
+98304	measured	v100	Forward X d	1		19.73	0	memory	0.308	0.0573	c112d02f	V100	none
+98304	measured	v100	Residuals	1		0.067	0.029	memory	0.0	0.0037	c112d02f	V100	none
+98304	measured	v100	Draws	100		2.013	0	memory	54.4	2.27	c112d02f	V100	columns that share a table read its rows together
+98304	measured	v100	Decoding	100		2.466	19.73	memory	0.0	0.0714	c112d02f	V100	none
+98304	measured	v100	Way back X'r	100		19.73	0	memory	30.8	0.0826	c112d02f	V100	none
+98304	measured	v100	Forward X d	100		19.73	0	memory	30.8	0.0531	c112d02f	V100	none
+98304	measured	v100	Residuals	100		6.744	2.89	memory	0.0	0.0232	c112d02f	V100	none
+98304	measured	v100	Tables of everybody for two layouts, once a fit	100		39.46	0	memory	118.0	7.44	c112d02f	V100	each pair once, whole numbers without doubles
+98304	measured	v100	Tables of 100 yes/no traits at their own weights	100		0	0	memory	15800.0	42.2	c112d02f	V100	arithmetic is the limit: another way to calculate
+1000000	measured	a100	A read	8		6.31	0.06	memory	57				to be measured
+1000000	measured	a100	A read	32		6.31	0.25	memory	226				to be measured
