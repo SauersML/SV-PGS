@@ -13,9 +13,14 @@ from __future__ import annotations
 import functools
 import importlib
 import json
+import os
+import signal
+import subprocess
+import sys
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor, wait
+from contextlib import ExitStack, suppress
 from pathlib import Path
 from typing import Any
 
@@ -23,7 +28,6 @@ from numba.core import types
 from numba.core.dispatcher import Dispatcher
 
 from sv_pgs import compiled
-from sv_pgs.own_process import OwnProcess
 from sv_pgs.progress import log, spelled, tell, timing
 
 LOOPS = Path(__file__).with_name("loops.json")
@@ -88,10 +92,27 @@ def kernel_of(name: str) -> Dispatcher:
     return found
 
 
-def _compile(name: str, forms: Sequence[Any]) -> None:
-    """Compiles the loop in this process, unless it is on disk."""
+def serve() -> None:
+    """What each of the processes does: it compiles the loop of every line that it reads, a name and the types' forms, and answers with what went wrong. It ends with its
+    input, so also when the fit is gone."""
+    signal.signal(signal.SIGINT, signal.SIG_IGN)
     compiled.says_what_it_compiles = False
-    kernel_of(name).compile(tuple(map(read, forms)))
+    answers, sys.stdout = sys.stdout, sys.stderr
+    for line in sys.stdin:
+        name, forms = json.loads(line)
+        try:
+            kernel_of(name).compile(tuple(map(read, forms)))
+            wrong = ""
+        except Exception as error:
+            wrong = f"{type(error).__name__}: {error}"
+        print(json.dumps(wrong), file=answers, flush=True)
+
+
+def _helper() -> subprocess.Popen[str]:
+    return subprocess.Popen(
+        [sys.executable, "-P", "-c", "from sv_pgs.first_compile import serve; serve()"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+        env={**os.environ, "PYTHONPATH": os.pathsep.join(path or os.getcwd() for path in sys.path), "OPENBLAS_NUM_THREADS": "1"},
+    )
 
 
 def _is_missing(name: str, forms: Sequence[Any]) -> bool:
@@ -107,27 +128,33 @@ def _side_by_side(rows: Sequence[tuple[str, Sequence[Any]]], processes: int, fol
     """Compiles the loops, the first ones first, and says how far it is."""
     began, left, done = time.monotonic(), iter(rows), list[str]()
     tell(f"compiling {len(rows)} loops for this processor in {processes} processes. That happens once on a machine; later runs find them in {folder}")
-    helpers = [OwnProcess(lambda: 1) for _ in range(processes)]
 
-    def work(helper: OwnProcess) -> None:
-        for name, forms in left:
-            try:
-                helper.call(_compile, name, forms)
-                done.append(name)
-            except Exception as error:
-                # The fit compiles it when it comes to it, and says then what is wrong, if anything is.
-                log(f"{name} was not compiled ahead: {type(error).__name__}: {error}")
-                if helper.ended:
-                    return
+    def work(helper: subprocess.Popen[str]) -> None:
+        assert helper.stdin is not None and helper.stdout is not None
+        for row in left:
+            answer = ""
+            with suppress(BrokenPipeError):
+                print(json.dumps(row), file=helper.stdin, flush=True)
+                answer = helper.stdout.readline()
+            if answer and not json.loads(answer):
+                done.append(row[0])
+                continue
+            # The fit compiles it when it comes to it, and says then what is wrong, if anything is.
+            log(f"{row[0]} was not compiled ahead: {json.loads(answer) if answer else 'its process ended'}")
+            if not answer:
+                return
 
-    with ThreadPoolExecutor(processes) as threads:
+    with ExitStack() as ended, ThreadPoolExecutor(processes) as threads:
+        helpers = [ended.enter_context(_helper()) for _ in range(processes)]
         try:
             running = [threads.submit(work, helper) for helper in helpers]
             while wait(running, timeout=SAID_EVERY).not_done:
                 tell(f"compiled {len(done)} of {len(rows)} loops after {spelled(time.monotonic() - began)}")
+            for one in running:
+                one.result()
         finally:
             for helper in helpers:
-                helper.close()
+                helper.kill()
     timing("first_compile", time.monotonic() - began, loops=len(rows), processes=processes, failed=len(rows) - len(done))
 
 

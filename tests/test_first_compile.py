@@ -83,3 +83,18 @@ def test_a_loop_that_cannot_be_compiled_is_left_to_the_fit(listed, capfd):
     first_compile.compile_first(frozenset({"quantitative"}), 2)
     assert "loops_of_a_test.TABLE.7 was not compiled ahead" in capfd.readouterr().err
     assert not compiled.is_kept(first_compile.kernel_of("loops_of_a_test.TABLE.7"), (types.none, types.float64))
+
+
+def test_a_process_that_ends_leaves_its_loops_to_the_others_or_the_fit(listed, monkeypatch, capfd):
+    begin, begun = first_compile._helper, []
+
+    def helper():
+        begun.append(begin())
+        if len(begun) == 1:
+            begun[0].kill()
+        return begun[-1]
+
+    monkeypatch.setattr(first_compile, "_helper", helper)
+    first_compile.compile_first(frozenset({"quantitative"}), 2)
+    assert "its process ended" in capfd.readouterr().err and all(one.poll() is not None for one in begun)
+    assert first_compile.kernel_of("loops_of_a_test.TABLE.7")(np.arange(4.0)) == 13.0
