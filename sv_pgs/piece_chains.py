@@ -27,6 +27,7 @@ import numpy as np
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.host_kernels import launch
+from sv_pgs.fit_journal import midway
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.phase_timer import timing
 from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
@@ -673,6 +674,10 @@ class PieceChains(PieceSweeps):
         self.visits = np.zeros((int(self._sets.max()) + 1, len(self._pieces.bounds) - 1), dtype=np.int64)
         self._gather: Callable[[int, np.ndarray, np.ndarray], None] | None = None
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
+        # Within a read: whether one goes on, the pieces that had moved where it began in the middle, and what may save the fit after a block.
+        self._reads_now, self._before_it = False, 0
+        self._midway: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
+        self.saves: Callable[[], None] | None = None
         self._adjusted, self._weighed = list(adjusted), list[_Weighed]()
         self._by_trait: list[_Weighed | None] = [None] * traits.size
         self._about = dict(yes_no or {})
@@ -761,17 +766,24 @@ class PieceChains(PieceSweeps):
 
     def read(self, noise: np.ndarray) -> np.ndarray:
         """One read of all genotypes, each chain at its ``noise``: the residuals [chains, n]."""
+        self.saves = midway()
         return self._source.together(one_read, (self, noise))
 
     def held(self) -> dict[str, Any]:
-        """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit, as it stands until the next read. What the records say about a yes/no trait's
-        ``Reference`` they say there again."""
+        """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit, as it stands until the next read or, within one, until its next block. What the records say about a
+        yes/no trait's ``Reference`` they say there again."""
         found = {name: getattr(self, name) for name in _HELD if name in vars(self)}
+        if self._reads_now:
+            found["midway"] = np.array(self._next), self._carried, self._sums
         if self._about:
             found["about"] = {trait: tuple(reference) for trait, reference in self._about.items()}
         return {"residuals": self.residuals(), "reads": np.array(self.reads), **found}
 
-    def go_on(self, residuals: np.ndarray, reads: int, about: Mapping[int, tuple[np.ndarray, ...]] | None = None, **held: np.ndarray) -> None:
+    def go_on(
+        self, residuals: np.ndarray, reads: int, about: Mapping[int, tuple[np.ndarray, ...]] | None = None, midway: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None, **held: np.ndarray,
+    ) -> None:
+        """From what others ``held``. ``midway``: they were within a read. The next one, asked for as that one was, begins after the pieces that it had moved."""
+        self._midway = midway
         for trait, reference in (about or {}).items():
             self.write_about(trait, Reference(*reference))
         self._models.residuals[:], self.reads = residuals, int(reads)
@@ -828,6 +840,16 @@ class PieceChains(PieceSweeps):
         self._weigh_anew()
         self._open(noise, pieces)
         self._carried = self._carried.astype(np.float32)
+        self._of_read, self._reads_now, self._before_it = self._moving, True, 0
+        if self._midway is not None:
+            (moved, self._carried[:], self._sums[:]), self._midway = self._midway, None
+            self._before_it = int(moved)
+            self._moving = frozenset(piece for piece in self._moving if piece >= moved)
+
+    def step(self, start: int, tile: Any) -> None:
+        super().step(start, tile)
+        if self.saves is not None and self._next > self._before_it:
+            self.saves()
         self._laid = laid(list(self.laws.values()), self._numbers)
 
     def end(self) -> np.ndarray:
@@ -837,9 +859,9 @@ class PieceChains(PieceSweeps):
         if again:
             timing("tables_again", seconds, pieces=again)
         self.reads += 1
-        gathered, self._gather = self._gather is not None, None
+        self._reads_now, gathered, self._gather = False, self._gather is not None, None
         if not gathered:
-            self.visits[:, list(self._moving)] += self._passes * np.bincount(self._sets)[:, None]
+            self.visits[:, list(self._of_read)] += self._passes * np.bincount(self._sets)[:, None]
         return self.residuals()
 
     def _genotypes(self, number: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
