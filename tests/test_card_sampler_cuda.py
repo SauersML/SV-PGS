@@ -16,7 +16,7 @@ from sv_pgs.card_tables import WORD, Tables
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.covariates import Adjusted
-from sv_pgs.memory_broker import current_broker, device_pool, memory_scope
+from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool, memory_scope
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import LINKED, SUMS, Law
@@ -204,8 +204,9 @@ def test_a_trait_s_tables_are_those_of_its_own_people(monkeypatch: pytest.Monkey
 
 
 @pytest.mark.parametrize("devices", [(0,), (0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
-def test_a_trait_s_own_tables_are_made_once_while_there_is_room(monkeypatch: pytest.MonkeyPatch, devices: tuple[int, ...]) -> None:
-    """And again where one card has given up their room, or once the people's weights are new. The draws are those of tables that are made at every read, to the bit."""
+@pytest.mark.parametrize("on_host", (False, True))
+def test_a_trait_s_own_tables_are_made_once_while_there_is_room(monkeypatch: pytest.MonkeyPatch, on_host: bool, devices: tuple[int, ...]) -> None:
+    """On the card or, where it has none left, on the host; and again where one card has lost them, or once the people's weights are new. The draws are those of tables that are made at every read, to the bit."""
     monkeypatch.setattr(card_sampler, "PIECE", 256)
     problem, make, often = _lacked(_problem(1_100, 6, MANY)), Tables.make, []
     monkeypatch.setattr(Tables, "make", lambda tables, group, own, homes, traits, *into: (often.append(len(traits)), make(tables, group, own, homes, traits, *into))[1])
@@ -215,7 +216,7 @@ def test_a_trait_s_own_tables_are_made_once_while_there_is_room(monkeypatch: pyt
         sampler, _targets = _chains(problem, np.array([[0.9, 0.1]]), np.array([-12.0, -6.0]), np.zeros(1_100), 4, 2, 2, share=share)
         for number in range(8):
             if number == 4 and share.number == 0 and (broker := current_broker()) is not None:
-                broker.evict_idle(device_pool(int(cupy.cuda.runtime.getDevice())))
+                assert broker.evict_idle(HOST if on_host else device_pool(int(cupy.cuda.runtime.getDevice()))) > 0
             if number == 6:
                 sampler.weighed()
             share.total(cupy.zeros(1))  # every card is here
@@ -227,6 +228,9 @@ def test_a_trait_s_own_tables_are_made_once_while_there_is_room(monkeypatch: pyt
         return counted, sampler.states()
 
     every, states = Shares(cupy, devices, MANY).run(work)[0]
+    if on_host:
+        admit = MemoryBroker.admit
+        monkeypatch.setattr(MemoryBroker, "admit", lambda broker, pool, *what, **more: admit(broker, pool, *what, **more) if pool == HOST else None)
     with memory_scope(detected_cards(len(set(devices)))):
         once, same = Shares(cupy, devices, MANY).run(work)[0]
     assert min(every) > 0 and once == [*every[:2], 0, 0, *every[4:]]

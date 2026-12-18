@@ -2,7 +2,7 @@
 
 Traits for which everybody counts alike go by one table, which stays on the card. One that some people lack, or whose people have weights as a yes/no trait's do, has a table of its own: in
 everybody's, a record that varies most among people who hardly count would stand for another one. Such tables can take gigabytes a trait, so they are made when a piece is first drawn, and stay
-in what room the card has left until the weights change or something else needs it. Of people who all weigh the same, whichever are fewer, those who count or those who don't, are gone over, and in the second case everybody's sums less theirs are the trait's."""
+in what room the card has left, or else the host, until the weights change or something else needs it: a table is sent in a fraction of the time that making it takes. Of people who all weigh the same, whichever are fewer, those who count or those who don't, are gone over, and in the second case everybody's sums less theirs are the trait's."""
 from __future__ import annotations
 
 import weakref
@@ -15,7 +15,7 @@ import numpy as np
 from sv_pgs.card_genotypes import CardGenotypes, Group, People
 from sv_pgs.card_shares import CHUNK
 from sv_pgs.cuda import kernel
-from sv_pgs.memory_broker import current_broker, device_pool, to_host
+from sv_pgs.memory_broker import HOST, current_broker, device_pool, to_host
 from sv_pgs.piece_sweeps import _UNIT
 from sv_pgs.visits import LINKED
 
@@ -37,7 +37,7 @@ class _Few(NamedTuple):
 
 @dataclass(eq=False)
 class Table:
-    """Of the pieces of a group that this card draws: a trait's ``correlations`` [piece][width][width], in units of 1 / 32767, and ``links`` [piece][width][width / ``WORD``]."""
+    """Of the pieces of a group that this card draws: a trait's ``correlations`` [piece][width][width], in units of 1 / 32767, and ``links`` [piece][width][width / ``WORD``]. On the card, or kept on the host."""
 
     correlations: Any
     links: Any
@@ -68,14 +68,16 @@ class Tables:
         self._kept = dict[tuple[Group, int], Table]()
 
     def of(self, group: Group, own: slice, homes: Sequence[int], traits: Sequence[int]) -> dict[int, Table]:
-        """Each of the ``traits``' ``Table`` for a ``group`` that is open, as ``make`` takes it, made now where it isn't there any more. All cards make one together, so one that is lost
+        """Each of the ``traits``' ``Table`` for a ``group`` that is open, as ``make`` takes it, made now where it isn't kept any more. All cards make one together, so one that is lost
         on any of them is made again on all."""
         cupy, share = self._genotypes.cupy, self._state.share
-        found = {trait: self._kept.get((group, trait)) for trait in traits}
-        lost = np.array([table is None for table in found.values()], dtype=np.int32)
+        kept = {trait: self._kept.get((group, trait)) for trait in traits}
+        lost = np.array([table is None for table in kept.values()], dtype=np.int32)
         if share.count > 1:
             lost = to_host(share.total(cupy.asarray(lost)))
-        if missing := [trait for trait, cards in zip(traits, lost, strict=True) if cards]:
+        missing = [trait for trait, cards in zip(traits, lost, strict=True) if cards]
+        found = {trait: Table(cupy.asarray(table.correlations), cupy.asarray(table.links)) for trait, table in kept.items() if trait not in missing}
+        if missing:
             shape = own.stop - own.start, self._width
             found |= {trait: Table(cupy.empty((*shape, self._width), dtype=np.int16), cupy.empty((*shape, self._width // WORD), dtype=np.uint32)) for trait in missing}
             self.make(group, own, homes, missing, [found[trait].correlations for trait in missing], [found[trait].links for trait in missing])
@@ -84,7 +86,7 @@ class Tables:
         return found
 
     def _keep(self, place: tuple[Group, int], table: Table) -> None:
-        """``table`` stays if the ledger has room for it beside everything there, until the ledger wants the room back."""
+        """``table`` stays on the card if the ledger has room for it beside everything there, or else on the host, until the ledger wants the room back."""
         broker, itself = current_broker(), weakref.ref(self)  # the ledger must not hold tables that nobody else does
 
         def leave() -> None:
@@ -94,11 +96,15 @@ class Tables:
         self._kept.pop(place, None)
         if broker is None:
             return
-        size = table.correlations.nbytes + table.links.nbytes
-        lease = broker.admit(device_pool(int(self._genotypes.cupy.cuda.runtime.getDevice())), size, "the correlations among a trait's own people", leave, allocated=True)
-        if lease is not None:
-            self._kept[place] = table
-            lease.release_with(table)
+        size, card = table.correlations.nbytes + table.links.nbytes, device_pool(int(self._genotypes.cupy.cuda.runtime.getDevice()))
+        for pool in (card, HOST):
+            lease = broker.admit(pool, size, "the correlations among a trait's own people", leave, allocated=pool == card)
+            if lease is not None:
+                self._kept[place] = kept = table if pool == card else Table(to_host(table.correlations), to_host(table.links))
+                lease.release_with(kept)
+                if not lease.live:  # another card's thread took the room before the table was in it
+                    leave()
+                return
 
     def make(self, group: Group, own: slice, homes: Sequence[int], traits: Sequence[int], tables: Sequence[Any], links: Sequence[Any]) -> None:
         """The ``traits``' ``tables`` [trait][piece][width][width], in units of 1 / 32767, and ``links`` [trait][piece][width][width / ``WORD``], of the pieces ``own``
