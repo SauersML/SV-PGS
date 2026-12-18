@@ -1,7 +1,7 @@
 # Where does the fit lose accuracy: in the prior it learns, or in its approximation?
 
 <!-- version -->
-*Made with a4c4258a (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 00588216 (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 *Answered for one kind of trait, `sv_10_often` at heritability .05. The fits of the other kinds weren't made before the package began to sample measured traits.

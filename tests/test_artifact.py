@@ -526,11 +526,11 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     assert main(["effects", str(tmp_path / "empty"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "empty.tsv")]) == 0
     empty = [line.split("\t") for line in (tmp_path / "empty.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[0] + "\t")]
     assert [line[2:] for line in empty] == [["all", "20", "genetic_variance", "nan", "nan", "nan", "the fit found no genetic variance it can measure"]]
-    # A trait whose fit failed costs the others nothing, and the file of the people to score will do.
+    # A trait whose fit failed costs the others nothing and shows in the exit status, and the file of the people to score will do.
     save_model(tmp_path / "part", replace(model, refusals=("model 0: the fit failed: no start",)))
     np.savez(tmp_path / "scored.npz", sample_indices=np.arange(_SAMPLES), covariates=np.zeros((_SAMPLES, _COVARIATES)), covariate_names=np.array(model.covariate_names),
              prevalence=np.array([np.nan, 0.1]))
-    assert main(["effects", str(tmp_path / "part"), str(store_root), str(tmp_path / "scored.npz"), str(tmp_path / "part.tsv")]) == 0
+    assert main(["effects", str(tmp_path / "part"), str(store_root), str(tmp_path / "scored.npz"), str(tmp_path / "part.tsv")]) == FAILED_FITS
     assert (tmp_path / "part.tsv").read_text(encoding="utf-8").splitlines()[1:] == [
         line for line in (tmp_path / "cases.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[1] + "\t")
     ]

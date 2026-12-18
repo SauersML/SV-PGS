@@ -10,7 +10,6 @@ nothing. ``add`` takes the lines of a run made elsewhere. The rows are in ``resu
 from __future__ import annotations
 
 import argparse
-import math
 import shutil
 import tempfile
 import time
@@ -19,11 +18,8 @@ from collections.abc import Callable, Iterable, Mapping, Sequence
 from pathlib import Path
 from statistics import fmean, geometric_mean, median
 
-import numpy as np
-
 from benchmarks import drivers, hunt, side_by_side, yardstick
 from benchmarks.summarize import REPOSITORY, Row, read_table, table_text
-from sv_pgs.effect_law import TRAIT, nodes_of, second_moment
 
 FOLDER = REPOSITORY / "benchmarks" / "results" / "learned_laws"
 SETTINGS = tuple(name for name in yardstick.REAL if not (hunt.MIDDLE | hunt.SETTINGS[name])["cases"])
@@ -39,14 +35,11 @@ SUMMARY = ("version", "commit", "setting", "traits", "no_end", "true", "loss", "
 one gains from all. ``own_numbers``: the true law without its annotation less the learned one without any, so what it costs to learn how many records act and how strongly."""
 
 
-def learned(law: Mapping[str, list], records: int, variance: float) -> dict[str, float]:
-    """What ``FITS`` tells of a learned law (``drivers.told_law``), for a trait with this genetic ``variance``. An average record stands for all."""
-    own, starts = len(law["columns"]), []
-    for numbers in np.asarray(law["numbers"]):
-        acts, expected = 1 / (1 + math.exp(-numbers[0])), records * float(second_moment(nodes_of(numbers, np.zeros((1, own)), np.zeros(1)))[0])
-        starts.append((acts, expected / variance, records * (1 - acts) * math.exp(numbers[TRAIT.index("log small variance")]) / expected))
-    (acts, expected, small), (other, other_expected, _small) = starts
-    found = {"acts": acts, "acts_other_start": other, "expected": expected, "expected_other_start": other_expected, "small": small}
+def learned(law: Mapping[str, list], variance: float) -> dict[str, float]:
+    """What ``FITS`` tells of a learned law (``drivers.told_law``), for a trait with this genetic ``variance``."""
+    found = {}
+    if "acts" in law:  # not in the lines of runs before these were kept
+        found |= {"acts": law["acts"][0], "acts_other_start": law["acts"][1], "expected": law["expected"][0] / variance, "expected_other_start": law["expected"][1] / variance, "small": law["small"][0]}
     if DISTANCE in law["columns"]:
         column = law["columns"].index(DISTANCE)
         (middle, low, high), (_middle, prior_low, prior_high) = law["factors"][0][column], law["prior"][column]
@@ -62,7 +55,7 @@ def rows_of(studies: Iterable[Mapping], commits: Mapping[str, str]) -> Iterable[
             for trait, fit in enumerate(fits):
                 yield {"version": version, "commit": commits[version], "law": law, "setting": study["setting"], "seed": study["seed"], "trait": trait, "acts_true": study["knobs"]["causal"],
                        "ended": "yes" if hunt.scored(fit) else "no", **{name: fit.get(name) if hunt.scored(fit) else None for name in ("r2", "slope", "converged", "seconds")},
-                       **(learned(fit["law"], study["knobs"]["records"], study["genetic_variance"][trait]) if fit.get("law") else {}), "why": " ".join(fit.get("why", "").split())[:200]}
+                       **(learned(fit["law"], study["genetic_variance"][trait]) if fit.get("law") else {}), "why": " ".join(fit.get("why", "").split())[:200]}
 
 
 def add(rows: Iterable[Mapping[str, object]], folder: Path = FOLDER) -> None:
@@ -105,11 +98,14 @@ def summary(version: str, commit: str, setting: str, laws: Mapping[str, Mapping[
             **less("true", "learned", "loss"), **less("true", "flat", "annotation"), **less("learned", "unannotated", "annotation_learned"), **less("flat", "unannotated", "own_numbers"), **less("learned", "ldpred2", "lead_ldpred2")}
     if not own:
         return line
-    rows = list(own.values())
-    return line | {"acts_true": geometric_mean(float(row["acts_true"]) for row in rows), "acts": geometric_mean(float(row["acts"]) for row in rows), "expected": median(float(row["expected"]) for row in rows),
-                   "expected_above_2": sum(float(row["expected"]) > 2 for row in rows), "distance_true": -hunt.MIDDLE["annotation"], "distance": fmean(float(row["distance"]) for row in rows),
-                   "distance_width": fmean(float(row["distance_high"]) - float(row["distance_low"]) for row in rows), "distance_prior": fmean(float(row["distance_prior"]) for row in rows),
-                   "converged": fmean(row["converged"] == "yes" for row in rows), "median_seconds": median(float(row["seconds"]) for row in rows)}
+
+    def over(how: Callable[[list[float]], float], name: str) -> float | None:
+        values = [float(row[name]) for row in own.values() if row[name]]
+        return how(values) if values else None
+
+    return line | {"acts_true": over(geometric_mean, "acts_true"), "acts": over(geometric_mean, "acts"), "expected": over(median, "expected"), "expected_above_2": over(lambda values: sum(value > 2 for value in values), "expected"),
+                   "distance_true": -hunt.MIDDLE["annotation"], "distance": over(fmean, "distance"), "distance_width": over(fmean, "distance_high") - over(fmean, "distance_low"), "distance_prior": over(fmean, "distance_prior"),
+                   "converged": fmean(row["converged"] == "yes" for row in own.values()), "median_seconds": over(median, "seconds")}
 
 
 def fit(folder: Path, commits: Mapping[str, str], laws: Sequence[str], settings: Sequence[str], seeds: Sequence[int], minutes: float, workers: int) -> None:

@@ -42,8 +42,9 @@ from sv_pgs.yes_no_terms import Reference, about
 
 NUMBERS = len(effect_law.TRAIT)
 
-STARTS = ("few", "wide")
-"""Two starts of ``effect_law.start`` on different sides of the answer."""
+STARTS = ("few", "many")
+"""Two starts of ``effect_law.start``: three records in a thousand act, or one in five. From "wide", where nearly all do and with very different sizes, a strong trait's law comes to the same place, but at one
+step a round: it took 520 and 260 rounds where these two take 65."""
 
 # Nine passes over the genome, chosen by hand among schedules of the learner with a table of all pairs, where half as many lost r2
 # (benchmarks/results/learning_schedules): begin with as many as the steps' own error asks for.

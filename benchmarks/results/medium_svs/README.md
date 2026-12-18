@@ -1,5 +1,9 @@
 # Why does the fit lose structural variants of medium strength?
 
+<!-- version -->
+*Made with 00588216 (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *From "The question" to "What is expected" everything was written before the fits.*
 
 **Answer.** Mostly through the prior it learns: given the true prior, the same fit closes .93 (standard error .02) of the gap in r2 to the best possible score, and
@@ -8,7 +12,7 @@ strength alone the split was never measured.
 
 ## What was found
 
-The fits and their r2 are in `../error_profile/fits.tsv`, all from before the package sampled measured traits. The gap is .078 (.007) in r2.
+The fits and their r2 are in `../error_profile/fits.tsv`, made with `a4c4258a` and `00588216`, all from before the package sampled measured traits. The gap is .078 (.007) in r2.
 
 | Made right | Traits | It closes, in r2 | Share of the gap | What was expected |
 |---|---|---|---|---|
@@ -46,7 +50,7 @@ records with 176 SVs (the set `wide` of `benchmarks/prior_study`).
 
 At the commit of these fits `one_density` stands for the package's default prior, `full`, too: on these traits both came out the same to five decimals
 in r2. The default prior can give each class of variant its own density, but SVs aren't a class: a long deletion is in one class with all short ones
-(`../prior_sv_class`). In the default fits of these traits that converged, the classes' densities were tried and left off, and the annotations, of which
+(`prior_sv_class` at 6337da87). In the default fits of these traits that converged, the classes' densities were tried and left off, and the annotations, of which
 one is an SV's length, were never tried (`../prior_untried`).
 
 ## How it will be read

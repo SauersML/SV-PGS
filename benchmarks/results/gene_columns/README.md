@@ -4,7 +4,7 @@
 *Made with ff92a7e3 (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
-*The fits are running. Nobody has read one yet.*
+*The fits wait until the learned prior has passed its own tests. None has been read.*
 
 These are the traits that decide it. The question, the model, the design, the rule and what is expected are in [`gene_sharing`](../gene_sharing/README.md), and were
 written there before a fit was read:
