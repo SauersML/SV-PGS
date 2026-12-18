@@ -1,6 +1,7 @@
 """``effects_by_type``: every quantity against its definition, written out plainly on the same draws."""
 from __future__ import annotations
 
+import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,7 +11,7 @@ from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, record_lengths
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import (
-    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, PARTNERS, REPEAT, SHORT_INDEL, SMALL, SNV, Layout,
+    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, LEARNED, OF_REPEATS, PARTNERS, REPEAT, SHORT_INDEL, SMALL, SNV, Layout,
     Tally, covariances, drawn, finding, partners, quantities, taught, variant_types, without_trend,
 )
 from tests.oracles import draws_of
@@ -167,14 +168,16 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
 
 
 def test_what_a_trait_taught_its_law_is_told_by_column() -> None:
-    """Two starts, whose intervals count together; the columns in another order than the quantities, and one that no quantity stands for."""
+    """Two starts, whose intervals count together."""
     low, high = np.array([[-1.0, -0.1, 0.0, -9.0], [-0.5, -0.3, 0.2, -9.0]]), np.array([[1.0, 0.1, 1.0, 9.0], [1.5, 0.2, 0.9, 9.0]])
     law = SavedLaw(
-        starts=np.array(["few", "many"]), columns=np.array(["frequency", "SV", "SV length", "coding"]), means=np.zeros(4), spreads=np.ones(4), level=np.zeros(1), numbers=np.zeros((2, 12)),
+        starts=np.array(["few", "many"]), columns=np.array(["frequency", "SV", "SV length", "repeat"]), means=np.zeros(4), spreads=np.ones(4), level=np.zeros(1), numbers=np.zeros((2, 12)),
         matters=np.array([[0.4, 0.1, 1.0, 0.5], [0.6, 0.3, 0.8, 0.5]]), factors=np.stack([(low + high) / 2.0, low, high], axis=2), prior=np.array([[0.0, -2.5, 2.5]] * 4), by_round=np.zeros((2, 5, 12)),
     )
     said = taught(law)
-    assert set(said) == {"slope_with_frequency", "slope_with_length", "ratio_to_small"}
-    for quantity, expected in (("slope_with_frequency", (0.5, 0.5)), ("ratio_to_small", (0.1, 0.2)), ("slope_with_length", (0.2, 0.9))):
-        np.testing.assert_allclose(said[quantity], expected)
+    assert set(said) == set(law.columns.tolist()) and set(LEARNED.values()) | set(OF_REPEATS.values()) == set(said)
+    for column, expected in (("frequency", (0.5, 0.5)), ("SV", (0.1, 0.2)), ("SV length", (0.2, 0.9)), ("repeat", (3.6, 0.5))):
+        np.testing.assert_allclose(said[column], expected)
+    assert LEARNED["ratio_to_small"] == "SV" and OF_REPEATS["ratio_to_small"] == "repeat"
+    np.testing.assert_allclose(taught(dataclasses.replace(law, columns=np.array(["frequency", "repeat", "SV length", "repeat"])))["repeat"], (0.1, 0.2))
     assert taught(SavedLaw.none()) == {} == taught(None)
