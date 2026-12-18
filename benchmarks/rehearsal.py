@@ -36,6 +36,9 @@ from benchmarks.fetch import download, fetch
 from benchmarks.panel_cohort import Chromosome, agreement, chosen_records, dosages, genotypes
 from benchmarks.panel_people import CLASSES, SVS
 from benchmarks.prior_study.cohort import GROUPS, SUPERPOPS, draw_people
+from sv_pgs.function_annotations import touched
+from sv_pgs.known_genes import FILE, CodingBases, read_known_genes
+from sv_pgs.variant_typing import BASES
 
 WORKSPACE = {"GOOGLE_PROJECT": "rehearsal", "WORKSPACE_CDR": made_up_records.DATASET}
 """What a workspace's environment names, here made up."""
@@ -98,25 +101,30 @@ def disease_entries(count: int, rng: np.random.Generator) -> list[str | dict[str
     )]
 
 
-def alleles(chromosome: Chromosome, rows: np.ndarray, rng: np.random.Generator) -> tuple[list[tuple[str, str]], np.ndarray]:
-    """REF and ALT of the records ``rows``, of the right lengths but of made-up bases, and each one's SV length, 0 where it is none."""
+def alleles(chromosome: Chromosome, rows: np.ndarray, coding: CodingBases) -> tuple[list[tuple[str, str]], np.ndarray]:
+    """REF and ALT of the records ``rows``, of the right lengths but of made-up bases, and each one's SV length, 0 where it is none. A single letter of a ``coding``
+    sequence is the genome's, as a run requires."""
     letters, result = {}, []
+    places = chromosome.records["position"][rows] - 1
+    codes_there = touched(*coding.parts.T, places, places + 1) > 0
     lengths = np.where(chromosome.kind[rows] >= SVS, np.maximum(chromosome.records["sv_length"][rows], 1), 0).astype(np.int64)
-    for row, length in zip(rows.tolist(), lengths.tolist()):
+    for row, length, codes in zip(rows.tolist(), lengths.tolist(), codes_there.tolist()):
         position, kind = int(chromosome.records["position"][row]), CLASSES[chromosome.kind[row]]
         letters[position] = turn = letters.get(position, -1) + 1  # another letter for a second allele at one place
-        letter = "CGT"[turn % 3]
         removed, added = int(chromosome.records["ref_length"][row]), int(chromosome.records["alt_length"][row])
         if length:
             removed, added = (length + 1, 1) if kind == "sv_deletion" else (length, length) if kind == "sv_inversion" and length > 1 else (1, length + 1)
-        result.append(("A" * removed, letter * added if removed == added else "A" + letter * (added - 1)))
+        ref = coding[position - 1] if codes and removed == added == 1 else "A"
+        others = BASES.replace(ref, "")
+        letter = others[turn % len(others)]
+        result.append((ref * removed, letter * added if removed == added else ref + letter * (added - 1)))
     return result, lengths
 
 
 def write_batches(root: Path, chromosome: Chromosome, name: str, names: list[str], batches: list[tuple[str, str, np.ndarray]], rng: np.random.Generator, pool: ThreadPoolExecutor) -> np.ndarray:
     """The chromosome's imputed batches, its strata sidecar and its bubbles; the rows that are among them."""
     rows = np.flatnonzero((chromosome.kind < SVS) | (chromosome.records["sv_length"] <= LONGEST_IMPUTED))
-    changes, lengths = alleles(chromosome, rows, rng)
+    changes, lengths = alleles(chromosome, rows, read_known_genes(FILE, name).bases)
     position = chromosome.records["position"][rows]
     _places, place, together = np.unique(position, return_inverse=True, return_counts=True)
     paths = together[place]

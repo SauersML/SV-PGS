@@ -1,6 +1,7 @@
 """The made-up biobank study: its imputed files as their reader sees them, and its records through the pipeline's own query."""
 
 import csv
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -8,7 +9,10 @@ from cyvcf2 import VCF
 
 from all_of_us import phenotypes, query_cost, trait_definitions, trait_queries
 from benchmarks import bcf, made_up_records
+from benchmarks.panel_people import CLASSES
+from benchmarks.rehearsal import alleles
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
+from sv_pgs.known_genes import FILE, read_known_genes
 
 
 def test_a_batch_reads_back_as_it_was_written(tmp_path):
@@ -58,3 +62,18 @@ def test_the_pipelines_query_finds_the_made_up_cases(tmp_path, monkeypatch):
     assert found <= truth and len(found) > 0.85 * len(truth)
     assert len(rows) > 0.8 * people
     assert not truth & {int(row["person_id"]) for row in rows if row["target"] == "0"}
+
+
+def test_a_made_up_letter_of_a_coding_sequence_replaces_the_genome_s():
+    """Three alleles at one coding place, one beside every gene, and a deletion that begins in the same coding sequence."""
+    coding = read_known_genes(FILE, "chr22").bases
+    inside, outside = int(coding.parts[0, 0]) + 1, 1
+    records = {
+        "position": np.array([outside, inside, inside, inside, inside + 1]), "ref_length": np.array([1, 1, 1, 1, 3]), "alt_length": np.ones(5, dtype=np.int64),
+        "sv_length": np.zeros(5),
+    }
+    chromosome = SimpleNamespace(records=records, kind=np.full(5, CLASSES.index("snv")))
+    made, lengths = alleles(chromosome, np.arange(5), coding)
+    genome = coding[inside - 1]
+    assert made[0] == ("A", "C") and made[4] == ("AAA", "A") and not lengths.any()
+    assert [ref for ref, _alt in made[1:4]] == [genome] * 3 and {alt for _ref, alt in made[1:4]} == set("ACGT") - {genome}
