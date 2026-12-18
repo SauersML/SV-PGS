@@ -17,8 +17,9 @@ The files of the Python functions and of the biobank pipeline are on [another pa
 - **Imputed genotypes must be dosages.** A best guess hides how unsure it is, and its effects come out too small. How well each variant is
   imputed is read from `DR2`, `R2` or `INFO`; where the file doesn't say, it is estimated from the dosages.
 - **A missing genotype** gets the mean of the other people's.
-- **Structural variants** are recognised in a VCF by their alleles, `SVTYPE`, `SVLEN` and `END`. PLINK and BGEN files can't say these:
-  give a table with `--svs`, with the columns `id` (as in the genotype file), `type` (`DEL`, `DUP`, `INS`, `INV` and so on) and `length`.
+- **Structural variants** are recognised in a VCF by their alleles, `SVTYPE`, `SVLEN` and `END`. PLINK and BGEN files can say no more than an allele such as `<DEL>`, in either order:
+  without a length a fit takes the SV to be of average length. To say more, give a table with `--svs`, with the columns `id` (as in the genotype file), `type` (`DEL`, `DUP`, `INS`, `INV` and so on) and `length`.
+  Letters such as `A` and `B` in place of their alleles will do, also for new people's files: see [below](#new-people-sv-pgs-score-result-new_store-people-scores).
 - **The genome build** is recognised from the positions of common SNVs, for GRCh37 (hg19) and GRCh38 (hg38). Files with fewer than 25 of the known ones can't tell: there it is read from a VCF's header, where it gives the length of a chromosome, or you
   say it with `--build GRCh38` (or `GRCh37`, `T2T-CHM13`). For GRCh38 a fit knows what each variant does to genes; for the others it does without.
 
@@ -26,7 +27,7 @@ At the end the command says how many variants of each type it found, how well th
 
 ## People: `people.tsv`
 
-A line for each person, with the columns' names in the first line; tabs, commas or spaces between them.
+A line for each person, with the columns' names in the first line; tabs, semicolons, commas or spaces between them.
 
 | Column | |
 |---|---|
@@ -37,7 +38,8 @@ A line for each person, with the columns' names in the first line; tabs, commas 
 
 Write `NA` where a value isn't known. Who lacks a trait doesn't count for it; who lacks a covariate is left out of the fit.
 
-**A table of new people**, for `sv-pgs score`, writes groups and yes/no traits as the table of the fit did. A group that the fit doesn't know is refused: `male` isn't `M`. Somebody from a centre that wasn't
+**A table of new people**, for `sv-pgs score`, writes groups and yes/no traits as the table of the fit did. A group that the fit doesn't know is refused: `male` isn't `M`, and where a covariate has only two numbers, such as a
+sex of `1` and `2`, a `0` isn't one of them. But a table in which everybody has a `1` fits both ways of writing, so words such as `female` are safer. Somebody from a centre that wasn't
 in the fit gets `NA` for it, and then a score but no prediction.
 
 **What belongs among the covariates:** age, sex, whatever differs between batches or centres, and the first principal components of the
@@ -100,7 +102,7 @@ everybody in the fit, so the scores that it gives these people look better than 
 | `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. **Usually too narrow**, the more so for yes/no traits: see below |
 | `prediction` | what score and covariates say together: the trait, or the chance to have it. `NA` for who lacks a covariate |
 | `observed` | the trait as the table of people has it |
-| `used_as` | what they were to the model that gives the score: `training`, `held out`, or `new` for people whom the fit didn't know |
+| `used_as` | what they were to the model that gives the score: `training`, `held out`, `new` for people whom the fit didn't know, or `not told` where the model is a version to give away, which doesn't say who trained it |
 
 **The range isn't repaired yet.** In simulated traits of 1,000 people and 600 variants it held the true genetic value of about 80 to 90% of the people for measured traits and of
 66 to 78% for yes/no traits, where it should be 90% ([the runs](../benchmarks/results/correctness/README.md)).
@@ -163,7 +165,7 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 | `people.tsv` | for each trait who trained both models (`training`), who was `held out first` and trained only the final one, and `NA` for who lacks the trait |
 | `model/` | the model for `sv-pgs score`, with every variant. One of another version of the package is refused: fit it again |
 | `first_model/` | the first model, which the accuracy is of. `sv-pgs share` measures its price on it |
-| `columns.tsv` | how the table of people was read, for `sv-pgs score` to read another one alike: which value of a yes/no trait means yes, and the groups of each covariate, first the one that the others are compared with |
+| `columns.tsv` | how the table of people was read, for `sv-pgs score` to read another one alike: which value of a yes/no trait means yes, and the groups of each covariate, first the one that the others are compared with, or its numbers if it has no more than two |
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
 | `log.txt` | everything the run said, with times and memory |
 
@@ -174,6 +176,9 @@ model's variants among theirs and says how many are there, and how much of the s
 
 - **The same variant** has the same position and the same two alleles. An SV without a sequence, such as `<DEL>`, also needs the same end or length. One that is only near counts
   as missing.
+- **Letters for an SV,** such as `A` and `B` in a PLINK file: the SV is found by its position and its ID, or by its position, type and length if `sv-pgs import` got them with `--svs`. Which letter is
+  the SV follows from how common each is, and from the rule that the file's other SVs show. Where neither settles it, the SV counts as missing. `score` says how many SVs are missing, and how much of
+  the score's variance they carry at most.
 - **The other allele counted,** as PLINK does where it is rarer, or the other strand: recognised and turned round. Where that can't be told, as for an A/T variant in a file with
   strands mixed, the variant counts as missing.
 - **A missing variant** gets what is expected of it, for everybody: the average of the people in the fit. If the file lists only what somebody has, as a VCF of one person does, a variant that
@@ -192,7 +197,8 @@ The full model holds rare variants, so make this version before you pass it on. 
 - **`OUTPUT` holds** `model/`, `columns.tsv` and `sites.vcf.gz` with what stays, `accuracy.tsv` and `summary.txt`, which says how many variants went and what that costs: the accuracy of the first model
   without the same variants, in the people held out from it, beside that with all. No table there counts fewer than `N` people, none lists anybody, and the model has no fingerprints of the data.
 
-`sv-pgs score OUTPUT ...` takes it like the result of a fit. What the rare variants would add is missing for everybody, so the range is wider.
+`sv-pgs score OUTPUT ...` takes it like the result of a fit. What the rare variants would add is missing for everybody, so the range is wider. Who was in the fit it can't tell, and in those people a score
+looks better than it is. So where the table has the trait too, the accuracy is measured only with `--new`, by which you say that nobody in it was in the fit.
 
 ## When a fit did not settle
 

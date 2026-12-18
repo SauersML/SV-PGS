@@ -14,7 +14,7 @@ from scipy import stats
 
 from all_of_us import held_out_comparison
 from all_of_us.config import WorkspaceConfig
-from all_of_us.held_out_comparison import Measured, covariance, relative_gain, weighted_sum, with_interval
+from all_of_us.held_out_comparison import Measured, correlation_of, covariance, hommel_adjusted, relative_gain, weighted_sum, with_interval
 from all_of_us.output_tables import ACROSS_TRAITS, ALL_TRAITS, HETEROGENEITY, Rows, TRAIT_COVARIANCE, number_text
 from all_of_us.people import Cohort
 from sv_pgs._typing import BoolArray
@@ -75,6 +75,8 @@ UNREAD = Measured(math.nan, np.zeros(1, dtype=np.int64), np.full(1, math.nan))
 """A partial r^2 that nobody may see or that there is none of."""
 CANNOT_BE_SCORED = "cannot be scored"
 """Why a quarantined trait doesn't count (QUARANTINED)."""
+OWN_GAIN_ERROR = 0.05
+"""How often the second number may name any trait that doesn't gain: 5%, the usual rate, over all the traits together (``_own_gains``)."""
 TOO_FEW = "too few people to show"
 """Why a trait doesn't count whose people in a cell are 1 to 20, or would give the number of 1 to 20 others away."""
 
@@ -90,24 +92,35 @@ def _leaders(shares: Mapping[str, float]) -> str:
     return f"{', '.join(names)} of {len(shares)} traits: more than half of the baseline's weighted sum, and so of the relative gain"
 
 
-def _across_row(tested: Tested, fold: int, relative: tuple[float, float, float], share: float, counted: str, led_by: str = "") -> tuple[Any, ...]:
+def _own_gains(counted: Sequence[Tested]) -> dict[str, float]:
+    """Each trait's one-sided p-value that the candidate predicts it no better, corrected for the number of traits (Hommel 1988). The traits at most at
+    OWN_GAIN_ERROR are the second number: a gain that only a few badly predicted traits have is lost in the sum of all, which others lead. The gain is
+    read on r and not on r^2, whose test is too strict near 0: of made-up studies where 3 of 20 badly predicted traits gain, it sees one in 32 to 61% and
+    the test on r in 56 to 75%."""
+    z_scores = [(correlation_of(one.candidate) - correlation_of(one.baseline)).z_score for one in counted]
+    return dict(zip((one.trait for one in counted), hommel_adjusted(stats.norm.sf(z_scores)).tolist()))
+
+
+def _across_row(
+    tested: Tested, fold: int, relative: tuple[float, float, float], share: float, counted: str, led_by: str = "", own_p: float = math.nan, own_gains: str = "",
+) -> tuple[Any, ...]:
     gain = tested.gain
     return ACROSS_TRAITS.row(
         *tested.pair, *tested.cell, tested.trait, tested.people, fold, *relative, *with_interval(gain.estimate, gain.standard_error),
-        gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score)), tested.baseline.estimate, share, notes=(counted, led_by),
+        gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score)), tested.baseline.estimate, share, own_p, notes=(counted, led_by, own_gains),
     )
 
 
-def _all_traits(traits: Sequence[Tested], fold: int) -> tuple[tuple[Any, ...], dict[str, float], list[Tested]]:
-    """The row of ``traits`` together, each one's share of its weighted sum (none where the sum may be 0: they would say nothing), and the mean of
-    their gains, none where no trait counts."""
+def _all_traits(traits: Sequence[Tested], fold: int) -> tuple[tuple[Any, ...], dict[str, float], dict[str, float], list[Tested]]:
+    """The row of ``traits`` together, each one's share of its weighted sum (none where the sum may be 0: they would say nothing) and its own gain's
+    p-value (``_own_gains``), and the mean of their gains, none where no trait counts."""
     # In one order, so that the last digit and the reasons are the same however the traits are listed.
     first, traits = traits[0], sorted(traits, key=lambda one: one.trait)
     counted = [one for one in traits if not one.not_counted]
     reasons = Counter(why for one in traits for why in one.not_counted)
     said = "; ".join([f"{len(counted)} of {len(traits)} traits", *(f"{why}: {number}" for why, number in reasons.items())])
     if not counted:
-        return ACROSS_TRAITS.row(*first.pair, *first.cell, ALL_TRAITS, first.people, fold, notes=(said, "")), {}, []
+        return ACROSS_TRAITS.row(*first.pair, *first.cell, ALL_TRAITS, first.people, fold, notes=(said, "", "")), {}, {}, []
     candidates, baselines = [one.candidate for one in counted], [one.baseline for one in counted]
     whole = sum(one.weight for one in counted)
     weights, equal = [one.weight / whole for one in counted], [1.0 / len(counted)] * len(counted)
@@ -116,7 +129,10 @@ def _all_traits(traits: Sequence[Tested], fold: int) -> tuple[tuple[Any, ...], d
     relative = relative_gain(weighted_sum(candidates, weights), summed)
     known = np.isfinite(relative[0])
     shares = {one.trait: weight * one.baseline.estimate / summed.estimate for one, weight in zip(counted, weights)} if known else {}
-    return _across_row(mean, fold, relative, 1.0, said, _leaders(shares) if known else ""), shares, [mean]
+    own = _own_gains(counted)
+    named = [trait for trait, p_value in own.items() if p_value <= OWN_GAIN_ERROR]
+    found = f"{len(named)} of {len(counted)} traits" + (f": {', '.join(named)}" if named else "")
+    return _across_row(mean, fold, relative, 1.0, said, _leaders(shares) if known else "", own_gains=found), shares, own, [mean]
 
 
 def across_traits(tested: Sequence[Tested], fold: int, no_main: str, few_apart: Container[tuple[str, str]] = ()) -> dict[str, Rows]:
@@ -132,6 +148,9 @@ def across_traits(tested: Sequence[Tested], fold: int, no_main: str, few_apart: 
     (amendment 8), since its gain measures where the optimizer stopped, nor, between the two arms, one where an arm found no genetic signal
     (amendment 2). Each keeps its own row.
 
+    The second number, ``own_gains``, counts and names the traits whose own gain is seen (``_own_gains``). It was chosen on made-up data for the gain that
+    the first misses, one that only a few badly predicted traits have.
+
     Where ``tested`` has nobody of MAIN, ``no_main`` says why. In a cell of ``few_apart`` everybody and the main people differ by so few that only
     the main number is given."""
     tables: dict[str, Rows] = {table.name: [] for table in (ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY)}
@@ -141,10 +160,10 @@ def across_traits(tested: Sequence[Tested], fold: int, no_main: str, few_apart: 
     singles, means = [], []
     for (pair, cell), groups in by_comparison.items():
         def unsaid(people: str, why: str) -> tuple[Any, ...]:
-            return ACROSS_TRAITS.row(*pair, *cell, ALL_TRAITS, people, fold, notes=(why, ""))
+            return ACROSS_TRAITS.row(*pair, *cell, ALL_TRAITS, people, fold, notes=(why, "", ""))
 
         traits = groups.get(MAIN, groups[EVERYBODY])
-        together, shares, mean = _all_traits(traits, fold)
+        together, shares, own, mean = _all_traits(traits, fold)
         if MAIN not in groups:
             both = unsaid(MAIN, no_main), together
         elif cell in few_apart:
@@ -155,6 +174,7 @@ def across_traits(tested: Sequence[Tested], fold: int, no_main: str, few_apart: 
         tables[ACROSS_TRAITS.name] += [
             _across_row(
                 one, fold, relative_gain(one.candidate, one.baseline), shares.get(one.trait, math.nan), f"no: {', '.join(one.not_counted)}" if one.not_counted else "yes",
+                own_p=own.get(one.trait, math.nan), own_gains="" if one.not_counted else "yes" if own[one.trait] <= OWN_GAIN_ERROR else "no",
             )
             for one in traits
         ]

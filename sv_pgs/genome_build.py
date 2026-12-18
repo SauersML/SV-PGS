@@ -44,6 +44,8 @@ SOURCES = {
 """The frequencies of SNVs in 3,202 people from all over the world with their places on GRCh38, and what each stretch of GRCh38 is on GRCh37."""
 _CHANGES = {frozenset("AG"): 0, frozenset("CT"): 0, frozenset("AC"): 1, frozenset("GT"): 1}
 """The two kinds of SNV, each on both strands. A to T and C to G are the same on both and tell less."""
+_BASES = frozenset("ACGT")
+"""Other letters, such as A and B for the two alleles of an array's marker, say nothing about the place."""
 _HALF_BELONG = 0.75
 """The share with the right alleles where half of the SNVs belong to the build and the others, by chance, are right every second time: 1/2 + 1/2 * 1/2."""
 _WRONG = 0.001
@@ -71,9 +73,9 @@ def known_places(chromosome: int, positions: I64Array, alleles: Sequence[tuple[s
     for own, (places, change) in zip(found, _places(chromosome)):
         known = dict(zip(places.tolist(), change.tolist()))
         for record in np.flatnonzero(np.isin(positions, places)).tolist():
-            ref, alt = alleles[record]
-            if len(ref) == len(alt) == 1:
-                own[:, record] = True, _CHANGES.get(frozenset((ref.upper(), alt.upper()))) == known[int(positions[record])]
+            pair = frozenset(allele.upper() for allele in alleles[record])
+            if pair <= _BASES:
+                own[:, record] = True, _CHANGES.get(pair) == known[int(positions[record])]
     return found
 
 

@@ -10,7 +10,10 @@ where each allele has an effect of its own, one number says nothing. No people a
     each allele    holds what ridge regression on the place's records does, with the penalty that is best at this s
 
 and nothing beside the place is used, though neighbours would help both. ``s left`` is the s at which one number would hold as much as the alleles do. ``held`` is by the rule of ``results/sv_grid``,
-1 / (1 + (15 / s)^1.5), at s and at ``s left``. Each place counts by the standard deviation of its length in alleles' units, as in ``sv_sites``."""
+1 / (1 + (15 / s)^1.5), at s and at ``s left``. Each place counts by the standard deviation of its length in alleles' units, as in ``sv_sites``.
+
+``BOTH`` is for a comparison with and without SVs, where a repeat's alleles under 50 bases are on both sides: how much of the SVs in such places the shorter alleles of the same place tell, by a regression
+on them, and what part of all SVs that is. Other neighbours tell part of the same, so it is the most that the comparison can miss."""
 from __future__ import annotations
 
 import argparse
@@ -72,7 +75,7 @@ def main() -> None:
     count = np.load(given.panel / "records.npz")["ancestry"].size
     frequency = np.concatenate([np.unpackbits(packed[first : first + 4096], axis=1, count=count).mean(axis=1) for first in range(0, packed.shape[0], 4096)])
     varies = np.minimum(frequency, 1.0 - frequency) >= RARE
-    structural, found, inside = (records["kind"] >= SVS) & varies, [], np.zeros(varies.size, dtype=bool)
+    structural, found, inside, told = (records["kind"] >= SVS) & varies, [], np.zeros(varies.size, dtype=bool), np.zeros(varies.size)
     for rows in places(records, varies):
         moved = changes(records, rows)
         rows, moved = rows[moved != 0.0], moved[moved != 0.0]
@@ -85,6 +88,11 @@ def main() -> None:
         inside[rows] = True
         unit = moved * spread / length.std()
         correlation = np.corrcoef(alleles)
+        large = np.abs(moved) >= 50
+        if large.any() and not large.all():
+            centred = alleles - alleles.mean(axis=1, keepdims=True)
+            short = np.linalg.lstsq(centred[~large].T, centred[large].T, rcond=1e-6)[0]
+            told[rows[large]] = 1.0 - np.square(centred[large].T - centred[~large].T @ short).mean(axis=0) / centred[large].var(axis=1)
         sizes = np.abs(np.subtract.outer(np.unique(length), np.unique(length))).max()
         left = []
         for strength in STRENGTHS:
@@ -95,6 +103,9 @@ def main() -> None:
     worth = np.sqrt(2.0 * frequency * (1.0 - frequency))
     print("PLACES", f"{len(table):,}", "with", f"{int(table[:, 0].sum()):,}", "records;", f"{int(table[:, 2].sum()):,}", "have an allele of 50 bases or more", flush=True)
     print("SVS", f"{int(structural.sum()):,}", "in such a place", f"{int((structural & inside).sum()):,}", "share by worth", round(float(worth[structural & inside].sum() / worth[structural].sum()), 4), flush=True)
+    shared = told > 0.0
+    print("BOTH", f"{int((structural & shared).sum()):,}", "SVs beside shorter alleles, which tell", round(float(np.average(told[structural & shared], weights=worth[structural & shared])), 4) if (structural & shared).any() else 0.0,
+          "of them, and of all SVs", round(float((worth * told)[structural].sum() / worth[structural].sum()), 4), flush=True)
     print("LENGTH", "places", "number", "alleles", "s", "s left", "held by one number", "held by alleles", "lost", sep="\t")
     for label, who in (("all", np.ones(len(table), dtype=bool)), ("with an SV", table[:, 2] == 1), ("2 alleles", table[:, 0] == 2), ("3 to 5", (table[:, 0] > 2) & (table[:, 0] < 6)), ("6 or more", table[:, 0] > 5)):
         if not who.any():

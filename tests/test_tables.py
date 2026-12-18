@@ -26,7 +26,7 @@ def test_people_are_found_by_their_ids_as_they_are_written(tmp_path: Path) -> No
     assert kind == TraitType.QUANTITATIVE
 
 
-@pytest.mark.parametrize("separator", ["\t", ",", " "])
+@pytest.mark.parametrize("separator", ["\t", ";", ",", " "])
 def test_columns_may_be_apart_by_tabs_commas_or_spaces(tmp_path: Path, separator: str) -> None:
     (tmp_path / "table").write_text(f"id{separator}x\na{separator}1\nb{separator}NA\n")
     assert read_table(tmp_path / "table") == {"id": ["a", "b"], "x": ["1", ""]}
@@ -68,6 +68,22 @@ def test_a_group_that_the_fit_does_not_know_is_refused(tmp_path: Path, written: 
     people = _people(tmp_path, "id\tsex\n" + "".join(f"{name}\t{value}\n" for name, value in zip(STORE, written.split())))
     with pytest.raises(InputError, match=said):
         people.as_fitted(["sex=F"], {"sex": ["M", "F"]})
+
+
+@pytest.mark.parametrize("written, said", [("0 1 1", "is '0' for 1 people, and the fit knows only 1, 2"), ("3 3 1", "is '3' for 2 people"), ("M F M", "is 'M' for 2 people"), ("2.0 1 NA", None), ("2 2 2", None)])
+def test_a_covariate_of_two_numbers_has_the_same_two_for_new_people(tmp_path: Path, written: str, said: str | None) -> None:
+    """A sex that is 1 or 2 in the one table and 0 or 1 in the other would move everybody's prediction."""
+    (tmp_path / "fit").mkdir()
+    fitted = _people(tmp_path / "fit", "id\tsex\tage\tsame\n" + "".join(f"{name}\t{sex}\t{age}\t5\n" for name, sex, age in zip(STORE, "1212", (40, 50, 60, 70))))
+    names, _values, groups = fitted.covariates(["sex", "age", "same"])
+    Reading(groups, frozenset()).write(tmp_path / "columns.tsv", {}, ["sex", "age", "same"])
+    assert names == ["sex", "age", "same"] and Reading.read(tmp_path / "columns.tsv").groups == groups == {"sex": ["1", "2"], "same": ["5"]}
+    people = _people(tmp_path, "id\tsex\tage\n" + "".join(f"{name}\t{value}\t33\n" for name, value in zip(STORE, written.split())))
+    if said is None:
+        np.testing.assert_array_equal(people.as_fitted(["sex", "age"], groups)[:, 0], [float(value) if value != "NA" else np.nan for value in written.split()])
+    else:
+        with pytest.raises(InputError, match=said):
+            people.as_fitted(["sex", "age"], groups)
 
 
 @pytest.mark.parametrize("written, one_is_no, values", [

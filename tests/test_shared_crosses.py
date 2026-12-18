@@ -107,6 +107,22 @@ def test_records_of_one_kind_alone_have_their_products_too(exceptions: float) ->
     np.testing.assert_array_equal(covariances(crosses(_both(codes)[1])), of_codes(codes))
 
 
+@pytest.mark.parametrize("exceptions", [0.0, 0.9])
+def test_people_who_nearly_all_count_in_full_stay_within_32_bits(exceptions: float) -> None:
+    """A block of them comes within two parts in a hundred of what these hold, so a worker who takes several blocks carries over between them. The products are the whole genotypes' own."""
+    codes, workers = _cohort(exceptions, False), numba.get_num_threads()
+    rows, whole, shares = _both(codes)[1], codes.astype(np.int64), (WHOLE - np.arange(codes.shape[1]) % 2).astype(np.int32)
+    exact, sides = (whole * shares) @ whole.T, (np.arange(0, VARIANTS, 2), np.arange(1, VARIANTS, 2))
+    try:
+        numba.set_num_threads(1)
+        own, across = crosses(rows, shares), products_between(*(SharedRows(rows.packed, rows.place[side], rows.means[side], rows.scales[side]) for side in sides), shares)
+    finally:
+        numba.set_num_threads(workers)
+    np.testing.assert_array_equal(own.half * DIGIT, exact[np.tril_indices(VARIANTS)])
+    np.testing.assert_array_equal(own.lines * DIGIT, whole @ shares)
+    np.testing.assert_array_equal(across * DIGIT, exact[np.ix_(*sides)])
+
+
 @pytest.mark.parametrize("turned", [False, True])
 def test_records_of_few_people_who_weigh_little_go_together_only_as_their_codes_do(turned: bool) -> None:
     """In a disease of one in a hundred most people weigh far less than the largest weight. Two rare records that share nobody have no more to do with each other in the table than in truth. The
@@ -129,6 +145,8 @@ def test_records_of_few_people_who_weigh_little_go_together_only_as_their_codes_
 
     values = codes.astype(np.float64)
     centred = values - (values @ weights / weights.sum())[:, None]
+    # A record that nobody varies in has no variance at all, where these sums leave the rounding of its mean.
+    centred[(codes == codes[:, :1]).all(axis=1)] = 0.0
     exact, rows = correlations((centred * weights) @ centred.T), _both(codes)[1]
     carriers = (codes[few] == 0).astype(np.int64)
     alone, among_few = carriers @ carriers.T == 0, np.ix_(few, few)

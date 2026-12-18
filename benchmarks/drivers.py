@@ -68,7 +68,9 @@ SV_SHARE, SV_CAUSAL = 0.05, 0.1
 SVS = 4
 """The first class of ``simulate.CLASSES`` that is structural."""
 COMPONENTS = 5
-MEMORY = 3_000_000_000
+MEMORY, GENOTYPE_BYTES = 3_000_000_000, 45
+"""What a fit is told it may take, the same on every machine: ``MEMORY``, which is enough for every study within ``KNOBS``, and for one with more people so many
+bytes for each genotype. A trait of 103,000 people and 2,000 records asks for 38."""
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
 """What ``by_side`` says of the SVs and of the others: their number; the sum of their squared effects, in units of the trait's variance per
 standard deviation of the true genotype and of the observed one; what the fit says of the second (the posterior mean, the 5th
@@ -256,7 +258,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
     people, count = study.traits.shape
     training, binary = np.arange(people) < study.training, np.unique(study.traits).size == 2
     codes = np.where((study.records["kind"] >= SVS)[:, None], 0, study.codes).astype(np.uint8) if hidden else study.codes
-    budget, log = dataclasses.replace(detect_compute_budget(), host_bytes=MEMORY), io.StringIO()
+    budget, log = dataclasses.replace(detect_compute_budget(), host_bytes=max(MEMORY, GENOTYPE_BYTES * study.codes.size)), io.StringIO()
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         root = Path(scratch)
         np.save(root / "codes.npy", codes)

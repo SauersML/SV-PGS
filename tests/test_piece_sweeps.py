@@ -415,9 +415,13 @@ def test_the_table_has_every_record_s_correlation() -> None:
         numba.set_num_threads(workers)
 
 
-def test_copies_have_the_table_of_the_record_they_are_copies_of() -> None:
+@pytest.mark.parametrize("in_order", [False, True])
+def test_copies_have_the_table_of_the_record_they_are_copies_of(in_order: bool) -> None:
+    """Also where most records follow each other, before and after some that come later in the table."""
     table = np.random.default_rng(3).integers(-32767, 32768, (90, 90)).astype(np.int16)
     record = np.random.default_rng(4).integers(0, 90, 150)
+    if in_order:
+        record[:45], record[60:] = np.arange(5, 50), np.arange(90)
     table = np.tril(table) + np.tril(table, -1).T
     found = np.zeros((200, 200), dtype=np.int16)
     piece_sweeps._lay(piece_sweeps._folded(table), record, found, 50)

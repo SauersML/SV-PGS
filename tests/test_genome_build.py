@@ -68,6 +68,7 @@ def test_a_file_s_positions_tell_its_build(places: np.ndarray, build: str, moved
     # One in ten has another allele there, and an insertion at a known place counts for nothing.
     changed = [("A", "T") if number % 10 == 0 else ("A", "AT") if number % 10 == 1 else pair for number, pair in enumerate(alleles)]
     assert build_of(known_places(22, places - moved, changed).sum(axis=2)) == build
+    assert not known_places(22, places - moved, [("A", "B")] * SNVS).any()  # letters that stand for the alleles
 
 
 def test_a_third_build_and_a_file_with_few_variants_have_none(places: np.ndarray) -> None:

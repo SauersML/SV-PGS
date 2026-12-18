@@ -199,6 +199,12 @@ def _typed(position: int, ref: str, alt: str, sv_type: str | None, sv_length: fl
     return sv_type, VariantClass.OTHER_COMPLEX_SV if kind == VariantClass.COPY_NUMBER else kind, length
 
 
+def _turned(ref: str, alt: str, values: NDArray) -> tuple[str, str, NDArray]:
+    """The alleles of a record of a PLINK or BGEN file and the dosages of the second. An allele without a sequence, such as <DEL>, is what has changed, and the other one the reference, whichever the
+    file names first: PLINK orders the two by how common they are."""
+    return (alt, ref, 2.0 - values) if alt_is_symbolic_or_breakend(ref) and not alt_is_symbolic_or_breakend(alt) else (ref, alt, values)
+
+
 def _named(identifier: str | None, chromosome: int, position: int, ref: str, alt: str, kind: VariantClass, length: float) -> str:
     """A record's own ID, or one made from its place and its alleles; a structural variant's from its kind and length, because its alleles can have thousands of bases."""
     if identifier and identifier != ".":
@@ -391,7 +397,8 @@ def _plink_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: Stated
         if alt == "0":
             yield None, "without an ALT allele", None
             continue
-        codes, share = _coded(_PLINK_VALUES[row].reshape(-1)[:people][columns], f"{path}, {name}:{at}")
+        ref, alt, values = _turned(ref, alt, _PLINK_VALUES[row].reshape(-1)[:people][columns])
+        codes, share = _coded(values, f"{path}, {name}:{at}")
         if not share:
             yield None, "without a genotype", None
             continue
@@ -508,11 +515,11 @@ def _bgen_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedS
                 continue
             if compression:
                 block = zlib.decompress(block[4:]) if compression == 1 else zstandard.ZstdDecompressor().decompress(block[4:], struct.unpack_from("<I", block)[0])
-            codes, share = _coded(_bgen_dosages(block, where)[columns], where)
+            ref, alt, values = _turned(*alleles, _bgen_dosages(block, where)[columns])
+            codes, share = _coded(values, where)
             if not share:
                 yield None, "without a genotype", None
                 continue
-            ref, alt = alleles
             sv_type, kind, length = _typed(position, ref, alt, None, None, None, svs.get(identifier))
             yield chromosome, Site(position, _named(identifier, chromosome, position, ref, alt, kind, length), ref, alt, sv_type, None, kind, length, _dosage_quality(codes), True), codes
 
@@ -605,9 +612,6 @@ def _read_piece(work: _Work) -> None:
         for chromosome, site, own in records(path, work.piece, columns, reading.svs):
             if chromosome is None or isinstance(site, str) or own is None:
                 left_out[str(site)] += 1
-                continue
-            if site.alt.startswith("<") and not np.isfinite(site.length):
-                left_out["that are structural variants without a length, which a table with the columns id, type and length can give (--svs)"] += 1
                 continue
             if sites and (chromosome != current or len(sites) == reading.at_once):
                 _end_part(folder, parts, known, current, codes[: len(sites)], sites)
@@ -888,6 +892,7 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
 
     kinds: Counter[str] = Counter()
     imputed: list[float] = []
+    unmeasured: list[str] = []
     identities, md5s, counts, matched = {}, [], [], 0
     chromosomes = [f"chr{number}" for number in sorted(found)]
     root.mkdir()
@@ -902,10 +907,14 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
             sites_file.writelines(_vcf_line(chromosome, site) for site in sites)
             kinds.update(site.kind.value for site in sites)
             imputed += [site.quality for site in sites if site.imputed]
+            unmeasured += [site.identifier for site in sites if site.alt.startswith("<") and not np.isfinite(site.length)]
             matched += sum(site.identifier in stated for site in sites)
             md5s.append(md5)
             counts.append(len(sites))
             tell(f"{chromosome}: {len(sites):,} records written")
+    if unmeasured:
+        tell(f"{len(unmeasured):,} structural variants, such as {unmeasured[0]}, are stored without a length, which the files don't say. A fit takes them to be of average length; a table with the columns id, "
+             "type and length gives the length, and the type where the allele's name doesn't (--svs)")
     if stated and not matched:
         raise InputError(f"none of the {len(stated):,} IDs in the table of structural variants is in {', '.join(names)}; the table has {', '.join(list(stated)[:3])}")
     if stated:

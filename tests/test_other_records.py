@@ -11,9 +11,10 @@ from sv_pgs.artifact import FittedModel, predict
 from sv_pgs.config import InputError
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_files import SITES_FILE, import_genotypes
-from sv_pgs.other_records import SNV, Found, _agree, _allele, _unlisted, carried_over
+from sv_pgs.other_records import SNV, Found, _allele, _find, _unlisted, carried_over
 from tests.budgets import cpu_budget
 from tests.test_artifact import _model
+from tests.test_genotype_files import LENGTH, _plink, _vcf
 
 PEOPLE = 24
 MIRRORED = (20, 21)
@@ -115,6 +116,42 @@ def test_what_a_file_lacks_adds_nothing_and_makes_the_range_wider(tmp_path: Path
         assert np.all(wider > 0.0) if missing else not wider.any()
 
 
+@pytest.mark.parametrize("told_by", ["ID", "type and length", "nothing"])
+def test_a_file_with_letters_for_structural_variants_has_all_of_them(tmp_path: Path, told_by: str) -> None:
+    """The model's file has <DEL> and whole sequences, and the same people's PLINK file has A and B, for every second one with the variant's letter behind the other. One variant is on half of the
+    chromosomes, so how common it is doesn't tell which letter it is."""
+    rng, names = np.random.default_rng(7), [f"P{person}" for person in range(40)]
+    first, sequence = 12, "ACGTTGCA" * (LENGTH // 8)
+    alleles = [("A", "G")] * first + [("C", "<DEL>")] * 14 + [("G" + sequence, "G"), ("T", "T" + sequence)] * 2
+    sites = [("chr1", 1_000 + 10_000 * number, f"own{number}", ref, alt) for number, (ref, alt) in enumerate(alleles)]
+    values = rng.binomial(2, np.where(np.arange(len(sites)) % 7 == 0, 0.85, 0.15)[:, None], (len(sites), len(names))).astype(float)
+    values[first + 1] = np.tile([0, 1, 1, 2], 10)
+    turned = np.arange(len(sites)) % 2 == 1
+    prefix = "own" if told_by == "ID" else "other"
+    theirs = [
+        (chromosome, position, f"{prefix}{number}", *((alt, ref) if turned[number] else (ref, alt)))
+        for number, (chromosome, position, _name, ref, alt) in enumerate((*site[:3], *(("A", "B") if number >= first else site[3:])) for number, site in enumerate(sites))
+    ]
+    table = None
+    if told_by == "type and length":
+        table = tmp_path / "svs.tsv"
+        table.write_text("id\ttype\tlength\n" + "".join(f"other{number}\t{'INS' if len(sites[number][4]) > LENGTH else 'DEL'}\t{LENGTH}\n" for number in range(first, len(sites))))
+    import_genotypes([_vcf(tmp_path / "own.vcf", sites, values, names)], tmp_path / "own", None, 1, 1 << 30)
+    import_genotypes([_plink(tmp_path / "new.bed", theirs, np.where(turned[:, None], 2 - values, values), names)], tmp_path / "new", table, 1, 1 << 30)
+    model, everybody, covariates = _model(np.random.default_rng(8), tmp_path / "own"), np.arange(len(names)), np.zeros((len(names), 2))
+    with DosageStore.open(tmp_path / "own") as own, DosageStore.open(tmp_path / "new") as others:
+        means = np.array(own.read_codes(0, own.n_variants)).mean(axis=1) - 127.0
+        reads = (np.arange(10, 30), model.scoring[1].store_rows)
+        model = replace(model, scoring=tuple(replace(scoring, store_rows=rows, signed_means=means[rows]) for scoring, rows in zip(model.scoring, reads, strict=True)))
+        moved, said = carried_over(model, tmp_path / "own" / SITES_FILE, others, tmp_path / "new" / SITES_FILE)
+        expected, found = (predict(one, store, everybody, covariates, cpu_budget()).genetic.means for one, store in ((model, own), (moved, others)))
+    if told_by == "nothing":
+        assert "0 of its 18 structural variants" in said[0] and any("The 18 structural variants that are missing carry at most" in line for line in said)
+    else:
+        assert "18 of its 18 structural variants" in said[0] and any("letters such as" in line for line in said)
+        np.testing.assert_allclose(found, expected, rtol=1e-9)
+
+
 def test_a_file_of_another_genome_build_is_refused(tmp_path: Path) -> None:
     records, store, model = _fitted(tmp_path)
     new = _import(tmp_path, "new", [(*record[:3], "C", ("A",), record[-1]) for record in records[:18]] + records[18:20], np.arange(PEOPLE))
@@ -153,4 +190,4 @@ def test_a_list_of_one_person_s_variants_says_what_that_person_does_not_have(lis
 ])
 def test_alleles_without_a_sequence_are_one_only_if_something_says_so(alt: str, own: str, other: str, same: bool) -> None:
     first, second = (_allele(["chr1", "500", name, "N", alt, ".", ".", info]) for name, info in (own.split(), other.split()))
-    assert first[:3] == second[:3] and _agree(first.facts, second.facts) == same
+    assert first[:3] == second[:3] and _find([first], [second]).row.tolist() == [0 if same else -1]
