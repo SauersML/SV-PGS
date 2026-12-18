@@ -6,7 +6,7 @@ import pytest
 
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_log_odds import LogOdds
-from sv_pgs.card_sampler import Layout, Likelihoods, squares
+from sv_pgs.card_sampler import Layout, Likelihoods, largest_ratios, squares
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.cuda import kernel
@@ -19,6 +19,16 @@ cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
 
 RECORDS, TRAITS, CLASSES, NODES, NUMBERS, SIZES = 300, 3, 2, 20, 4, 64
+
+
+def test_the_largest_ratio_of_each_column_is_found() -> None:
+    """How far a trait's points go out hangs on it. A record that nobody carries counts as none, also where a column has no other."""
+    rng = np.random.default_rng(4)
+    log_scale, squares, units = rng.normal(-3.0, 1.5, (RECORDS, TRAITS)), rng.exponential(50.0, (RECORDS, TRAITS)), rng.random((RECORDS, TRAITS, 2)) + 0.1
+    squares[7], squares[:, 1] = 0.0, 0.0
+    found = largest_ratios(cupy, *(cupy.asarray(values, dtype=np.float32) for values in (log_scale, squares)), cupy.asarray(units, dtype=np.float32)[:, :, 1])
+    assert found[1] == -np.inf
+    np.testing.assert_allclose(found[[0, 2]], (log_scale + np.log(np.maximum(squares, 1e-300) / units[:, :, 1])).max(axis=0)[[0, 2]], rtol=1e-5)
 
 
 @pytest.mark.parametrize("acting", [False, True])

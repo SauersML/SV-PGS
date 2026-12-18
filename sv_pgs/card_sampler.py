@@ -221,6 +221,13 @@ class Likelihoods:
         self.reach[laws], self.gain[laws] = np.repeat(to_host(cupy.stack(far).max(axis=0)), each, axis=1)
 
 
+def largest_ratios(cupy: Any, log_scale: Any, squares: Any, units: Any) -> np.ndarray:
+    """The largest log_scale + log(squares / units) of each column [record][column], in float32 and without an array between. Where such a kernel doesn't compile CuPy prints that and goes on, with
+    whatever the memory held."""
+    ratio = cupy.ReductionKernel("T scale, T square, T unit", "T largest", "scale + log(square / unit)", "a > b ? a : b", "largest = a", "-__int_as_float(0x7F800000)", "largest_ratio")
+    return to_host(ratio(log_scale, squares, units, axis=0)).astype(np.float64)
+
+
 class _Points(NamedTuple):
     """Where the wide nodes of yes/no traits are summed in one read: ``count`` points from 0 on for each trait, ``far`` and ``apart`` [trait][point] on the card, and the ``laws``, a trait at one
     size each, with their ``traits`` and ``sizes`` [law] there and the law of each column, ``law_of``."""
@@ -361,8 +368,7 @@ class CardSampler:
     def _points(self, likelihoods: Likelihoods) -> _Points:
         """They go out to where the widest node of any record has lost what its likelihood wins there, and what ``DEVIATIONS`` cost."""
         cupy, prior, traits = self._cupy, self.prior, len(likelihoods.reach)
-        ratio = cupy.ReductionKernel("T scale, T square, T unit", "T largest", "scale + log(square / unit)", "a > b ? a : b", "-__int_as_float(0x7F800000)", "largest", "largest_ratio")
-        largest = to_host(ratio(prior.log_scale, prior.squares, likelihoods.terms[:, :, CURVE.index("square")], axis=0)).astype(np.float64)
+        largest = largest_ratios(cupy, prior.log_scale, prior.squares, likelihoods.terms[:, :, CURVE.index("square")])
         size, there = np.full(traits, -np.inf), np.any(to_host(prior.density) > 0.0, axis=1)
         np.maximum.at(size, self._owner, self.sizes)
         widest = np.exp(largest + size) * np.where(there, to_host(prior.node_exp), 0.0).max(axis=1)
