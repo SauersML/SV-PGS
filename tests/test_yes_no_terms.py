@@ -433,7 +433,7 @@ def test_growths_and_logarithms_are_right_to_the_last_digits() -> None:
     values = np.concatenate([np.linspace(-80.0, 80.0, 4_001), np.geomspace(1e-12, 1.0, 400), -np.geomspace(1e-12, 1.0, 400)]).astype(np.float32)
     found = np.array([exponentials.growth(value) for value in values])
     np.testing.assert_allclose(found, np.expm1(values.astype(np.float64)), rtol=1e-6)
-    values = np.concatenate([np.linspace(-0.5, 3.0, 4_001), np.geomspace(1e-12, 1e34, 2_000)]).astype(np.float32)
+    values = np.concatenate([np.geomspace(1e-6, 0.5, 400) - 1.0, np.linspace(-0.5, 3.0, 4_001), np.geomspace(1e-12, 1e34, 2_000)]).astype(np.float32)
     found = np.array([exponentials.logarithm(value) for value in values])
     np.testing.assert_allclose(found, np.log1p(values.astype(np.float64)), rtol=5e-7, atol=1e-30)
 
