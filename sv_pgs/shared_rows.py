@@ -9,7 +9,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
-from functools import cached_property
+from functools import cache, cached_property
 from typing import Any, NamedTuple
 from weakref import WeakKeyDictionary
 
@@ -117,6 +117,33 @@ def _away(code, in_run, base, power):
     return _raised(code - base, power) - _raised(rule - base, power)
 
 
+_CODES = 1 << types.int8.bitwidth
+"""The codes that a byte holds."""
+
+
+@compiled(nogil=True)
+def _rule(form, record):
+    """Which row of ``_far`` has the entries of a record's list, or of the codes it is held as."""
+    return np.int64(form.in_run[record]) * _CODES + (form.base[record] & (_CODES - 1))
+
+
+@compiled(nogil=True)
+def _fill_far(far, power):
+    for rule in range(far.shape[0]):
+        base = rule % _CODES
+        for code in range(-_CODES // 2, _CODES // 2):
+            far[rule, code & (_CODES - 1)] = _away(code, rule >= _CODES, base - _CODES if base >= _CODES // 2 else base, power)
+
+
+@cache
+def _far(power: int, kind: np.dtype[Any]) -> NDArray[Any]:
+    """``_away`` for every rule and code [``_rule``, the code's byte], in the precision ``kind``: a product looks up what an entry adds, for that takes longer to work out than to multiply. A list has few
+    codes and a genotype's rules few bases, so what is read of this stays in the nearest cache."""
+    far = np.empty((2 * _CODES, _CODES), dtype=kind)
+    _fill_far(far, power)
+    return far
+
+
 def _entry(context, builder, kind, array, at):
     """Where the entry ``at`` of an array with one axis lies."""
     return cgutils.get_item_pointer(context, builder, kind, arrayobj.make_array(kind)(context, builder, array), [at])
@@ -201,31 +228,71 @@ def _add_four(typingctx, target, t, source, places, lanes):
 
 
 @intrinsic
-def _add_rows(typingctx, target, t, values, source, places, lanes):
-    """target[t] += the sum of values[e] source[places[e]] over all ``places``. It stays in registers, the terms by turns in one of two, so that none waits for the one before to come back from memory."""
+def _add_to_four(typingctx, target, places, source, s, lanes):
+    """target[a] += source[s] for each a of the four ``places``: the source is read once for all."""
     def generated(context, builder, signature, arguments):
-        size, one = _bytes_of(target), context.get_constant(types.intp, 1)
-        (own, kind), at, (factors, of_factors), (rows, of_rows), (those, of_those), _lanes = zip(arguments, signature.args)
-        into = _row(context, builder, kind, own, context.cast(builder, *at, types.intp), lanes)
-        nothing = ir.Constant(ir.VectorType(context.get_value_type(target.dtype), lanes.count), None)
-        halves = [cgutils.alloca_once_value(builder, nothing) for _half in range(2)]
-
-        def term(e, half):
-            place = context.cast(builder, builder.load(_entry(context, builder, of_those, those, e)), of_those.dtype, types.intp)
-            value = _everywhere(builder, builder.load(_entry(context, builder, of_factors, factors, e)), lanes)
-            product = builder.fmul(value, builder.load(_row(context, builder, of_rows, rows, place, lanes), align=size), flags=tuple(_FAST))
-            builder.store(builder.fadd(builder.load(half), product, flags=tuple(_FAST)), half)
-
-        count = builder.extract_value(arrayobj.make_array(of_those)(context, builder, those).shape, 0)
-        with cgutils.for_range(builder, builder.lshr(count, one)) as loop:
-            first = builder.shl(loop.index, one)
-            term(first, halves[0])
-            term(builder.add(first, one), halves[1])
-        with builder.if_then(builder.trunc(builder.and_(count, one), ir.IntType(1))):
-            term(builder.sub(count, one), halves[0])
-        builder.store(builder.fadd(builder.load(into, align=size), builder.fadd(*map(builder.load, halves))), into, align=size)
+        size, ((own, kind), (those, _kind), (rows, of_rows), at, _lanes) = _bytes_of(target), zip(arguments, signature.args)
+        added = builder.load(_row(context, builder, of_rows, rows, context.cast(builder, *at, types.intp), lanes), align=size)
+        for q in range(places.count):
+            into = _row(context, builder, kind, own, context.cast(builder, builder.extract_value(those, q), places.dtype, types.intp), lanes)
+            builder.store(builder.fadd(builder.load(into, align=size), added), into, align=size)
         return context.get_dummy_value()
-    return types.void(target, t, values, source, places, lanes), generated
+    return types.void(target, places, source, s, lanes), generated
+
+
+def _add_sum(context, builder, kind, lanes, into, count, term):
+    """The row ``into`` += the sum of value times row over the ``count`` pairs ``term(e)``. It stays in registers, the terms by turns in one of two, so that none waits for the one before to come back from
+    memory."""
+    size, one = _bytes_of(kind), context.get_constant(types.intp, 1)
+    nothing = ir.Constant(ir.VectorType(context.get_value_type(kind.dtype), lanes.count), None)
+    halves = [cgutils.alloca_once_value(builder, nothing) for _half in range(2)]
+
+    def add(e, half):
+        value, row = term(e)
+        product = builder.fmul(_everywhere(builder, value, lanes), builder.load(row, align=size), flags=tuple(_FAST))
+        builder.store(builder.fadd(builder.load(half), product, flags=tuple(_FAST)), half)
+
+    with cgutils.for_range(builder, builder.lshr(count, one)) as loop:
+        first = builder.shl(loop.index, one)
+        add(first, halves[0])
+        add(builder.add(first, one), halves[1])
+    with builder.if_then(builder.trunc(builder.and_(count, one), ir.IntType(1))):
+        add(builder.sub(count, one), halves[0])
+    builder.store(builder.fadd(builder.load(into, align=size), builder.fadd(*map(builder.load, halves))), into, align=size)
+
+
+@intrinsic
+def _add_rows(typingctx, target, t, values, source, lanes):
+    """target[t] += the sum of values[e] source[e]."""
+    def generated(context, builder, signature, arguments):
+        (own, kind), at, (factors, of_factors), (rows, of_rows), _lanes = zip(arguments, signature.args)
+
+        def term(e):
+            return builder.load(_entry(context, builder, of_factors, factors, e)), _row(context, builder, of_rows, rows, e, lanes)
+
+        count = builder.extract_value(arrayobj.make_array(of_factors)(context, builder, factors).shape, 0)
+        _add_sum(context, builder, kind, lanes, _row(context, builder, kind, own, context.cast(builder, *at, types.intp), lanes), count, term)
+        return context.get_dummy_value()
+    return types.void(target, t, values, source, lanes), generated
+
+
+@intrinsic
+def _add_list(typingctx, target, t, far, rule, code, person, first, stop, tile, lanes):
+    """target[t] += the sum of far[``rule``, code[e]] tile[person[e]] over the entries e from ``first`` to ``stop``."""
+    def generated(context, builder, signature, arguments):
+        (own, kind), at, (ways, of_ways), way, (codes, of_codes), (people, of_people), begin, end, (rows, of_rows), _lanes = zip(arguments, signature.args)
+        at, way, begin, end = (context.cast(builder, *number, types.intp) for number in (at, way, begin, end))
+
+        def term(e):
+            e = builder.add(begin, e)
+            byte = builder.zext(builder.load(_entry(context, builder, of_codes, codes, e)), way.type)
+            value = builder.load(cgutils.get_item_pointer(context, builder, of_ways, arrayobj.make_array(of_ways)(context, builder, ways), [way, byte]))
+            place = context.cast(builder, builder.load(_entry(context, builder, of_people, people, e)), of_people.dtype, types.intp)
+            return value, _row(context, builder, of_rows, rows, place, lanes)
+
+        _add_sum(context, builder, kind, lanes, _row(context, builder, kind, own, at, lanes), builder.sub(end, begin), term)
+        return context.get_dummy_value()
+    return types.void(target, t, far, rule, code, person, first, stop, tile, lanes), generated
 
 
 @compiled(nogil=True, fastmath=_FAST)
@@ -257,8 +324,8 @@ def _take(target, place, source, lanes):
 def _to_parts(held, split, rows, sums, lanes):
     """The sum of every row of a run goes to its four parts."""
     for t in range(rows.shape[0]):
-        for q in range(PARTS):
-            _put(sums, np.int64(split[np.int64(rows[t]), q]), 1.0, held, t, lanes)
+        row = np.int64(rows[t])
+        _add_to_four(sums, (np.int64(split[row, 0]), np.int64(split[row, 1]), np.int64(split[row, 2]), np.int64(split[row, 3])), held, t, lanes)
 
 
 @compiled(nogil=True)
@@ -268,14 +335,6 @@ def _from_parts(values, split, rows, held, lanes):
     for t in range(rows.shape[0]):
         row = np.int64(rows[t])
         _add_four(held, t, values, (np.int64(split[row, 0]), np.int64(split[row, 1]), np.int64(split[row, 2]), np.int64(split[row, 3])), lanes)
-
-
-@compiled(nogil=True)
-def _add_list(person, code, in_run, base, power, tile, total, j, away, lanes):
-    """total[j] += how far a list's people are from the rule times their rows of the tile. ``away``: room for so many numbers."""
-    for e in range(person.shape[0]):
-        away[e] = _away(np.int64(code[e]), in_run, base, power)
-    _add_rows(total, j, away[: person.shape[0]], tile, person, lanes)
 
 
 @compiled(nogil=True)
@@ -290,59 +349,60 @@ def _add_run(form, u, power, sums, first, places, target, lanes):
 
 
 @compiled(nogil=True)
-def _take_lists(form, group, b, mine, power, steps, tile, lanes):
-    """Each person's row of block ``b``'s tile += what the records of a group add in which that person is listed or that have a code for everybody: the ``power`` of the codes, counted from the bases, times the
-    records' ``steps``. ``mine``: the row of each record's step, or -1."""
+def _take_lists(form, group, b, mine, far, steps, tile, lanes):
+    """Each person's row of block ``b``'s tile += what the records of a group add in which that person is listed or that have a code for everybody: how ``far`` the codes, or a power of them, are from the
+    records' rules, times their ``steps``. ``mine``: the row of each record's step, or -1."""
     e, start = np.int64(form.begin[group, b]), b * form.people
     for j in range(GROUP):
         variant, record, first = mine[j], group * GROUP + j, e
         e += np.int64(form.counts[group, b, j])
         if variant < 0:
             continue
-        base = form.base[record]
-        if form.line[record] >= 0:
-            row = form.plain[form.line[record], start : start + tile.shape[0]]
+        rule, line = _rule(form, record), form.line[record]
+        if line >= 0:
             for i in range(tile.shape[0]):
-                _put(tile, i, _raised(np.int64(row[i]) - base, power), steps, variant, lanes)
-        if form.in_run[record]:
-            for at in range(first, e):
-                _put(tile, np.int64(form.person[at]), _away(np.int64(form.code[at]), True, base, power), steps, variant, lanes)
-        else:
-            for at in range(first, e):
-                _put(tile, np.int64(form.person[at]), _away(np.int64(form.code[at]), False, base, power), steps, variant, lanes)
+                _put(tile, i, far[rule, np.int64(form.plain[line, start + i]) & (_CODES - 1)], steps, variant, lanes)
+        for at in range(first, e):
+            _put(tile, np.int64(form.person[at]), far[rule, np.int64(form.code[at]) & (_CODES - 1)], steps, variant, lanes)
 
 
 @compiled(nogil=True)
-def _add_codes(row, base, power, tile, total, j, lanes):
-    """total[j] += the ``power`` of the codes of a block's people, counted from the base, times their rows of the tile."""
-    for i in range(row.shape[0]):
-        _put(total, j, _raised(np.float64(row[i]) - base, power), tile, i, lanes)
-
-
-@compiled(nogil=True)
-def _back_block(form, part, g, b, power, tile, held, sums, total, lanes):
+def _back_block(form, part, g, b, far, tile, held, sums, total, lanes):
     """What the people of block ``b``, whose columns are the ``tile``, add for group ``g`` of the part: to the ``sums`` of the rows of its runs' parts and to
-    the ``total`` of each record's list. ``held``: room for a tile."""
-    group, mine, start, away = part.groups[g], part.mine[g], b * form.people, np.empty(tile.shape[0], dtype=tile.dtype)
+    the ``total`` of each record's list. ``held``: room for a tile, and so for the rows of four runs, to which a person goes at once."""
+    group, mine, start, four, end = part.groups[g], part.mine[g], b * form.people, np.int64(form.people // _ROWS_OF_A_BLOCK), part.start[g + 1]
     low, before, stop = group * GROUP, part.ahead[part.start[g]], start + tile.shape[0]
-    for r in range(part.start[g], part.start[g + 1]):
-        u = part.runs[r]
-        here = form.rows[form.spot[u, b] : form.spot[u, b + 1]]
-        held[: here.shape[0]] = 0.0
-        _add(held, form.near[u, start:stop], tile, lanes)
-        _to_parts(held, form.split[form.first[u] :], here, sums[part.ahead[r] - before :], lanes)
-    e = form.begin[group, b]
+    for first in range(part.start[g], end, four):
+        last = min(first + four, end)
+        for r in range(first, last):
+            held[(r - first) * _ROWS_OF_A_BLOCK :][: form.spot[part.runs[r], b + 1] - form.spot[part.runs[r], b]] = 0.0
+        if last - first == four:
+            of_a, of_b = form.near[part.runs[first], start:stop], form.near[part.runs[first + 1], start:stop]
+            of_c, of_d = form.near[part.runs[first + 2], start:stop], form.near[part.runs[first + 3], start:stop]
+            of_b_from, of_c_from = np.int64(_ROWS_OF_A_BLOCK), np.int64(2 * _ROWS_OF_A_BLOCK)
+            for i in range(tile.shape[0]):
+                _add_to_four(held, (np.int64(of_a[i]), of_b_from + of_b[i], of_c_from + of_c[i], of_b_from + of_c_from + of_d[i]), tile, i, lanes)
+        else:
+            for r in range(first, last):
+                _add(held[(r - first) * _ROWS_OF_A_BLOCK :], form.near[part.runs[r], start:stop], tile, lanes)
+        for r in range(first, last):
+            u = part.runs[r]
+            _to_parts(held[(r - first) * _ROWS_OF_A_BLOCK :], form.split[form.first[u] :], form.rows[form.spot[u, b] : form.spot[u, b + 1]], sums[part.ahead[r] - before :], lanes)
+    e = np.int64(form.begin[group, b])
     for j in range(GROUP):
-        end = e + np.int64(form.counts[group, b, j])
-        if mine[j] >= 0 and form.line[low + j] >= 0:
-            _add_codes(form.plain[form.line[low + j], start:stop], form.base[low + j], power, tile, total, j, lanes)
-        elif mine[j] >= 0:
-            _add_list(form.person[e:end], form.code[e:end], form.in_run[low + j], form.base[low + j], power, tile, total, j, away, lanes)
-        e = end
+        own, e = e, e + np.int64(form.counts[group, b, j])
+        if mine[j] < 0:
+            continue
+        rule, line = _rule(form, low + j), form.line[low + j]
+        if line >= 0:
+            for i in range(tile.shape[0]):
+                _put(total, j, far[rule, np.int64(form.plain[line, start + i]) & (_CODES - 1)], tile, i, lanes)
+        else:
+            _add_list(total, j, far, rule, form.code, form.person, own, e, tile, lanes)
 
 
 @compiled(nogil=True)
-def _back_people(form, part, g, first, last, power, left, column, sums, total, lanes):
+def _back_people(form, part, g, first, last, far, left, column, sums, total, lanes):
     """``_back_block`` for the blocks from ``first`` to ``last`` and the columns of ``left`` from ``column`` on, from nothing."""
     n, width, people = left.shape[0], len(lanes), form.people
     columns, held, tile = min(width, left.shape[1] - column), np.empty((people, width), dtype=sums.dtype), np.zeros((people, width), dtype=sums.dtype)
@@ -352,7 +412,7 @@ def _back_people(form, part, g, first, last, power, left, column, sums, total, l
         for i in range(stop - start):
             for k in range(columns):
                 tile[i, k] = left[start + i, column + k]
-        _back_block(form, part, g, b, power, tile[: stop - start], held, sums, total, lanes)
+        _back_block(form, part, g, b, far, tile[: stop - start], held, sums, total, lanes)
 
 
 @compiled(nogil=True)
@@ -442,8 +502,8 @@ def _note(form, part, r, noted):
 
 
 @compiled(nogil=True)
-def _forward_block(form, part, b, power, steps, values, held, tile, lanes):
-    """tile += the ``power`` of the variants' codes, counted from their base, times their ``steps`` (``_tiled``), for the people of block ``b``. ``values``: those of the parts' rows
+def _forward_block(form, part, b, far, steps, values, held, tile, lanes):
+    """tile += the variants' codes, or a power of them, counted from their base, times their ``steps`` (``_tiled``), for the people of block ``b``. ``values``: those of the parts' rows
     (``_run_values``), ``held``: room for the rows of four runs, which a person takes at once."""
     start, runs, four = b * form.people, part.runs.shape[0], np.int64(form.people // _ROWS_OF_A_BLOCK)
     stop = start + tile.shape[0]
@@ -462,18 +522,18 @@ def _forward_block(form, part, b, power, steps, values, held, tile, lanes):
             for r in range(first, last):
                 _take(tile, form.near[part.runs[r], start:stop], held[(r - first) * _ROWS_OF_A_BLOCK :], lanes)
     for g in range(part.groups.shape[0]):
-        _take_lists(form, part.groups[g], b, part.mine[g], power, steps, tile, lanes)
+        _take_lists(form, part.groups[g], b, part.mine[g], far, steps, tile, lanes)
 
 
 @compiled(nogil=True)
-def _back_task(form, part, task, stretches, power, left, shift, factor, column, sums, whole, out, lanes):
+def _back_task(form, part, task, stretches, power, far, left, shift, factor, column, sums, whole, out, lanes):
     """``task``: a stretch of people with a group, or behind all those a run, or behind all runs some records in none."""
     groups, rows, runs = part.groups.shape[0], part.ahead[-1], part.runs.shape[0]
     g, s, step, after = task % groups, task // groups, rows + groups * GROUP, task - groups * (stretches.shape[0] - 1)
     if after < 0:
         own = sums[s * step : (s + 1) * step]
         _back_people(
-            form, part, g, stretches[s], stretches[s + 1], power, left, column, own[part.ahead[part.start[g]] : part.ahead[part.start[g + 1]]],
+            form, part, g, stretches[s], stretches[s + 1], far, left, column, own[part.ahead[part.start[g]] : part.ahead[part.start[g + 1]]],
             own[rows + g * GROUP : rows + (g + 1) * GROUP], lanes,
         )
     elif after < runs:
@@ -556,7 +616,7 @@ def _back_of(lanes):
     """The product back for tiles of so many lanes, compiled for them alone: a product has tiles of two widths at most, and each width takes seconds to compile."""
 
     @compiled(parallel=True, nogil=True)
-    def back(form, part, power, left, shift, factor, stretches, wide, at, sums, whole, out, threads):
+    def back(form, part, power, far, left, shift, factor, stretches, wide, at, sums, whole, out, threads):
         """All groups, stretches of people and tiles of columns, from one start of the threads: those take far longer to come together than to add,
         where other programs use the processors too. ``wide``: each tile's first column and its lanes, ``at`` its place in ``sums``."""
         groups, tiles = part.groups.shape[0], wide.shape[0]
@@ -572,7 +632,7 @@ def _back_of(lanes):
                 # A thread's share of the first tasks are neighbouring people, for all tiles and groups.
                 c, own = (task // groups % tiles, task // (groups * tiles) * groups + task % groups) if task < before else (task % tiles, task // tiles)
                 held = sums[at[c] : at[c + 1]].reshape((-1, len(lanes)))
-                _back_task(form, part, own, stretches, power, left, shift, factor, wide[c, 0], held, whole, out, lanes)
+                _back_task(form, part, own, stretches, power, far, left, shift, factor, wide[c, 0], held, whole, out, lanes)
                 add(ended, 0, 1)
 
     return back
@@ -582,7 +642,7 @@ _BACK = {width: _back_of((0,) * width) for width in _WIDTHS}
 
 
 @compiled(nogil=True)
-def _forward_task(form, part, task, power, right, shift, factor, steps, column, values, whole, image, lanes):
+def _forward_task(form, part, task, power, far, right, shift, factor, steps, column, values, whole, image, lanes):
     """``task``: the parts' values of a run, behind all runs what everybody gets (``whole``), and behind that a block of people."""
     runs = part.runs.shape[0]
     if task < runs:
@@ -591,7 +651,7 @@ def _forward_task(form, part, task, power, right, shift, factor, steps, column, 
         people, width = form.people, len(lanes)
         start = (task - runs - 1) * people
         tile, held = np.zeros((min(people, image.shape[0] - start), width), dtype=values.dtype), np.empty((people, width), dtype=values.dtype)
-        _forward_block(form, part, task - runs - 1, power, steps, values, held, tile, lanes)
+        _forward_block(form, part, task - runs - 1, far, steps, values, held, tile, lanes)
         for i in range(tile.shape[0]):
             for k in range(min(width, image.shape[1] - column)):
                 image[start + i, column + k] += tile[i, k] + whole[column + k]
@@ -606,7 +666,7 @@ def _forward_of(lanes):
     """The product forward for tiles of so many lanes (``_back_of``)."""
 
     @compiled(parallel=True, nogil=True)
-    def forward(form, part, power, right, shift, factor, steps, wide, at, values, image, threads):
+    def forward(form, part, power, far, right, shift, factor, steps, wide, at, values, image, threads):
         """All runs, blocks of people and tiles of columns, from one start of the threads. ``steps``: ``right`` times ``factor`` (``_tiled``), the other arguments as in ``_back``."""
         first, blocks, whole = part.runs.shape[0] + 1, form.counts.shape[1], np.zeros(right.shape[1])
         ends = np.array([first * wide.shape[0], (first + blocks) * wide.shape[0]])
@@ -620,7 +680,7 @@ def _forward_of(lanes):
                 column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
                 moved = steps[column * right.shape[0] : (column + width) * right.shape[0]]
                 _forward_task(
-                    form, part, own, power, right, shift, factor, moved.reshape((-1, len(lanes))), column, held.reshape((-1, len(lanes))), whole, image, lanes,
+                    form, part, own, power, far, right, shift, factor, moved.reshape((-1, len(lanes))), column, held.reshape((-1, len(lanes))), whole, image, lanes,
                 )
                 add(ended, 0, 1)
 
@@ -657,23 +717,22 @@ def _people_out(tile, carried, start, chosen, together, lanes):
 
 
 @compiled(nogil=True)
-def _take_covariates(tile, image, people, covered, theirs, along, places, lanes):
+def _take_covariates(tile, image, people, covered, theirs, along, lanes):
     """tile -= w image - F b: what people count for in each column's trait, ``people`` [person, trait, 0], times the ``image``, less what the covariates explain of it, F behind w in the same rows, times
-    ``along`` [trait, covariate, column], b in that trait's columns and 0 in the others. ``covered``: the traits that the columns have, ``theirs`` [trait, column]: 1 in the columns of each, else 0;
-    ``places``: 0, 1 and so on."""
+    ``along`` [trait, covariate, column], b in that trait's columns and 0 in the others. ``covered``: the traits that the columns have, ``theirs`` [trait, column]: 1 in the columns of each, else 0."""
     for i in range(tile.shape[0]):
         for trait in range(covered.shape[0]):
             _take_weighed(tile, i, people[i, covered[trait], 0], image, i, theirs, trait, lanes)
-            _add_rows(tile, i, people[i, covered[trait], 1:], along[trait], places, lanes)
+            _add_rows(tile, i, people[i, covered[trait], 1:], along[trait], lanes)
 
 
 @compiled(nogil=True)
-def _hand_over_people(form, leaving, steps, entering, noted, s, blocks, column, carried, chosen, people, which, along, values, everybody, room, sums, found, lanes):
+def _hand_over_people(form, far, leaving, steps, entering, noted, s, blocks, column, carried, chosen, people, which, along, values, everybody, room, sums, found, lanes):
     """The people of the blocks from ``blocks`` [s] on in one tile of columns: first the steps of the records that are ``leaving``, then what the ``entering`` ones' products get from these people, in the rows
     of stretch ``s`` of ``found``. So a person's columns come from memory once."""
     most, width, columns, records = form.people, len(lanes), min(len(lanes), chosen.shape[0] - column), found.shape[0] // (blocks.shape[0] - 1)
     own, covered = which[chosen[column : column + columns]], np.unique(which[chosen[column : column + columns]])
-    explained, places = np.zeros((covered.shape[0], along.shape[0], width), dtype=room.dtype), np.arange(along.shape[0])
+    explained = np.zeros((covered.shape[0], along.shape[0], width), dtype=room.dtype)
     theirs, level, counted, mine = np.zeros((covered.shape[0], width), dtype=room.dtype), np.zeros((1, width), dtype=room.dtype), np.zeros((1, width)), chosen[column : column + columns]
     together = columns == width
     for k in range(columns):
@@ -689,13 +748,13 @@ def _hand_over_people(form, leaving, steps, entering, noted, s, blocks, column, 
         if leaving.groups.shape[0]:
             for i in range(here):
                 _copy(image, i, level, 0, lanes)
-            _forward_block(form, leaving, b, 1, steps, values, held, image[:here], lanes)
-            _take_covariates(tile[:here], image, people[start : start + here], covered, theirs, explained, places, lanes)
+            _forward_block(form, leaving, b, far, steps, values, held, image[:here], lanes)
+            _take_covariates(tile[:here], image, people[start : start + here], covered, theirs, explained, lanes)
             _people_out(tile[:here], carried, start, mine, together, lanes)
         for i in range(here):
             _count_in(counted, 0, tile, i, lanes)
         for g in range(entering.groups.shape[0]):
-            _back_block(form, entering, g, b, 1, tile[:here], held, rows[entering.ahead[entering.start[g]] :], total[g * GROUP :], lanes)
+            _back_block(form, entering, g, b, far, tile[:here], held, rows[entering.ahead[entering.start[g]] :], total[g * GROUP :], lanes)
     sums[s, column : column + columns] = counted[0, :columns]
     into = found[s * records : (s + 1) * records]
     into[:] = 0.0
@@ -709,7 +768,7 @@ def _hand_over_people(form, leaving, steps, entering, noted, s, blocks, column, 
 
 
 @compiled(nogil=True)
-def _hand_over_task(form, leaving, right, lift, scale, steps, entering, noted, shift, factor, task, first, blocks, column, carried, chosen, people, which, along, values, everybody, room, sums, found, out, lanes):
+def _hand_over_task(form, far, leaving, right, lift, scale, steps, entering, noted, shift, factor, task, first, blocks, column, carried, chosen, people, which, along, values, everybody, room, sums, found, out, lanes):
     """``task``: the values of a leaving run, behind all those what everybody gets from the leaving records, then the notes of an entering run, made with the ``first`` tile, a stretch of people, and at last ``RUN``
     products of all people."""
     runs, stretches, records = leaving.runs.shape[0], blocks.shape[0] - 1, shift.shape[0]
@@ -725,7 +784,7 @@ def _hand_over_task(form, leaving, right, lift, scale, steps, entering, noted, s
         if first:  # they are the same for every tile
             _note(form, entering, task - runs - 1, noted)
     elif after < 0:
-        _hand_over_people(form, leaving, steps, entering, noted, stretch, blocks, column, carried, chosen, people, which, along, values, everybody, room, sums, found, lanes)
+        _hand_over_people(form, far, leaving, steps, entering, noted, stretch, blocks, column, carried, chosen, people, which, along, values, everybody, room, sums, found, lanes)
     else:
         whole = np.zeros(chosen.shape[0])
         for s in range(stretches):
@@ -740,7 +799,7 @@ def _hand_over_of(lanes):
     """``handed_over`` from one start of the threads, for tiles of so many lanes (``_back_of``)."""
 
     @compiled(parallel=True, nogil=True)
-    def hand_over(form, leaving, right, lift, scale, steps, entering, noted, shift, factor, blocks, wide, carried, chosen, people, which, along, values, everybody, room, sums, found, out, threads):
+    def hand_over(form, far, leaving, right, lift, scale, steps, entering, noted, shift, factor, blocks, wide, carried, chosen, people, which, along, values, everybody, room, sums, found, out, threads):
         """``handed_over`` from one start of the threads."""
         tiles, stretches, records, rows = wide.shape[0], blocks.shape[0] - 1, shift.shape[0], leaving.ahead[-1]
         first = leaving.runs.shape[0] + 1 + entering.runs.shape[0]
@@ -757,7 +816,7 @@ def _hand_over_of(lanes):
                 moved = steps[column * right.shape[0] : last * right.shape[0]]
                 of_runs, desk, of_people = values[column * rows : last * rows], desk[: desks * width], found[column * stretches * records : last * stretches * records]
                 _hand_over_task(
-                    form, leaving, right, lift, scale, moved.reshape((-1, len(lanes))), entering, noted, shift, factor, task // tiles, task % tiles == 0, blocks, column, carried, chosen, people, which, along,
+                    form, far, leaving, right, lift, scale, moved.reshape((-1, len(lanes))), entering, noted, shift, factor, task // tiles, task % tiles == 0, blocks, column, carried, chosen, people, which, along,
                     of_runs.reshape((rows, len(lanes))), everybody, desk.reshape((desks, len(lanes))), sums, of_people.reshape((stretches * records, len(lanes))), out, lanes,
                 )
                 add(ended, 0, 1)
@@ -927,7 +986,7 @@ class SharedRows:
         with workers_for(self.size * left.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as scratch:
             whole = column_sums(left) if whole is None else whole
             for part, stretches, wide, at in turns:
-                launch(_BACK[wide[0, 1]], self._form, part, power, left, shift, factor, stretches, wide, at, scratch.view(left.dtype), whole, out, numba.get_num_threads())
+                launch(_BACK[wide[0, 1]], self._form, part, power, _far(power, left.dtype), left, shift, factor, stretches, wide, at, scratch.view(left.dtype), whole, out, numba.get_num_threads())
         return out
 
     def _spread(self, right: NDArray[np.float64], power: int, shift: NDArray[np.float64], factor: NDArray[np.float64], image: NDArray[np.float64]) -> None:
@@ -936,7 +995,7 @@ class SharedRows:
         with workers_for(self.size * right.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as values:
             steps = _tiled(right, factor, self._tiles(right.shape[1]), image.dtype)
             for part, _stretches, wide, at in turns:
-                launch(_FORWARD[wide[0, 1]], self._form, part, power, right, shift, factor, steps, wide, at, values.view(image.dtype), image, numba.get_num_threads())
+                launch(_FORWARD[wide[0, 1]], self._form, part, power, _far(power, image.dtype), right, shift, factor, steps, wide, at, values.view(image.dtype), image, numba.get_num_threads())
 
     def back(self, left: Any, whole: NDArray[np.float64] | None = None, kind: type[np.floating] = np.float64) -> NDArray[np.float64]:
         """X' left [p, K] for left [n, K], added up in the precision ``kind``, and ``whole`` its columns' sums where the caller has them."""
@@ -1027,7 +1086,7 @@ def handed_over(
         with whole_team():
             for alike in _by_width(wide):
                 launch(
-                    _HAND_OVER[alike[0, 1]], form, of_leaving, steps, lift, scale, moved, of_entering, noted, shift, factor, stretches, alike, carried, chosen, people, which, along, values, whole,
+                    _HAND_OVER[alike[0, 1]], form, _far(1, desks.dtype), of_leaving, steps, lift, scale, moved, of_entering, noted, shift, factor, stretches, alike, carried, chosen, people, which, along, values, whole,
                     desks, sums, found, out, threads,
                 )
     return out
