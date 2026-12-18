@@ -28,9 +28,9 @@ package's, with its standard error; below 0 the package leads. The package is `b
 | `real_disease` | Disease, 10 % cases | .05 | 1.2 | .122 | .006 (.011) | -.029 (.016) | -.031 (.009) | -.059 (.017) | -.078 (.018) | 12 | 0 of 48 |
 | `real_measured` | Measured trait | .12 | 1.5 | .210 | .003 (.003) | -.012 (.011) | -.009 (.006) | -.064 (.014) | -.097 (.016) | 12 | 1 of 48 |
 | `real_most_polygenic` | The most polygenic | .5 | .98 | .288 | .007 (.002) | -.014 (.009) | .014 (.007) | -.020 (.010) | -.066 (.012) | 12 | 4 of 48 |
-| `real_few_cases` | Disease with few cases | .013 | 2.6 | .071 | -.001 (.003) | -.018 (.011) | -.029 (.017) | -.048 (.020) | -.052 (.022) | 12 | 0 of 48 |
-| `real_strong_ld` | Measured trait, in dense LD | .12 | 1.5 | .132 | .006 (.004) | -.018 (.007) | -.021 (.008) | -.024 (.010) | -.043 (.010) | 12 | 1 of 48 |
-| all like real traits | | | | .165 | .004 (.002) | -.018 (.005) | -.015 (.005) | -.043 (.009) | -.067 (.011) | 60 | 6 of 240 |
+| `real_few_cases` | Disease with few cases | .013 | 2.6 | .070 | -.001 (.003) | -.018 (.012) | -.029 (.017) | -.048 (.020) | -.052 (.022) | 12 | 0 of 48 |
+| `real_strong_ld` | Measured trait, in dense LD | .12 | 1.5 | .131 | .006 (.004) | -.017 (.007) | -.021 (.008) | -.024 (.010) | -.042 (.010) | 12 | 1 of 48 |
+| all like real traits | | | | .164 | .004 (.002) | -.018 (.005) | -.015 (.005) | -.043 (.009) | -.067 (.011) | 60 | 6 of 240 |
 
 - **Who leads:** the package in every setting against both ridge regressions and the elastic net. LDpred2 leads for the most polygenic traits, in 9 of 12 studies; in the other four the package does.
 - **Where the lead comes from:** a fit begins with one density of effects for all records, and with the weights for annotations, for allele frequency and for the classes of variants switched off. In 119 of the 234 fits that ended none of the 17 was ever tried.
@@ -53,7 +53,7 @@ is the mean of the logarithms of 13 published diseases, five of which were count
 
 `loss` is the rival's r2 less the package's, with its standard error over studies; below 0 the package leads. Studies with one seed share their people
 in every setting, so the row for all settings has the error of independent seeds. r2 is against the true genetic value of
-3,000 people who weren't in training. `3103129bd3` is main on the morning of 17 December. `b94947e44d` is a version with the slope; a later form of it is in main since that day.
+3,000 people who weren't in training, and below 0 for a score that points the wrong way (36 of the 3,015 stored ones). `3103129bd3` is main on the morning of 17 December. `b94947e44d` is a version with the slope; a later form of it is in main since that day.
 
 | Setting | What is special | Acting records per piece | Signal per acting record | Signal per piece | Best other method | Its r2 | Main | Loss | Studies lost | Loss with the slope |
 |---|---|---|---|---|---|---|---|---|---|---|

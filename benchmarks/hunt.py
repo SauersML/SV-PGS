@@ -277,7 +277,7 @@ def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit
 
 def silent(score: Mapping[str, float]) -> bool:
     """Whether the score says nothing: its own spread is the r2's root over the slope, in units of the true genetic value's."""
-    return not math.sqrt(score["r2"]) / abs(score["slope"] or math.nan) >= SILENT
+    return not math.sqrt(abs(score["r2"])) / abs(score["slope"] or math.nan) >= SILENT
 
 
 def off_scale(score: Mapping[str, float]) -> float:
@@ -297,7 +297,7 @@ def scored(fit: Mapping) -> bool:
 
 AIMS = {
     "loss": lambda fit, other: other["r2"] - fit["r2"],
-    "share": lambda fit, other: (other["r2"] - fit["r2"]) / (other["r2"] + 0.02),
+    "share": lambda fit, other: (other["r2"] - fit["r2"]) / (max(other["r2"], 0.0) + 0.02),
     "slope": lambda fit, other: off_scale(fit) - off_scale(other) if max(fit["r2"], other["r2"]) > FOUND else 0.0,
     "silent": lambda fit, other: float(silent(fit) and other["r2"] > FOUND and not silent(other)),
     "open": lambda fit, other: float(fit.get("converged") != "yes"),
