@@ -8,35 +8,30 @@ import numpy as np
 import pytest
 
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, record_lengths
-from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
+from sv_pgs.draw_laws import SampledDraws, seed_key
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import (
     ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, LEARNED, OF_REPEATS, PARTNERS, REPEAT, SHORT_INDEL, SMALL, SNV, Fitted, Layout,
     Tally, covariances, drawn, finding, partners, quantities, taught, variant_types, without_trend,
 )
-from tests.oracles import draws_of
+from tests.oracles import normal_law
 
 DRAWS, PEOPLE, RECORDS = 40, 300, 900
 
 
 @pytest.fixture(scope="module")
 def study() -> dict[str, np.ndarray]:
-    """Records of six types on two chromosomes, with genotypes in LD, and a law of two modes over their effects."""
+    """Records of six types on two chromosomes, with genotypes in LD, and draws of their effects."""
     rng = np.random.default_rng(20261216)
     classes = rng.choice([SNV, "deletion", "insertion", "duplication", REPEAT, COPY_NUMBER], size=RECORDS, p=[0.6, 0.15, 0.1, 0.05, 0.06, 0.04])
     length = np.where(classes == SNV, 1.0, np.exp(rng.uniform(0, 9, RECORDS)).round())
     walk = np.cumsum(rng.normal(size=(RECORDS, PEOPLE)), axis=0)
     codes = walk - np.vstack([np.zeros((5, PEOPLE)), walk[:-5]])
     codes -= codes.mean(axis=1, keepdims=True)
-    law = ProductMixtureDraws(
-        class_index=rng.integers(0, 2, RECORDS), log_scale=rng.normal(size=RECORDS), log_density=np.log(np.array([[0.7, 0.2, 0.1], [0.3, 0.3, 0.4]])),
-        log_variance_grid=np.array([-8.0, -5.0, -2.0]), shift=rng.normal(scale=20, size=(2, RECORDS)), omega=np.full((2, RECORDS), 300.0), weights=np.array([[0.7, 0.2], [0.3, 0.8]]), place=np.arange(RECORDS) * 2 // RECORDS,
-        key=seed_key(5), draw_count=DRAWS,
-    )
     return {
         "types": variant_types(classes, length), "chromosome": np.repeat([1, 2], RECORDS // 2), "position": np.concatenate([np.sort(rng.integers(0, 10**6, RECORDS // 2)) for _ in range(2)]),
         "frequency": rng.uniform(0.001, 0.999, RECORDS), "length": length, "codes": codes / codes.std(axis=1, keepdims=True), "unit": rng.uniform(1, 5, RECORDS),
-        "law": draws_of(law),
+        "law": normal_law(rng.normal(scale=0.05, size=RECORDS), np.exp(rng.uniform(-6, -2, RECORDS)), DRAWS),
     }
 
 
