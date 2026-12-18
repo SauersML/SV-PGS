@@ -36,13 +36,13 @@ OWN_TABLES = {
     "learned_laws": "benchmarks.learned_laws",
     "limits": "benchmarks.limits",
     "one_strong_record": "benchmarks.one_strong_record",
-    "shared_class": "benchmarks.prior_study.shared_class_tables", "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
+    "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
     "sv_gain_all_records": "benchmarks.prior_study.sv_gain", "sv_losses": "benchmarks.sv_losses",
     "yardstick": "benchmarks.yardstick", "yeast_crosses": "benchmarks.yeast_crosses", "yeast_strains": "benchmarks.yeast_strains",
 }
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
-FINISHED = {"expression", "own_class", "sv_grid"}
+FINISHED = {"expression", "own_class", "shared_class", "sv_grid"}
 """Folders whose tables were made by a script that has left. They stay as they are, and the page names the commit that has the script."""
 OLDER = "nothing here says how the package does"
 """What ``index`` writes under the title of a page whose fits are all from before the package fitted as it does now."""

@@ -144,8 +144,10 @@ One draw, 60 traits at .005 with 176 SVs, in `same`, under the first version's p
 
 ## How to run it
 
+The scripts have left main with their answer. Commit 6c422876ff36a7644523bb512068af102f2066d8 has them.
+
     python -m benchmarks.prior_study.shared_class --cohort COHORT --heritabilities 0.005 --sizes 44 176 --cohorts 1 2 3 4 --out traits.tsv
     python -m benchmarks.prior_study.shared_class --cohort COHORT --heritabilities 0.005 --sizes 176 --worlds wider --cohorts 1 2 3 4 --out traits.tsv
 
 Draw 0 is the trial. It is in no number of the answer. The rows here are the first command with `--sizes 176`, stopped after 1.9 hours on 16 processors with 48 GB asked for, at commit cd5d69a1.
-`python -m benchmarks.summarize shared_class` makes `summary.tsv` from `traits.tsv`.
+There `python -m benchmarks.summarize shared_class` makes `summary.tsv` from `traits.tsv`.
