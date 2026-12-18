@@ -35,7 +35,7 @@ import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.artifact import FittedModel, sites_digest
-from sv_pgs.bare_letters import chance_turned
+from sv_pgs.bare_letters import apart, chance_turned
 from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
@@ -329,12 +329,13 @@ def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[Scor
 
 def _turns(there: Ways, frequency: F64Array, store: DosageStore) -> F64Array:
     """For ``Ways.found``: how likely each record that has only letters in one of the files is turned round, by how common each allele is where the model was fitted, the ``frequency``, and in the store."""
-    chance = np.full(there.row.size, np.nan)
-    asked = np.flatnonzero((there.letters != "") & (frequency > 0.0) & (frequency < 1.0))
+    chance, used = np.full(there.row.size, np.nan), (there.row >= 0) & (frequency > 0.0) & (frequency < 1.0)
+    asked, known = np.flatnonzero(used & (there.letters != "")), np.flatnonzero(used & (there.kind == SNV))
     if asked.size:
-        own = frequency[asked]
-        theirs = np.asarray(store.variant_table.sum_code)[there.row[asked]] / (MAXIMUM_CODE * store.n_samples)
-        chance[asked] = chance_turned(there.letters[asked], np.where(there.own_letters[asked], own, theirs), own, theirs, store.n_samples)
+        shares = np.asarray(store.variant_table.sum_code) / (MAXIMUM_CODE * store.n_samples)
+        own, theirs, seen = frequency[asked], shares[there.row[asked]], shares[there.row[known]]
+        far = apart(frequency[known], np.where(there.turned[known], 1.0 - seen, seen), store.n_samples)
+        chance[asked] = chance_turned(there.letters[asked], np.where(there.own_letters[asked], own, theirs), own, theirs, store.n_samples, far)
     return chance
 
 
@@ -393,5 +394,5 @@ def _said(model: FittedModel, there: Ways, found: Found, unlisted: F64Array, los
         if (absent & ~structural).any():
             lines.append("Imputing the genotypes first, on a public panel, brings most small variants back")
         if (absent & structural).any():
-            lines.append("Missing structural variants have to come from a file that has them. `sv-pgs import` reads several files of the same people together, and `--svs` tells it the type and the length of those whose alleles are only letters")
+            lines.append("Missing structural variants have to come from a file that has them. `sv-pgs import` reads several files of the same people together, and `--svs` tells it the type and the length of those for which a file has none")
     return lines

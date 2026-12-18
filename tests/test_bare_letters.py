@@ -1,60 +1,72 @@
-"""Which of two letters is the variant: right wherever it is said, said wherever the file has a rule, and left open where it has none that settles it."""
+"""Which of two letters is the variant: right wherever it is said, said wherever the file has a rule, and left open where nothing settles it."""
 from __future__ import annotations
 
 import numpy as np
 import pytest
 
-from sv_pgs.bare_letters import chance_turned
+from sv_pgs.bare_letters import apart, chance_turned
 
 RECORDS = 400
 WRONG = 0.01
+LETTER, PLACE, RARER, NONE = "one letter is the variant", "the variant is ALT", "the rarer allele comes first", "no rule"
 
 
-def _file(rng: np.random.Generator, how: str, own: np.ndarray, people: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The letters of a file, REF before ALT, how common its ALT alleles are, and which of its records count the allele that the model doesn't. Its people come from another group."""
-    common = rng.beta(own * 200, (1 - own) * 200)
+def seen_of(rng: np.random.Generator, how: str, own: np.ndarray, people: int, far: float) -> tuple[np.ndarray, np.ndarray]:
+    """The chance that each record of a file is turned round, and whether it is. Its people are ``far`` from those of the fit, by F_ST, which its 5,000 SNVs show."""
+    held = (1 - far) / far
+    snvs = rng.uniform(0.02, 0.98, 5_000)
+    known = apart(snvs, rng.binomial(2 * people, rng.beta(snvs * held, (1 - snvs) * held)) / (2 * people), people)
+    common = rng.beta(own * held, (1 - own) * held)
     variant = rng.binomial(2 * people, common) / (2 * people)
-    if how == "one letter is the variant":
-        turned = rng.random(own.size) < 0.5
-        letters = np.where(turned, "BA", "AB")
-    elif how == "the variant is ALT":
-        turned = np.zeros(own.size, dtype=bool)
-        letters = np.array(["".join(rng.permutation(list("ACGT"))[:2]) for _record in own])
-    else:  # the rarer one comes first, which is ALT in a store, and is called 1
-        turned, letters = common > 0.5, np.full(own.size, "21")
-    return letters, np.where(turned, 1 - variant, variant), turned
+    turned = {LETTER: rng.random(own.size) < 0.5, PLACE: np.zeros(own.size, dtype=bool), RARER: common > 0.5, NONE: rng.random(own.size) < 0.5}[how]
+    letters = {
+        LETTER: np.where(turned, "BA", "AB"), PLACE: np.array(["".join(rng.permutation(list("ACGT"))[:2]) for _record in own]),
+        RARER: np.full(own.size, "21"),  # the first is ALT in a store, and is called 1
+        NONE: np.where(rng.random(own.size) < 0.5, "BA", "AB"),
+    }[how]
+    theirs = np.where(turned, 1 - variant, variant)
+    return chance_turned(letters, theirs, own, theirs, people, known), turned
 
 
-@pytest.mark.parametrize("people", [1, 200])
-@pytest.mark.parametrize("how", ["one letter is the variant", "the variant is ALT"])
-def test_a_file_with_a_rule_tells_its_records(how: str, people: int) -> None:
-    """All whose alleles are equally common, and nearly all others: one stays open that is much more common than it should be."""
+@pytest.mark.parametrize("far", [0.005, 0.15])
+@pytest.mark.parametrize("people", [1, 20, 200])
+@pytest.mark.parametrize("how", [LETTER, PLACE, RARER, NONE])
+def test_a_letter_is_said_to_be_the_variant_only_where_it_is(how: str, people: int, far: float) -> None:
+    """In people of the same ancestry and of another continent's, in one person and in many. The first 20 variants are on half of the chromosomes, so only a rule of the file can tell them."""
     rng = np.random.default_rng(1)
     own = rng.uniform(0.02, 0.98, RECORDS)
     own[:20] = 0.5
-    letters, theirs, turned = _file(rng, how, own, people)
-    chance = chance_turned(letters, theirs, own, theirs, people)
+    chance, turned = seen_of(rng, how, own, people, far)
     said = np.minimum(chance, 1 - chance) <= WRONG
-    assert said[:20].all() and said.mean() > 0.95
-    np.testing.assert_array_equal((chance > 0.5)[said], turned[said])
-
-
-@pytest.mark.parametrize("people", [1, 200])
-@pytest.mark.parametrize("most", [0.5, 0.98])
-def test_where_the_rarer_allele_comes_first_one_that_half_of_them_have_stays_open(most: float, people: int) -> None:
-    """Also where all variants are rare, so that each of them comes first and has the same number."""
-    rng = np.random.default_rng(2)
-    own = rng.uniform(0.02, most, RECORDS)
-    own[:20] = 0.5
-    letters, theirs, turned = _file(rng, "the rarer allele comes first", own, people)
-    chance = chance_turned(letters, theirs, own, theirs, people)
-    said = np.minimum(chance, 1 - chance) <= WRONG
-    assert not said[:20].any() and np.count_nonzero((chance > 0.5)[said] != turned[said]) <= 2 * WRONG * RECORDS
-    if people > 1:
+    assert np.count_nonzero((chance > 0.5)[said] != turned[said]) <= 2 * WRONG * RECORDS
+    if how in (LETTER, PLACE):
+        assert said[:20].all() and said.mean() > 0.9
+    else:
+        assert not said[:20].any()
+    if far < 0.01 and people == 200:
         assert said[np.abs(own - 0.5) > 0.25].all()
 
 
+def test_where_all_variants_are_rare_one_that_half_have_stays_open() -> None:
+    """Each of them comes first and has the same number: because it is the variant, or because it is rarer."""
+    rng = np.random.default_rng(2)
+    own = rng.uniform(0.02, 0.3, RECORDS)
+    own[:20] = 0.5
+    chance, _turned = seen_of(rng, RARER, own, 200, 0.005)
+    assert (np.minimum(chance, 1 - chance)[:20] > WRONG).all() and (chance[20:] < WRONG).all()
+
+
+def test_how_far_two_groups_lie_apart_is_seen_in_their_records() -> None:
+    rng, own = np.random.default_rng(3), np.random.default_rng(4).uniform(0.02, 0.98, 20_000)
+    for far in (0.002, 0.15):
+        held = (1 - far) / far
+        for people in (20, 200):
+            theirs = rng.binomial(2 * people, rng.beta(own * held, (1 - own) * held)) / (2 * people)
+            assert apart(own, theirs, people) == pytest.approx(far, rel=0.1, abs=0.001)
+    assert apart(own[:0], own[:0], 20) > 0.99
+
+
 def test_one_record_is_told_by_how_common_it_is() -> None:
-    for own, theirs, told in ((0.1, 0.12, "as it is"), (0.1, 0.88, "turned"), (0.5, 0.45, "open")):
-        (chance,) = chance_turned(np.array(["AB"]), np.array([theirs]), np.array([own]), np.array([theirs]), 500)
+    for own, theirs, far, told in ((0.1, 0.12, 0.001, "as it is"), (0.1, 0.88, 0.001, "turned"), (0.5, 0.45, 0.001, "open"), (0.4, 0.55, 0.15, "open")):
+        (chance,) = chance_turned(np.array(["AB"]), np.array([theirs]), np.array([own]), np.array([theirs]), 500, far)
         assert told == ("as it is" if chance <= WRONG else "turned" if chance >= 1 - WRONG else "open"), (own, theirs, chance)
