@@ -10,7 +10,7 @@ from all_of_us.config import ARMS
 from all_of_us.mirror import PushIncomplete, push
 from all_of_us.run import COMPLETE_FILE, KEY_FILE
 from all_of_us.score import batch_unit
-from sv_pgs.units import RECORD, Unit
+from sv_pgs.finished import RECORD, Unit
 from tests.directory_remote import DirectoryRemote, bring
 
 

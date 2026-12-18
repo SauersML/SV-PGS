@@ -30,12 +30,12 @@ from all_of_us.config import WorkspaceConfig
 from all_of_us.mirror import push
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
-from sv_pgs.units import RECORD
+from sv_pgs.finished import RECORD
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import BUDGET, _Recorder, _bindings, make_workspace
 
 BOOKKEEPING = ("batches",)
-"""The score and effects steps' batches (``sv_pgs.units``): restart state whose records carry a fresh
+"""The score and effects steps' batches (``sv_pgs.finished``): restart state whose records carry a fresh
 generation each time they are written, not an output; the step's outputs are assembled from them and compared."""
 
 
