@@ -13,7 +13,7 @@ A part's limit is the longer of two times: its bytes over the bandwidth of where
 The goal for each part of a read is a ratio of 3.
 
 **What is measured and what is counted.** The seconds are measured, on busy machines and with the commit in `whole_fits.tsv` and `limits.tsv` behind each. The bytes and instructions are counted from the code and the size
-of the genotypes in memory, by hand: 6.31 GB for a million records of 100,000 people, 60 % of the records with a minor allele below 1 %. No counter of the processor has confirmed them yet. The limits of whole fits use the
+of the genotypes in memory, by hand: 6.31 GB for a million records of 100,000 people, 60 % of the records with a minor allele below 1 %. The processor has counted one part so far, the genotypes times the residuals and the steps (below): 1.1e10 row additions for a million records, where 8e9 are taken here. The limits of whole fits use the
 memory's bandwidth and the arithmetic that the same job measured on its machine, beside the other programs there; those of the other tables use `machines.tsv`.
 
 **A row addition** is the unit of the products: one person's (or one shared row's) numbers for all chains, added to another row. For a million records it is taken as 4e9; the memory that the genotypes take says it lies between
@@ -121,6 +121,23 @@ files, which the forecast doesn't count and the system can take back. The foreca
   The law's step goes over all pieces at once (df61fd50). The covariates' directions are laid out once (0dc8d3d6). The steps of a piece and the products of the next are one pass over the people (6bfcb723). The draws read half of
   the table (984b100c). The hashing reads several pieces of a file side by side (90c6ff35).
 - The limits count each visit and each table as for a million records. The genotypes take a sixth less memory per record here, so those of the products are a little too high.
+
+## The pass over the people, counted
+
+The products of a piece of 1,024 records and the steps of the piece before it are one pass over the people. Millions of instructions for one such pass, counted by the processor on one thread: real haplotypes, 100,000 people,
+16 chains, single precision, a trait that everybody has with weight 1. What is needed is calculated from the vectors that a row takes:
+
+| Part | 6bfcb723 | With the notes | Needed |
+|---|---|---|---|
+| Rows of the runs and their parts' tables | 172 | 106 | 67 |
+| Lists of single people | 90 | 63 | 21 |
+| Covariates and weights | 29 | 15 | 5 |
+| People's columns in and out | 18 | 3 | 3 |
+| Around these | 72 | 4 |  |
+| **The whole pass** | **381** | **190** | **95** |
+
+The tables of the parts were gone through for each of 48 stretches of people, though most of their entries are a record's commonest code and add nothing. Now the others are noted once a piece. On an EPYC 7763 at a load of 40, a pass took
+6.95 ms on 15 threads before and 4.63 after (medians of four runs at two places of the genome), and 67 and 40 ms on one thread. All 11 million numbers of these passes are the same to the last bit. A whole fit has not been timed with it yet.
 
 ## Eight traits together, 100,000 records
 

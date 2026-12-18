@@ -1,5 +1,5 @@
-"""phenotype_measurement: the levels' sums against brute force and closed forms, the likelihood's gradient, the climb's end, gross errors, and
-readings that would make a costly model endless, on simulated people."""
+"""phenotype_measurement: the levels' sums against brute force and closed forms, the likelihood's gradient, the climb's end, the number of noise
+sizes, gross errors, and readings that would make a costly model endless, on simulated people."""
 from __future__ import annotations
 
 import numba
@@ -107,9 +107,9 @@ def test_the_readings_sums_match_a_dense_grid_on_any_number_of_workers():
         errors = residuals[own][:, None] - levels
         joint = _SHARES * norm.pdf(errors[..., None], scale=np.sqrt(_VARIANCES))
         weights = norm.pdf(levels, scale=2.0) * np.prod(joint.sum(axis=2), axis=0)
-        assert posterior.log_likelihood[person] == pytest.approx(np.log(weights.sum() * 0.01), abs=1e-7)
+        assert posterior.log_likelihood[person] == pytest.approx(np.log(weights.sum() * 0.01), abs=_stated_error(50))
         shares = joint / joint.sum(axis=2, keepdims=True) * (weights / weights.sum())[:, None]
-        np.testing.assert_allclose(posterior.gross[own], shares[..., 1].sum(axis=1), rtol=0.0, atol=1e-6)
+        np.testing.assert_allclose(posterior.shares[:, own], shares.sum(axis=1).T, rtol=0.0, atol=1e-5)
         np.testing.assert_allclose(posterior.pull[own], np.sum(shares * errors[..., None] / _VARIANCES, axis=(1, 2)), rtol=0.0, atol=1e-5)
         np.testing.assert_allclose(posterior.squares[:, own], np.sum(shares * np.square(errors)[..., None], axis=1).T, rtol=1e-5, atol=1e-5)
     workers = numba.get_num_threads()
@@ -128,7 +128,7 @@ def test_noise_of_one_size_gives_the_dense_henderson_solution_and_evidence():
     person_index = np.repeat(np.arange(40), counts)
     values = np.round(50.0 + generator.normal(0.0, 2.0, 40)[person_index] + generator.normal(0.0, 1.0, person_index.shape[0]), 1)
     level_variance, noise, fixed_effects = 4.0, 1.1, np.array([np.mean(values)])
-    fit = level_posterior_at(_as_recorded(person_index, values, np.ones((values.size, 1))), 1.0, fixed_effects, level_variance, np.array([1.0, 0.0]), np.array([noise, noise]))
+    fit = level_posterior_at(_as_recorded(person_index, values, np.ones((values.size, 1))), 1.0, fixed_effects, level_variance, np.ones(1), np.array([noise]))
     residuals = values - fixed_effects[0]
     precision = 1.0 / level_variance + counts / noise
     mean = np.bincount(person_index, weights=residuals) / noise / precision
@@ -159,27 +159,32 @@ def _begun(persons: int = 60, seed: int = 15, gross_share: float = 0.0) -> _Mode
 @pytest.mark.parametrize("exponent", [0.0, 0.6, 1.0])
 @pytest.mark.parametrize("log_ratio", [1.0, 8.0])
 def test_the_gradient_is_the_likelihoods_derivative(exponent, log_ratio):
-    """In the covariates' effects, the exponent, the level's share and both noises, by central differences. The readings' last digits bear
-    on it too: with the exponent the rounding moves that is part of the noise. At the larger ratio LEAST_NOISE does as well."""
+    """In the covariates' effects, the exponent, the level's share and three noise sizes with their shares, by central differences. The
+    readings' last digits bear on it too: with the exponent the rounding moves that is part of every size. At the larger ratio LEAST_NOISE
+    does as well."""
     model = _begun(40, 23, gross_share=0.05)
     parameters, step = model.start(exponent), 1e-5
+    for _more in range(2):
+        parameters = model.grown(model.at(parameters))
     parameters[model.ratio_place] = log_ratio
     point = model.at(parameters)
+    assert point.variances.size == 3
     for place in range(parameters.size):
         above, below = (model.at(parameters + sign * step * np.eye(parameters.size)[place]).value for sign in (1.0, -1.0))
         assert point.gradient[place] == pytest.approx((above - below) / (2.0 * step), rel=1e-4, abs=1e-2)
 
 
 @pytest.mark.parametrize("gross_share", [0.0, 0.02])
-def test_a_climb_ends_at_the_same_maximum_wherever_it_begins(gross_share):
-    """Another start sets only the cost: another exponent, a level without variance, noise as narrow as the rounding or none that is gross."""
+def test_a_fit_ends_at_the_same_maximum_wherever_it_begins(gross_share):
+    """Another start sets only the cost: another exponent, a level without variance, noise as narrow as the rounding. The number of noise sizes
+    is the readings' too: one, and another one where some are gross."""
     model = _begun(300, 5, gross_share)
-    reached = model.climb(model.start(1.0)).value
-    for place, start in ((None, -2.0), (None, 0.0), (None, 3.0), (model.ratio_place, -40.0), (model.ratio_place + 1, -30.0), (model.ratio_place + 3, -30.0)):
-        parameters = model.start(1.0 if place is not None else start)
-        if place is not None:
-            parameters[place] = start
-        assert abs(model.climb(parameters).value - reached) < 4.0 * FIT_TOLERANCE, (place, start)
+    reached = model.fit(model.start(1.0))
+    assert reached.variances.size == 1 + (gross_share > 0.0)
+    starts = [model.start(exponent) for exponent in (-2.0, 0.0, 3.0)] + [model.start(1.0) for _place in range(2)]
+    starts[3][model.ratio_place], starts[4][model.ratio_place + 1] = -40.0, -30.0
+    for start in starts:
+        assert abs(model.fit(start).value - reached.value) < 4.0 * FIT_TOLERANCE, start
 
 
 def test_a_fit_that_ends_short_of_its_maximum_says_so(monkeypatch, caplog):
@@ -209,7 +214,7 @@ def test_no_readings_make_a_fit_endless(oddity, monkeypatch):
     monkeypatch.setattr(_Model, "at", lambda model, parameters: passes.append(at(model, parameters)) or passes[-1])
     fit = fit_occasion_model(_as_recorded(person_index, values, design))
     assert np.isfinite(fit.log_evidence) and np.all(np.isfinite(fit.level_mean)) and np.all((fit.reliability > 0.0) & (fit.reliability < 1.0))
-    assert all(point.level_variance * LEAST_NOISE <= point.variances[0] for point in passes) and len(passes) < 2_000
+    assert all(point.level_variance * LEAST_NOISE <= point.variances.min() for point in passes) and len(passes) < 2_000
 
 
 @pytest.mark.parametrize("oddity", ["more decimals", "two units"])
@@ -227,9 +232,18 @@ def test_a_trait_with_odd_readings_has_a_fit_that_follows_the_levels(oddity):
     assert np.all((fit.reliability > 0.0) & (fit.reliability < 1.0)) and follows > best - 0.03
 
 
+def test_the_average_begins_again_from_a_higher_maximum():
+    """Where the point isn't the maximum, the climbs beside it, at other shares, find a higher one."""
+    model = _begun()
+    lower = model.climb(model.start(-1.0), (model.exponent_place,))
+    averaged, right = (phenotype_measurement._averaged(model, point) for point in (lower, model.climb(model.start(1.0))))
+    assert averaged.log_evidence > model.evidence(lower) + 1.0 and averaged.log_evidence == pytest.approx(right.log_evidence, abs=4.0 * FIT_TOLERANCE)
+    np.testing.assert_allclose(averaged.level_mean, right.level_mean, atol=0.05)
+
+
 def test_the_average_over_the_share_is_that_of_a_far_finer_sum():
     model = _begun()
-    point = model.climb(model.start(1.0))
+    point = model.fit(model.start(1.0))
     averaged = phenotype_measurement._averaged(model, point)
     place, log_values, shares, levels = model.ratio_place, [], [], []
     for move in np.linspace(-1.2, 1.2, 25):
@@ -319,10 +333,9 @@ def test_equal_rounded_readings_do_not_choose_the_transform():
     for exponent in (1.0, 0.0):
         rounding = model._rounding(box_cox(values, exponent)[1]).mean()
         assert -0.5 * np.log(2.0 * np.pi * rounding) <= -np.mean(box_cox(values, exponent)[1])  # the densities' bound, a reading
-        # From an ordinary noise at the rounding, for a tenth of the readings.
-        spiked = model.start(exponent)
-        spiked[model.ratio_place + 1 :] = np.log(rounding) - 5.0, np.log(100.0 / rounding), np.log(9.0)
-        reached[exponent] = model.climb(spiked).value
+        # From a law with a tenth of the readings at the lowest variance.
+        spiked = np.append(model.start(exponent), [np.log(0.1 / 0.9), np.log(rounding) - 5.0])
+        reached[exponent] = model.evidence(model.fit(spiked))
     assert reached[1.0] > reached[0.0] + 0.5
 
 
