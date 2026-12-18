@@ -329,10 +329,11 @@ class _Rounds:
     def run(self) -> None:
         with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
             for number, (part, rounds) in enumerate(self._plan):
+                # First what a stopped fit left at the end of the part before, which this one goes on from. What it left on the way below had begun, and beginning again changes nothing there.
+                self._arrive()
                 self._begin(part, rounds)
                 if number:
                     self._restart()
-                self._arrive()
                 once("the way to the first laws", self._way, whole=True)
                 pause()
                 for turn in range(rounds):
