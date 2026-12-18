@@ -43,7 +43,7 @@ from scipy.optimize import brentq, minimize_scalar
 from scipy.special import expit, ndtri
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
-from benchmarks import profile_log  # noqa: E402
+from benchmarks import judge, profile_log  # noqa: E402
 from benchmarks.machine import processor  # noqa: E402
 from benchmarks.summarize import FITS, PREDICTED, mean_error, read_table, table_text  # noqa: E402
 
@@ -180,11 +180,10 @@ def judged(draw: Draw, mean: np.ndarray, draws: np.ndarray) -> dict:
     blur = 0.1 * np.sqrt(draw.noise / (TRAINED * np.where(varies, draw.dosage[:, :TRAINED].var(axis=1), np.inf)))
     added = np.random.default_rng([SEED, draw.seed, 3])
     blurred = draw.effects + blur * added.standard_normal(RECORDS)
-    held, product = inside(blurred, draws + blur[:, None] * added.standard_normal(draws.shape)), np.cov(true, score)
+    held, (r2, slope) = inside(blurred, draws + blur[:, None] * added.standard_normal(draws.shape)), judge.accuracy(true, score)
     groups = {"sv": draw.is_sv, "rare": draw.is_rare & ~draw.is_sv, "common": ~draw.is_rare & ~draw.is_sv, "strongest": strongest}
     return {
-        "r2": float(product[0, 1] ** 2 / (product[0, 0] * product[1, 1])) if product[1, 1] > 0.0 else 0.0,
-        "slope": float(product[0, 1] / product[1, 1]) if product[1, 1] > 0.0 else None,
+        "r2": r2, "slope": None if np.isnan(slope) else slope,
         "people_interval": float(inside(true, score[:, None] + spread).mean()), "people_variance": people_variance, "error_ratio": error_ratio,
         "people_error": float(np.sqrt(np.square(true - score).mean() / np.square(true).mean())),
         **{name: float(held[members & varies].mean()) for name, members in groups.items()},

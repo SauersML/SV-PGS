@@ -39,10 +39,10 @@ import numpy as np
 from scipy.special import ndtr, ndtri
 from scipy.stats import qmc
 
-from benchmarks import panel_people, profile_log
+from benchmarks import judge, panel_people, profile_log
 from benchmarks.drivers_map import APART
 from benchmarks.machine import peak_gb
-from benchmarks.prior_study.arms import accuracy, laws_learned, learned_with, provenance, replaced
+from benchmarks.prior_study.arms import laws_learned, learned_with, provenance, replaced
 from benchmarks.prior_study.ceiling import conditional_terms, linked, sweep_once
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
@@ -240,21 +240,15 @@ def probit_mean(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram
     return total / sweeps
 
 
-def beyond_covariates(study: Study, values: np.ndarray) -> np.ndarray:
-    """What the covariates leave of the held-out people's ``values`` [people, ...]."""
-    covariates = np.column_stack([np.ones(TEST), study.covariates[-TEST:]])
-    return values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
-
-
 def judged(study: Study, trait: int, score: np.ndarray) -> dict[str, float]:
     """The held-out people's ``score`` against their true genetic value, both beyond the covariates. ``expected_r2`` is the mean over
     all truths that the data leave possible (``Study.likely``): the same on average as ``r2``, with less luck in it."""
-    r2, slope = accuracy(study.genetic[-TEST:, trait], score, np.column_stack([np.ones(TEST), study.covariates[-TEST:]]))
-    found = {"r2": r2, "slope": slope}
+    covariates = study.covariates[-TEST:]
+    found = dict(zip(("r2", "slope"), judge.accuracy_beyond(covariates, study.genetic[-TEST:, trait], score)))
     if trait in study.likely:
-        score, truths = beyond_covariates(study, np.asarray(score, dtype=np.float64)), study.likely[trait]
-        size = (score @ score) * np.einsum("ij,ij->j", truths, truths)
-        found["expected_r2"] = float(np.mean(np.divide((score @ truths) ** 2, size, out=np.zeros_like(size), where=size > 0)))
+        score, truths = judge.beyond(covariates, np.asarray(score, dtype=np.float64)), study.likely[trait]
+        along, size = score @ truths, (score @ score) * np.einsum("ij,ij->j", truths, truths)
+        found["expected_r2"] = float(np.mean(np.divide(along * np.abs(along), size, out=np.zeros_like(size), where=size > 0)))
     return found
 
 
@@ -303,7 +297,7 @@ def references(study: Study, keep: Path | None = None) -> dict[str, list[dict[st
                 if apart <= APART:
                     break
             kept[f"trait{trait}_effects"] = np.concatenate([draws for _mean, draws in chains])
-            study.likely[trait] = beyond_covariates(study, (kept[f"trait{trait}_effects"] @ study.genotypes[:, -TEST:].astype(np.float32)).T.astype(np.float64))
+            study.likely[trait] = judge.beyond(study.covariates[-TEST:], (kept[f"trait{trait}_effects"] @ study.genotypes[:, -TEST:].astype(np.float32)).T.astype(np.float64))
             best.append(judged(study, trait, means.mean(axis=0) @ dosages[:, -TEST:]) | {"apart": apart, "sweeps": times * SWEEPS})
     if keep is not None:
         np.savez_compressed(keep, **kept)

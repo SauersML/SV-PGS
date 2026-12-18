@@ -476,14 +476,10 @@ def judged(people: People, name: str, effects: np.ndarray, binary: bool) -> dict
     parts = np.column_stack([effects[side].astype(np.float32) @ people.genotypes[side][:, held] for side in (structural, ~structural)]).astype(np.float64)
     truth, group = people.genetic[name][held], people.group[held]
 
-    def against(value: np.ndarray, score: np.ndarray) -> tuple[float, float]:
-        value, score = value - value.mean(), score - score.mean()
-        return judge.accuracy(value, score * np.any(np.abs(score) > 1e-12))
-
     for place, label in enumerate(GROUPS):
         mine = group == place
-        r2, slope = against(truth[mine].sum(axis=1), parts[mine].sum(axis=1))
-        found[label] = {"r2": r2, **({} if binary else {"slope": slope}), "r2_svs": against(truth[mine, 0], parts[mine, 0])[0], "r2_others": against(truth[mine, 1], parts[mine, 1])[0]}
+        r2, slope = judge.accuracy(truth[mine].sum(axis=1), parts[mine].sum(axis=1))
+        found[label] = {"r2": r2, **({} if binary else {"slope": slope}), "r2_svs": judge.accuracy(truth[mine, 0], parts[mine, 0])[0], "r2_others": judge.accuracy(truth[mine, 1], parts[mine, 1])[0]}
     return found
 
 
@@ -580,7 +576,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
                 line["seconds"] = line.get("seconds", time.perf_counter() - started)
                 if effects is None:
                     truth, group = people.genetic[name][held].sum(axis=1), people.group[held]
-                    line["scored"] = {label: {"r2": float(np.corrcoef(truth[group == place], score[group == place])[0, 1] ** 2) if score[group == place].std() > 0 else 0.0} for place, label in enumerate(GROUPS)}
+                    line["scored"] = {label: {"r2": judge.accuracy(truth[group == place], score[group == place])[0]} for place, label in enumerate(GROUPS)}
                 else:
                     line["scored"] = judged(people, name, effects, bool(cases))
                 if per_record:

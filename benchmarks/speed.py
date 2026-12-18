@@ -27,7 +27,7 @@ import numpy as np
 
 from benchmarks import profile_log, simulate
 from benchmarks.compare_commits import REPOSITORY, RUNNER, Commit, Unfinished, trait_of
-from benchmarks.judge import beyond, score_beyond
+from benchmarks.judge import accuracy_beyond
 from benchmarks.machine import processor
 from benchmarks.summarize import read_table, table_text
 
@@ -94,8 +94,7 @@ def held_out(cohort: Path, names: list[str], scores: Path) -> dict[str, str]:
     found = []
     for name, score in zip(names, np.load(scores)["genetic_mean"].T, strict=True):
         _kind, outcome, genetic, covariates = trait_of(cohort, name)
-        left = score_beyond(covariates, score)
-        found.append([np.corrcoef(left, beyond(covariates, values))[0, 1] ** 2 if left.any() else 0.0 for values in (outcome, genetic)])
+        found.append([accuracy_beyond(covariates, values, score)[0] for values in (outcome, genetic)])
     return {column: f"{mean:.4f}" for column, mean in zip(("r2", "r2_genetic"), np.mean(found, axis=0), strict=True)}
 
 

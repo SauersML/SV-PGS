@@ -37,6 +37,7 @@ from pathlib import Path
 
 import numpy as np
 
+from benchmarks.judge import accuracy
 from benchmarks.methods import (
     CHUNK,
     THREADS,
@@ -358,7 +359,7 @@ def main() -> None:
                 truth = traits[f"genetic_{trait}"][-best.size:]
             for name in ("the best possible", *names):
                 score = best if name == "the best possible" else fit_and_score(name, trait, Path(directory) / cohort, len(os.sched_getaffinity(0)))["genetic_mean"]
-                r2, slope = np.corrcoef(score, truth)[0, 1] ** 2, np.cov(score, truth)[0, 1] / score.var(ddof=1)
+                r2, slope = accuracy(truth, score)
                 print(f"{cohort} genotypes, {trait} causal, {name}: r2 with the genetic value {r2:.4f}, slope {slope:.4f}", flush=True)
                 reached[cohort, trait, name] = r2 if name in WITHOUT_SCALE or abs(slope - 1) < 0.1 else 0.0
     wrong = [f"{name} on {cohort} genotypes" for name in names for cohort in ("true", "misread")
