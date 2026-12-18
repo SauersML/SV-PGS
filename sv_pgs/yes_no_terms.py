@@ -29,7 +29,7 @@ from scipy.special import expit
 
 from sv_pgs._typing import BoolArray, F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
-from sv_pgs.carriers import GROUPS, KEPT, ROOM, cells_of, curve_of
+from sv_pgs.carriers import GROUPS, KEPT, ROOM, cells_of, curve_of, steepest
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.dual_solve import covariate_whitener
@@ -241,8 +241,8 @@ class Asked(NamedTuple):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _by_carriers(code, without, unit, mean, pull, slopes, odds, beside, ones, threes, own):
-    """``own`` of a record from its carriers. ``unit``: the codes in a standard error. ``slopes``: those of the codes less their ``mean`` on the design."""
+def _by_carriers(code, without, unit, mean, pull, slopes, odds, beside, ones, threes, cases, controls, own):
+    """``own`` of a record from its carriers. ``unit``: the codes in a standard error. ``slopes``: those of the codes less their ``mean`` on the design. ``cases`` and ``controls``: ``carriers.steepest``'s, in codes."""
     wide = slopes.shape[0]
     along, square, cube = np.empty(wide), 0.0, 0.0
     for column in range(wide):
@@ -254,11 +254,11 @@ def _by_carriers(code, without, unit, mean, pull, slopes, odds, beside, ones, th
                 cube += threes[first, second, third] * along[first] * along[second] * along[third]
     room, seat, cells = np.zeros((ROOM, len(KEPT))), np.empty(ROOM, np.int64), np.empty((len(KEPT), ROOM), np.float32)
     count = cells_of(code, without, 1.0 / unit, odds, beside, along, room, seat, cells)
-    curve_of(pull, cells[:, :count].copy(), square, cube, own)
+    curve_of(pull, cells[:, :count].copy(), square, cube, cases / unit, controls / unit, own)
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy", fastmath={"contract", "reassoc", "nsz"})
-def _curves(codes, means, scales, square, pull, slopes, told, design, odds, beside, ones, threes, own):
+def _curves(codes, means, scales, square, pull, slopes, told, design, odds, beside, ones, threes, cases, controls, own):
     """``own`` (``Terms``) of each record of the signed ``codes`` [records, people], whose genotypes have the ``slopes`` [records, covariates] on the ``design``.
 
     With y the genotype beside the covariates, d a person's of the design, the third derivative of K is the sum of w (1 - 2 p) y^3, and the fourth that of w (1 - 6 w) y^4 less 3 times the square of the sums of
@@ -276,7 +276,7 @@ def _curves(codes, means, scales, square, pull, slopes, told, design, odds, besi
         for i in range(people):
             carriers += codes[record, i] != np.int8(without)
         if carriers <= _FEW:
-            _by_carriers(codes[record], np.int64(without), scales[record] * np.sqrt(square[record]), means[record], pull[record], slopes[record] * scales[record], odds, beside, ones, threes, own[:, record])
+            _by_carriers(codes[record], np.int64(without), scales[record] * np.sqrt(square[record]), means[record], pull[record], slopes[record] * scales[record], odds, beside, ones, threes, cases, controls, own[:, record])
             continue
         for first in range(0, people, _PEOPLE):
             here = slice(first, min(first + _PEOPLE, people))
@@ -323,7 +323,8 @@ def _curves(codes, means, scales, square, pull, slopes, told, design, odds, besi
             follows += along[column] * along[column]
         root = np.sqrt(whole)
         unit = scales[record] * root
-        _curve_of(pull[record], sums[6] / (whole * root), (sums[7] - 3.0 * follows) / (whole * whole), sums[9] / sums[8] / unit, sums[10] / unit, sums[11] / unit, sums[:6], own[:, record])
+        below, above = steepest(sums[10] / unit, sums[11] / unit, cases / unit, controls / unit)
+        _curve_of(pull[record], sums[6] / (whole * root), (sums[7] - 3.0 * follows) / (whole * whole), sums[9] / sums[8] / unit, below, above, sums[:6], own[:, record])
 
 
 def terms_of(codes: Any, asked: Asked) -> Terms:
@@ -339,9 +340,11 @@ def terms_of(codes: Any, asked: Asked) -> Terms:
     pull = np.divide(products[:, 0], np.sqrt(square), out=np.zeros(square.size), where=square > 0.0)
     own = np.zeros((len(CURVE) - 1, square.size))
     own[1], own[2], own[2 + GROUPS] = _FLATTEST, 0.5, 4.0 / _FLATTEST**2  # a parabola
+    expected, most = people[0].sum(dtype=np.float64), 2.0 * CODES_PER_DOSAGE
+    cases, controls = most * expected, most * (np.count_nonzero(people[0]) - expected)
     for start in range(0, square.size, _TOGETHER):
         here = slice(start, start + _TOGETHER)
-        launch(_curves, codes.packed.signed(codes.place[here]), codes.means[here], codes.scales[here], square[here], pull[here], slopes[here], people, design, odds, beside, whole[2:] @ factor, threes, own[:, here])
+        launch(_curves, codes.packed.signed(codes.place[here]), codes.means[here], codes.scales[here], square[here], pull[here], slopes[here], people, design, odds, beside, whole[2:] @ factor, threes, cases, controls, own[:, here])
     return Terms(square, own)
 
 

@@ -10,7 +10,8 @@ has the second and the third derivative of their own sum, and is that sum where 
 Carriers of about one genotype and about one chance are taken together (``cells_of``). Three groups with one chance each and one genotype c are then fitted to K where the likelihood counts (``curve_of``): these are the numbers
 that the chains' visits take.
 
-At the best t the covariates' slopes are zero, so K's own is the sum of x (p' - p) over the carriers, p' their chances at u. However far other effects move a record, it lies between -sum x p and sum x (1 - p)."""
+At the best t the covariates' slopes are zero, the constant's too, so K's own is the sum of (x - z) (p' - p) over everybody for any z, p' their chances at u. However far other effects move a record, it is at most what
+it would be if all became cases, or controls, who have more than z: counted from no allele the carriers bound it, and from two the cases (``steepest``)."""
 from __future__ import annotations
 
 import numpy as np
@@ -67,8 +68,12 @@ _WIDER, _HALVINGS = 1.5, 6
 _DAMPED, _EASED, _STUCK = 1e-3, 4.0, 1e6
 """The damping that a fit begins with, a thousandth of the squares, what it is multiplied or divided by, and where it gives up: a step of a millionth moves nothing."""
 
+# The squares' parabola says nothing so far away. A group that hardly counts can ask for thousands, and must not keep the others from their steps.
+_FARTHEST = 2.0
+"""No size or chance changes by more than e to this power at once, each cut by itself."""
+
 _WON, _NEAR = 1e-3, 0.003
-"""A fit is over when a nearly undamped step wins less than so much of the squared error, or when the curve is off by so many nats: a thirtieth of what a visit would notice."""
+"""A fit is over when a whole and nearly undamped step wins less than so much of the squared error, or when the curve is off by so many nats: a thirtieth of what a visit would notice."""
 
 # A Gauss rule of three nodes for a normal density has a sixth, two thirds and a sixth. The chances have their long tail above, so the highest group is the smallest and far up.
 _FROM = ((0.17, 0.35), (0.5, 0.5), (0.95, 0.15))
@@ -79,6 +84,12 @@ _STEEP = 1.0
 
 _APART = 0.3
 """How far apart in log odds they begin at least: two groups at one place would go one way for ever."""
+
+
+@compiled(nogil=True)
+def steepest(falls, rises, cases, controls):
+    """The steepest slopes of K below and above no effect. ``falls`` and ``rises``: the sums of x p and x (1 - p) over the carriers. ``cases`` and ``controls``: two alleles times everybody's sums of p and 1 - p."""
+    return min(falls, controls - rises), min(rises, cases - falls)
 
 
 @compiled(nogil=True)
@@ -241,8 +252,7 @@ def _fitted(places, values, falls, rises, theta):
         for a in range(_NUMBERS):
             squares[a, a] += damped * squares[a, a] + np.finfo(np.float32).tiny
         step = np.linalg.solve(squares, lean)
-        # No size or chance changes by more than e^2 at once: the squares' parabola says nothing so far away.
-        tried, widest = theta - step * min(1.0, 2.0 / np.abs(step).max()), np.log(1.0 / RAREST - 1.0)
+        tried, widest, whole = theta - np.minimum(np.maximum(step, -_FARTHEST), _FARTHEST), np.log(1.0 / RAREST - 1.0), np.abs(step).max() <= _FARTHEST
         for group in range(GROUPS, 2 * GROUPS):
             tried[group] = min(max(tried[group], -widest), widest)
         now = _told(tried, places, values, falls, rises, tried_rates, tried_left)
@@ -250,7 +260,7 @@ def _fitted(places, values, falls, rises, theta):
             gained, total, damped = total - now, now, damped / _EASED
             theta[:] = tried
             rates[:], left[:] = tried_rates, tried_left
-            if (gained < _WON * total and damped < _DAMPED) or total < _NEAR * _NEAR * count:
+            if (whole and gained < _WON * total and damped < _DAMPED) or total < _NEAR * _NEAR * count:
                 break
         else:
             damped *= _EASED
@@ -310,9 +320,9 @@ def _begun(cells, usual, curved, level):
 
 
 @compiled(nogil=True, error_model="numpy")
-def curve_of(pull, cells, square, cube, own):
+def curve_of(pull, cells, square, cube, cases, controls, own):
     """``own`` (``yes_no_terms.Terms``) of a record with these ``cells`` of carriers and this ``pull``, all in standard errors, and how far the curve is from K, the root of the mean square. ``square`` and ``cube`` are the
-    sums of w g^2 and w (1 - 2 p) g^3 over everybody. What the cells don't have of them is the others' and the scatter of g within a cell, by up to the third derivative the same thing."""
+    sums of w g^2 and w (1 - 2 p) g^3 over everybody. What the cells don't have of them is the others' and the scatter of g within a cell, by up to the third derivative the same thing. ``cases`` and ``controls``: ``steepest``'s."""
     weight = usual = quick = rises = falls = curved = lean = 0.0
     for cell in range(cells.shape[1]):
         people, x, g, chance = np.float64(cells[0, cell]), np.abs(np.float64(cells[1, cell])), np.abs(np.float64(cells[2, cell])), np.float64(cells[3, cell])
@@ -327,7 +337,8 @@ def curve_of(pull, cells, square, cube, own):
     square = max(square, 0.0)
     curved, lean = curved + square, lean - cube
     turn = -cube / square if square > 0.0 else 0.0
-    quick, below, above = max(quick, abs(turn)), falls, rises
+    quick = max(quick, abs(turn))
+    falls, rises = below, above = steepest(falls, rises, cases, controls)
     if sign < 0.0:
         rises, falls = falls, rises
     ends = _end(-1.0, pull, cells, square, turn, quick, usual, falls), _end(1.0, pull, cells, square, turn, quick, usual, rises)
