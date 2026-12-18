@@ -130,14 +130,8 @@ def sample_further(starts: Any, draws: F32Array, seed: int, numbers: F64Array | 
         # One after the other: a law of all records is large, and nothing needs two of them.
         priors, levels = zip(*((size_prior(law_heritability(law, trait.own)), np.log(second_moment(law)[trait.own].sum())) for law in (law() for law in laws)))
         before, each = np.array([np.log(second_moment(law)[trait.own].sum()) for law in starts.laws]), CHAINS // len(laws)
-
-        def moving() -> Any:
-            found = starts.copied(CHAINS, PASSES, numbers)
-            found.sizes[:] = before[of_start] - np.repeat(levels, each)
-            return found
-
         return _Beginning(
-            chains=moving, noise=starts.noise[of_start], priors=[prior for prior in priors for _chain in range(each)],
+            chains=lambda: starts.copied(CHAINS, PASSES, before[of_start] - np.repeat(levels, each), numbers), noise=starts.noise[of_start], priors=[prior for prior in priors for _chain in range(each)],
             expected=[lambda law=law: np.where(trait.own, second_moment(law()) / trait.left, 0.0) for law in laws], starts=starts.count,
         )
 

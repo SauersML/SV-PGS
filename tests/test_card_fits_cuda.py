@@ -185,7 +185,7 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
             starts.read(starts.rounds(2)[0], keep=True)
             explained = starts.explained()
             starts.turn()
-            means, chains, noise = starts.means(), starts.copied(posterior_chains.CHAINS, PASSES), np.full(posterior_chains.CHAINS, 1.0 if yes_no else 0.8)
+            means, chains, noise = starts.means(), starts.copied(posterior_chains.CHAINS, PASSES, np.zeros(posterior_chains.CHAINS)), np.full(posterior_chains.CHAINS, 1.0 if yes_no else 0.8)
             chains.read(noise)
             sampling = chains.held()
             chains.restart()

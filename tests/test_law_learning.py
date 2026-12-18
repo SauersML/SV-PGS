@@ -156,7 +156,7 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
 
     starts, others = learning(), learning()
     own, = starts.moving._weighed
-    sampling, alone = (each.copied(len(STARTS) * CHAINS, PASSES) for each in (starts, others))
+    sampling, alone = (each.copied(len(STARTS) * CHAINS, PASSES, np.zeros(len(STARTS) * CHAINS)) for each in (starts, others))
     sampling.read(np.repeat(starts.noise, CHAINS))
     made.source.kept().clear()
     alone.weighed = [None] * len(STARTS)
@@ -176,7 +176,9 @@ def test_a_chain_goes_on_under_the_law_of_its_own_numbers(tmp_path: Path, monkey
     numbers = np.repeat(np.stack([effect_law.start(name, 0.5 / sum(OWN.values()), 1) for name in STARTS]), CHAINS, axis=0)
     numbers += np.random.default_rng(1).normal(0.0, 0.5, numbers.shape)
     trait, laws, rows = starts.trait, [starts.law_at(own) for own in numbers], np.arange(1, made.foreign.size, 3)
-    moving = starts.copied(count, PASSES, numbers)
+    sizes = np.linspace(-1.0, 1.0, count)
+    moving = starts.copied(count, PASSES, sizes, numbers)
+    np.testing.assert_array_equal(moving.sizes, sizes)
     log_scale, acting = moving._by_record(rows)
     with np.errstate(divide="ignore", invalid="ignore"):
         expected = np.stack([np.where(trait.own, law.log_scale - np.log(trait.left), law_learning.NO_EFFECT)[rows] for law in laws])
@@ -201,14 +203,15 @@ def test_the_chains_that_learned_a_law_are_gone_before_others_go_on_from_there(t
 
         monkeypatch.setattr(Starts, "_chains", beginning)
         copies = 2
-        sampling = starts.copied(copies * len(STARTS) * CHAINS, PASSES)
+        count = copies * len(STARTS) * CHAINS
+        sampling = starts.copied(count, PASSES, np.zeros(count))
         now = {purpose: [lease.nbytes for lease in broker.leases if lease.purpose == purpose] for purpose in ("the chains of effects", "the laws that are learned")}
         with pytest.raises(RuntimeError, match="gone on elsewhere already"):
-            starts.copied(copies * len(STARTS) * CHAINS, PASSES)
+            starts.copied(count, PASSES, np.zeros(count))
     assert held == [(None, [])]
     np.testing.assert_array_equal(sampling.effect, np.repeat(effect, copies, axis=0))
     people, records, nodes = SAMPLES, made.foreign.size, 1 + effect_law.SPREAD.size
     assert now == {
-        "the chains of effects": [chains_bytes(copies * len(STARTS) * CHAINS, records, people, nodes)],
+        "the chains of effects": [chains_bytes(count, records, people, nodes)],
         "the laws that are learned": [law_learning.laws_bytes(len(STARTS), records, learning=False)],
     }

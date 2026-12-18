@@ -169,9 +169,9 @@ class Starts:
             sets=sets, passes=passes, before=before, numbers=numbers, seed=self._seed, yes_no=None if alone is None else dict.fromkeys(range(count), alone),
         )
 
-    def copied(self, chains: int, passes: int, numbers: F64Array | None = None) -> PieceChains:
-        """So many ``chains`` that go on from where these stand, each under the law of its own ``numbers`` [chains, numbers], or without them under that of its start: as many copies of each, with random
-        numbers of their own. Their sums are in two sets, one for each half of the chains of every start, so that no chain has copies in both. The ones here go before those are made: nothing is read
+    def copied(self, chains: int, passes: int, sizes: F64Array, numbers: F64Array | None = None) -> PieceChains:
+        """So many ``chains`` that go on from where these stand, at first at these overall ``sizes`` [chains], each under the law of its own ``numbers`` [chains, numbers], or without them under that of its
+        start: as many copies of each, with random numbers of their own. Their sums are in two sets, one for each half of the chains of every start, so that no chain has copies in both. The ones here go before those are made: nothing is read
         or learned here any more, and the laws and the noise stay."""
         if "moving" not in vars(self):
             raise RuntimeError("the chains that learned this law have gone on elsewhere already, which they do once")
@@ -193,6 +193,7 @@ class Starts:
             moving.go_on(held["residuals"][origin], 0, held.get("about"))
             for into, stood in zip(moving.effect, origin):
                 into[:] = held["effect"][stood]
+            moving.sizes[:] = sizes
         if numbers is not None:
             of_law, nobody = np.asarray(numbers).T, (np.zeros((0, self._columns.shape[1])), np.zeros(0))
             lattices = [effect_law.nodes_of(own, *nobody) for own in of_law.T]
