@@ -277,7 +277,7 @@ class WorkspaceConfig:
     """Where the report reads other methods' held-out scores (``baselines``); None is BASELINE_DIRECTORY of the run directory. The
     run mirror carries steps only, so scores written after a job's driver are kept in the bucket and named here."""
     left_out_people: Path | None = None
-    """A list of research IDs (``held_out.listed_people``) that the report's main number leaves out, or None: then it has none. Only the report reads it, so
+    """A list of research IDs (``across_traits.listed_people``) that the report's main number leaves out, or None: then it has none. Only the report reads it, so
     it can be named once everything else is finished. Neither an ID nor how many there are goes into a result or a log."""
     locus_panel: str | None = None
     """A panel of genome windows (benchmarks/bench_real/locus_panel.json's format) whose genetic variance the effects step reports

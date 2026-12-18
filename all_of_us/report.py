@@ -14,19 +14,15 @@ import numpy as np
 from scipy import stats
 
 from all_of_us import held_out_comparison, probability_calibration
+from all_of_us.across_traits import EVERYBODY, MAIN, Tested, UNREAD, across_traits, main_people
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.held_out import (
-    EVERYBODY,
     HeldOutCell,
-    MAIN,
     STACKING_SPLITS,
-    Tested,
-    across_traits,
     baseline_scores,
     evaluated_counts,
     evaluation_cells,
     held_out_rows,
-    listed_people,
     method_pairs,
     partition_hidden,
     scored_folds,
@@ -199,23 +195,6 @@ def _inference(one: Measured, fold_count: int) -> str:
     return "conditional_on_fitted_models" if np.isfinite(one.z_score) else "undefined"
 
 
-def _main_people(config: WorkspaceConfig, cohort: Cohort) -> tuple[BoolArray | None, str]:
-    """Who of the cohort counts in the main number, all but the config's ``left_out_people``, and what the report says of that list: never one of
-    its IDs or how many there are. Nobody counts (None) without a list that names somebody of this run: a missing or wrong list would leave
-    nobody out, and the number would look right."""
-    path, again = config.left_out_people, "and start the run again with the same commit: only the report and the export are made again"
-    if path is None:
-        return None, f"no main number: the run config's left_out_people is null. Put the path of a list of research IDs there {again}"
-    if not path.is_file():
-        return None, f"no main number: the run config's left_out_people is no file on this machine. Correct the path {again}"
-    listed = listed_people(path)
-    main = np.array([one not in listed for one in cohort.research_ids], dtype=bool)
-    if main.all():
-        return None, f"no main number: nobody of this run is on the list left_out_people. Give it research IDs {again}"
-    found = "" if listed <= set(cohort.research_ids) else " Some IDs of the list weren't found in this run."
-    return main, "The people of the run config's left_out_people are left out." + found
-
-
 def report_inputs(config: WorkspaceConfig) -> dict[str, Any]:
     """What the report reads beyond its upstream steps: the pre-registered panel, the digest of the list of people whom the main number leaves out and
     each baseline file's (BASELINE_DIRECTORY), so a list or a baseline that comes after the report makes the report again."""
@@ -297,10 +276,6 @@ def _comparison(metric: str, candidate: Measured, baseline: Measured, fold_count
     return *with_interval(gain.estimate, gain.standard_error), *test, *relative, _inference(gain, fold_count)
 
 
-UNREAD = Measured(math.nan, np.zeros(1, dtype=np.int64), np.full(1, math.nan))
-"""A partial r^2 of too few people."""
-
-
 def _tests(
     fold: _Reading, pairs: Sequence[tuple[str, str]], cell: tuple[str, str], trait: str, everybody: Mapping[str, Measured], converged: bool, silent: Sequence[str],
 ) -> tuple[list[Tested], bool]:
@@ -374,7 +349,7 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
     scores = read_scores(run)
     quarantined = run.summary("score")["quarantined"]
     uncertified = run.summary("score")["uncertified"]
-    main, main_people = _main_people(run.config, cohort)
+    main, people = main_people(run.config, cohort)
     readings = [_Reading.of(cohort, scores, trait, main) for trait in range(len(cohort.trait_names))]
     reported = [trait for trait, name in enumerate(cohort.trait_names) if name not in quarantined]
     baselines, refused_baselines = baseline_scores(run, cohort)
@@ -395,7 +370,7 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         COMPARISON.name: comparison,
         QUARANTINED.name: [(name, "; ".join(arms)) for name, arms in quarantined.items()],
         UNCERTIFIED.name: [(name, "; ".join(arms)) for name, arms in uncertified.items()],
-        **across_traits(tested, main_people, few_apart),
+        **across_traits(tested, people, few_apart),
     }
     panel_summary: dict[str, Any] | str = "no pre-registered panel in the run config"
     if run.config.panel is not None:
@@ -420,7 +395,7 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
             "test. The pre-registered analysis of the gain from SVs (benchmarks/bench_real/SV_GAIN_PRESPEC.txt) stands beside it unchanged. The panel's "
             "test, where a run has one, keeps its own table and its own weights."
         ),
-        "main_number_people": main_people if tested else "no main number: no trait has exactly one test fold with enough people (a run with cross_fit has several)",
+        "main_number_people": people if tested else "no main number: no trait has exactly one test fold with enough people (a run with cross_fit has several)",
         "inference": (
             "Errors are summed within each family of the held-out people, for every method and trait on the same people. They are conditional "
             "on the fitted models and on each stacked score's weights, which are cross-fitted over "

@@ -675,7 +675,7 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     args.runs = names
     if args.exclude:
-        from all_of_us.held_out import listed_people
+        from all_of_us.across_traits import listed_people
 
         ids = listed_people(args.exclude)
         for index, run in enumerate(runs):

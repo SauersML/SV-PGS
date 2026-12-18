@@ -10,9 +10,10 @@ import numpy as np
 import pytest
 
 from all_of_us import held_out_comparison, output_tables, report
+from all_of_us.across_traits import EVERYBODY, MAIN, Tested, across_traits
 from all_of_us.config import ARMS, BASELINE_DIRECTORY
 from all_of_us.effects import genetic_variance_lines
-from all_of_us.held_out import EVERYBODY, MAIN, STACKING_SPLITS, Tested, across_traits, baseline_scores, method_pairs, stacked_scores, write_baseline_scores
+from all_of_us.held_out import STACKING_SPLITS, baseline_scores, method_pairs, stacked_scores, write_baseline_scores
 from all_of_us.held_out_comparison import Measured, summand, weighted_sum
 from all_of_us.people import Cohort
 from sv_pgs.config import TraitType

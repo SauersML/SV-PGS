@@ -84,7 +84,7 @@ ACROSS_TRAITS = Table(
 )
 """How much better the ``candidate`` predicts than the ``baseline`` over all traits whose single test fold tests their difference, then in each of
 them. The main number is the first row's ``relative_gain``: the candidate's partial r^2 summed over the traits, over the baseline's, less 1, each
-trait weighted by the precision that its number of people and share of cases give it (``held_out.Tested``). Its ``people`` are "main", all but the
+trait weighted by the precision that its number of people and share of cases give it (``across_traits.Tested``). Its ``people`` are "main", all but the
 config's ``left_out_people``; the second row is the same for everybody and not the main number. A trait's row is for the main people where there are
 any. ``counted`` says how many traits of how many a number for all takes and why it leaves the others out: a fit that didn't converge (UNCERTIFIED),
 an arm that found no genetic signal, where the two arms are compared, or too few people. ``estimate`` is the gain in r^2 itself, in a row for all
