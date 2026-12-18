@@ -11,7 +11,7 @@ import pytest
 from scipy import stats
 from scipy.special import ndtr
 
-from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, _uniforms
+from sv_pgs.draw_laws import COMPONENT_STREAM, LEVEL, MEMBER_STREAM, ProductMixtureDraws, _uniforms, range_of
 from sv_pgs.tilted_laws import _components
 
 
@@ -140,3 +140,17 @@ def test_a_law_over_several_priors_takes_one_for_all_members_of_a_draw():
     for wrong in ({"prior": np.array([0, 0, 2])}, {"prior": np.array([0])}, {"prior": np.array([0, 1, 1])}, {"log_scale": law.log_scale}, {"shares": np.array([0.6, 0.6])}, {"shares": None}):
         with pytest.raises(ValueError):
             replace(both, **wrong)
+
+
+@pytest.mark.parametrize("name", ["normal", "lopsided", "mostly nothing"])
+def test_a_range_from_few_draws_holds_one_more_draw_as_often_as_it_says(name):
+    """The truth is one more draw of a right posterior. The plain quantiles of 64 draws would hold it in 87%."""
+    random = np.random.default_rng(64)
+    values = random.standard_normal((20_000, 65))
+    if name == "lopsided":
+        values = np.exp(1.5 * values)
+    if name == "mostly nothing":
+        values *= np.where(random.random(values.shape) < 0.1, 10.0, 0.01)
+    low, high = range_of(values[:, 1:])
+    held = np.mean((values[:, 0] >= low) & (values[:, 0] <= high))
+    assert abs(held - LEVEL) < 0.015, held

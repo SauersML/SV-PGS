@@ -1,5 +1,5 @@
 """Numba kernels on the host: their scheduling, the products of dense blocks of sample-side columns (``cross``, ``product``,
-``complement``), that of a stored float32 matrix (``promoted_product``), and exponentials and logarithms in single precision."""
+``complement``), and exponentials and logarithms in single precision."""
 from __future__ import annotations
 
 import math
@@ -190,33 +190,6 @@ def _complement(values, root, models, covariates, factors, before, after, rows, 
                     out[first + i, k] = weight * projected if after else projected
 
 
-@compiled(parallel=True, nogil=True)
-def _promoted(matrix, values, transposed, rows, span, out):
-    """``promoted_product``: each task's rows of the result, a cache-sized block of the matrix at a time."""
-    depth, columns = values.shape
-    for task in numba.prange(-(-out.shape[0] // rows)):
-        first = np.int64(task) * rows
-        last = min(out.shape[0], first + rows)
-        height = last - first
-        total, part, held = np.zeros((height, columns)), np.empty((height, columns)), np.empty(height * span)
-        for start in range(0, depth, span):
-            stop = min(depth, start + span)
-            if transposed:
-                across = held[: (stop - start) * height].reshape((stop - start, height))
-                for i in range(stop - start):
-                    for j in range(height):
-                        across[i, j] = matrix[start + i, first + j]
-                np.dot(across.T, values[start:stop], part)
-            else:
-                along = held[: height * (stop - start)].reshape((height, stop - start))
-                for i in range(height):
-                    for j in range(stop - start):
-                        along[i, j] = matrix[first + i, start + j]
-                np.dot(along, values[start:stop], part)
-            total += part
-        out[first:last] = total
-
-
 @compiled(nogil=True)
 def _by_place(place, count):
     """The rows by their places, those of one place in their own order, and where each place's begin."""
@@ -307,18 +280,6 @@ def complement(
             _complement, values, np.ascontiguousarray(root), np.ascontiguousarray(models), np.ascontiguousarray(covariates), np.ascontiguousarray(factors),
             before, after, rows, _block_side(), np.empty((-(-samples // rows), width, columns)), out,
         )
-    return out
-
-
-def promoted_product(matrix: Any, values: NDArray[np.float64], transposed: bool = False) -> NDArray[np.float64]:
-    """matrix values in float64 for a stored float32 matrix and ``values`` [., K], or matrix' values where ``transposed``."""
-    matrix, values = np.asarray(matrix), np.ascontiguousarray(values, dtype=np.float64)
-    depth, height = matrix.shape if transposed else matrix.shape[::-1]
-    if values.ndim != 2 or values.shape[0] != depth:
-        raise ValueError(f"the operand must be [{depth}, K]")
-    out, side = np.empty((height, values.shape[1])), _block_side()
-    with workers_for(matrix.size * values.shape[1]):
-        _launch_blas(_promoted, matrix, values, transposed, _ROWS, side, out)
     return out
 
 

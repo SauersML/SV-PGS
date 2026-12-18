@@ -3,11 +3,11 @@
 Made by `python -m benchmarks.index` from the pages, the results' folders and git's history. Don't edit it. **Nothing here was run again for it:** a
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
-- **42 of 99 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
+- **44 of 99 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
 - **22 are plans** without a number yet.
-- **62 of the 66 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
+- **62 of the 65 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
-- **44 of 84 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
+- **44 of 85 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
 
 ## Results
@@ -19,7 +19,7 @@ the fits that stored theirs, each on the cores it had.
 | --- | --- | --- | --- | --- | --- | --- | --- |
 | [ancestry](results/ancestry) | `own_effects.py`, `ancestry.py` | c27ced7e, c9f1c9cf, 0023af03 and 10 more | 2026-12-17 | 0 to 9 |  | 136 h in 2586 fits | has no command; c27ced7e: the penalty weights were judged by another evidence, so compare these fits only with each other; doesn't say what the data are |
 | [batched_factors](results/batched_factors) | `batched_factors.py` |  |  |  |  |  | a plan, no numbers yet |
-| [binary](results/binary) | `polygenic_binary.py` | ecc5f118, b22106ef, 62a031c8 and 4 more | 2026-12-16 | 0 to 3 | made up | 11.3 h in 127 fits |  |
+| [binary](results/binary) | `polygenic_binary.py` at e80787fa | ecc5f118, b22106ef, 62a031c8 and 4 more | 2026-12-16 | 0 to 3 | made up | 5 h on 16 cores |  |
 | [binary_contest](results/binary_contest) |  |  |  |  | traits made up on public 1000 Genomes haplotypes |  | a plan, no numbers yet |
 | [called_svs](results/called_svs) | `called_svs.py` at 6b27f6da | 6b27f6da | 2026-12-16 | 0 to 39 | made up | 1.2 h in 1600 fits |  |
 | [card_fits](results/card_fits) |  |  |  |  |  |  | a plan, no numbers yet |
@@ -31,8 +31,8 @@ the fits that stored theirs, each on the cores it had.
 | [contest_fresh](results/contest_fresh) |  |  |  |  |  |  | a plan, no numbers yet |
 | [contest_realistic](results/contest_realistic) | `prior_study/cohort.py`, `averages/learn_law.py` | e264103a, 8219318f, 5ab2e913 and 1 more | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes |  | a plan, no numbers yet |
 | [contest_sizes](results/contest_sizes) | `prior_study/cohort.py`, `sizes.py` | 307f6956, 0c139f4c, b5d6f555 and 3 more | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes |  | a plan, no numbers yet |
-| [convergence](results/convergence) | `prior_study/convergence.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py` | 22f9c7f3, 94c9d4b9, 7ebc3d52 and 5 more | 2026-12-16 | 0 to 7 | traits made up on public 1000 Genomes haplotypes | 45.5 h in 698 fits |  |
-| [correctness](results/correctness) | `correctness.py`, `coverage_parts.py` at 6f25ce44 | b4f54eb3, 1d8f0355, 1e5c91de and 2 more | 2026-12-17 | 0 to 99, 1000 to 1059 |  | 26.5 h in 5120 fits | b4f54eb3, 1d8f0355: a measured trait's learned law had too much variance where covariates explain a record; b4f54eb3, 1d8f0355, 1e5c91de: the yes/no sampler went on past the end of an effect's likelihood; 1e5c91de: the penalty weights were judged by another evidence, so compare these fits only with each other; doesn't say what the data are |
+| [convergence](results/convergence) | `prior_study/convergence.py` at 7ebc3d52, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py` | 22f9c7f3, 94c9d4b9, 7ebc3d52 and 5 more | 2026-12-16 |  | made-up traits on public 1000 Genomes haplotypes | the page says 12 minutes |  |
+| [correctness](results/correctness) | `correctness.py`, `coverage_parts.py` at 6f25ce44 | b4f54eb3, 1d8f0355, 1e5c91de and 2 more | 2026-12-17 | 0 to 99, 1000 to 1059 |  | 26.5 h in 5120 fits | b4f54eb3, 1d8f0355: a measured trait's learned law had too much variance where covariates explain a record; b4f54eb3, 1d8f0355, 1e5c91de: the yes/no sampler went on past the end of an effect's likelihood; 1e5c91de: the penalty weights were judged by another evidence, so compare these fits only with each other; b4f54eb3, 1d8f0355, 1e5c91de: structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357; doesn't say what the data are |
 | [drivers](results/drivers) | `drivers.py`, `drivers_map.py` |  |  |  | made up |  | a plan, no numbers yet |
 | [error_profile](results/error_profile) |  | a4c4258a | 2026-12-16 | 0 to 31 | traits made up on public 1000 Genomes haplotypes | 69.2 h in 352 fits | names no script |
 | [estimated_genotypes](results/estimated_genotypes) | `prior_study/cohort.py`, `prior_study/traits.py`, `estimated_genotypes.py` |  |  |  | traits made up on public 1000 Genomes haplotypes |  | a plan, no numbers yet |
@@ -40,25 +40,25 @@ the fits that stored theirs, each on the cores it had.
 | [exact_posterior](results/exact_posterior) | `prior_study/exact_posterior.py` at e70000a0 | e70000a0, c38a9884 | 2026-12-16 | 200 to 215 | traits made up on public 1000 Genomes haplotypes | 23 h in 384 fits |  |
 | [expression](results/expression) | `expression.py`, `rivals_environment.sh` | 975db33a, c04cf75f | 2026-12-16 | 0 to 4 | public 1000 Genomes genotypes and MAGE expression | 55.8 h in 658 fits |  |
 | [factorised_posterior](results/factorised_posterior) | `evolved_traits.py`, `factorised.py` at d3ac9a76, `stretches.py` at d3ac9a76 | d3ac9a76, 6e4ae5e7 | 2026-12-17 |  | made up | the page says 2 to 4 minutes | d3ac9a76: the penalty weights were judged by another evidence, so compare these fits only with each other |
-| [first_stage](results/first_stage) | `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py`, `prior_study/convergence.py` | 706add37, 7ebc3d52, 2a82a05d and 9 more | 2026-12-16 | 0 to 7 | traits made up on public 1000 Genomes haplotypes | 9.47 h in 219 fits |  |
+| [first_stage](results/first_stage) | `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py`, `prior_study/convergence.py` at 7ebc3d52 | 706add37, 7ebc3d52, 2a82a05d and 9 more | 2026-12-16 | 0 to 7 | made-up traits on public 1000 Genomes haplotypes | 9.47 h in 219 fits |  |
 | [forty_cases](results/forty_cases) | `rare_disease.py`, `contest.py` | 6e763e4f, 1cc1fb89, 361636e6 and 11 more | 2026-12-17 | 0 to 9 | made up | 45.8 h in 272 fits |  |
 | [function_annotations](results/function_annotations) | `function_prior.py` | ee1f0360, f5243ea7, 0f792f8b and 2 more | 2026-12-16 | 0 to 31 |  |  | doesn't say what the data are; doesn't say how long it takes |
-| [function_expression](results/function_expression) |  | 44169056 | 2026-12-17 |  | public 1000 Genomes genotypes and MAGE expression |  | names no script; doesn't say how long it takes |
+| [function_expression](results/function_expression) | `bench_real/fetch_mage.py`, `function_expression.py` at 44169056 |  |  |  | public 1000 Genomes genotypes and MAGE expression |  | names no commit; doesn't say how long it takes |
 | [gene_columns](results/gene_columns) | `prior_study/gene_prediction.py` | ff92a7e3 | 2026-12-16 |  |  |  | has no command; no answer yet; doesn't say what the data are; doesn't say how long it takes |
 | [gene_sharing](results/gene_sharing) | `prior_study/gene_gain.py`, `prior_study/gene_prediction.py`, `prior_study/genes.py` | ff92a7e3, 03d2e24f, f79859e6 and 1 more | 2026-12-16 | 0 to 31 | made up | 64.5 h in 1152 fits | has no command; no answer yet |
-| [gene_sharing_expression](results/gene_sharing_expression) |  | 44169056 | 2026-12-17 |  | public 1000 Genomes genotypes and MAGE expression | the page says 22 minutes | names no script |
+| [gene_sharing_expression](results/gene_sharing_expression) | `bench_real/fetch_mage.py`, `breaking_variants.py` at 44169056 |  |  |  | public 1000 Genomes genotypes and MAGE expression | the page says 22 minutes | names no commit |
 | [gene_sharing_yes_no](results/gene_sharing_yes_no) |  | 59accff7 | 2026-12-16 | 0 to 15 | made up | 3.65 h in 192 fits | names no script |
 | [harmless](results/harmless) | `harmless.py` | 2ba1e8b8, ecf34d31 | 2026-12-17 | 0 to 9 |  | 18.1 h in 2276 fits | doesn't say what the data are |
 | [hunt](results/hunt) | `r_environment.sh`, `rivals_environment.sh`, `hunt.py` |  |  |  | made up |  | a plan, no numbers yet |
 | [independent_directions](results/independent_directions) | `independent_directions.py` at 7b9be1a0, `closed_weights.py` at fd89a071 | fd89a071, 7b9be1a0, 74997bf1 | 2026-12-17 |  | made up | 0.304 h in 26 fits |  |
 | [independent_pieces](results/independent_pieces) | `independent_pieces.py` at eb94b166 | eb94b166 | 2026-12-16 |  | traits made up on public 1000 Genomes haplotypes | the page says 15 minutes |  |
-| [interval_coverage](results/interval_coverage) | `prior_study/convergence.py`, `prior_study/arms.py` | c8f9eb78, 4f41fd8b, 975db33a | 2026-12-16 | 5 to 7 | traits made up on public 1000 Genomes haplotypes | 7.9 h in 108 fits |  |
+| [interval_coverage](results/interval_coverage) | `prior_study/convergence.py` at bf1e0094, `prior_study/arms.py` | c8f9eb78, 4f41fd8b, 975db33a | 2026-12-16 | 5 to 7 | made-up traits on public 1000 Genomes haplotypes | 3 h on 16 cores |  |
 | [law_from_statistics](results/law_from_statistics) | `law_test.py` | e1008612 |  |  | made up | 0.198 h in 8 fits | `law_from_statistics.py` is in no commit that the page names; git doesn't have e1008612 |
 | [ld_pieces](results/ld_pieces) | `ld_pieces.py` at cd9aaa30 | cd9aaa30 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes | the page says 2 minutes |  |
 | [learn_on_genotypes](results/learn_on_genotypes) | `averages/learn_law.py`, `averages/learn_on_genotypes.py`, `law_test.py`, `run_commit.py` | 17d09b91, fda3bdd7 | 2026-12-17 | 0 to 7 | made up | 1.2 h in 120 fits |  |
 | [learning_schedules](results/learning_schedules) | `law_test.py`, `averages/learn_law.py` | d74448e6 | 2026-12-17 |  | made up | 0.259 h in 30 fits | d74448e6: the penalty weights were judged by another evidence, so compare these fits only with each other |
 | [likelihood](results/likelihood) | `likelihood.py` |  |  |  |  |  | a plan, no numbers yet |
-| [look_beyond](results/look_beyond) | `look_beyond.py` at 472f826c | f7c632fd | 2026-12-17 | 100 to 159 |  | the page says half an hour | f7c632fd: a measured trait's learned law had too much variance where covariates explain a record; doesn't say what the data are |
+| [look_beyond](results/look_beyond) | `look_beyond.py` at 472f826c | f7c632fd | 2026-12-17 | 100 to 159 |  | the page says half an hour | f7c632fd: a measured trait's learned law had too much variance where covariates explain a record; f7c632fd: structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357; doesn't say what the data are |
 | [many_regions](results/many_regions) | `prior_study/many_regions.py` |  |  |  | made up |  | a plan, no numbers yet |
 | [many_traits](results/many_traits) | `many_traits.py` | d0df6722, 84a23460 | 2026-12-16 |  | made up |  | a plan, no numbers yet |
 | [medium_svs](results/medium_svs) | `prior_study/medium_svs.py` |  |  |  | traits made up on public 1000 Genomes haplotypes |  | a plan, no numbers yet |
@@ -71,18 +71,18 @@ the fits that stored theirs, each on the cores it had.
 | [place_weights](results/place_weights) |  | dac8df51 | 2026-12-17 |  |  |  | names no script; doesn't say what the data are; doesn't say how long it takes |
 | [place_weights_fits](results/place_weights_fits) | `correctness.py` | 21cb42d0, 0062cba5, 420cfaf3 and 2 more | 2026-12-17 | 0 to 19 | made up | 11.4 h in 1440 fits |  |
 | [posterior_draws](results/posterior_draws) | `posterior_draws.py` at cf3fdc0f, `posterior_steps.py` at d9308125 | d9308125, cf3fdc0f | 2026-12-17 | 1000 to 1011 |  | 4.43 h in 1008 fits | doesn't say what the data are |
-| [prior_ends](results/prior_ends) | `prior_study/strong_ld.py`, `prior_study/arms.py` | ee4955a6, 0387fa77 | 2026-12-16 | 0 to 1, 32 to 47 | traits made up on public 1000 Genomes haplotypes | 2.53 h in 44 fits |  |
+| [prior_ends](results/prior_ends) | `prior_study/strong_ld.py` at 0387fa77, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py` | ee4955a6, 0387fa77 | 2026-12-16 | 0 to 1, 32 to 47 | made-up traits, some on public 1000 Genomes haplotypes | 2 h on 8 cores |  |
 | [prior_loops](results/prior_loops) | `prior_study/arms.py` | 268bf873, 8d4c36ac, e02d5109 | 2026-12-16 | 0 to 2 | traits made up on public 1000 Genomes haplotypes | 138 h in 102 fits |  |
-| [prior_one_start](results/prior_one_start) | `correctness.py`, `prior_study/unlinked.py`, `weak_yes_no_seeds.py` at 15d1d87c | 396cccdb, 156b8488, 1bb5c991 and 1 more | 2026-12-17 | 0 to 7, 500 to 529 | traits made up on public 1000 Genomes haplotypes | 0.846 h in 1144 fits | 396cccdb, 156b8488: the penalty weights were judged by another evidence, so compare these fits only with each other |
+| [prior_one_start](results/prior_one_start) | `correctness.py`, `prior_study/unlinked.py` at 1d86522e, `weak_yes_no_seeds.py` at experiment/prior_one_start/15d1d87c | 396cccdb, 156b8488, 1bb5c991 and 1 more | 2026-12-17 | 0 to 7, 500 to 529 | made up | 0.3 h on 16 cores | 396cccdb, 156b8488: the penalty weights were judged by another evidence, so compare these fits only with each other; 396cccdb, 156b8488: structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357 |
 | [prior_parts](results/prior_parts) | `sweeps_after_fit/ladder.py` at 77ccc7f5 | 3a8b2712 | 2026-12-16 | 0 to 4 |  | 3.3 h in 30 fits | doesn't say what the data are |
 | [prior_range](results/prior_range) | `prior_range/count_scan.py` at c3c67b92 | 57d7bfb4, ff8ccc4d | 2026-12-16 | 0 | traits made up on public 1000 Genomes haplotypes | 1.72 h in 14 fits |  |
 | [prior_release](results/prior_release) |  | b1eb88a0 | 2026-12-16 |  | traits made up on public 1000 Genomes haplotypes | 1.09 h in 1291 fits | names no script |
-| [prior_slope](results/prior_slope) | `prior_study/strong_ld.py`, `prior_study/arms.py` | 89febc33, 8ceae7f1, 67fa5611 and 1 more | 2026-12-16 | 0 to 6, 8 to 19, 21 to 29, 31 to 47 | traits made up on public 1000 Genomes haplotypes | 39.8 h in 350 fits |  |
-| [prior_starts](results/prior_starts) | `prior_study/strong_ld.py` | a4c61bcf, e6a85863, 85f23eea | 2026-12-16 | 9 to 10, 13, 15 | traits made up on public 1000 Genomes haplotypes | 0.371 h in 16 fits |  |
+| [prior_slope](results/prior_slope) | `prior_study/strong_ld.py` at 82609d56, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py` | 89febc33, 8ceae7f1, 67fa5611 and 1 more | 2026-12-16 | 0 to 6, 8 to 19, 21 to 29, 31 to 47 | made up, in part on public 1000 Genomes haplotypes | 39.8 h in 350 fits |  |
+| [prior_starts](results/prior_starts) | `prior_study/strong_ld.py` at 385ee0d4 | a4c61bcf, e6a85863, 85f23eea | 2026-12-16 | 9 to 10, 13, 15 | made up | 0.25 h on 8 cores |  |
 | [prior_sv_class](results/prior_sv_class) |  |  |  |  |  |  | a plan, no numbers yet |
 | [prior_sweeps](results/prior_sweeps) | `prior_study/cohort.py`, `prior_study/traits.py`, `sweeps_after_fit/after_fit.py` at 77ccc7f5, `sweeps_after_fit/ladder.py` at 77ccc7f5, `sweeps_after_fit/dense_fit.py` at 930eabbb | 930eabbb, 3a8b2712 | 2026-12-16 | 0 to 4, 9 to 11, 13 to 15 | traits made up on public 1000 Genomes haplotypes | 15 h in 810 fits |  |
-| [prior_unlinked](results/prior_unlinked) | `prior_study/unlinked.py` | 627546ed, ed5f4199 | 2026-12-16 | 500 to 515 | traits made up on public 1000 Genomes haplotypes | 1.67 h in 576 fits |  |
-| [prior_untried](results/prior_untried) | `prior_study/strong_ld.py` | 02bc3f1e, 4333d6f7, 627546ed and 1 more | 2026-12-16 | 8 to 11, 13 to 15, 32 to 47 | traits made up on public 1000 Genomes haplotypes | 2.64 h in 147 fits |  |
+| [prior_unlinked](results/prior_unlinked) | `prior_study/unlinked.py` at 2b3c20bd | 627546ed, ed5f4199 | 2026-12-16 | 500 to 515 | made up | 0.25 h on 15 cores |  |
+| [prior_untried](results/prior_untried) | `prior_study/strong_ld.py` at ef53ecac | 02bc3f1e, 4333d6f7, 627546ed and 1 more | 2026-12-16 | 8 to 11, 13 to 15, 32 to 47 | made up | 2 h on 16 cores |  |
 | [published_law](results/published_law) | `averages/yes_no.py`, `prior_study/known_law.py`, `law_test.py` | ddc6839d | 2026-12-17 | 0 to 3 | traits made up on public 1000 Genomes haplotypes |  | doesn't say how long it takes |
 | [quiet_pieces](results/quiet_pieces) | `quiet_ceiling.py` at 602fb0c7, `quiet_pieces.py` at 602fb0c7 | a6b97a43, 602fb0c7, f614e62c and 1 more | 2026-12-16 |  | made up | the page says 11 minutes |  |
 | [read_widths](results/read_widths) | `read_widths.py` at 5961fcb5 | 5961fcb5 | 2026-12-16 |  | made up | 0.165 h in 150 fits |  |
@@ -101,13 +101,13 @@ the fits that stored theirs, each on the cores it had.
 | [sv_gain](results/sv_gain) | `prior_study/sv_gain.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py`, `prior_study/tagging.py` | 13864218 | 2026-12-16 | 0 to 17 | traits made up on public 1000 Genomes haplotypes | 113 h in 1008 fits |  |
 | [sv_gain_all_records](results/sv_gain_all_records) |  | cd0941b2, a941fb4e, c38a9884 and 1 more | 2026-12-16 | 200 to 215 |  | 146 h in 1536 fits | names no script; doesn't say what the data are |
 | [sv_grid](results/sv_grid) | `sv_grid_theory.py` at 44169056 | c22111b7 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes | 46 h in 116 fits |  |
-| [sv_pays](results/sv_pays) | `prior_study/altered.py` | a6be28f8, c03e1396, b69653a6 and 1 more | 2026-12-16 | 0 to 17 | traits made up on public 1000 Genomes haplotypes | 60.4 h in 2010 fits | has no command |
+| [sv_pays](results/sv_pays) | `prior_study/altered.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 125a8730, `sv_pays.py` at 125a8730, `prior_study/arms.py` | a6be28f8, c03e1396, b69653a6 and 1 more | 2026-12-16 | 0 to 17 | made-up traits on public 1000 Genomes haplotypes | 21 h on 8 cores |  |
 | [sv_tagging](results/sv_tagging) |  |  |  |  | traits made up on public 1000 Genomes haplotypes |  | a plan, no numbers yet |
-| [theory](results/theory) | `theory_score.py` at 44169056 | 52db1e10, 8330be9f, 008bbbd0 and 3 more | 2026-12-16 | 0 to 13, 200 to 215 | traits made up on public 1000 Genomes haplotypes | the page says 19 minutes | has no command |
+| [theory](results/theory) | `theory_score.py` at 44169056, `sv_study_prediction.py` at experiment/theory, `prior_study/cohort.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 44169056 | 52db1e10, 8330be9f, 008bbbd0 and 3 more | 2026-12-16 | 0 to 13, 200 to 215 | made-up traits on public 1000 Genomes haplotypes | 3 h on 16 cores |  |
 | [time_law](results/time_law) | `time_law.py` at 2831ead6, `factor_spread.py` at b833ed38 | b833ed38, 9a2e9299, 8eabc60f and 3 more | 2026-12-16 | 0 to 2 | made up | 4.66 h in 928 fits |  |
 | [trial_budget](results/trial_budget) | `rare_disease.py`, `contest.py` | 1b18cd89, caf32d97 | 2026-12-17 | 0 to 9 | made up | 3.53 h in 22 fits |  |
 | [variant_effects](results/variant_effects) | `drivers.py`, `variant_effects.py`, `panel_people.py`, `evolve.py`, `evolved_traits.py`, `sv_links.py` at 6e511b4a | d74448e6, b2fd9e43, 6e511b4a | 2026-12-17 |  | made up | the page says 4 minutes |  |
-| [weak_signal](results/weak_signal) | `prior_study/convergence.py` | bf1e0094 | 2026-12-16 | 0 to 4 | traits made up on public 1000 Genomes haplotypes | 31.3 h in 54 fits |  |
+| [weak_signal](results/weak_signal) | `prior_study/convergence.py` at bf1e0094 | bf1e0094 | 2026-12-16 | 0 to 4 | made-up traits on public 1000 Genomes haplotypes | the page says 3 to 83 minutes |  |
 | [weight_functions](results/weight_functions) | `many_traits.py`, `weight_functions.py` at 6d8c265a | 2f1c674c, 6d8c265a | 2026-12-16 |  | made up |  | doesn't say how long it takes |
 | [wide_blocks](results/wide_blocks) | `wide_blocks.py` at e7f6aada | e7f6aada | 2026-12-16 |  | made up | 9.63 h in 414 fits |  |
 | [window_rounds](results/window_rounds) | `speed.py` | aa711fe8, d6df38c4, d2d6d0a8 and 9 more | 2026-12-17 | 1 | made up | 14.5 h in 12 fits |  |
@@ -137,13 +137,13 @@ One row for each section with measured numbers: the results it links to, and how
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What we had expected, wrongly | 2 | no source: “- On yes/no traits the prior would lose by …”; no source: “- SVs guessed from their neighbours would bring less …” |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | The rule | 2 | sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | What was simulated | 2 | sv_gain |
-| [docs/when_svs_help.md](../docs/when_svs_help.md) | Results | 8 | sv_pays: 1 open; sv_gain |
+| [docs/when_svs_help.md](../docs/when_svs_help.md) | Results | 8 | sv_pays; sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | How well SNPs predict SVs in real people | 2 | sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | What this can't show | 1 | sv_gain |
 | [docs/model.md](../docs/model.md) | A yes/no trait's prior by empirical Bayes | 1 | no source: “The learned variance is no estimate of heritability. The …” |
 | [docs/formats.md](../docs/formats.md) | What each variant does: `sv-pgs annotate` | 2 | no source: “writes annotations into a store, from which the prior …”; no source: “--- --- gene_change what happens to a gene, the …” |
 | [docs/formats.md](../docs/formats.md) | What a model says about types of variants: `sv-pgs effects` | 3 | evolved_traits: 2 open |
-| [docs/formats.md](../docs/formats.md) | The scores | 2 | correctness: 4 open |
+| [docs/formats.md](../docs/formats.md) | The scores | 3 | correctness: 5 open |
 | [docs/biobank.md](../docs/biobank.md) | Choices | 1 | likelihood: 1 open |
 | [benchmarks/README.md](../benchmarks/README.md) | Benchmarks | 1 | no source: “Question Where Data --- --- --- Is a version …” |
 | [benchmarks/CONTEST.md](../benchmarks/CONTEST.md) | Methods | 1 | no source: “Name Method Reads Lowest allele frequency --- --- --- …” |

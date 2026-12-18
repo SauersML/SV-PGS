@@ -22,7 +22,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import beyond, score_beyond
 
 KINDS = ("measured", "published", "sparse", "dense")
 DRAWS = 8

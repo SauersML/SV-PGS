@@ -26,7 +26,7 @@ from sv_pgs.tables import People, missing_by_name, read_table, write_table
 
 MODEL, LOG, PEOPLE, SCORES, ACCURACY, TYPES, SUMMARY = "model", "log.txt", "people.tsv", "held_out_scores.tsv", "accuracy.tsv", "variant_types.tsv", "summary.txt"
 TRAINING, HELD_OUT = "training", "held out"
-SCORE_COLUMNS = ("id", "trait", "score", "score_sd", "prediction", "observed", "used_as")
+SCORE_COLUMNS = ("id", "trait", "score", "score_low", "score_high", "prediction", "observed", "used_as")
 ACCURACY_COLUMNS = ("trait", "kind", "people", "cases", "from", "measure", "value", "low", "high", "note")
 PAGE = "https://github.com/SauersML/SV-PGS/blob/main/docs/files.md"
 REPORT_PEOPLE = 5_000
@@ -85,11 +85,11 @@ def _scored(
     rows: list[tuple[object, ...]] = []
     measured: list[tuple[object, ...]] = []
     for index, (trait, kind) in enumerate(zip(model.model_names, model.trait_types)):
-        score, spread = found.genetic.means[:, index], np.sqrt(found.genetic.variances[:, index])
+        score, (low, high) = found.genetic.means[:, index], found.genetic_range[:, :, index]
         prediction = np.where(whole, found.predictive_mean[:, index], np.nan)
         known = observed.get(trait, np.full(len(people.names), np.nan))[chosen]
         roles = [used_as.get(trait, [])[place] if trait in used_as else "new" for place in chosen.tolist()]
-        rows += zip([people.names[place] for place in chosen.tolist()], [trait] * chosen.size, score, spread, prediction, known, roles)
+        rows += zip([people.names[place] for place in chosen.tolist()], [trait] * chosen.size, score, low, high, prediction, known, roles)
         counted = np.isfinite(known) & whole & (np.array(roles, dtype=object) != TRAINING)
         if counted.any():
             measured += accuracy(trait, kind, known[counted], score[counted], found.linear_predictor[counted, index])
@@ -275,9 +275,9 @@ def _doubts(model: FittedModel, failed: dict[str, str]) -> list[str]:
         if trait in failed:
             continue
         if not settled:
-            lines.append(f"{trait}: the fit did not settle ({LOG} says what was left). Go by the accuracy in people who weren't in the fit; what the score's spread and the types of variants say is less sure.")
+            lines.append(f"{trait}: the fit did not settle ({LOG} says what was left). Go by the accuracy in people who weren't in the fit; what the score's range and the types of variants say is less sure.")
         if kind == TraitType.BINARY:
-            lines.append(f"{trait}: score_sd is usually too small for a yes/no trait.")
+            lines.append(f"{trait}: the range from score_low to score_high is usually too narrow for a yes/no trait.")
     return [*lines, ""] if lines else []
 
 

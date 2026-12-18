@@ -24,8 +24,8 @@ from sv_pgs.finished import discard
 from sv_pgs.fit_model import write_model
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, failures
-from sv_pgs.product_statistics import compute_product_statistics
-from sv_pgs.training_codes import TrainingCodes
+from sv_pgs.shared_codes import TrainingCodes
+from sv_pgs.store_block_source import compute_product_statistics
 from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget
 from tests.stores import trait_request, trait_store, write_store

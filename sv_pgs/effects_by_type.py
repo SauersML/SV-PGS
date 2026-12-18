@@ -2,7 +2,7 @@
 of small variants, how few variants hold most of it, and how effects change with frequency and length.
 
 Every quantity is a function of the effects, worked out in each draw of all effects from the fit's posterior law
-(``draw_laws``); ``Finding`` holds its estimate and the draws' 5% and 95% points. No estimate comes from the learned prior: its
+(``draw_laws``); ``Finding`` holds its estimate and its range (``draw_laws.range_of``). No estimate comes from the learned prior: its
 variance is no estimate of heritability (docs/model.md). It only says how much the trait taught it (``taught``). ``benchmarks/results/variant_effects`` has the definitions and says
 how far the intervals can be trusted; until they can, all of this is experimental.
 
@@ -26,7 +26,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, StoreRowReader, record_lengths
-from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, tile_rows
+from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, range_of, tile_rows
 from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import each
@@ -37,8 +37,6 @@ SMALL = (SNV, SHORT_INDEL)
 """The types every other one is compared with."""
 ALL, ALL_STRUCTURAL, ALL_SMALL = "all", "all_structural", "small"
 """Every record; and every one of 50 bp or more outside repeats with every copy number."""
-LEVEL = 0.9
-"""The level of every interval."""
 PARTNERS = 20
 """The small variants each other one is compared with: the nearest in its bin of frequency."""
 FREQUENCY_EDGES = (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
@@ -273,7 +271,7 @@ def quantities(tally: Tally, covariance: F64Array, size: float = 1.0) -> dict[tu
 
 @dataclass(frozen=True)
 class Finding:
-    """One quantity of one group: its estimate from the draws, the ends of its interval at LEVEL, and what that says."""
+    """One quantity of one group: its estimate from the draws, the ends of its range (``draw_laws.range_of``), and what that says."""
 
     estimate: float
     low: float
@@ -319,9 +317,8 @@ def finding(quantity: str, draws: F64Array) -> Finding:
     """The quantity's estimate (``ADDED_UP``) and interval over its ``draws``; NaN where a draw has no value."""
     if not np.all(np.isfinite(draws)):
         return Finding(np.nan, np.nan, np.nan, "")
-    low, middle, high = np.quantile(draws, [(1.0 - LEVEL) / 2.0, 0.5, (1.0 + LEVEL) / 2.0], method="weibull")
-    estimate = draws.mean() if quantity in ADDED_UP else middle
-    return Finding(float(estimate), float(low), float(high), verdict(quantity, float(low), float(high)))
+    low, high = range_of(draws).tolist()
+    return Finding(float(draws.mean() if quantity in ADDED_UP else np.median(draws)), low, high, verdict(quantity, low, high))
 
 
 def drawn(
@@ -366,7 +363,9 @@ STARTS = {
 }
 """What is said beside a quantity that the learned prior shapes where the data are weak. The draws of the effects come from that prior."""
 LEARNED = {"slope_with_frequency": "frequency", "slope_with_length": "SV length", "ratio_to_small": "SV"}
-"""The column of a learned law (``annotation_design.LawColumns``) that stands for each of these quantities. All types of SVs share theirs, and repeats have none for their ratio."""
+"""The column of a learned law (``annotation_design.LawColumns``) that stands for each of these quantities. All types of SVs share theirs. A ratio's column compares with single bases alone, the ratio itself
+with short indels too."""
+OF_REPEATS = LEARNED | {"ratio_to_small": "repeat"}
 TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
 
 
@@ -376,13 +375,13 @@ def undetermined(ratio: Finding) -> bool:
 
 
 def taught(law: object) -> dict[str, tuple[float, float]]:
-    """What a trait taught the ``law`` about each quantity of LEARNED: how wide the 95% interval of its column's factor still is, over all starts together, in units of its width under the prior alone; and
+    """What a trait taught the ``law`` about each of its columns: how wide the 95% interval of the column's factor still is, over all starts together, in units of its width under the prior alone; and
     the column's chance to matter, the mean over the starts. Nothing for a law that wasn't learned from samples."""
     if not isinstance(law, SavedLaw) or not law.starts.size:
         return {}
-    at = [law.columns.tolist().index(column) for column in LEARNED.values()]
-    after, before = law.factors[:, at, 2].max(axis=0) - law.factors[:, at, 1].min(axis=0), law.prior[at, 2] - law.prior[at, 1]
-    return dict(zip(LEARNED, zip((after / before).tolist(), law.matters[:, at].mean(axis=0).tolist())))
+    after, before = law.factors[:, :, 2].max(axis=0) - law.factors[:, :, 1].min(axis=0), law.prior[:, 2] - law.prior[:, 1]
+    told = zip(law.columns.tolist(), zip((after / before).tolist(), law.matters.mean(axis=0).tolist()))
+    return dict(reversed(list(told)))  # an annotation can have the name of a column before it, which then counts
 
 
 def effect_report(
@@ -432,6 +431,6 @@ def effect_report(
             open_ratio = quantity == "ratio_to_small" and undetermined(found)
             notes = [UNDETERMINED] if open_ratio else [STARTS[quantity]] if quantity in STARTS else []
             notes += [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled[place])
-            left, matters = (np.nan, np.nan) if (group, quantity) == (REPEAT, "ratio_to_small") else told.get(quantity, (np.nan, np.nan))
+            left, matters = told.get((OF_REPEATS if group == REPEAT else LEARNED).get(quantity, ""), (np.nan, np.nan))
             lines.append((name, STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, f"{left:.2g}", f"{matters:.2g}", "; ".join(notes)))
     return lines

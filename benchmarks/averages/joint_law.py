@@ -36,7 +36,7 @@ from scipy.stats import t as student
 
 from benchmarks.averages.learn_law import Products, columns_of, each, spread_of, swept
 from benchmarks.averages.same_people import noiseless
-from benchmarks.compare_commits import score_beyond
+from benchmarks.judge import score_beyond
 from benchmarks.law_test import Trait, commit
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.compiled import compiled

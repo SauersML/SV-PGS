@@ -26,13 +26,13 @@ import numba
 import numpy as np
 
 from sv_pgs.compiled import compiled
+from sv_pgs.covariates import Adjusted
 from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.host_kernels import _exponentials, launch
 from sv_pgs.fit_journal import midway
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _QUANTITIES, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
 from sv_pgs.progress import timing
-from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.shared_crosses import all_or_nothing
 from sv_pgs.shared_rows import SharedRows
 from sv_pgs.yes_no_terms import (

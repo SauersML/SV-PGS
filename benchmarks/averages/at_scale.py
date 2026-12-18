@@ -24,7 +24,7 @@ import numpy as np
 
 from benchmarks import prior_regions
 from benchmarks.averages.same_people import noiseless, r2_of
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from sv_pgs import effect_law, law_learning, learned_fit, piece_chains, posterior_chains, stage2_wiring
 from sv_pgs.full_data_fit import FullDataFit, moment_starts

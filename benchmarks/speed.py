@@ -26,7 +26,9 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks import profile_log, simulate
-from benchmarks.compare_commits import REPOSITORY, RUNNER, Commit, Unfinished, beyond, score_beyond, trait_of
+from benchmarks.compare_commits import REPOSITORY, RUNNER, Commit, Unfinished, trait_of
+from benchmarks.judge import beyond, score_beyond
+from benchmarks.machine import processor
 from benchmarks.summarize import read_table, table_text
 
 CAP = 8192
@@ -124,12 +126,11 @@ def fit(name: str, work: Path, people: int | None, commit_name: str, minutes: fl
     accepted = not note and json.loads((folder / "model" / "model.json").read_text())["acceptance"]["accepted"]
     on_main = subprocess.run(["git", "-C", str(REPOSITORY), "merge-base", "--is-ancestor", commit.sha, "origin/main"]).returncode == 0
     python = subprocess.run([commit.python, "-c", "import platform; print(platform.python_version())"], check=True, capture_output=True, text=True).stdout.strip()
-    processor = re.search(r"^model name\s*:\s*(.*)$", Path("/proc/cpuinfo").read_text(), re.MULTILINE)
     parts = timed((folder / "whole.log").read_text())
     cores = len(os.sched_getaffinity(0))
     return {
         "cohort": name, "seed": str(SEED), "people": str(people), "records": str(size["records"]), "traits": str(len(names)), "causal": str(size["causal"]), "cases": "" if cases is None else str(cases), "method": "SV-PGS", "commit": commit.name, "on_main": "yes" if on_main else "no",
-        "python": python, "processor": processor[1] if processor else "", "card": "", "cores": str(cores), "threads": os.environ["NUMBA_NUM_THREADS"],
+        "python": python, "processor": processor(), "card": "", "cores": str(cores), "threads": os.environ["NUMBA_NUM_THREADS"],
         "orders": str(64 if orders is None else orders), "cap": str(cap), **parts, "converged": "yes" if accepted else "no", "note": note,
         **({"core_hours_per_trait": "", "r2": "", "r2_genetic": ""} if note else {
             "core_hours_per_trait": f"{cores * int(parts['seconds_whole']) / 3600 / len(names):.2f}", **held_out(source, names, folder / "scores.npz"),

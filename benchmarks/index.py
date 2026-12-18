@@ -12,8 +12,9 @@ from __future__ import annotations
 import csv
 import re
 import subprocess
+import tomllib
 from collections import defaultdict
-from collections.abc import Iterable, Iterator, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from pathlib import Path
 from typing import NamedTuple
 
@@ -42,6 +43,7 @@ FAULTS = (
     Fault("5ab2e913", "20647f7d", "a law learned outside the package took its scale from everybody, not from the people of the fit", "learn_law|learn_on_genotypes|law_by_size"),
     Fault("e2464d1d", "190c860a", "the yes/no sampler went on past the end of an effect's likelihood", r"averages[./]yes_no|yes/no.*sampl|sampl.*yes/no"),
     Fault("d5dec3e5", "86eab340", "the penalty weights were judged by another evidence, so compare these fits only with each other", "penalty weight|evidence"),
+    Fault("2c1194be", "9657e357", "structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357", r"(?:correctness|rare_disease|harmless)\.py|one of \[`correctness`\]"),
 )
 SAMPLED = "d0c49a9b"
 """From this commit on, 17 December 2026, a measured trait's effects are sampled. A fit from before it says nothing about how the package does now."""
@@ -82,6 +84,8 @@ class History:
         self.sampled = self.since(SAMPLED)
 
     def full(self, commit: str) -> str | None:
+        if "/" in commit:  # a tag
+            return subprocess.run(["git", "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"], cwd=REPOSITORY, capture_output=True, text=True).stdout.strip() or None
         return next((known for known in self.day if known.startswith(commit)), None)
 
     def since(self, commit: str) -> set[str]:
@@ -134,28 +138,28 @@ def spread(values: Iterable[str]) -> str:
     return ", ".join(parts) if len(parts) <= 4 else f"{len(numbers)} from {numbers[0]} to {numbers[-1]}"
 
 
-def scripts_of(name: str, page: str, history: History) -> tuple[list[str], list[str]]:
-    """The scripts a result names, or that name it, each with where it is; and what is missing."""
-    named = dict.fromkeys(next(filter(None, found)) for found in MODULE.findall(page))
+def scripts_of(name: str, page: str, steps: Sequence[Mapping[str, str]], history: History) -> tuple[list[str], list[str]]:
+    """The scripts that a result's recipe or page names, or that name it, each with where it is; and what is missing."""
+    named = dict.fromkeys(next(filter(None, found)) for found in MODULE.findall("\n".join([page, *(step["run"] for step in steps)])))
     files = list(dict.fromkeys(module if "/" in module else module.replace(".", "/") + ".py" for module in named))
     if not files:
         files = [path for path in sorted(history.files) if path.startswith("benchmarks/") and path.endswith(".py") and path != "benchmarks/index.py"
                  and re.search(rf"results/{name}\b", (REPOSITORY / path).read_text(encoding="utf-8"))]
     helpers = {"benchmarks/summarize.py", "benchmarks/simulate.py", "benchmarks/fetch.py"}
     files = [file for file in files if file not in helpers] or files
-    commits = list(dict.fromkeys(COMMIT.findall(page)))
+    commits = list(dict.fromkeys([*COMMIT.findall(page), *(step["commit"] for step in steps if "commit" in step)]))
     shown, problems = [], []
     for file in files:
         short = file.removeprefix("benchmarks/")
         if file in history.files:
             shown.append(f"`{short}`")
         elif holder := next((commit for commit in commits if history.holds(commit, file)), None):
-            shown.append(f"`{short}` at {holder[:8]}")
+            shown.append(f"`{short}` at {holder if '/' in holder else holder[:8]}")
         else:
             problems.append(f"`{short}` is in no commit that the page names")
     if not files:
         problems.append("names no script")
-    elif not any("python" in block for block in SEVERAL_LINES.findall(page)) and "**Again" not in page:
+    elif not steps and not any("python" in block for block in SEVERAL_LINES.findall(page)) and "**Again" not in page:
         problems.append("has no command")
     return shown, problems
 
@@ -163,7 +167,8 @@ def scripts_of(name: str, page: str, history: History) -> tuple[list[str], list[
 def read_result(folder: Path, history: History) -> Result:
     page = VERSION.sub("", (folder / "README.md").read_text(encoding="utf-8"))
     rows = list(rows_of(folder))
-    scripts, problems = scripts_of(folder.name, page, history)
+    recipe = tomllib.loads((folder / "run.toml").read_text(encoding="utf-8")) if (folder / "run.toml").exists() else {}
+    scripts, problems = scripts_of(folder.name, page, recipe.get("step", ()), history)
     fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if COMMIT.fullmatch(word)}
     known = {commit: history.full(commit) for commit in fitted or {word[:8] for word in COMMIT.findall(page)}}
     age = {commit: number for number, commit in enumerate(history.day)}
@@ -179,12 +184,14 @@ def read_result(folder: Path, history: History) -> Result:
     if not answered:
         problems.append("no answer yet")
     text = page.lower()
-    data = next((kind for word, kind in DATA if word.lower() in text), "")
+    data = recipe.get("data") or next((kind for word, kind in DATA if word.lower() in text), "")
     if not data:
         problems.append("doesn't say what the data are")
     seconds = [float(row["seconds"]) for row in rows if re.fullmatch(r"[\d.]+", row.get("seconds") or "")]
     said = TIME.findall(page[max(page.rfind("\n## "), 0):])
     time = f"{sum(seconds) / 3600:.3g} h in {len(seconds)} fits" if seconds else f"the page says {said[0]}" if said else ""
+    if "hours" in recipe:
+        time = f"{recipe['hours']:g} h on {recipe['cores']} cores"
     if not time:
         problems.append("doesn't say how long it takes")
     if not answered and not fitted:  # what a plan lacks isn't missing yet, and the versions it names have no numbers in it

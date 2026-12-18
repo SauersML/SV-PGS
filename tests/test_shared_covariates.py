@@ -1,9 +1,9 @@
-"""The covariates of models that are fitted side by side (``sv_pgs.shared_covariates``)."""
+"""The covariates of models that are fitted side by side (``covariates.shared_covariates``)."""
 from __future__ import annotations
 
 import numpy as np
 
-from sv_pgs.shared_covariates import Adjusted, shared_covariates
+from sv_pgs.covariates import Adjusted, shared_covariates
 
 
 def _three_traits() -> tuple[np.ndarray, np.ndarray, np.ndarray]:

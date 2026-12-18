@@ -20,15 +20,16 @@ import numpy as np
 from sv_pgs.band_solve import RANK
 from sv_pgs.dosage_store import VariantTable
 from sv_pgs.effect_law import SPREAD
-from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, state_bytes, turn_bytes
+from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.piece_chains import chains_bytes, explained_bytes, widest_set
 from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
 from sv_pgs.posterior_chains import sampling_save_bytes, summing_bytes
-from sv_pgs.product_statistics import BLOCK_RECORDS
 from sv_pgs.progress import GB
 from sv_pgs.shared_rows import sums_bytes
+from sv_pgs.store_block_source import BLOCK_RECORDS
+from sv_pgs.trait_data import trait_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
@@ -136,7 +137,7 @@ def coming_bytes(size: FitSize) -> int:
 
 
 def held_genotypes_bytes(size: FitSize) -> int:
-    """What a fit asks the ledger for to have its genotypes (``training_codes``)."""
+    """What a fit asks the ledger for to have its genotypes (``TrainingCodes``)."""
     return size.places + (size.genotypes if size.on_memory else 0)
 
 
@@ -207,8 +208,8 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     sampled = chains_bytes(learning.sampling, records, people, nodes) + laws_bytes(starts, records, learning=False) + beside
     # While a piece is drawn each trait can have a table of its own people's correlations.
     drawn = np.dtype(np.int16).itemsize * min(PIECE, records) ** 2 if size.tables else 0
-    # No prior is searched, so a model is its state alone. Each fit has a thread of its own, which works by pieces as the others do.
-    traits = learning.traits * (state_bytes(people, records, 0) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
+    # Each fit has a thread of its own, which works by pieces as the others do.
+    traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(own) + explained_bytes(records, size.covariates))

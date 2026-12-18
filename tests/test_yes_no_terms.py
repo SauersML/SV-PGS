@@ -8,10 +8,10 @@ from scipy.special import expit
 from sv_pgs import host_kernels, yes_no_terms
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
+from sv_pgs.covariates import Adjusted
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Pieces, entering
-from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
 from tests.test_piece_chains import read
 from tests.test_piece_sweeps import Source

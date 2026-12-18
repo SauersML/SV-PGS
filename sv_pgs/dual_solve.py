@@ -42,10 +42,9 @@ import numpy as np
 
 from sv_pgs import host_kernels
 from sv_pgs._typing import F64Array
-from sv_pgs.column_space import column_space
+from sv_pgs.covariates import Adjusted, column_space
 from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.shared_codes import HeldRecords
-from sv_pgs.shared_covariates import Adjusted
 
 _SAMPLE_ARRAYS = ("training", "targets", "sample weights")
 """``DualGaussian``'s samples x models arrays for its lifetime."""
@@ -601,7 +600,7 @@ class DualGaussian:
     A model is a quantitative trait on a training set: `training` (n, M) is 1 on its training rows, `targets` is
     (n, M) (a target off its model's rows is never read, so it may be missing: NaN, as in cohort.Cohort.targets), and
     the covariates are profiled out in its metric W = training / sigma^2. They are (n, k), or a model's own among those of others that
-    are fitted beside it (``shared_covariates.Adjusted``).
+    are fitted beside it (``covariates.Adjusted``).
 
     ``sample_weights`` (n, M), zero off the training rows, are the likelihood's weights per unit noise, so that
     W = sample_weights / sigma^2: the training mask itself (the default) for a quantitative model, and a binary model's

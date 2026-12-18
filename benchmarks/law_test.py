@@ -64,8 +64,8 @@ import numpy as np
 from scipy.stats import norm
 
 from benchmarks import simulate
-from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.gibbs import SWAP_CORRELATION, _sweeps, _tables
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.simulate import CODES_PER_ALLELE
 
 SEED = 20261217

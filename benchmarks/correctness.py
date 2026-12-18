@@ -44,6 +44,7 @@ from scipy.special import expit, ndtri
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmarks import profile_log  # noqa: E402
+from benchmarks.machine import processor  # noqa: E402
 from benchmarks.summarize import FITS, PREDICTED, mean_error, read_table, table_text  # noqa: E402
 
 SEED = 20261216
@@ -397,8 +398,7 @@ def fits(out: Path, methods: dict[str, str], settings: list[Setting], draws: ran
             lanes.put(mine)
 
         list(pool.map(few, itertools.product(range(draws.start, draws.stop, 5), settings)))
-    processor = next((line.split(":")[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("model name")), "")
-    same = {"trained": "all", "people": TRAINED, "records": RECORDS, "variants": "all", "scored": "all", "cores": share, "tool": "SV-PGS", "python": platform.python_version(), "processor": processor}
+    same = {"trained": "all", "people": TRAINED, "records": RECORDS, "variants": "all", "scored": "all", "cores": share, "tool": "SV-PGS", "python": platform.python_version(), "processor": processor()}
     rows = [same | json.loads(line) for path in sorted((out / "rows").glob("*.jsonl")) for line in path.read_text().splitlines()]
     rows.sort(key=lambda row: (list(SETTINGS).index(row["scenario"]), row["seed"], row["method"]))
     for row in rows:

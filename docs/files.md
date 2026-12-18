@@ -68,14 +68,13 @@ A line for each person and trait.
 |---|---|
 | `id`, `trait` | |
 | `score` | the genetic score, against the average of the people in the fit: in the trait's own unit, or in log odds for a yes/no trait |
-| `score_sd` | how unsure the score is, as a standard deviation. **Usually too small**, the more so for yes/no traits: see below |
+| `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. **Usually too narrow**, the more so for yes/no traits: see below |
 | `prediction` | what score and covariates say together: the trait, or the chance to have it. `NA` for who lacks a covariate |
 | `observed` | the trait as the table of people has it |
 | `used_as` | `training`, `held out`, or `new` for people whom the fit didn't know |
 
-`score_sd` isn't repaired yet. In simulated traits of 1,000 people and 600 variants the score plus or minus 1.64 standard deviations held the
-true genetic value of 80 to 89% of the people for measured traits and of 66 to 78% for yes/no traits, not of 90%
-([the runs](../benchmarks/results/correctness/README.md)).
+**The range isn't repaired yet.** In simulated traits of 1,000 people and 600 variants it held the true genetic value of about 80 to 90% of the people for measured traits and of
+66 to 78% for yes/no traits, where it should be 90% ([the runs](../benchmarks/results/correctness/README.md)).
 
 The chance in `prediction` is that of people like those in the table. Where cases were collected on purpose, it is higher than in the
 population.
@@ -111,7 +110,7 @@ trait in which the fit found no genetic variance it can measure gets a single ro
 size: they need its share in the population, which the people in the table don't tell where cases were collected on purpose.
 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published
-slope with frequency of -0.5, flatter below a frequency of about 0.6%, and from no difference between structural and small variants or between short and
+slope with frequency of -0.5, flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and
 long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
 say so. For a measured trait two columns tell how much it learned about the ratio and the slopes:
 
@@ -119,8 +118,8 @@ say so. For a measured trait two columns tell how much it learned about the rati
 - `chance_it_matters`: the chance that the law needs this number at all. Before the data it is 0.5.
 
 Near 1 and 0.5 the trait said nothing about it. A small width alone is no finding: together with a small chance it says that the number stayed close to
-where it started. The number for the ratio is one for all types of SVs together, and so is that for the length. `NA` stands where the law has no
-such number: for the ratio of repeats, and for yes/no traits.
+where it started. The number for the ratio is one for all types of SVs together and another for repeats, each against SNVs alone, while the ratio itself counts
+short indels among the small variants. That for the length is one for all SVs. `NA` stands where the law has no such number: for yes/no traits.
 
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved
 ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the variants' own variances added up to 70% of the truth for single letters,

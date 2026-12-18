@@ -21,6 +21,7 @@ from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.code_arrays import open_column, write_column
 from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, sites_md5
+from sv_pgs.draw_laws import range_of
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest
@@ -234,6 +235,7 @@ def test_prediction_equals_the_standardized_scores_read_from_the_store(tmp_path:
         np.testing.assert_allclose(prediction.genetic.means[:, index], genetic, rtol=0.0, atol=float(np.max(rounding)))
         np.testing.assert_allclose(prediction.linear_predictor[:, index], linear, rtol=0.0, atol=float(np.max(rounding)))
         np.testing.assert_allclose(prediction.genetic.variances[:, index], variance, rtol=np.sqrt(np.finfo(np.float64).eps))
+        np.testing.assert_allclose(prediction.genetic_range[..., index], range_of(draw_scores), rtol=0.0, atol=1e-9 * np.abs(draw_scores).max())
         if scoring.trait_type == TraitType.BINARY:
             probability = posterior_predictive_probability(
                 prediction.linear_predictor[:, index], np.full(samples.shape[0], scoring.genetic_variance), scoring.predictive_intercept_shift
@@ -400,6 +402,9 @@ def test_a_score_file_has_the_predictions_of_the_people_file(tmp_path: Path, sto
         assert scores["penalty_weights"].tolist() == [3, 3] and scores["never_tried"].tolist() == [2 * untried, 0]
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
+        assert np.all(scores["genetic_low"][:, 0] < scores["genetic_high"][:, 0])
+        for end in ("genetic_low", "genetic_high"):
+            np.testing.assert_array_equal(np.isnan(scores[end]), np.isnan(scores["genetic_variance"]), end)
         for name in ("genetic_variance", "predictive_variance"):
             assert np.all(scores[name][:, 0] > 0.0), name
             assert np.all(scores[name][:, 1] > 0.0) if sampled else np.all(np.isnan(scores[name][:, 1])), name

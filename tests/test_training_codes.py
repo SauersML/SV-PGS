@@ -1,4 +1,4 @@
-"""A fit's genotypes (``sv_pgs.training_codes``): the store's codes, read once, from which every step of the fit takes
+"""A fit's genotypes (``shared_codes.TrainingCodes``): the store's codes, read once, from which every step of the fit takes
 its own, on the host and on a device."""
 from __future__ import annotations
 
@@ -7,11 +7,11 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import training_codes
+from sv_pgs import shared_codes
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.shared_codes import TrainingCodes
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cuda_budget
 from tests.stores import TRAINING, trait_request, trait_store, training_statistics, write_store
 from tests.test_dosage_store import _two_half_dosage
@@ -38,11 +38,11 @@ def _source(codes: TrainingCodes, device_kind: str) -> StoreGenotypeBlockSource:
 @pytest.mark.parametrize("run", [3, 64])
 def test_the_codes_are_the_store_s_and_each_is_read_once(store: DosageStore, monkeypatch: pytest.MonkeyPatch, run: int) -> None:
     """For gapped records and people, in one piece and in several."""
-    monkeypatch.setattr(training_codes, "DEFAULT_INNER_CHUNK_ROWS", run)
+    monkeypatch.setattr(shared_codes, "DEFAULT_INNER_CHUNK_ROWS", run)
     candidates, people = np.flatnonzero(np.arange(store.n_variants) % 7 != 3), np.arange(1, store.n_samples, 3)
     asked: list[np.ndarray] = []
-    read = training_codes.StoreRowReader.read
-    monkeypatch.setattr(training_codes.StoreRowReader, "read", lambda reader, rows: asked.append(rows) or read(reader, rows))
+    read = shared_codes.StoreRowReader.read
+    monkeypatch.setattr(shared_codes.StoreRowReader, "read", lambda reader, rows: asked.append(rows) or read(reader, rows))
     codes = TrainingCodes(store, candidates, people)
     np.testing.assert_array_equal(np.concatenate(asked), candidates)
     expected = store.read_codes(0, store.n_variants)[candidates][:, people].astype(np.int64) - 127
