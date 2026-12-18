@@ -11,7 +11,8 @@ import pytest
 from all_of_us import held_out_comparison, output_tables, report
 from all_of_us.config import ARMS, BASELINE_DIRECTORY
 from all_of_us.effects import genetic_variance_lines
-from all_of_us.held_out import STACKING_SPLITS, baseline_scores, method_pairs, stacked_scores, write_baseline_scores
+from all_of_us.held_out import STACKING_SPLITS, Tested, across_traits, baseline_scores, method_pairs, stacked_scores, write_baseline_scores
+from all_of_us.held_out_comparison import Measured, summand, weighted_sum
 from all_of_us.people import Cohort
 from sv_pgs.config import TraitType
 from tests.oracles import partial_r2
@@ -63,6 +64,38 @@ def _report(
     return summary, {name: output_tables.read_table(tmp_path / name) for name in summary["files"]}
 
 
+def _drawn(correlation: float, error: np.ndarray) -> Measured:
+    """The square of a ``correlation`` read with the families' shares of its ``error``."""
+    root = correlation + error.sum()
+    return Measured(root**2, np.arange(error.shape[0]), 2.0 * root * error, ((1.0, error),))
+
+
+@pytest.mark.parametrize("factor", [1.0, 1.04])
+def test_the_traits_together_show_a_gain_that_the_predictable_ones_have(factor: float) -> None:
+    """Eight measured traits and eight rare diseases gain 4 % of their r^2 or nothing, and eight more can't be predicted at all: those have the smallest
+    errors, and a mean by the errors found would hear only them. On the scale of the liability a disease's r^2 is 36 times as large and its error too,
+    so an unweighted sum has mostly the diseases' errors. The weighted one finds the gain nearly always, at its size, and seldom one that isn't there."""
+    generator, families, error = np.random.default_rng(21), 400, 0.007
+    strengths = error * np.array([5.0, 8.0, 12.0, 16.0, 20.0, 25.0, 30.0, 40.0, *[0.0] * 4, *[5.3, 3.4] * 4, *[0.0] * 4])
+    scales = [1.0] * 12 + [36.0] * 12
+    found, held, above = [], [], []
+    for _ in range(300):
+        tested = []
+        for trait, (strength, scale) in enumerate(zip(strengths, scales, strict=True)):
+            shared, own = error / np.sqrt(families) * generator.standard_normal((2, families))
+            baseline, candidate = _drawn(strength, shared), _drawn(np.sqrt(factor) * strength, 0.95 * shared + np.sqrt(1.0 - 0.95**2) * own)
+            taken = (weighted_sum((summand(one, None),), (scale,)) for one in (candidate, baseline))
+            tested.append(Tested(("with_sv", "snv_indel"), ("all", "all"), str(trait), 1.0 / scale, *taken))
+        rows = [dict(zip(output_tables.ACROSS_TRAITS.columns, row)) for row in across_traits(tested)["across_traits.tsv"]]
+        assert sum(float(row["share_of_sum"]) for row in rows[1:]) == pytest.approx(1.0, abs=1e-4)
+        low, high = float(rows[0]["relative_ci_low"]), float(rows[0]["relative_ci_high"])
+        found.append(float(rows[0]["relative_gain"]))
+        held.append(low <= factor - 1.0 <= high)
+        above.append(low > 0.0)
+    assert np.mean(found) == pytest.approx(factor - 1.0, abs=0.003) and np.mean(held) > 0.9
+    assert np.mean(above) > 0.9 if factor > 1.0 else np.mean(above) < 0.06
+
+
 def test_the_report_reads_every_method_and_trait_on_the_same_families(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     generator = np.random.default_rng(15)
     rows = 3000
@@ -72,7 +105,7 @@ def test_the_report_reads_every_method_and_trait_on_the_same_families(tmp_path: 
     def reported(traits: dict[str, tuple[int, ...]], scores: dict[str, np.ndarray], groups: np.ndarray) -> tuple[dict, dict]:
         return _report(tmp_path, monkeypatch, traits, target, covariates, scores, data["structural"], families, folds, groups)
 
-    # "ldl_again" is ldl on the same people: a meta-analysis that knows their families counts it once.
+    # "ldl_again" is ldl on the same people: a mean over traits that knows their families counts it once.
     summary, tables = reported({"ldl": (0,), "ldl_again": (0,), "crossfit": (0, 1)}, scores, ancestry)
     assert summary["baselines_incomplete"] == []
     accuracy = {tuple(row[key] for key in ("trait", "method", "cell", "level", "metric")): row for row in tables["accuracy.tsv"]}
@@ -114,13 +147,16 @@ def test_the_report_reads_every_method_and_trait_on_the_same_families(tmp_path: 
     fold_values = [(np.sum(folds == fold), partial_r2(target[folds == fold], scores["with_sv"][folds == fold], covariates[folds == fold])) for fold in (0, 1)]
     assert float(cross["value"]) == pytest.approx(sum(count * value for count, value in fold_values) / rows, rel=1e-5)
     assert cross["inference"] == "descriptive_cross_fit" and compared["crossfit", "with_sv", "snv_indel", "all", "all"]["p_value"] == ""
-    # The meta-analysis reads the two copies' covariance from their shared families: its error is one copy's, not 1/sqrt(2) of it.
-    meta = {tuple(row[key] for key in ("candidate", "baseline", "cell", "level", "model")): row for row in tables["meta_analysis.tsv"]}
-    fixed = meta["with_sv", "snv_indel", "all", "all", "fixed"]
-    assert fixed["traits"] == "ldl;ldl_again" and fixed["positive_traits"] == "2"
-    assert float(fixed["estimate"]) == pytest.approx(float(gain["estimate"]), rel=1e-5)
-    assert float(fixed["standard_error"]) == pytest.approx(float(gain["standard_error"]), rel=1e-4)
-    assert ("with_sv", "snv_indel", "ancestry", "eur", "fixed") in meta and ("with_sv", "snv_indel", "ancestry", "afr", "fixed") not in meta
+    # Together the two copies gain what one does, with one copy's error, not 1/sqrt(2) of it: the families they share are known. Each has half the weight.
+    across = {tuple(row[key] for key in ("candidate", "baseline", "cell", "level", "trait")): row for row in tables["across_traits.tsv"]}
+    together, one = (across["with_sv", "snv_indel", "all", "all", trait] for trait in ("all traits", "ldl"))
+    assert together["led_by"].startswith("ldl (50%), ldl_again (50%) of 2 traits") and [together["share_of_sum"], one["share_of_sum"]] == ["1", "0.5"]
+    assert all(together[column] == one[column] for column in together if column not in ("trait", "share_of_sum", "led_by"))
+    # Both r^2 are less their excess, about (1 - r^2)^2 / n here, which leaves the gain nearly as it was.
+    assert float(one["estimate"]) == pytest.approx(float(gain["estimate"]), rel=1e-2) and float(one["relative_gain"]) == pytest.approx(relative[1], rel=1e-2)
+    assert own - float(one["baseline_r2"]) == pytest.approx((1.0 - own) ** 2 / held.shape[0], rel=0.2)
+    assert float(one["standard_error"]) == pytest.approx(float(gain["standard_error"]), rel=1e-4)
+    assert ("with_sv", "snv_indel", "ancestry", "eur", "ldl") in across and ("with_sv", "snv_indel", "ancestry", "afr", "ldl") not in across
     # Its covariance is exported: the copies' covariance is each one's variance.
     covariance = {tuple(row.values())[:6]: float(row["covariance"]) for row in tables["trait_covariance.tsv"]}
     assert covariance["with_sv", "snv_indel", "all", "all", "ldl", "ldl_again"] == pytest.approx(float(gain["standard_error"]) ** 2, rel=1e-4)
@@ -132,7 +168,7 @@ def test_the_report_reads_every_method_and_trait_on_the_same_families(tmp_path: 
     heterogeneity = {tuple(row[key] for key in ("trait", "candidate", "baseline", "cell")): row for row in tables["heterogeneity.tsv"]}
     row = heterogeneity["ldl", "with_sv", "snv_indel", "ancestry"]
     assert row["levels"] == "afr;eur" and row["degrees"] == "1" and 0.0 <= float(row["p_value"]) <= 1.0
-    assert ("combined", "with_sv", "snv_indel", "ancestry") in heterogeneity
+    assert ("all traits", "with_sv", "snv_indel", "ancestry") in heterogeneity
     # A baseline without a score for a held-out person is left out of that trait with its stacks, never compared on fewer people; an
     # arm without one is an error.
     short = {**scores, "ldpred2_auto": np.where(np.arange(rows) == held[0], np.nan, scores["ldpred2_auto"])}

@@ -182,7 +182,7 @@ def test_starts_of_the_same_law_are_apart_by_chance_alone_and_the_error_says_how
 
 
 @pytest.mark.parametrize("away", [1.0, 1.5])
-def test_a_law_that_no_round_has_seen_is_told_and_a_yes_no_trait_has_not_settled(away: float) -> None:
+def test_a_law_that_is_still_on_its_way_is_told_and_a_yes_no_trait_has_not_settled(away: float) -> None:
     labels, everybody = np.array([0.0, 1.0, 0.0, 1.0, 1.0]), np.ones(5, dtype=bool)
     for explained in (Explained(np.arange(5.0), 2, CHAINS), OnLogOdds(labels, np.ones((5, 1)), everybody, 2, CHAINS)):
         two = laws()

@@ -116,9 +116,10 @@ def commit() -> str:
 # ---------------------------------------------------------------- the traits
 
 
-def smooth(position: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """A stationary normal process along the genome."""
-    kept, fresh = np.exp(-np.diff(position, prepend=position[0]) / REACH), rng.standard_normal(position.size)
+def smooth(chromosome: np.ndarray, position: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """A stationary normal process along each chromosome."""
+    same = np.diff(chromosome, prepend=chromosome[0]) == 0
+    kept, fresh = np.where(same, np.exp(-np.diff(position, prepend=position[0]) * same / REACH), 0.0), rng.standard_normal(position.size)
     values = fresh.copy()
     for j in range(1, position.size):
         values[j] = kept[j] * values[j - 1] + np.sqrt(1.0 - kept[j] ** 2) * fresh[j]
@@ -126,8 +127,8 @@ def smooth(position: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 
 
 def annotated(records: dict[str, np.ndarray], rng: np.random.Generator) -> dict[str, np.ndarray]:
-    count, position = records["kind"].size, records["position"]
-    drawn = {"conserved": rng.random(count) < CONSERVED, "activity": smooth(position, rng), "noise_smooth": smooth(position, rng), "noise_normal": rng.standard_normal(count),
+    count, place = records["kind"].size, (records["chromosome"], records["position"])
+    drawn = {"conserved": rng.random(count) < CONSERVED, "activity": smooth(*place, rng), "noise_smooth": smooth(*place, rng), "noise_normal": rng.standard_normal(count),
              "noise_common": rng.random(count) < COMMON, "noise_rare": rng.random(count) < RARE}
     return {**records, **drawn, "annotation_names": np.array([*USEFUL, *USELESS])}
 

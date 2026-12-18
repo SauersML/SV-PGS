@@ -1,13 +1,12 @@
-"""Every place between the raw calls of structural variants (SVs) and the finished score where their benefit can be lost, sorted by how much: ``results/sv_losses``.
+"""Every place between the raw calls of structural variants (SVs) and the finished score where their benefit can be lost, ranked by what it is worth: ``results/sv_losses``.
 
     python -m benchmarks.summarize sv_losses
 
-``places.toml`` there has a table for every place: what a perfect treatment gives and what main gives, with where both numbers come from. A number that is worked out here has the name of a function of
-this module in ``calculated``; the others were measured, and ``source`` names the folder of results that has them. This script puts all of them on one scale, the r2 that is lost where SVs hold a tenth of
-the genetic variance, sorts them, and writes ``losses.tsv`` and the page's table.
-
-On that scale 0.1 would be everything that SVs can bring. ``per`` says what a loss was measured on: "share", the r2 lost for each unit of the SVs' share of the genetic variance; a number, the r2 lost at
-that share; "whole", the whole score's r2, SVs or not, which stays apart because it can't be put on the scale."""
+``places.toml`` there has a table for every place. The gain is the r2 with the true genetic value that a perfect treatment adds to what main does today, for 100,000 people and where SVs hold a tenth of the
+genetic variance: 0.1 is all that they can bring. Each place has it for four kinds of traits. ``gain`` holds what was found at that size, with its standard error; ``calculated`` names a function of this
+module that works it out from something found at another size. This script ranks the places by the largest of their four gains and writes ``losses.tsv`` and the page's table. Places that main has
+already repaired and places without a number come last. ``under`` puts a second setting of a place below it, without a rank of its own, and
+``at_most`` names the kinds of traits for which the number is only an upper limit."""
 from __future__ import annotations
 
 import csv
@@ -17,40 +16,158 @@ from collections import defaultdict
 from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
-from statistics import fmean, stdev
+from statistics import NormalDist, fmean
 
 from benchmarks.summarize import filled, table_text
 
 RESULTS = Path(__file__).resolve().parent / "results"
 SHARE = 0.1
 """The SVs' share of the genetic variance on the common scale."""
-COLUMNS = ("place", "what is lost", "setting", "perfect", "today", "lost", "se", "per", "lost at a share of 10%", "se at 10%", "known by", "source", "commit", "file", "repair")
-HALF, POWER = 15.0, 1.5
-"""How much of an SV's effect a score holds when ``people x explained variance / noise`` is s: 1 / (1 + (15 / s)^1.5), the rule of ``results/sv_grid``."""
+PEOPLE = 100_000
+KINDS: dict[str, tuple[float | None, float]] = {"measured": (None, 0.23), "20% cases": (0.2, 0.11), "5% cases": (0.05, 0.11), "1% cases": (0.01, 0.11)}
+"""The share of cases, and the heritability on the liability scale: the medians of 85 measured traits (.179) and 282 diseases (.084) in Ge and others 2017 (doi 10.1371/journal.pgen.1006711), which count
+common SNPs, times the 1.3 that whole genomes add."""
+Gain = tuple[float, float] | None
+"""A gain and its standard error, 0 where it has none; None where it isn't known."""
+HALF, POWER, MEDIUM = 15.0, 1.5, 12.0
+"""How much of an SV's effect a score holds when ``people x explained variance / noise`` is s: 1 / (1 + (15 / s)^1.5), the rule of ``results/sv_grid``. MEDIUM is s of an SV of medium strength in a measured
+trait."""
+COLUMNS = ("rank", "place", "what is lost", *(f"{kind}{part}" for kind in KINDS for part in ("", " se", " known by")), "on main", "found", "source", "commit", "file", "next")
+
+
+def information(cases: float | None) -> float:
+    """What one person says about an effect on the liability, as a share of what a measured value of variance 1 would, by the normal curve at the threshold."""
+    return 1.0 if cases is None else NormalDist().pdf(NormalDist().inv_cdf(cases)) ** 2 / (cases * (1.0 - cases))
+
+
+def signal(kind: str) -> float:
+    """People x heritability, a person counted by what they say."""
+    cases, heritability = KINDS[kind]
+    return PEOPLE * information(cases) * heritability
 
 
 def held(strength: float) -> float:
     return 1.0 / (1.0 + (HALF / strength) ** POWER) if strength > 0.0 else 0.0
 
 
-def grid(share: str, times: str) -> tuple[float, float, float]:
-    """What the exact posterior gains from SVs, what the package gains, and the error of the difference over the studies in which the package ended with SVs and without."""
-    r2: dict[tuple[str, str, str, str], float] = {}
-    with open(RESULTS / "sv_grid" / "fits.tsv", encoding="utf-8", newline="") as table:
+def medium(kind: str) -> float:
+    """The strength of an SV that is of medium strength in a measured trait."""
+    return MEDIUM * signal(kind) / signal("measured")
+
+
+def as_medium(gain: float) -> dict[str, Gain]:
+    """``gain`` holds for a measured trait and goes with how much of an SV of medium strength the score holds."""
+    return {kind: (gain * held(medium(kind)) / held(MEDIUM), 0.0) for kind in KINDS}
+
+
+REACHED = {"measured": 0.19, "20% cases": 0.05, "5% cases": 0.024, "1% cases": 0.008}
+"""About the r2 of a whole genome's score under the true law, calculated for small effects everywhere, 1,200 effective records in 35 Mb."""
+
+
+OF_SVS = 0.4001 / 0.3466
+"""What the true law reaches in the SVs' part of the genetic value over what it reaches in all of it, in eight measured traits."""
+
+
+def learning(signal: float, reached: float, numbers: float) -> float:
+    """The r2 that a trait loses by learning its law from its own data: ``numbers`` learned from the data cost numbers / signal, and no trait loses more than half of the r2 that the true law reaches.
+    That half is an assumption, and where a trait says little about its law it is nearly all of the number: 1% of it for measured traits, 13% at 20% cases, 40% at 5% and 86% at 1%, for the whole score. A learner that
+    stays near the middle of its prior there can lose much less."""
+    return 1.0 / (2.0 / reached + signal / numbers)
+
+
+def learned_alone() -> dict[str, Gain]:
+    """Eight measured traits with a signal of 809 lost .0501 (.0221) of the .4001 that the true law reaches in the SVs' part, when each learned its law alone. That is ``learning`` with 54 numbers. With the signal
+    of all eight it says .008, and learning one law together lost .0022 (.0023), so the loss may fall faster than this."""
+    numbers = 809.0 / (1.0 / 0.0501 - 2.0 / 0.4001)
+    return {kind: (SHARE * learning(signal(kind), OF_SVS * REACHED[kind], numbers), 0.0) for kind in KINDS}
+
+
+def learned_alone_by_all() -> dict[str, Gain]:
+    """What the whole score loses, all variants. Provisional: 19.75 numbers were fitted to measured traits of 10,000 to 1,000,000 records before the learning step of 591f4350, with a guessed error for the
+    largest. Two results after that step give nearly the same, 21, with large errors."""
+    return {kind: (learning(signal(kind), REACHED[kind], 19.75), 0.0) for kind in KINDS}
+
+
+FAMILY = 0.2, 0.11, 0.062, 0.034, 0.019, 0.011, 0.0058, 0.0032, 0.0018, 0.001
+"""The shares of cases of the ten traits of a family in ``results/shared_effects``."""
+STUDIED = 0.48
+"""The heritability of a whole genome in that study: .008 for each sixtieth."""
+
+
+def between(low: float, middle: float, high: float, shared: float) -> float:
+    """A gain at a shared part of the effects from those at none, a quarter and half: what sharing adds follows the power law through the last two. At 1.1% cases that says .45 for nine tenths, where the study has
+    .44, and at 20% .19 for .17."""
+    return low + (middle - low) * (shared / 0.25) ** math.log2((high - low) / (middle - low))
+
+
+def line(points: list[tuple[float, float]], says: float) -> float:
+    """A straight line between points over the logarithm of the information, and beyond them the nearest one's value."""
+    for (low, least), (high, most) in pairwise(points):
+        if low <= says <= high:
+            return least + (most - least) * math.log(says / low) / math.log(high / low)
+    return points[0][1] if says < points[0][0] else points[-1][1]
+
+
+def related_traits(shared: float = 0.25) -> dict[str, Gain]:
+    """Families of ten yes/no traits that share a part of their effects, 99,999 people (``results/shared_effects``): the exact posterior from all traits' data against the step on main, which adds up finished
+    scores. The study's heritability is .48, so here a person says less, by the ratio of the heritabilities.
+
+    What a score reaches follows from the information, by the trait's own data and by the whole family's for a shared effect. Of the way from one to the other a trait gets a part that is nearly the same for all
+    ten, .20 to .22 where a quarter is shared, and main's step gets .01 to .07. Both parts are the study's, read at the trait's own information; ``between`` has them for other shared parts. A measured trait
+    isn't in the study and main's step doesn't take one: it stands here in the place of the trait with 20% cases. SVs are drawn like all other records there, but act more often and more strongly, and it's an
+    assumption that their part gains as much as the whole."""
+    r2: dict[tuple[str, str, str], list[float]] = defaultdict(list)
+    with open(RESULTS / "shared_effects" / "fits.tsv", encoding="utf-8", newline="") as table:
         for row in csv.DictReader(table, delimiter="\t"):
-            if float(row["share"]) == float(share) and float(row["times"]) == float(times) and row["r2"] and int(row["acting_svs"]) <= int(row["svs"]):
-                r2[row["study"], row["trait"], row["score"], row["variants"]] = float(row["r2"])
-    gains = defaultdict(dict)
-    for study, trait, score, variants in r2:
-        if variants == "all" and (study, trait, score, "without SVs") in r2:
-            gains[study, trait][score] = r2[study, trait, score, "all"] - r2[study, trait, score, "without SVs"]
-    both = [(one["best"], one["package"]) for one in gains.values() if len(one) == 2]
-    return fmean(best for best, _package in both), fmean(package for _best, package in both), stdev(best - package for best, package in both) / math.sqrt(len(both))
+            r2[row["scenario"], row["scored"], row["method"]].append(float(row["r2"]))
+    mean = {key: fmean(values) for key, values in r2.items()}
+    names = {cases: f"{100.0 * cases:g} % cases" for cases in FAMILY}
+    everybody = sum(map(information, FAMILY))
+    pooled = (mean["share_90", names[0.011], "told"] - 0.1 * mean["share_90", names[0.011], "nothing"]) / 0.9
+    own: list[tuple[float, float]] = []
+    parts: dict[str, list[tuple[float, float]]] = {"told": [], "relatives": []}
+    for cases in sorted(FAMILY):
+        alone = fmean(mean[scenario, names[cases], "nothing"] for scenario in ("share_0", "share_25", "share_50"))
+        own.append((information(cases), alone))
+        for method, points in parts.items():
+            gains = [mean[scenario, names[cases], method] - mean[scenario, names[cases], "nothing"] for scenario in ("share_0", "share_25", "share_50")]
+            points.append((information(cases), between(*gains, shared) / (pooled - alone)))
+    own.append((everybody, pooled))
+    diseases = KINDS["1% cases"][1] / STUDIED
+    found: dict[str, Gain] = {}
+    for kind, (cases, heritability) in KINDS.items():
+        says = information(cases) * heritability / STUDIED
+        family = everybody * diseases if cases is not None else (everybody - information(FAMILY[0])) * diseases + says
+        left = line(parts["told"], says) - (line(parts["relatives"], says) if cases is not None else 0.0)
+        found[kind] = SHARE * left * (line(own, family) - line(own, says)), 0.0
+    return found
 
 
-def weak_svs() -> tuple[float, float, float]:
-    """SVs as strong as a small variant, at a share of 10%."""
-    return grid("0.1", "1")
+def related_a_tenth() -> dict[str, Gain]:
+    """The same where a tenth of the effects is shared."""
+    return related_traits(0.1)
+
+
+def same_gene() -> dict[str, Gain]:
+    """``rare_genes.tsv`` from ``benchmarks.gene_ceiling``: the SVs' part at genes as strong as published, .7 of the effect shared, all variants that break the gene against each alone. What a kind of trait doesn't
+    have there is read between the two nearest signals, on logarithms; a signal is people x information x strength."""
+    kept: dict[tuple[float, float], dict[str, float]] = {}
+    with open(RESULTS / "sv_losses" / "rare_genes.tsv", encoding="utf-8", newline="") as table:
+        for row in csv.DictReader(table, delimiter="\t"):
+            if row["shared"] == "0.7" and row["of"] == "SVs":
+                says = information(float(row["cases"]) if row["cases"] else None)
+                kept.setdefault((float(row["strength"]), float(row["people"]) / PEOPLE * says), {})[row["law"]] = float(row["kept"])
+    gains = {strength_and_says: laws["all share"] - laws["alone"] for strength_and_says, laws in kept.items()}
+    curve = sorted((strength * says, gain) for (strength, says), gain in gains.items())
+    found: dict[str, Gain] = {}
+    for kind, (cases, _heritability) in KINDS.items():
+        says = information(cases)
+        if (1.0, says) in gains:
+            found[kind] = SHARE * gains[1.0, says], 0.0
+            continue
+        (low, least), (high, most) = next((below, above) for below, above in pairwise(curve) if below[0] <= says <= above[0])
+        found[kind] = SHARE * least * (most / least) ** (math.log(says / low) / math.log(high / low)), 0.0
+    return found
 
 
 ABROAD = {0.0: 0.0, 0.5: 0.001, 0.8: 0.007, 0.9: 0.014, 0.95: 0.027, 0.99: 0.100, 1.0: 0.122}
@@ -66,7 +183,7 @@ def tag_loss(tagged: float) -> float:
     return 1.0
 
 
-def tagged_abroad() -> tuple[float, float, float]:
+def tagged_abroad() -> dict[str, Gain]:
     """The loss over the r2 that real SVs have with their neighbours (``results/expression/svs.tsv``), each counted by Var(G)^.5. A perfect law, in which an SV acts nine times as strongly as its
     neighbour, gives a neighbour that is the same record a tenth of the effect and not half of it. So it loses that much less."""
     with open(RESULTS / "expression" / "svs.tsv", encoding="utf-8", newline="") as table:
@@ -76,65 +193,87 @@ def tagged_abroad() -> tuple[float, float, float]:
     gain = 0.18  # per share in admixed Africans, trained on Europeans (``results/sv_pays``, question 3)
     # With a part a of the effect on the neighbour that says nothing abroad, the SV's part of the score has an r2 of (1 - a)^2 / ((1 - a)^2 + a^2): 1/2 for halves, .99 for a tenth.
     left = 1.0 - (0.9**2 / (0.9**2 + 0.1**2))
-    return gain * (1.0 + lost) - gain * lost * left / 0.5, gain, 0.0
+    return as_medium(SHARE * gain * lost * (1.0 - left / 0.5))
 
 
-def called_in_some(strength: float = 12.0, called: float = 0.23, tagged: float = 0.75) -> tuple[float, float, float]:
+def called_in_some(called: float = 0.23, tagged: float = 0.75) -> dict[str, Gain]:
     """An SV that was called in some of the people, as many as in ``results/called_svs``, and has no imputed partner. Today the others get the mean of their group. The rest of the record is what its neighbours say, which the score has from
     them. A perfect treatment would estimate the SV's effect from everybody, with the neighbours' prediction of it where it wasn't called."""
-    today = tagged * held(tagged * strength) + (1.0 - tagged) * called * held((1.0 - tagged) * called * strength)
-    perfect = (tagged + (1.0 - tagged) * called) * held(strength * (called + (1.0 - called) * tagged))
-    return max(perfect, today), today, 0.0
+    found: dict[str, Gain] = {}
+    for kind in KINDS:
+        strength = medium(kind)
+        today = tagged * held(tagged * strength) + (1.0 - tagged) * called * held((1.0 - tagged) * called * strength)
+        perfect = (tagged + (1.0 - tagged) * called) * held(strength * (called + (1.0 - called) * tagged))
+        found[kind] = SHARE * max(perfect - today, 0.0), 0.0
+    return found
 
 
-def one_person_s_doubt(strength: float = 12.0, people: float = 100_000.0) -> tuple[float, float, float]:
+def one_person_s_doubt() -> dict[str, Gain]:
     """A fit that weighs a person by how sure their genotype is. Someone's doubt adds at most b^2 Var(G) to the noise, which is strength / people of it, so the information grows by no more than that."""
-    return held(strength * (1.0 + strength / people)), held(strength), 0.0
+    return {kind: (SHARE * (held(medium(kind) * (1.0 + medium(kind) / PEOPLE)) - held(medium(kind))), 0.0) for kind in KINDS}
 
 
-def changed_neighbour(frequency: float = 0.05, near: float = 0.02) -> tuple[float, float, float]:
+def changed_neighbour(frequency: float = 0.05, near: float = 0.02) -> dict[str, Gain]:
     """An SV that switches off what a neighbour on the same chromosome does. Of the neighbour's effect the sum of both effects misses the part frequency x (1 - frequency) at most; ``near`` is the share
     of the genetic variance in neighbours of an SV that could do this."""
-    return near * frequency * (1.0 - frequency) / SHARE, 0.0, 0.0
+    return as_medium(near * frequency * (1.0 - frequency))
 
 
-CALCULATED: dict[str, Callable[..., tuple[float, float, float]]] = {
-    function.__name__: function for function in (weak_svs, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour)
+def x_chromosome() -> dict[str, Gain]:
+    """X has 3% of the heritability of all other chromosomes, and .38 of the SVs' part can be learned (``results/sv_pays``)."""
+    return as_medium(SHARE * 0.03 * 0.38)
+
+
+CALCULATED: dict[str, Callable[[], dict[str, Gain]]] = {
+    function.__name__: function for function in (same_gene, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
 }
+MAIN = "yes", "in part", "no", "nothing to do"
 
 
-def rows(folder: Path) -> list[dict[str, object]]:
+def ranked(folder: Path) -> list[dict[str, object]]:
     found = []
     for place in tomllib.loads((folder / "places.toml").read_text(encoding="utf-8"))["place"]:
-        perfect, today, error = CALCULATED[place["calculated"]]() if "calculated" in place else (place.get("perfect"), place.get("today"), place.get("se"))
-        lost = place.get("lost", None if perfect is None or today is None else perfect - today)
-        per = place.get("per")
-        scale = {"share": SHARE, "whole": None, None: None}.get(per, None if isinstance(per, str) or per is None else SHARE / float(per))
-        found.append({
-            **{column: place.get(column.replace(" ", "_"), "") for column in COLUMNS}, "what is lost": place["what"], "known by": place["known_by"],
-            "perfect": perfect, "today": today, "lost": lost, "se": error or None, "per": per,
-            "lost at a share of 10%": None if lost is None or scale is None else lost * scale, "se at 10%": None if not error or scale is None else error * scale,
-        })
-    return sorted(found, key=lambda row: (row["lost at a share of 10%"] is None, -(row["lost at a share of 10%"] or 0.0), -(row["lost"] or 0.0)))
+        if place["on_main"] not in MAIN or place.get("gain", {}).keys() - KINDS.keys():
+            raise ValueError(f"{place['place']}: on_main is one of {MAIN}, and a gain is for one of {tuple(KINDS)}")
+        gains = CALCULATED[place["calculated"]]() if "calculated" in place else {}
+        row: dict[str, object] = {column: place.get(column.replace(" ", "_"), "") for column in COLUMNS} | {"what is lost": place["what"]}
+        for kind in KINDS:
+            own, worked_out = place.get("gain", {}).get(kind), gains.get(kind)
+            row[kind], error = own or worked_out or (None, None)
+            row[f"{kind} se"] = error or None
+            row[f"{kind} known by"] = place["known_by"] if own else "" if worked_out is None else "at most" if kind in place.get("at_most", ()) else "calculated"
+        row["under"] = place.get("under")
+        row["largest"] = max((row[kind] for kind in KINDS if row[kind] is not None), default=None)
+        found.append(row)
+    found.sort(key=lambda row: (row["on main"] in ("yes", "nothing to do"), row["largest"] is None, -(row["largest"] or 0.0)))
+    below = [row for row in found if row["under"]]
+    found = [row for row in found if not row["under"]]
+    for number, row in enumerate((row for row in found if row["on main"] in ("no", "in part") and row["largest"] is not None), 1):
+        row["rank"] = number
+    for row in below:
+        found.insert(1 + next(place for place, one in enumerate(found) if one["place"] == row["under"]), row)
+    return found
 
 
-def shown(value: object) -> str:
-    return "" if value in (None, "") else f"{value:.4f}".rstrip("0").rstrip(".") if isinstance(value, float) else str(value)
+def plain(value: object) -> str:
+    return "" if value in (None, "") else "0" if value == 0.0 else f"{value:.5f}".rstrip("0").rstrip(".") if isinstance(value, float) else str(value)
+
+
+def cell(gain: float | None, error: float | None, known_by: object = "") -> str:
+    if gain is None:
+        return "?"
+    small = f"{gain:.4f}".lstrip("0")
+    return "0" if gain < 0.00005 else ("up to " if known_by == "at most" else "") + small + (f" ({error:.4f})".replace("(0", "(") if error else "")
 
 
 def tables(folder: Path) -> dict[str, str]:
     """``losses.tsv`` and the page with its table."""
-    found = rows(folder)
-    lines = ["| Place | What is lost | Lost at a share of 10% | Known by | State |", "|---|---|---|---|---|"]
-    for row in found:
-        lost, error = row["lost at a share of 10%"], row["se at 10%"]
-        if lost is not None:
-            told = "under .0005" if lost < 0.0005 else f"{lost:.3f}".lstrip("0") + (f" ({error:.3f})".replace("(0", "(") if error else "")
-        else:
-            told = "not known yet" if row["lost"] is None else f"{row['lost']:.3f}".lstrip("0") + (f" ({row['se']:.3f})".replace("(0", "(") if row["se"] else "") + " of the whole score"
-        lines.append(f"| {row['place']} | {row['what is lost']} | {told} | {row['known by']} | {row['repair']} |")
+    found = ranked(folder)
+    lines = ["| | Place | What is lost | Measured trait | 20% cases | 5% cases | 1% cases | On main | Next |", "|---|---|---|---|---|---|---|---|---|"]
+    lines.append(f"| | *What SVs bring under the true law, each trait by itself* | | {' | '.join(cell(SHARE * OF_SVS * REACHED[kind], None) for kind in KINDS)} | | |")
+    lines += [f"| {row['rank']} | {row['place']} | {row['what is lost']} | {' | '.join(cell(row[kind], row[f'{kind} se'], row[f'{kind} known by']) for kind in KINDS)} | {row['on main']} | {row['next']} |" for row in found]
     page = (folder / "README.md").read_text(encoding="utf-8")
     return {
-        "losses.tsv": table_text(COLUMNS, [{name: shown(value) for name, value in row.items()} for row in found]),
+        "losses.tsv": table_text(COLUMNS, [{name: plain(row[name]) for name in COLUMNS} for row in found]),
         "README.md": filled(page, "losses", "\n".join(lines) + "\n"),
     }

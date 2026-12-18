@@ -168,8 +168,9 @@ known relations both versions give the exact result. I took the reason to be tha
 change place in one step. Bar and guess stay.
 
 **That wasn't the main reason.** Attempt 2 brought the small test from .222 to .225 only. On twenty such data sets, for the two most frequent traits, private effects reach the ceiling when the relations are given (.263, ceiling .263, own fit .199), and with
-learned relations there is no difference between the versions (-.0015, standard error .0017), with seven times the sweeps neither. The relations come out too small there, .65 and .08 where 1 is true. Whether so little data doesn't show them, or the chains stick at small ones, isn't known: they haven't been started at the
-true relations yet. With the thirty parts of `share_50` together they are found: 91 relations with a middle of .98, where 90 with the value 1 are true.
+learned relations there is no difference between the versions (-.0015, standard error .0017), with seven times the sweeps neither. The relations come out too small there, .65 and .08 where 1 is true.
+**So little data doesn't show them; the chains don't stick.** Started at the true relations instead of at none, they come back to the same ones on these twenty data sets: after 1,000 + 2,000 sweeps .68 from both starts for the second trait and .08 for the
+rarest, and r2 differs by .0014 (standard error .0014) at most with even odds and by .0011 (.0014) with learned ones. After 100 + 300 sweeps the rarest traits still have .011 (.005) less from the start at none, so a rare trait needs the longer run. With the thirty parts of `share_50` together they are found: 91 relations with a middle of .98, where 90 with the value 1 are true.
 
 If 1 is missed, my explanation is wrong or incomplete, and private effects don't stay in just because they do no harm.
 
@@ -215,6 +216,36 @@ If 1 is missed, my explanation is wrong or incomplete, and private effects don't
 - My guess that even odds cost the most frequent traits .003 was wrong: they are .003 better.
 
 **Changed before its run:** `chains_one_clear` has even odds now, for it tests the version that stays. Its bar is the same.
+
+**One clear signal, a quarter shared: the rare kinds gain, the frequent trait misses its line.** Even odds, thirty parts; 058afbc8.
+
+| Cases | own fit | together | gain | slope | inside | ceiling |
+|---|---|---|---|---|---|---|
+| 20 % | .3236 | .3225 | -.0011 (.0005) | .99 | .905 | .364 |
+| .32 % | .0064 | .0446 | +.0382 (.0021) | .94 | .900 | .118 |
+| .18 % | .0043 | .0422 | +.0379 (.0018) | .91 | .896 | .116 |
+| .1 % | .0026 | .0331 | +.0305 (.0018) | .87 | .897 | .116 |
+
+- The three rare kinds pass point 2. The trait with 20 % cases is below its own fit by 2.4 standard errors, where one was allowed: **that part of point 2 is missed.**
+- The intervals pass point 3. The slope of .87 at .1 % cases says that those scores are spread too far.
+- My guess of .07 at .1 % cases was twice too high.
+
+**Whole families are missed.** With all ten kinds and a quarter shared, 2 of the 10 families get nothing with even odds: inside each of them one relation of .5 is all there is. With learned odds it is 3 of 10, without any relation inside. The
+others get .95 to .99 of the possible gain. Without private effects all ten have relations, with weights of .2 to .5 where 1 is true. Perhaps two traits with clear signals have each found the common effects as new ones, and then no relation can
+begin. That isn't tested yet; the test of the start above had weak traits only.
+
+**What the standard errors leave out.** The thirty parts of a scenario have one set of relations together, so all errors here are for these relations. Which families are found is chance too, and with ten families in one run that chance isn't in them.
+
+### An open beginning
+
+*Written before its first run.*
+
+`chains_opened`: for the first 100 of the 200 settling sweeps every new effect is passed on, and only then can effects be private. All else is as in `chains_private`, in `share_25`.
+
+**Bar.** At least 9 of the 10 families are found, which means at least half of the possible gain, and no kind of trait is below `chains_private` by more than .002 or two standard errors, whichever is larger. Then it becomes the only beginning, if in `share_0` no kind falls below its own
+fit by more than two standard errors.
+
+**Guess:** all ten; +.028 over the own fit at 20 % cases and +.107 at .1 %.
 
 ## Guesses
 

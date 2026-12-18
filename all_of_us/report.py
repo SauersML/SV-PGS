@@ -18,6 +18,7 @@ from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.held_out import (
     HeldOutCell,
     STACKING_SPLITS,
+    Tested,
     across_traits,
     baseline_scores,
     evaluated_counts,
@@ -28,7 +29,7 @@ from all_of_us.held_out import (
     scored_folds,
     stacked_scores,
 )
-from all_of_us.held_out_comparison import Measured, auc, covariance, mean_of, partial_r2_interval, partial_r2s, relative_gain, weighted_sum, with_interval
+from all_of_us.held_out_comparison import Measured, auc, covariance, liability_scale, mean_of, partial_r2_interval, partial_r2s, relative_gain, summand, weighted_sum, with_interval
 from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.small_counts import is_small
@@ -251,20 +252,20 @@ def _cell_folds(held: HeldOutCell, reading: _Reading, hidden: str | None) -> dic
     return read
 
 
-def _comparison(metric: str, candidate: Measured, baseline: Measured, fold_count: int) -> tuple[tuple[Any, ...], Measured | None]:
-    """The values of a COMPARISON row by ``metric``, and the difference itself where the row holds a test: across several folds it is
+def _comparison(metric: str, candidate: Measured, baseline: Measured, fold_count: int) -> tuple[tuple[Any, ...], bool]:
+    """The values of a COMPARISON row by ``metric``, and whether the row holds a test: across several folds it is
     descriptive, with no z or p."""
     gain = _gain(metric, candidate, baseline)
     single = fold_count == 1
     test = (gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score))) if single else ("", "")
     relative = relative_gain(candidate, baseline) if metric == "pgs_partial_r2" else ("", "", "")
     values = (*with_interval(gain.estimate, gain.standard_error), *test, *relative, _inference(gain, fold_count))
-    return values, gain if single and np.isfinite(gain.z_score) and gain.standard_error > 0.0 else None
+    return values, bool(single and np.isfinite(gain.z_score))
 
 
-def _trait_rows(run: Run, cohort: Cohort, trait: int, reading: _Reading, certified: str) -> tuple[Rows, Rows, list[tuple[tuple[str, ...], str, Measured]]]:
+def _trait_rows(run: Run, cohort: Cohort, trait: int, reading: _Reading, certified: str) -> tuple[Rows, Rows, list[Tested]]:
     """One trait's rows of ACCURACY, over every report cell, and of COMPARISON, over all its held-out rows and each ancestry group (a
-    fold is one term of every cell's sum, and the halves split the measurement, not the population), and its tested differences in
+    fold is one term of every cell's sum, and the halves split the measurement, not the population), and its tested pairs of
     partial r^2 as ``across_traits`` reads them."""
     name = cohort.trait_names[trait]
     cells = evaluation_cells(cohort, trait, run.config.fold_count)
@@ -286,10 +287,12 @@ def _trait_rows(run: Run, cohort: Cohort, trait: int, reading: _Reading, certifi
             if metric not in COMPARED or cell not in ("all", "ancestry"):
                 continue
             for candidate, baseline in method_pairs(methods):
-                values, gain = _comparison(metric, found[candidate], found[baseline], len(folds)) if found else ((), None)
+                values, test = _comparison(metric, found[candidate], found[baseline], len(folds)) if found else ((), False)
                 comparison.append(COMPARISON.row(name, candidate, baseline, cell, level, *counts, COMPARED[metric], *values, notes=(certified,)))
-                if gain is not None and metric == "pgs_partial_r2":
-                    tested.append(((candidate, baseline, cell, level), name, gain))
+                if test and metric == "pgs_partial_r2":
+                    cases = float(np.mean(folds[0].targets)) if reading.binary else None
+                    weight = folds[0].targets.size / liability_scale(cases)
+                    tested.append(Tested((candidate, baseline), (cell, level), name, weight, summand(found[candidate], cases), summand(found[baseline], cases)))
     return accuracy, comparison, tested
 
 
@@ -333,6 +336,11 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         "baselines": sorted(baselines),
         "baselines_refused": refused_baselines,
         "baselines_incomplete": incomplete,
+        "main_number": (
+            "relative_gain in the row \"all traits\" of across_traits.tsv: how much larger the summed r^2 of all traits is with the candidate than with the "
+            "baseline, each trait weighted by its number of people and share of cases. It was chosen on made-up data. The traits that are predicted best lead it (led_by), so each trait's own gain stands below it. The "
+            "panel's test, where a run has one, keeps its own table and its own weights."
+        ),
         "inference": (
             "Errors are summed within each family of the held-out people, for every method and trait on the same people. They are conditional "
             "on the fitted models and on each stacked score's weights, which are cross-fitted over "
