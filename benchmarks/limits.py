@@ -41,7 +41,12 @@ def page_table(rows: Sequence[Row]) -> str:
         cells = (row["part"], row["chains"], *(number(float(row[name])) for name in ("read_gb", "written_gb", "instructions")), row["limited_by"], number(float(row["limit"])),
                  row["seconds"], row["ratio"], row["calls"], row["seconds_in_fit"] and number(float(row["seconds_in_fit"])), row["next"])
         lines.append(f"| {' | '.join(cells)} |")
+<<<<<<< HEAD
     if rows[0]["trait"] == "measured" and all(row["seconds"] and row["calls"] for row in rows):
+||||||| 46393d726
+=======
+    if all(row["seconds"] and row["calls"] for row in rows):
+>>>>>>> origin/main
         limit, seconds = (sum(float(row[name]) for row in rows) for name in ("limit_in_fit", "seconds_in_fit"))
         lines.append(f"| **Together, in a fit** | | | | | | **{number(limit)}** | | **{number(seconds / limit)}** | | **{number(seconds)}** | |")
     return "\n".join(lines) + "\n"

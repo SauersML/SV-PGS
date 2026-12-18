@@ -1,0 +1,106 @@
+scenario	heritability	trained	people	scored	fits	measure	what	seeds	mean	se	predicted	median_seconds	converged	left_out	why	commits
+1 trait, 9534		all	100000	nobody	all	seconds	apart	1	48.4			48.4		0		5568d390
+1 trait, 9534		all	100000	nobody	all	seconds_a_fit	apart	1	63.6			48.4		0		5568d390
+1 trait, 9534		all	100000	nobody	all	learning_a_fit	apart	1	28.5			48.4		0		5568d390
+1 trait, 9534		all	100000	nobody	all	sampling_a_fit	apart	1	35.1			48.4		0		5568d390
+1 trait, 9534		all	100000	nobody	all	seconds	apart, repeated - apart	1	-30.6					0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds	apart	1	121			121		0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds_a_fit	apart	1	447.6			121		0		5568d390
+8 traits, 9534		all	100000	nobody	all	learning_a_fit	apart	1	154.8			121		0		5568d390
+8 traits, 9534		all	100000	nobody	all	sampling_a_fit	apart	1	292.9			121		0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds	joined, all chains	1	98.1			98.1		0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds_a_fit	joined, all chains	1	284.3			98.1		0		5568d390
+8 traits, 9534		all	100000	nobody	all	learning_a_fit	joined, all chains	1	73.8			98.1		0		5568d390
+8 traits, 9534		all	100000	nobody	all	sampling_a_fit	joined, all chains	1	210.5			98.1		0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds	apart, reverse order	1	116			116		0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds_a_fit	apart, reverse order	1	429.3			116		0		5568d390
+8 traits, 9534		all	100000	nobody	all	learning_a_fit	apart, reverse order	1	149.3			116		0		5568d390
+8 traits, 9534		all	100000	nobody	all	sampling_a_fit	apart, reverse order	1	280			116		0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds	apart, nothing shared but the genotypes	1	165.7			165.7		0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds_a_fit	apart, nothing shared but the genotypes	1	590.3			165.7		0		5568d390
+8 traits, 9534		all	100000	nobody	all	learning_a_fit	apart, nothing shared but the genotypes	1	170.2			165.7		0		5568d390
+8 traits, 9534		all	100000	nobody	all	sampling_a_fit	apart, nothing shared but the genotypes	1	420.1			165.7		0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds_a_fit	joined, all chains - apart	1	-163.3					0		5568d390
+8 traits, 9534		all	100000	nobody	all	learning_a_fit	joined, all chains - apart	1	-81					0		5568d390
+8 traits, 9534		all	100000	nobody	all	sampling_a_fit	joined, all chains - apart	1	-82.4					0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds_a_fit	apart, nothing shared but the genotypes - apart	1	142.7					0		5568d390
+8 traits, 9534		all	100000	nobody	all	learning_a_fit	apart, nothing shared but the genotypes - apart	1	15.4					0		5568d390
+8 traits, 9534		all	100000	nobody	all	sampling_a_fit	apart, nothing shared but the genotypes - apart	1	127.2					0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds_a_fit	apart, reverse order - apart	1	-18.3					0		5568d390
+8 traits, 9534		all	100000	nobody	all	learning_a_fit	apart, reverse order - apart	1	-5.5					0		5568d390
+8 traits, 9534		all	100000	nobody	all	sampling_a_fit	apart, reverse order - apart	1	-12.9					0		5568d390
+8 traits, 9534		all	100000	nobody	all	seconds	joined, all chains, repeated - joined, all chains	1	-8.5					0		5568d390
+32 traits, 9534		all	100000	nobody	all	seconds	apart	1	457.1			457.1		0		5568d390
+32 traits, 9534		all	100000	nobody	all	seconds_a_fit	apart	1	1709.1			457.1		0		5568d390
+32 traits, 9534		all	100000	nobody	all	learning_a_fit	apart	1	595.6			457.1		0		5568d390
+32 traits, 9534		all	100000	nobody	all	sampling_a_fit	apart	1	1113.5			457.1		0		5568d390
+32 traits, 9534		all	100000	nobody	all	seconds	joined, all chains	1	340.8			340.8		0		5568d390
+32 traits, 9534		all	100000	nobody	all	seconds_a_fit	joined, all chains	1	1280.4			340.8		0		5568d390
+32 traits, 9534		all	100000	nobody	all	learning_a_fit	joined, all chains	1	268.3			340.8		0		5568d390
+32 traits, 9534		all	100000	nobody	all	sampling_a_fit	joined, all chains	1	1012.1			340.8		0		5568d390
+32 traits, 9534		all	100000	nobody	all	seconds_a_fit	joined, all chains - apart	1	-428.7					0		5568d390
+32 traits, 9534		all	100000	nobody	all	learning_a_fit	joined, all chains - apart	1	-327.3					0		5568d390
+32 traits, 9534		all	100000	nobody	all	sampling_a_fit	joined, all chains - apart	1	-101.4					0		5568d390
+1 trait, 7763		all	100000	nobody	all	seconds	joined, at most 256 chains	1	41.9			41.9		0		73a17071
+1 trait, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 256 chains	1	96			41.9		0		73a17071
+1 trait, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 256 chains	1	42			41.9		0		73a17071
+1 trait, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 256 chains	1	54			41.9		0		73a17071
+1 trait, 7763		all	100000	nobody	all	seconds	joined, at most 256 chains, repeated - joined, at most 256 chains	1	-14.9					0		73a17071
+2 traits, 7763		all	100000	nobody	all	seconds	apart	1	49			49		0		73a17071
+2 traits, 7763		all	100000	nobody	all	seconds_a_fit	apart	1	169.8			49		0		73a17071
+2 traits, 7763		all	100000	nobody	all	learning_a_fit	apart	1	62.5			49		0		73a17071
+2 traits, 7763		all	100000	nobody	all	sampling_a_fit	apart	1	107.3			49		0		73a17071
+2 traits, 7763		all	100000	nobody	all	seconds	joined, at most 256 chains	1	41.1			41.1		0		73a17071
+2 traits, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 256 chains	1	144.4			41.1		0		73a17071
+2 traits, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 256 chains	1	50			41.1		0		73a17071
+2 traits, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 256 chains	1	94.5			41.1		0		73a17071
+2 traits, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 256 chains - apart	1	-25.4					0		73a17071
+2 traits, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 256 chains - apart	1	-12.5					0		73a17071
+2 traits, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 256 chains - apart	1	-12.8					0		73a17071
+2 traits, 7763		all	100000	nobody	all	seconds	joined, at most 256 chains, repeated - joined, at most 256 chains	1	7.6					0		73a17071
+2 traits, 7763		all	100000	nobody	all	seconds	apart, repeated - apart	1	-3					0		73a17071
+5 traits, 7763		all	100000	nobody	all	seconds	apart	1	109			109		0		73a17071
+5 traits, 7763		all	100000	nobody	all	seconds_a_fit	apart	1	397.5			109		0		73a17071
+5 traits, 7763		all	100000	nobody	all	learning_a_fit	apart	1	145.1			109		0		73a17071
+5 traits, 7763		all	100000	nobody	all	sampling_a_fit	apart	1	252.4			109		0		73a17071
+5 traits, 7763		all	100000	nobody	all	seconds	joined, at most 256 chains	1	82.8			82.8		0		73a17071
+5 traits, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 256 chains	1	314.9			82.8		0		73a17071
+5 traits, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 256 chains	1	96.6			82.8		0		73a17071
+5 traits, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 256 chains	1	218.3			82.8		0		73a17071
+5 traits, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 256 chains - apart	1	-82.6					0		73a17071
+5 traits, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 256 chains - apart	1	-48.5					0		73a17071
+5 traits, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 256 chains - apart	1	-34.1					0		73a17071
+5 traits, 7763		all	100000	nobody	all	seconds	joined, at most 256 chains, repeated - joined, at most 256 chains	1	1.2					0		73a17071
+5 traits, 7763		all	100000	nobody	all	seconds	apart, repeated - apart	1	-0.3					0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds	apart	1	170.7			170.7		0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds_a_fit	apart	1	621.2			170.7		0		73a17071
+8 traits, 7763		all	100000	nobody	all	learning_a_fit	apart	1	224.3			170.7		0		73a17071
+8 traits, 7763		all	100000	nobody	all	sampling_a_fit	apart	1	396.9			170.7		0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds	joined, at most 256 chains	1	126.3			126.3		0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 256 chains	1	490.8			126.3		0		73a17071
+8 traits, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 256 chains	1	133.1			126.3		0		73a17071
+8 traits, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 256 chains	1	357.8			126.3		0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds	joined, at most 64 chains	1	138.8			138.8		0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 64 chains	1	554			138.8		0		73a17071
+8 traits, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 64 chains	1	151.6			138.8		0		73a17071
+8 traits, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 64 chains	1	402.4			138.8		0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 256 chains - apart	1	-130.4					0		73a17071
+8 traits, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 256 chains - apart	1	-91.2					0		73a17071
+8 traits, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 256 chains - apart	1	-39.1					0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 64 chains - apart	1	-67.2					0		73a17071
+8 traits, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 64 chains - apart	1	-72.7					0		73a17071
+8 traits, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 64 chains - apart	1	5.5					0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds	joined, at most 64 chains, repeated - joined, at most 64 chains	1	-13.4					0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds	joined, at most 256 chains, repeated - joined, at most 256 chains	1	27.6					0		73a17071
+8 traits, 7763		all	100000	nobody	all	seconds	apart, repeated - apart	1	12.3					0		73a17071
+32 traits, 7763		all	100000	nobody	all	seconds	apart	1	629.5			629.5		0		73a17071
+32 traits, 7763		all	100000	nobody	all	seconds_a_fit	apart	1	2334.2			629.5		0		73a17071
+32 traits, 7763		all	100000	nobody	all	learning_a_fit	apart	1	821.2			629.5		0		73a17071
+32 traits, 7763		all	100000	nobody	all	sampling_a_fit	apart	1	1513			629.5		0		73a17071
+32 traits, 7763		all	100000	nobody	all	seconds	joined, at most 256 chains	1	534.4			534.4		0		73a17071
+32 traits, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 256 chains	1	2185.7			534.4		0		73a17071
+32 traits, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 256 chains	1	527.5			534.4		0		73a17071
+32 traits, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 256 chains	1	1658.2			534.4		0		73a17071
+32 traits, 7763		all	100000	nobody	all	seconds_a_fit	joined, at most 256 chains - apart	1	-148.5					0		73a17071
+32 traits, 7763		all	100000	nobody	all	learning_a_fit	joined, at most 256 chains - apart	1	-293.7					0		73a17071
+32 traits, 7763		all	100000	nobody	all	sampling_a_fit	joined, at most 256 chains - apart	1	145.2					0		73a17071
