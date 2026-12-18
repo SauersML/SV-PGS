@@ -71,16 +71,14 @@ def _auc(observed: F64Array, predicted: F64Array) -> tuple[float, float, float]:
     return value, float(max(value - reach, 0.0)), float(min(value + reach, 1.0))
 
 
-def accuracy(trait: str, kind: TraitType, observed: F64Array, score: F64Array, prediction: F64Array, learned_from: object) -> list[tuple[object, ...]]:
-    """The rows of ACCURACY_COLUMNS for people whose trait was ``observed``: of the genetic ``score`` alone, of the covariates alone, and of the ``prediction``
-    from both, a yes/no trait's on the log odds. Of a measured trait the score explains what the covariates leave. ``learned_from``: how many people trained the model."""
-    covariates = prediction - score
+def accuracy(trait: str, kind: TraitType, observed: F64Array, score: F64Array, covariates: F64Array, learned_from: object) -> list[tuple[object, ...]]:
+    """The rows of ACCURACY_COLUMNS for people whose trait was ``observed``: of the genetic ``score`` alone, of what the ``covariates`` say alone, and of
+    both together, a yes/no trait's on the log odds. Of a measured trait the score explains what the covariates leave. ``learned_from``: how many people trained the model."""
     binary = kind == TraitType.BINARY
     measure, of = ("auc", _auc) if binary else ("r2", _r2)
-    found = {"score": of(observed if binary else observed - covariates, score), "covariates": of(observed, covariates), "both": of(observed, prediction)}
-    # The covariates' part is a difference of two rounded numbers: what is no more than their rounding tells nobody apart.
-    if np.ptp(covariates) <= 2.0 * np.finfo(np.float64).eps * (np.abs(prediction).max() + np.abs(score).max()):
-        found = {"score": found["score"]}
+    found = {"score": of(observed if binary else observed - covariates, score)}
+    if np.ptp(covariates) > 0.0:
+        found |= {"covariates": of(observed, covariates), "both": of(observed, score + covariates)}
     cases = int(observed.sum()) if binary else "NA"
     return [(trait, "yes/no" if binary else "measured", observed.size, cases, source, measure, *values, learned_from, "") for source, values in found.items()]
 
@@ -98,7 +96,7 @@ def scored(
     found: Prediction = predict(model, store, people.store_columns[chosen], np.where(np.isfinite(covariates[chosen]), covariates[chosen], 0.0), budget)
     rows: list[tuple[object, ...]] = []
     measured: list[tuple[object, ...]] = []
-    for index, (trait, kind) in enumerate(zip(model.model_names, model.trait_types)):
+    for index, (trait, kind, scoring) in enumerate(zip(model.model_names, model.trait_types, model.scoring, strict=True)):
         score, (low, high) = found.genetic.means[:, index], found.genetic_range[:, :, index]
         prediction = np.where(whole, found.predictive_mean[:, index], np.nan)
         known = observed.get(trait, np.full(len(people.names), np.nan))[chosen]
@@ -106,7 +104,7 @@ def scored(
         rows += zip([people.names[place] for place in chosen.tolist()], [trait] * chosen.size, score, low, high, prediction, known, roles)
         counted = np.isfinite(known) & whole & (np.array(roles, dtype=object) != TRAINING)
         if counted.any():
-            measured += accuracy(trait, kind, known[counted], score[counted], found.linear_predictor[counted, index], learned_from.get(trait, "NA"))
+            measured += accuracy(trait, kind, known[counted], score[counted], scoring.of_covariates(covariates[chosen[counted]]), learned_from.get(trait, "NA"))
     return rows, measured
 
 
