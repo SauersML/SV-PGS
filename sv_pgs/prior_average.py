@@ -70,6 +70,13 @@ def _between(values: F64Array) -> tuple[np.ndarray, F64Array]:
     return left, place - left
 
 
+def _log_mean(logs: F64Array, density: F64Array) -> F64Array:
+    """The log of the mean of e^``logs`` [values, nodes], none above 0, under each class's ``density`` [classes, nodes]: [values, classes]. Of a mean near 1 its distance from 1 is summed, of one near
+    0 itself, so that neither is lost beside the 1."""
+    less, most = np.expm1(logs) @ density.T, logs.max(axis=1, keepdims=True)
+    return np.where(less > -0.5, np.log1p(np.maximum(less, -0.5)), most + np.log(np.exp(logs - most) @ density.T))
+
+
 def _heritability(density: F64Array, grid: F64Array, scales: F64Array, shares: Sequence[tuple[np.ndarray, F64Array | float]]) -> Callable[[float], float]:
     """``expected_heritability`` of records with these log ``scales``. ``density`` [classes, nodes] over the ``grid`` of log variances; ``shares``: classes that each record is in, and how much of it."""
     if not (scales.size and np.all(np.isfinite(scales))):
@@ -86,10 +93,10 @@ def _heritability(density: F64Array, grid: F64Array, scales: F64Array, shares: S
     weights = HERITABILITY_STEP * np.exp(points - np.exp(points))
 
     def log_odds(log_factor: float) -> float:
-        logs = np.array([
-            np.sum(held.T * np.log1p(np.expm1(-0.5 * np.log1p(2.0 * np.exp(log_variances + point + log_factor))) @ density.T)) for point in points
-        ])
-        return float(np.log(-(weights @ np.expm1(logs))) - np.log(weights @ np.exp(logs)))
+        logs = np.array([np.sum(held.T * _log_mean(-0.5 * np.logaddexp(0.0, log_variances + (point + log_factor + np.log(2.0))), density)) for point in points])
+        # What is left to the noise can be less than the smallest double.
+        most = logs.max()
+        return float(np.log(-(weights @ np.expm1(logs))) - np.log(weights @ np.exp(logs - most)) - most)
 
     return log_odds
 

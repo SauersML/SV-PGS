@@ -143,13 +143,6 @@ class People:
             setattr(other, name, getattr(self, name)[which])
         return other
 
-    def alone(self, column: int) -> People:
-        """One column by itself, in the same places."""
-        other = copy(self)
-        for name in ("residuals", "owner", "parts", "steps", "peaks", "totals", "curvatures"):
-            setattr(other, name, getattr(self, name)[column : column + 1])
-        return other
-
 
 class CardGenotypes:
     """The blocks of one card and the arrays every product shares, laid out once: ``tile``, of ``width`` records, holds the block or group that is open.
@@ -267,9 +260,9 @@ class CardGenotypes:
         self._add_back(self.tile, records, 1, records, block.dosages, products)
         return products, sums[0]
 
-    def products_among(self, rows: slice, places: Any, borders: Sequence[int], apart: bool) -> Any:
+    def products_among(self, rows: slice, places: Any, borders: Sequence[int], apart: bool, roots: Any = None) -> Any:
         """The products of the tile's open ``rows`` with each other [record][record], summed over this card's people at these ``places``, or over all, in float64. ``borders``: where each ``CHUNK``
-        begins and ends among them, whose sums are ``apart`` where they are no whole numbers."""
+        begins and ends among them, whose sums are ``apart`` where they are no whole numbers. With ``roots`` [place], in float16, each person's values are multiplied by their own before."""
         records, values = rows.stop - rows.start, self.tile[rows]
         found = self.cupy.zeros((records, records))
         if places is not None and places.size:
@@ -277,7 +270,9 @@ class CardGenotypes:
             kernel("tables", "choose", WIDTH=_THREADS, COVARIATES=1)((-(-places.size // _THREADS), records), (_THREADS,), (
                 self.tile[rows], places, np.int32(places.size), np.int64(self.people), values,
             ))
-        for first, last in pairwise(borders if apart else (borders[0], borders[-1])):
+            if roots is not None:
+                values[:, : places.size] *= roots
+        for first, last in pairwise(borders if apart or roots is not None else (borders[0], borders[-1])):
             if first < last:
                 self._product(values, records, records, True, first, last, values)
                 self._join(records, 1, records, found)

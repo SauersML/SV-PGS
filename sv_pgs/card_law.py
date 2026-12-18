@@ -25,22 +25,24 @@ def _different(values: Sequence[np.ndarray]) -> tuple[list[np.ndarray], np.ndarr
 
 
 class CardLaws:
-    """Laws side by side. Each has its trait's ``columns`` [record][column], the annotations, as many for all, its ``bases`` [record], what of a record's log variance is not learned, per standard deviation
-    of what the covariates leave, and the trait's ``own`` records [record]: another one has zeros and a base of ``NO_EFFECT``. An array that several laws share is on the card once.
+    """Laws side by side. All have the same columns but the first (``effect_law.OwnColumns``), the ``others`` [record][column]. Each has its trait's ``frequencies`` [record], its ``bases`` [record], what of a
+    record's log variance is not learned, per standard deviation of what the covariates leave, and the trait's ``own`` records [record]: another one has a base of ``NO_EFFECT``, and what its columns are
+    changes nothing. An array that several laws share is on the card once.
 
     The slopes are those of the pieces of ``layout`` that this card draws, with whose groups the sampler has to read, by parts of a trait's own records there. ``owner`` [chain] is each chain's law
     and ``sets`` [chain] its half of that law's chains, 2 law or 2 law + 1. ``passes`` count in a read."""
 
     def __init__(
-        self, cupy: Any, columns: Sequence[np.ndarray], bases: Sequence[np.ndarray], own: Sequence[np.ndarray], layout: Layout, owner: np.ndarray, sets: np.ndarray, passes: int,
+        self, cupy: Any, others: np.ndarray, frequencies: Sequence[np.ndarray], bases: Sequence[np.ndarray], own: Sequence[np.ndarray], layout: Layout, owner: np.ndarray, sets: np.ndarray,
+        passes: int,
     ) -> None:
-        self._cupy, self._layout, self._passes, (records, self._width) = cupy, layout, passes, columns[0].shape
-        self._held, self._places = [], []
-        for values in (columns, bases):
+        self._cupy, self._layout, self._passes, records, self._width = cupy, layout, passes, len(others), 1 + others.shape[1]
+        self._others, self._held, self._places = cupy.asarray(np.ascontiguousarray(others), dtype=np.float32), [], []
+        for values in (frequencies, bases):
             arrays, which = _different(values)
             self._held.append([cupy.asarray(np.ascontiguousarray(one), dtype=np.float32) for one in arrays])  # held here, for the kernels go by the places
             self._places.append(cupy.asarray(np.array([one.data.ptr for one in self._held[-1]], dtype=np.uint64)[which]))
-        self._acting, self._log_scale = (cupy.empty((records, len(columns)), dtype=np.float32) for _what in range(2))
+        self._acting, self._log_scale = (cupy.empty((records, len(own)), dtype=np.float32) for _what in range(2))
         self._classes = cupy.zeros(records, dtype=np.int32)
         self._owner, self._chains = cupy.asarray(owner, dtype=np.int32), owner.size
         self._first = cupy.asarray(np.searchsorted(sets, np.arange(sets[-1] + 2)), dtype=np.int32)
@@ -51,7 +53,7 @@ class CardLaws:
             (cupy.asarray(np.stack([np.pad(one, ((0, 0), (0, parts + 1 - one.shape[1])), mode="edge") for one in of_group]), dtype=np.int32), cupy.asarray(numbers[drawn], dtype=np.int32))
             for of_group, numbers, drawn in zip(zip(*cuts), map(np.array, layout.pieces), layout.own, strict=True)
         ]
-        self._sums = cupy.zeros((2 * len(columns), sum(map(len, layout.pieces)), parts, NUMBERS + 2 * self._width), dtype=np.float32)
+        self._sums = cupy.zeros((2 * len(own), sum(map(len, layout.pieces)), parts, NUMBERS + 2 * self._width), dtype=np.float32)
         self._constants = {"LAWS": len(SUMS), "NUMBERS": NUMBERS, "COLUMNS": self._width, "PARTS": parts}
 
     def _cut(self, own: np.ndarray) -> tuple[list[np.ndarray], dict[int, int]]:
@@ -75,9 +77,9 @@ class CardLaws:
     def at(self, numbers: np.ndarray, squares: Any, likelihoods: Likelihoods | None = None) -> Prior:
         """What the sampler draws from under the laws of these ``numbers`` [law][number], until the next call, and what the people say of the records: ``squares`` [record][law] and ``likelihoods``."""
         cupy, (records, laws) = self._cupy, self._acting.shape
-        columns, bases = self._places
+        frequencies, bases = self._places
         kernel("law", "laws", **self._constants)((-(-records * laws // _THREADS),), (_THREADS,), (
-            columns, cupy.asarray(numbers, dtype=np.float64), bases, self._acting, self._log_scale, np.int64(records), np.int32(laws),
+            frequencies, self._others, cupy.asarray(numbers, dtype=np.float64), bases, self._acting, self._log_scale, np.int64(records), np.int32(laws),
         ))
         nobody = np.zeros((0, self._width)), np.zeros(0)
         nodes = [effect_law.nodes_of(own, *nobody) for own in numbers]
@@ -95,7 +97,7 @@ class CardLaws:
         if not pieces.size:
             return
         kernel("law", "slopes", **self._constants)((sets, pieces.size * parts), (terms,), (
-            laws, members, borders, pieces, self._first, self._owner, self._cupy.asarray(self._which, dtype=np.int32), self._acting, self._places[0], self._sums,
+            laws, members, borders, pieces, self._first, self._owner, self._cupy.asarray(self._which, dtype=np.int32), self._acting, self._places[0], self._others, self._sums,
             np.int32(members.size), np.int32(self._chains), np.int32(self._acting.shape[1]), np.int32(pieces.size), np.int32(whole), np.int32(self._passes),
         ))
 

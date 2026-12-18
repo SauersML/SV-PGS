@@ -195,6 +195,7 @@ class _Sampling:
             if read == burn:
                 moving.restart()
             moving.read(self._noise)
+            main.gaussian.count.note(chains, "sampling")
             rescaled(moving, targets, whole, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.

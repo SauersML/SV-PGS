@@ -212,15 +212,21 @@ class FittedModel:
             if self.model_names[index] in failed:
                 LOGGER.error("%s FAILED: it has no effects and is never scored; %s", self.model_names[index], failed[self.model_names[index]])
                 continue
-            own, notes = f"model {index}: ", ending_notes(self.certificate, index)
-            if not converged and self.certificate["penalty_weights"][index]:  # there was a search
+            own, notes, searched = f"model {index}: ", ending_notes(self.certificate, index), bool(self.certificate["penalty_weights"][index])
+            reasons = [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
+            if not searched and self.certificate["effective_effects"][index] == 0.0:  # ``null_fit``
+                LOGGER.warning("%s has no genetic score, only what its covariates say: %s", self.model_names[index], "; ".join(reasons))
+                continue
+            if not converged and searched:
                 notes = [what_was_left(self.certificate, index), *notes]
-            notes += [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own if not converged else own + SIZE_OPEN)]
+            # A search that converged also leaves notes of trials that nobody needs.
+            notes += [reason for reason in reasons if not converged or not searched or reason.startswith(SIZE_OPEN)]
             if converged and not notes:
                 continue
             LOGGER.warning("%s %s", self.model_names[index], "; ".join((
                 "converged at the place it reached" if converged
-                else "DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution", *notes,
+                else "DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution, so compare its scores with the trait in "
+                "people who weren't in the fit before you use them", *notes,
             )))
 
 
@@ -245,6 +251,11 @@ def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
         certificate=certificate,
         refusals=subset_refusals(model.refusals, indices),
     )
+
+
+def _without_failed(model: FittedModel) -> FittedModel:
+    """``model`` without those whose fit failed, which are never scored; as it is where none or every one did."""
+    return model_subset(model, [name for name in model.model_names if name not in model.failed]) if 0 < len(model.failed) < len(model.model_names) else model
 
 
 def model_part(model: FittedModel, name: str, kept_records: BoolArray, part_name: str) -> FittedModel:
@@ -535,10 +546,14 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
         raise FileExistsError(f"{output} exists; a report is never overwritten.")
     model = load_model(model_path)
     model.warn_endings()
-    given = read_arrays(people_path, ("sample_indices",), ("prevalence",))
+    # The file of the people to score will do: their covariates count for nothing here.
+    given = read_arrays(people_path, ("sample_indices",), ("prevalence", "covariates", "covariate_names"))
     people, prevalence = np.unique(np.asarray(given["sample_indices"], dtype=np.int64)), given.get("prevalence")
     if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
         raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
+    names, model = model.model_names, _without_failed(model)
+    if prevalence is not None:
+        prevalence = np.asarray(prevalence)[[names.index(name) for name in model.model_names]]
     with DosageStore.open(store_path) as store:
         _checked_store([model], store)
         if people.size < 2 or people[0] < 0 or people[-1] >= store.n_samples:
@@ -560,8 +575,7 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
     model.warn_endings()
-    if 0 < len(model.failed) < len(model.model_names):
-        model = model_subset(model, [name for name in model.model_names if name not in model.failed])
+    model = _without_failed(model)
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(

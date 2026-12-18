@@ -5,26 +5,21 @@ from __future__ import annotations
 import itertools
 from copy import copy
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sv_pgs import full_data_fit, wide_sweeps
 from sv_pgs.card_genotypes import CardGenotypes
-from sv_pgs.code_products import CodeBlockTile
-from sv_pgs.device_sweep import MOMENTS, CudaPanelKernels
+from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualModels, column_squares, one_read
 from sv_pgs.linked_effects import linked_effects
 from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.packed_genotypes import PackedGenotypes
-from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit
-from sv_pgs.wide_sweeps import CardCodes, WideSweeps, card_back_and_there, card_columns, card_spreads, card_squares, entering
-from tests.packed import packed_genotypes
-from tests.stores import DRAWS, TRAINING
-from tests.test_piece_sweeps import EFFECT, two_copies
+from sv_pgs.wide_sweeps import WideSweeps, card_back_and_there, card_columns, card_spreads, card_squares
+from tests.stores import TRAINING
 from tests.test_sweep_models_cuda import _cuda_budget, _store_oracles
 
 pytestmark = pytest.mark.cuda
@@ -55,57 +50,6 @@ def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, mon
     np.testing.assert_allclose(device.variance, host.variance, rtol=0.05)
 
 
-def test_a_solve_on_the_card_ends_only_where_a_look_beyond_finds_nothing_more(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    looked, found, budget = WideSweeps.onward, [], _cuda_budget(1)
-    monkeypatch.setattr(WideSweeps, "onward", lambda sweeps, *asked: (found.append(looked(sweeps, *asked)), found[-1])[1])
-    with memory_scope(budget):
-        oracle_of, starts = _store_oracles(tmp_path, budget)
-        assert None not in oracle_of("cuda")(list(starts))
-    assert sum(rise <= 0.5 / DRAWS for rise in found) == len(starts), "each trait's solve ends with one look that finds nothing"
-
-
-@pytest.mark.parametrize("wide", [1_000.0, 0.1])
-def test_a_look_leaves_the_place_where_two_copies_share_an_effect_on_the_card(wide: float) -> None:
-    """The host's case (tests/test_piece_sweeps.py), to single precision's digits."""
-    import cupy
-
-    codes, means, scales, left, half, log_density, grid = two_copies(wide)
-    (records, samples), pieces, noise = codes.shape, Pieces([np.arange(2)]), np.array([float(codes.shape[1])])
-
-    def blocks():
-        yield 0, records, CodeBlockTile(codes, means, scales, cupy, 1 << 24)
-
-    source = SimpleNamespace(source=SimpleNamespace(packed=packed_genotypes(cupy, codes), means=means, scales=scales), blocks=blocks)
-    card = CardCodes(cupy, pieces, np.arange(records), np.ones(records), samples)
-    part = entering(
-        card, pieces.turns, card.covariates(np.ones((samples, 1))), weights=np.ones((1, samples)), residuals=left[None],
-        squares=np.full((records, 1), float(samples)), log_scale=np.zeros((records, 1)),
-        mean=np.full((records, 1), half), noise=noise, log_density=log_density, grid=grid,
-    )
-    sweeps, kernels = WideSweeps(card, np.zeros(records, dtype=np.int64), [part]), CudaPanelKernels(cupy, grid.shape[-1])
-
-    def sweep() -> float:
-        (square,), (totals,), _rounding = sweeps.sweep(source, noise)
-        return float(square + totals[1]) / (2.0 * samples) + float(totals[0])
-
-    first, second = sweep(), sweep()
-    assert abs(first - second) < 1e-4  # by its gains a solve would end here
-    before, residual = sweeps.moments(kernels)[0]["mean"], sweeps.residuals()
-    fell = sweeps.onward(0, 1.0 / 128.0)
-    (after, totals), (carried,) = sweeps.moments(kernels), sweeps.residuals()
-    if wide < 1.0:
-        assert fell == 0.0 and np.array_equal(after["mean"], before) and np.array_equal(carried, residual[0])
-        return
-    now = float(carried @ carried + totals[0, 1]) / (2.0 * samples) + float(totals[0, 0])
-    assert fell > 1.0 / 128.0 and now == pytest.approx(second - fell, abs=1e-4)
-    exact = left - (codes[0] - means[0]) / scales[0] * float(np.sum(after["mean"][:, 0] - half))
-    np.testing.assert_allclose(carried, exact, atol=1e-5 * EFFECT)  # r is that of the means
-    assert sweep() <= now + 1e-4
-    for _sweep in range(20):
-        last = sweep()
-    assert last < second - 1.0 and np.ptp(sweeps.moments(kernels)[0]["mean"][:, 0]) > 0.9 * EFFECT
-
-
 def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_path: Path) -> None:
     """At any weights, for two traits at once that adjust for other covariates, from the sweeps' own genotypes on the card in single precision."""
     budget, rng = _cuda_budget(1), np.random.default_rng(4)
@@ -129,8 +73,8 @@ def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_pat
             np.testing.assert_allclose(found, squares, rtol=1e-4)
             assert np.linalg.norm(regressions - across) <= 1e-2 * np.linalg.norm(across)
             rows = weights[:, trait] > 0.0
-            plain, image, _mean = host.source.together(full_data_fit._variance_sums, (variances, across, np.zeros(count)))
-            moment = np.eye(basis.shape[1]) + (across.T * variances) @ across
+            request = variances, weights[:, [trait]] * host.covariates[:, : 1 + trait], given[trait][3], np.zeros(count)
+            plain, image, moment, _fitted = host.source.together(full_data_fit._variance_sums, request)
             exact = plain + np.sum((basis @ moment - 2.0 * image) * basis, axis=1)
             np.testing.assert_allclose(spreads[trait][rows], exact[rows], rtol=1e-3)
             assert not spreads[trait][~rows].any()

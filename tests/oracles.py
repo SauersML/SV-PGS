@@ -7,13 +7,12 @@ Test infrastructure, kept out of the package: a route that agrees with one of th
 from __future__ import annotations
 
 from collections.abc import Callable, Iterator, Sequence
-from dataclasses import replace
 from typing import Any
 
 import numpy as np
 from numpy.typing import NDArray
 
-from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Occasions, _averaged, _Model, _State
+from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Occasions, _averaged, _Model, box_cox, level_posterior, person_tolerance
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws
 from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds
@@ -59,19 +58,20 @@ def reassociation_bound(block_images: Sequence[Any], array_module: Any) -> Any:
 
 def fit_at_exponent(occasions: Occasions, exponent: float) -> OccasionModelFit:
     """The per-occasion model's fit at one Box-Cox exponent (``fit_occasion_model`` without the exponent search)."""
-    model = _Model(occasions, exponent)
-    return _averaged(model, *model.fit(model.start()))
+    model = _Model(occasions)
+    model.held = (model.exponent_place,)
+    return _averaged(model, model.fit(model.start(exponent)))
 
 
 def level_posterior_at(
-    occasions: Occasions, exponent: float, fixed_effects: NDArray[np.float64], level_variance: float, prior: ScaleMixturePrior,
-    hyperparameters: MixtureHyperparameters,
+    occasions: Occasions, exponent: float, fixed_effects: NDArray[np.float64], level_variance: float, noise_shares: NDArray[np.float64],
+    noise_variances: NDArray[np.float64],
 ) -> LevelPosterior:
     """Every person's exact level posterior at given model parameters, learning nothing: the levels of people
-    outside the fit, and the exactness checks. ``prior`` supplies the lattice of ``hyperparameters``."""
-    state = _State(np.asarray(fixed_effects, dtype=np.float64), 0.0, prior, hyperparameters)
-    state = replace(state, log_ratio=float(np.log(level_variance / state.level_variance)))
-    return _Model(occasions, exponent).expectation(state, False, None)
+    outside the fit, and the exactness checks."""
+    residuals = box_cox(occasions.values, exponent)[0] - occasions.design @ fixed_effects
+    first = np.searchsorted(occasions.person_index, np.arange(occasions.person_count + 1))
+    return level_posterior(residuals, first, level_variance, np.log(noise_shares), noise_variances, person_tolerance(occasions.person_count), None)
 
 
 INDEPENDENT_EFFECTS = CurvatureCorrection()

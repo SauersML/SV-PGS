@@ -9,8 +9,8 @@ traits is a fit in a process of its own, on the first ``--records`` of the store
 fit holds doesn't depend on how long it searches, but its scores do, so these fits are good for nothing else. A fit that is still running after
 ``--minutes`` is ended, and what was seen until then counts.
 
-The traits are the cohort's yes/no ones. With ``--measured`` all of them are its measured trait, known of that share of the people: below 1 its chains need tables of
-their own. These fits come one after another, so more traits show whether each gives its memory back.
+The traits are the cohort's yes/no ones. With ``--measured`` all of them are its measured trait, each time known of other people, that share of all: below 1 each one's
+chains need tables of their own. These fits come one after another, so more traits show whether each gives its memory back.
 
 A thread beside the fit reads twice a second what NumPy has allocated (``tracemalloc``) and what the process holds. Where that is
 the most so far in a stage it notes every array by the line of the package that made it. The stages are ``stage0``, ``directions``, ``prior`` (the
@@ -20,7 +20,8 @@ each such line at a stage's highest moment, ``OUT/fits.tsv`` one for each stage 
 also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment. Of several traits on
 processors each has a process for its search (``own_process``): ``resident`` is all of them together, ``live`` and ``counted`` the fit's own.
 ``planned`` is what the package itself took ``resident`` for at that moment (``progress.process_bytes``), by which it decides how many traits go on.
-``forecast`` is what the fit said before it began that it would take at the most: it must not be below any ``resident``.
+``forecast`` is what the fit said before it began that it would take at the most, and ``kept`` the same with the products among each trait's own people, which stay while there is room.
+No ``resident`` may be above ``kept``, or above ``forecast`` where everybody has every trait.
 With ``--plain`` ``OUT/traits_N/course.tsv`` has both at every look: a difference may come with a curvature and has to go with it.
 ``OUT/searches.tsv`` has a row for each such process: what it holds that no other maps, before its first search and at its highest.
 
@@ -189,7 +190,7 @@ class Watch(threading.Thread):
 
 
 def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: int, sweeps: int, plans: int, plain: int, measured: float) -> None:
-    """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen. ``measured``: the share of the people who have the measured trait, 0 for yes/no traits."""
+    """One fit of ``count`` traits, watched; ``out/found.json`` has what was seen. ``measured``: the share of the people, others for each trait, who have the measured one, 0 for yes/no traits."""
     if not plain:
         tracemalloc.start(FRAMES)
     from benchmarks import held_memory
@@ -230,8 +231,8 @@ def one(cohort: Path, out: Path, people: int, records: int, count: int, orders: 
     rows = np.flatnonzero(table["training"])[:people]
     names = ["quantitative"] * count if measured else [name for name in traits.files if not name.startswith("genetic")][1 : 1 + count]
     # Who lacks a target is among the fit's people all the same.
-    known = np.random.default_rng(1).random(rows.size) < (measured or 1.0)
-    targets = np.where(known[:, None], np.column_stack([traits[name][rows].astype(np.float64) for name in names]), np.nan)
+    known = np.random.default_rng(1).random((rows.size, count)) < (measured or 1.0)
+    targets = np.where(known, np.column_stack([traits[name][rows].astype(np.float64) for name in names]), np.nan)
     with np.errstate(divide="ignore"):
         reliability = np.log(np.asarray(store.variant_table.annotations["quality"], dtype=np.float64))
     reliability[records:] = -np.inf
@@ -269,6 +270,7 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
         size = [given.people, given.records, count]
         said = re.findall(r"these fits take up to ([\d.]+) GB", (folder / "fit.log").read_text(errors="replace"))
         forecast = max(map(float, said), default=0.0)
+        kept = max(map(float, re.findall(r"with ([\d.]+) GB no products are made twice", (folder / "fit.log").read_text(errors="replace"))), default=forecast)
         found = json.loads((folder / "found.json").read_text()) if (folder / "found.json").exists() else {"stages": {}, "seconds": 0.0, "before": 0, "failed": None, "searches": []}
         if found["failed"] is not None:
             end = "; ".join(found["failed"]) or "fitted"
@@ -276,14 +278,14 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
         each = given.records * count * np.dtype(np.float64).itemsize
         for stage, highest in found["stages"].items() or [("none", vars(Highest()))]:
             sums = highest["live"], highest["missed"], highest["resident"], highest["planned"], sum(highest["leases"].values()), found["before"]
-            fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), forecast, f"{found['seconds']:.0f}", end])
+            fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), forecast, kept, f"{found['seconds']:.0f}", end])
             for kind in ("arrays", "leases"):
                 for name, nbytes in sorted(highest[kind].items(), key=lambda entry: -entry[1])[:40]:
                     file, _, line = name.split(" < ")[0].partition(":")
                     source = linecache.getline(str(Path("sv_pgs") / file), int(line)).strip()[:110] if kind == "arrays" and line.isdigit() else ""
                     held.append([*size, stage, kind, f"{nbytes / GB:.4f}", f"{nbytes / each:.2f}", name, source.replace("\t", " ")])
         # After every fit: a job that ends early keeps the fits before.
-        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb forecast_gb seconds end".split()
+        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb forecast_gb kept_gb seconds end".split()
         (out / "fits.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *fits]) + "\n")
         header = "commit people records traits before_gb highest_gb".split()
         (out / "searches.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *searches]) + "\n")
@@ -304,7 +306,7 @@ def main() -> None:
     parser.add_argument("--plans", type=int, default=400)
     parser.add_argument("--minutes", type=float, default=60.0)
     parser.add_argument("--plain", action="store_true")
-    parser.add_argument("--measured", type=float, default=0.0, metavar="SHARE", help="fit the measured trait, known of this share of the people")
+    parser.add_argument("--measured", type=float, default=0.0, metavar="SHARE", help="fit the measured trait, each time known of other people, this share of all")
     if sys.argv[1:2] == ["--one"]:
         one(Path(sys.argv[2]), Path(sys.argv[3]), *map(int, sys.argv[4:-1]), float(sys.argv[-1]))
         return

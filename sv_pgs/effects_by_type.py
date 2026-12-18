@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 from scipy import sparse, stats
+from scipy.optimize import brentq
 from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
@@ -134,6 +135,7 @@ class Tally:
         kinds, bins = len(layout.types), LOG_SQUARES.size + 1
         self.layout, self.draws = layout, draws
         self.sums, self.weights, self.places = np.zeros((len(layout.keys), draws)), np.zeros((len(layout.keys), draws)), np.zeros((len(layout.keys), draws))
+        self.variances = np.zeros((len(layout.keys), draws))
         self.counts, self.held, self.sized = np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins))
         self.lock = threading.Lock()
 
@@ -146,7 +148,7 @@ class Tally:
         places = np.empty_like(self.places)
         for chosen, values in ((along, self.layout.log_length), (~along, self.layout.heterozygosity)):
             places[chosen] = parts[chosen] @ (weights * values[records, None])
-        found = [(self.sums, parts @ (weights * square)), (self.weights, parts @ weights), (self.places, places)]
+        found = [(self.sums, parts @ (weights * square)), (self.variances, parts @ (weights * variance)), (self.weights, parts @ weights), (self.places, places)]
         corner = (index[:, None] * self.draws + np.arange(self.draws)) * self.counts.shape[2]
         place = (corner + np.clip(np.ceil(_place(variance)), 0, LOG_SQUARES.size).astype(np.int64)).ravel()
         found += [(self.counts, np.bincount(place, minlength=self.counts.size)), (self.held, np.bincount(place, weights=variance.ravel(), minlength=self.held.size))]
@@ -183,35 +185,61 @@ class Tally:
         return 3.0 * np.divide(held.sum(axis=1) ** 2, squares, out=np.full(self.draws, np.nan), where=squares > 0)
 
     def slope(self, what: str, group: list[int]) -> F64Array:
-        """In each draw, the slope of the log mean squared effect over the bins of ``what``, each weighted by its records: on the log of
-        the mean 2p(1 - p), or on the mean log10 length. NaN with fewer than two bins."""
+        """In each draw, how fast the log of the squared effect changes (``without_trend``) along the bins of ``what``: along the log of the
+        mean 2p(1 - p), or along the mean log10 length. NaN with fewer than two bins."""
         levels = sorted({level for name, kind, level in self.layout.keys if name == what and kind in group})
         rows = [[row for row, (name, kind, here) in enumerate(self.layout.keys) if (name, here) == (what, level) and kind in group] for level in levels]
         if len(levels) < 2:
             return np.full(self.draws, np.nan)
         square, weight, place = (np.array([table[row].sum(axis=0) for row in rows]) for table in (self.sums, self.weights, self.places))
         with np.errstate(divide="ignore", invalid="ignore"):
-            y = np.log(square / weight)
             x = place / weight if what == "length" else np.log(place / weight)
-            share = weight / weight.sum(axis=0)
-            x = x - (share * x).sum(axis=0)
-            return (share * x * y).sum(axis=0) / (share * x * x).sum(axis=0)
+        x = x - (weight * x).sum(axis=0) / weight.sum(axis=0)
+        return np.array([without_trend(square[:, draw], x[:, draw]) for draw in range(self.draws)])
+
+    def beside_partners(self, table: F64Array, group: list[int]) -> tuple[F64Array, F64Array]:
+        """In each draw, the mean of what ``table`` sums over the records of the types ``group`` that have partners, and over the partners. NaN
+        where none has any."""
+        rows = ([row for row, (name, kind, _level) in enumerate(self.layout.keys) if name == what and kind in group] for what in ("own", "partners"))
+        own, partners_mean = (table[here].sum(axis=0) / self.weights[here].sum(axis=0) if here else np.full(self.draws, np.nan) for here in rows)
+        return own, partners_mean
 
     def ratio(self, group: list[int]) -> F64Array:
         """In each draw, the mean squared effect per allele of the types ``group`` over that of their partners."""
-        means = []
-        for what in ("own", "partners"):
-            rows = [row for row, (name, kind, _level) in enumerate(self.layout.keys) if name == what and kind in group]
-            if not rows:
-                return np.full(self.draws, np.nan)
-            means.append(self.sums[rows].sum(axis=0) / self.weights[rows].sum(axis=0))
-        return means[0] / means[1]
+        own, beside = self.beside_partners(self.sums, group)
+        with np.errstate(divide="ignore", invalid="ignore"):
+            return own / beside
+
+    def beyond(self, group: list[int]) -> F64Array:
+        """In each draw, how much more variance a record of the types ``group`` has than one of their partners. Finite where nothing acts."""
+        own, beside = self.beside_partners(self.variances, group)
+        return own - beside
 
 
 def covariances(values: F64Array) -> F64Array:
     """The covariances [types, types, draws] over the people of the genetic ``values`` [types, people, draws] that each type gives them."""
     centred = values - values.mean(axis=1, keepdims=True)
     return np.einsum("ipd,jpd->ijd", centred, centred, optimize=True) / values.shape[1]
+
+
+def without_trend(square: F64Array, x: F64Array) -> float:
+    """The slope s at which the sums of squares ``square`` e^(-s x), spread along ``x`` as the records are, have no trend left: their mean x is the
+    records' own, which is 0. For squares of the form a e^(s x) times the luck of each record this is the maximum of a gamma likelihood in log a and
+    s. A bin in which nothing acts adds nothing, where the logarithm of its mean would be without bound. Infinite if everything lies on one side."""
+    above, below = (np.flatnonzero((square > 0) & side) for side in (x > 0, x < 0))
+    if not above.size or not below.size:
+        return float(np.inf * (int(above.size > 0) - int(below.size > 0)))
+
+    sides = [(np.log(square[side]) + np.log(np.abs(x[side])), x[side]) for side in (above, below)]
+
+    def lead(slope: float) -> float:
+        """The log of the side above over the side below. It falls in ``slope``, at least as fast as the two sides are apart."""
+        tilted = [logs - slope * place for logs, place in sides]
+        up, down = (side.max() + np.log(np.exp(side - side.max()).sum()) for side in tilted)
+        return float(up - down)
+
+    far = 2.0 * lead(0.0) / (x[above].min() - x[below].max())
+    return float(brentq(lead, min(far, 0.0), max(far, 0.0)))
 
 
 def quantities(tally: Tally, covariance: F64Array, size: float = 1.0) -> dict[tuple[str, str], F64Array]:
@@ -236,6 +264,7 @@ def quantities(tally: Tally, covariance: F64Array, size: float = 1.0) -> dict[tu
             found[name, "slope_with_frequency"] = tally.slope("frequency", group)
         if name not in (*SMALL, ALL_SMALL, COPY_NUMBER):
             found[name, "ratio_to_small"] = tally.ratio(group)
+            found[name, "variance_beyond_small"] = tally.beyond(group) * count * size**2
         if name not in (*SMALL, ALL_SMALL, REPEAT, COPY_NUMBER):
             found[name, "slope_with_length"] = tally.slope("length", group)
     return found
@@ -264,6 +293,8 @@ def verdict(quantity: str, low: float, high: float) -> str:
         return ""
     if quantity.startswith(("variants_with_", "effective_")):
         return UNKNOWN if high > 4.0 * low else ""
+    if quantity == "variance_beyond_small":
+        return "above" if low > 0 else "below" if high < 0 else "not clear"
     if quantity.startswith("slope_"):
         neutral, below, above = 0.0, -0.5, 0.5
     elif quantity in NEUTRAL:
@@ -278,7 +309,7 @@ def verdict(quantity: str, low: float, high: float) -> str:
     return UNKNOWN if low <= below and high >= above else "about the same" if low > below and high < above else "not clear"
 
 
-ADDED_UP = ("genetic_variance", "share", "share_with_others", "share_per_variant")
+ADDED_UP = ("genetic_variance", "share", "share_with_others", "share_per_variant", "variance_beyond_small")
 """The quantities whose estimate is the mean over the draws. The means of the shares still add up to 1, and none is low only because its draws are
 lopsided. A ratio, a slope or a count keeps the median, because a few extreme draws would decide its mean."""
 
@@ -333,7 +364,15 @@ STATUS = "experimental, no interval"
 """What every row says of itself until intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives neither
 an interval nor a ``verdict``."""
 LOW = "usually too small in simulated traits, and the part of SVs the most (docs/formats.md)"
+FARTHEST = 100.0
+"""A ratio whose interval's ends are more than this many times apart is given no number."""
+UNDETERMINED = "not determined by these data (variance_beyond_small says by how much the variance differs)"
 TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
+
+
+def undetermined(ratio: Finding) -> bool:
+    """Whether the interval of a ``ratio`` spans more than FARTHEST, or has no ends."""
+    return not ratio.high <= FARTHEST * ratio.low
 
 
 def effect_report(
@@ -342,7 +381,7 @@ def effect_report(
 ) -> list[tuple[object, ...]]:
     """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
     covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, neither
-    the whole variance is given nor are effects above a size counted. A model whose fit did not settle says so in each line, and one that found
+    a variance is given nor are effects above a size counted. A ratio that these data don't determine gets no number. A model whose fit did not settle says so in each line, and one that found
     ``nothing`` (``model_acceptance.found_nothing``) gets one line that says so: its shares would be those of its prior."""
     table, reader = store.variant_table, StoreRowReader(store, people)
     classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
@@ -376,8 +415,10 @@ def effect_report(
             cases, size = np.nan, 1.0 / np.sqrt(np.mean(covariance.sum(axis=(0, 1))) + noise_variance[place])
         counts = {ALL: rows.size} | {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
         for (group, quantity), draws in quantities(tally, covariance, size).items():
-            if quantity.startswith(("above_", "genetic_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
+            if quantity.startswith(("above_", "genetic_", "variance_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
                 continue
-            notes = [LOW] * (quantity == "genetic_variance") + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled[place])
-            lines.append((name, STATUS, group, counts[group], quantity, finding(quantity, draws).estimate, "; ".join(notes)))
+            found = finding(quantity, draws)
+            open_ratio = quantity == "ratio_to_small" and undetermined(found)
+            notes = [UNDETERMINED] * open_ratio + [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled[place])
+            lines.append((name, STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, "; ".join(notes)))
     return lines

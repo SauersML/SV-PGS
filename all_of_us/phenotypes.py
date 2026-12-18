@@ -76,7 +76,7 @@ class LabCriterion:
     count. It is a hand-set rule of the disease definitions, kept until their
     measurement model replaces it with an explicit unit-confusion component;
     the quantitative traits have no range, their
-    gross errors being downweighted by the learned noise density.
+    gross errors getting a noise size of their own.
     """
 
     measurement: str
@@ -1984,8 +1984,8 @@ def _trait_table(definition: MeasurementDefinition, rows: Iterable[Mapping[str, 
         "target_definition": (
             "E[T_i | occasions] and 1 - Var(T_i | occasions) / tau^2 under the per-occasion model "
             "z_ij = h(y_ij) = d_ij'gamma + T_i + e_ij (phenotype_measurement): h a learned Box-Cox "
-            "transform, T_i ~ N(0, tau^2), e_ij a Gaussian scale mixture with a learned continuous "
-            "mixing density; d_ij: intercept, age, age squared, sex at birth, age x female. Averaged over the "
+            "transform, T_i ~ N(0, tau^2), e_ij normal of a few learned sizes, each with its learned "
+            "share of the readings; d_ij: intercept, age, age squared, sex at birth, age x female. Averaged over the "
             "level's share of a reading's variance, every share as likely as another before the readings"
         ),
         **summary,

@@ -56,7 +56,10 @@ def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_
         assert own["with the true law"]["r2"] > (0.5 if trait == "made_up" else 0.3), own
         for reached in (own, own["from the last rounds"]):
             assert abs(reached["r2"] - own["with the true law"]["r2"]) < 0.1, own
+            assert 0.0 < reached["varies"] < 1.0, own
         assert abs(own["way"][-1]["noise"] - (0.5 if trait == "made_up" else 1.0)) < 0.15, own
+        # Nobody's log odds go where no chance is left to tell apart: a chain that runs away gets there.
+        assert all(at["farthest"] is None if trait == "made_up" else 0.0 < at["farthest"] < 20.0 for at in own["way"]), own
     with DosageStore.open(cohort / "store") as store:
         codes, people = store.read_codes(0, store.n_variants).astype(np.float64), np.load(cohort / "people.npz")
     outside = ~people["training"]
@@ -113,16 +116,15 @@ def test_the_slopes_and_means_of_a_piece_are_those_of_sums_by_record(cohort: Pat
 
 
 @pytest.mark.parametrize("trait", ["made_up", "ill"])
-def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_is_read_of_it(cohort: Path, trait: str) -> None:
+def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_said_of_it_counts(cohort: Path, trait: str) -> None:
     found = []
 
     def work(engine: learn_on_genotypes.Engine) -> None:
         _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
         labels, others = engine.values[0] if trait == "ill" else None, np.arange(engine.rows.size) % 3 == 1
-        for unread in (np.nan, 50.0):
-            learnt = learn(
-                engine.main, engine.moments[0], np.where(others[:, None], 0.0, columns), np.where(others, unread, base), np.flatnonzero(~others), labels, seed=3, rounds=6, share=2, again=0,
-            )
+        for unread, said in ((np.nan, 0.0), (50.0, 3.0)):
+            noted = effect_law.OwnColumns(np.where(others, said, columns.frequency), np.where(others[:, None], said, columns.others))
+            learnt = learn(engine.main, engine.moments[0], noted, np.where(others, unread, base), np.flatnonzero(~others), labels, seed=3, rounds=6, share=2, again=0)
             assert not learnt.means[:, :, others].any() and np.all(learnt.means[:, :, ~others].any(axis=(0, 1)))
             assert not learnt.chains.moving.effect[:, others].any()
             found.append((learnt.means, learnt.noise, np.array(learnt.verdict[3:]), *(law["numbers"] for law in learnt.laws)))

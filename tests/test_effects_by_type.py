@@ -9,8 +9,8 @@ import pytest
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.effects_by_type import (
-    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Layout, Tally, covariances, drawn, finding,
-    partners, quantities, record_lengths, variant_types, verdict,
+    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Finding, Layout, Tally, covariances, drawn, finding,
+    partners, quantities, record_lengths, undetermined, variant_types, verdict, without_trend,
 )
 from tests.oracles import draws_of
 
@@ -105,6 +105,10 @@ def test_ratio_and_slopes_by_their_definitions(study) -> None:
     own = (square * weights)[members].sum(axis=0) / weights[members].sum(axis=0)
     beside = sum((square * weights)[near(study, record)].mean(axis=0) for record in members) / sum(weights[near(study, record)].mean(axis=0) for record in members)
     np.testing.assert_allclose(found["deletion", "ratio_to_small"], own / beside, rtol=1e-9)
+    variance = law.tile(0, RECORDS) ** 2 * weights
+    own = variance[members].sum(axis=0) / weights[members].sum(axis=0)
+    beside = sum(variance[near(study, record)].mean(axis=0) for record in members) / sum(weights[near(study, record)].mean(axis=0) for record in members)
+    np.testing.assert_allclose(found["deletion", "variance_beyond_small"], (own - beside) * np.sum(types == "deletion"), rtol=1e-9)
 
     mixed, minor = 2 * study["frequency"] * (1 - study["frequency"]), np.minimum(study["frequency"], 1 - study["frequency"])
     for draw in range(3):
@@ -116,7 +120,32 @@ def test_ratio_and_slopes_by_their_definitions(study) -> None:
                 x.append(np.log(weight @ mixed[here] / weight.sum()))
                 y.append(np.log(weight @ square[here, draw] / weight.sum()))
                 held.append(weight.sum())
-        assert found[SNV, "slope_with_frequency"][draw] == pytest.approx(np.polyfit(x, y, 1, w=np.sqrt(held))[0], rel=1e-7)
+        flat = np.array(held) * np.exp(np.array(y) - found[SNV, "slope_with_frequency"][draw] * np.array(x))
+        assert np.average(x, weights=flat) == pytest.approx(np.average(x, weights=held), abs=1e-9)
+
+
+def test_a_slope_is_exact_for_a_power_and_has_a_value_where_a_bin_is_empty() -> None:
+    x, held = np.array([-3.0, -1.0, 0.5, 2.0]), np.array([4.0, 1.0, 6.0, 5.0])
+    x = x - np.average(x, weights=held)
+    for power in (-1.3, 0.0, 0.7):
+        assert without_trend(held * np.exp(power * x), x) == pytest.approx(power, abs=1e-9)
+    assert np.isfinite(without_trend(held * np.exp(-x) * [1, 0, 1, 1], x))
+    assert without_trend(held * [0, 0, 0, 1], x) == np.inf and without_trend(held * [1, 0, 0, 0], x) == -np.inf and np.isnan(without_trend(0 * held, x))
+
+
+def test_the_slopes_interval_holds_the_luck_of_the_draw() -> None:
+    """Three effects in a hundred, known exactly, with variance (2p(1 - p))^-.4: nine intervals in ten hold the power."""
+    rng, records, draws, held = np.random.default_rng(8), 1_000, 64, 0
+    for _repeat in range(200):
+        frequency = np.exp(rng.uniform(np.log(0.002), np.log(0.5), records))
+        mixed = 2 * frequency * (1 - frequency)
+        plan = Layout.of(np.full(records, SNV), np.ones(records, dtype=np.int64), np.arange(records), frequency, np.ones(records))
+        square = np.where(rng.random(records) < 0.03, rng.standard_normal(records) ** 2 * mixed**-0.4, 0.0)
+        tally = Tally(plan, draws)
+        tally.add(0, np.repeat((square * mixed)[:, None], draws, axis=1), np.repeat(square[:, None], draws, axis=1), rng.exponential(size=(records, draws)))
+        found = finding("slope_with_frequency", tally.slope("frequency", [0]))
+        held += found.low <= -0.4 <= found.high
+    assert 0.8 <= held / 200 <= 0.96
 
 
 def test_the_fewest_variants_and_those_above_a_size(study) -> None:
@@ -163,6 +192,8 @@ def test_verdicts() -> None:
     assert verdict("ratio_to_small", 1.1, 9.0) == "above" and verdict("share_per_variant", 0.1, 0.9) == "below"
     assert verdict("ratio_to_small", 0.4, 2.5) == UNKNOWN and verdict("ratio_to_small", 0.6, 1.9) == "about the same" and verdict("ratio_to_small", 0.4, 1.5) == "not clear"
     assert verdict("slope_with_length", -0.6, 0.7) == UNKNOWN and verdict("slope_with_frequency", -0.9, -0.1) == "below"
+    assert [verdict("variance_beyond_small", *ends) for ends in ((0.1, 0.2), (-0.2, -0.1), (-0.1, 0.2))] == ["above", "below", "not clear"]
+    assert [undetermined(Finding(1.0, *ends, "")) for ends in ((0.02, 9105.0), (0.0, 1.0), (np.nan, np.nan), (0.6, 21.0))] == [True, True, True, False]
     assert verdict("variants_with_50%", 10, 41) == UNKNOWN and verdict("variants_with_50%", 10, 39) == "" and verdict("share", 0.1, 0.9) == ""
     assert finding("share", np.array([0.1, np.nan])).verdict == ""
 

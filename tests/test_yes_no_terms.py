@@ -276,16 +276,17 @@ def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
 
     chains, fresh = begun(first), begun(now)
     read(chains, problem, np.ones(count))
-    old, = chains._weighed[0].tables.whole()
+    old = chains._weighed[0].tables.table(0)
     assert abs(old[0, 1]) > 0.95 * old[0, 0]
     chains.write_about(0, now)
     for _turn in range(20):
         read(chains, problem, np.ones(count))
     read(fresh, problem, np.ones(count))
     (own,), (wanted,) = chains._weighed, fresh._weighed
-    np.testing.assert_array_equal(own.tables.whole()[0], wanted.tables.whole()[0])
+    now_there = wanted.tables.table(0)
+    np.testing.assert_array_equal(own.tables.table(0), now_there)
     np.testing.assert_array_equal(own.links[0][2], wanted.links[0][2])
-    assert abs(wanted.tables.whole()[0][0, 1]) < 0.75 * old[0, 0]
+    assert abs(now_there[0, 1]) < 0.75 * old[0, 0]
     assert np.max(np.abs(chains.states() / deviation)) < 10.0
 
 

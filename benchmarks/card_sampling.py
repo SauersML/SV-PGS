@@ -6,8 +6,8 @@ People, genotypes and traits are those of ``benchmarks.card_sweeps``: every reco
 seconds of one read of the genotypes, which draws every effect ``passes`` times, or, where the card is waited for after every launch, the seconds that one
 kernel took in a read. ``layouts`` are the seconds that two layouts with other borders take, tables of correlations and partners for trades included, and
 ``size and noise`` those between two reads. With several ``cards`` each has some of the people, and ``crossing`` are the seconds that a read spends on what they give
-each other, the wait for the slowest included, and ``crossing, GB`` what comes to the first card in it. The traits have a yes/no trait's weights and go by one table for all, or with ``--lacked`` they
-are measured ones, each of which so large a share of the people lack, others for each: then each has tables of its own, made in every read."""
+each other, the wait for the slowest included, and ``crossing, GB`` what comes to the first card in it. The traits have a yes/no trait's weights, or with ``--lacked`` they
+are measured ones, each of which so large a share of the people lack, others for each. Each has tables of its own, made in every read, but where nobody lacks a measured one: those go by one for all."""
 from __future__ import annotations
 
 import argparse

@@ -47,7 +47,7 @@ class Made:
         self.foreign = everywhere[statistics.active_rows]
         # A column that is the same for a record of the trait's own whatever stands beside it.
         turn = np.cumsum(~everywhere)[statistics.active_rows] % 2
-        self.columns, self.base = np.where(self.foreign, 0.0, turn - 0.5)[:, None], np.where(self.foreign, np.nan, 0.0)
+        self.columns, self.base = effect_law.OwnColumns(np.where(self.foreign, 0.0, turn - 0.5), np.zeros((count, 0))), np.where(self.foreign, np.nan, 0.0)
         nodes, floor, top = stage0_lattice(statistics, 0, 0.5, np.zeros(count), 0.5 / DRAWS)
         prior = scale_mixture_prior(
             class_index=np.zeros(count, dtype=np.int64), log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)), annotation_groups=(), nodes=nodes, floor=floor, top=top,

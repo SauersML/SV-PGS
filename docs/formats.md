@@ -98,12 +98,23 @@ installed version writes is refused: fit it again.
 
 Experimental: estimates without intervals, because the intervals of the present fit are too narrow (`benchmarks/results/variant_effects`,
 with all definitions). The command reads a model,
-its store and an NPZ file with `sample_indices`, the people the variance is taken over; a few thousand of the training people are enough.
+its store and an NPZ file with `sample_indices`, the people the variance is taken over; a few thousand of the training people are enough. The file of the people to score will do.
 `prevalence`, one value per model, puts the effects of yes/no traits on the liability scale (NaN for measured traits).
 
-It writes one row per model, type of variant and quantity, with an estimate: the share of the genetic variance, the
-size of the effects beside those of small variants, how few variants hold most of the variance, and how effects change with frequency and
-length. A variance or a share is the mean over draws of all effects, so the shares of all types add up to 1; a ratio, a slope or a count is the median. All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the fit did not settle, and a
+It writes one row per model, type of variant and quantity, with an estimate. Effects are in standard deviations of what the covariates leave of the trait:
+
+| `quantity` | |
+|---|---|
+| `genetic_variance` | how much of that variance people's genetic values have |
+| `share` | the type's share of the genetic variance; `share_with_others` is the part of it that it holds together with linked variants of other types |
+| `share_per_variant` | the share over the type's share of the variants: 1 for an average type |
+| `ratio_to_small` | its mean squared effect over that of SNVs and short indels of the same frequency; no number where the data leave it open by more than a factor of 100 |
+| `variance_beyond_small` | how much more variance its variants have than as many SNVs and short indels of the same frequency would, each variant's counted alone; below 0 if they have less |
+| `variants_with_50%`, `_80%`, `_95%` | the fewest variants that hold so much of the type's variance; `effective_variants` says in one number how many share it |
+| `above_0.01`, `above_0.03`, `above_0.1` | the share of its variants whose effect per allele is larger |
+| `slope_with_frequency`, `slope_with_length` | how the log of the mean squared effect changes with that of 2p(1 - p), p the frequency, and with the log10 of an SV's length |
+
+A variance or a share is the mean over draws of all effects, so the shares of all types add up to 1; a ratio, a slope or a count is the median. All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the fit did not settle, and a
 model that found no genetic variance it can measure gets a single row. The table draws no conclusions, such as that one type matters more than another, and its
 numbers don't support any yet.
 
