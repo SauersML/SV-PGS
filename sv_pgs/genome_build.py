@@ -22,6 +22,7 @@ import numpy as np
 from scipy import stats
 
 from sv_pgs._typing import I64Array, NDArray
+from sv_pgs.finished import file_digest
 
 BUILDS = ("GRCh37", "GRCh38")
 FILE = Path(__file__).with_name("known_places.npz")
@@ -29,6 +30,10 @@ SOURCES = {
     "GRCh37": "https://ftp.ncbi.nih.gov/snp/organisms/human_9606_b151_GRCh37p13/VCF/00-common_all.vcf.gz",
     "GRCh38": "https://ftp.ncbi.nih.gov/snp/organisms/human_9606_b151_GRCh38p7/VCF/00-common_all.vcf.gz",
 }
+"""dbSNP's build 151, of April 2018, the same variants on both builds."""
+TERMS = "NCBI places no restrictions on the use or distribution of the data in dbSNP (https://www.ncbi.nlm.nih.gov/home/about/policies/)"
+X = 23
+"""Chromosome X's number, as PLINK counts: people have 22 pairs of autosomes."""
 _CHANGES = {frozenset("AG"): 0, frozenset("CT"): 0, frozenset("AC"): 1, frozenset("GT"): 1}
 """The two kinds of SNV, each on both strands. A to T and C to G are the same on both and tell less."""
 _HALF_BELONG = 0.75
@@ -44,6 +49,8 @@ _WRONG = 0.001
 def _places(chromosome: int) -> tuple[tuple[I64Array, NDArray], ...]:
     """A chromosome's known places on each build, in ascending order, and which change is there."""
     with np.load(FILE) as table:
+        if f"chr{chromosome}.steps" not in table:
+            return ((np.zeros(0, dtype=np.int64), np.zeros(0, dtype=np.uint8)),) * len(BUILDS)
         newer, change = np.cumsum(table[f"chr{chromosome}.steps"], dtype=np.int64), table[f"chr{chromosome}.change"]
         older = newer - table[f"chr{chromosome}.moved"]
     order = np.argsort(older)
@@ -54,11 +61,11 @@ def known_places(chromosome: int, positions: I64Array, alleles: Sequence[tuple[s
     """[builds, 2]: how many of a chromosome's records are SNVs at a known place of each build, and how many of these have the alleles that are known there."""
     counts = np.zeros((len(BUILDS), 2), dtype=np.int64)
     for count, (places, change) in zip(counts, _places(chromosome)):
-        at = np.minimum(np.searchsorted(places, positions), places.size - 1)
-        for record in np.flatnonzero(places[at] == positions).tolist():
+        known = dict(zip(places.tolist(), change.tolist()))
+        for record in np.flatnonzero(np.isin(positions, places)).tolist():
             ref, alt = alleles[record]
             if len(ref) == len(alt) == 1:
-                count += 1, _CHANGES.get(frozenset((ref.upper(), alt.upper()))) == change[at[record]]
+                count += 1, _CHANGES.get(frozenset((ref.upper(), alt.upper()))) == known[int(positions[record])]
     return counts
 
 
@@ -67,6 +74,12 @@ def build_of(counts: I64Array) -> str | None:
     there, right = counts.T
     fits = stats.binom.sf(right - 1, there, _HALF_BELONG) < _WRONG
     return BUILDS[int(np.argmax(fits))] if np.count_nonzero(fits) == 1 else None
+
+
+def not_of(counts: I64Array) -> list[str]:
+    """The builds that a file with these ``known_places`` isn't of: fewer of its SNVs have the right alleles than if half of them belonged there, by more than chance."""
+    there, right = counts.T
+    return [build for build, less in zip(BUILDS, stats.binom.cdf(right, there, _HALF_BELONG) < _WRONG) if less]
 
 
 # ---- The table
@@ -85,25 +98,30 @@ def _common(path: Path) -> dict[int, tuple[int, int, int, float]]:
                 continue
             chromosome, position, name, ref, alt, _quality, _filter, info = line.rstrip("\n").split("\t")
             change, facts = _CHANGES.get(frozenset((ref, alt))), dict(fact.partition("=")[::2] for fact in info.split(";"))
-            if change is None or not chromosome.isdigit() or "CAF" not in facts:
+            number = X if chromosome == "X" else int(chromosome) if chromosome.isdigit() else None
+            if change is None or number is None or "CAF" not in facts:
                 continue
             frequency = float(facts["CAF"].partition(",")[0])
-            found[int(name.removeprefix("rs"))] = int(chromosome), int(position), change, min(frequency, 1.0 - frequency)
+            found[int(name.removeprefix("rs"))] = number, int(position), change, min(frequency, 1.0 - frequency)
     return found
 
 
 def write_known_places(folder: Path, out: Path) -> None:
-    """Make the table ``out`` from dbSNP's two lists in ``folder``: in each window the most even SNV of each kind, among those whose place differs between the builds."""
-    older, newer = (_common(folder / f"{build}.vcf.gz") for build in BUILDS)
+    """Make the table ``out`` from dbSNP's two lists in ``folder``: in each window that has both kinds the most even SNV of each, among those whose place
+    differs between the builds."""
+    paths = {build: folder / f"{build}.vcf.gz" for build in BUILDS}
+    older, newer = map(_common, paths.values())
     best: dict[tuple[int, int, int], tuple[float, int, int]] = {}
     for name in sorted(newer.keys() & older.keys()):
         (chromosome, place, change, frequency), (was_on, was, was_change, _frequency) = newer[name], older[name]
         if (chromosome, change) == (was_on, was_change) and place != was:
             window = chromosome, place // _WINDOW, change
             best[window] = max(best.get(window, (0.0, 0, 0)), (frequency, place, was))
-    arrays = {"sources": np.array(json.dumps(SOURCES))}
-    for chromosome in sorted({chromosome for chromosome, _window, _change in best}):
-        own = np.array(sorted((place, place - was, change) for (on, _window, change), (_frequency, place, was) in best.items() if on == chromosome), dtype=np.int64)
+    both = {window: found for window, found in best.items() if (*window[:2], 1 - window[2]) in best}
+    sources = {build: {"address": SOURCES[build], "sha256": file_digest(path), "terms": TERMS} for build, path in paths.items()}
+    arrays = {"sources": np.array(json.dumps(sources))}
+    for chromosome in sorted({chromosome for chromosome, _window, _change in both}):
+        own = np.array(sorted((place, place - was, change) for (on, _window, change), (_frequency, place, was) in both.items() if on == chromosome), dtype=np.int64)
         arrays |= {
             f"chr{chromosome}.steps": np.diff(own[:, 0], prepend=0).astype(np.int32), f"chr{chromosome}.moved": own[:, 1].astype(np.int32), f"chr{chromosome}.change": own[:, 2].astype(np.uint8),
         }
