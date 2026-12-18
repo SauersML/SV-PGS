@@ -161,12 +161,13 @@ RUNQ_MEMORY_VARIABLE = "RUNQ_MEM_BYTES"
 cgroup's headroom is every task's at once, and the allotment is this task's share of it."""
 
 
-def _address_space_headroom_bytes(status_file: Path = Path("/proc/self/status")) -> int | None:
+def _address_space_headroom_bytes() -> int | None:
     """What RLIMIT_AS still lets the process map, its soft limit less the current ``VmSize``, or None when unlimited. The kernel
     enforces it on every mapping, whether or not its pages are touched."""
     soft, _hard = resource.getrlimit(resource.RLIMIT_AS)
     if soft == resource.RLIM_INFINITY:
         return None
+    status_file = Path("/proc/self/status")
     with open(status_file, encoding="ascii") as status:
         for line in status:
             if line.startswith("VmSize:"):
