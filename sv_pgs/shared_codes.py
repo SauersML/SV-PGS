@@ -175,13 +175,13 @@ def _places(codes, records, start, stop, out):
             word, between, part = np.uint32(0), 0, line[w * WORD : (w + 1) * WORD]
             for i in range(WORD):
                 code = np.int64(part[i]) + SIGNED_CODE_OFFSET
-                other = _differs(code, True, 0)
+                other = _between(code)
                 word |= np.uint32((_COPIES if other else code // CODES_PER_DOSAGE) << 2 * i)
                 between += other
             words[w] = word
             if between:
                 for i in range(WORD):
-                    if _differs(np.int64(part[i]) + SIGNED_CODE_OFFSET, True, 0):
+                    if _between(np.int64(part[i]) + SIGNED_CODE_OFFSET):
                         others[at] = part[i]
                         at += 1
 
@@ -192,7 +192,7 @@ def _count_between(codes, records, start, stop, counts):
         line, between = np.empty(stop - start, np.int8), 0
         stretch(codes, records[k], start, stop, line)
         for i in range(stop - start):
-            between += _differs(np.int64(line[i]) + SIGNED_CODE_OFFSET, True, 0)
+            between += _between(np.int64(line[i]) + SIGNED_CODE_OFFSET)
         counts[k] = between
 
 
@@ -209,33 +209,38 @@ def _take(row, columns, line):
 
 
 @compiled(nogil=True)
-def _count(line, counts):
-    """counts[0, code] = the people with that code. One by one only where somebody has no whole number of copies, and then in several tables,
-    since a count can't rise twice in a row without waiting."""
+def _count(line, counts, whole):
+    """counts[0, code] = the people with that code, and whole[b, copies] those of each block with so many whole copies. The others are looked at one by one and counted in
+    several tables, since a count can't rise twice in a row without waiting."""
     counts[:] = 0
+    whole[:] = 0
     for start in range(0, line.shape[0], TOGETHER):
-        people = min(TOGETHER, line.shape[0] - start)
-        none, one, two = people - ones(unlike(line, start, 0)), people - ones(unlike(line, start, CODES_PER_DOSAGE)), people - ones(unlike(line, start, MAXIMUM_CODE))
-        if none + one + two == people:
-            counts[0, 0] += none
-            counts[0, CODES_PER_DOSAGE] += one
-            counts[0, MAXIMUM_CODE] += two
-        else:
-            for i in range(start, start + people):
-                counts[i % _TABLES, line[i]] += 1
+        people, own = min(TOGETHER, line.shape[0] - start), whole[start // PEOPLE]
+        not_none, not_one, not_two = unlike(line, start, 0), unlike(line, start, CODES_PER_DOSAGE), unlike(line, start, MAXIMUM_CODE)
+        own[0] += people - ones(not_none)
+        own[1] += people - ones(not_one)
+        own[2] += people - ones(not_two)
+        left = not_none & not_one & not_two
+        while left != np.uint64(0):
+            i = start + lowest(left)
+            counts[i % _TABLES, line[i]] += 1
+            left = left & (left - np.uint64(1))
     for table in range(1, _TABLES):
         for code in range(counts.shape[1]):
             counts[0, code] += counts[table, code]
+    for b in range(whole.shape[0]):
+        for copies in range(_COPIES):
+            counts[0, copies * CODES_PER_DOSAGE] += whole[b, copies]
 
 
 @compiled(nogil=True)
-def _differs(code, in_run, most):
-    return (code != 0) & (code != CODES_PER_DOSAGE) & (code != MAXIMUM_CODE) if in_run else code != most
+def _between(code):
+    return (code != 0) & (code != CODES_PER_DOSAGE) & (code != MAXIMUM_CODE)
 
 
 @compiled(nogil=True)
 def _apart(part, start, in_run, most):
-    """The word of those among the ``TOGETHER`` people from ``start`` on who differ (``_differs``) from the record's rule."""
+    """The word of those among the ``TOGETHER`` people from ``start`` on who differ from the record's rule: in a run a whole number of copies, else the code ``most``."""
     if in_run:
         return unlike(part, start, 0) & unlike(part, start, CODES_PER_DOSAGE) & unlike(part, start, MAXIMUM_CODE)
     return unlike(part, start, most)
@@ -248,10 +253,10 @@ def _tally(tile, columns, base, in_run, line_of, counts, missing, fractions, sum
     people = columns.shape[0]
     for task in numba.prange(tile.shape[0]):
         row = np.int64(task)
-        line, many = tile[row, :people], np.empty((_TABLES, MISSING_CODE + 1), np.int64)
+        line, many, whole = tile[row, :people], np.empty((_TABLES, MISSING_CODE + 1), np.int64), np.empty((counts.shape[1], _COPIES), np.int64)
         if columns[people - 1] != people - 1:
             _take(tile[row], columns, line)
-        _count(line, many)
+        _count(line, many, whole)
         most, between, total, square = np.argmax(many[0]), people, np.int64(0), np.int64(0)
         for code in range(0, MAXIMUM_CODE + 1, CODES_PER_DOSAGE):
             between -= many[0, code]
@@ -261,14 +266,16 @@ def _tally(tile, columns, base, in_run, line_of, counts, missing, fractions, sum
             square += many[0, code] * signed * signed
         # What the record takes in a run, in lists alone and as its codes, each in bytes times RUN.
         run, listed, plain = people + RUN * _ENTRY * between, RUN * _ENTRY * (people - many[0, most]), RUN * people
-        whole, shared = plain < min(run, listed), run <= min(listed, plain)
-        in_run[row], base[row], line_of[row] = shared, most - SIGNED_CODE_OFFSET, 0 if whole else -1
+        plainly, shared = plain < min(run, listed), run <= min(listed, plain)
+        in_run[row], base[row], line_of[row] = shared, most - SIGNED_CODE_OFFSET, 0 if plainly else -1
         missing[row], fractions[row], sums[row], squares[row] = many[0, MISSING_CODE], between, total, square
         for b in range(counts.shape[1]):
             found, part = 0, line[b * PEOPLE : min(people, (b + 1) * PEOPLE)]
-            if not whole:
+            if shared:
+                found = part.shape[0] - whole[b].sum()
+            elif not plainly:
                 for start in range(0, part.shape[0], TOGETHER):
-                    found += ones(_apart(part, start, shared, most))
+                    found += ones(unlike(part, start, most))
             counts[row // GROUP, b, row % GROUP] = found
 
 
