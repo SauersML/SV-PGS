@@ -920,26 +920,38 @@ def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int,
     _write_store(works, sources, people, folder / "store", _build(sources, works, build), men, stated, threads)
 
 
+def _seen(counts: I64Array) -> str:
+    return "; ".join(f"of {there:,} SNVs at places known on {build}, {right:,} have the known alleles" for build, (there, right) in zip(_TOLD_BY_PLACES, counts.tolist()))
+
+
 def _build(sources: Sequence[Source], works: Sequence[_Work], stated: str | None) -> str:
-    """The genome build of the files: for each the one that its SNVs' positions tell (``genome_build``), or else the one that its header or ``--build`` says."""
-    builds: dict[str, str] = {}
+    """The genome build of the files: for each the one that its SNVs' positions tell (``genome_build``), or else the one that its header or ``--build`` says. Files that neither tells
+    are taken together, for their SNVs may be enough then; and one file that tells it speaks for those that don't."""
+    builds, untold = dict[str, str](), np.zeros((len(_TOLD_BY_PLACES), 2), dtype=np.int64)
     for number, source in enumerate(sources):
-        name, said = source.path.name, source.build or stated
-        counts = np.sum([(work.unit.record() or {})["values"]["known"] for work in works if work.file == number] or [np.zeros((len(_TOLD_BY_PLACES), 2), dtype=np.int64)], axis=0)
-        found, others = build_of(counts), not_of(counts)
-        seen = "; ".join(f"of {there:,} SNVs at places known on {build}, {right:,} have the known alleles" for build, (there, right) in zip(_TOLD_BY_PLACES, counts.tolist()))
-        if said and (found not in (None, said) or said in others):
-            raise InputError(f"{name}: its positions are not of the genome build {said}, which {'its header' if source.build else '--build'} says: {seen}")
+        said, counts = source.build or stated, np.zeros_like(untold)
+        for work in works:
+            if work.file == number:
+                counts += np.array((work.unit.record() or {})["values"]["known"], dtype=np.int64)
+        found = build_of(counts)
+        if said and (found not in (None, said) or said in not_of(counts)):
+            raise InputError(f"{source.path}: its positions are not of the genome build {said}, which {'its header' if source.build else '--build'} says: {_seen(counts)}")
         if found:
-            tell(f"{name}: genome build {found} ({seen})")
-        elif len(others) == len(_TOLD_BY_PLACES):
-            tell(f"{name}: its positions are of neither {' nor '.join(others)} ({seen})")
-        elif not said:
-            tell(f"{name}: its genome build can't be told, because too few of its variants are common SNVs with a known place ({seen}). The scores work without it. Imported into a new store with --build, a fit also knows what each variant does to genes")
+            tell(f"{source.path.name}: genome build {found} ({_seen(counts)})")
         if found or said:
-            builds.setdefault(found or str(said), name)
+            builds.setdefault(found or str(said), str(source.path))
+        else:
+            untold += counts
+    if found := build_of(untold):
+        tell(f"the files that don't say it are of genome build {found} ({_seen(untold)})")
+        builds.setdefault(found, "the rest together")
     if len(builds) > 1:
         raise InputError("the files are of different genome builds: " + ", ".join(f"{name} is {build}" for build, name in builds.items()) + ". Bring them to one of them first, for example with CrossMap")
+    if not builds:
+        tell(
+            f"the genome build can't be told: no file says it, and the positions don't show it ({_seen(untold)}). The scores work without it, but a fit won't know what the variants do to genes. If it is GRCh38 (hg38), "
+            "stop and give the same command with --build GRCh38, which goes on from here, or import into a new store with it later"
+        )
     return next(iter(builds), NOT_STATED)
 
 

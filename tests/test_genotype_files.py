@@ -138,7 +138,7 @@ def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path, capsys
         import_genotypes([plink], tmp_path / name, None, 1, 1 << 30, build)
         return {chromosome["genome_build"] for chromosome in json.loads((tmp_path / name / IDENTITY_FILE).read_text()).values()}
 
-    assert said("silent", None) == {"not stated"} and "some.bed: its genome build can't be told" in capsys.readouterr().err
+    assert said("silent", None) == {"not stated"} and "--build GRCh38" in capsys.readouterr().err
     assert said("told", "GRCh38") == {"GRCh38"}
     vcf = tmp_path / "other.vcf"
     vcf.write_text(
@@ -171,5 +171,11 @@ def test_the_positions_of_known_snvs_tell_a_file_s_genome_build(tmp_path: Path, 
     assert "old.bed: genome build GRCh37" in capsys.readouterr().err
     with pytest.raises(InputError, match="old.bed: its positions are not of the genome build GRCh38, which --build says"):
         build("c", files["old"], stated="GRCh38")
-    with pytest.raises(InputError, match="old.bed is GRCh37, new.bed is GRCh38"):
+    with pytest.raises(InputError, match="old.bed is GRCh37, .*new.bed is GRCh38"):
         build("d", files["old"], files["new"])
+    # Two halves of too few SNVs each are enough together.
+    halves = []
+    for name, own in (("first", slice(0, 20)), ("second", slice(20, 40))):
+        sites = [("chr22", int(place), f"{name}{number}", *pair) for number, (place, pair) in enumerate(zip(older[own], pairs[own]))]
+        halves.append(_plink(tmp_path / f"{name}.bed", sites, rng.integers(0, 3, (len(sites), len(people))).astype(float), people))
+    assert build("e", halves[0]) == "not stated" and build("f", *halves) == "GRCh37"
