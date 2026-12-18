@@ -7,12 +7,13 @@ import numpy as np
 import pytest
 
 from benchmarks.evolve import GROUPS, SAMPLE
-from benchmarks.evolved_traits import HOME, Design, People, Relation, bar_rows, reported, works_of
+from benchmarks.evolved_traits import HOME, SVS, TINY, Design, People, Relation, add_tiny, bar_rows, beside_tiny, measured, reported, works_of
 from benchmarks.simulate import CODES_PER_ALLELE
 from benchmarks.variant_effects import Drawn
 
 
-def test_the_sampler_agrees_with_every_configuration_summed():
+@pytest.mark.parametrize("tiny", [None, np.array([0.002, 0.01, 0.0005])])
+def test_the_sampler_agrees_with_every_configuration_summed(tiny: np.ndarray | None) -> None:
     rng = np.random.default_rng(2)
     people, first = 400, rng.integers(0, 3, 400)
     genotypes = np.stack([first, np.where(rng.random(people) < 0.8, first, rng.integers(0, 3, people)), rng.integers(0, 3, people)]).astype(np.uint8)
@@ -22,17 +23,44 @@ def test_the_sampler_agrees_with_every_configuration_summed():
     weights, variances = np.array([[0.6, 0.3, 0.1], [0.8, 0.1, 0.1], [0.5, 0.25, 0.25]]), np.array([0.01, 0.09])
     pull, whole, mean = design.dosages.astype(float) @ outcome, 0.0, np.zeros(3)
     for picked in product(range(3), repeat=3):
-        acting = np.flatnonzero(picked)
+        spread = np.append(0.0, variances)[list(picked)] + (0.0 if tiny is None else tiny)
+        acting = np.flatnonzero(spread)
         chance = np.prod(weights[np.arange(3), picked])
         effects = np.zeros(3)
         if acting.size:
-            prior = np.diag(variances[np.array(picked)[acting] - 1])
+            prior = np.diag(spread[acting])
             gram = design.gram[np.ix_(acting, acting)]
             effects[acting] = np.linalg.solve(gram + np.linalg.inv(prior), pull[acting])
             chance *= np.exp(0.5 * pull[acting] @ effects[acting]) / np.sqrt(np.linalg.det(np.eye(acting.size) + gram @ prior))
         whole, mean = whole + chance, mean + chance * effects
-    found = np.mean([design.posterior(outcome, 1.0, weights, variances, seed)[0] for seed in range(4)], axis=0)
+    means = [design.posterior(outcome, 1.0, weights, variances, seed)[0] for seed in range(4)] if tiny is None else beside_tiny(design, outcome, 1.0, weights, variances, tiny, range(4))
+    found = np.mean(means, axis=0)
     np.testing.assert_allclose(found, mean / whole, atol=0.004)
+
+
+def test_tiny_effects_have_their_share_and_leave_everything_else_as_it_was() -> None:
+    rng, records, people, heritability = np.random.default_rng(3), 300, 2_000, 0.02
+    frequency, kind = rng.uniform(0.01, 0.5, records), np.where(np.arange(records) < 40, SVS, 0)
+    genotypes = rng.binomial(2, frequency[:, None], (records, people)).astype(np.uint8)
+    large = np.where(rng.random(records) < 0.05, rng.standard_normal(records), 0.0)
+    parts = np.column_stack([large[side] @ genotypes[side] for side in (kind >= SVS, kind < SVS)])
+    scale = np.sqrt(heritability / parts.sum(axis=1).var())
+    about = {"frequency": frequency, "kind": kind, "in_exon": (np.arange(records) % 10 == 0).astype(float)}
+    region = People(genotypes, about, {"many_evolved": scale * large}, {"many_evolved": scale * (parts - parts.mean(axis=0))}, {"many_evolved": scale}, np.full(people, GROUPS.index(HOME)), people, rng.standard_normal((people, 2)), {"many_evolved": 0.0})
+    before, rest = region.effects["many_evolved"].copy(), measured(region, 7, "many_evolved", heritability) - region.genetic["many_evolved"].sum(axis=1)
+    alone = {}
+    for form, (part, _by) in TINY.items():
+        name = f"many_{form}"
+        add_tiny(region, 7, name, heritability)
+        alone[form] = region.effects[name] - region.scale[name] * large
+        spreads = [np.var(effects @ genotypes) for effects in (alone[form], region.scale[name] * large)]
+        assert spreads[0] / sum(spreads) == pytest.approx(part)
+        assert region.genetic[name].sum(axis=1).var() == pytest.approx(heritability)
+        np.testing.assert_allclose(region.effects[name] @ genotypes - (region.effects[name] @ genotypes).mean(), region.genetic[name].sum(axis=1), atol=1e-6)
+        np.testing.assert_allclose(measured(region, 7, name, heritability) - region.genetic[name].sum(axis=1), rest, atol=1e-12)
+        assert np.mean(np.square(alone[form]) / region.tiny[name]) == pytest.approx(1, abs=0.3)
+    assert np.corrcoef(alone["tiny10"], alone["tiny60"])[0, 1] == pytest.approx(1)
+    np.testing.assert_array_equal(region.effects["many_evolved"], before)
 
 
 def test_the_bar_counts_losses_against_the_better_run_and_a_failed_fit_as_zero():
