@@ -173,11 +173,12 @@ def _shaped(powers: F64Array, square: F64Array, pull: F64Array, scales: F64Array
 
 
 class Asked(NamedTuple):
-    """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], with the sums ``whole``, and ``curved``, its first three columns; and the reference's ``factor``."""
+    """What the codes are multiplied by for the terms about a reference: ``columns`` [people, columns], each with its one of the ``powers`` of the codes, the first ones 1, with the sums ``whole``; and the
+    reference's ``factor``."""
 
-    linear: F64Array
+    columns: F64Array
+    powers: I64Array
     whole: F64Array
-    curved: F64Array
     factor: F64Array
 
     @classmethod
@@ -186,16 +187,18 @@ class Asked(NamedTuple):
         # The third and fourth derivative of log(1 + e^x), w (1 - 2 p) and w (1 - 6 w) with w = p - p^2: p - 3 p^2 + 2 p^3 and p - 7 p^2 + 12 p^3 - 6 p^4.
         curved = np.column_stack([reference.weights, first - 3.0 * second + 2.0 * third, first - 7.0 * second + 12.0 * third - 6.0 * fourth])
         linear = np.column_stack([curved, reference.pull, reference.weights[:, None] * covariates])
-        return cls(linear, linear.sum(axis=0), curved, reference.factor)
+        # The second to fourth power of the codes, for the second to fourth derivative.
+        higher, bends = (2, 3, 4), curved.shape[1]
+        return cls(np.hstack([linear, *[curved] * len(higher)]), np.repeat((1, *higher), (linear.shape[1], *[bends] * len(higher))), linear.sum(axis=0), reference.factor)
 
 
 def terms_of(codes: Any, asked: Asked) -> Terms:
     """The terms of the records of ``codes`` (``SharedRows``). A record that doesn't vary beside the covariates among a trait's people has none at all: what rounding leaves of its products must not be
     divided by a standard error."""
-    linear, whole, curved, factor = asked
-    first, shift = codes.back_powers(linear, 1), codes.shift
-    # The third and fourth power of the codes, for the third and fourth derivative.
-    powers = np.stack([np.broadcast_to(whole[:3], (first.shape[0], 3)), first[:, :3], *(codes.back_powers(curved, power) for power in (2, 3, 4))])
+    columns, by_column, whole, factor = asked
+    found, shift = codes.back_powers(columns, by_column), codes.shift
+    first, higher = np.split(found, [whole.size], axis=1)
+    powers = np.stack([np.broadcast_to(whole[:3], (first.shape[0], 3)), first[:, :3], *np.split(higher, higher.shape[1] // 3, axis=1)])
     products = (first[:, 3:] + shift[:, None] * whole[3:]) / codes.scales[:, None]
     plain = (powers[2, :, 0] + shift * (2.0 * powers[1, :, 0] + shift * whole[0])) / np.square(codes.scales)
     square = plain - np.square(products[:, 1:] @ factor).sum(axis=1)

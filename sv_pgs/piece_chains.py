@@ -63,8 +63,8 @@ def _loads(genotypes: _Genotypes, along: np.ndarray, weights: np.ndarray) -> tup
     covariates is what the table of these weights has, less the product of their loads, over the roots of
     those shares."""
     codes, counted, count = genotypes.codes, weights[:, None], float(weights.sum())
-    products = codes.back(along)
-    spread = codes.back_squared(counted)[:, 0] - np.square(products[:, 0]) / count
+    products, squares = codes.back_and_squared(along, counted)
+    spread = squares[:, 0] - np.square(products[:, 0]) / count
     varies = spread > count * np.finfo(np.float64).eps
     loads = products[:, 1:] * np.where(varies, 1.0 / np.sqrt(np.where(varies, spread, 1.0)), 0.0)[:, None]
     # A member that the covariates explain altogether has squares of about 0, and so no pull on the others, whatever is left of it here.
