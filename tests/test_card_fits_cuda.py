@@ -85,7 +85,7 @@ class Made:
     def learnt(self, trait: int, source: Any) -> dict[str, np.ndarray]:
         """The trait's fit as ``learned_fit`` has it, in few rounds; a yes/no trait's effects are averaged where they were learned."""
         learned = law_learning.learn(self.trait(trait, source), self.columns[trait], self.base, seed=3, rounds=12, share=2)
-        found = {"numbers": np.stack([own["numbers"] for own in learned.laws]), "means": learned.means}
+        found = {"numbers": np.stack([own["numbers"] for own in learned.laws]), "effects": learned.chains.held()["chains"]["effect"].copy()}
         if self.labels[trait] is None:
             return found | self._sampled(learned.chains)
         return found | {"averages": law_learning.averaged(learned.chains, *AVERAGED), "log odds": learned.chains.explained()}
@@ -177,21 +177,21 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
         first.hold_at(made.numbers(1))
         first.read()
         first.turn()
-        first.read(first.rounds(2, first.parts(1)[0])[1], keep=True)
+        first.read(first.rounds(2, first.parts(1)[0])[1])
         learning = first.held()
 
         def ended(starts: CardStarts) -> dict[str, np.ndarray]:
             starts.hold_at(made.numbers(1))
-            starts.read(starts.rounds(2, starts.parts(1)[0])[0], keep=True)
+            starts.read(starts.rounds(2, starts.parts(1)[0])[0])
             explained = starts.explained()
             starts.turn()
-            means, chains, noise = starts.means(), starts.copied(posterior_chains.CHAINS, PASSES), np.full(posterior_chains.CHAINS, 1.0 if yes_no else 0.8)
+            effects, chains, noise = starts.held()["chains"]["effect"].copy(), starts.copied(posterior_chains.CHAINS, PASSES), np.full(posterior_chains.CHAINS, 1.0 if yes_no else 0.8)
             chains.read(noise)
             sampling = chains.held()
             chains.restart()
             chains.go_on(**sampling)
             chains.read(noise)
-            found = {"noise": starts.noise, "explained": explained, "means": means, "averages": chains.averages(), "states": chains.states(), "above": chains.above()}
+            found = {"noise": starts.noise, "explained": explained, "effects": effects, "averages": chains.averages(), "states": chains.states(), "above": chains.above()}
             return found if yes_no else found | {"measured": chains.measured([])}
 
         def beside(trait: int, seat: Any) -> dict[str, np.ndarray]:
@@ -200,7 +200,7 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
             if trait == 1:
                 starts.go_on(**learning)
             else:
-                starts.read(starts.rounds(2, starts.parts(1)[0])[1], keep=True)
+                starts.read(starts.rounds(2, starts.parts(1)[0])[1])
             return ended(starts)
 
         together = made.beside(range(3), beside)

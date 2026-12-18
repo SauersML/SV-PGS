@@ -16,6 +16,7 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
+from operator import is_
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -99,11 +100,13 @@ class _OnCard:
     squares: Any
     laws: CardLaws
     learning: CardSampler | None
-    means: Any
-    """Of the reads that are kept, while there are chains that learn [1][kept record][set]."""
     about: LogOdds | None
     likelihoods: Likelihoods | None
     sampling: CardSampler | None = None
+    means: Any = None
+    """Of the reads that are kept, from the first one, while there are chains that learn [1][kept record][set]. No fit keeps any."""
+    given: tuple[list[_Laws], Prior] | None = None
+    """The last laws that were given and what is drawn from under them. That has the ``squares`` and ``likelihoods`` of this card in it, so these are only ever changed in place."""
 
 
 class _Laws(NamedTuple):
@@ -179,7 +182,7 @@ class _Shared:
                 names=np.column_stack([self._law % count, chain]), sets=sets, passes=first.passes, seed=first.seed, before=first.before, numbers=NUMBERS,
             )
             of_laws = CardLaws(cupy, first.columns.others, frequencies, bases, own_records, layout, self._law, sets, first.passes)
-            card = _OnCard(targets, weighed, of_laws, learning, cupy.zeros((1, layout.kept.size, sets[-1] + 1), dtype=np.float32), about, told)
+            card = _OnCard(targets, weighed, of_laws, learning, about, told)
             if about is not None:
                 self._written(card, slice(0, len(asked)), learning.effect[:, :0])
             return card
@@ -259,6 +262,8 @@ class _Shared:
         def read(card: _OnCard, share: Share) -> tuple[np.ndarray | None, dict[int, list[list[F64Array]]]]:
             sampler, layout = card.learning, card.learning.layout
             sampler.prior = self._prior(card, self._learning)
+            if keeps and card.means is None:
+                card.means = self._cupy.zeros((1, layout.kept.size, 2 * self._count * len(self._asked)), dtype=np.float32)
 
             def gather(group: int, laws: Any) -> None:
                 if learns:
@@ -285,6 +290,8 @@ class _Shared:
         held = [own or some for own in of_fits]
         if some.numbers:
             return card.laws.at(np.concatenate([np.stack(own.numbers) for own in held]), card.squares, card.likelihoods)
+        if card.given is not None and all(map(is_, card.given[0], held)):
+            return card.given[1]
         cupy, laws, traits = self._cupy, [law for own in held for law in own.given], [one.trait for one in self._asked for _start in range(self._count)]
         most = max(law.log_weight.size for law in laws)
 
@@ -297,11 +304,12 @@ class _Shared:
             return cupy.asarray(np.stack(values, axis=1), dtype=np.float32)
 
         scales = [np.where(trait.own, law.log_scale - np.log(trait.left), NO_EFFECT) for law, trait in zip(laws, traits, strict=True)]
-        return Prior(
+        card.given = held, Prior(
             card.squares, of_records(scales), cupy.zeros(len(scales[0]), dtype=np.int32),
             of_nodes(lambda law: np.exp(law.log_weight)[None]), of_nodes(lambda law: np.exp(law.log_variance)), of_records([law.acting for law in laws]),
             of_nodes(lambda law: law.acts), of_nodes(lambda law: law.rates), of_nodes(lambda law: law.stretches), card.likelihoods,
         )
+        return card.given[1]
 
     def _residuals(self, own: Own) -> np.ndarray:
         """[column][person] of everybody."""
@@ -322,20 +330,19 @@ class _Shared:
 
         return [told(own) for own in places]
 
-    def means(self, places: Sequence[int], ends: Sequence[bool]) -> list[np.ndarray]:
-        """The sums of the means [set][record] over the chains and passes of the reads that were kept; where a fit ``ends`` them, they begin again."""
-        def told(own: int, end: bool) -> np.ndarray:
+    def means(self, places: Sequence[int], _nothing: Sequence[None]) -> list[np.ndarray]:
+        """The sums of the means [set][record] over the chains and passes of the reads that were kept since the last call."""
+        def told(own: int) -> np.ndarray:
             sets = self._learns(own).sets
 
             def of_card(card: _OnCard, _share: Share) -> np.ndarray:
                 found = to_host(card.means[0, :, sets]).T
-                if end:
-                    card.means[:, :, sets] = 0.0
+                card.means[:, :, sets] = 0.0
                 return found
 
             return self.laid.together(self._on_each(of_card))
 
-        return [told(own, end) for own, end in zip(places, ends, strict=True)]
+        return [told(own) for own in places]
 
     def held(self, places: Sequence[int], sampling: Sequence[bool]) -> list[dict[str, np.ndarray]]:
         """All that a fit's chains need to go on from elsewhere, on however many cards."""
@@ -348,10 +355,10 @@ class _Shared:
 
         return [of(own, samples) for own, samples in zip(places, sampling, strict=True)]
 
-    def go_on(self, places: Sequence[int], held: Sequence[tuple[bool, Mapping[str, np.ndarray], np.ndarray | None]]) -> list[None]:
-        """From what chains that sampled or learned ``held``, these with their ``means``."""
+    def go_on(self, places: Sequence[int], held: Sequence[tuple[bool, Mapping[str, np.ndarray]]]) -> list[None]:
+        """From what chains that sampled or learned ``held``."""
         def on(card: _OnCard, _share: Share) -> None:
-            for own, (samples, chains, means) in zip(places, held, strict=True):
+            for own, (samples, chains) in zip(places, held, strict=True):
                 if card.about is not None:
                     traits, laws = slice(own, own + 1), slice(own * self._count, (own + 1) * self._count)
                     card.about.only(traits).go_on(chains["about"], chains["variance"])
@@ -361,7 +368,6 @@ class _Shared:
                     card.sampling.go_on(chains, self._samples(own))
                     continue
                 card.learning.go_on(chains, self._learns(own))
-                card.means[0, :, self._learns(own).sets] = self._cupy.asarray(means[:, card.learning.kept].T)
 
         self._on_each(on)
         return [None] * len(places)
@@ -498,7 +504,8 @@ class CardStarts(_Fit):
         source = trait.gaussian.source
         super().__init__(source, *source.together(_seated, _Asked(trait, columns, base, count, chains, passes, before, seed), last=True))
         self.trait, self.count, self._columns, self._base, self._laws = trait, count, columns, base, _Laws()
-        self.noise, self.seconds, self._visits, self._often = np.full(count, trait.noise), 0.0, np.zeros(trait.own.size), passes * chains // 2
+        self.noise, self.seconds, self._often = np.full(count, trait.noise), 0.0, passes * chains // 2
+        self._visits: F64Array | None = None
         self._chains = count * chains
         own = {piece: members[trait.own[members]] for piece, members in enumerate(self._shared.pieces) if trait.own[members].any()}
         self._pieces, self.stretches = list(own), list(own.values())
@@ -545,6 +552,7 @@ class CardStarts(_Fit):
         self.trait.gaussian.count.note(self._chains, "learning")
         self.seconds += time.perf_counter() - began
         if keep:
+            self._visits = np.zeros(self.trait.own.size) if self._visits is None else self._visits
             self._visits[np.concatenate([self._shared.pieces[piece] for group in groups for piece in self._shared.groups[group]])] += 1.0
 
     def explained(self) -> np.ndarray:
@@ -556,13 +564,9 @@ class CardStarts(_Fit):
         return [[self._slopes[self._pieces[at]][start] for at in moved] for start in range(self.count)]
 
     def means(self) -> np.ndarray:
-        found = self._call("means", True).reshape(self.count, 2, -1) / (self._often * np.where(self.trait.own, self._visits, 1.0))
-        self._visits[:] = 0.0
+        found = self._call("means").reshape(self.count, 2, -1) / (self._often * np.where(self.trait.own, self._visits, 1.0))
+        self._visits = None
         return found
-
-    def restart(self) -> None:
-        """The reads that were kept so far no longer count."""
-        self.means()
 
     def copied(self, chains: int, passes: int) -> CardChains:
         if chains != CHAINS:
@@ -571,11 +575,11 @@ class CardStarts(_Fit):
         return CardChains(self._source, self._shared, self._place)
 
     def held(self) -> dict[str, Any]:
-        return {"chains": self._call("held", False), "noise": self.noise, "total": self._call("means", False), "visits": self._visits.copy(), "seconds": self.seconds}
+        return {"chains": self._call("held", False), "noise": self.noise, "seconds": self.seconds}
 
-    def go_on(self, chains: Mapping[str, np.ndarray], noise: np.ndarray, total: np.ndarray, visits: np.ndarray, seconds: float) -> None:
-        self._call("go_on", (False, chains, total))
-        self.noise, self.seconds, self._visits[:] = np.array(noise), seconds, visits
+    def go_on(self, chains: Mapping[str, np.ndarray], noise: np.ndarray, seconds: float) -> None:
+        self._call("go_on", (False, chains))
+        self.noise, self.seconds = np.array(noise), seconds
 
 
 class CardChains(_Fit):
@@ -614,4 +618,4 @@ class CardChains(_Fit):
         return self._call("held", True)
 
     def go_on(self, **chains: np.ndarray) -> None:
-        self._call("go_on", (True, chains, None))
+        self._call("go_on", (True, chains))

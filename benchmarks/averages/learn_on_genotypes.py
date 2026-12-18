@@ -250,7 +250,7 @@ def main(arguments: list[str] | None = None) -> None:
 
                 def learned(first: int | None, later: int, out: Path) -> None:
                     rounds, share = given.rounds
-                    found, late, _noise, starts, settled = law_learning.learn(
+                    found, _noise, starts, settled = law_learning.learn(
                         engine.trait, columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, first=first, later=later,
                     )
                     print("SETTLED", trait, json.dumps({"first": first, "later": later, **settled._asdict()}), flush=True)
@@ -258,7 +258,7 @@ def main(arguments: list[str] | None = None) -> None:
                     starts.hold_at([one["numbers"] for one in found])
                     held = law_learning.averaged(starts, given.burn, given.kept)
                     averaging = time.perf_counter() - here
-                    own, records = judged(problem, engine, np.concatenate([held, late])), problem.records["kind"].size
+                    own, records = judged(problem, engine, held), problem.records["kind"].size
                     slope = float(np.load(given.cohort / "traits.npz").get(f"slope_{trait}", 1.0))
                     law = true_law(given.cohort / "laws" / f"{trait}.true.npz", engine, slope) if given.truth else None
                     truth = [None] * starts.count
@@ -267,11 +267,11 @@ def main(arguments: list[str] | None = None) -> None:
                         exact = law_learning.averaged(starts, given.burn, given.kept)
                         truth = judged(problem, engine, exact)
                         write_means(out / "means" / f"{trait}.true.npz", engine, records, exact)
-                    for name, one, reached, last, best, means in zip(given.starts, found, own[: starts.count], own[starts.count :], truth, held, strict=True):
+                    for name, one, reached, best, means in zip(given.starts, found, own, truth, held, strict=True):
                         write_means(out / "means" / f"{trait}.{name}.npz", engine, records, means)
                         write(out / f"{trait}.{name}.npz", engine, records, one, design, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
                         print("LEARNED", trait, name, json.dumps({
-                            "first": first, "later": later, "rounds": one["rounds"], "share": share, "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
+                            "first": first, "later": later, "rounds": one["rounds"], "share": share, "chains": given.chains, "inner": given.inner, **reached, "with the true law": best,
                             "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "parts": one["parts"], "begun": begun(one["by_round"], one["parts"], design.names), "near": one["near"], "away": one["away"], "drops": one["drops"],
                             "way": [{"round": at["round"], "promised": round(at["promised"], 2), "noise": round(at["noise"], 5), "farthest": at["farthest"], "numbers": np.round(at["numbers"], 2).tolist()} for at in one["way"]],
                         }), flush=True)
