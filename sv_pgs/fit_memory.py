@@ -102,13 +102,15 @@ class FitSize(NamedTuple):
 
 class Learning(NamedTuple):
     """What decides, beside a ``FitSize``, the memory of measured traits whose laws are learned from samples: ``starts`` laws a trait of ``chains`` each, the most ``columns`` of a law
-    (``annotation_design.most_law_columns``), the chains that ``sampling`` a posterior takes, and how many ``traits`` are in the same reads."""
+    (``annotation_design.most_law_columns``), the chains that ``sampling`` a posterior takes, and how many ``traits`` are in the same reads. They have so many different sets of people of their ``own``
+    beside that of everybody."""
 
     starts: int
     chains: int
     columns: int
     sampling: int
     traits: int = 1
+    own: int = 0
 
     def of(self, traits: int) -> Learning:
         """With so many ``traits`` in the same reads."""
@@ -196,9 +198,15 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     return once_bytes(size, together) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
 
+def kept_bytes(size: FitSize, learning: Learning) -> int:
+    """What the products within pieces among the traits' own people take beside ``learned_bytes`` where all of them stay. No fit needs that: without it they are made again at every read (``piece_sweeps._Tables``)."""
+    return min(learning.own, learning.traits) * table_bytes(size.records, size.people) if size.tables else 0
+
+
 def learned_within(size: FitSize, limit: int, learning: Learning) -> Learning:
-    """``learning`` with as many traits in the same reads, or as many fewer as it takes for the peak to stay below ``limit``."""
-    while learning.traits > 1 and learned_bytes(size, learning) > limit:
+    """``learning`` with as many traits in the same reads, or as many fewer as it takes for the peak to stay below ``limit`` with all products kept. To make a trait's again at every read takes far longer than
+    a read of its own for another one, so only a trait by itself does that."""
+    while learning.traits > 1 and learned_bytes(size, learning) + kept_bytes(size, learning) > limit:
         learning = learning.of(learning.traits - 1)
     return learning
 

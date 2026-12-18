@@ -52,7 +52,7 @@ from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import (
-    OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, learned_bytes, learned_within, modes_bytes, once_bytes, peak_bytes, places_within, require, require_learned,
+    OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, kept_bytes, learned_bytes, learned_within, modes_bytes, once_bytes, peak_bytes, places_within, require, require_learned,
     search_bytes, set_bytes, table_size, unasked_bytes,
 )
 from sv_pgs.host_kernels import one_processor_free
@@ -394,10 +394,10 @@ def kept_orders(orders: int) -> int:
     return 3 * (2 + orders) - 2
 
 
-def _learning(store: DosageStore, traits: int = 1) -> Learning:
-    """What a group's ``traits`` hold, all in the same reads, while their laws are learned."""
+def _learning(store: DosageStore, traits: int = 1, own: int = 0) -> Learning:
+    """What a group's ``traits`` hold, all in the same reads, while their laws are learned; so many different sets of people of their ``own`` have they."""
     columns = most_law_columns(_annotations(store.variant_table), store.variant_table.annotation_legends)
-    return Learning(len(law_learning.STARTS), law_learning.CHAINS, columns, posterior_chains.CHAINS, traits)
+    return Learning(len(law_learning.STARTS), law_learning.CHAINS, columns, posterior_chains.CHAINS, traits, own)
 
 
 def _annotations(table: VariantTable) -> dict[str, NDArray]:
@@ -697,11 +697,16 @@ def _fit_group(
     orders = MODE_ORDERS if mode_orders is None else mode_orders
     kept_solutions = kept_orders(orders)
     free = budget.host_bytes if broker is None else broker.countable()
-    learning = None if binary else _learning(store, len(missing))
-    if learning is not None:
-        learning = learned_within(size, free, learning)
+    learning = None
+    if not binary:
+        of_people = {people for (people, _covariates), columns in kinds.items() if not set(columns).isdisjoint(missing)}
+        learning = learned_within(size, free, _learning(store, len(missing), len(of_people - {np.ones(training.shape[0], dtype=bool).tobytes()})))
         seats = learning.traits
-        log(f"stage2 wiring: these fits take up to {learned_bytes(size, learning) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
+        least = learned_bytes(size, learning)
+        log(
+            f"stage2 wiring: these fits take up to {least / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free, {seats} at a time; "
+            f"with {(least + kept_bytes(size, learning)) / GB:.1f} GB no products are made twice"
+        )
     elif budget.device_kind == "cpu":
         memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]
         seats, room, orders_beside, _turns = fit_places(memories, len(missing), orders)
@@ -717,8 +722,9 @@ def _fit_group(
         """Whether so many models still have room side by side: by what each may come to hold, beside what the process holds now that no lease names."""
         if broker is None:
             return True
-        held = peak_bytes(size, kept_solutions, models, orders_beside, on_card=budget.device_kind == "cuda") if learning is None else learned_bytes(size, learning.of(models))
-        return held <= broker.countable()
+        if learning is None:
+            return peak_bytes(size, kept_solutions, models, orders_beside, on_card=budget.device_kind == "cuda") <= broker.countable()
+        return learned_bytes(size, learning.of(models)) + kept_bytes(size, learning.of(models)) <= broker.countable()
 
     def fitted(column: int, source: DualTileSource) -> ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
