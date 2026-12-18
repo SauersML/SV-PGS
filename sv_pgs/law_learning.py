@@ -257,9 +257,16 @@ class Starts:
             return self.moving.residuals()
         return self._log_odds(self.moving)
 
+    def moves(self, freely: bool) -> None:
+        """How a yes/no trait's chains move goes by how they did just before (``freely``), or it stays as it is now, so that what they are at leaves the posterior as it is."""
+        if freely:
+            self.moving.settling = True
+        else:
+            self.moving.stay()
+
     def took(self) -> np.ndarray:
-        """The share of the steps since the last call that the people of each start's chains took, for a yes/no trait."""
-        return self.moving.took()[0].reshape(self.count, self._each).mean(axis=1)
+        """The least share of the steps since the last call that the people of one of each start's chains took, for a yes/no trait."""
+        return self.moving.took()[0].reshape(self.count, self._each).min(axis=1)
 
     def _log_odds(self, moving: PieceChains) -> np.ndarray:
         """Everybody's of the ``moving`` chains of a yes/no trait, all starts' [chains, people]."""
@@ -394,6 +401,8 @@ class _Rounds:
 
     def _round(self, turn: int, pool: ThreadPoolExecutor) -> None:
         starts, updates, keep = self._starts, self._updates, turn >= self._late
+        if not self._midway and turn in (0, self._late):
+            starts.moves(freely=turn < self._late)
         self._ready(anew=True)
         moved = self._part if turn == 0 else self._sets[turn % len(self._sets)]
         places = [self._places[stretch] for stretch in moved]
@@ -411,7 +420,7 @@ class _Rounds:
                 farthest, took = [round(float(own), 1) for own in np.abs(starts.explained()).reshape(len(updates), -1).max(axis=1)], starts.took()
                 if turn and took.min() < _STUCK:
                     raise FloatingPointError(f"the people of a yes/no trait took {took.min():.1%} of the steps proposed up to round {turn + 1}, fewer than {_STUCK:.0%}: its likelihood is written too far from where its chains are")
-                odds = f"; the farthest log odds of each start: {', '.join(map(str, farthest))}; its people took {', '.join(f'{share:.0%}' for share in took)} of the steps"
+                odds = f"; the farthest log odds of each start: {', '.join(map(str, farthest))}; its people took {', '.join(f'{share:.0%}' for share in took)} of the steps at least"
             for update, gain, noise, far, way in zip(updates, gains, starts.noise, farthest, self.ways, strict=True):
                 way.append({"round": len(update.by_round) - 1, "promised": gain, "noise": float(noise), "farthest": far, "numbers": update.numbers[:NUMBERS].tolist()})
             log(f"the effects' law, round {turn + 1} of {self._rounds}{self._where}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most{odds}; "

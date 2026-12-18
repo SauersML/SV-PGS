@@ -21,7 +21,7 @@ from sv_pgs.exponentials import WIDEST, exponential, growth, logarithm, normal
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _UNIT, _add_row, _largest, _nodes
-from sv_pgs.yes_no_terms import BEYOND, CURVE, NARROW, Terms, _end, _gain, _lost_over, _peak, _points, _scale, _wide_masses, in_units
+from sv_pgs.yes_no_terms import BEYOND, CURVE, NARROW, Terms, _end, _gain, _leans, _lost_over, _peak, _points, _scale, _wide_masses, in_units
 
 SUMS = ("mean", "square of the mean", "variance", "shift")
 """What the sums of a set are over its chains' passes over a member: of the conditional law's mean, its square, the variance and the shift h."""
@@ -41,6 +41,9 @@ _TERMS = ("level", "loss", "share", "root")
 1 - share, less the member's least, and its weight at a shift of 0 as the ``root`` times the exponential of the ``level``, which counts from the member's largest."""
 
 KINDS = len(_TERMS)
+
+_FLAT = 1e-4
+"""So many expected cases or controls among a record's carriers say nothing of its effect any more."""
 
 _LEAST = np.sqrt(np.finfo(np.float32).tiny)
 """A precision below this adds nothing to a node's own, so it counts as this one, and the shares stay numbers of single precision."""
@@ -205,7 +208,7 @@ def _own_units(terms, squares, curve, units):
 def _aside(slope, size, curve):
     """How far from the reference a record's log odds are, in its unit of this ``size``, where the people's log likelihood has the ``slope`` along it: there its ``curve`` has that slope too."""
     pull, bend, share, square = curve
-    return _peak(pull - slope / size, bend, share, square)
+    return _leans(pull - slope / size, bend, share, square, _FLAT)
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")

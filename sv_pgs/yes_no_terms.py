@@ -343,11 +343,17 @@ def _leaning(far, bend, share, square):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _peak(pull, bend, share, square):
-    """Where K's slope is the ``pull``. With cases or controls alone among the carriers that is nowhere: then where the likelihood gets flat, at one expected control or case."""
+def _leans(pull, bend, share, square, least):
+    """Where K's slope is the ``pull``, but no further out than where ``least`` expected cases or controls are left among the carriers: beyond that the likelihood is flat, and there may be no such place."""
     left, even, whole = square - share * bend * pull, (1.0 - share) / share, square / (bend * bend * share * (1.0 - share))
     growth = 1.0 + bend * pull / left if left > 0.0 else np.inf
-    return np.log(min(max(growth, min(1.0, even / whole)), max(1.0, even * whole))) / bend
+    return np.log(min(max(growth, least * min(1.0, even / whole)), max(1.0, even * whole) / least)) / bend
+
+
+@compiled(nogil=True, error_model="numpy")
+def _peak(pull, bend, share, square):
+    """Where a likelihood of this ``pull`` is highest. With cases or controls alone among the carriers that is nowhere: then where it gets flat, at one expected control or case."""
+    return _leans(pull, bend, share, square, 1.0)
 
 
 @compiled(nogil=True, error_model="numpy")
