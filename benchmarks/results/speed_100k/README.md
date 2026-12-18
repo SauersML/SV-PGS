@@ -4,16 +4,16 @@
 *Made with 2d45d552 (2026-12-17), the newest of 45 versions here.*
 <!-- /version -->
 
-**Answer.** On 16 cores of a busy EPYC 9534 a whole fit of one quantitative trait of 100,000 people takes 71 to 98 seconds with 100,000 records and 593 with a million, where the law of its effects settles
-at the first try. Of the 593 seconds, reading the data takes 87, learning the law 133 and sampling the posterior 338, and on average 8 of the 16 cores are at work. The fit needs 11 GB of memory, with
-100,000 records 3.2. These are versions that learn the law from samples (5ab2e913 to 2d45d552). Since 591f4350 the law has settled at the first try for all six traits tried here.
+**Answer.** On 16 cores of a busy EPYC 9534 a whole fit of one quantitative trait of 100,000 people takes 71 to 98 seconds with 100,000 records and 481 to 593 with a million, where the law of its
+effects settles at the first try. Of the 481 seconds, reading the data takes 67, learning the law 108 and sampling the posterior 282, and on average 8 of the 16 cores are at work (which steps: `results/limits`). The
+593 are the same fit of the same version while more other programs ran on the machine. The fit needs 11 GB of memory, with 100,000 records 3.2. These are versions that learn the law from samples (5ab2e913 to 2d45d552). Since 591f4350 the law has settled at the first try for all six traits tried here.
 
 At 591f4350 five traits of the 100,000 records settled in 65 rounds. Three have r2 of the genetic part .707, .923 and .552, where the true law gives .707, .925 and .555, and one without any genetic part gets a score
 that is next to nothing. The trait of all earlier fits here gets .514, where the last version that searched for its prior had .458 after 921 seconds (c5a4da47) and the fastest one .427 after 298 to 375
-(17da1483). At b08edabc that trait and the weak one hadn't settled when the fit gave up, after 520 rounds and 182 seconds, with r2 .512 and .545. Each trait is one draw, and the million records are one fit. A yes/no trait still
+(17da1483). At b08edabc that trait and the weak one hadn't settled when the fit gave up, after 520 rounds and 182 seconds, with r2 .512 and .545. Each trait is one draw. A yes/no trait still
 searched for its prior in these versions.
 
-**967 and 593 seconds for a million records aren't one gain.** The first are 76b07aec on an EPYC 7763, the second 2d45d552 on an EPYC 9534, and each ran once, beside other programs. Learning took 370 and 133 seconds: the
+**967 and 593 seconds for a million records aren't one gain.** The first are 76b07aec on an EPYC 7763, the second 2d45d552 on an EPYC 9534, and both ran beside other programs. Learning took 370 and 133 seconds: the
 newer version begins on a tenth of the genome, and it settled, which the older one had not after 65 rounds. The sampling makes the same reads with as many chains in both and took 491 and 338, so about a third of its
 time went with the machine and with faster loops, and these fits can't tell the two apart.
 

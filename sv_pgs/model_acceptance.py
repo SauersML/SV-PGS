@@ -17,6 +17,9 @@ from sv_pgs.config import InputError
 FINITE_TERMS = ("remaining_gain", "mean_move", "noise_gain", "prediction_move")
 """The certificate's measured terms, one number a model: one that is not finite was not measured."""
 
+PUBLISHED_WEIGHT, PUBLISHED_ERROR = "published_weight", "published_error"
+"""The terms [models, scores] that a model with published scores has (``published_parts``)."""
+
 
 FIT_FAILED = "the fit failed: "
 """How the refusal begins of a model whose fit has no solution on any route: the model has no effects, not even its covariates'."""
@@ -44,7 +47,8 @@ ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "untried_weight
 def found_nothing(terms: Mapping[str, NDArray]) -> BoolArray:
     """Per model, whether the number of effects its data determine (``effective_effects``) is below half of ``draw_tolerance``,
     1 / (2K). All effects together are then worth less than the tolerance the fit is solved to: it cannot tell its prior
-    from none, so how far its genetic scores spread says nothing about how well they are known."""
+    from none, so how far its genetic scores spread says nothing about how well they are known. A published score doesn't count here: beside it the error of its weight is known, but not that of
+    what the trait's own effects would add."""
     return np.asarray(terms["effective_effects"]) < 0.5 * np.asarray(terms["draw_tolerance"])
 
 
@@ -58,7 +62,7 @@ def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
         (untried, f"{untried} of {weights} penalty weights were never tried: {names}"),
         (refused, f"{refused} of {weights} penalty weights were released and put back"),
         (fell, f"a stage of its fit ended at least {fell:.3g} nats below an earlier place of its own"),
-        (found_nothing(terms)[index], "it found no genetic variance it can measure, so its genetic scores have no variance"),
+        (found_nothing(terms)[index], ("beyond the published scores " if PUBLISHED_WEIGHT in terms else "") + "it found no genetic variance it can measure, so its genetic scores have no variance"),
         (chains > tolerance, f"its chains leave an error of {chains:.2g} of its score's variance, more than the {tolerance:.2g} that its draws have"),
     ) if said]
 

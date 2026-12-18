@@ -56,8 +56,11 @@ score counts for each of your traits, and their own effects beside it. Give the 
 - **Nobody of your people may have been in the study behind the score.** Then the score knows them already: the accuracy comes out too high, and the score counts for too much in new people as well. No
   file says who was in a study, so the program can't see it.
 - **The variants** are found by position and both alleles. The command says how many are there and how much of the score they carry. One that your genotypes lack is missing for new people too.
+- **Files that say less are fine too.** If a file names only the effect allele of a single letter, your genotypes tell the other one. If some of its variants name the other strand, they are turned, and those where
+  that can't be seen, with A and T or C and G, count for less, by how often it happens in this file. The command says how many lines it left out and why.
 - **In the model** the score is part of the variants' effects, so `sv-pgs score` needs no file. `summary.txt` says how much each score counts for each trait, with the standard error. A score that says
-  nothing about a trait gets a weight near 0 and costs about as much as one more covariate.
+  nothing about a trait gets a weight near 0 and costs about as much as one more covariate. Where your people say nothing beyond the published scores that the fit can measure, the trait still has scores
+  from these, but no range, and `summary.txt` says so.
 
 ## The result: `sv-pgs fit STORE PEOPLE RESULT`
 

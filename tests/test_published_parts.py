@@ -13,7 +13,8 @@ from sv_pgs.config import InputError
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fit_model import FitRequest, fit, request_problem
 from sv_pgs.genotype_files import import_genotypes
-from sv_pgs.published_parts import ERROR, WEIGHT, PublishedPart, parts_of, with_published
+from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, ending_notes
+from sv_pgs.published_parts import PublishedPart, parts_of, with_published
 from sv_pgs.results import MODEL, SUMMARY, fit_people
 from sv_pgs.score_files import PublishedScore
 from tests.budgets import cpu_budget
@@ -72,7 +73,7 @@ def test_a_model_predicts_the_same_with_the_score_in_its_effects(tmp_path: Path,
     np.testing.assert_allclose(after.linear_predictor, before.linear_predictor, atol=1e-8)
     np.testing.assert_allclose(after.predictive_variance[:, 0], before.predictive_variance[:, 0], rtol=near)
     weight = np.array([own.alpha[-1] for own in model.scoring])
-    np.testing.assert_allclose(terms[WEIGHT][:, 0], weight)
+    np.testing.assert_allclose(terms[PUBLISHED_WEIGHT][:, 0], weight)
     # The published part is in the genetic score, but for a constant.
     np.testing.assert_allclose(np.ptp(after.genetic.means - before.genetic.means - part.values[:, None] * weight, axis=0), 0.0, atol=1e-8)
     for own, whole in zip(model.scoring, scoring, strict=True):
@@ -80,7 +81,20 @@ def test_a_model_predicts_the_same_with_the_score_in_its_effects(tmp_path: Path,
         assert np.unique(whole.posterior_draws.row_ids).size == whole.store_rows.size
     if not spread:
         np.testing.assert_allclose(after.predictive_mean[:, 1], before.predictive_mean[:, 1], atol=1e-8)
-    np.testing.assert_allclose(terms["effective_effects"], np.asarray(model.certificate["effective_effects"]) + 1)
+
+
+def test_a_trait_that_adds_nothing_to_a_published_score_has_scores_and_no_range(tmp_path: Path) -> None:
+    """The error of the score's weight alone would be a range that is too narrow."""
+    rng, root = np.random.default_rng(6), _store(tmp_path)
+    model, people, rows = _with_covariate(_model(rng, root), rng, 5, 0.0, None), np.arange(PEOPLE), np.arange(9)
+    with DosageStore.open(root) as store:
+        part, = parts_of([_score(rows, rng.normal(size=rows.size))], store, people, cpu_budget())
+        scoring, terms = with_published(model.scoring, [part], {**model.certificate, "effective_effects": np.array([5.0, 0.0])}, tmp_path)
+        out = replace(model, covariate_names=("age",), covariate_columns=np.ones((2, 1), dtype=bool), scoring=scoring, certificate=terms)
+        found = predict(out, store, people, rng.normal(size=(PEOPLE, 1)), cpu_budget())
+    assert np.isfinite(found.genetic.means).all() and np.isfinite(found.predictive_mean).all()
+    assert np.isfinite(found.genetic_range[:, :, 0]).all() and np.isnan(found.genetic_range[:, :, 1]).all()
+    assert any("beyond the published scores it found no genetic variance" in note for note in ending_notes(terms, 1))
 
 
 def test_a_trait_without_a_fit_gets_no_effects(tmp_path: Path) -> None:
@@ -89,9 +103,9 @@ def test_a_trait_without_a_fit_gets_no_effects(tmp_path: Path) -> None:
     own = model.scoring[0]
     nothing = replace(own, alpha=np.zeros(3), covariate_draws=np.zeros((3, 5)), covariate_spread=np.zeros((3, 0)))
     part = PublishedPart(name="PGS000001", rows=np.arange(RECORDS), effects=np.ones(RECORDS), means=np.zeros(RECORDS), scales=np.ones(RECORDS), above=0.0, values=rng.normal(size=PEOPLE))
-    (left,), terms = with_published([nothing], [part], {"effective_effects": np.zeros(1)}, tmp_path)
+    (left,), _terms = with_published([nothing], [part], {"effective_effects": np.zeros(1)}, tmp_path)
     np.testing.assert_array_equal(left.store_rows, own.store_rows)
-    assert left.alpha.size == 2 and terms["effective_effects"][0] == 0.0
+    assert left.alpha.size == 2
 
 
 def test_a_fit_takes_what_a_published_score_says_and_leaves_one_that_says_nothing(tmp_path: Path) -> None:
@@ -103,7 +117,7 @@ def test_a_fit_takes_what_a_published_score_says_and_leaves_one_that_says_nothin
     scores = _score(records, true), _score(records, rng.permutation(true), "PGS000002")
     model = fit(trait_request(store, covariate, trait, ~outside, tmp_path / "work", published=scores))
     assert model is not None and model.covariate_names == ("covariate",)
-    weight, error = model.certificate[WEIGHT][0], model.certificate[ERROR][0]
+    weight, error = model.certificate[PUBLISHED_WEIGHT][0], model.certificate[PUBLISHED_ERROR][0]
     assert np.all(np.abs(weight - [genetic.std(), 0.0]) < 5.0 * error)
     new = np.flatnonzero(outside)
     found = predict(model, store, new, covariate[new, None], cpu_budget()).genetic.means[:, 0]
@@ -131,7 +145,7 @@ def test_a_finished_result_is_not_taken_for_that_of_another_file(tmp_path: Path,
     store, file = tmp_path / "stated", tmp_path / "PGS000001.txt"
     import_genotypes([tmp_path / "own.vcf"], store, None, 1, 1 << 30, build="GRCh38")
     model = _model(np.random.default_rng(1), store)
-    model = replace(model, certificate={**model.certificate, WEIGHT: np.array([[0.5], [0.25]]), ERROR: np.array([[0.1], [0.05]])})
+    model = replace(model, certificate={**model.certificate, "effective_effects": np.array([5.0, 0.0]), PUBLISHED_WEIGHT: np.array([[0.5], [0.25]]), PUBLISHED_ERROR: np.array([[0.1], [0.05]])})
 
     def written(weight: float) -> None:
         rows = "".join(f"1\t{1_000 + 100 * number}\tG\tA\t{weight}\n" for number in range(5))
@@ -148,7 +162,8 @@ def test_a_finished_result_is_not_taken_for_that_of_another_file(tmp_path: Path,
     fit_people(*asked)
     said = (tmp_path / "result_with_score" / SUMMARY).read_text()
     assert f"{model.model_names[0]}: PGS000001 0.5 (0.1)" in said and f"{model.model_names[1]}: PGS000001 0.25 (0.05)" in said
-    assert "5 of its 5 variants are in the store" in said and "only if nobody here was in the study behind PGS000001" in said
+    assert said.count("beyond the published scores the fit found no genetic variance it can measure") == 1
+    assert "in the store are 5 of its 5 variants" in said and "only if nobody here was in the study behind PGS000001" in said
     fit_people(*asked)
     written(0.2)
     with pytest.raises(InputError, match="other genotypes, people, traits, covariates or published scores"):

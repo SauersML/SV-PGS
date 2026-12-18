@@ -7,7 +7,7 @@ whatever the file holds. On the file's own build nearly all of them have.
 A build is the file's if most of its SNVs at the known places belong there. If just half of them did and the others stood there by chance, three quarters would have the
 right alleles; so more than that have to, by more than chance. A file of a third build has neither, and one with a few variants can't tell.
 
-``python -m sv_pgs.genome_build FOLDER OUT`` makes the table from dbSNP's lists of common variants (``SOURCES``), saved in FOLDER as GRCh37.vcf.gz and GRCh38.vcf.gz.
+``python -m sv_pgs.genome_build FOLDER OUT`` makes the table from dbSNP's common variants as UCSC gives them (``SOURCES``), saved in FOLDER as GRCh37.txt.gz and GRCh38.txt.gz.
 """
 from __future__ import annotations
 
@@ -21,19 +21,18 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-from sv_pgs._typing import I64Array, NDArray
+from sv_pgs._typing import BoolArray, I64Array, NDArray
+from sv_pgs.dosage_store import CHROMOSOMES
 from sv_pgs.finished import file_digest
 
 BUILDS = ("GRCh37", "GRCh38")
 FILE = Path(__file__).with_name("known_places.npz")
 SOURCES = {
-    "GRCh37": "https://ftp.ncbi.nih.gov/snp/organisms/human_9606_b151_GRCh37p13/VCF/00-common_all.vcf.gz",
-    "GRCh38": "https://ftp.ncbi.nih.gov/snp/organisms/human_9606_b151_GRCh38p7/VCF/00-common_all.vcf.gz",
+    "GRCh37": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/database/snp151Common.txt.gz",
+    "GRCh38": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/snp151Common.txt.gz",
 }
 """dbSNP's build 151, of April 2018, the same variants on both builds."""
-TERMS = "NCBI places no restrictions on the use or distribution of the data in dbSNP (https://www.ncbi.nlm.nih.gov/home/about/policies/)"
-X = 23
-"""Chromosome X's number, as PLINK counts: people have 22 pairs of autosomes."""
+TERMS = "NCBI places no restrictions on the use or distribution of the data in dbSNP (https://www.ncbi.nlm.nih.gov/home/about/policies/), and UCSC's tables need no license (https://genome.ucsc.edu/license/)"
 _CHANGES = {frozenset("AG"): 0, frozenset("CT"): 0, frozenset("AC"): 1, frozenset("GT"): 1}
 """The two kinds of SNV, each on both strands. A to T and C to G are the same on both and tell less."""
 _HALF_BELONG = 0.75
@@ -57,27 +56,27 @@ def _places(chromosome: int) -> tuple[tuple[I64Array, NDArray], ...]:
     return (older[order], change[order]), (newer, change)
 
 
-def known_places(chromosome: int, positions: I64Array, alleles: Sequence[tuple[str, str]]) -> I64Array:
-    """[builds, 2]: how many of a chromosome's records are SNVs at a known place of each build, and how many of these have the alleles that are known there."""
-    counts = np.zeros((len(BUILDS), 2), dtype=np.int64)
-    for count, (places, change) in zip(counts, _places(chromosome)):
+def known_places(chromosome: int, positions: I64Array, alleles: Sequence[tuple[str, str]]) -> BoolArray:
+    """[builds, 2, records]: which of a chromosome's records are SNVs at a known place of each build, and which of these have the alleles that are known there."""
+    found = np.zeros((len(BUILDS), 2, len(positions)), dtype=bool)
+    for own, (places, change) in zip(found, _places(chromosome)):
         known = dict(zip(places.tolist(), change.tolist()))
         for record in np.flatnonzero(np.isin(positions, places)).tolist():
             ref, alt = alleles[record]
             if len(ref) == len(alt) == 1:
-                count += 1, _CHANGES.get(frozenset((ref.upper(), alt.upper()))) == known[int(positions[record])]
-    return counts
+                own[:, record] = True, _CHANGES.get(frozenset((ref.upper(), alt.upper()))) == known[int(positions[record])]
+    return found
 
 
 def build_of(counts: I64Array) -> str | None:
-    """The build of a file with these ``known_places``; None where they don't tell, or tell that it is neither."""
+    """The build of a file with so many ``known_places`` [builds, 2]; None where they don't tell, or tell that it is neither."""
     there, right = counts.T
     fits = stats.binom.sf(right - 1, there, _HALF_BELONG) < _WRONG
     return BUILDS[int(np.argmax(fits))] if np.count_nonzero(fits) == 1 else None
 
 
 def not_of(counts: I64Array) -> list[str]:
-    """The builds that a file with these ``known_places`` isn't of: fewer of its SNVs have the right alleles than if half of them belonged there, by more than chance."""
+    """The builds that a file with so many ``known_places`` [builds, 2] isn't of: fewer of its SNVs have the right alleles than if half of them belonged there, by more than chance."""
     there, right = counts.T
     return [build for build, less in zip(BUILDS, stats.binom.cdf(right, there, _HALF_BELONG) < _WRONG) if less]
 
@@ -85,31 +84,38 @@ def not_of(counts: I64Array) -> list[str]:
 # ---- The table
 
 
+_COLUMNS = (
+    "bin", "chrom", "chromStart", "chromEnd", "name", "score", "strand", "refNCBI", "refUCSC", "observed", "molType", "class", "valid", "avHet", "avHetSE", "func", "locType", "weight", "exceptions",
+    "submitterCount", "submitters", "alleleFreqCount", "alleles", "alleleNs", "alleleFreqs", "bitfields",
+)
+"""UCSC's, as snp151Common.sql beside each table names them. chromEnd is an SNV's place, counted from 1."""
+_ARRAYS = "ILLUMINA"
+"""Who submitted the markers of the most common genotyping arrays: a file from an array has more of these than of other SNVs."""
 _WINDOW = 100_000
 """Bases of GRCh38 with one SNV of each kind: some 50,000 in all, of which an array with a tenth of them still has dozens on the smallest chromosome, in a table of about 200 kB."""
 
 
 def _common(path: Path) -> dict[int, tuple[int, int, int, float]]:
-    """The chromosome, place, kind of change and minor allele's frequency of each SNV on dbSNP's list ``path`` that is on common genotyping arrays (HD), by its number."""
+    """The chromosome, place, kind of change and minor allele's frequency of each array marker among the SNVs of UCSC's table ``path``, by its number in dbSNP. One with an
+    exception, such as several places in the genome or a third allele, is left out."""
     found = {}
     with gzip.open(path, "rt", encoding="utf-8") as lines:
         for line in lines:
-            if ";HD;" not in line or line.startswith("#"):
+            if _ARRAYS not in line:  # most are left out by this alone, which takes no time
                 continue
-            chromosome, position, name, ref, alt, _quality, _filter, info = line.rstrip("\n").split("\t")
-            change, facts = _CHANGES.get(frozenset((ref, alt))), dict(fact.partition("=")[::2] for fact in info.split(";"))
-            number = X if chromosome == "X" else int(chromosome) if chromosome.isdigit() else None
-            if change is None or number is None or "CAF" not in facts:
+            fields = dict(zip(_COLUMNS, line.rstrip("\n").split("\t"), strict=True))
+            number, change = CHROMOSOMES.get(fields["chrom"]), _CHANGES.get(frozenset(fields["alleles"].rstrip(",").split(",")))
+            if number is None or change is None or fields["class"] != "single" or fields["exceptions"] or _ARRAYS not in fields["submitters"].split(","):
                 continue
-            frequency = float(facts["CAF"].partition(",")[0])
-            found[int(name.removeprefix("rs"))] = number, int(position), change, min(frequency, 1.0 - frequency)
+            frequencies = [float(value) for value in fields["alleleFreqs"].rstrip(",").split(",")]
+            found[int(fields["name"].removeprefix("rs"))] = number, int(fields["chromEnd"]), change, min(frequencies)
     return found
 
 
 def write_known_places(folder: Path, out: Path) -> None:
-    """Make the table ``out`` from dbSNP's two lists in ``folder``: in each window that has both kinds the most even SNV of each, among those whose place
+    """Make the table ``out`` from the two tables in ``folder``: in each window that has both kinds the most even SNV of each, among those whose place
     differs between the builds."""
-    paths = {build: folder / f"{build}.vcf.gz" for build in BUILDS}
+    paths = {build: folder / f"{build}.txt.gz" for build in BUILDS}
     older, newer = map(_common, paths.values())
     best: dict[tuple[int, int, int], tuple[float, int, int]] = {}
     for name in sorted(newer.keys() & older.keys()):

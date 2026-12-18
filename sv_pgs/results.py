@@ -28,9 +28,9 @@ from sv_pgs.finished import stated_build
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, require_memory, save_fit, work_folder
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.known_genes import add_where_known
+from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, found_nothing
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
-from sv_pgs.published_parts import ERROR, WEIGHT
 from sv_pgs.score_files import PublishedScore, read_score
 from sv_pgs.tables import People, missing_by_name, read_table, write_table
 
@@ -144,7 +144,7 @@ def _score_people(result: Path, store_path: Path, table: Path, output: Path, bes
         nobody += f" {result / ACCURACY} says it of a first model, for the people held out from that one; {result / SCORES} has their scores."
     print("\n".join([*(_said_of_accuracy(measured, model) if measured else [nobody, ""]), *cost, *_doubts(model, failed), f"Scores: {output}"]))
     if measured:
-        if WEIGHT in model.certificate:
+        if PUBLISHED_WEIGHT in model.certificate:
             print("Published scores are part of this model. The accuracy holds only if nobody here was in the studies behind them.")
         write_table(beside, ACCURACY_COLUMNS, measured)
         print(f"Accuracy among the people who didn't train the model: {beside}")
@@ -367,7 +367,8 @@ def _some(people: People, trained: BoolArray) -> I64Array:
 def _said_of_accuracy(measured: Sequence[tuple[object, ...]], model: FittedModel, first: bool = False) -> list[str]:
     """The accuracy in words, a paragraph for each trait. What stands below each other is a share of the same thing: what a measured trait's score explains of what the covariates leave has a
     sentence of its own. ``first``: it is that of the first model, and not of the one that is handed out."""
-    names, lines = ", ".join(dict.fromkeys(name.partition("=")[0] for name in model.covariate_names)), list[str]()
+    covariates, lines = list(dict.fromkeys(name.partition("=")[0] for name in model.covariate_names)), list[str]()
+    names, leave = ", ".join(covariates), "leaves" if len(covariates) == 1 else "leave"
     for trait, rows in itertools.groupby(measured, itemgetter(0)):
         found = {row[4]: row for row in rows}
         _trait, _kind, people, cases, _from, measure, _value, _low, _high, learned_from, _note = found["score"]
@@ -377,7 +378,7 @@ def _said_of_accuracy(measured: Sequence[tuple[object, ...]], model: FittedModel
             lines.append(f"  the genetic score: {_shown(found['score'])}")
             continue
         lines += [f"  {names} alone: {_shown(found['covariates'])}", f"  with the genetic score: {_shown(found['both'])}"]
-        lines.append(f"  the genetic score alone: {_shown(found['score'])}" if measure == "auc" else f"Of what {names} leave, the genetic score explains: {_shown(found['score'])}")
+        lines.append(f"  the genetic score alone: {_shown(found['score'])}" if measure == "auc" else f"Of what {names} {leave}, the genetic score explains: {_shown(found['score'])}")
     return [*lines, *(["The final model learned from everybody. It should be a little better than that, but nobody is left to measure it."] if first else []), ""]
 
 
@@ -386,14 +387,16 @@ def _said_of_published(scores: Sequence[PublishedScore], model: FittedModel, fir
     if not scores:
         return []
     names = [score.name for score in scores]
-    lines = ["Published scores in the model. The weight is what one standard deviation of the score adds to the trait, in its own unit or in log odds; after it stands its standard error:"]
+    lines = ["Published scores in the model. The weight is what one standard deviation of the score adds to the trait, in its own unit or in log odds; after it stands its standard error. A weight of less than about two of these may be chance:"]
     for index, trait in enumerate(model.model_names):
         for place, name in enumerate(names):
-            weights = f"{model.certificate[WEIGHT][index, place]:.3g} ({model.certificate[ERROR][index, place]:.2g})"
+            weights = f"{model.certificate[PUBLISHED_WEIGHT][index, place]:.3g} ({model.certificate[PUBLISHED_ERROR][index, place]:.2g})"
             if first is not None and trait in first.model_names:
                 before = first.model_names.index(trait)
-                weights += f"; in the first model {first.certificate[WEIGHT][before, place]:.3g} ({first.certificate[ERROR][before, place]:.2g})"
+                weights += f"; in the first model {first.certificate[PUBLISHED_WEIGHT][before, place]:.3g} ({first.certificate[PUBLISHED_ERROR][before, place]:.2g})"
             lines.append(f"  {trait}: {name} {weights}")
+        if found_nothing(model.certificate)[index]:
+            lines.append(f"  {trait}: beyond the published scores the fit found no genetic variance it can measure, so its scores have no range")
     behind = "the study behind " + names[0] if len(names) == 1 else "the studies behind " + ", ".join(names[:-1]) + " and " + names[-1]
     return [
         *lines, *(line for score in scores for line in score.said()),

@@ -1,6 +1,6 @@
 """The plain commands, stopped again and again: does the same command go on, and with the same result?
 
-    python -m benchmarks.stopped_commands FOLDER [--seed 1] [--saves 5]
+    python -m benchmarks.stopped_commands FOLDER [--seed 1] [--saves 5] [--traits height,tall]
 
 ``sv-pgs import``, ``fit`` and ``score`` on the made-up people of ``sv-pgs example``, with their height and a yes/no trait made of it: first each command as it
 is, then each killed by SIGKILL at random moments and given again until it ends, on the same disk; then the same once more with another number of processors
@@ -35,11 +35,11 @@ def started(arguments: Sequence[str], saves: float, cores: int | None, log: Path
         return subprocess.Popen([sys.executable, "-c", COMMAND, str(saves), *arguments], stdout=handle, stderr=subprocess.STDOUT, start_new_session=True, preexec_fn=lambda: os.sched_setaffinity(0, mine))
 
 
-def commands(data: Path, folder: Path) -> dict[str, list[str]]:
+def commands(data: Path, folder: Path, traits: str) -> dict[str, list[str]]:
     store, result = str(folder / "store"), str(folder / "result")
     return {
         "import": ["import", str(data / "genotypes.vcf.gz"), store],
-        "fit": ["fit", store, str(data / "people.tsv"), result, "--traits", "height,tall", "--covariates", "age,sex"],
+        "fit": ["fit", store, str(data / "people.tsv"), result, "--traits", traits, "--covariates", "age,sex"],
         "score": ["score", result, store, str(data / "people.tsv"), str(folder / "scores.tsv")],
     }
 
@@ -53,11 +53,11 @@ def made_up(data: Path) -> None:
     write_table(data / "people.tsv", (*rows[0], "tall"), [(*row.values(), int(float(row["height"]) > tall)) for row in rows])
 
 
-def through(data: Path, folder: Path, saves: float, seconds: dict[str, float], cores: Sequence[int | None], rng: np.random.Generator) -> dict[str, tuple[int, float]]:
+def through(data: Path, folder: Path, traits: str, saves: float, seconds: dict[str, float], cores: Sequence[int | None], rng: np.random.Generator) -> dict[str, tuple[int, float]]:
     """Give each command until it ends, killed STOPS times where ``seconds`` says how long it takes undisturbed. How often each was stopped, and its seconds in all."""
     folder.mkdir()
     took = {}
-    for name, arguments in commands(data, folder).items():
+    for name, arguments in commands(data, folder, traits).items():
         stops, began, log, accuracy = 0, time.perf_counter(), folder / f"{name}.log", folder / "result" / ACCURACY
         ends = [float(rng.uniform(0.0, seconds[name])) for _stop in range(STOPS[name])] if seconds else []
         waits_for_accuracy = bool(seconds) and name == "fit"
@@ -87,15 +87,16 @@ def main() -> None:
     parser.add_argument("folder", type=Path)
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--saves", type=float, default=5.0, help="seconds from one save of a fit to the next")
+    parser.add_argument("--traits", choices=("height,tall", "height", "tall"), default="height,tall", help="height is measured, tall is a yes/no trait")
     given = parser.parse_args()
     folder, rng = given.folder.resolve(), np.random.default_rng(given.seed)
     folder.mkdir(parents=True, exist_ok=True)
     made_up(folder / "data")
-    calm = through(folder / "data", folder / "calm", given.saves, {}, [None], rng)
+    calm = through(folder / "data", folder / "calm", given.traits, given.saves, {}, [None], rng)
     seconds, everyone = {name: took for name, (_stops, took) in calm.items()}, len(os.sched_getaffinity(0))
     rows = []
     for name, cores in (("calm-again", [None]), ("stopped", [None]), ("other-cores", [everyone, max(1, everyone // 3), max(1, everyone - 1), 2])):
-        took = through(folder / "data", folder / name, given.saves, {} if name == "calm-again" else seconds, cores, rng)
+        took = through(folder / "data", folder / name, given.traits, given.saves, {} if name == "calm-again" else seconds, cores, rng)
         places = folder / "calm", folder / name
         for command, own in (("import", "store"), ("fit", "result"), ("score", "scores.tsv")):
             files = [{path.relative_to(place).as_posix() for path in (place / own, *(place / own).rglob("*")) if path.is_file() and path.name != LOG} for place in places]

@@ -77,7 +77,7 @@ from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
 )
-from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, read_together
+from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, reading_bytes
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -302,39 +302,30 @@ def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates:
     )
 
 
-def fit_size(
-    store: DosageStore, columns: I64Array, covariates: int, sets: Counter, log_reliability: F64Array, budget: ComputeBudget, units: Path, store_key: str | None = None,
+def request_size(
+    store: DosageStore, store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, held: BoolArray, groups: Sequence[I64Array], log_reliability: F64Array,
+    budget: ComputeBudget, restart: Path, store_key: str | None = None, *, keep: bool = False,
 ) -> FitSize | None:
-    """``_fit_size`` of a group's fits that train on the people in the ascending store ``columns``, before anything is read but a sample of their genotypes, and nothing
-    where the group's ``units`` know their size: None where no record can be fitted, and TooLittleMemory where not even the sample has room."""
+    """``_fit_size`` of the one of ``groups`` (``model_groups``) with the most people, all but those ``held`` out (``held_out``), with the most covariates that any model has and the
+    sets of the group that has the most. Nothing is read but a sample of the genotypes, and not that where ``restart`` knows their size, which ``keep`` writes there. None where no
+    record can be fitted, and TooLittleMemory where not even the sample has room."""
+    widest = max(groups, key=lambda group: np.count_nonzero(~held[:, group].any(axis=1)))
+    sets = max((Counter(_sets(training[:, group], np.asarray(covariate_columns)[group])) for group in groups), key=len)
+    columns = np.sort(np.asarray(store_columns, dtype=np.int64)[~held[:, widest].any(axis=1)])
     candidates = stage0_candidates(store, columns, log_reliability)
     if not candidates.shape[0]:
         return None
     # Some records at a time are read as bytes, also those that say how small all become.
-    reading = read_together(store, candidates.shape[0]) * store.n_samples
+    reading = reading_bytes(store, candidates.shape[0])
     if reading > budget.host_bytes:
         raise TooLittleMemory(f"reading {store.n_samples:,} people's genotypes takes {reading / GB:.1f} GB of memory at a time, and {budget.host_bytes / GB:.1f} GB are free")
-    unit = None if store_key is None else _genotypes(units, store_key, candidates, columns)
-    return _fit_size(store, candidates, columns.shape[0], covariates, sets, held_bytes(store, candidates, columns, unit), budget)
-
-
-def request_size(
-    store: DosageStore, store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, held: BoolArray, groups: Sequence[I64Array], log_reliability: F64Array,
-    budget: ComputeBudget, restart: Path, store_key: str | None = None,
-) -> FitSize | None:
-    """``fit_size`` of the one of ``groups`` (``model_groups``) with the most people, all but those ``held`` out (``held_out``), with the most covariates that
-    any model has and the sets of the group that has the most."""
-    widest = max(groups, key=lambda group: np.count_nonzero(~held[:, group].any(axis=1)))
-    people = ~held[:, widest].any(axis=1)
-    sets = max((Counter(_sets(training[:, group], np.asarray(covariate_columns)[group])) for group in groups), key=len)
-    return fit_size(
-        store, np.sort(np.asarray(store_columns, dtype=np.int64)[people]), int(np.sum(covariate_columns, axis=1).max()), sets, log_reliability, budget,
-        _units(restart, widest), store_key,
-    )
+    unit = None if store_key is None else _genotypes(_units(restart, widest), store_key, candidates, columns)
+    genotypes = held_bytes(store, candidates, columns, unit, keep=keep)
+    return _fit_size(store, candidates, columns.shape[0], int(np.sum(covariate_columns, axis=1).max()), sets, genotypes, budget)
 
 
 class Needed(NamedTuple):
-    """What decides the memory of ``models`` fits of one type: their ``size`` (``fit_size``), the machine's ``budget``, and the ``orders`` whose solutions a search keeps (``kept_orders``), or what
+    """What decides the memory of ``models`` fits of one type: their ``size`` (``request_size``), the machine's ``budget``, and the ``orders`` whose solutions a search keeps (``kept_orders``), or what
     ``learning`` their laws from samples takes, which runs on the processors alone."""
 
     size: FitSize
@@ -346,13 +337,14 @@ class Needed(NamedTuple):
 
 def request_needs(
     store: DosageStore, store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, held: BoolArray, groups: Sequence[I64Array], asked: BoolArray,
-    trait_types: Sequence[TraitType], log_reliability: F64Array, orders: int, budget: ComputeBudget, restart: Path, store_key: str | None = None,
+    trait_types: Sequence[TraitType], log_reliability: F64Array, orders: int, budget: ComputeBudget, restart: Path, store_key: str | None = None, *, keep: bool = False,
 ) -> list[Needed]:
-    """What the ``asked`` models take, the measured ones and then the yes/no ones; none for a type of which no record can be fitted. They are taken up again from ``restart``."""
+    """What the ``asked`` models take, the measured ones and then the yes/no ones; none for a type of which no record can be fitted. They are taken up again from ``restart``,
+    where only a fit that has begun may ``keep`` something."""
     found = []
     for kind in (TraitType.QUANTITATIVE, TraitType.BINARY):
         left = [group for group in groups if trait_types[int(group[0])] == kind and np.any(asked[group])]
-        size = request_size(store, store_columns, covariate_columns, training, held, left, log_reliability, _device(budget, kind), restart, store_key) if left else None
+        size = request_size(store, store_columns, covariate_columns, training, held, left, log_reliability, _device(budget, kind), restart, store_key, keep=keep) if left else None
         if size is not None:
             learning = None
             if kind == TraitType.QUANTITATIVE:
@@ -1029,7 +1021,7 @@ def fit_models(
     # Before anything is made that takes long: whether the machine holds the fits that are left, those with the most people first.
     there = np.array([Unit(restart / "models" / str(model), identity).record() is not None for model in range(training.shape[1])])
     orders = kept_orders(MODE_ORDERS if mode_orders is None else mode_orders)
-    needed = request_needs(store, store_columns, covariate_columns, training, held, groups, now & ~there, trait_types, log_reliability, orders, budget, restart, store_key)
+    needed = request_needs(store, store_columns, covariate_columns, training, held, groups, now & ~there, trait_types, log_reliability, orders, budget, restart, store_key, keep=True)
     for own in needed:
         for line in forecast(*own):
             log(f"fit: {line}")

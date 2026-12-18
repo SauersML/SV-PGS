@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from concurrent.futures import Future, ThreadPoolExecutor
 from dataclasses import dataclass, field
+import gc
 import hashlib
 import json
 import logging
@@ -26,7 +27,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 2, "store": 3, "store of truth_calls": 2, "store of called_genotypes": 1, "phenotypes of diseases": 3, "phenotypes of traits": 9,
-    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 156, "score": 2, "report": 12, "effects": 8, "export": 2,
+    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 159, "score": 2, "report": 13, "effects": 8, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -152,10 +153,14 @@ def set_aside(directory: Path, key: str) -> None:
 
 
 def remove_own(path: Path, owner: Path) -> None:
-    """Remove a file or directory this driver wrote inside ``owner``, refusing any path outside it."""
+    """Remove a file or directory this driver wrote inside ``owner``, refusing any path outside it.
+
+    A network disk keeps a file for as long as something maps it, and with it the directory. The first call of a compiled loop leaves a reference
+    cycle with its callers' variables, so a call that has ended can still hold the arrays it mapped there: the collection lets go of them."""
     if not path.resolve().is_relative_to(owner.resolve()):
         raise ValueError(f"refusing to remove {path}, which is outside {owner}.")
     if path.is_dir():
+        gc.collect()
         shutil.rmtree(path)
     elif path.exists():
         path.unlink()
