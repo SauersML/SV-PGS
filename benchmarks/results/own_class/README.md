@@ -187,6 +187,10 @@ Four chains of 6,000 sweeps, four times as long, now see the same traits: two be
 
 ## How to run it
 
+The experiment is finished, and its two scripts have left main. They are at `e4737871`, where the tables here were made again from `fits.tsv` without a change; the fits themselves are from
+the older commits that `fits.tsv` names.
+
+    git checkout e4737871
     uv run python -m benchmarks.prior_study.own_class --cohort COHORT --heritability 0.05 --seeds 12 --out rows.jsonl
 
 and again with `--heritability 0.005`, and both with `--first-seed 12`. The rows of `leaning_long` and `either_long` are
