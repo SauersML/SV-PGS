@@ -92,6 +92,26 @@ def test_products_take_the_records_they_are_given_and_no_others(place):
 
 
 @pytest.mark.parametrize("exceptions, imputed", [(0.0, False), (0.02, True), (0.6, True)])
+@pytest.mark.parametrize("columns", [1, 3, 11, 34, 70])
+def test_each_column_has_a_power_of_its_own_and_the_bits_of_a_pass_alone(columns, exceptions, imputed):
+    rng = np.random.default_rng(columns)
+    codes = _cohort(exceptions, imputed)
+    _, shared = _both(codes)
+    left, chosen, powers = rng.standard_normal((PEOPLE, 5)), rng.integers(0, 5, columns), rng.integers(1, 5, columns)
+    found, away = shared.back_powers(left, chosen, powers), codes.astype(np.int64) - np.round(shared.shift + shared.means).astype(np.int64)[:, None]
+    for k, (column, power) in enumerate(zip(chosen, powers)):
+        np.testing.assert_array_equal(found[:, k], shared.back_powers(left[:, [column]], [0], [power])[:, 0])
+        raised = (away**power).astype(np.float64)
+        np.testing.assert_allclose(found[:, k], raised @ left[:, column], rtol=0, atol=1e-12 * np.max(np.abs(raised) @ np.abs(left[:, column])))
+    products, squares = shared.back_and_squared(left, 2)
+    np.testing.assert_array_equal(products, shared.back(left))
+    np.testing.assert_array_equal(squares, shared.back_squared(left[:, :2]))
+    for wrong in ((np.append(chosen, 0), powers), (chosen + 5, powers), (chosen, 0 * powers), (chosen, powers + 4)):
+        with pytest.raises(ValueError, match="a power from 1 to 4"):
+            shared.back_powers(left, *wrong)
+
+
+@pytest.mark.parametrize("exceptions, imputed", [(0.0, False), (0.02, True), (0.6, True)])
 def test_sums_of_squares_keep_their_digits_for_rare_records_too(exceptions, imputed):
     """Nothing in such a sum cancels, so it is right to its own last digits, also where one person in 300 has a copy."""
     rng = np.random.default_rng(13)

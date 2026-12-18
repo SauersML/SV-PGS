@@ -172,12 +172,16 @@ def _shaped(powers: F64Array, square: F64Array, pull: F64Array, scales: F64Array
     return np.where(there, np.where(lean < 0.0, -steep, steep), _FLATTEST), np.where(there, np.clip(share, _RAREST, 0.5), 0.5)
 
 
-class Asked(NamedTuple):
-    """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], with the sums ``whole``, and ``curved``, its first three columns; and the reference's ``factor``."""
+BENDS = 3
+"""The columns of the curvature: the second, third and fourth derivative of log(1 + e^x) at each person's log odds."""
 
-    linear: F64Array
+
+class Asked(NamedTuple):
+    """What the codes are multiplied by for the terms about a reference: ``columns`` [people, columns], with the sums ``whole``, the first ``BENDS`` of them for the curvature and how it changes; and the
+    reference's ``factor``."""
+
+    columns: F64Array
     whole: F64Array
-    curved: F64Array
     factor: F64Array
 
     @classmethod
@@ -186,17 +190,19 @@ class Asked(NamedTuple):
         # The third and fourth derivative of log(1 + e^x), w (1 - 2 p) and w (1 - 6 w) with w = p - p^2: p - 3 p^2 + 2 p^3 and p - 7 p^2 + 12 p^3 - 6 p^4.
         curved = np.column_stack([reference.weights, first - 3.0 * second + 2.0 * third, first - 7.0 * second + 12.0 * third - 6.0 * fourth])
         linear = np.column_stack([curved, reference.pull, reference.weights[:, None] * covariates])
-        return cls(linear, linear.sum(axis=0), curved, reference.factor)
+        return cls(linear, linear.sum(axis=0), reference.factor)
 
 
 def terms_of(codes: Any, asked: Asked) -> Terms:
     """The terms of the records of ``codes`` (``SharedRows``). A record that doesn't vary beside the covariates among a trait's people has none at all: what rounding leaves of its products must not be
     divided by a standard error."""
-    linear, whole, curved, factor = asked
-    first, shift = codes.back_powers(linear, 1), codes.shift
-    # The third and fourth power of the codes, for the third and fourth derivative.
-    powers = np.stack([np.broadcast_to(whole[:3], (first.shape[0], 3)), first[:, :3], *(codes.back_powers(curved, power) for power in (2, 3, 4))])
-    products = (first[:, 3:] + shift[:, None] * whole[3:]) / codes.scales[:, None]
+    (columns, whole, factor), shift = asked, codes.shift
+    # All columns with the codes, and those of the curvature with their second to fourth power as well, for the second to fourth derivative.
+    chosen, higher = np.arange(whole.size), (2, 3, 4)
+    found = codes.back_powers(columns, np.append(chosen, np.tile(chosen[:BENDS], len(higher))), np.repeat((1, *higher), (whole.size, *[BENDS] * len(higher))))
+    first, *others = np.split(found, whole.size + BENDS * np.arange(len(higher)), axis=1)
+    powers = np.stack([np.broadcast_to(whole[:BENDS], (first.shape[0], BENDS)), first[:, :BENDS], *others])
+    products = (first[:, BENDS:] + shift[:, None] * whole[BENDS:]) / codes.scales[:, None]
     plain = (powers[2, :, 0] + shift * (2.0 * powers[1, :, 0] + shift * whole[0])) / np.square(codes.scales)
     square = plain - np.square(products[:, 1:] @ factor).sum(axis=1)
     square[square <= codes.samples * np.finfo(np.float64).eps * plain] = 0.0
