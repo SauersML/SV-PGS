@@ -19,9 +19,10 @@ from typing import Protocol
 
 import numpy as np
 
-SV_CHANGES = {"whole deletion": -1, "deletion": -1, "insertion": -1, "inversion": -1, "whole duplication": 1}
-SMALL_CHANGES = {"stop": -1, "frameshift": -1, "splice": -1}
-WORKING_COPIES = SV_CHANGES | SMALL_CHANGES
+WORKING_COPIES = {
+    "whole deletion": -1, "deletion": -1, "insertion": -1, "inversion": -1, "whole duplication": 1,  # SVs
+    "stop": -1, "frameshift": -1, "splice": -1,
+}
 """What one allele adds to the working copies of its gene."""
 SAME_PROTEIN, OTHER_PROTEIN = "synonymous", "amino acids"
 CODING_BASE = "coding base"
@@ -111,8 +112,10 @@ def transcripts(gencode: Path, chrom: str) -> dict[str, Transcript]:
     return {gene: Transcript(gene, ahead, np.array(sorted(parts[gene, "exon"])), _joined(parts[gene, "coding"])) for gene, ahead in forward.items() if (gene, "coding") in parts}
 
 
-def _small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: Bases | None) -> tuple[str, float] | None:
-    """``small_change`` and the share of the coding sequence that is changed, or no longer read."""
+def small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: Bases | None) -> tuple[str, float] | None:
+    """What a small variant does whose first reference base is ``position``, and the share of the coding sequence that is changed, or no
+    longer read. None where it touches neither the coding sequence nor one of the two bases beside a coding exon. ``sequence`` is the chromosome's. Codons are only
+    read for a single replaced base, so several replaced bases that make a stop are "amino acids"."""
     same = len(os.path.commonprefix([ref, alt]))
     ref, alt, first = ref[same:], alt[same:], position + same
     same = len(os.path.commonprefix([ref[::-1], alt[::-1]]))
@@ -145,14 +148,6 @@ def _small_change(transcript: Transcript, position: int, ref: str, alt: str, seq
             return OTHER_PROTEIN, max(inserted, coding.size) / transcript.read.size
         change, base = "frameshift", int(coding[0]) if coding.size else first
     return (change, 1.0) if transcript.destroyed(base) else (f"late {change}", transcript.left_after(base))
-
-
-def small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: str) -> str | None:
-    """What a small variant does whose first reference base is ``position``; ``sequence`` is the chromosome's. None where it
-    touches neither the coding sequence nor one of the two bases beside a coding exon. Codons are only read for a single
-    replaced base, so several replaced bases that make a stop are "amino acids"."""
-    found = _small_change(transcript, position, ref, alt, sequence)
-    return None if found is None else found[0]
 
 
 def sv_change(transcript: Transcript, kind: str, first: int, stop: int) -> str | None:
@@ -202,7 +197,7 @@ class GeneChange:
 
 def _changes_of(transcript: Transcript, number: int, variant: Variant, sequence: Bases | None) -> GeneChange | None:
     if not variant.kind:
-        small = _small_change(transcript, variant.first, variant.ref, variant.alt, sequence)
+        small = small_change(transcript, variant.first, variant.ref, variant.alt, sequence)
         if small is None:
             return None
         change, share = small

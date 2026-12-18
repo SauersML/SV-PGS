@@ -122,7 +122,7 @@ class FitRequest:
     # True: the store's annotations enter the prior, each as a learned smooth or level. False: only the variant classes, the
     # frequency and the reliability do.
     annotated_prior: bool = True
-    # Where the finished work is kept that a stopped fit goes on from (``units``). None: ``work_dir``/restart.
+    # Where the finished work is kept that a stopped fit goes on from (``finished``). None: ``work_dir``/restart.
     restart_dir: Path | None = None
     # The random orders that a yes/no model's mode search tries, 0 to DRAW_COUNT. None: ``full_data_fit.MODE_ORDERS``.
     mode_orders: int | None = None
@@ -263,7 +263,7 @@ def request_problem(request: FitRequest) -> str:
 
 
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
-    """The facts of a finished model's unit (``units``), as named digests: the package's source, the store, the records'
+    """The facts of a finished model's unit (``finished``), as named digests: the package's source, the store, the records'
     offsets, the whole problem (a model's group and seed depend on the request's other models), the prior's form and, where
     there is one, the problem of the earlier fit that it goes on from."""
     identity = {
@@ -447,7 +447,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
 
 
 def work_folder(target: Path) -> Path:
-    """Where the fit of the model ``target`` works."""
+    """The hidden folder in which ``target`` is made."""
     return target.with_name(f".{target.name}.work")
 
 
