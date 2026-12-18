@@ -16,7 +16,7 @@ from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, entering, half_bytes
+from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _MovedTables, _Tables, entering, genotypes_among, half_bytes
 from sv_pgs.shared_crosses import WHOLE, cross_bytes, crosses
 from tests.test_sweep_models import host_reference, sweep_problem
 
@@ -295,19 +295,19 @@ def test_a_trait_s_own_people_have_one_table_however_it_is_made(monkeypatch: pyt
     codes, pieces = problem["tiles"][0].host_codes, Pieces([np.arange(40), np.arange(40, 70)])
     rows, size = [np.array([*range(39), 4]), np.arange(40, 70)], half_bytes(39)  # two members are one record
 
+    seen = {piece: genotypes_among(codes, of_piece) for piece, of_piece in enumerate(rows)}
+
     def tables_of(own: Any) -> list[np.ndarray]:
-        for piece, of_piece in enumerate(rows):
-            own.of(piece, codes, of_piece)
         return [own.table(piece) for piece in (0, 1, 0, 1)]
 
     for having in (0.95, 0.5, 0.05):
         some = np.where(rng.random(codes.samples) < having, WHOLE, 0).astype(np.int32)
-        for found, kept in zip(tables_of(_Tables(pieces, some, _Tables(pieces))), tables_of(_Tables(pieces, some)), strict=True):
+        for found, kept in zip(tables_of(_Tables(seen, pieces, some, _Tables(seen, pieces))), tables_of(_Tables(seen, pieces, some)), strict=True):
             np.testing.assert_array_equal(found, kept)
     shares = np.rint(WHOLE * rng.uniform(0.1, 1.0, codes.samples)).astype(np.int32)
-    expected, broker = tables_of(_Tables(pieces, shares)), MemoryBroker({HOST: size})
+    expected, broker = tables_of(_Tables(seen, pieces, shares)), MemoryBroker({HOST: size})
     monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
-    own = _Tables(pieces, shares)
+    own = _Tables(seen, pieces, shares)
     for _again in range(2):  # room for the first piece, and then somebody takes that too
         for found, table in zip(tables_of(own), expected, strict=True):
             np.testing.assert_array_equal(found, table)
@@ -319,6 +319,61 @@ def test_a_trait_s_own_people_have_one_table_however_it_is_made(monkeypatch: pyt
     assert broker.held(HOST) == 0
 
 
+def test_moved_pieces_have_their_tables_from_those_they_lie_in(monkeypatch: pytest.MonkeyPatch) -> None:
+    """They are to the bit what they would be by themselves, but where people count by any shares: then the lines' rounding is another. Only what lies across a border is kept, and what isn't is
+    made again as it was."""
+    rng = np.random.default_rng(4)
+    drawn = rng.standard_normal((120, 1_200))
+    for record in range(1, 120):
+        drawn[record] = 0.8 * drawn[record - 1] + 0.6 * drawn[record]
+    signed = np.clip(np.rint(40.0 * drawn), -127, 127).astype(np.int8)
+    codes = CodeBlockTile(signed, signed.mean(axis=1), signed.std(axis=1), np, 1 << 24).host_codes
+    rows, pieces = np.arange(120), Pieces([np.arange(120)])
+    rows[[30, 55]] = 28, 45  # two members are one record: in one piece, and across a border
+    moved = pieces.moved(25)
+    assert moved.bounds.tolist() == [0, 25, 75, 120] and [moved.lying(piece) for piece in range(3)] == [[(0, slice(0, 25))], [(0, slice(25, 50)), (1, slice(0, 25))], [(1, slice(25, 50)), (2, slice(0, 20))]]
+
+    def tables_of(shares: np.ndarray | None) -> tuple[_Tables, Source]:
+        source = Source()
+        sweeps = PieceSweeps.__new__(PieceSweeps)
+        sweeps._source, sweeps._rows = source, rows
+        for own in (moved, pieces):  # as where a stopped fit goes on with a moved read
+            sweeps._pieces = own
+            for piece in range(len(own.bounds) - 1):
+                sweeps._genotypes(piece, codes, 0)
+        return piece_sweeps._tables(source, moved, shares), source
+
+    some = rng.random(codes.samples)
+    for shares in (None, *(np.where(some < having, WHOLE, 0).astype(np.int32) for having in (0.95, 0.5, 0.05)), np.rint(WHOLE * rng.uniform(0.1, 1.0, codes.samples)).astype(np.int32)):
+        found, source = tables_of(shares)
+        assert isinstance(found, _MovedTables) and piece_sweeps._tables(source, moved, shares) is found
+        whole = _Tables(piece_sweeps._seen(source, moved), moved, shares)
+        first = [found.table(piece) for piece in range(3)]
+        for piece, table in enumerate(first):
+            apart = np.abs(table.astype(np.int64) - whole.table(piece))
+            assert apart.max() <= (0 if shares is None or piece_sweeps.all_or_nothing(shares) else 0.01 / piece_sweeps._UNIT), (piece, apart.max())
+            np.testing.assert_array_equal(table, table.T)
+        for piece in (0, 1, 2, 1):
+            np.testing.assert_array_equal(found.table(piece), first[piece])
+        if shares is None:
+            continue
+        # With no room at all every table is made anew each time, those of the pieces that it lies in too.
+        monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
+        broker = MemoryBroker({HOST: 0})
+        if not piece_sweeps.all_or_nothing(shares):  # else everybody's products are asked for, which nobody can do without
+            again, _source = tables_of(shares)
+            for piece in (0, 1, 2, 0, 1, 2):
+                np.testing.assert_array_equal(again.table(piece), first[piece])
+            assert again.made_again()[0] == 2 + 3 and broker.held(HOST) == 0
+        broker = MemoryBroker({HOST: 10**8})
+        roomy, _source = tables_of(shares)
+        for piece in range(3):
+            np.testing.assert_array_equal(roomy.table(piece), first[piece])
+        assert broker.held(HOST) <= piece_sweeps.own_table_bytes(150, 2) + (piece_sweeps.table_bytes(150, codes.samples, 2) if piece_sweeps.all_or_nothing(shares) else 0)
+        monkeypatch.undo()
+        monkeypatch.setattr(piece_sweeps, "PIECE", _PIECE)
+
+
 def test_the_table_has_every_record_s_correlation() -> None:
     tile = made(11, samples=2_500)["tiles"][0]
     expected = np.corrcoef(tile.host_codes.columns(np.arange(70)), rowvar=False)
@@ -327,7 +382,7 @@ def test_the_table_has_every_record_s_correlation() -> None:
     half, whole = piece_sweeps._folded(table), np.empty_like(table)
     piece_sweeps._unfold(half, whole)
     np.testing.assert_array_equal(whole, table)
-    assert half.nbytes == half_bytes(70)
+    assert half.nbytes + sum(own.nbytes for own in piece_sweeps.alone(crosses(tile.host_codes))) == half_bytes(70)
     workers = numba.get_num_threads()
     try:
         numba.set_num_threads(1)
@@ -339,8 +394,8 @@ def test_the_table_has_every_record_s_correlation() -> None:
 def test_copies_have_the_table_of_the_record_they_are_copies_of() -> None:
     table = np.random.default_rng(3).integers(-32767, 32768, (90, 90)).astype(np.int16)
     record = np.random.default_rng(4).integers(0, 90, 150)
-    np.testing.assert_array_equal(piece_sweeps._among_members(table, record), table[np.ix_(record, record)])
-    assert piece_sweeps._among_members(table, np.arange(90)) is table
+    np.testing.assert_array_equal(piece_sweeps._taken(table, record, record[:40]), table[np.ix_(record, record[:40])])
+    assert piece_sweeps._taken(table, np.arange(20, 90), np.arange(9)).base is table
 
 
 def test_people_count_in_a_table_by_their_weights() -> None:

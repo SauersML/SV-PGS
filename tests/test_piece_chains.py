@@ -16,7 +16,7 @@ from sv_pgs.covariates import Adjusted, shared_covariates
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import PieceChains, chains_bytes, chains_of, common_bytes, explained_bytes
-from sv_pgs.piece_sweeps import Part, Pieces, half_bytes
+from sv_pgs.piece_sweeps import PIECE, Part, Pieces, half_bytes
 from sv_pgs.posterior_chains import _factor, rescaled
 from sv_pgs.shared_crosses import cross_bytes
 from sv_pgs.side_by_side import side_by_side
@@ -106,7 +106,7 @@ def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
         if turn == 100:
             chains.restart()
         read(chains, problem, noise)
-    assert chains.visits.tolist() == [[6_000] * 2] * count
+    assert chains.visits.tolist() == [6_000] * 8
     averages = chains.averages()
     of = dict(zip(SUMS, np.moveaxis(averages, 1, 0)))
     found = {"mean": of["mean"], "second moment": of["variance"] + of["square of the mean"], "shift": of["shift"]}
@@ -219,7 +219,7 @@ def test_what_a_trait_s_chains_have_in_common_is_counted_once() -> None:
     pieces = Pieces(problem["member_blocks"])
     chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), 3)], [0], sets=range(3), passes=1, seed=1)
     state = chains._models
-    common = {id(own): own.nbytes for own in (*state.held, *state.classes, *state.log_scale, *state.squares, chains._rows, chains._signs, chains.laws[0].log_scale)}
+    common = {id(own): own.nbytes for own in (*state.held, *state.classes, *state.log_scale, *state.squares, chains._rows, chains._signs, chains.laws[0].log_scale, chains.visits)}
     assert common_bytes(pieces.members.size) == sum(common.values())
 
 
@@ -643,6 +643,84 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
         read(chains, problem, noise)
     assert_same(here, there)
     np.testing.assert_array_equal(here.effect, plain.effect)
+
+
+def long_problem(seed: int, samples: int = 300, members: int = 1_500) -> dict:
+    """One block of more records than a piece has, under a normal law. The two on either side of the first piece's end are nearly the same, and one of them acts."""
+    rng = np.random.default_rng(seed)
+    codes = rng.integers(-60, 61, (members, samples)).astype(np.int8)
+    codes[PIECE] = np.where(rng.random(samples) < 0.97, codes[PIECE - 1], codes[PIECE])
+    middle, scale, covariates = codes.mean(axis=1), codes.std(axis=1), np.ones((samples, 1))
+    design = (codes.T - middle) / scale
+    outcome = 0.5 * design[:, PIECE - 1] + rng.standard_normal(samples)
+    return dict(
+        tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 26)], bounds=[(0, members)], member_blocks=[np.arange(members)], group=np.arange(members), sign=np.ones(members),
+        classes=np.zeros(members, dtype=np.int64), covariates=covariates, masks=np.ones((1, samples)), factors=[covariate_whitener(np, covariates)], projected=[design],
+        residuals=(outcome - outcome.mean())[None], grid=np.full((1, 1, 1), np.log(0.5 / members)), log_density=np.zeros((1, 1, 1)), log_scale=np.zeros((members, 1)),
+        squares=np.sum(design**2, axis=0)[:, None], noise=np.array([1.0]),
+    )
+
+
+def test_reads_that_take_turns_between_layouts_have_the_posterior_s_means() -> None:
+    """Each record's rows, sign and table are those of its piece, wherever that ends: the residuals say so to the digits of single precision."""
+    problem, count, passes = long_problem(21), 16, 5
+    pieces, noise = Pieces(problem["member_blocks"]), np.ones(count)
+    chains = chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], [0], sets=range(count), passes=passes, seed=5, layouts=2)
+    assert [own.pieces.bounds.tolist() for own in chains._layouts] == [[0, PIECE, 1_500], [0, PIECE // 2, 1_500]]
+    for turn in range(50):
+        if turn == 10:
+            chains.restart()
+        read(chains, problem, noise)
+    assert chains.visits.tolist() == [40 * passes] * 1_500
+    design, outcome = problem["projected"][0], problem["residuals"][0]
+    np.testing.assert_allclose(chains.residuals(), outcome - chains.effect @ design.T, atol=1e-4)
+    wanted = design.T @ np.linalg.solve(design @ design.T + 1_500 / 0.5 * np.eye(outcome.size), outcome)
+    found = chains.averages()[:, SUMS.index("mean")]
+    apart = (found.mean(axis=0) - wanted) / (found.std(axis=0, ddof=1) / np.sqrt(count))
+    # A share of t with 15 degrees of freedom, whose variance is 15 / 13.
+    assert 0.8 < np.mean(apart**2) < 1.6 and np.max(np.abs(apart)) < 8.0, (np.mean(apart**2), np.max(np.abs(apart)))
+
+
+def test_chains_go_on_elsewhere_in_the_layout_whose_turn_it_is() -> None:
+    problem = long_problem(22)
+    pieces, noise = Pieces(problem["member_blocks"]), np.ones(3)
+    plain, here, there = (
+        chains_over(problem, [chains_of(part_of(problem, 0, pieces), 3)], [0], sets=range(3), passes=2, seed=6, layouts=layouts) for layouts in (1, 2, 2)
+    )
+    for chains in (plain, here):
+        read(chains, problem, noise)
+    assert_same(plain, here)
+    there.go_on(**here.held())
+    for chains in (plain, here, there):
+        read(chains, problem, noise)
+    assert_same(here, there)
+    assert not np.array_equal(plain.effect, here.effect)
+    # A read of some pieces means the first layout's, whichever read it is.
+    read(here, problem, noise)
+    before = here.effect.copy()
+    read(here, problem, noise, [1])
+    np.testing.assert_array_equal(here.effect[:, :PIECE], before[:, :PIECE])
+    assert np.all(here.effect[:, PIECE:] != before[:, PIECE:])
+
+
+def test_a_layout_is_made_once_and_only_where_a_block_is_longer_than_a_piece() -> None:
+    problem, source, options = long_problem(23), Source(), {"sets": range(2), "passes": 1, "seed": 7}
+    part = chains_of(part_of(problem, 0, Pieces(problem["member_blocks"])), 2)
+    one, two = (chains_over(problem, [part], [0], source=source, layouts=layouts, **options) for layouts in (1, 2))
+    for chains in (one, two):
+        read(chains, problem, np.ones(2))
+    first, second = two._layouts
+    assert first.by_trait == one.weighed and second.by_trait == [None] and [own.pieces.bounds[1] for own in (first, second)] == [PIECE, PIECE // 2]
+    read(two, problem, np.ones(2))
+    made_there, = second.by_trait
+    for _read in range(2):
+        read(two, problem, np.ones(2))
+    assert two._common.weighed == [made_there] and len(made_there.links) == 2 and first.by_trait == one.weighed
+    short = made(16)
+    chains = chains_over(short, [chains_of(part_of(short, 2, Pieces(short["member_blocks"])), 2)], [2], layouts=2, **options)
+    assert len(chains._layouts) == 1
+    with pytest.raises(ValueError, match="neighbours in their own order"):
+        Pieces([np.arange(1_500)[::-1]]).moved(PIECE // 2)
 
 
 def test_exponentials_are_right_to_the_last_digits_of_single_precision() -> None:
