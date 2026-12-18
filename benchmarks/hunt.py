@@ -42,7 +42,7 @@ from scipy.linalg import cho_solve, cholesky, solve_triangular
 from scipy.optimize import minimize
 from scipy.special import ndtr
 
-from benchmarks import drivers, failures, profile_log, side_by_side
+from benchmarks import drivers, failures, machine, profile_log, side_by_side
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.studies import Study, judged
 from benchmarks.summarize import read_table, table_text
@@ -202,14 +202,6 @@ def outside(method: str, study: Study, trait: int, threads: int) -> dict[str, ob
     return judged(study, trait, score) | {"seconds": time.perf_counter() - started}
 
 
-def best(study: Study) -> list[dict[str, float]]:
-    """The exact posterior mean under the prior that drew the effects (``best_score.references``), without the ridge regression. The sampler's
-    log odds are infinite at a causal share of 1."""
-    from benchmarks.best_score import references  # not at the top: ``engine`` runs in the checkouts of older versions, which may lack what this needs
-
-    return references(dataclasses.replace(study, causal=np.minimum(study.causal, 1 - 1e-9)), drivers.SEED)["best"]
-
-
 def alone(study: Study, trait: int) -> Study:
     """The study with one of its traits."""
     return dataclasses.replace(study, traits=study.traits[:, [trait]], genetic=study.genetic[:, [trait]], risk=None if study.risk is None else study.risk[:, [trait]], effects=study.effects[[trait]])
@@ -251,6 +243,8 @@ def fitted(study: Study, keep: Path, limit: int, law: str = "learned") -> dict[s
 def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit: int, ladder: bool, others: Mapping[str, list] | None = None, laws: Mapping[str, str] | None = None) -> dict[str, object]:
     """One study's line: its setting, every method's scores and every engine's fits. ``laws``: which of ``drivers.LAWS`` an engine fits under, where it isn't the learned one. ``others`` are the other methods' scores where they are known already,
     with the genetic variances of the study that they belong to."""
+    from benchmarks import best_score  # not at the top: ``engine`` runs in the checkouts of older versions, which may lack what this needs
+
     laws = laws or {}
     if not {"true", "flat"}.isdisjoint(laws.values()) and any(knobs[name] for name in ("cases", "equal", "huge", "apart")):
         raise SystemExit("a fit takes the law of a measured trait only, and only where one normal law drew the effects")
@@ -258,7 +252,7 @@ def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit
     if others and not np.allclose(study.genetic.var(axis=0), others["genetic_variance"], rtol=1e-4):
         raise SystemExit(f"study {seed} is not the one whose scores are stored; msprime 1.3.4 and numpy 1.26.4 made that one")
     row: dict[str, object] = {"knobs": dict(knobs), "seed": seed, "genetic_variance": study.genetic.var(axis=0).tolist(), "cases": study.traits[: study.training].sum(axis=0).tolist() if knobs["cases"] else None,
-                              **({name: others[name] for name in RIVALS} if others else rivals(study, threads)), "best": best(study) if ladder and not any(knobs[name] for name in ("equal", "huge", "apart")) else None,  # else no normal prior drew the effects
+                              **({name: others[name] for name in RIVALS} if others else rivals(study, threads)), "best": best_score.best(study) if ladder and not any(knobs[name] for name in ("equal", "huge", "apart")) else None,  # else no normal prior drew the effects
                               "engines": {}}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         path = Path(directory) / "study"
@@ -277,7 +271,7 @@ def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit
 
 def silent(score: Mapping[str, float]) -> bool:
     """Whether the score says nothing: its own spread is the r2's root over the slope, in units of the true genetic value's."""
-    return not math.sqrt(score["r2"]) / abs(score["slope"] or math.nan) >= SILENT
+    return not math.sqrt(abs(score["r2"])) / abs(score["slope"] or math.nan) >= SILENT
 
 
 def off_scale(score: Mapping[str, float]) -> float:
@@ -297,7 +291,7 @@ def scored(fit: Mapping) -> bool:
 
 AIMS = {
     "loss": lambda fit, other: other["r2"] - fit["r2"],
-    "share": lambda fit, other: (other["r2"] - fit["r2"]) / (other["r2"] + 0.02),
+    "share": lambda fit, other: (other["r2"] - fit["r2"]) / (max(other["r2"], 0.0) + 0.02),
     "slope": lambda fit, other: off_scale(fit) - off_scale(other) if max(fit["r2"], other["r2"]) > FOUND else 0.0,
     "silent": lambda fit, other: float(silent(fit) and other["r2"] > FOUND and not silent(other)),
     "open": lambda fit, other: float(fit.get("converged") != "yes"),
@@ -402,7 +396,7 @@ class Runner:
 
     def __init__(self, out: Path, engines: Mapping[str, str], workers: int, threads: int, limit: int, ladder: bool = False, laws: Mapping[str, str] | None = None) -> None:
         self.out, self.engines, self.workers, self.threads, self.limit, self.ladder, self.laws = out, engines, side_by_side.Workers(workers, threads), threads, limit, ladder, laws or {}
-        self.about = {name: value for name, value in drivers.provenance().items() if name != "commit"} | {"cores": threads}
+        self.about = {name: value for name, value in machine.provenance().items() if name != "commit"} | {"cores": threads}
 
     def __call__(self, knobs: Knobs, seed: int, more: Mapping[str, object], keep: bool = True, others: Mapping[str, list] | None = None) -> None:
         task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "limit": self.limit, "ladder": self.ladder, "others": others, "laws": dict(self.laws)})

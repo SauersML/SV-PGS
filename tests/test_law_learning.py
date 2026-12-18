@@ -249,13 +249,13 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
         return starts
 
     starts, others = learning(), learning()
-    own, = starts.moving._common.weighed
+    own, = set(starts.moving._by_trait)
     sampling, alone = (each.copied(len(STARTS) * CHAINS, PASSES) for each in (starts, others))
     sampling.read(np.repeat(starts.noise, CHAINS))
     made.source.kept().clear()
     alone.weighed = [None] * len(STARTS)
     alone.read(np.repeat(starts.noise, CHAINS))
-    assert own.tables is not sampling._tables and sampling._common.weighed == [own] and alone._common.weighed != [own]
+    assert own.tables is not sampling._tables and set(sampling._by_trait) == {own} and own not in alone._by_trait
     np.testing.assert_array_equal(sampling.effect, alone.effect)
     np.testing.assert_array_equal(sampling.residuals(), alone.residuals())
 

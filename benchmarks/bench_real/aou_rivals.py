@@ -51,13 +51,12 @@ from scipy import stats
 from all_of_us.config import ARMS, workspace_bindings
 from all_of_us.direct_sv import final_measurement_model, final_store
 from all_of_us.fit import arm_log_reliability, fit_filtered
-from all_of_us.held_out import partial_r2, write_baseline_scores
-from all_of_us.held_out_comparison import residualized
+from all_of_us.held_out import write_baseline_scores
+from all_of_us.held_out_comparison import partial_r2s, residualized, weighted_sum
 from all_of_us.mirror import mirrors
 from all_of_us.output_tables import cases_text, values_shown
 from all_of_us.people import read_cohort
 from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS
-from all_of_us.report import fold_weighted
 from all_of_us.run import Run, STEP_NAMES, read_config
 from benchmarks import methods
 from sv_pgs.compute_budget import detect_compute_budget
@@ -196,7 +195,7 @@ def fold_effects(train: StoreView, tuning: np.ndarray, wanted: Sequence[str], co
 
 def best_setting(scores: np.ndarray, target: np.ndarray, covariates: np.ndarray) -> int:
     """The column of ``scores`` with the largest partial r^2, one that runs against the target counted as negative."""
-    r2 = np.array([partial_r2(target, column, covariates) for column in scores.T])
+    r2 = np.array([found.estimate for found in partial_r2s(target, scores.T, covariates, np.arange(target.shape[0]))])
     signed = np.sign(residualized(target, covariates) @ np.nan_to_num(scores)) * r2
     return int(np.argmax(np.where(np.isfinite(signed), signed, -np.inf)))
 
@@ -306,7 +305,9 @@ def trait_scores(store: DosageStore, records: np.ndarray, cohort, trait: int, wa
     own = np.flatnonzero(cohort.covariate_columns[trait])
     lines = []
     for index, method in enumerate(wanted):
-        value = fold_weighted([(rows.size, partial_r2(cohort.targets[rows, trait], fit["scores"][:, index], cohort.covariates[np.ix_(rows, own)])) for rows, fit in zip(held_rows, fits)])
+        folds = [partial_r2s(cohort.targets[rows, trait], fit["scores"][:, [index]].T, cohort.covariates[np.ix_(rows, own)], cohort.families[rows])[0]
+                 for rows, fit in zip(held_rows, fits)]
+        value = weighted_sum(folds, np.array([rows.size for rows in held_rows]) / sum(rows.size for rows in held_rows)).estimate if folds else np.nan
         line: dict[str, object] = {
             "trait": cohort.trait_names[trait],
             "held_out_rows": count if count == 0 or count >= MINIMUM_REPORTED_PARTICIPANTS else f"<{MINIMUM_REPORTED_PARTICIPANTS}",

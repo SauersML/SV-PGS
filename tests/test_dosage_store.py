@@ -22,6 +22,7 @@ from sv_pgs.dosage_store import (
     variant_column_directory,
     write_dosage_store,
 )
+from sv_pgs.example import made_up_alleles
 from tests.budgets import cpu_budget
 from tests.stores import INNER_ROWS, SHARD_ROWS, write_store
 
@@ -215,7 +216,8 @@ def test_write_dosage_store_round_trips_table_and_codes(tmp_path: Path, codec: s
         id_offsets=np.concatenate([[0], np.cumsum([len(f"v{row}") for row in range(variant_count)])]).astype(np.int64),
     )
     blocks = [codes[start : start + 17] for start in range(0, variant_count, 17)]
-    write_dosage_store(tmp_path / "store", 29, table, blocks, codec=codec, shard_rows=32, inner_rows=8)
+    named = {"genome_build": "made-up", "codec": codec, "shard_rows": 32, "inner_rows": 8}
+    write_dosage_store(tmp_path / "store", 29, table, made_up_alleles(table), blocks, **named)
     with DosageStore.open(tmp_path / "store") as store:
         assert store.chromosomes == ("chr2", "chr5")
         assert np.array_equal(store.read_codes(0, variant_count), codes)
@@ -233,7 +235,9 @@ def test_write_dosage_store_round_trips_table_and_codes(tmp_path: Path, codec: s
     assert manifest["half_sample_counts"] == [29]
     bad = VariantTable(**{**{name: getattr(table, name) for name in VariantTable.__slots__}, "sum_code": table.sum_code + 1})
     with pytest.raises(ValueError, match="sum_code"):
-        write_dosage_store(tmp_path / "bad", 29, bad, blocks, codec=codec, shard_rows=32, inner_rows=8)
+        write_dosage_store(tmp_path / "bad", 29, bad, made_up_alleles(bad), blocks, **named)
+    with pytest.raises(ValueError, match="alleles of chr2"):
+        write_dosage_store(tmp_path / "longer", 29, table, ((ref + "A", alt) for ref, alt in made_up_alleles(table)), blocks, **named)
 
 
 def test_a_forked_child_compresses_with_its_own_threads(tmp_path: Path) -> None:

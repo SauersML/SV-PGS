@@ -1,33 +1,27 @@
-"""What drives SV-PGS: small simulated fits with every setting moved at once.
+"""What drives SV-PGS: small simulated fits with every setting moved at once. An experiment of ``benchmarks.run``.
 
-    uv run --with msprime python -m benchmarks.drivers --points 0 1024 --workers 8 --out drivers.jsonl
+    uv run --with msprime python -m benchmarks.run drivers --settings 0-1023 --workers 8 --out FOLDER
+    uv run --with msprime python -m benchmarks.run drivers --settings "1024-1063 heritability=lower" "1024-1063 heritability=upper" --methods best ridge package --workers 8 --out FOLDER
 
-Each point is one setting of all ``KNOBS``, evenly spread (a scrambled Sobol sequence), with people, traits and noise of its own
-seed. Every trait gets four scores: the package's, the package's with the SVs hidden, ridge regression, and the best possible one,
-the exact posterior mean under the prior the effects came from. The same seed with one knob moved keeps the rest as it was: the
-people in training are the first of one list, and causal records, effects and noise come from random numbers of their own.
+Each point is one setting of all ``KNOBS``, evenly spread (a scrambled Sobol sequence), with people, traits and noise of its own: a study's own seed is its point more than the one of
+``--seeds``. The same seed with one knob moved keeps the rest as it was: the people in training are the first of one list, and causal records, effects and noise come from random
+numbers of their own. A knob moves to a number, to the ``lower`` or ``upper`` quartile of its range, or to ``none``: with ``sv_variance=none`` the SVs' effects are drawn like all others.
 
-``--panel`` gives the same settings to people made of real haplotypes (``panel_people``), whose SVs are real ones with their real
-neighbours. The knob ``density`` then sets the length of the stretch of chromosome 22, and thereby how many of its records are taken.
+``"0-127 real"`` gives the same settings to people made of real haplotypes, whose SVs are real ones with their real neighbours; ``--data`` is then the folder ``panel`` that
+``panel_people`` prepared. The knob ``density`` sets the length of the stretch of chromosome 22 there, and thereby how many of its records are taken.
 
-One JSON line per point is added to ``--out``, or printed. A fit that fails or reaches ``--limit`` is a result, with its reason.
 Each fit also says how much of the variance the SVs and the other records carry, beside the truth (``by_side``).
 """
 from __future__ import annotations
 
-import argparse
 import contextlib
 import dataclasses
 import gzip
 import io
-import json
 import signal
-import subprocess
-import sys
 import tempfile
 import time
-import traceback
-from collections.abc import Iterator, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from functools import partial
 from pathlib import Path
 
@@ -35,10 +29,9 @@ import numpy as np
 from scipy.special import ndtr
 from scipy.stats import qmc
 
-from benchmarks import panel_people, profile_log, side_by_side
-from benchmarks.best_score import references
+from benchmarks import panel_people, profile_log
 from benchmarks.machine import peak_gb
-from benchmarks.prior_study.arms import laws_learned, learned_with, provenance, replaced
+from benchmarks.prior_study.arms import laws_learned, learned_with, replaced
 from benchmarks.run_commit import store as write_store
 from benchmarks.simulate import CLASS_SHARE, CODES_PER_ALLELE, CLASSES, chromosome, imputed, principal_components, records_of
 from benchmarks.studies import Study, judged, risks
@@ -103,9 +96,10 @@ def setting(point: int) -> dict[str, float | None]:
 
 def simulate(knobs: Mapping[str, float | None], seed: int, panel: panel_people.Panel | None = None) -> Study:
     """The people and traits of one setting of ``KNOBS`` (a measured trait has ``cases`` 0), the people from the coalescent or of the
-    haplotypes of ``panel``. A function of the arguments alone."""
+    haplotypes of ``panel``. A function of the arguments alone. Up to the most people in ``KNOBS`` a study with fewer has the first
+    of the same ones; with more than that they are all others."""
     draws = [np.random.default_rng([SEED, seed, stream]) for stream in range(6)]
-    most = int(KNOBS["people"][1]) + TEST
+    most = max(int(KNOBS["people"][1]), int(knobs["people"])) + TEST
     small = round(knobs["minority"] * most / 2)
     counts = {name: count for name, count in (("YRI", small), ("CEU", most - 2 * small), ("CHB", small)) if count}
     length = int(1e6 * knobs["records"] / knobs["density"])
@@ -227,8 +221,8 @@ def laws_at_records() -> Iterator[list[dict[str, list]]]:
     the trait's own evidence about the numbers, -1/2 x'Mx + b'x with the ``matrix`` M and ``linear`` b, before any prior."""
     learn, seen = law_learning.learn, []
 
-    def learning(main: object, moment: object, columns: object, base: np.ndarray, *arguments: object, **options: object) -> object:
-        found = learn(main, moment, columns, base, *arguments, **options)
+    def learning(trait: object, columns: object, base: np.ndarray, *arguments: object, **options: object) -> object:
+        found = learn(trait, columns, base, *arguments, **options)
         own, rows = found.chains.trait.own, []
         for numbers in (law["numbers"] for law in found.laws):
             law = nodes_of(numbers, columns, base)
@@ -319,85 +313,52 @@ def at_most(seconds: int) -> Iterator[None]:
         signal.setitimer(signal.ITIMER_REAL, 0)
 
 
-METHODS = {
-    "reference": lambda study, keep: references(study, SEED, keep),
-    "package": lambda study, keep: {"package": package(study, False, keep)},
-    "without_svs": lambda study, keep: {"without_svs": package(study, True, keep)},
-}
-
-
-def point(number: int, seed: int, moved: Mapping[str, float | None], methods: Sequence[str], limit: int, keep: Path | None, panel: panel_people.Panel | None) -> dict[str, object]:
-    """One point's line: its knobs, some of them ``moved`` to other values, what its traits came out as, and every score."""
-    knobs, started = setting(number) | moved, time.perf_counter()
-    study = simulate(knobs, seed, panel)
-    structural, expected = study.records["kind"] >= SVS, study.causal * study.variance * study.spread
-    row: dict[str, object] = {
-        "point": number, "seed": seed, "haplotypes": "simulated" if panel is None else "real", "knobs": knobs, "moved": sorted(moved), "seconds_to_simulate": time.perf_counter() - started,
-        "sv_share": float(expected[structural].sum() / expected.sum()), "genetic_variance": study.genetic.var(axis=0).tolist(),
-        "causal_records": np.count_nonzero(study.effects, axis=1).tolist(), "causal_svs": np.count_nonzero(study.effects[:, structural], axis=1).tolist(), "failed": {},
-    }
-    for name in methods:
-        began = time.perf_counter()
-        try:
-            with at_most(limit):
-                row |= METHODS[name](study, keep and keep / f"{number}_{seed}_{'_'.join([name, *(['real'] if panel else []), *sorted(moved)])}.npz")
-        except (Exception, Stopped) as error:  # a fit that fails is a result
-            row["failed"][name] = {"why": f"{type(error).__name__}: {error}"[:300], "where": traceback.format_exc().splitlines()[-3:-1], "log": getattr(error, "__notes__", []), "seconds": time.perf_counter() - began}
-    return row
-
-
+METHODS = "best", "ridge", "package", "without_svs"
 QUARTILES = {"lower": 0.25, "upper": 0.75}
+ABOUT = "sv_share", "genetic_variance", "causal_records", "causal_svs", "cores", "commit", "python", "processor"
 
 
 def moved_knob(text: str) -> tuple[str, float | None]:
-    """``KNOB=VALUE`` as the knob and its value: a number, ``none``, or the ``lower`` or ``upper`` quartile of its range."""
+    """``KNOB=VALUE`` as the knob and its value."""
     name, _, value = text.partition("=")
     if name not in KNOBS:
-        raise argparse.ArgumentTypeError(f"{name} is none of {', '.join(KNOBS)}")
+        raise SystemExit(f"{name} is none of {', '.join(KNOBS)}")
     if value == "none":
         return name, None
     number = between(name, QUARTILES[value]) if value in QUARTILES else float(value)
     return name, round(number) if name in ("people", "records", "traits") else number
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("--points", type=int, nargs=2, required=True, metavar=("FIRST", "END"))
-    parser.add_argument("--seed-from", type=int, default=0, help="a point's seed is its number plus this")
-    parser.add_argument("--move", type=moved_knob, action="append", default=[], metavar="KNOB=VALUE", help="the same studies with this knob at a number, or at the lower or upper quartile of its range; sv_variance=none draws the SVs' effects like the others'")
-    parser.add_argument("--panel", type=Path, help="the folder that panel_people prepared: people made of its real haplotypes instead of the coalescent's")
-    parser.add_argument("--methods", choices=METHODS, nargs="+", default=list(METHODS))
-    parser.add_argument("--workers", type=int, default=1, help="points at a time, each in a process and on processors of its own")
-    parser.add_argument("--threads", type=int, default=2, help="processors for each")
-    parser.add_argument("--limit", type=int, default=2_400, help="seconds after which a fit is stopped")
-    parser.add_argument("--keep", type=Path, help="an existing folder that gets each fit's posterior, the truth and the log, two files for each")
-    parser.add_argument("--out", type=Path, help="the file that gets the lines; without it they are printed")
-    parser.add_argument("--here", action="store_true", help=argparse.SUPPRESS)  # a point's own process, on the processors it was given
-    arguments = parser.parse_args()
-    numbers = range(*arguments.points)
-    if arguments.here:
-        panel = panel_people.Panel(arguments.panel) if arguments.panel else None
-        for number in numbers:
-            print(json.dumps(point(number, number + arguments.seed_from, dict(arguments.move), arguments.methods, arguments.limit, arguments.keep, panel)), flush=True)
-        return
-    workers, about = side_by_side.Workers(arguments.workers, arguments.threads), provenance()
-    once = ["--seed-from", str(arguments.seed_from), "--limit", str(arguments.limit), "--methods", *arguments.methods, *(["--keep", str(arguments.keep)] if arguments.keep else []), *(["--panel", str(arguments.panel)] if arguments.panel else []),
-            *[f"--move={name}={'none' if value is None else value}" for name, value in arguments.move]]
-
-    def one(number: int) -> None:
-        with workers.place() as place:
-            ended = subprocess.run([sys.executable, "-m", "benchmarks.drivers", "--here", *once, "--points", str(number), str(number + 1)], capture_output=True, **place)
-        lines = ended.stdout.splitlines()
-        row = json.loads(lines[-1]) if ended.returncode == 0 and lines else {"point": number, "seed": number + arguments.seed_from, "haplotypes": "real" if arguments.panel else "simulated", "knobs": setting(number) | dict(arguments.move), "moved": sorted(dict(arguments.move)), "failed": {"point": {"why": f"status {ended.returncode}", "where": ended.stderr.splitlines()[-4:]}}}
-        row |= {"cores": arguments.threads} | about
-        if arguments.out is None:
-            print(json.dumps(row), flush=True)
-            return
-        side_by_side.add(arguments.out, row)
-        print(number, "failed:", row["failed"], *[f"{name} {[round(entry['r2'], 3) for entry in row[name]]}" for name in ("best", "ridge", "package", "without_svs") if name in row], flush=True)
-
-    workers.each(one, sorted(numbers, key=lambda number: -setting(number)["people"] * setting(number)["records"]))
+def parts(name: str) -> tuple[int, dict[str, float | None], bool]:
+    """A setting's name, such as ``1024 heritability=lower``: its point, the knobs that are moved, and whether its people are made of real haplotypes."""
+    point, *rest = name.split()
+    return int(point), dict(moved_knob(text) for text in rest if text != "real"), "real" in rest
 
 
-if __name__ == "__main__":
-    main()
+def settings(text: str) -> list[str]:
+    """The settings of ``FIRST-LAST KNOB=VALUE ... real``, a name for each point."""
+    points, *rest = text.split()
+    first, _, last = points.partition("-")
+    sizes = {" ".join([str(point), *rest]): setting(point) for point in range(int(first), int(last or first) + 1)}
+    return sorted(sizes, key=lambda name: -sizes[name]["people"] * sizes[name]["records"])
+
+
+def study(name: str, seed: int, data: Path | None) -> Study:
+    point, moved, real = parts(name)
+    return simulate(setting(point) | moved, point + seed, panel_people.Panel(data) if real else None)
+
+
+def gathered(lines: Iterable[Mapping]) -> list[dict[str, object]]:
+    """The lines of ``run`` as one for each study: what it is, the scores of each method by its name, and those that ``failed``."""
+    found: dict[tuple[str, int], dict[str, object]] = {}
+    for line in lines:
+        point, moved, real = parts(line["setting"])
+        row = found.setdefault((line["setting"], line["seed"]), {
+            "setting": line["setting"], "point": point, "seed": point + line["seed"], "haplotypes": "real" if real else "simulated", "knobs": setting(point) | moved, "moved": sorted(moved), "failed": {},
+        })
+        row |= {name: line[name] for name in ABOUT if name in line}
+        if "scores" in line:
+            row[line["method"]] = line["scores"]
+        else:
+            row["failed"][line["method"]] = {name: line[name] for name in ("why", "seconds")}
+    return list(found.values())

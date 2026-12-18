@@ -1,4 +1,4 @@
-"""The effects step's tables: variance by class, length, frequency and locus."""
+"""The effects step's tables: by class and length, by type and by locus."""
 from __future__ import annotations
 
 import csv
@@ -12,13 +12,13 @@ import pytest
 from all_of_us import output_tables
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.effects import (
-    JACKKNIFE_BLOCKS, VariantEffects, effect_summaries, frequency_alpha, frequency_dependence,
-    genetic_variance_decomposition, jackknife_ratio, length_bins, locus_variance, read_locus_panel,
+    VariantEffects, class_rows, fewest_carriers, genetic_variance_decomposition, length_bins, locus_variance, read_locus_panel, record_paths, type_rows,
 )
-from all_of_us.effects import fewest_carriers
 from all_of_us.output_tables import check_exportable
+from all_of_us.phenotypes import is_small
 from all_of_us.pipeline import run_pipeline
 from sv_pgs.dosage_store import chromosome_number
+from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, variant_types
 from tests.workspace import BUDGET, _Recorder, _bindings, _two_counts_and_three_copy_numbers, before_the_fit, fitting  # noqa: F401 (fixtures)
 
 
@@ -60,7 +60,7 @@ def test_a_locus_panel_s_windows_are_in_the_effects_step_s_tables(fitting) -> No
     summaries = run_pipeline(config, _bindings(_Recorder(), client), BUDGET)
     run = config.run_directory
     locus = pd.read_csv(run / "effects" / "locus_variance.tsv", sep="\t", dtype=str, keep_default_na=False)
-    whole = locus[locus["variant_class"] == "all"]
+    whole = locus[locus["variant_type"] == "all"]
     assert set(zip(whole["trait"], whole["arm"])) == {(name, arm) for name in names for arm in ARMS} - {
         (name, arm) for name in summaries["score"]["quarantined"] for arm in ARMS
     }
@@ -121,207 +121,115 @@ def test_the_fewest_carriers_of_a_copy_number_are_the_samples_off_its_modal_copy
     np.testing.assert_array_equal(fewest_carriers(table, np.array([3, 0]), samples), fewest[[3, 0]] / samples)
 
 
-def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
-    generator = np.random.default_rng(12)
-    values = generator.gamma(2.0, size=103)
-    member, reference = generator.random(103) < 0.3, generator.random(103) < 0.5
-    estimate, standard_error = jackknife_ratio(values, member, reference, 10)
-    assert estimate == pytest.approx(values[member].mean() / values[reference].mean(), rel=1e-12)
-    edges = np.linspace(0, 103, 11).astype(np.int64)
-    deleted = []
-    for block in range(10):
-        kept = np.ones(103, dtype=bool)
-        kept[edges[block] : edges[block + 1]] = False
-        deleted.append(values[member & kept].mean() / values[reference & kept].mean())
-    assert standard_error == pytest.approx(np.sqrt(9 / 10 * np.sum((np.array(deleted) - np.mean(deleted)) ** 2)), rel=1e-10)
-    # More blocks than rows: a block a row.
-    few = (values[:5], np.arange(5) < 3, np.ones(5, dtype=bool))
-    assert jackknife_ratio(*few, 10) == jackknife_ratio(*few, 5)
-    # A set within one block empties when it is deleted: no error is given.
-    alone = np.zeros(103, dtype=bool)
-    alone[:3] = True
-    assert np.isnan(jackknife_ratio(values, alone, reference, 10)[1])
+def _arms(names: list[str], lengths: np.ndarray, direct: np.ndarray | None = None) -> dict[str, list[tuple]]:
+    """Both tables of both arms over records of the classes ``names`` and ``lengths``, every effect alike: the arm without structural
+    records has only those that are neither 50 bp or longer nor ``direct``."""
+    classes, structural = np.array(names, dtype=object), (lengths >= 50.0) if direct is None else (lengths >= 50.0) | direct
+    paths, place = record_paths(structural, variant_types(classes, lengths), classes, length_bins(lengths))
+    tables: dict[str, list[tuple]] = {"effects_by_class.tsv": [], "effects_by_type.tsv": []}
+    for arm, here in (("no_sv", np.flatnonzero(~structural)), ("with_sv", np.arange(classes.size))):
+        same = np.full(here.size, 0.01)
+        effects = VariantEffects(here, same, same, np.full(here.size, 0.5), np.full(here.size, 0.5), np.ones(here.size))
+        tables["effects_by_class.tsv"] += class_rows("ldl", arm, paths, place[here], effects)
+        tables["effects_by_type.tsv"] += type_rows("ldl", arm, paths, place[here], _report(variant_types(classes, lengths)[here]))
+    return tables
 
 
-def test_the_frequency_total_is_hidden_where_few_records_are_no_copy_number() -> None:
-    lengths = np.r_[np.ones(300), np.linspace(60.0, 400.0, 10), np.full(30, 5000.0)]
-    lines = _summaries(["snv"] * 300 + ["deletion"] * 10 + ["copy_number"] * 30, lengths)
-    enrichment, alpha = ({row[2]: row[3] for row in lines[name]} for name in ("posterior_enrichment.tsv", "frequency_alpha.tsv"))
-    assert enrichment == {"snv": 300, "deletion": "1-20 (suppressed)", "copy_number": "suppressed", "all_structural": 40}
-    assert alpha == {"snv": 300, "deletion": "1-20 (suppressed)", "all_structural": "1-20 (suppressed)"}
+def _report(types: np.ndarray) -> list[tuple]:
+    """What the package's report has of records of ``types`` whose effects are all alike: a type's share is that of its records."""
+    kinds = set(types.tolist())
+    groups = {ALL: kinds, **{kind: {kind} for kind in kinds}, ALL_STRUCTURAL: kinds - {"snv", "short_indel", "str_vntr_repeat"}}
+    if {"snv", "short_indel"} <= kinds:
+        groups[ALL_SMALL] = {"snv", "short_indel"}
+    lines = []
+    for group, members in groups.items():
+        count = int(np.isin(types, list(members)).sum())
+        said = {"genetic_variance": 0.5} if group == ALL else {"share": count / types.size, "share_per_variant": 1.0, "effective_variants": 3.0 * count}
+        lines += [("ldl/all", "experimental", group, count, quantity, value, "nan", "0.5", "a note") for quantity, value in said.items() if count]
+    return lines
 
 
-def test_effect_summaries_give_the_posterior_by_class_and_length_and_hide_what_would_count_few_records(tmp_path: Path) -> None:
+def test_the_shown_numbers_of_both_arms_and_tables_never_give_1_to_20_records() -> None:
+    """The shown counts are sums over the parts that no table splits further. Every sum of parts that follows from them, in both arms and both
+    tables together, is 0 or 21 and more: tried for all sums of parts of 150 made-up sets of records."""
+    generator = np.random.default_rng(5)
+    kinds = [("snv", 1.0), ("deletion", 5.0), ("insertion", 9.0), ("str_vntr_repeat", 20.0), ("str_vntr_repeat", 90.0), ("deletion", 200.0), ("deletion", 900.0),
+             ("insertion", 300.0), ("copy_number", 5000.0)]
+    shown_any = 0
+    for _ in range(150):
+        chosen = [kinds[index] for index in np.flatnonzero(generator.random(len(kinds)) < 0.8)]
+        parts = [(name, length, direct) for name, length in chosen for direct in ((False, True) if name == "deletion" and length == 5.0 else (False,))]
+        counts = np.array([int(generator.choice([3, 12, 20, 21, 30, 400])) for _part in parts])
+        if not parts:
+            continue
+        tables = _arms(np.repeat([name for name, _length, _direct in parts], counts).tolist(), np.repeat([length for _name, length, _direct in parts], counts),
+                       np.repeat([direct for _name, _length, direct in parts], counts))
+        types = variant_types(np.array([name for name, _length, _direct in parts], dtype=object), np.array([length for _name, length, _direct in parts]))
+        bins = length_bins(np.array([length for _name, length, _direct in parts]))
+        in_arm = {"with_sv": np.ones(len(parts), dtype=bool), "no_sv": np.array([length < 50.0 and not direct for _name, length, direct in parts])}
+        structural = ~np.isin(types, ("snv", "short_indel", "str_vntr_repeat"))
+        summed = {ALL: np.ones(len(parts), dtype=bool), ALL_SMALL: np.isin(types, ("snv", "short_indel")), ALL_STRUCTURAL: structural}
+        known = [in_arm[arm] & (np.array([name for name, _length, _direct in parts]) == name) & (bins == level)
+                 for _trait, arm, name, level, count, *_values in tables["effects_by_class.tsv"] if isinstance(count, int)]
+        for _trait, arm, kind, count, *_values in tables["effects_by_type.tsv"]:
+            if isinstance(count, int):
+                known.append(in_arm[arm] & summed.get(kind, types == kind))
+                assert count == counts[known[-1]].sum()
+        if not known:
+            continue
+        shown_any += 1
+        _left, singular, right = np.linalg.svd(np.array(known, dtype=np.float64), full_matrices=False)
+        span = right[singular > 1e-9]
+        sums = (np.arange(2 ** len(parts))[:, None] >> np.arange(len(parts))) & 1
+        follows = np.abs(sums - sums @ span.T @ span).max(axis=1) < 1e-9
+        assert follows.sum() > 1 and not any(is_small(int(total)) for total in sums[follows] @ counts)
+    assert shown_any > 100
+
+
+def test_a_hidden_type_shows_no_value_and_a_hidden_total_no_share(tmp_path: Path) -> None:
+    # 300 SNVs, 40 short and 60 long deletions, 30 insertions and 10 duplications: the duplications are hidden, and the insertions with them.
+    tables = _arms(["snv"] * 300 + ["deletion"] * 100 + ["insertion"] * 30 + ["duplication"] * 10, np.r_[np.ones(300), np.full(40, 5.0), np.full(60, 100.0), np.full(40, 700.0)])
+    rows = [dict(zip(output_tables.EFFECTS_BY_TYPE.columns, line, strict=True)) for line in tables["effects_by_type.tsv"]]
+    sizes = {(row["arm"], row["variant_type"]): row["variants"] for row in rows}
+    assert sizes == {
+        ("no_sv", "all"): 340, ("no_sv", "snv"): 300, ("no_sv", "short_indel"): 40, ("no_sv", "small"): 340,
+        ("with_sv", "all"): 440, ("with_sv", "snv"): 300, ("with_sv", "short_indel"): 40, ("with_sv", "small"): 340, ("with_sv", "deletion"): 60,
+        ("with_sv", "insertion"): "suppressed", ("with_sv", "duplication"): "1-20 (suppressed)", ("with_sv", "all_structural"): 100,
+    }
+    for row in rows:
+        hidden = isinstance(row["variants"], str)
+        assert (row["estimate"] == "") == hidden and (row["chance_it_matters"] == "") == hidden
+        assert row["left_of_prior"] == "" and row["status"] == "experimental" and row["note"] == "a note"
+    assert not output_tables.write_tables(tmp_path, tables)["not_exportable"]
+
+    # 9 structural records: beside the other arm's total this one's would tell them, and so would a share.
+    tables = _arms(["snv"] * 300 + ["deletion"] * 9, np.r_[np.ones(300), np.full(9, 100.0)])
+    rows = [dict(zip(output_tables.EFFECTS_BY_TYPE.columns, line, strict=True)) for line in tables["effects_by_type.tsv"] if line[1] == "with_sv"]
+    assert {(row["variant_type"], row["quantity"]): (row["variants"], row["estimate"]) for row in rows} == {
+        ("all", "genetic_variance"): ("suppressed", ""), ("snv", "share"): (300, ""), ("snv", "share_per_variant"): (300, ""), ("snv", "effective_variants"): (300, "900"),
+        **{(kind, quantity): ("1-20 (suppressed)", "") for kind in ("deletion", "all_structural") for quantity in ("share", "share_per_variant", "effective_variants")},
+    }
+
+
+def test_effects_by_class_are_the_posterior_s_and_a_few_signs_stay_hidden(tmp_path: Path) -> None:
     generator = np.random.default_rng(14)
-    # 300 SNVs; 60 short deletions, 50 of 50-499 bp and 8 of 500-4999 bp; 30 insertions; 10 duplications.
-    names = ["snv"] * 300 + ["deletion"] * 118 + ["insertion"] * 30 + ["duplication"] * 10
-    lengths = np.r_[np.ones(300), np.full(60, 5.0), generator.uniform(60.0, 400.0, 50), generator.uniform(600.0, 3000.0, 8),
-                    generator.uniform(60.0, 300.0, 30), np.full(10, 2000.0)]
-    classes = np.array(names, dtype=object)
-    bins = length_bins(lengths)
-    count = classes.shape[0]
-    mean = np.abs(generator.normal(0.0, 0.01, count))
+    lengths = np.r_[np.ones(300), np.full(60, 5.0), np.full(50, 200.0), np.full(8, 2000.0)]
+    classes = np.array(["snv"] * 300 + ["deletion"] * 118, dtype=object)
+    mean = np.abs(generator.normal(0.0, 0.01, classes.size))
     mean[:10] *= -1.0
-    unit = generator.uniform(0.5, 2.0, count)
-    effects = VariantEffects(np.arange(count, dtype=np.int64), mean, np.full(count, 0.01), np.full(count, 0.6), np.full(count, 0.4), unit)
-    frequency = generator.uniform(0.01, 0.99, count)
-    lines = effect_summaries("ldl", "with_sv", classes, bins, lengths, effects, frequency)
-
-    by_class = {(line[2], line[3]): line for line in lines["effects_by_class.tsv"]}
-    # The 8 long deletions are hidden, and the next smallest of the deletions' bins with them; the duplications are
-    # hidden, and with them the insertions, the next smallest part of every structural record.
-    assert by_class["deletion", "500-4999"][4:6] == ("1-20 (suppressed)", "") and by_class["deletion", "50-499"][4:6] == ("suppressed", "")
-    assert by_class["deletion", "<50"][4] == 60 and by_class["insertion", "50-499"][4] == "suppressed"
-    assert by_class["duplication", "500-4999"][4] == "1-20 (suppressed)"
+    effects = VariantEffects(np.arange(classes.size), mean, np.full(classes.size, 0.01), np.full(classes.size, 0.6), np.full(classes.size, 0.4), np.ones(classes.size))
+    lines = class_rows("ldl", "with_sv", *record_paths(lengths >= 50.0, variant_types(classes, lengths), classes, length_bins(lengths)), effects)
+    rows = {line[2:4]: dict(zip(output_tables.EFFECTS_BY_CLASS.columns, line, strict=True)) for line in lines}
+    # The 8 long deletions are hidden, and the other structural bin with them.
+    assert {key: row["variants"] for key, row in rows.items()} == {
+        ("snv", "<50"): 300, ("deletion", "<50"): 60, ("deletion", "50-499"): "suppressed", ("deletion", "500-4999"): "1-20 (suppressed)",
+    }
     # 10 negative means hide the negative count, and the positive one with it.
-    assert by_class["snv", "<50"][4:7] == (300, "suppressed", "suppressed")
-
-    second = (mean**2 + 0.01**2) / unit**2
-    # A structural class's row is its structural records (the short deletions are in its <50 bin alone).
-    snv, deletion = classes == "snv", (classes == "deletion") & (lengths >= 50.0)
-    enrichment = {line[2]: line for line in lines["posterior_enrichment.tsv"]}
-    columns = output_tables.POSTERIOR_ENRICHMENT.columns
-    row = dict(zip(columns, enrichment["deletion"]))
-    assert row["variants"] == 58 and float(enrichment["snv"][columns.index("posterior_enrichment")]) == 1.0
-    assert float(row["posterior_second_moment"]) == pytest.approx(second[deletion].mean(), rel=1e-5)
-    assert float(row["posterior_enrichment"]) == pytest.approx(second[deletion].mean() / second[snv].mean(), rel=1e-5)
-    assert float(row["posterior_enrichment_standard_error"]) > 0.0
-    assert float(row["posterior_enrichment_ci_low"]) < float(row["posterior_enrichment"]) < float(row["posterior_enrichment_ci_high"])
-    # The heritability enrichment: the class's share of the posterior genetic variance over its share of the records.
-    assert float(row["posterior_share"]) == pytest.approx(second[deletion].sum() / second.sum(), rel=1e-5)
-    assert float(row["variant_share"]) == pytest.approx(58 / count, rel=1e-5)
-    assert float(row["heritability_enrichment"]) == pytest.approx(second[deletion].mean() / second.mean(), rel=1e-5)
-    assert float(row["posterior_share_ci_low"]) < float(row["posterior_share"]) < float(row["posterior_share_ci_high"])
-    assert float(row["heritability_enrichment_ci_low"]) < float(row["heritability_enrichment"]) < float(row["heritability_enrichment_ci_high"])
-    assert enrichment["insertion"][3] == "suppressed" and enrichment["duplication"][3] == "1-20 (suppressed)"
-    assert enrichment["insertion"][4:] == ("",) * (len(columns) - 4) and enrichment["all_structural"][3] == 98
-    by_length = {(line[2], line[3]): dict(zip(output_tables.POSTERIOR_BY_LENGTH.columns, line)) for line in lines["posterior_by_length.tsv"]}
-    short = (classes == "deletion") & (lengths < 50.0)
-    # A bin's posterior enrichment carries the class table's jackknife interval, from the same blocks.
-    deletions = by_length["deletion", "<50"]
-    assert float(deletions["posterior_second_moment"]) == pytest.approx(second[short].mean(), rel=1e-5)
-    assert float(deletions["posterior_enrichment"]) == pytest.approx(second[short].mean() / second[snv].mean(), rel=1e-5)
-    estimate, standard_error = jackknife_ratio(second, short, snv, JACKKNIFE_BLOCKS)
-    assert float(deletions["posterior_enrichment_standard_error"]) == pytest.approx(standard_error, rel=1e-5) and standard_error > 0.0
-    assert float(deletions["posterior_enrichment_ci_low"]) < estimate < float(deletions["posterior_enrichment_ci_high"])
-    assert by_length["deletion", "50-499"]["variants"] == "suppressed" and by_length["deletion", "50-499"]["posterior_second_moment"] == ""
-
-    # Every table passes the export check, and the frequency tables' class rows are the enrichment table's.
-    assert not output_tables.write_tables(tmp_path, lines)["not_exportable"]
-    assert [line[2:4] for line in lines["frequency_alpha.tsv"]] == [line[2:4] for line in lines["posterior_enrichment.tsv"]]
-
-
-def test_frequency_dependence_gives_alpha_from_shown_cells_only_and_passes_the_export_check(tmp_path: Path) -> None:
-    generator = np.random.default_rng(31)
-    # 3,000 SNVs at minor allele frequencies 1-50%; 600 deletions of 50-499 bp at 2-50% and 12 at 0.3%, a cell of 1 to
-    # 20 records; 15 copy numbers, which the frequency tables leave out, hidden as a class with the 30 insertions, whose one
-    # bin would show their count. Store order mixes the classes.
-    frequency = np.r_[generator.uniform(0.01, 0.5, 3000), generator.uniform(0.02, 0.5, 600), np.full(12, 0.003), generator.uniform(0.21, 0.5, 30),
-                      np.full(15, 0.2)]
-    classes = np.array(["snv"] * 3000 + ["deletion"] * 612 + ["insertion"] * 30 + ["copy_number"] * 15, dtype=object)
-    lengths = np.r_[np.ones(3000), generator.uniform(60.0, 400.0, 642), np.full(15, 5000.0)]
-    order = generator.permutation(frequency.shape[0])
-    frequency, classes, lengths = frequency[order], classes[order], lengths[order]
-    frequency[::2] = 1.0 - frequency[::2]  # the counted allele is the major one at half the records
-    heterozygosity = 2.0 * frequency * (1.0 - frequency)
-    # per-allele effect variance (2p(1 - p))^alpha: alpha -0.4 for SNVs, -0.7 for deletions
-    true_alpha = np.where(classes == "snv", -0.4, -0.7)
-    second = heterozygosity**true_alpha * np.exp(generator.normal(0.0, 0.05, frequency.shape[0]))
-    lines = frequency_dependence("ldl", "with_sv", classes, lengths, frequency, second)
-
-    by_bin = {(line[2], line[3]): dict(zip(output_tables.EFFECT_BY_FREQUENCY.columns, line)) for line in lines["effect_by_frequency.tsv"]}
-    # The 12 rare deletions are hidden, and the deletions' next smallest bin with them, so the hidden cells hold 21 or more.
-    assert by_bin["deletion", "0.002-0.005"]["variants"] == "1-20 (suppressed)" and by_bin["deletion", "0.002-0.005"]["heterozygosity"] == ""
-    assert by_bin["deletion", "0.02-0.05"]["variants"] == "suppressed"
-    assert not any(name == "copy_number" for name, _level in by_bin)
-    assert [(level, row["variants"], row["heterozygosity"]) for (name, level), row in by_bin.items() if name == "insertion"] == [("0.2-0.5", "suppressed", "")]
-    snv = classes == "snv"
-    top = snv & (np.minimum(frequency, 1.0 - frequency) > 0.2)
-    assert by_bin["snv", "0.2-0.5"]["variants"] == int(top.sum())
-    assert float(by_bin["snv", "0.2-0.5"]["posterior_second_moment_per_allele"]) == pytest.approx(second[top].mean(), rel=1e-5)
-
-    alpha = {line[2]: dict(zip(output_tables.FREQUENCY_ALPHA.columns, line)) for line in lines["frequency_alpha.tsv"]}
-    # Bin means of a power law recover its exponent up to the spread within each bin.
-    assert float(alpha["snv"]["posterior_alpha"]) == pytest.approx(-0.4, abs=0.05)
-    assert float(alpha["deletion"]["posterior_alpha"]) == pytest.approx(-0.7, abs=0.05)
-    assert alpha["deletion"]["frequency_bins"] == 3
-    difference = alpha["deletion"]
-    assert float(difference["alpha_minus_snv_ci_high"]) < 0.0 and alpha["snv"]["alpha_minus_snv"] == ""
-    assert float(difference["alpha_minus_snv"]) == pytest.approx(float(difference["posterior_alpha"]) - float(alpha["snv"]["posterior_alpha"]), abs=1e-5)
-    assert float(difference["posterior_alpha_ci_low"]) < float(difference["posterior_alpha"]) < float(difference["posterior_alpha_ci_high"])
-    # The deletions' alpha is the slope over their three shown bins' means, each weighted by its records.
-    deletion = classes == "deletion"
-    minor = np.minimum(frequency, 1.0 - frequency)
-    shown = [deletion & (minor > low) & (minor <= high) for low, high in ((0.05, 0.1), (0.1, 0.2), (0.2, 0.5))]
-    expected = frequency_alpha(
-        np.array([heterozygosity[cell].sum() for cell in shown]), np.array([second[cell].sum() for cell in shown]), np.array([float(cell.sum()) for cell in shown])
-    )
-    assert float(difference["posterior_alpha"]) == pytest.approx(float(expected), rel=1e-5)
-    # No alpha reads a hidden cell: the hidden deletions' effects change nothing.
-    hidden = deletion & (np.minimum(frequency, 1.0 - frequency) <= 0.05)
-    changed = frequency_dependence("ldl", "with_sv", classes, lengths, frequency, np.where(hidden, second * 100.0, second))
-    assert changed["frequency_alpha.tsv"] == lines["frequency_alpha.tsv"]
-    # A hidden class shows no alpha; every structural record together leaves out the 15 copy numbers, which its count
-    # would give back, so it is hidden too.
-    assert alpha["insertion"]["variants"] == "suppressed" and alpha["insertion"]["posterior_alpha"] == "" and "copy_number" not in alpha
-    assert alpha["all_structural"]["variants"] == "suppressed" and alpha["all_structural"]["posterior_alpha"] == ""
-
-    assert not output_tables.write_tables(tmp_path, lines)["not_exportable"]
-
-
-def _summaries(names: list[str], lengths: np.ndarray) -> dict[str, list[tuple]]:
-    """effect_summaries over records of ``names`` and ``lengths``, every effect alike."""
-    classes = np.array(names, dtype=object)
-    count = lengths.shape[0]
-    unit = np.ones(count)
-    effects = VariantEffects(np.arange(count, dtype=np.int64), np.full(count, 0.01), np.full(count, 0.01), np.full(count, 0.5), np.full(count, 0.5), unit)
-    frequency = np.linspace(0.01, 0.5, count)
-    return effect_summaries("ldl", "with_sv", classes, length_bins(lengths), lengths, effects, frequency)
-
-
-def test_effect_summary_counts_are_one_tree_whose_shown_parts_never_isolate_one_to_twenty_records() -> None:
-    # A class's structural part is its bins: of 108 structural deletions, the 8 long ones are hidden with the next
-    # smallest bin, while the short records (SNVs, short deletions) are a partition of their own, all shown.
-    lines = _summaries(["snv"] * 100 + ["deletion"] * 138, np.r_[np.ones(100), np.full(30, 10.0), np.full(100, 200.0), np.full(8, 2000.0)])
-    shown = {(line[2], line[3]): line[4] for line in lines["effects_by_class.tsv"]}
-    assert shown == {("snv", "<50"): 100, ("deletion", "<50"): 30, ("deletion", "50-499"): "suppressed", ("deletion", "500-4999"): "1-20 (suppressed)"}
-    enrichment = {line[2]: dict(zip(output_tables.POSTERIOR_ENRICHMENT.columns, line)) for line in lines["posterior_enrichment.tsv"]}
-    assert enrichment["deletion"]["variants"] == enrichment["all_structural"]["variants"] == 108 and enrichment["deletion"]["posterior_enrichment"] != ""
-    assert enrichment["deletion"]["variant_share"] == f"{108 / 238:.6g}"
-
-    # 8 short deletions beside 300 SNVs: the short partition hides both, so the SNVs' count and every value relative to
-    # them is hidden, while the 100 structural deletions and their share of the genetic variance are shown.
-    lines = _summaries(["snv"] * 300 + ["deletion"] * 108, np.r_[np.ones(300), np.full(8, 5.0), np.full(100, 200.0)])
-    shown = {(line[2], line[3]): line[4] for line in lines["effects_by_class.tsv"]}
-    assert shown == {("snv", "<50"): "suppressed", ("deletion", "<50"): "1-20 (suppressed)", ("deletion", "50-499"): 100}
-    enrichment = {line[2]: dict(zip(output_tables.POSTERIOR_ENRICHMENT.columns, line)) for line in lines["posterior_enrichment.tsv"]}
-    assert enrichment["snv"]["variants"] == "suppressed" and enrichment["snv"]["posterior_second_moment"] == ""
-    deletion = enrichment["deletion"]
-    assert deletion["variants"] == 100 and deletion["posterior_enrichment"] == ""
-    assert float(deletion["posterior_share"]) > 0.0 and float(deletion["heritability_enrichment"]) > 0.0
-    by_length = {(line[2], line[3]): dict(zip(output_tables.POSTERIOR_BY_LENGTH.columns, line)) for line in lines["posterior_by_length.tsv"]}
-    assert by_length["snv", "<50"]["variants"] == "suppressed" and by_length["snv", "<50"]["posterior_second_moment"] == ""
-    assert by_length["deletion", "50-499"]["posterior_second_moment"] != "" and by_length["deletion", "50-499"]["posterior_enrichment"] == ""
-
-    # 10 SNVs: hidden alone (no other short record), so every short record is 1 to 20 and nothing relative to every
-    # fitted record (shares of records and of variance, heritability enrichment) is shown.
-    lines = _summaries(["snv"] * 10 + ["deletion"] * 100 + ["insertion"] * 40, np.r_[np.ones(10), np.full(100, 200.0), np.full(40, 300.0)])
-    enrichment = {line[2]: dict(zip(output_tables.POSTERIOR_ENRICHMENT.columns, line)) for line in lines["posterior_enrichment.tsv"]}
-    assert enrichment["snv"]["variants"] == "1-20 (suppressed)" and enrichment["all_structural"]["variants"] == 140
-    assert enrichment["all_structural"]["variant_share"] == enrichment["all_structural"]["heritability_enrichment"] == ""
-    assert enrichment["deletion"]["variants"] == 100 and enrichment["deletion"]["variant_share"] == enrichment["deletion"]["heritability_enrichment"] == ""
-    assert enrichment["deletion"]["posterior_enrichment"] == enrichment["deletion"]["posterior_share"] == ""
-
-
-@pytest.mark.parametrize("short,structural", [(300, 9), (9, 300), (100, 9), (9, 100)])
-def test_no_table_gives_back_a_side_of_1_to_20_records(short: int, structural: int) -> None:
-    """Every effect is alike, so a side's share of the posterior variance is its share of the records."""
-    lines = _summaries(["snv"] * short + ["deletion"] * structural, np.r_[np.ones(short), np.linspace(60.0, 400.0, structural)])
-    many, total = max(short, structural), short + structural
-    cells = [(table, column, str(cell)) for table, rows in lines.items() for row in rows for column, cell in enumerate(row)]
-    assert any(cell == str(many) for _table, _column, cell in cells)
-    assert [entry for entry in cells if entry[2] in {"9", str(total), f"{9 / total:.6g}", f"{many / total:.6g}"}] == []
-    relative = ("posterior_share", "posterior_share_ci_low", "posterior_share_ci_high", "variant_share", "heritability_enrichment")
-    for line in lines["posterior_enrichment.tsv"]:
-        row = dict(zip(output_tables.POSTERIOR_ENRICHMENT.columns, line, strict=True))
-        assert {row[column] for column in relative} == {""}
+    assert rows["snv", "<50"]["positive_mean"] == rows["snv", "<50"]["negative_mean"] == "suppressed" and rows["deletion", "<50"]["positive_mean"] == 60
+    short = mean[300:360]
+    for column, value in {
+        "expected_positive": 36.0, "expected_negative": 24.0, "mean_absolute_effect": short.mean(), "median_absolute_effect": np.median(short),
+        "root_mean_square_effect": np.sqrt(np.mean(short**2) + 0.01**2),
+    }.items():
+        assert float(rows["deletion", "<50"][column]) == pytest.approx(value, rel=1e-5)
+    assert not output_tables.write_tables(tmp_path, {"effects_by_class.tsv": lines})["not_exportable"]

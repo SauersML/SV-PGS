@@ -13,8 +13,8 @@ from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_chains import PieceChains, chains_of
-from sv_pgs.piece_sweeps import Pieces, entering
+from sv_pgs.piece_chains import Model, PieceChains
+from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import SUMS, Law, Laws, laid, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
 from tests.test_piece_chains import in_one_read, read
@@ -201,22 +201,16 @@ def two_diseases(count: int) -> tuple[dict, Callable[..., PieceChains]]:
     rng, people = np.random.default_rng(4), 2_000
     alleles, covariates, everybody = rng.binomial(2, [[0.3], [0.1], [0.02]], (3, people)), np.ones((people, 1)), np.ones(people, dtype=bool)
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
-    means, scales, none = codes.mean(axis=1), codes.std(axis=1), np.zeros((3, 1))
+    means, scales = codes.mean(axis=1), codes.std(axis=1)
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 3)]}
     references = [about((rng.random(people) < share).astype(np.float64), covariates, np.zeros(people), everybody) for share in (0.3, 0.05)]
+    law = Law(np.log([[0.7, 0.3]]), np.log([[1e-5, 0.5]]), 2.0 * np.log(scales / CODES_PER_DOSAGE), rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
 
     def begun(traits: Sequence[int], source: Source) -> PieceChains:
-        parts = [chains_of(entering(
-            Pieces([np.arange(3)]), masks=np.sqrt(own.weights)[None], residuals=own.residuals(covariates, own.predictor[None]), columns=np.arange(1), factors=[own.factor], classes=np.zeros(3, dtype=np.int64),
-            log_density=np.log([[[0.7, 0.3]]]), grid=np.log([[[1e-5, 0.5]]]), log_scale=2.0 * np.log(scales / CODES_PER_DOSAGE)[:, None], squares=none, mean=none, shift=none,
-        ), count) for own in (references[trait] for trait in traits)]
-        chains = PieceChains(
-            source, np.arange(3), np.ones(3), [Adjusted.alone(covariates)] * len(traits), parts, names=np.column_stack([np.repeat(traits, count), np.tile(np.arange(count), len(traits))]),
-            sets=range(len(traits) * count), passes=5, seed=3, numbers=1, yes_no={trait: references[trait] for trait in traits},
+        return PieceChains(
+            source, Pieces([np.arange(3)]), np.arange(3), np.ones(3), {trait: Model.yes_no(Adjusted.alone(covariates), references[trait], law) for trait in traits},
+            names=np.column_stack([np.repeat(traits, count), np.tile(np.arange(count), len(traits))]), sets=range(len(traits) * count), passes=5, seed=3, numbers=1,
         )
-        for trait, law in chains.laws.items():
-            chains.laws[trait] = law._replace(rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
-        return chains
 
     return problem, begun
 
@@ -394,17 +388,11 @@ def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: in
     group, sign, members = np.array([*range(10), 6]), np.array([1.0] * 10 + [-1.0]), 11
     deviation, chances, variances = (scales / CODES_PER_DOSAGE)[group], np.array([0.9, 0.07, 0.03]), np.array([1e-5, 0.05, 2.0])
     rates, stretches = np.array([[0.0, 1.0, 1.0], [0.0, 0.0, 0.0]]), np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 1.0]])
-    pieces, reference = Pieces([np.arange(members)]), about(labels, covariates, np.zeros(labels.size), everybody)
-    none = np.zeros((members, 1))
-    part = entering(
-        pieces, masks=np.sqrt(reference.weights)[None], residuals=reference.residuals(covariates, reference.predictor[None]), columns=np.arange(2), factors=[reference.factor],
-        classes=np.zeros(members, dtype=np.int64), log_density=np.log(chances)[None, None], grid=np.log(variances)[None, None], log_scale=2.0 * np.log(deviation)[:, None], squares=none, mean=none, shift=none,
-    )
+    law = Law(np.log(chances)[None], np.log(variances)[None], 2.0 * np.log(deviation), rates=rates, stretches=stretches)
+    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(labels.size), everybody), law)
     chains = PieceChains(
-        Source(), group, sign, [Adjusted.alone(covariates)], [chains_of(part, count)], names=np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)]), sets=range(count), passes=passes, seed=3,
-        numbers=2, yes_no={0: reference},
+        Source(), Pieces([np.arange(members)]), group, sign, {0: model}, names=np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)]), sets=range(count), passes=passes, seed=3, numbers=2,
     )
-    chains.laws[0] = chains.laws[0]._replace(rates=rates, stretches=stretches)
     problem, states = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 10)]}, []
     for turn in range(200 + reads):
         if turn in (20, 100, 180):
@@ -447,33 +435,29 @@ def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
     protected, covariates, everybody = np.log(0.03) * alleles[0], np.ones((people, 1)), np.ones(people, dtype=bool)
     labels = (rng.random(people) < expit(protected - 2.63)).astype(np.float64)
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
-    means, scales, pieces, count = codes.mean(axis=1), codes.std(axis=1), Pieces([np.arange(2)]), 8
-    deviation, none = scales / CODES_PER_DOSAGE, np.zeros((2, 1))
+    means, scales, count = codes.mean(axis=1), codes.std(axis=1), 8
+    law = Law(np.zeros((1, 1)), np.zeros((1, 1)), 2.0 * np.log(scales / CODES_PER_DOSAGE))
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 2)]}
     first, now = (about(labels, covariates, score, everybody) for score in (np.zeros(people), protected))
 
     def begun(reference: Reference) -> PieceChains:
-        part = entering(
-            pieces, masks=np.sqrt(reference.weights)[None], residuals=reference.residuals(covariates, reference.predictor[None]), columns=np.arange(1), factors=[reference.factor],
-            classes=np.zeros(2, dtype=np.int64), log_density=np.zeros((1, 1, 1)), grid=np.zeros((1, 1, 1)), log_scale=2.0 * np.log(deviation)[:, None], squares=none, mean=none, shift=none,
-        )
-        names = np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
-        return PieceChains(Source(), np.arange(2), np.ones(2), [Adjusted.alone(covariates)], [chains_of(part, count)], names=names, sets=range(count), passes=10, seed=3, yes_no={0: reference})
+        model, names = Model.yes_no(Adjusted.alone(covariates), reference, law), np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
+        return PieceChains(Source(), Pieces([np.arange(2)]), np.arange(2), np.ones(2), {0: model}, names=names, sets=range(count), passes=10, seed=3)
 
     chains, fresh = begun(first), begun(now)
     read(chains, problem, np.ones(count))
-    old = chains._common.weighed[0].tables.table(0)
+    old = chains._by_trait[0].tables.table(0)
     assert abs(old[0, 1]) > 0.95 * old[0, 0]
     chains.write_about(0, now)
     for _turn in range(20):
         read(chains, problem, np.ones(count))
     read(fresh, problem, np.ones(count))
-    (own,), (wanted,) = chains._common.weighed, fresh._common.weighed
+    (own,), (wanted,) = chains._by_trait, fresh._by_trait
     now_there = wanted.tables.table(0)
     np.testing.assert_array_equal(own.tables.table(0), now_there)
     np.testing.assert_array_equal(own.links[0][2], wanted.links[0][2])
     assert abs(now_there[0, 1]) < 0.75 * old[0, 0]
-    assert np.max(np.abs(chains.states() / deviation)) < 10.0
+    assert np.max(np.abs(chains.states() / (scales / CODES_PER_DOSAGE))) < 10.0
 
 
 def visits_apart(states: np.ndarray) -> np.ndarray:

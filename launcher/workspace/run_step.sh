@@ -214,13 +214,13 @@ fi
 kill "$sampler" 2>/dev/null
 stop "$progressor"
 copy_progress
-# AFTER_SCRIPT runs once the run is finished, with RUN, OPS and MIRROR set, its output beside the progress log.
+# AFTER_SCRIPT runs once the run is finished, with RUN, OPS, MIRROR and THROUGH set, its output beside the progress log.
 if [ "$status" -eq 0 ] && [ -n "$AFTER_SCRIPT" ]; then
   if [ -n "$part" ]; then
     mark "after-deferred"
   else
     mark "after-started"
-    RUN="$RUN" OPS="$OPS" bash "$RUN/source/$AFTER_SCRIPT" > "$(dirname "$0")/after-task${BATCH_TASK_INDEX}.log" 2>&1 \
+    RUN="$RUN" OPS="$OPS" THROUGH="$THROUGH" bash "$RUN/source/$AFTER_SCRIPT" > "$(dirname "$0")/after-task${BATCH_TASK_INDEX}.log" 2>&1 \
       && mark "after-done" || { mark "exit-after"; status=1; }
   fi
 fi

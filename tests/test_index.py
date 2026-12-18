@@ -18,7 +18,7 @@ def _history(children: dict[str, list[str]], files: dict[str, set[str]]) -> inde
     return history
 
 
-def test_whole_numbers_in_short() -> None:
+def test_runs_of_whole_numbers_are_told_by_their_ends() -> None:
     assert index.spread(["3", "0", "1", "2", "20", "", "x"]) == "0 to 3, 20"
     assert index.spread(str(2 * number) for number in range(9)) == "9 from 0 to 16"
 
@@ -81,3 +81,16 @@ def test_where_a_departed_folder_stands_is_no_version() -> None:
 
 def test_a_commit_of_digits_alone_counts_where_it_stands_as_code() -> None:
     assert index.COMMIT.findall("`00588216` and a4c4258a, but not 20261217 or 12345") == ["00588216", "a4c4258a"]
+
+
+def test_a_command_in_a_sentence_counts_with_its_commit_alone() -> None:
+    assert index.COMMAND_AT.search("`python -m benchmarks.few --seed 3` at 07a8ce9a, seed 3")
+    assert not index.COMMAND_AT.search("`python -m benchmarks.summarize few` makes the tables")
+
+
+def test_a_section_can_rest_on_its_own_commands_or_on_another_page() -> None:
+    page = "## Try it\n\n```bash\nsv-pgs fit store people.tsv result\n```\n\nIt explains 31.8%.\n\n## When\n\nFrom 0.03% on ([why](docs/when.md)).\n\n## Else\n\nIt took 5 minutes.\n"
+    commands, other, nothing = index.quotes_of("README.md", page)
+    assert (commands.elsewhere, commands.without) == (["its own commands"], [])
+    assert (other.elsewhere, other.without) == (["[when.md](../docs/when.md)"], [])
+    assert (nothing.elsewhere, len(nothing.without)) == ([], 1)

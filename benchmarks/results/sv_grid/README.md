@@ -204,11 +204,15 @@ Common SVs probably have more near copies among their neighbours, which the larg
 
 ## How to make it again
 
+`benchmarks/sv_grid.py` has left the main branch. The fits are from c22111b7, the tables from 64977a38, whose script can also read the fits. 22b24f47 has the script's last form, for a newer package; nobody has run that one.
+
+    git checkout c22111b7
     alias run='uv run --locked --with msprime python -m'
     run benchmarks.panel_people FOLDER
     run benchmarks.sv_grid places FOLDER/panel --out PLACES
     run benchmarks.sv_grid truth FOLDER/panel --places PLACES --studies 0 72 --out TRUTH
     run benchmarks.sv_grid fit FOLDER/panel --places PLACES --studies 0 72 --threads 8 --limit 3420 --out fits.jsonl
+    git checkout 64977a38
     run benchmarks.sv_grid read fits.jsonl --out benchmarks/results/sv_grid
     run benchmarks.summarize
 

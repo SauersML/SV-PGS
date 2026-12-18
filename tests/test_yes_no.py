@@ -168,7 +168,7 @@ def test_a_likelihood_is_flat_beside_covariates_where_all_carriers_are_cases_or_
     scale = yes_no.units(information) / 127.0
 
     def gained(score):
-        chance = yes_no.chances(values, covariates, score)[0]
+        chance = yes_no.chances(values, covariates, score)[0][:, 1]
         return float(np.log(np.where(values > 0.0, chance, 1.0 - chance)).sum())
 
     for record, odds in ((0, (-2.0, 1.0, 5.0, 20.0, 900.0)), (1, (-900.0, -20.0, -5.0, -1.0, 1.0)), (2, (-1.0, -0.3, 0.3, 1.0))):
@@ -179,6 +179,31 @@ def test_a_likelihood_is_flat_beside_covariates_where_all_carriers_are_cases_or_
     assert 6.0 < counted[0] < 11.0
     assert 3.0 <= counted[1] < 5.0
     assert counted[2] * scale[2] > 1000.0
+
+
+def small(folder, seed, share, variance, people=90, count=200):
+    """New people's scores from ``people`` with ``share`` cases and ``count`` records that all act, with a ``variance`` of the log odds between people: from the products and from a chain over the people."""
+    rng = np.random.default_rng([9, seed])
+    codes = rng.binomial(2, rng.uniform(0.1, 0.5, (count, 1)), (count, people + 400)).astype(float)
+    odds = rng.standard_normal(count) @ ((codes - codes.mean(axis=1, keepdims=True)) / codes.std(axis=1, keepdims=True)) * np.sqrt(variance / count)
+    risk, own = odds + rng.logistic(size=odds.size), codes[:, :people]
+    values = (risk > np.quantile(risk, 1.0 - share))[:people].astype(float)
+    folder.mkdir()
+    with ThreadPoolExecutor(1) as pool:
+        products = _read(folder, own, values, np.zeros((people, 0)), pool)
+        noise = products.noise(np.zeros(1))
+        middle = np.full(count, np.log(variance / count * noise**2))
+        found = learn_law.means_of(products, [(np.full(count, 1.0 - 1e-12), middle, 1e-3, middle - 16.0)], 1500, 5, pool) / noise
+    each, error = variance / count / (own * 127.0).var(axis=1), 1.0 / np.sqrt(noise * people * (own * 127.0).var(axis=1))
+    exact = _by_people((own - own.mean(axis=1, keepdims=True)) * 127.0, values, np.ones((1, people)), each[:, None], np.zeros((count, 1)), np.append(np.minimum(error, np.sqrt(each)), 0.3), np.zeros((0, 2), dtype=np.int64), 30_000, seed)
+    return found @ codes[:, people:], exact.mean(axis=0) @ codes[:, people:], exact @ codes[:, people:]
+
+
+def test_a_common_traits_scores_are_as_large_as_a_chain_over_the_people_makes_them(tmp_path):
+    """One person in five a case and a variance of 3 of the log odds: about the chains' mean alone the scores come out a tenth too small."""
+    found, exact, _halves = (np.concatenate([part - part.mean() for part in parts]) for parts in zip(*[(ours, theirs, halves[0]) for ours, theirs, halves in (small(tmp_path / str(seed), seed, 0.2, 3.0) for seed in range(3))]))
+    assert np.corrcoef(found, exact)[0, 1] > 0.99
+    assert abs(found @ exact / (found @ found) - 1.0) < 0.03
 
 
 def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path):

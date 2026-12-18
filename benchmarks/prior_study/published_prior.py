@@ -21,8 +21,7 @@
 **Records below 1 %, an assumption.** They act as often as the others. No paper read here gives their number. The power of -.5 is printed for common variants and must NOT be carried down to them:
 - Schoech et al. derive a variance per allele that goes with (p + T)^(-2 tau), so it is nearly constant below T. Their forward simulation has T = .006. With variants above 5 % only, the power stays at -.35 (.02).
 - Zeng et al. find a weaker power in rare variants in simulations; their data end at 1 %.
-Neither has a number for rare variants of real traits. ``known_law.py`` bends the power at ``TURN``: a variant at .1 % then has about 5 times the variance per allele of one above 10 %, and about 13 times with the straight power
-that ``many_regions.py`` and ``shared_prior.py`` draw their traits with.
+Neither has a number for rare variants of real traits. ``known_law.py`` bends the power at ``TURN``: a variant at .1 % then has about 5 times the variance per allele of one above 10 %, and about 13 times with the straight power.
 O'Connor's 3.9 is another description of the same decline with frequency: whoever lets fewer rare records act has to take a power near -1 with it.
 
 **What is ours.** The two methods differ by a factor of 2 for diseases, so ``ACTING`` lies in their middle. For measured traits it is the middle of 9,500 (the median of the 19 traits of Zhang et al. 2018) and 14,600

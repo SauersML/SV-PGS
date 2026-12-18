@@ -7,7 +7,7 @@ import numpy as np
 from scipy import stats
 
 from benchmarks.bench_real import sv_gain_meta
-from benchmarks.bench_real.sv_gain_meta import PairedTrait
+from benchmarks.bench_real.sv_gain_meta import PairedTrait, cluster_bootstrap_counts, weighted_partial_r2
 
 
 def _synthetic(generator: np.random.Generator, gain: float, people: int = 450, traits: int = 3) -> tuple[list[PairedTrait], np.ndarray, np.ndarray]:
@@ -155,3 +155,46 @@ def test_a_null_arm_or_an_arm_fitted_under_another_key_or_seed_excludes_a_pair_a
     (tmp_path / "aou-p2" / "run" / "NULL_COLLAPSE.json").write_text('{"trait": "gout", "null_collapse": true, "why": "mean |b| 1e-21"}', encoding="utf-8")
     reasons, _ = sv_gain_meta.validity("aou-p1", ["aou-p2"], "gout", {"snv_indel": 1e-4, "with_sv": 2e-4}, summary)
     assert len(reasons) == 1 and "no genetic signal" in reasons[0] and "1e-21" in reasons[0]
+
+
+def _residual_r2(target: np.ndarray, score: np.ndarray, covariates: np.ndarray) -> float:
+    """The partial r^2 by residualizing both on the covariates with least squares, row by row."""
+    residuals = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (target, score)]
+    return float(np.corrcoef(*residuals)[0, 1] ** 2)
+
+
+def _short_of_two_residual_dimensions(weights: np.ndarray, covariates: np.ndarray) -> np.ndarray:
+    """Per resample, whether its drawn rows exceed the rank of their covariates by fewer than two."""
+    return np.array([drawn.sum() - np.linalg.matrix_rank(covariates[drawn]) < 2 for drawn in np.atleast_2d(weights) > 0.0])
+
+
+def test_a_weighted_partial_r2_is_the_least_squares_one_on_the_repeated_rows_wherever_two_residual_dimensions_remain():
+    rng = np.random.default_rng(6)
+    rows = 30
+    # Nine columns on 30 rows (an age-like column and its square, principal-component-like columns, a 0/1 column of
+    # two rows) and resamples from all rows drawn to only a few: some drop the 0/1 column's rows, some saturate.
+    age = rng.uniform(20.0, 80.0, rows)
+    rare = np.zeros(rows)
+    rare[:2] = 1.0
+    covariates = np.column_stack([np.ones(rows), age, age**2, rng.normal(0.0, 0.01, (rows, 5)), rare])
+    target = 0.02 * age + rare + rng.normal(size=rows)
+    scores = np.vstack([target * 0.4 + rng.normal(size=rows), rng.normal(size=rows)])
+    weights = rng.integers(0, 4, size=(400, rows)) * (rng.random((400, rows)) < rng.uniform(0.2, 1.0, (400, 1)))
+    values = weighted_partial_r2(weights, covariates, target, scores)
+    short = _short_of_two_residual_dimensions(weights, covariates)
+    assert short.any() and (~short).sum() > 200 and np.any(weights[~short, :2].sum(axis=1) == 0.0)
+    assert np.all(np.isnan(values[short]))
+    for weight, value in zip(weights[~short], values[~short]):
+        copies = np.repeat(np.arange(rows), weight)
+        np.testing.assert_allclose(value, [_residual_r2(target[copies], score[copies], covariates[copies]) for score in scores], rtol=0.0, atol=1e-10)
+
+
+def test_cluster_bootstrap_counts_draw_each_stratum_s_clusters_as_many_times_as_it_holds():
+    strata = np.array([0, 0, 0, 1, 1, 2, 2, 2, 2, 2])
+    counts = cluster_bootstrap_counts(strata, 500, np.random.default_rng(5))
+    assert counts.shape == (500, strata.shape[0]) and np.all(counts >= 0) and np.all(counts == np.round(counts))
+    for stratum in range(3):
+        np.testing.assert_array_equal(counts[:, strata == stratum].sum(axis=1), np.sum(strata == stratum))
+    # Each cluster is drawn once per resample on average, and the same seed draws the same resamples.
+    np.testing.assert_allclose(counts.mean(axis=0), 1.0, atol=0.15)
+    np.testing.assert_array_equal(counts, cluster_bootstrap_counts(strata, 500, np.random.default_rng(5)))

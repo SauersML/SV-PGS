@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 RESULTS = REPOSITORY / "benchmarks" / "results"
-PAGES = ("README.md", "docs/what_drives_accuracy.md", "docs/when_svs_help.md", "docs/model.md", "docs/formats.md", "docs/biobank.md",
+PAGES = ("README.md", "docs/what_drives_accuracy.md", "docs/when_svs_help.md", "docs/model.md", "docs/files.md", "docs/running.md", "docs/formats.md", "docs/biobank.md",
          "benchmarks/README.md", "benchmarks/CONTEST.md", "benchmarks/prior_study/README.md")
 """The pages that quote numbers. A result's own page is part of its folder and has its row in the first table."""
 
@@ -54,8 +54,14 @@ MODULE = re.compile(r"python3? (?:-\S+ )*-m (benchmarks[\w.]*)|\b(benchmarks/[\w
 TIME = re.compile(r"\b(?:\d[\d,.]*(?: to | or |-))?\d[\d,.]* (?:seconds|minutes|hours|days|core hours)\b|\b(?:an|one|two|three|four|five|half an) (?:hours?|minutes?|days?)\b")
 SEVERAL_LINES = re.compile(r"```.*?```|(?:(?<=\n\n)|(?<=^))(?: {4}[^\n]*\n)+", re.DOTALL)
 """Code: between two fences, or indented after an empty line."""
+COMMAND_AT = re.compile(r"`[^`\n]*\bpython3? -m benchmarks[^`\n]*` at `?[0-9a-f]{8,40}\b")
+"""A command within a sentence, with its commit."""
 MEASURED = re.compile(r"r2|r\^2|AUC|±|standard error|interval|seconds|minutes|hours|\bGB\b|faster|slower|percent|%|times (?:as|the|more|less)|better by|worse by")
 LINK = re.compile(r"\]\((?:[^)]*/)?results/(\w+)")
+PAGE = re.compile(r"\]\(((?:\.\./)?docs/\w+\.md)")
+"""A page of the documentation, whose own numbers this index follows further."""
+FIT = re.compile(r"\bsv-pgs fit\b")
+"""In a section's own commands: its numbers are what they print."""
 DATA = (
     ("yeast", "public yeast crosses or strains"), ("evolve", "made up"), ("MAGE", "public 1000 Genomes genotypes and MAGE expression"),
     ("1000 Genomes", "traits made up on public 1000 Genomes haplotypes"), ("prior_study", "traits made up on public 1000 Genomes haplotypes"),
@@ -163,7 +169,7 @@ def scripts_of(name: str, page: str, steps: Sequence[Mapping[str, str]], history
             problems.append(f"`{short}` is in no commit that the page names")
     if not files:
         problems.append("names no script")
-    elif not steps and not any("python" in block for block in SEVERAL_LINES.findall(page)) and "**Again" not in page:
+    elif not steps and not any("python" in block for block in SEVERAL_LINES.findall(page)) and not COMMAND_AT.search(page) and "**Again" not in page:
         problems.append("has no command")
     return shown, problems
 
@@ -183,7 +189,7 @@ def read_result(folder: Path, history: History) -> Result:
     fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if re.fullmatch("[0-9a-f]{8,40}", word)}
     known = {commit: history.full(commit) for commit in fitted or {word[:8] for word in COMMIT.findall(page)}}
     age = {commit: number for number, commit in enumerate(history.day)}
-    commits = sorted(known, key=lambda commit: age.get(known[commit] or "", len(age)))
+    commits = sorted(known, key=lambda commit: (age.get(known[commit] or "", len(age)), commit))
     if not commits:
         problems.append("names no commit")
     if lost := [commit for commit in commits if not known[commit]]:
@@ -242,6 +248,9 @@ class Quote(NamedTuple):
     numbers: int
     """Paragraphs, list entries and tables with a measured number."""
     sources: list[str]
+    """Results."""
+    elsewhere: list[str]
+    """Other pages, or the section's own commands."""
     without: list[str]
     """The first words of each that names no result, neither itself nor its section or page."""
 
@@ -254,15 +263,17 @@ def blocks(section: str) -> Iterator[str]:
 
 def quotes_of(page: str, text: str) -> Iterator[Quote]:
     text = re.sub(r"<!-- results -->.*?<!-- /results -->", "", text, flags=re.DOTALL)
-    text = SEVERAL_LINES.sub("", VERSION.sub("", text))
+    text = SEVERAL_LINES.sub(lambda code: "<!-- its own commands -->" if FIT.search(code[0]) else "", VERSION.sub("", text))
     whole = re.search(r"Every fit behind this page is in .*?" + LINK.pattern, text)
     for section in re.split(r"\n(?=#{1,4} )", text):
         head = section.splitlines()[0].lstrip("# ") if section.startswith("#") else ""
         near = LINK.findall(section) + ([whole[1]] if whole else [])
         numbered = [block for block in blocks(section) if re.search(r"\d", re.sub(r"`[^`]*`", "", block)) and MEASURED.search(block)]
-        without = [] if near else [" ".join(re.sub(r"[|*`<>#]", " ", block).split()[:9]) for block in numbered]
+        elsewhere = [f"[{Path(target).name}]({target if target.startswith('../') else '../' + target})" for target in dict.fromkeys(PAGE.findall(section))]
+        elsewhere += ["its own commands"] if "<!-- its own commands -->" in section else []
+        without = [] if near or elsewhere else [" ".join(re.sub(r"[|*`<>#]", " ", block).split()[:9]) for block in numbered]
         if numbered:
-            yield Quote(page, head, len(numbered), list(dict.fromkeys(near)), without)
+            yield Quote(page, head, len(numbered), list(dict.fromkeys(near)), elsewhere, without)
 
 
 def table(columns: Sequence[str], rows: Iterable[Sequence[str]]) -> str:
@@ -279,7 +290,7 @@ def index(results: Sequence[Result], quotes: Sequence[Quote]) -> str:
 
     def standing(quote: Quote) -> str:
         parts = [f"{name}: {len(problems[name])} open" if problems.get(name) else name if name in problems else f"{name}: no such folder" for name in quote.sources]
-        return "; ".join([*parts, *(f"no source: “{words} …”" for words in quote.without)])
+        return "; ".join([*parts, *quote.elsewhere, *(f"no source: “{words} …”" for words in quote.without)])
 
     return f"""# Where the numbers come from
 

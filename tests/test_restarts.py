@@ -16,7 +16,7 @@ from sv_pgs.store_block_source import STATISTICS, load_statistics, save_statisti
 from tests.stores import trait_request, trait_store, training_statistics
 
 
-def test_stage0_statistics_round_trip(tmp_path: Path) -> None:
+def test_stage_0_s_statistics_come_back_as_they_were_saved_and_nothing_is_pickled(tmp_path: Path) -> None:
     store, covariate, target, genetic = trait_store(tmp_path / "store", 21, tied=True)
     expected = training_statistics(store, covariate, np.column_stack([target, genetic]))
     assert len(expected.blocks()) > 4 and expected.ties.kept.shape[0] < expected.active_rows.shape[0]

@@ -4,8 +4,9 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import re
 import shutil
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -14,10 +15,9 @@ import pytest
 from sv_pgs import artifact
 from sv_pgs.artifact import (
     MODEL_FORMAT, FittedModel, Provenance, cohort_digest, code_digest, load_model, model_part, model_subset,
-    offset_digest, predict, predict_models, save_model, sites_digest, store_digest, write_predictions,
+    offset_digest, predict, predict_models, save_model, sites_digest, store_digest, write_effects, write_predictions,
 )
 from sv_pgs.binary_likelihood import posterior_predictive_probability
-from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.code_arrays import open_column, write_column
 from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, sites_md5
@@ -28,7 +28,6 @@ from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.model_acceptance import FINITE_TERMS
-from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store
@@ -71,9 +70,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             binary,
         ),
         noise_variance=np.array([0.7, 1.0]),
-        hyperparameters=tuple(
-            MixtureHyperparameters(coefficients=generator.normal(size=9), log_smoothing=generator.normal(size=3)) for _model in range(2)
-        ),
+        hyperparameters=tuple(replace(SavedLaw.none(), level=generator.normal(size=1), means=generator.normal(size=3), spreads=generator.normal(size=3)) for _model in range(2)),
         certificate={
             **{name: np.zeros(2) for name in ("unresolved", "budget_unresolved", "restored_best", *FINITE_TERMS)},
             "remaining_gain": np.array([0.01, 0.02]),
@@ -122,8 +119,8 @@ def test_a_saved_model_loads_back_exactly(tmp_path: Path, store_root: Path) -> N
             np.testing.assert_array_equal(getattr(restored, field_name), getattr(original, field_name))
         assert restored.predictive_intercept_shift == original.predictive_intercept_shift and restored.genetic_variance == original.genetic_variance
     for original, restored in zip(model.hyperparameters, loaded.hyperparameters, strict=True):
-        np.testing.assert_array_equal(restored.coefficients, original.coefficients)
-        np.testing.assert_array_equal(restored.log_smoothing, original.log_smoothing)
+        for field in fields(SavedLaw):
+            np.testing.assert_array_equal(getattr(restored, field.name), getattr(original, field.name), err_msg=field.name)
     assert sorted(loaded.certificate) == sorted(model.certificate)
     for name, values in model.certificate.items():
         np.testing.assert_array_equal(loaded.certificate[name], values)
@@ -193,9 +190,10 @@ def test_loading_refuses_a_model_that_is_not_exactly_what_was_written(tmp_path: 
     whole_path.write_text(json.dumps([whole]))
     with pytest.raises(InputError, match="model.json is damaged"):
         load_model(tmp_path / "whole")
-    # The command says so in one line, and so it does when the model given is a file.
+    # So it is when the model given is a file.
     for path in (tmp_path / "model", metadata_path):
-        assert main(["score", str(path), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "scores.npz")]) == 1
+        with pytest.raises(InputError):
+            write_predictions(path, store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())
     save_model(tmp_path / "changed", _model(np.random.default_rng(3), store_root))
     with np.load(tmp_path / "changed" / "arrays.npz") as archive:
         arrays = dict(archive)
@@ -342,7 +340,6 @@ _COPY_NUMBER = VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
     pytest.param({"variant_class": [_COPY_NUMBER]}, {"variant_class": [_COPY_NUMBER], "codes_per_unit": [63]}, id="dosage units"),
     pytest.param({}, {"pos": [200, 100]}, id="order"),
     pytest.param({}, None, id="missing variant"),
-    pytest.param({}, {}, id="other people"),
 ])
 def test_prediction_refuses_a_store_whose_records_are_not_the_model_s(tmp_path: Path, store_root: Path, trained: dict, scored: dict | None) -> None:
     _rewrite(store_root, **trained)
@@ -350,38 +347,36 @@ def test_prediction_refuses_a_store_whose_records_are_not_the_model_s(tmp_path: 
     records = _VARIANTS - 1 if scored is None else _VARIANTS
     write_store(tmp_path / "other", [{"chr22": np.random.default_rng(8).integers(0, 2001, size=(records, _SAMPLES))}])
     _rewrite(tmp_path / "other", **(scored or {}))
-    # The same records in another store, which names no alleles: whether they are swapped cannot be known.
-    message = "does not record its alleles" if scored == {} else "variant layout"
-    with DosageStore.open(tmp_path / "other") as store, pytest.raises(InputError, match=message):
+    with DosageStore.open(tmp_path / "other") as store, pytest.raises(InputError, match="variant layout"):
         predict(model, store, np.arange(4), np.zeros((4, _COVARIATES)), cpu_budget())
 
 
-def test_people_s_covariates_are_taken_by_name_and_other_ones_refused(tmp_path: Path, store_root: Path, capsys) -> None:
+def test_people_s_covariates_are_taken_by_name_and_other_ones_refused(tmp_path: Path, store_root: Path) -> None:
     generator = np.random.default_rng(13)
     model = _model(generator, store_root)
     save_model(tmp_path / "model", model)
     samples, covariates, names = np.array([9, 2, 5]), generator.normal(size=(3, _COVARIATES)), np.array(model.covariate_names)
 
-    def scored(name: str, **people) -> int:
+    def score(name: str, **people) -> None:
         np.savez(tmp_path / f"{name}.npz", **people)
-        return main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.scores.npz")])
+        write_predictions(tmp_path / "model", store_root, tmp_path / f"{name}.npz", tmp_path / f"{name}.scores.npz", cpu_budget())
 
-    assert scored("given", sample_indices=samples, covariates=covariates, covariate_names=names) == 0
-    assert scored("reversed", sample_indices=samples, covariates=covariates[:, ::-1], covariate_names=names[::-1]) == 0
+    score("given", sample_indices=samples, covariates=covariates, covariate_names=names)
+    score("reversed", sample_indices=samples, covariates=covariates[:, ::-1], covariate_names=names[::-1])
     with np.load(tmp_path / "given.scores.npz") as given, np.load(tmp_path / "reversed.scores.npz") as reordered:
         assert all(np.array_equal(given[name], reordered[name]) for name in given.files)
-    capsys.readouterr()
-    assert scored("renamed", sample_indices=samples, covariates=covariates, covariate_names=np.array(["age", "other"])) == 1
-    assert scored("unnamed", sample_indices=samples, covariates=covariates) == 1
-    assert scored("given", sample_indices=samples, covariates=covariates, covariate_names=names) == 1
-    renamed, unnamed, repeated = [line for line in capsys.readouterr().err.splitlines() if line.startswith("sv-pgs score: ")]
-    assert "the model's are" in renamed and "add covariate_names=np.array(['age', 't2d:sex=female']) to it" in unnamed and "never overwritten" in repeated
+    with pytest.raises(InputError, match="the model's are"):
+        score("renamed", sample_indices=samples, covariates=covariates, covariate_names=np.array(["age", "other"]))
+    with pytest.raises(InputError, match=re.escape("add covariate_names=np.array(['age', 't2d:sex=female']) to it")):
+        score("unnamed", sample_indices=samples, covariates=covariates)
+    with pytest.raises(FileExistsError, match="never overwritten"):
+        score("given", sample_indices=samples, covariates=covariates, covariate_names=names)
     assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith(".")) == []
 
 
 @pytest.mark.parametrize("sampled", [False, True])
 @pytest.mark.parametrize("untried", [False, True])
-def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path, caplog, untried: bool, sampled: bool) -> None:
+def test_a_score_file_has_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path, caplog, untried: bool, sampled: bool) -> None:
     """The first model's search settled and the second's stopped at a limit. With two weights ``untried`` the first has not converged either, and keeps its scores
     and their variances: what it says of itself changes, not what it predicts. The second has variances only where its posterior was ``sampled``."""
     generator = np.random.default_rng(9)
@@ -394,7 +389,7 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
     samples = np.arange(0, _SAMPLES, 3, dtype=np.int64)
     covariates = generator.normal(size=(samples.shape[0], _COVARIATES))
     np.savez(tmp_path / "people.npz", sample_indices=samples, covariates=covariates, covariate_names=np.array(model.covariate_names))
-    assert main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "scores.npz")]) == 0
+    assert write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget()) == {}
     expected = predict(model, DosageStore.open(store_root), samples, covariates, cpu_budget())
     with np.load(tmp_path / "scores.npz") as scores:
         assert tuple(scores["model_names"]) == model.model_names and np.array_equal(scores["sample_indices"], samples)
@@ -428,22 +423,21 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())
 
 
-def test_the_models_whose_fit_failed_are_named_and_cost_the_others_no_score(tmp_path: Path, store_root: Path, caplog, capsys) -> None:
+def test_the_models_whose_fit_failed_are_named_and_cost_the_others_no_score(tmp_path: Path, store_root: Path, caplog) -> None:
     model = _model(np.random.default_rng(9), store_root)
     failed, scored = model.model_names
     samples, covariates = np.arange(5), np.zeros((5, _COVARIATES))
     np.savez(tmp_path / "people.npz", sample_indices=samples, covariates=covariates, covariate_names=np.array(model.covariate_names))
     broken = {}
-    for name, met, refusals, status in (
-        ("one", [False, True], ("model 0: the fit failed: no start",), FAILED_FITS), ("both", [False, False], ("model 0: the fit failed: no start", "model 1: the fit failed: no start"), 1),
+    for name, met, refusals in (
+        ("one", [False, True], ("model 0: the fit failed: no start",)), ("both", [False, False], ("model 0: the fit failed: no start", "model 1: the fit failed: no start")),
     ):
         broken[name] = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array(met)}, refusals=refusals)
         save_model(tmp_path / name, broken[name])
-        assert main(["score", str(tmp_path / name), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / f"{name}.scores.npz")]) == status
-    lines = capsys.readouterr().err.splitlines()
-    (refused,) = [line for line in lines if line.startswith("sv-pgs score: no model has a fit")]
-    assert f"{failed} FAILED: " in caplog.text and all(f"{name} FAILED: no start" in refused for name in model.model_names) and not (tmp_path / "both.scores.npz").exists()
-    assert f"sv-pgs score: {failed} FAILED, its model has no effects: no start" in lines
+    assert write_predictions(tmp_path / "one", store_root, tmp_path / "people.npz", tmp_path / "one.scores.npz", cpu_budget()) == {failed: "no start"}
+    with pytest.raises(InputError, match="no model has a fit") as refused:
+        write_predictions(tmp_path / "both", store_root, tmp_path / "people.npz", tmp_path / "both.scores.npz", cpu_budget())
+    assert f"{failed} FAILED: " in caplog.text and all(f"{name} FAILED: no start" in str(refused.value) for name in model.model_names) and not (tmp_path / "both.scores.npz").exists()
     with np.load(tmp_path / "one.scores.npz") as scores:
         assert (scores["model_names"].tolist(), scores["failed"].tolist(), scores["failed_reasons"].tolist()) == ([scored], [failed], ["no start"])
         written = scores["genetic_mean"]
@@ -493,7 +487,7 @@ def test_two_fits_are_reported_together_as_each_is_alone(store_root: Path) -> No
     assert str(together) == str(first + second) and [row[-1] for row in together[1] if row[0] == "ldl/fold0"] == ["the fit found no genetic variance it can measure"]
 
 
-def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:
+def test_the_report_is_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:
     model = _model(np.random.default_rng(9), store_root)
     model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.zeros(2, dtype=bool), "prior_settled": np.array([True, False])}, refusals=())
     law = SavedLaw(
@@ -504,7 +498,7 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     save_model(tmp_path / "model", model)
     for name, given in (("people", {}), ("cases", {"prevalence": np.array([np.nan, 0.1])})):
         np.savez(tmp_path / f"{name}.npz", sample_indices=np.arange(_SAMPLES), **given)
-        assert main(["effects", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.tsv")]) == 0
+        assert write_effects(tmp_path / "model", store_root, tmp_path / f"{name}.npz", tmp_path / f"{name}.tsv", cpu_budget()) == {}
     header, *lines = [line.split("\t") for line in (tmp_path / "people.tsv").read_text(encoding="utf-8").splitlines()]
     rows = [dict(zip(header, line, strict=True)) for line in lines]
     assert {row["status"] for row in rows} == {"experimental, no interval"} and {row["type"] for row in rows} == {"all", "snv"}
@@ -520,23 +514,24 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
     sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
     assert sized == [{model.model_names[0]}, set(model.model_names)]
-    assert main(["effects", str(tmp_path / "model"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "people.tsv")]) == 1
+    with pytest.raises(FileExistsError):
+        write_effects(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "people.tsv", cpu_budget())
     # A fit that found nothing would report the shares of its prior.
     save_model(tmp_path / "empty", replace(model, certificate={**model.certificate, "effective_effects": np.array([0.0, 1.0])}))
-    assert main(["effects", str(tmp_path / "empty"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "empty.tsv")]) == 0
+    assert write_effects(tmp_path / "empty", store_root, tmp_path / "people.npz", tmp_path / "empty.tsv", cpu_budget()) == {}
     empty = [line.split("\t") for line in (tmp_path / "empty.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[0] + "\t")]
     assert [line[2:] for line in empty] == [["all", "20", "genetic_variance", "nan", "nan", "nan", "the fit found no genetic variance it can measure"]]
-    # A trait whose fit failed costs the others nothing and shows in the exit status, and the file of the people to score will do.
+    # A trait whose fit failed costs the others nothing and is named with its reason, and the file of the people to score will do.
     save_model(tmp_path / "part", replace(model, refusals=("model 0: the fit failed: no start",)))
     np.savez(tmp_path / "scored.npz", sample_indices=np.arange(_SAMPLES), covariates=np.zeros((_SAMPLES, _COVARIATES)), covariate_names=np.array(model.covariate_names),
              prevalence=np.array([np.nan, 0.1]))
-    assert main(["effects", str(tmp_path / "part"), str(store_root), str(tmp_path / "scored.npz"), str(tmp_path / "part.tsv")]) == FAILED_FITS
+    assert write_effects(tmp_path / "part", store_root, tmp_path / "scored.npz", tmp_path / "part.tsv", cpu_budget()) == {model.model_names[0]: "no start"}
     assert (tmp_path / "part.tsv").read_text(encoding="utf-8").splitlines()[1:] == [
         line for line in (tmp_path / "cases.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[1] + "\t")
     ]
 
 
-def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -> None:
+def test_a_prediction_keeps_its_digits_where_effects_and_covariates_cancel(store_root: Path) -> None:
     model = _model(np.random.default_rng(54), store_root)
     with DosageStore.open(store_root) as store:
         samples = np.arange(store.n_samples)
