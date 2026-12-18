@@ -159,3 +159,75 @@ repaired	b43345b930	with the repair of V	elastic	real_most_polygenic	12	4	-0.013
 repaired	b43345b930	with the repair of V	elastic	real_few_cases	12	5	-0.017808	0.011555
 repaired	b43345b930	with the repair of V	elastic	real_strong_ld	12	3	-0.017219	0.0070616
 repaired	b43345b930	with the repair of V	elastic	like real traits	60	19	-0.017905	0.0054776
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	strong_ld_rare_large	12	0	-0.13271	0.0080317
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	strong_ld_rare_larger	12	0	-0.050859	0.0039943
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	strong_ld_usual	12	0	-0.014872	0.0025997
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	strong_ld_flat	12	5	-0.0015729	0.0022978
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	all_causal	12	0	-0.020006	0.0028438
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	all_causal_weak	12	4	0.0063098	0.0098874
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	one_size	12	1	-0.021335	0.0036785
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	step_at_frequency	12	0	-0.41679	0.01727
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	ancestries_apart	12	0	-0.070798	0.0071531
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	middle	12	0	-0.059334	0.0056326
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	useless_annotations	12	7	0.015618	0.0093993
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	sv_copies	12	0	-0.12294	0.013921
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	real_measured	12	1	-0.07336	0.01478
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	real_most_polygenic	12	1	-0.046634	0.0092357
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	real_strong_ld	12	3	-0.038675	0.019237
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	all hard	144	17	-0.074108	0.003347
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	like real traits	36	5	-0.05289	0.010462
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge	unlike real traits	144	17	-0.074108	0.003347
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	strong_ld_rare_large	12	0	-0.019525	0.0019817
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	strong_ld_rare_larger	12	0	-0.046914	0.0047257
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	strong_ld_usual	12	0	-0.08729	0.0071652
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	strong_ld_flat	12	0	-0.1245	0.0083165
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	all_causal	12	0	-0.099759	0.004342
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	all_causal_weak	12	1	-0.052537	0.0070981
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	one_size	12	0	-0.11058	0.005558
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	step_at_frequency	12	0	-0.21979	0.011031
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	ancestries_apart	12	0	-0.11087	0.010723
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	middle	12	0	-0.14184	0.0090217
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	useless_annotations	12	0	-0.066669	0.0087327
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	sv_copies	12	0	-0.22237	0.010626
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	real_measured	12	0	-0.1068	0.017153
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	real_most_polygenic	12	0	-0.095149	0.011722
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	real_strong_ld	12	1	-0.059396	0.021812
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	all hard	144	1	-0.10855	0.0031536
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	like real traits	36	1	-0.087114	0.011225
+sampled	667d2a8022	effects sampled, law learned from the samples	ridge_per_sd	unlike real traits	144	1	-0.10855	0.0031536
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	strong_ld_rare_large	12	0	-0.1314	0.0088254
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	strong_ld_rare_larger	12	0	-0.048273	0.0041526
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	strong_ld_usual	12	0	-0.016261	0.0029493
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	strong_ld_flat	12	1	-0.011015	0.0025555
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	all_causal	12	0	-0.051942	0.0044641
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	all_causal_weak	12	2	-0.010458	0.011479
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	one_size	12	1	-0.023933	0.0055961
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	step_at_frequency	12	0	-0.227	0.016478
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	ancestries_apart	12	4	-0.007795	0.006705
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	middle	12	1	-0.029991	0.009586
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	useless_annotations	12	10	0.028871	0.012305
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	sv_copies	12	0	-0.048992	0.0077469
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	real_measured	12	3	-0.017546	0.0082528
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	real_most_polygenic	12	4	-0.012191	0.0056332
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	real_strong_ld	12	4	-0.034971	0.018207
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	all hard	144	19	-0.048183	0.0029336
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	like real traits	36	11	-0.02157	0.0082345
+sampled	667d2a8022	effects sampled, law learned from the samples	ldpred2	unlike real traits	144	19	-0.048183	0.0029336
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	strong_ld_rare_large	12	0	-0.049573	0.011186
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	strong_ld_rare_larger	12	0	-0.051843	0.0093282
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	strong_ld_usual	12	0	-0.027213	0.0046213
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	strong_ld_flat	12	2	-0.03496	0.0102
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	all_causal	12	0	-0.02778	0.0053394
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	all_causal_weak	12	1	-0.023587	0.0066794
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	one_size	12	2	-0.022161	0.0046512
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	step_at_frequency	12	0	-0.037252	0.0056587
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	ancestries_apart	12	0	-0.02579	0.0056192
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	middle	12	0	-0.034402	0.0082018
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	useless_annotations	12	8	0.018732	0.011462
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	sv_copies	12	0	-0.080742	0.015667
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	real_measured	12	3	-0.019006	0.012064
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	real_most_polygenic	12	1	-0.039121	0.0086734
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	real_strong_ld	12	4	-0.028242	0.016045
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	all hard	144	13	-0.033048	0.002364
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	like real traits	36	8	-0.02879	0.010153
+sampled	667d2a8022	effects sampled, law learned from the samples	elastic	unlike real traits	144	13	-0.033048	0.002364

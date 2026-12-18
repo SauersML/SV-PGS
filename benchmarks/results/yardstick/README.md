@@ -1,21 +1,48 @@
 # How far is SV-PGS behind the best other method where it is weakest?
 
 <!-- version -->
-*Made with b43345b9 (2026-12-17), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 667d2a80 (2026-12-18), the newest of 4 versions here.*
 <!-- /version -->
 
-**Answer.** None of the twelve hard settings here is like a real trait studied in 100,000 people. In five settings that are, SV-PGS is ahead of each of the four other methods on average; in the hard ones it was behind two of them before the repair of V, and hasn't been fitted there since.
-With the numbers of real traits it leads LDpred2 by .015 of r2 (standard error .005), the elastic net by .018 (.005), ridge regression by .043 (.009) and ridge regression per standard deviation by .067 (.011). For the most polygenic traits LDpred2 leads, by .014 (.007).
-It is told where genes are, which the others can't use, but it doesn't use it either.
-With 2 % cases a gain of its predicted risks over those from the covariates alone isn't shown.
-All of the lead comes from half of the fits. In the other half the package never tried any of the 17 weights of its prior's finer parts, and there it is level with LDpred2 and the elastic net or slightly behind.
+**Answer.** Where a setting is built like a real measured trait in 100,000 people, SV-PGS leads: LDpred2 by .022 of r2 (standard error .008), the elastic net by .029 (.010), ridge regression per allele by .053 (.010) and per standard deviation
+by .087 (.011). In the twelve hard settings, which were chosen because an earlier version looked weak in them, it was behind LDpred2 by .021 and the elastic net by .033; now it leads them by .048 (.003) and .033 (.002).
+**In one setting it is behind:** with 20 annotations that say nothing it loses .029 (.012) to LDpred2 and .016 (.009) to ridge regression, and 18 of its 24 traits there didn't settle. The cause isn't known yet.
 
-Before the repair of V, in the hard settings, which were chosen because the package looked weak in them, it was behind the elastic net by .033 (.006) and LDpred2 by .021 (.006), level with ridge regression (.007 ahead, .006), and ahead of ridge regression per standard deviation by .040 (.007).
-The .021 looks better than most settings do: in one of them, where effects jump in size at a frequency of 2 %, SV-PGS is far ahead of LDpred2, and over the other eleven it is behind by .035. With a learned slope of effect
-size over allele frequency none of the four is ahead on average. Behind the best of the four, picked for each setting after seeing the scores, main is by .050 (.006) and the version with the slope by .017 (.003).
+This is 667d2a80 of 18 December 2026, which samples a measured trait's effects and learns their law from the samples. All 432 traits of 180 studies got a score, and 406 settled. What to keep in mind:
 
-*V is the evidence by which the package chooses its prior. In `3103129bd3` and `b94947e44d` it can be far too high; `b43345b930`, from later that day, has the repair.
-The hard settings will be fitted again with it, and the old rows stay.*
+- The other methods' scores are the stored ones from 17 December, on the same people and traits.
+- SV-PGS is told where genes are, and the others can't use that. The version before didn't use it either. How much of the lead it makes now isn't measured.
+- Yes/no traits aren't fitted with this version. What this page says of them is from b43345b9.
+- One hard setting weighs heavily: at the step in effect size SV-PGS leads LDpred2 by .227. Over the other eleven it is .032 (.002).
+
+## Since effects are sampled
+
+SV-PGS's r2 less the other method's, with the standard error over the twelve seeds. Above 0 SV-PGS leads. The last but one column is its gain over `3103129bd3`, the first version here, on the traits that both ended.
+
+| Setting | r2 | LDpred2 | Elastic net | Ridge, per allele | Ridge, per SD | Gain over `3103129bd3` | Not settled |
+|---|---|---|---|---|---|---|---|
+| `strong_ld_rare_large` | .484 | .131 (.009) | .050 (.011) | .133 (.008) | .020 (.002) | .169 (.011) | 0 of 24 |
+| `strong_ld_rare_larger` | .583 | .048 (.004) | .052 (.009) | .051 (.004) | .047 (.005) | .124 (.010) | 0 of 24 |
+| `strong_ld_usual` | .671 | .016 (.003) | .027 (.005) | .015 (.003) | .087 (.007) | .089 (.012) | 0 of 24 |
+| `strong_ld_flat` | .734 | .011 (.003) | .035 (.010) | .002 (.002) | .124 (.008) | .058 (.013) | 0 of 24 |
+| `all_causal` | .549 | .052 (.004) | .028 (.005) | .020 (.003) | .100 (.004) | .068 (.007) | 0 of 24 |
+| `all_causal_weak` | .251 | .010 (.011) | .024 (.007) | -.006 (.010) | .053 (.007) | .014 (.007) | 1 of 24 |
+| `one_size` | .583 | .024 (.006) | .022 (.005) | .021 (.004) | .111 (.006) | .069 (.008) | 0 of 24 |
+| `step_at_frequency` | .552 | .227 (.016) | .037 (.006) | .417 (.017) | .220 (.011) | .084 (.010) | 1 of 24 |
+| `ancestries_apart` | .449 | .008 (.007) | .026 (.006) | .071 (.007) | .111 (.011) | .052 (.006) | 1 of 24 |
+| `middle` | .614 | .030 (.010) | .034 (.008) | .059 (.006) | .142 (.009) | .052 (.005) | 2 of 24 |
+| `useless_annotations` | .539 | -.029 (.012) | -.019 (.011) | -.016 (.009) | .067 (.009) | -.001 (.010) | 18 of 24 |
+| `sv_copies` | .795 | .049 (.008) | .081 (.016) | .123 (.014) | .222 (.011) | .031 (.016) | 0 of 24 |
+| `real_measured` | .220 | .018 (.008) | .019 (.012) | .073 (.015) | .107 (.017) | .010 (.008) | 1 of 48 |
+| `real_most_polygenic` | .316 | .012 (.006) | .039 (.009) | .047 (.009) | .095 (.012) | .034 (.005) | 2 of 48 |
+| `real_strong_ld` | .148 | .035 (.018) | .028 (.016) | .039 (.019) | .059 (.022) | .014 (.016) | 0 of 48 |
+| all twelve hard ones | .567 | .048 (.003) | .033 (.002) | .074 (.003) | .109 (.003) | .068 (.005) | 23 of 288 |
+| the three like real traits | .228 | .022 (.008) | .029 (.010) | .053 (.010) | .087 (.011) | .019 (.007) | 3 of 144 |
+
+To make it again: `python -m benchmarks.reproduce yardstick` ([`run.toml`](run.toml)), an hour on 16 cores. 667d2a80 stands at a tag: `git fetch origin tag try-small-run-6`.
+The seconds in these rows aren't comparable with the older ones, because the fit that should compile the loops beforehand didn't start.
+
+*Everything from here on is about the versions before, `3103129bd3`, `b94947e44d` and `b43345b930`. V is the evidence by which they chose the prior; in the first two it can be far too high, and the third has the repair.*
 
 ## In settings like real traits
 

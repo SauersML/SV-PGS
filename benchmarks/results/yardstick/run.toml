@@ -1,18 +1,20 @@
-# Nobody has run these steps again yet.
+# Ran on 18 December 2026 as two jobs of six seeds each. The two settings with yes/no traits follow once their chains are repaired.
 data = "made up"
 cores = 16
 memory_gb = 64
+hours = 1.0
 
-[[step]]  # measured traits
+[[step]]
+commit = "667d2a80226984d9eca7c14b5061d1a77cf00f27"
 with = ["msprime==1.3.4", "numpy==1.26.4"]
 run = """
-python -m benchmarks.yardstick fit $OUT/run now=$(git rev-parse HEAD) --settings strong_ld_rare_large strong_ld_rare_larger strong_ld_usual strong_ld_flat all_causal all_causal_weak one_size step_at_frequency ancestries_apart middle useless_annotations sv_copies real_measured real_most_polygenic real_strong_ld --workers 4 --threads 4
+python -m benchmarks.yardstick fit $OUT sampled=667d2a80226984d9eca7c14b5061d1a77cf00f27 --note "effects sampled, law learned from the samples" --settings strong_ld_rare_large strong_ld_rare_larger strong_ld_usual strong_ld_flat all_causal all_causal_weak one_size step_at_frequency ancestries_apart middle useless_annotations sv_copies real_measured real_most_polygenic real_strong_ld --workers 4 --threads 4
 cp benchmarks/results/yardstick/*.tsv $OUT
 """
 
-[[step]]  # yes/no traits; the table then has both
-with = ["msprime==1.3.4", "numpy==1.26.4"]
-run = """
-python -m benchmarks.yardstick fit $OUT/run now=$(git rev-parse HEAD) --settings real_disease real_few_cases --workers 4 --threads 4
-cp benchmarks/results/yardstick/*.tsv $OUT
-"""
+[[expect]]  # how far SV-PGS is ahead of the best other method, below 0
+table = "summary.tsv"
+row = {version = "sampled", setting = "real_measured"}
+column = "loss"
+value = -0.0175
+within = 0.005

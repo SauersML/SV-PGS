@@ -116,6 +116,7 @@ def test_a_commit_that_is_only_checked_out_says_where_the_scripts_stand() -> Non
 def test_tags_that_were_never_fetched_are_named() -> None:
     here = SimpleNamespace(full=lambda tag: "abc" if tag == "experiment/gain/3f6868fb" else None)
     assert index.tags_missing(["At `experiment/gain/3f6868fb` and `experiment/gain/6eeda0b6`.", "`experiment/gain/6eeda0b6`"], here) == ["experiment/gain/6eeda0b6"]
+    assert index.tags_missing(["It stands at a tag: `git fetch origin tag first-run-2`."], here) == ["first-run-2"]
 
 
 def test_the_commit_of_another_tools_rows_is_no_version() -> None:

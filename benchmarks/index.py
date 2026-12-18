@@ -353,7 +353,7 @@ One row for each section with measured numbers: the results it links to, and how
 
 def tags_missing(pages: Iterable[str], history: History) -> list[str]:
     """The tags that ``pages`` name and this copy of the repository hasn't fetched. What stands at one of them the index can't say."""
-    return sorted(tag for tag in {found for page in pages for found in re.findall(r"experiment/\w+/[0-9a-f]{8}", page)} if not history.full(tag))
+    return sorted(tag for tag in {found for page in pages for found in re.findall(r"experiment/\w+/[0-9a-f]{8}|(?<=origin tag )[\w./-]*\w", page)} if not history.full(tag))
 
 
 def main() -> None:

@@ -78,7 +78,7 @@ def told_less_true(row: Row) -> float | None:
 
 OUTCOMES = {
     "loses against the best": lambda row: share_of_best(row, float(row["best_expected"]) - float(row["expected"])) if row["best_expected"] and row["expected"] else None,
-    "lead over ridge": lambda row: share_of_best(row, float(row["expected"]) - float(row["ridge_expected"])) if row["best_expected"] and row["expected"] else None,
+    "lead over ridge": lambda row: share_of_best(row, float(row["expected"]) - float(row["ridge_expected"])) if row["best_expected"] and row["expected"] and row["ridge_expected"] else None,
     "SVs add": lambda row: float(row["expected"]) - float(row["expected_without_svs"]) if row["expected"] and row["expected_without_svs"] else None,
     "SVs' share, told less true": lambda row: told_less_true(row) if row["svs_posterior"] else None,
     "stops below another solution": lambda row: float(float(row["best_other"]) > 0) if row["best_other"] else None,

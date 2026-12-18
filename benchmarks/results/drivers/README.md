@@ -1,6 +1,26 @@
 # What drives the accuracy of SV-PGS: people, heritability, the share of causal variants, or something else?
 
-*Written before the first fit. Not known yet.*
+<!-- version -->
+*Made with 667d2a80 (2026-12-18).*
+<!-- /version -->
+
+**Answer.** So far for measured traits: in 102 studies with 241 traits SV-PGS reaches an r2 of .450 with the true genetic value, where the best possible score has .490 and ridge regression .333. It is ahead of ridge
+regression by .113 (95% interval .089 to .136), in 88 of 101 studies, and loses .039 (.031 to .048) of the best, 8% of it. The SVs add .032 (.019 to .044).
+230 of the 241 traits settled. A study's fits took 8 seconds in the median on 4 cores and at most 1.7 GB.
+
+These are the measured traits among the first 256 of the 1,024 studies, at 667d2a80. All r2 are the expected ones, with the luck of the one draw taken out; as found they are .456, .493 and .341. The best possible score has on average
+the r2 that it expects (.004 more, -.009 to .016), so the samplers are right. In one study ridge regression ended without a number. Too few studies for the map of the knobs, and yes/no traits aren't fitted yet.
+
+**What the thirds say already:**
+
+- **Few causal records help most.** The lead over ridge is .165 (.119 to .212) in the third with the fewest, and .082 (.052 to .112) in the third with the most.
+- **Strong heritability helps both ways:** the lead grows from .040 (.016 to .064) to .152 (.111 to .192), and the loss against the best falls from .054 (.040 to .069) to .019 (.008 to .030).
+- **Badly typed SVs add little:** .051 (.024 to .078) in the third with the fewest errors, .010 (-.004 to .025) in the third with the most.
+
+**What was expected and isn't so:** with more than a third of the records causal the package was to be up to .02 behind ridge regression. It is ahead by .065 (.024 to .106), in 14 of 18 studies. The loss of about a tenth was right, and more
+fits settle than the 7 in 10 expected.
+
+*What follows was written before the first fit.*
 
 ## What is done
 
@@ -117,6 +137,10 @@ only appears with hundreds of thousands of people, or with a trait spread over a
 
 ## Run it again
 
+    python -m benchmarks.reproduce drivers
+
+[`run.toml`](run.toml) has the steps of what is fitted so far; they took 31 minutes on 16 cores. 667d2a80 stands at a tag: `git fetch origin tag try-small-run-6`. All 1,024 studies, the map and its tables:
+
     uv run --with msprime python -m benchmarks.run drivers --settings 0-1023 --workers 8 --out RUN
     uv run python -m benchmarks.drivers_map fits benchmarks/results/drivers RUN
     uv run --with "gamfit[pandas]" python -m benchmarks.drivers_map map benchmarks/results/drivers --workers 16
@@ -127,4 +151,4 @@ these studies to `moved.tsv`, and `summarize` makes `causes.tsv` of them:
 
     uv run --with msprime python -m benchmarks.run drivers --settings "1024-1063 heritability=lower" "1024-1063 heritability=upper" --methods best ridge package --workers 8 --out MOVED
 
-Two processors and about 4 GB of memory for each study; how long it takes follows after the first 32.
+The 102 studies of measured traits took 21 minutes with four at a time on 4 cores each.
