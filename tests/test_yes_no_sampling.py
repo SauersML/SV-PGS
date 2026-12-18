@@ -13,6 +13,7 @@ from sv_pgs import effect_law, law_learning, learned_fit, posterior_chains, stor
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+from sv_pgs.piece_chains import PieceChains
 from sv_pgs.posterior_chains import CHAINS, PASSES
 from sv_pgs.prior_average import law_heritability, size_prior
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
@@ -86,7 +87,7 @@ class Disease:
         assert share[[0, -1]].max() < 1e-4 and (np.abs(mean) + 6.0 * deviation).max() < line[-1]
         return {
             "size": np.array([size]), "its deviation": np.array([np.sqrt(share @ np.square(sizes) - size**2)]), "mean": mean, "deviation": deviation, "covariates": beside,
-            "odds": odds[which.ravel()], "their variance": np.array([people @ (odds_second - np.square(odds)) / people.sum()]),
+            "its spread": np.interp((np.arange(CHAINS) + 0.5) / CHAINS, np.cumsum(share) - 0.5 * share, sizes), "odds": odds[which.ravel()], "their variance": np.array([people @ (odds_second - np.square(odds)) / people.sum()]),
         }
 
 
@@ -100,12 +101,20 @@ def disease(request: pytest.FixtureRequest, tmp_path: Path) -> Iterator[Disease]
 def test_a_yes_no_trait_has_its_exact_posterior_under_a_given_law(tmp_path: Path, cases: float, strength: float, monkeypatch: pytest.MonkeyPatch) -> None:
     """Its effects, their overall size, the covariates' coefficients and everybody's log odds."""
     disease = Disease(tmp_path / "store", cases, strength)
-    walks, ended = [], posterior_chains._ended
+    walks, ended, copied, exact = [], posterior_chains._ended, law_learning.Starts.copied, disease.exact()
+
+    def spread(starts: law_learning.Starts, *how: int) -> PieceChains:
+        """The chains' sizes begin as far apart as the posterior has them. From one place, that of the law, those of ``EFFECTS`` themselves need thousands of reads to forget it. A size that is drawn wrongly
+        leaves here too."""
+        chains = copied(starts, *how)
+        chains.sizes[:] = np.random.default_rng(2).permutation(exact["its spread"])
+        return chains
+
+    monkeypatch.setattr(law_learning.Starts, "copied", spread)
     monkeypatch.setattr(posterior_chains, "READS", 400)
     monkeypatch.setattr(posterior_chains, "_ended", lambda trait, walk, *rest: walks.append(walk) or ended(trait, walk, *rest))
     found = posterior_chains.sample_further(law_learning.under(disease.trait, disease.law, seed=3), np.empty((2, 4 * CHAINS), dtype=np.float32), 5)
-    people, exact = learned_fit._people(disease.trait, found), disease.exact()
-    sizes, unit = walks[0].sizes, exact["deviation"]
+    people, sizes, unit = learned_fit._people(disease.trait, found), walks[0].sizes, exact["deviation"]
     # The chains' own errors, of the mean and, relative to it, of the deviation.
     squares = np.square(sizes - sizes.mean()).mean(axis=0)
     error, its_error = sizes.mean(axis=0).std(ddof=1) / np.sqrt(CHAINS), 0.5 * squares.std(ddof=1) / squares.mean() / np.sqrt(CHAINS)
