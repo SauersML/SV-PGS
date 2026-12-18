@@ -29,7 +29,7 @@ A fit goes through the library in this order:
 | Lay out each trait's fit, and what its prior can depend on | `stage2_wiring`, `annotation_design` |
 | A measured trait: sample its effects and learn the law they follow | `learned_fit`, `trait_data`, `law_learning`, `posterior_chains` |
 | A yes/no trait: learn its prior and solve for the effects under it | `scale_mixture`, `prior_search`, `full_data_fit`, `mean_field`, `dual_solve`, `binary_likelihood` |
-| Save the model, score people | `artifact`, `fast_scoring` |
+| What a trait's fit hands on, save the model, score people | `trait_fit`, `artifact`, `fast_scoring` |
 
 `compute_budget` and `memory_broker` decide what of the machine a fit may use.
 

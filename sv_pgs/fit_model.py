@@ -34,14 +34,15 @@ from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import remove_tree
 from sv_pgs.first_fit import Ended
-from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
 from sv_pgs.known_genes import add_where_known
 from sv_pgs.progress import log, tell
 from sv_pgs.published_parts import parts_of, with_published
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.score_files import PublishedScore
 from sv_pgs import stage2_wiring
+from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
+from sv_pgs.trait_fit import FitCertificate
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
 # Chosen by hand: the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the
