@@ -288,6 +288,31 @@ def sampled(codes, middle, cases, noise, design, values, gram, rows, pairs, chos
     return slopes, mean
 
 
+@compiled(nogil=True, error_model="numpy", fastmath={"reassoc", "contract"})
+def constant_for(odds, cases):
+    """What everybody's log odds need in common for ``cases`` to be the number of cases that they expect: Newton's steps, and halves of what is left where one of them leaves it."""
+    share = np.log(cases / (odds.size - cases))
+    low, high = share - odds.max(), share - odds.min()
+    constant = 0.5 * (low + high)
+    for _step in range(200):
+        over, bend = -cases, 0.0
+        for i in range(odds.size):
+            chance = 1.0 / (1.0 + np.exp(-odds[i] - constant))
+            over += chance
+            bend += chance * (1.0 - chance)
+        if over > 0.0:
+            high = constant
+        else:
+            low = constant
+        there = constant - over / bend
+        if not low < there < high:
+            there = 0.5 * (low + high)
+        if abs(there - constant) < 1e-11 * (1.0 + abs(constant)):
+            break
+        constant = there
+    return constant
+
+
 def parts_of(chance: np.ndarray, middle: np.ndarray, width: float | np.ndarray, small: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """``learn_law.Law`` as each part's variance and weight for every record, and how far its log variance goes with the log width. The first part is for records that don't act. ``width`` may be each
     record's own."""
@@ -360,11 +385,17 @@ class YesNo(Products):
 
     def start(self, effect: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
         """The effects and everybody's log odds under them, [chains, records] and [chains, people], or without the chains where there is one."""
-        effect, odds, noise = np.zeros(len(self.gram)) if effect is None else effect.astype(np.float64), self.odds.copy(), self.noise(np.zeros(1))
+        effect = np.zeros(len(self.gram)) if effect is None else effect.astype(np.float64)
+        odds = self.odds + self.given(effect)
+        return (effect, odds) if self.chains == 1 else (np.tile(effect, (self.chains, 1)), np.tile(odds, (self.chains, 1)))
+
+    def given(self, effect: np.ndarray) -> np.ndarray:
+        """What the effects of all records give everybody on the log odds."""
+        odds, noise = np.zeros(self.values.size), self.noise(np.zeros(1))
         for rows in pieces(effect.size):
             if effect[rows].any():
                 odds += effect[rows] / noise @ (self.codes[rows] - self.middle[rows, None])
-        return (effect, odds) if self.chains == 1 else (np.tile(effect, (self.chains, 1)), np.tile(odds, (self.chains, 1)))
+        return odds
 
     def priors(self, law: Law | Mixture) -> Callable[[int], tuple]:
         variance, weight, along = (law.variance, law.weight, np.zeros_like(law.weight)) if isinstance(law, Mixture) else parts_of(*law)
