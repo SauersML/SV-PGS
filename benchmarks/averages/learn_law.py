@@ -526,4 +526,7 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    # As the module that ``yes_no`` imports: run as a script, this file has a second ``Mixture`` that ``yes_no`` doesn't know.
+    from benchmarks.averages import learn_law
+
+    learn_law.main()
