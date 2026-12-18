@@ -11,7 +11,7 @@ from sv_pgs import full_data_fit, product_statistics
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.product_statistics import PROBES, _borders, _copies, block_borders, compute_product_statistics
 from sv_pgs.shared_codes import SharedCodes
-from sv_pgs.tie_members import TieGroups
+from sv_pgs.store_block_source import TieGroups
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
 from tests.stage0_support import bubble_groups, mosaic_codes

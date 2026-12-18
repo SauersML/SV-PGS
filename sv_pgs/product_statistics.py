@@ -34,12 +34,10 @@ from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.dosage_store import MAXIMUM_CODE, DosageStore
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.memory_broker import to_host
 from sv_pgs.progress import log, timing
 from sv_pgs.shared_codes import SharedCodes, stretch
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.tie_members import TieGroups
+from sv_pgs.store_block_source import GenotypeSufficientStatistics, StoreGenotypeBlockSource, TieGroups
 from sv_pgs.training_codes import TrainingCodes
 
 BLOCK_RECORDS = 8192

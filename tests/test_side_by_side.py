@@ -16,7 +16,7 @@ from sv_pgs.dual_solve import BlockWork
 from sv_pgs.full_data_fit import _back_and_there, _products, _times, _transposed_products, _transposed_times, _weighed_columns
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.tie_members import TieGroups
+from sv_pgs.store_block_source import TieGroups
 from tests.budgets import cpu_budget
 from tests.oracles import DenseDualSource
 from tests.test_dual_solve import _coded_problem, _CodeTileSource

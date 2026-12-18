@@ -60,7 +60,6 @@ from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.learned_fit import GivenLaw, fit_from_samples
 from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, card_bytes, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, checked_log_reliability, frequency_annotation, most_columns,
     most_law_columns, smooth_shift_record, standardized_terms, structural_records,
@@ -75,7 +74,7 @@ from sv_pgs.scale_mixture import (
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.shared_covariates import shared_covariates
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.store_block_source import GenotypeSufficientStatistics, StoreGenotypeBlockSource, load_statistics, save_statistics
 from sv_pgs.shared_codes import Held
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
 from sv_pgs.wide_sweeps import codes_bytes
