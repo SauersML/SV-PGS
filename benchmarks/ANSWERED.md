@@ -8,6 +8,7 @@ Each had a folder in `results/`, with its question, its rule and what was expect
 | Question | Answer | Name | Version |
 |---|---|---|---|
 | Are many yes/no traits of the same people as good when fitted at once, and how much cheaper? | As good, and not cheaper, in one small run: with eight traits, 15,000 people and 30,000 records r2 is .0003 lower on average*, the scores differ by at most .045 of their spread*, where .125 was allowed, and a trait costs .65 core hours together and .63 alone*. Only one of the eight converged, either way. At the planned size, 30,000 people and 100,000 records, seven of eight fits ended alone, and eight together didn't within five hours. By `many_traits.py` | many_traits | ddc6839d; the planned size d0df6722 |
+| Does the evidence in the training data, a mean-field bound with the determinant of the linked effects, pick the right width for one log-normal over all effects' variances? | No. On one of three traits its choice was within .005 of the best r2*: .507 where .509 was the best, but .164 for .173, and .215 to .240 for .236 to .257 in two orders of the records. On 18 more weak traits the chosen width lost .049 and .039 against the true law*, and the best width still .040 and .029*: one width for all records is the wrong shape. By `prior_study/widths.py COHORT OUT TRAIT...` | widths | 76f56b24 has the program |
 
 ## Asked, and not answered
 
