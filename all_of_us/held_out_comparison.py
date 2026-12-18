@@ -42,17 +42,20 @@ def comparison_from_estimate(estimate: float, standard_error: float) -> PairedCo
 
 @dataclass(frozen=True, slots=True)
 class Measured:
-    """An estimate and what each of the ``families`` it was read on (their codes, ascending) adds to its error. Families are independent,
-    so the estimate's variance is the sum of its shares' squares, and two estimates' covariance the sum of their products over the
-    families that both have (``covariance``). Whatever is linear in estimates has the same combination of their shares."""
+    """An estimate and what the ``families`` it was read on (their codes, ascending) add to its error: each its share, and, of an estimate
+    that is a sum of squares, each two of them the product of their shares of the root, for every (weight, shares of the root) in
+    ``squares``. An R^2 with a weak score has mostly the second kind: (r + e)^2 - r^2 = 2 r e + e^2. Families are independent, so errors
+    of estimates on the same people follow from both (``covariance``), and whatever is linear in estimates has the same combination
+    of what they hold (``weighted_sum``)."""
 
     estimate: float
     families: NDArray
     shares: NDArray
+    squares: tuple[tuple[float, NDArray], ...] = ()
 
     @property
     def standard_error(self) -> float:
-        return float(np.linalg.norm(self.shares))
+        return math.sqrt(covariance((self,))[0, 0])
 
     @property
     def z_score(self) -> float:
@@ -64,18 +67,33 @@ class Measured:
 
 def weighted_sum(parts: Sequence[Measured], weights: Sequence[float] | NDArray) -> Measured:
     """The sum of ``parts``, each times its weight."""
-    families, place = np.unique(np.concatenate([one.families for one in parts]), return_inverse=True)
-    shares = np.concatenate([weight * one.shares for one, weight in zip(parts, weights, strict=True)])
-    return Measured(float(np.dot(weights, [one.estimate for one in parts])), families, np.bincount(place, weights=shares, minlength=families.size))
+    families = np.unique(np.concatenate([one.families for one in parts]))
+    shares, squares = np.zeros(families.size), []
+    for one, weight in zip(parts, weights, strict=True):
+        place = np.searchsorted(families, one.families)
+        shares[place] += weight * one.shares
+        for factor, root in one.squares:
+            squares.append((weight * factor, np.zeros(families.size)))
+            squares[-1][1][place] = root
+    return Measured(float(np.dot(weights, [one.estimate for one in parts])), families, shares, tuple(squares))
 
 
 def covariance(parts: Sequence[Measured]) -> NDArray:
-    """The covariance of the estimates of ``parts``."""
+    """The covariance of the estimates of ``parts``: the products of their families' shares, and twice the squared covariance of every two
+    roots, that of the squares of two normal errors."""
     families = np.unique(np.concatenate([one.families for one in parts]))
-    shares = np.zeros((len(parts), families.size))
+    squares = [(row, one.families, weight, root) for row, one in enumerate(parts) for weight, root in one.squares]
+    shares, roots, weights = np.zeros((len(parts), families.size)), np.zeros((len(squares), families.size)), np.zeros((len(parts), len(squares)))
     for row, one in zip(shares, parts):
         row[np.searchsorted(families, one.families)] = one.shares
-    return shares @ shares.T
+    for column, (row, own, weight, root) in enumerate(squares):
+        roots[column, np.searchsorted(families, own)] = root
+        weights[row, column] = weight
+    products = 2.0 * (roots @ roots.T) ** 2
+    pairs = weights @ products @ weights.T
+    # Equal scores differ by nothing, but their products only to rounding: at most n eps of a sum of n terms, as in ``partial_r2s``.
+    pairs[np.abs(pairs) <= families.size * np.finfo(np.float64).eps * (np.abs(weights) @ products @ np.abs(weights.T))] = 0.0
+    return shares @ shares.T + pairs
 
 
 def measured(estimate: float, influence: NDArray, clusters: NDArray, rank: int = 1) -> Measured:
@@ -136,16 +154,17 @@ def partial_r2s(outcome: NDArray, scores: NDArray, covariates: NDArray, clusters
     found = []
     for score in residuals[1:]:
         correlation, influence = _correlation_influence(residuals[0], score)
-        found.append(measured(correlation**2, 2.0 * correlation * influence / samples, clusters, rank))
+        root = measured(correlation, influence / samples, clusters, rank)
+        found.append(Measured(correlation**2, root.families, 2.0 * correlation * root.shares, ((1.0, root.shares),)))
     return found
 
 
 def partial_r2_interval(partial_r2: Measured, level: float) -> tuple[float, float]:
     """The ends of a partial R^2's interval at ``level``: those of its correlation on Fisher's scale (1921), squared, so they stay within 0
-    and 1, and the lower one is 0 where the correlation may be."""
+    and 1, and the lower one is 0 where the correlation may be. The correlation's error is that of the shares over 2 r."""
     correlation = np.sqrt(partial_r2.estimate)
     with np.errstate(divide="ignore", invalid="ignore"):
-        half = stats.norm.ppf((1.0 + level) / 2.0) * partial_r2.standard_error / (2.0 * correlation * (1.0 - correlation**2))
+        half = stats.norm.ppf((1.0 + level) / 2.0) * np.linalg.norm(partial_r2.shares) / (2.0 * correlation * (1.0 - correlation**2))
         low, high = np.tanh(np.arctanh(correlation) - half), np.tanh(np.arctanh(correlation) + half)
     return float(np.maximum(low, 0.0) ** 2), float(high**2)
 

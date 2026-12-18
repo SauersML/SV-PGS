@@ -197,6 +197,34 @@ def test_partial_r2s_are_the_least_squares_ones_and_numbers_of_other_families_ar
     assert all(np.isnan(found.estimate) for found in partial_r2s(outcome, np.vstack([np.full(500, 0.3), covariates @ np.arange(6.0)]), covariates, families))
 
 
+def test_the_covariance_of_two_traits_gains_is_that_of_the_differences_of_squared_normal_errors() -> None:
+    """With S the covariance of the arms' correlations r and A = diag(-1, 1): 4 r'A S A r + 2 tr(A S A S'). Weak scores have mostly the second term."""
+    rng = np.random.default_rng(17)
+    people = 400
+    families = np.arange(people) // 2
+    gains, correlations, sums = [], [], []
+    for strength in (0.0, 0.02):
+        outcome, scores, _covariates, _families = _two_scores(rng, people, 2, strength)
+        baseline, candidate = partial_r2s(outcome, scores, np.ones((people, 1)), families)
+        gains.append(candidate - baseline)
+        values = np.vstack([outcome, scores])
+        values = (values - values.mean(axis=1, keepdims=True)) / values.std(axis=1, keepdims=True)
+        correlation = values[1:] @ values[0] / people
+        influence = values[1:] * values[0] - correlation[:, None] / 2.0 * (values[1:] ** 2 + values[0] ** 2)
+        correlations.append(correlation)
+        sums.append(influence.reshape(2, people // 2, 2).sum(axis=2) / people * np.sqrt(people / 2 / (people / 2 - 1)))
+    signs = np.diag([-1.0, 1.0])
+    expected = np.empty((2, 2))
+    for first in range(2):
+        for second in range(2):
+            between = sums[first] @ sums[second].T
+            signed = signs @ between @ signs
+            expected[first, second] = 4.0 * correlations[first] @ signed @ correlations[second] + 2.0 * np.trace(signed @ between.T)
+    np.testing.assert_allclose(covariance(gains), expected, rtol=1e-9)
+    # A score against itself differs by nothing, with no error.
+    assert (gains[0] - gains[0]).standard_error == 0.0 and (gains[0] - gains[0]).z_score == 0.0
+
+
 @pytest.mark.parametrize("people, columns, strength", [(1000, 6, 0.0), (1000, 6, 0.004), (1000, 6, 0.1), (43, 21, 0.0), (43, 21, 0.2)])
 def test_the_intervals_of_a_partial_r2_and_of_a_ratio_hold_the_truth(people: int, columns: int, strength: float) -> None:
     """At 95 % of the time, 0 included, where the score predicts nothing; and the ratio of two equally good scores is 1."""
