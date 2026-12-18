@@ -32,6 +32,9 @@ _PEAK = 1_024.0
 """A column's peak in the units of its higher piece (``genotypes.cu``)."""
 _COARSELY, _FINELY, _BRIEFLY = 0, 1, 2
 """How a product's other factor is cut there: in two pieces of 11 bits, whole numbers or each value's own digits, or in one piece."""
+_STRIP = 128
+"""The records that are multiplied at once with themselves and those after them (``products_among``). An eighth of a piece leaves .56 of its square; a sixteenth would leave .53, for twice as
+many launches. No sum of whole numbers depends on it."""
 _OF_SQUARES, _OF_MEANS, _OF_COVARIATES = 0, 1, 2
 """The parts of a predictor's variance (``spread.cu``)."""
 
@@ -268,8 +271,9 @@ class CardGenotypes:
         return products, sums[0]
 
     def products_among(self, rows: slice, places: Any, borders: Sequence[int], apart: bool, roots: Any = None) -> Any:
-        """The products of the tile's open ``rows`` with each other [record][record], summed over this card's people at these ``places``, or over all, in float64. ``borders``: where each ``CHUNK``
-        begins and ends among them, whose sums are ``apart`` where they are no whole numbers. With ``roots`` [place], in float16, each person's values are multiplied by their own before."""
+        """The products of the tile's open ``rows`` with each other [record][record], for each record with itself and those after it, summed over this card's people at these ``places``, or over
+        all, in float64. ``borders``: where each ``CHUNK`` begins and ends among them, whose sums are ``apart`` where they are no whole numbers. With ``roots`` [place], in float16, each
+        person's values are multiplied by their own before."""
         records, values = rows.stop - rows.start, self.tile[rows]
         found = self.cupy.zeros((records, records))
         if places is not None and places.size:
@@ -280,9 +284,10 @@ class CardGenotypes:
             if roots is not None:
                 values[:, : places.size] *= roots
         for first, last in pairwise(borders if apart or roots is not None else (borders[0], borders[-1])):
-            if first < last:
-                self._product(values, records, records, True, first, last, values)
-                self._join(records, 1, records, found)
+            for start in range(0, records if first < last else 0, _STRIP):
+                strip, left = values[start : start + _STRIP], records - start
+                self._product(strip, len(strip), left, True, first, last, values[start:])
+                self._join(len(strip), 1, left, found[start:, start:])
         return found
 
     def begin(self, state: People) -> None:
