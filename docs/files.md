@@ -175,8 +175,7 @@ the table counts that part for them: 62% of a deletion's variance, 58% of an ins
 The row `all_structural` has the SVs outside of repeats, which give away 59%: if they hold 5% of the genetic variance (assumed) and are typed with an r2 of 0.9 (assumed), it shows 1.9%.
 Of what is booked on small variants, about 2.5% belongs to SVs, if all SVs, those in repeats included, hold 5% (assumed): about 1.0% to deletions, 0.6% to insertions and 0.8% to SVs in tandem repeats.
 With 10% in place of 5% (assumed) all of this is about twice as much. How well your SVs are typed, the fit doesn't know. These numbers are
-[calculated from public genomes](../benchmarks/results/sv_neighbours/README.md) for very many people, not measured in a fit. With today's learned prior the SVs' share comes out too low even where they are
-typed well ([the runs](../benchmarks/results/ranges_by_type/README.md)).
+[calculated from public genomes](../benchmarks/results/sv_neighbours/README.md) for very many people, not measured in a fit.
 
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved
 ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the variants' own variances added up to 70% of the truth for single letters,
