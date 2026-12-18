@@ -15,6 +15,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks import simulate
+from benchmarks.panel_cohort import SV_SCALE, SV_WEIGHT
 from benchmarks.prior_regions import SEED, codes_of
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.law_learning import FIRST, growing
@@ -62,6 +63,7 @@ def main() -> None:
     kind, frequency, people = records["kind"], records["frequency"], covariates.shape[0]
     common, apart = np.minimum(frequency, 1.0 - frequency) > COMMON, distances(kind.size)
     traits = {}
+    simulate.CAUSAL_WEIGHT, simulate.EFFECT_SCALE = SV_WEIGHT, SV_SCALE  # a panel's records are of three kinds more than simulated ones
     with DosageStore.open(given.store) as store:
         weak = value_of(store, *simulate.causal_effects(kind, records["in_exon"], frequency, WEAK, np.random.default_rng([SEED, 0])), people, OF_WEAK, alike=False)
         for index, (name, where) in enumerate({"away": apart > FAR, "within": apart < NEAR}.items(), start=1):

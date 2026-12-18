@@ -20,10 +20,9 @@ from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel, ScoringPlan, score_genetic
+from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT
 from sv_pgs.score_files import PublishedScore
 
-WEIGHT, ERROR = "published_weight", "published_error"
-"""The certificate's terms [models, scores] that a model with published scores has."""
 _AT_ONCE = 65_536
 """By hand: the records whose draws are moved at once. Nothing depends on it but the memory that this takes, half a megabyte for each draw."""
 
@@ -73,14 +72,13 @@ def parts_of(scores: Sequence[PublishedScore], store: DosageStore, people: I64Ar
 
 def with_published(scoring: Sequence[ScoringModel], parts: Sequence[PublishedPart], terms: Mapping[str, np.ndarray], folder: Path) -> tuple[tuple[ScoringModel, ...], Mapping[str, np.ndarray]]:
     """The models ``scoring``, whose last covariates are the ``parts``, with these in their effects (``folded``), and the certificate's ``terms`` with each weight and its error [models, parts], for
-    each standard deviation of the score. A weight counts as one more effect that the data determine: its prior is flat."""
+    each standard deviation of the score."""
     if not parts:
         return tuple(scoring), terms
     weight = np.stack([own.alpha[-len(parts):] for own in scoring])
     drawn = np.stack([np.square(own.covariate_draws[-len(parts):] - own.alpha[-len(parts):, None]).mean(axis=1) for own in scoring])
     error = np.sqrt(drawn + np.stack([np.square(own.covariate_spread[-len(parts):]).sum(axis=1) for own in scoring]))
-    determined = np.count_nonzero((weight != 0.0) | (error > 0.0), axis=1)  # none where the fit failed
-    return tuple(folded(own, parts, folder) for own in scoring), {**terms, "effective_effects": np.asarray(terms["effective_effects"]) + determined, WEIGHT: weight, ERROR: error}
+    return tuple(folded(own, parts, folder) for own in scoring), {**terms, PUBLISHED_WEIGHT: weight, PUBLISHED_ERROR: error}
 
 
 def folded(scoring: ScoringModel, parts: Sequence[PublishedPart], folder: Path) -> ScoringModel:

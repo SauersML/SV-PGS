@@ -81,10 +81,43 @@ def _side(rows: SharedRows) -> _Side:
     return _Side(rows.place, column, first, shared, shared + -(-held.size // WIDE))
 
 
+class _Room(NamedTuple):
+    """What a task needs for its sums, taken once: arrays that every run of every block of people took and gave back would have the threads wait for each other most of the time."""
+
+    codes: Any
+    """[rows of a block, ``RUN``]"""
+    held: Any
+    wide: Any
+    few: Any
+    """[rows of a block, ``WIDE``] all three: the sums of a run's rows, in 16 bits and what goes beyond, and those of a part's"""
+    many: Any
+    over: Any
+    there: Any
+    which: Any
+    """[rows of a block] all four"""
+    seat: Any
+    """[rows of a part's table], -1 everywhere between two parts"""
+    total: Any
+    having: Any
+    product: Any
+    """[``WIDE``, ``WIDE``]: that of two slices of the records held as their codes"""
+
+
 @compiled(nogil=True)
-def _write_runs(form, part, first, b, chosen, lines):
-    """The codes of a block's ``chosen`` people in the columns of the runs, by the runs' rules."""
-    own, start = np.zeros((_ROWS_OF_A_BLOCK, RUN), np.int8), b * form.people
+def _room():
+    rows = _ROWS_OF_A_BLOCK
+    return _Room(
+        np.empty((rows, RUN), np.int8), np.empty((rows, WIDE), np.int16), np.empty((rows, WIDE), np.int32), np.empty((rows, WIDE), np.int32), np.empty(rows, np.int64), np.empty(rows, np.bool_),
+        np.empty(rows, np.bool_), np.empty(rows, np.int64), np.full(PARTS * _COPIES**PART, -1), np.empty(WIDE, np.int32), np.empty(_COPIES, np.int64),
+        np.empty((WIDE, WIDE), np.float32),
+    )
+
+
+@compiled(nogil=True)
+def _write_runs(form, part, first, b, chosen, own, lines):
+    """The codes of a block's ``chosen`` people in the columns of the runs, by the runs' rules. ``own``: room for the codes of a run's rows."""
+    start = b * form.people
+    own[:] = 0
     for r in range(first.shape[0]):
         u, column = part.runs[r], 0
         here, near = form.rows[form.spot[u, b] : form.spot[u, b + 1]], form.near[u, start : start + form.people]
@@ -127,7 +160,9 @@ def _weigh(tile, shares, first, chosen, worth, into):
     on average over people to what they were, and with either sign alike. Single precision leaves less than a thousandth of a unit in a number below 2^14, and no line is nearer than half a 127th to where
     its rounding changes: so whole genotypes are exact."""
     if worth == FULL:
-        into[:] = tile[:, :WIDE]
+        for i in range(tile.shape[0]):  # numba copies a slice as such one by one
+            for k in range(WIDE):
+                into[i, k] = tile[i, k]
         return
     for i in range(tile.shape[0]):
         person = first + chosen[i]
@@ -141,10 +176,11 @@ def _weigh(tile, shares, first, chosen, worth, into):
 
 
 @compiled(nogil=True)
-def _add_people(near, chosen, tile, held, wide):
-    """The sum of the lines ``tile`` of the ``chosen`` people in each row, in ``held`` and, where a row has more of them than 16 bits hold, in ``wide`` as well. What comes back: which rows have any, and
-    which have so many."""
-    many, over, there = np.zeros(held.shape[0], np.int64), np.zeros(held.shape[0], np.bool_), np.zeros(held.shape[0], np.bool_)
+def _add_people(near, chosen, tile, rows, room):
+    """The sum of the lines ``tile`` of the ``chosen`` people in each of the first ``rows`` rows of the ``room``, in ``held`` and, where a row has more of them than 16 bits hold, in ``wide`` as well.
+    Afterwards ``there`` says which rows have any, and ``over`` which have so many."""
+    held, wide, many, over, there = room.held, room.wide, room.many, room.over, room.there
+    many[:rows], over[:rows], there[:rows] = 0, False, False
     for i in range(chosen.shape[0]):
         row = np.int64(near[chosen[i]])
         if not there[row]:
@@ -156,17 +192,15 @@ def _add_people(near, chosen, tile, held, wide):
             for k in range(WIDE):
                 wide[row, k] = np.int32(held[row, k]) + (wide[row, k] if over[row] else np.int32(0))
             held[row], many[row], over[row] = 0, 0, True
-    return there, over
 
 
 @compiled(nogil=True)
-def _add_run(form, part, r, b, chosen, tile, every, seat, held, wide, few, target):
-    """target[the run's own columns] += their codes, by the run's rule, times the lines of a block's ``chosen`` people in one slice (``tile``), whose sum is ``every``.
-    ``seat`` is -1 everywhere, before and after; ``held``, ``wide`` and ``few`` are room for the sums of the run's rows and of a part's."""
+def _add_run(form, part, r, b, chosen, tile, every, room, target):
+    """target[the run's own columns] += their codes, by the run's rule, times the lines of a block's ``chosen`` people in one slice (``tile``), whose sum is ``every``."""
     u, start, column = part.runs[r], b * form.people, 0
     here = form.rows[form.spot[u, b] : form.spot[u, b + 1]]
-    there, over = _add_people(form.near[u, start : start + form.people], chosen, tile, held[: here.shape[0]], wide)
-    which, total = np.empty(here.shape[0], np.int64), np.empty(WIDE, np.int32)
+    held, wide, few, over, there, which, seat, total, having = room.held, room.wide, room.few, room.over, room.there, room.which, room.seat, room.total, room.having
+    _add_people(form.near[u, start : start + form.people], chosen, tile, here.shape[0], room)
     for q in range(PARTS):
         slot, found = part.slot[r, q * PART : (q + 1) * PART], 0
         if slot.max() < 0:
@@ -187,7 +221,7 @@ def _add_run(form, part, r, b, chosen, tile, every, seat, held, wide, few, targe
         for j in range(PART):
             if slot[j] >= 0:
                 # Most rows have one number of copies, which all people count with first: only the others are left to add.
-                having = np.zeros(_COPIES, np.int64)
+                having[:] = 0
                 for t in range(found):
                     having[np.int64(form.table[form.few[u] + which[t], j]) // CODES_PER_DOSAGE + 1] += 1
                 most = np.int32(np.argmax(having) - 1)
@@ -232,9 +266,7 @@ def _cross(form, left_part, left, right_part, right, same, shares, worth, parts,
     wholes = np.zeros((tasks, slices, WIDE), np.int32)
     for task in numba.prange(tasks):
         own, lines, whole, weighed = parts[task], np.zeros((slices, form.people, WIDE + RUN), np.int8), wholes[task], np.empty((form.people, WIDE), np.int8)
-        every, ruled, wide = np.empty(WIDE, np.int32), 0, np.empty((_ROWS_OF_A_BLOCK, WIDE), np.int32)
-        held, few = np.empty((_ROWS_OF_A_BLOCK, WIDE), np.int16), np.empty((_ROWS_OF_A_BLOCK, WIDE), np.int32)
-        seat, single = np.full(PARTS * _COPIES**PART, -1), np.zeros((held_left, form.people, WIDE), np.float32)
+        every, ruled, room, single = np.empty(WIDE, np.int32), 0, _room(), np.zeros((held_left, form.people, WIDE), np.float32)
         beside = lines if same else np.zeros((left.slices if held_left > 0 else 0, form.people, WIDE + RUN), np.int8)
         heavy, line_of, places = np.zeros((form.people, WIDE), np.float32), np.empty(form.people, np.int64), np.empty(form.people, np.int64)
         rule = np.zeros((slices, WIDE + RUN), np.int8)
@@ -258,7 +290,7 @@ def _cross(form, left_part, left, right_part, right, same, shares, worth, parts,
             for s in range(ruled):
                 for i in range(people):
                     lines[s, i] = rule[s]
-            _write_runs(form, right_part, right.first, b, chosen, lines)
+            _write_runs(form, right_part, right.first, b, chosen, room.codes, lines)
             _write_lists(form, right_part, right.column, b, chosen, line_of, lines)
             if held_left > 0 and not same:
                 _write_lists(form, left_part, left.column, b, chosen, line_of, beside)
@@ -277,7 +309,7 @@ def _cross(form, left_part, left, right_part, right, same, shares, worth, parts,
                 last = s if same else left.slices - 1
                 for r in range(left.first.shape[0]):
                     if left.first[r] // WIDE <= last:
-                        _add_run(form, left_part, r, b, chosen, tile, every, seat, held, wide, few, own[s, left.first[r] :])
+                        _add_run(form, left_part, r, b, chosen, tile, every, room, own[s, left.first[r] :])
                 _add_lists(form, left_part, left.column, last, b, line_of, tile, own[s])
                 if last < left.shared or held_left == 0:
                     continue
@@ -286,7 +318,7 @@ def _cross(form, left_part, left, right_part, right, same, shares, worth, parts,
                         heavy[i, k] = np.float32(tile[i, k])
                 for t in range(last - left.shared + 1):
                     # Below 2^24, up to which single precision holds every whole number.
-                    product = np.dot(single[t, :people].T, heavy[:people])
+                    product = np.dot(single[t, :people].T, heavy[:people], room.product)
                     for j in range(WIDE):
                         for k in range(WIDE):
                             own[s, (left.shared + t) * WIDE + j, k] += np.int32(product[j, k])
@@ -307,20 +339,24 @@ def _cross(form, left_part, left, right_part, right, same, shares, worth, parts,
     for variant in range(count):
         column_of[right.column[variant]] = variant
     # The tasks' parts are far larger than a cache, so they are read as they lie: a row of a slice at a time.
-    for spot in numba.prange(WIDE * (slices * (slices + 1) // 2 if same else slices * left.slices)):
-        s, row = 0, np.int64(spot)
-        while row >= (s + 1 if same else left.slices) * WIDE:
-            s, row = s + 1, row - (s + 1 if same else left.slices) * WIDE
-        one, added = row_of[row], np.zeros(WIDE, np.int64)
-        if one >= 0:
-            for task in range(tasks):
-                for k in range(WIDE):
-                    added[k] += np.int64(parts[task, s, row, k])
-            for k in range(max(row - s * WIDE, 0) if same else 0, WIDE):
-                other = column_of[s * WIDE + k]
-                if other >= 0:
-                    low, high = min(one, other), max(one, other)
-                    found[high * (high + 1) // 2 + low if same else one * count + other] = added[k]
+    spots = WIDE * (slices * (slices + 1) // 2 if same else slices * left.slices)
+    for task in numba.prange(tasks):
+        added = np.empty(WIDE, np.int64)
+        for spot in range(spots * np.int64(task) // tasks, spots * (np.int64(task) + 1) // tasks):
+            s, row = 0, np.int64(spot)
+            while row >= (s + 1 if same else left.slices) * WIDE:
+                s, row = s + 1, row - (s + 1 if same else left.slices) * WIDE
+            one = row_of[row]
+            added[:] = 0
+            if one >= 0:
+                for other_task in range(tasks):
+                    for k in range(WIDE):
+                        added[k] += np.int64(parts[other_task, s, row, k])
+                for k in range(max(row - s * WIDE, 0) if same else 0, WIDE):
+                    other = column_of[s * WIDE + k]
+                    if other >= 0:
+                        low, high = min(one, other), max(one, other)
+                        found[high * (high + 1) // 2 + low if same else one * count + other] = added[k]
 
 
 class Crosses(NamedTuple):

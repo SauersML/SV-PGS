@@ -675,10 +675,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
     args.runs = names
     if args.exclude:
-        with open(args.exclude, encoding="utf-8") as handle:
-            rows = [line.rstrip("\n").split("\t") for line in handle if line.strip()]
-        column = rows[0].index("research_id") if "research_id" in rows[0] else None
-        ids = {row[column] for row in rows[1:]} if column is not None else {row[0] for row in rows}
+        from all_of_us.across_traits import listed_people
+
+        ids = listed_people(args.exclude)
         for index, run in enumerate(runs):
             runs[index], lost = excluded(run, ids, keep=args.only)
             print(f"{args.runs[index]}: {shown(lost)} held-out people {'outside' if args.only else 'in'} {args.exclude} "

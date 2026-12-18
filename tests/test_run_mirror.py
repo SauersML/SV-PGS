@@ -843,6 +843,21 @@ def test_fits_that_are_saved_during_every_push_each_have_their_newest_save_on_th
     assert _tree(_under_way(tmp_path / "again", 2)) == _tree(fits[2])
 
 
+def test_a_machine_that_ends_in_seconds_sends_what_its_fit_has_saved_and_nothing_that_could_keep_it_waiting(tmp_path: Path) -> None:
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    _write(run / "fit" / KEY_FILE, "fitkey")
+    _unit(run, STAGE0)
+    _unit(run, MODEL)
+    _saved(_under_way(run, 0), 1)
+    push(run, DirectoryRemote(mirror), ending=True)
+    sent = {path.relative_to(mirror).as_posix() for path in mirror.rglob("*") if path.is_file()}
+    own = _under_way(run, 0).relative_to(run).as_posix()
+    assert {f"restart/{MODEL}/{RECORD}", f"{own}/course1/{RECORD}", f"{own}/held1/{RECORD}"} <= sent
+    assert not [name for name in sent if not name.startswith((f"restart/{MODEL}/", f"{own}/"))]
+    push(run, DirectoryRemote(mirror))
+    assert (mirror / "restart" / STAGE0 / RECORD).is_file() and (mirror / "fit" / KEY_FILE).is_file()
+
+
 @pytest.mark.parametrize("refused", [f"restart/{MODEL}/", "fit/models/"])
 def test_a_released_unit_stays_on_the_mirror_while_anything_else_is_not_pushed(tmp_path: Path, refused: str) -> None:
     """A group's Stage 0 is released once its models are kept, and an arm's models once each trait's is saved in the fit step: while

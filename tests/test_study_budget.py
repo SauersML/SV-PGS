@@ -410,24 +410,28 @@ def _task_run(script: str, ops: Path, run: Path, edit: bool = False, **environme
 
 @pytest.mark.skipif(shutil.which("flock") is None or shutil.which("pkill") is None, reason="run_step.sh runs on Linux")
 def test_the_notice_before_a_machine_goes_saves_and_sends_what_it_can(tmp_path):
-    """The driver works when the machine's end is announced: it is asked for a save, which is sent, and the task ends in time with the status that
-    Batch starts it again for."""
+    """The driver works and a push hangs when the machine's end is announced: the driver is asked for a save, which is sent all the same, and the task
+    ends in time with the status that Batch starts it again for. A push may go before the save, with what is there."""
     environment = _fake_cloud(tmp_path)
     environment.update(THROUGH="report")
     script = _submitted(environment, FIT_ARMS="with_sv", BUDGET_SLOT="train-2")[1]
     ops, run = tmp_path / "noticed/ops", tmp_path / "noticed/run"
     _staged(tmp_path / "noticed", ops, _UV_DRIVING)
+    for line, quick in (("NOTICE_SECONDS=25\n", "NOTICE_SECONDS=4\n"), ("PUSH_EVERY=60\n", "PUSH_EVERY=1\n")):
+        assert line in script
+        script = script.replace(line, quick)
     began = time.monotonic()
-    ran, markers = _task_run(script.replace("NOTICE_SECONDS=25", "NOTICE_SECONDS=4"), ops, run, DRIVES="0", NOTICE="1")
-    calls = [call.split()[0] for call in (run / "all-of-us-calls").read_text().splitlines()]
+    ran, markers = _task_run(script, ops, run, DRIVES="0", NOTICE="1")
+    calls = (run / "all-of-us-calls").read_text().splitlines()
     assert ran.returncode == 75 and "terminated" in markers and not any(marker.startswith("exit-") for marker in markers)
-    assert calls[:2] == ["workspace-run", "saved"] and "push" in calls[2:] and time.monotonic() - began < 60
+    assert [call.split()[0] for call in calls[:2]] == ["workspace-run", "push"] and time.monotonic() - began < 60, calls
+    assert any(call.startswith("push ") and call.endswith(" --ending") for call in calls[calls.index("saved") + 1 :]), calls
 
 
 _UV_DRIVING = """#!/bin/bash
 # uv sync, as far as run_step.sh sees it: the venv with its interpreter and an all-of-us that logs its calls. Its drivers end with
-# the statuses that DRIVES lists, one after another, and its first PUSH_FAILS pushes fail. With NOTICE its driver works on until it is asked for
-# a save, after it has told the task that its machine goes. Where EDIT_TASK names the task script,
+# the statuses that DRIVES lists, one after another, and its first PUSH_FAILS pushes fail. With NOTICE its first push hangs, and its driver
+# then tells the task that its machine goes, works on, and saves when it is asked for it. Where EDIT_TASK names the task script,
 # its driver rewrites it in place, a line longer near its top, as a patch of a running job's script in the bucket would.
 mkdir -p "$UV_PROJECT_ENVIRONMENT/bin"
 ln -sfn "PYTHON" "$UV_PROJECT_ENVIRONMENT/bin/python"
@@ -436,9 +440,11 @@ cat > "$UV_PROJECT_ENVIRONMENT/bin/all-of-us" <<'STUB'
 run="$(dirname "$0")/../.."
 echo "$*" >> "$run/all-of-us-calls"
 count=$(grep -c "^$1 " "$run/all-of-us-calls")
+if [ "$1" = push ] && [ -n "${NOTICE:-}" ] && [ "$count" = 1 ]; then exec sleep 100; fi
 if [ "$1" = push ]; then [ "$count" -gt "${PUSH_FAILS:-0}" ]; exit; fi
 if [ -n "${NOTICE:-}" ]; then
   trap 'echo saved >> "$run/all-of-us-calls"' USR2
+  until grep -q "^push " "$run/all-of-us-calls"; do sleep 0.1; done
   kill -TERM "$PPID"
   for _ in $(seq 1 100); do sleep 0.1; done
 fi

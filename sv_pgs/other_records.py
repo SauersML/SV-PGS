@@ -46,7 +46,7 @@ ABSENT, SAME, TURNED, OTHER_STRAND, OTHER_STRAND_TURNED = range(5)
 SNV, MIRRORED, INDEL, LONG, SYMBOLIC, COPY_NUMBER = range(6)
 """An SNV; one whose alleles are each other's complement; other alleles with a sequence, whose lengths differ by less than an SV's, or by as much; those without a sequence; and how many
 copies of a piece somebody has."""
-_COMPLEMENT = str.maketrans("ACGT", "TGCA")
+COMPLEMENT = str.maketrans("ACGT", "TGCA")
 _AT_ONCE = 65_536
 """Records whose draws are summed at once."""
 
@@ -140,7 +140,7 @@ def _find(own: list[Allele], other: list[Allele]) -> tuple[I64Array, NDArray, ND
             kind[number] = COPY_NUMBER if facts.codes else SYMBOLIC
         elif len(ref) == len(alt) == 1:
             met[number] = position in changed
-            strand, strand_alt = ref.translate(_COMPLEMENT), alt.translate(_COMPLEMENT)
+            strand, strand_alt = ref.translate(COMPLEMENT), alt.translate(COMPLEMENT)
             kind[number] = MIRRORED if strand == alt else SNV
             if strand != alt:
                 ways += [(OTHER_STRAND, strand, strand_alt), (OTHER_STRAND_TURNED, strand_alt, strand)]
@@ -160,10 +160,47 @@ def _find(own: list[Allele], other: list[Allele]) -> tuple[I64Array, NDArray, ND
     return row, how, kind, both, met, each
 
 
-def matched(records: Iterable[tuple[str, list[Allele]]], others: Iterator[tuple[str, list[Allele]]]) -> tuple[Found, bool]:
-    """The ``records`` among the ``others``, both a chromosome after the other in ascending order, and whether the two can be on the same genome build: where they aren't, most SNVs of the one meet
-    other alleles in the other."""
-    start, alleles, there, parts = 0, list[Allele](), 0, []
+class Ways(NamedTuple):
+    """How each of some records is there among others: its ``row`` there, -1 for none, ``how``, its ``kind``, whether the records also have it turned round, whether it is an SNV where the others have
+    one, and ``Found.each``."""
+
+    row: I64Array
+    how: NDArray
+    kind: NDArray
+    both: BoolArray
+    met: BoolArray
+    each: F64Array
+
+    @property
+    def turned(self) -> BoolArray:
+        return np.isin(self.how, (TURNED, OTHER_STRAND_TURNED))
+
+    @property
+    def in_order(self) -> bool:
+        """Whether no SNV that would show it is turned round."""
+        return not self.turned[self.kind == SNV].any()
+
+    @property
+    def other_strand(self) -> float:
+        """The share that names the other strand of the SNVs that are there and would show it."""
+        shown = self.how[(self.kind == SNV) & (self.row >= 0)]
+        return float(np.isin(shown, (OTHER_STRAND, OTHER_STRAND_TURNED)).mean()) if shown.size else 0.0
+
+    @property
+    def one_build(self) -> bool:
+        """Whether both can be on the same genome build: where they aren't, most SNVs of the one meet other alleles in the other."""
+        return bool((self.row >= 0).any() and 2 * np.count_nonzero(self.met & (self.row >= 0)) >= np.count_nonzero(self.met))
+
+    def found(self) -> Found:
+        turned = self.turned
+        uncertain = (self.row >= 0) & (((self.kind == MIRRORED) & (self.other_strand > 0.0)) | (np.isin(self.kind, (MIRRORED, INDEL, LONG)) & (turned if self.in_order else self.both)))
+        return Found(np.where(uncertain, -1, self.row), turned & ~uncertain, self.kind, uncertain, self.each)
+
+
+def ways(records: Iterable[tuple[str, list[Allele]]], others: Iterator[tuple[str, list[Allele]]]) -> Ways:
+    """How the ``records`` are among the ``others``, both a chromosome after the other in ascending order."""
+    start, alleles, there = 0, list[Allele](), 0
+    parts = [_find([], [])]
     for chromosome, own in records:
         while there < _number(chromosome):
             start += len(alleles)
@@ -171,24 +208,15 @@ def matched(records: Iterable[tuple[str, list[Allele]]], others: Iterator[tuple[
             there = _number(name)
         row, *rest = _find(own, alleles if there == _number(chromosome) else [])
         parts.append((np.where(row >= 0, row + start, -1), *rest))
-    if not parts:
-        nothing = np.zeros(0, dtype=np.int64)
-        return Found(nothing, nothing.astype(bool), nothing.astype(np.int8), nothing.astype(bool), nothing.astype(np.float64)), False
-    row, how, kind, both, met, each = (np.concatenate(part) for part in zip(*parts, strict=True))
-    turned = np.isin(how, (TURNED, OTHER_STRAND_TURNED))
-    strands = bool(np.isin(how[kind == SNV], (OTHER_STRAND, OTHER_STRAND_TURNED)).any())
-    in_order = not turned[kind == SNV].any()
-    uncertain = (row >= 0) & (((kind == MIRRORED) & strands) | (np.isin(kind, (MIRRORED, INDEL, LONG)) & (turned if in_order else both)))
-    return Found(np.where(uncertain, -1, row), turned & ~uncertain, kind, uncertain, each), bool((row >= 0).any() and 2 * np.count_nonzero(met & (row >= 0)) >= np.count_nonzero(met))
+    return Ways(*(np.concatenate(part) for part in zip(*parts, strict=True)))
 
 
 def find(sites: Path, other: Path) -> Found:
     """The records of the store with these ``sites`` in the one with the ``other``."""
-    found, same_build = matched(chromosomes(sites), chromosomes(other))
-    if not same_build:
-        there = np.count_nonzero((found.row >= 0) | found.uncertain)
-        raise InputError(f"{other.parent} has {there:,} of the model's {found.row.size:,} records. Records are found by chromosome, position and alleles: are both on the same genome build?")
-    return found
+    there = ways(chromosomes(sites), chromosomes(other))
+    if not there.one_build:
+        raise InputError(f"{other.parent} has {np.count_nonzero(there.row >= 0):,} of the model's {there.row.size:,} records. Records are found by chromosome, position and alleles: are both on the same genome build?")
+    return there.found()
 
 
 def _unlisted(found: Found, frequency: F64Array, nobody: BoolArray, people: int) -> F64Array:

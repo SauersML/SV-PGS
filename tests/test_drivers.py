@@ -49,7 +49,7 @@ def test_one_knob_moves_and_the_rest_of_the_study_stays(haplotypes):
 def test_a_study_can_have_more_people_than_the_knob_goes_to(haplotypes):
     people = int(drivers.KNOBS["people"][1]) + 1_000
     study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": people, "cases": 0.01, "traits": 1}, 7)
-    assert study.training == people and study.codes.shape == (500, people + drivers.TEST) and study.risk.shape == (drivers.TEST, 1)
+    assert study.training == people and study.codes.shape == (500, people + drivers.TEST) and study.risk.shape == (people + drivers.TEST, 1)
     assert study.traits.sum() == pytest.approx(0.01 * (people + drivers.TEST), abs=1)
 
 

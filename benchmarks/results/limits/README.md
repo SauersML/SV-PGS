@@ -125,6 +125,39 @@ A million records on a newer card, the limit alone:
 | A read | 32 | 6.3 | 0.25 | 226 | instructions | 0.19 |  |  |  |  | to be measured |
 <!-- /measured 1000000 a100 -->
 
+## Which steps leave processors idle, a million records
+
+A fit of a measured trait of 100,000 people with a million records keeps 7.8 of its 16 processors busy (2d45d552 on an EPYC 9534). With all 16 at work the same work would take about 235 seconds instead of 481,
+by calculation. Other programs on the machine don't take the processors: while it learned and sampled, the fit's threads waited 0.3 seconds in all for one. They make each processor slower. The same fit, with the same scores to the last digit, took
+
+- **481 seconds** at a load of 43 to 76 on the machine's 128 cores, and
+- **593 seconds** at a load of 82 to 97.
+
+So a time counts only with the processor and the load beside it, and a gain only from two versions in turns on one machine.
+
+| Step | Seconds | Processors busy, of 16 | Instructions, billions | Instructions a cycle |
+|---|---|---|---|---|
+| Reading and packing the genotypes | 39.2 | 8.3 | 2402 | 2.06 |
+| Digest of the store | 11.8 | 1.1 | 37 | 1.15 |
+| Sums with covariates and trait, and the screening before the fit | 14.3 | 8.5 | 565 | 1.73 |
+| Learning: draws | 27.8 | 7.7 | 1865 | 2.36 |
+| Learning: way back X'r | 11.0 | 13.7 | 820 | 2.15 |
+| Learning: forward X d | 4.0 | 11.0 | 484 | 3.36 |
+| Learning: residuals | 4.7 | 10.5 | 579 | 3.39 |
+| Learning: tables of the records' products | 20.6 | 13.3 | 1802 | 1.82 |
+| Learning: correlations with the steps | 2.2 | 5.9 | 113 | 2.57 |
+| Learning: between the loops | 27.3 | 1.0 |  |  |
+| Sampling: draws | 148.7 | 10.4 | 13361 | 2.34 |
+| Sampling: way back X'r | 24.6 | 14.0 | 1270 | 1.46 |
+| Sampling: forward X d | 17.4 | 12.3 | 2024 | 2.75 |
+| Sampling: residuals | 24.7 | 8.8 | 1268 | 1.64 |
+| Sampling: correlations with the steps | 4.0 | 5.7 | 232 | 3.05 |
+| Sampling: between the loops | 51.3 | 1.0 |  |  |
+
+Processors busy are the processor seconds of the fit during a step over the step's seconds. The draws of a chain have one thread, and a fit leaves one processor free, so 8 chains can't keep more than 8 busy.
+Between the loops one thread works alone. About 13 seconds of measuring lie there too and are left out. Instructions are those outside the system, counted by the processor in one call of a loop out of eight.
+It is one fit of one trait, and the numbers are in `busy.tsv`.
+
 ## Making it again
 
 `parts.tsv` holds what was counted and measured, `machines.tsv` the speeds. `limits.tsv` and the tables above come from

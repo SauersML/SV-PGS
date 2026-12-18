@@ -1,20 +1,17 @@
-"""The cells of the held-out people that a table reads, the other methods' scores beside the arms', and the traits combined."""
+"""The cells of the held-out people that a table reads, and the other methods' scores beside the arms'."""
 
 from __future__ import annotations
 
 from dataclasses import dataclass
 import logging
-import math
 from pathlib import Path
-from typing import Any, Mapping, Sequence
+from typing import Mapping, Sequence
 
 import numpy as np
-from scipy import stats
 
 from all_of_us import held_out_comparison
 from all_of_us.config import ARMS
-from all_of_us.held_out_comparison import Measured, covariance, relative_gain, weighted_sum, with_interval
-from all_of_us.output_tables import ACROSS_TRAITS, ALL_TRAITS, HETEROGENEITY, Rows, TRAIT_COVARIANCE, cases_text, number_text
+from all_of_us.output_tables import cases_text
 from all_of_us.people import Cohort
 from all_of_us.small_counts import reportable_count, reportable_partition
 from all_of_us.run import Run
@@ -150,102 +147,6 @@ def stacked_scores(
                 )
             stacked[f"{baseline}+{part}"] = result
     return stacked
-
-
-@dataclass(frozen=True, slots=True)
-class Tested:
-    """Two methods' partial r^2 of one trait on the same people, in one report cell, each as a sum over traits takes it (``summand``), and the trait's
-    ``weight`` in the relative gain of the sums: its people over its ``liability_scale``, which is the precision that its number of people and its share of
-    cases give a gain, whatever the gain is. ``converged`` is whether every fit of both arms did."""
-
-    pair: tuple[str, str]
-    cell: tuple[str, str]
-    trait: str
-    converged: bool
-    weight: float
-    candidate: Measured
-    baseline: Measured
-
-    @property
-    def gain(self) -> Measured:
-        return self.candidate - self.baseline
-
-
-def _leaders(shares: Mapping[str, float]) -> str:
-    """The fewest traits that have more than half of the summed r^2, in words."""
-    names, held = [], 0.0
-    for name, share in sorted(shares.items(), key=lambda item: -item[1]):
-        names.append(f"{name} ({share:.0%})")
-        held += share
-        if held > 0.5:
-            break
-    return f"{', '.join(names)} of {len(shares)} traits: more than half of the baseline's weighted sum, and so of the relative gain"
-
-
-def _across_row(tested: Tested, relative: tuple[float, float, float], share: float, *notes: str) -> tuple[Any, ...]:
-    gain = tested.gain
-    return ACROSS_TRAITS.row(
-        *tested.pair, *tested.cell, tested.trait, *relative, *with_interval(gain.estimate, gain.standard_error),
-        gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score)), tested.baseline.estimate, share, notes=notes,
-    )
-
-
-def across_traits(tested: Sequence[Tested]) -> dict[str, Rows]:
-    """The rows of ACROSS_TRAITS, TRAIT_COVARIANCE and HETEROGENEITY by file name. Every error is the sum of what each family adds to it
-    (``Measured``), so the correlation of two traits on the same people is in it, and that of two groups with relatives in both.
-
-    The number for all traits is the relative gain of the weighted sums, and beside it stands the plain mean of the traits' gains. The weights
-    (``Tested``) never read a result. Unweighted, the rarest diseases have the largest errors by far on the scale of the liability and drown what
-    the others gain. And weighted by the errors that were found (a fixed effect), a trait that nothing predicts, or whose two scores are nearly
-    the same, has the smallest error, so that such traits take nearly all of the weight.
-
-    A trait with a fit that didn't converge isn't counted (benchmarks/bench_real/SV_GAIN_PRESPEC.txt, amendment 8), since its gain measures where
-    the optimizer stopped. It keeps its own row."""
-    tables: dict[str, Rows] = {table.name: [] for table in (ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY)}
-    by_comparison: dict[tuple[tuple[str, str], tuple[str, str]], list[Tested]] = {}
-    for one in tested:
-        by_comparison.setdefault((one.pair, one.cell), []).append(one)
-    everything = list(tested)
-    for (pair, cell), traits in by_comparison.items():
-        if len(traits) < 2:
-            continue
-        counted = [one for one in traits if one.converged]
-        said, shares = f"{len(counted)} of {len(traits)} traits", {}
-        if counted:
-            candidates, baselines = [one.candidate for one in counted], [one.baseline for one in counted]
-            whole = sum(one.weight for one in counted)
-            weights, equal = [one.weight / whole for one in counted], [1.0 / len(counted)] * len(counted)
-            mean = Tested(pair, cell, ALL_TRAITS, True, whole, weighted_sum(candidates, equal), weighted_sum(baselines, equal))
-            everything.append(mean)
-            summed = weighted_sum(baselines, weights)
-            relative = relative_gain(weighted_sum(candidates, weights), summed)
-            # Shares of a sum that may be 0 say nothing.
-            if np.isfinite(relative[0]):
-                shares = {one.trait: weight * one.baseline.estimate / summed.estimate for one, weight in zip(counted, weights)}
-            tables[ACROSS_TRAITS.name].append(_across_row(mean, relative, 1.0, said, _leaders(shares) if shares else ""))
-        else:
-            tables[ACROSS_TRAITS.name].append(ACROSS_TRAITS.row(*pair, *cell, ALL_TRAITS, notes=(said, "")))
-        tables[ACROSS_TRAITS.name] += [
-            _across_row(one, relative_gain(one.candidate, one.baseline), shares.get(one.trait, math.nan), "yes" if one.converged else "no", "")
-            for one in traits
-        ]
-        between = covariance([one.gain for one in traits])
-        tables[TRAIT_COVARIANCE.name] += [
-            TRAIT_COVARIANCE.row(*pair, *cell, traits[first].trait, traits[second].trait, between[first, second])
-            for first in range(len(traits)) for second in range(first, len(traits))
-        ]
-    # A grouping's levels against each other, for each trait and for the traits' mean gain; the cell "all" has one level.
-    by_level: dict[tuple[str, ...], dict[str, Measured]] = {}
-    for one in everything:
-        by_level.setdefault((one.trait, *one.pair, one.cell[0]), {})[one.cell[1]] = one.gain
-    for key, gains in by_level.items():
-        if len(gains) > 1:
-            estimates = [gain.estimate for gain in gains.values()]
-            found = held_out_comparison.meta_analysis(np.array(estimates), covariance(list(gains.values())))
-            tables[HETEROGENEITY.name].append(HETEROGENEITY.row(
-                *key, ";".join(gains), ";".join(map(number_text, estimates)), found.heterogeneity_q, len(gains) - 1, found.heterogeneity_p,
-            ))
-    return tables
 
 
 def _training_digest(cohort: Cohort, model: int) -> str:

@@ -88,6 +88,16 @@ def test_a_table_that_cannot_be_used_is_refused_with_what_is_wrong(tmp_path: Pat
     assert said in str(refused.value)
 
 
+def test_people_of_the_same_group_are_equal_where_the_covariates_are_measured_alone() -> None:
+    """Beside a group of two the AUC is a half and half of how much more often the cases are in the group with the larger chance, to the last digit, whatever the score is."""
+    rng = np.random.default_rng(3)
+    for _trait in range(20):
+        group, score, ill = rng.integers(0, 2, 2_000).astype(float), rng.normal(0.0, 0.5, 2_000), np.zeros(2_000)
+        ill[rng.choice(2_000, 20, replace=False)] = 1.0
+        rows = {row[4]: row for row in accuracy("y", TraitType.BINARY, ill, score, -2.3 + 0.7 * group, 1)}
+        assert rows["covariates"][6] == pytest.approx(0.5 + 0.5 * (group[ill == 1.0].mean() - group[ill == 0.0].mean()), abs=1e-12)
+
+
 def test_the_accuracy_s_ranges_hold_the_truth_as_often_as_they_say() -> None:
     """A score that explains a quarter of what the covariates leave, and an AUC of the same score, in 2,000 samples of 300 people."""
     rng, held = np.random.default_rng(1), np.zeros(2)
@@ -95,9 +105,9 @@ def test_the_accuracy_s_ranges_hold_the_truth_as_often_as_they_say() -> None:
     shift = 0.9538725524
     for _sample in range(2_000):
         score, noise, age = rng.normal(size=(3, 300))
-        measured = {row[4]: row for row in accuracy("x", TraitType.QUANTITATIVE, 0.5 * score + age + np.sqrt(0.75) * noise, 0.5 * score, 0.5 * score + age, 1)}
+        measured = {row[4]: row for row in accuracy("x", TraitType.QUANTITATIVE, 0.5 * score + age + np.sqrt(0.75) * noise, 0.5 * score, age, 1)}
         held[0] += measured["score"][7] <= 0.25 <= measured["score"][8]
         ill = np.arange(300) < 90
-        case, = accuracy("y", TraitType.BINARY, ill.astype(float), score + shift * ill, score + shift * ill, 1)
+        case, = accuracy("y", TraitType.BINARY, ill.astype(float), score + shift * ill, np.zeros(300), 1)
         held[1] += case[7] <= truth <= case[8]
     assert np.all(np.abs(held / 2_000 - 0.95) < 0.02)

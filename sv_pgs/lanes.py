@@ -60,6 +60,66 @@ def every(_context, number):
     return signature(EIGHT, types.float32), code
 
 
+def _moved(builder: Any, values: Any, places: list[int]) -> Any:
+    """``values`` in the order of ``places``, 0 where one is ``LANES``."""
+    return builder.shuffle_vector(values, constant(NUMBERS, 0.0), ir.Constant(WORDS, places))
+
+
+@intrinsic
+def total(_context, a):
+    """The sum of the eight: of neighbours, which are 1 place apart, of pairs, 2 apart, and of both halves, 4 apart."""
+
+    def code(_context, builder, _kinds, values):
+        found = values[0]
+        for apart in (1, 2, 4):
+            found = builder.fadd(found, _moved(builder, found, [place ^ apart for place in range(LANES)]))
+        return builder.extract_element(found, constant(BITS, 0))
+
+    return signature(types.float32, EIGHT), code
+
+
+@intrinsic
+def upwards(_context, a):
+    """In each lane the sum of the numbers up to it: each takes what stands 1 place before it, then 2 and then 4, twice as many numbers each time."""
+
+    def code(_context, builder, _kinds, values):
+        found = values[0]
+        for apart in (1, 2, 4):
+            found = builder.fadd(found, _moved(builder, found, [place - apart if place >= apart else LANES for place in range(LANES)]))
+        return found
+
+    return signature(EIGHT, EIGHT), code
+
+
+@intrinsic
+def last(_context, a):
+    """The number in the last lane."""
+
+    def code(_context, builder, _kinds, values):
+        return builder.extract_element(values[0], constant(BITS, LANES - 1))
+
+    return signature(types.float32, EIGHT), code
+
+
+@intrinsic
+def reached(_context, own, sums, target):
+    """The first lane whose number in ``sums``, those of its ``own`` numbers and the ones before (``upwards``), is above the ``target``, else the last that counts. A lane whose own rounding hides in the sum of all
+    doesn't count: it has no share, though rounding may lift the sum there."""
+
+    def code(_context, builder, _kinds, values):
+        own, sums, target = values
+        whole, bits = _moved(builder, sums, [LANES - 1] * LANES), ir.IntType(LANES)
+        counts = builder.fcmp_ordered(">", builder.fadd(whole, own), whole)
+        above = builder.and_(builder.fcmp_ordered(">", sums, target), counts)
+        above, counts = (builder.zext(builder.bitcast(lanes, bits), BITS) for lanes in (above, counts))
+        # The first by the zeros below it, the last by those above it in 32 bits. A lane is there also where none counts.
+        first = builder.cttz(builder.or_(above, constant(BITS, 1 << LANES)), ir.Constant(ir.IntType(1), 0))
+        highest = builder.sub(constant(BITS, BITS.width - 1), builder.ctlz(builder.or_(counts, constant(BITS, 1)), ir.Constant(ir.IntType(1), 0)))
+        return builder.zext(builder.select(builder.icmp_unsigned("==", above, constant(BITS, 0)), highest, first), ir.IntType(types.intp.bitwidth))
+
+    return signature(types.intp, EIGHT, EIGHT, EIGHT), code
+
+
 def _of_two(build: Callable[[Any, Any, Any], Any]) -> Any:
     @intrinsic
     def lanes(_context, a, b):
@@ -157,13 +217,13 @@ def largest(_context, a):
 
 
 def _place(context: Any, builder: Any, kind: Any, array: Any, at: Any, of: Any = NUMBERS) -> Any:
-    place = cgutils.get_item_pointer(context, builder, kind, arrayobj.make_array(kind)(context, builder, array), [at])
-    return builder.bitcast(place, of.as_pointer())
+    """Where eight numbers begin in an array without gaps, ``at`` counted over all its axes."""
+    return builder.bitcast(builder.gep(arrayobj.make_array(kind)(context, builder, array).data, [at]), of.as_pointer())
 
 
 @intrinsic
 def read(_context, array, at):
-    """array[at : at + 8], of a row of single precision."""
+    """array[at : at + 8] of single precision. In an array of several axes, which has to be without gaps, ``at`` counts over all of them."""
 
     def code(context, builder, kinds, values):
         return builder.load(_place(context, builder, kinds.args[0], *values), align=np.dtype(np.float32).itemsize)
@@ -172,8 +232,34 @@ def read(_context, array, at):
 
 
 @intrinsic
+def read_whole(_context, array, at):
+    """``read`` for whole numbers of 16 bits."""
+
+    def code(context, builder, kinds, values):
+        halves = ir.VectorType(ir.IntType(np.iinfo(np.int16).bits), LANES)
+        found = builder.load(_place(context, builder, kinds.args[0], *values, halves), align=np.dtype(np.int16).itemsize)
+        return builder.sitofp(builder.sext(found, WORDS), NUMBERS)
+
+    return signature(EIGHT, array, types.int64), code
+
+
+@intrinsic
+def ahead(_context, array, at):
+    """Tells the processor that the number ``at`` of an array (``read``) is needed soon. It may lie behind the end."""
+
+    def code(context, builder, kinds, values):
+        byte = ir.IntType(8)  # its 8 bits
+        fetch = cgutils.get_or_insert_function(builder.module, ir.FunctionType(ir.VoidType(), [byte.as_pointer(), BITS, BITS, BITS]), "llvm.prefetch.p0")
+        # To read, into the nearest cache, a line of data (LLVM's language reference).
+        builder.call(fetch, [_place(context, builder, kinds.args[0], *values, byte), *(constant(BITS, number) for number in (0, 3, 1))])
+        return context.get_dummy_value()
+
+    return signature(types.none, array, types.int64), code
+
+
+@intrinsic
 def write(_context, array, at, value):
-    """array[at : at + 8] = value."""
+    """array[at : at + 8] = value, with ``at`` as in ``read``."""
 
     def code(context, builder, kinds, values):
         builder.store(values[2], _place(context, builder, kinds.args[0], *values[:2]), align=np.dtype(np.float32).itemsize)

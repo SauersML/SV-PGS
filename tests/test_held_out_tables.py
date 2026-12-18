@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import dataclasses
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -9,9 +10,10 @@ import numpy as np
 import pytest
 
 from all_of_us import held_out_comparison, output_tables, report
+from all_of_us.across_traits import EVERYBODY, MAIN, Tested, across_traits
 from all_of_us.config import ARMS, BASELINE_DIRECTORY
 from all_of_us.effects import genetic_variance_lines
-from all_of_us.held_out import STACKING_SPLITS, Tested, across_traits, baseline_scores, method_pairs, stacked_scores, write_baseline_scores
+from all_of_us.held_out import STACKING_SPLITS, baseline_scores, method_pairs, stacked_scores, write_baseline_scores
 from all_of_us.held_out_comparison import Measured, summand, weighted_sum
 from all_of_us.people import Cohort
 from sv_pgs.config import TraitType
@@ -35,11 +37,16 @@ def _held_out_traits(generator: np.random.Generator, rows: int) -> tuple[np.ndar
     return families, folds, ancestry.astype(str), {"target": target, "covariates": covariates, "scores": scores, "structural": 0.5 * structural}
 
 
+def _ids(rows: np.ndarray) -> tuple[str, ...]:
+    return tuple(str(7_000_000 + row) for row in rows)
+
+
 def _report(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, evaluated: dict[str, tuple[int, ...]], target: np.ndarray, covariates: np.ndarray, scores: dict[str, np.ndarray],
-    structural: np.ndarray, families: np.ndarray, folds: np.ndarray, ancestry: np.ndarray, binary: bool = False,
+    structural: np.ndarray, families: np.ndarray, folds: np.ndarray, ancestry: np.ndarray, binary: bool = False, left_out: Path | None = None,
 ) -> tuple[dict, dict[str, list[dict[str, str]]]]:
-    """The report's summary and tables for traits that all have ``target`` and ``scores``, each held out in the folds ``evaluated`` names."""
+    """The report's summary and tables for traits that all have ``target`` and ``scores``, each held out in the folds ``evaluated`` names. The
+    person of row r has the research ID 7000000 + r."""
     rows = target.shape[0]
     held = np.column_stack([np.isin(folds, read) for read in evaluated.values()])
     names = tuple(evaluated)
@@ -50,14 +57,15 @@ def _report(
     cohort = SimpleNamespace(
         trait_names=names, trait_types=(TraitType.BINARY if binary else TraitType.QUANTITATIVE,) * len(names), targets=np.repeat(target[:, None], len(names), axis=1),
         held_out=held, trait_models=lambda trait: np.array([trait]), covariates=covariates, covariate_columns=np.ones((len(names), covariates.shape[1]), dtype=bool),
-        folds=folds, families=families, ancestry=list(ancestry), half=["imputed"] * rows, evaluated_folds=lambda trait, fold_count: evaluated[names[trait]],
+        folds=folds, families=families, ancestry=list(ancestry), half=["imputed"] * rows, research_ids=_ids(np.arange(rows)),
+        evaluated_folds=lambda trait, fold_count: evaluated[names[trait]],
     )
     arms = np.stack([of_each(scores[arm]) for arm in ARMS])
     made = SimpleNamespace(held_out_genetic=arms, held_out_linear_predictor=arms, held_out_calibrated_logits=arms, held_out_structural=of_each(structural))
     monkeypatch.setattr(report, "read_cohort", lambda run: cohort)
     monkeypatch.setattr(report, "read_scores", lambda run: made)
     monkeypatch.setattr(report, "baseline_scores", lambda run, cohort: ({name: of_each(score) for name, score in scores.items() if name not in ARMS}, {}))
-    config = SimpleNamespace(fold_count=int(folds.max()) + 1, calibration_fraction=0.0, panel=None, seed=7)
+    config = SimpleNamespace(fold_count=int(folds.max()) + 1, calibration_fraction=0.0, panel=None, seed=7, left_out_people=left_out, test_fold=lambda: 0)
     run = SimpleNamespace(summary=lambda step: {"quarantined": {}, "uncertified": {}}, config=config)
     summary = report.report_step(run, tmp_path)
     assert summary["not_exportable"] == {}
@@ -68,6 +76,10 @@ def _drawn(correlation: float, error: np.ndarray) -> Measured:
     """The square of a ``correlation`` read with the families' shares of its ``error``."""
     root = correlation + error.sum()
     return Measured(root**2, np.arange(error.shape[0]), 2.0 * root * error, ((1.0, error),))
+
+
+def _of_everybody(tested: list[Tested]) -> list[Tested]:
+    return [dataclasses.replace(one, people=EVERYBODY) for one in tested]
 
 
 @pytest.mark.parametrize("factor", [1.0, 1.04])
@@ -85,9 +97,9 @@ def test_the_traits_together_show_a_gain_that_the_predictable_ones_have(factor: 
             shared, own = error / np.sqrt(families) * generator.standard_normal((2, families))
             baseline, candidate = _drawn(strength, shared), _drawn(np.sqrt(factor) * strength, 0.95 * shared + np.sqrt(1.0 - 0.95**2) * own)
             taken = (weighted_sum((summand(one, None),), (scale,)) for one in (candidate, baseline))
-            tested.append(Tested(("with_sv", "snv_indel"), ("all", "all"), str(trait), True, 1.0 / scale, *taken))
-        rows = [dict(zip(output_tables.ACROSS_TRAITS.columns, row)) for row in across_traits(tested)["across_traits.tsv"]]
-        assert sum(float(row["share_of_sum"]) for row in rows[1:]) == pytest.approx(1.0, abs=1e-4)
+            tested.append(Tested(("with_sv", "snv_indel"), ("all", "all"), str(trait), MAIN, 1.0 / scale, *taken))
+        rows = [dict(zip(output_tables.ACROSS_TRAITS.columns, row)) for row in across_traits([*tested, *_of_everybody(tested)], 0, "")["across_traits.tsv"]]
+        assert sum(float(row["share_of_sum"]) for row in rows[2:]) == pytest.approx(1.0, abs=1e-4)
         low, high = float(rows[0]["relative_ci_low"]), float(rows[0]["relative_ci_high"])
         found.append(float(rows[0]["relative_gain"]))
         held.append(low <= factor - 1.0 <= high)
@@ -96,26 +108,131 @@ def test_the_traits_together_show_a_gain_that_the_predictable_ones_have(factor: 
     assert np.mean(above) > 0.9 if factor > 1.0 else np.mean(above) < 0.06
 
 
-def test_a_trait_whose_fit_did_not_converge_has_a_row_and_no_part_in_the_main_number() -> None:
-    """Its SV arm lost half of its r^2 because it stopped early. The first row is the same as without the trait and says that it counts 2 of 3."""
+def test_a_trait_that_does_not_count_has_a_row_with_the_reason_and_no_part_in_the_main_number() -> None:
+    """Its SV arm lost half of its r^2 because it stopped early, or found nothing. The first row has the numbers it has without the trait."""
     generator, families = np.random.default_rng(22), 400
 
-    def table(*converged: bool) -> list[dict[str, str]]:
-        tested = [Tested(("with_sv", "snv_indel"), ("all", "all"), name, done, 1.0, *arms) for (name, arms), done in zip(traits.items(), converged)]
-        return [dict(zip(output_tables.ACROSS_TRAITS.columns, row)) for row in across_traits(tested)["across_traits.tsv"]]
+    def table(*reasons: tuple[str, ...]) -> list[dict[str, str]]:
+        tested = [
+            Tested(("with_sv", "snv_indel"), ("all", "all"), name, EVERYBODY, 1.0, *arms, why) for (name, arms), why in zip(traits.items(), reasons)
+        ]
+        rows = [dict(zip(output_tables.ACROSS_TRAITS.columns, row)) for row in across_traits(tested, 0, "no list")["across_traits.tsv"]]
+        assert (rows[0]["people"], rows[0]["counted"], rows[0]["relative_gain"]) == (MAIN, "no list", "")
+        return rows[1:]
 
     errors = 0.007 / np.sqrt(families) * generator.standard_normal((3, families))
     traits = {
         name: [summand(_drawn(strength, error), None) for strength in (np.sqrt(factor) * 0.2, 0.2)]
         for name, factor, error in zip(("first", "second", "stopped"), (1.04, 1.04, 0.5), errors, strict=True)
     }
-    without, beside, everything = table(True, True), table(True, True, False), table(True, True, True)
-    assert without[0]["counted"] == "2 of 2 traits" and beside[0]["counted"] == "2 of 3 traits"
+    why = ("not converged", "no genetic signal in with_sv")
+    without, beside, everything = table((), ()), table((), (), why), table((), (), ())
+    assert without[0]["counted"] == "2 of 2 traits" and beside[0]["counted"] == "2 of 3 traits; not converged: 1; no genetic signal in with_sv: 1"
     assert {**beside[0], "counted": ""} == {**without[0], "counted": ""} and beside[1:3] == without[1:]
     assert float(everything[0]["relative_gain"]) < 0.0 < float(beside[0]["relative_gain"])
-    assert (beside[3]["trait"], beside[3]["counted"], beside[3]["share_of_sum"]) == ("stopped", "no", "") and float(beside[3]["relative_gain"]) < -0.4
-    none = table(False, False)
-    assert none[0]["counted"] == "0 of 2 traits" and none[0]["relative_gain"] == "" and [row["trait"] for row in none[1:]] == ["first", "second"]
+    assert (beside[3]["counted"], beside[3]["share_of_sum"]) == ("no: not converged, no genetic signal in with_sv", "") and float(beside[3]["relative_gain"]) < -0.4
+    none = table(why[:1], why[:1])
+    assert (none[0]["counted"], none[0]["relative_gain"]) == ("0 of 2 traits; not converged: 2", "") and [row["trait"] for row in none[1:]] == ["first", "second"]
+
+
+def _main_and_everybody(tables: dict[str, list[dict[str, str]]], pair: tuple[str, str] = ("with_sv", "snv_indel")) -> list[dict[str, str]]:
+    return [row for row in tables["across_traits.tsv"] if (row["candidate"], row["baseline"]) == pair and (row["cell"], row["trait"]) == ("all", "all traits")]
+
+
+def test_the_main_number_leaves_the_listed_people_out_and_gives_neither_them_nor_their_number_away(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The with_sv arm knows the outcome of the listed people far better than of anybody else. The main number is the one of a run without them, and the
+    number for everybody, beside it, is larger."""
+    caplog.set_level("DEBUG")
+    generator, rows = np.random.default_rng(31), 3000
+    families, folds, _ancestry, data = _held_out_traits(generator, rows)
+    ancestry, target, covariates = np.full(rows, "eur"), data["target"], data["covariates"]
+    listed = np.concatenate([generator.choice(np.flatnonzero(folds == fold), count, replace=False) for fold, count in ((0, 307), (1, 41))])
+    scores = {arm: data["scores"][arm].copy() for arm in ARMS}
+    scores["with_sv"][listed] += 2.0 * target[listed]
+    path = tmp_path / "list.tsv"
+
+    def reported(chosen: np.ndarray, left_out: np.ndarray | None, traits: dict[str, tuple[int, ...]]) -> tuple[dict, dict[str, list[dict[str, str]]]]:
+        if left_out is not None:
+            path.write_text("person\tresearch_id\n" + "".join(f"x\t{one}\n" for one in (*_ids(left_out), "8999999")))
+        kept = {arm: score[chosen] for arm, score in scores.items()}
+        return _report(
+            tmp_path, monkeypatch, traits, target[chosen], covariates[chosen], kept, data["structural"][chosen], families[chosen], folds[chosen], ancestry[chosen],
+            left_out=None if left_out is None else path,
+        )
+
+    twice, everyone = {"ldl": (0,), "ldl_again": (0,)}, np.arange(rows)
+    summary, tables = reported(everyone, listed, twice)
+    written = "\n".join((*(file.read_text() for file in tmp_path.glob("*.*") if file != path), str(summary), caplog.text))
+    main, everybody = _main_and_everybody(tables)
+    own = [row for row in tables["across_traits.tsv"] if (row["cell"], row["trait"]) == ("all", "ldl")]
+    _summary, without = reported(np.setdiff1d(everyone, listed), None, twice)
+    assert [main["people"], everybody["people"], *(row["people"] for row in own)] == [MAIN, EVERYBODY, MAIN]
+    alone = [row for row in without["across_traits.tsv"] if row["cell"] == "all"]
+    assert [{**row, "people": ""} for row in (main, *own)] == [{**row, "people": ""} for row in alone[1:3]]
+    assert float(everybody["relative_ci_low"]) > float(main["relative_ci_high"])
+    assert summary["main_number_people"].endswith("are left out. Some IDs of the list weren't found in this run.")
+    # Nothing written has an ID, how many are listed, how many of them the test fold has or how many it has beside them.
+    held = int(np.sum(folds == 0))
+    assert not any(one in written for one in (*_ids(listed), "8999999", str(path)))
+    assert not {str(number) for number in (listed.size, listed.size + 1, 307, held - 307)} & set(re.findall(r"[^\s,;:'()\[\]]+", written))
+
+    # The shares and the r^2 give the weights of the main number, and these are the counts that the report shows of everybody.
+    _summary, tables = reported(everyone, listed, {"first": (0,), "second": (0, 1)})
+    counts = {row["trait"]: int(row["n"]) for row in tables["accuracy.tsv"] if row["cell"] == "all"}
+    single = [row for row in tables["across_traits.tsv"] if row["cell"] == "all" and row["trait"] in counts]
+    weights = {row["trait"]: float(row["share_of_sum"]) / float(row["baseline_r2"]) for row in single}
+    assert weights["first"] / weights["second"] == pytest.approx(counts["first"] / counts["second"], rel=1e-4)
+    assert abs((counts["first"] - 307) / (counts["second"] - 348) * counts["second"] / counts["first"] - 1.0) > 0.05
+
+    # 12 people of the test fold are too few to show both numbers.
+    _summary, tables = reported(everyone, listed[:12], twice)
+    main, everybody = _main_and_everybody(tables)
+    assert main["relative_gain"] and everybody["counted"] == "not shown: too few people make the difference"
+    assert {value for key, value in everybody.items() if key not in ("candidate", "baseline", "cell", "level", "trait", "people", "fold", "counted")} == {""}
+
+
+@pytest.mark.parametrize("list_text, said", [(None, "left_out_people is null"), ("", "nobody of this run"), ("1\n2\n", "nobody of this run"), ("missing", "no file")])
+def test_without_a_list_that_names_somebody_the_report_has_everybody_s_number_and_says_how_to_get_the_main_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, list_text: str | None, said: str,
+) -> None:
+    families, folds, ancestry, data = _held_out_traits(np.random.default_rng(32), 3000)
+    path = None if list_text is None else tmp_path / "people.txt"
+    if path is not None and list_text != "missing":
+        path.write_text(list_text)
+    arms = {arm: data["scores"][arm] for arm in ARMS}
+    summary, tables = _report(tmp_path, monkeypatch, {"ldl": (0,)}, data["target"], data["covariates"], arms, data["structural"], families, folds, ancestry, left_out=path)
+    main, everybody = _main_and_everybody(tables)
+    assert main["relative_gain"] == "" and main["counted"] == summary["main_number_people"] and said in main["counted"] and "only the report" in main["counted"]
+    assert float(everybody["relative_gain"]) > 0.0 and everybody["counted"] == "1 of 1 traits"
+
+
+def test_an_arm_that_finds_nothing_takes_its_trait_out_of_the_comparison_of_the_arms_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    families, folds, ancestry, data = _held_out_traits(np.random.default_rng(33), 3000)
+    for collapsed in (1e-17 * data["scores"]["with_sv"], np.zeros(3000)):
+        scores = {**data["scores"], "with_sv": collapsed}
+        summary, tables = _report(tmp_path, monkeypatch, {"ldl": (0,)}, data["target"], data["covariates"], scores, data["structural"], families, folds, ancestry)
+        assert summary["no_genetic_signal"] == {"ldl": ["with_sv"]} and "0 in snv_indel, 1 in with_sv" in summary["main_number"]
+        assert _main_and_everybody(tables)[1]["counted"].startswith("0 of 1 traits; no genetic signal in with_sv: 1")
+        assert _main_and_everybody(tables, ("with_sv", "ldpred2_auto"))[1]["counted"] == ("1 of 1 traits" if collapsed.any() else "0 of 1 traits; no test: 1")
+
+
+def test_the_main_number_reads_the_test_fold_alone_however_many_folds_a_run_has(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The other fold's scores change every table but those of the traits together."""
+    families, folds, ancestry, data = _held_out_traits(np.random.default_rng(34), 3000)
+
+    def tables(change: np.ndarray) -> dict[str, list[dict[str, str]]]:
+        scores = {**data["scores"], "with_sv": data["scores"]["with_sv"] + change}
+        return _report(
+            tmp_path, monkeypatch, {"ldl": (0, 1), "hdl": (0, 1)}, data["target"], data["covariates"], scores, data["structural"], families, folds,
+            np.where(ancestry == "amr", "eur", ancestry),
+        )[1]
+
+    before, after = tables(np.zeros(3000)), tables(np.where(folds == 1, data["target"], 0.0))
+    together = ("across_traits.tsv", "trait_covariance.tsv", "heterogeneity.tsv")
+    assert all(before[name] and before[name] == after[name] for name in together) and before["comparison.tsv"] != after["comparison.tsv"]
+    assert {row["fold"] for row in before["across_traits.tsv"]} == {"0"} and float(_main_and_everybody(before)[1]["relative_gain"]) > 0.0
 
 
 def test_the_report_reads_every_method_and_trait_on_the_same_families(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -169,16 +286,21 @@ def test_the_report_reads_every_method_and_trait_on_the_same_families(tmp_path: 
     fold_values = [(np.sum(folds == fold), partial_r2(target[folds == fold], scores["with_sv"][folds == fold], covariates[folds == fold])) for fold in (0, 1)]
     assert float(cross["value"]) == pytest.approx(sum(count * value for count, value in fold_values) / rows, rel=1e-5)
     assert cross["inference"] == "descriptive_cross_fit" and compared["crossfit", "with_sv", "snv_indel", "all", "all"]["p_value"] == ""
-    # Together the two copies gain what one does, with one copy's error, not 1/sqrt(2) of it: the families they share are known. Each has half the weight.
-    across = {tuple(row[key] for key in ("candidate", "baseline", "cell", "level", "trait")): row for row in tables["across_traits.tsv"]}
+    # Together the copies gain what one does, with one copy's error, not 1/sqrt(3) of it: the families they share are known. The third was held out in both
+    # folds, so it has twice the weight, and is read on the test fold like the others.
+    across = {tuple(row[key] for key in ("candidate", "baseline", "cell", "level", "trait")): row for row in tables["across_traits.tsv"] if row["people"] == EVERYBODY}
     together, one = (across["with_sv", "snv_indel", "all", "all", trait] for trait in ("all traits", "ldl"))
-    assert together["led_by"].startswith("ldl (50%), ldl_again (50%) of 2 traits") and [together["share_of_sum"], one["share_of_sum"]] == ["1", "0.5"]
+    assert together["led_by"].startswith("crossfit (50%)") and [together["share_of_sum"], one["share_of_sum"]] == ["1", "0.25"]
     assert all(together[column] == one[column] for column in together if column not in ("trait", "share_of_sum", "counted", "led_by"))
+    crossfit = across["with_sv", "snv_indel", "all", "all", "crossfit"]
+    assert {**crossfit, "trait": "", "share_of_sum": ""} == {**one, "trait": "", "share_of_sum": ""} and one["fold"] == "0"
     # Both r^2 are less their excess, about (1 - r^2)^2 / n here, which leaves the gain nearly as it was.
     assert float(one["estimate"]) == pytest.approx(float(gain["estimate"]), rel=1e-2) and float(one["relative_gain"]) == pytest.approx(relative[1], rel=1e-2)
     assert own - float(one["baseline_r2"]) == pytest.approx((1.0 - own) ** 2 / held.shape[0], rel=0.2)
     assert float(one["standard_error"]) == pytest.approx(float(gain["standard_error"]), rel=1e-4)
-    assert ("with_sv", "snv_indel", "ancestry", "eur", "ldl") in across and ("with_sv", "snv_indel", "ancestry", "afr", "ldl") not in across
+    assert ("with_sv", "snv_indel", "ancestry", "eur", "ldl") in across and across["with_sv", "snv_indel", "ancestry", "eur", "ldl"]["relative_gain"]
+    hidden = across["with_sv", "snv_indel", "ancestry", "afr", "ldl"]
+    assert (hidden["counted"], hidden["relative_gain"], hidden["baseline_r2"]) == ("no: too few people to show", "", "")
     # Its covariance is exported: the copies' covariance is each one's variance.
     covariance = {tuple(row.values())[:6]: float(row["covariance"]) for row in tables["trait_covariance.tsv"]}
     assert covariance["with_sv", "snv_indel", "all", "all", "ldl", "ldl_again"] == pytest.approx(float(gain["standard_error"]) ** 2, rel=1e-4)

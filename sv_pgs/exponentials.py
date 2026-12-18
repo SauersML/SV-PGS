@@ -108,7 +108,7 @@ def growth(value):
 
 @compiled(nogil=True, error_model="numpy", fastmath={"contract"})
 def logarithm(value):
-    """log(1 + value) for a value above -1, also where that is far below 1. Below -1/2 the sum is exact, so near -1 only the rounding of the ``value`` itself counts."""
+    """log(1 + value) for a value above -1, also where that is far below 1. Below -1/2 the sum is exact, so near -1 only the rounding of the ``value`` itself counts, and minus a uniform random number has none."""
     a, b, c, d, e, f, g, h, k = _LOGARITHM
     one, half = np.float32(1.0), np.float32(0.5)
     whole = one + value
