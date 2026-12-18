@@ -125,7 +125,8 @@ _SINE = tuple(np.float32(sign / factorial) for sign, factorial in ((1, 1), (-1, 
 
 @compiled(nogil=True, error_model="numpy")
 def normal(first, second):
-    """Normal random numbers in eight lanes from two uniform ones each (Box and Muller), the second one's angle counted from the nearest quarter turn."""
+    """Normal random numbers in eight lanes from two uniform ones each (Box and Muller 1958): the root of -2.0 times the first one's logarithm, times the cosine of the second one's part of a turn, which is the sine of what is left of
+    0.25 turns."""
     a, b, c, d, e, f = _SINE
     x = np.float32(2.0 * np.pi) * (np.float32(0.25) - size_of(second - np.float32(0.5)))
     square = x * x

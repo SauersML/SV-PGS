@@ -28,7 +28,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import covariate_whitener
-from sv_pgs.eight_lanes import smaller
+from sv_pgs.lanes import smaller
 from sv_pgs.exponentials import WIDEST, growth, logarithm
 from sv_pgs.piece_sweeps import _exponentials, _largest
 

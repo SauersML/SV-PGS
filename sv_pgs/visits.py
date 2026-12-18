@@ -16,7 +16,7 @@ import numba
 import numpy as np
 
 from sv_pgs.compiled import compiled
-from sv_pgs.lanes import LANES, at_most, begin, every, larger, largest, read, smaller, square_root, uniform, where, write
+from sv_pgs.lanes import LANES, STATE, at_most, begin, every, larger, largest, read, smaller, square_root, uniform, where, write
 from sv_pgs.exponentials import WIDEST, exponential, growth, logarithm, normal
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
@@ -687,7 +687,7 @@ def _own_passes(chains, products, record, signs, table, load, lanes, linked, par
     for j in range(members):
         longest = max(longest, starts[j + 1] - starts[j])
     own_products, held, node, moved = np.empty(members * LANES, dtype=single), np.empty(members * LANES, dtype=single), np.zeros(members * LANES, dtype=single), np.zeros(members * LANES, dtype=single)
-    way, whole_row, state, each, key = np.zeros(lanes * LANES, dtype=single), np.empty(members, dtype=single), np.empty(4 * LANES, dtype=np.uint32), np.empty(LANES, dtype=single), np.empty(LANES, dtype=np.int64)
+    way, whole_row, state, each, key = np.zeros(lanes * LANES, dtype=single), np.empty(members, dtype=single), np.empty(STATE, dtype=np.uint32), np.empty(LANES, dtype=single), np.empty(LANES, dtype=np.int64)
     for lane in range(LANES):
         k = chains[lane] if chains[lane] >= 0 else chains[0]
         each[lane], key[lane] = np.exp(0.5 * (sizes[k] - own.largest[row])), keys[k]
@@ -708,10 +708,8 @@ def _own_passes(chains, products, record, signs, table, load, lanes, linked, par
             write(node, LANES * j, read(places, 0))
             if turn >= before:
                 own_sums = sums[j]
-                write(own_sums, 0, read(own_sums, 0) + mean)
-                write(own_sums, LANES, read(own_sums, LANES) + mean * mean)
-                write(own_sums, 2 * LANES, read(own_sums, 2 * LANES) + spread / total)
-                write(own_sums, 3 * LANES, read(own_sums, 3 * LANES) + at + single(squares[j]) * was)
+                for of, value in enumerate((mean, mean * mean, spread / total, at + single(squares[j]) * was)):
+                    write(own_sums, LANES * of, read(own_sums, LANES * of) + value)
                 for number in range(numbers):
                     slope, at_sum = _own_slope(single_rates[number], single_stretches[number], own.slopes[number, there], first, last, tight, centre, steep, narrow, heights), (summed + number) * LANES
                     write(own_sums, at_sum, read(own_sums, at_sum) + slope / total)

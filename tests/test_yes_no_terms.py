@@ -12,7 +12,7 @@ from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.lanes import LANES, begin, every, uniform, write
+from sv_pgs.lanes import LANES, STATE, begin, every, uniform, write
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import Pieces
@@ -141,7 +141,7 @@ def _visited(own, j, less, shift, draws):
     line, there = own.line[own.middle[0] - half : own.middle[0] + half], slice(own.starts[0, j], own.starts[0, j + 1])
     tight, centre, narrow = np.empty(nodes * LANES, dtype=single), np.empty(nodes * LANES, dtype=single), np.empty(nodes * LANES, dtype=single)
     heights, places, found, drawn = np.empty(2 * half * LANES, dtype=single), np.empty(2 * LANES, dtype=single), np.empty((3, LANES), dtype=single), np.empty((draws, LANES), dtype=single)
-    state = np.empty(4 * LANES, dtype=np.uint32)
+    state = np.empty(STATE, dtype=np.uint32)
     begin(np.arange(LANES), state)
     first = last = 0
     for draw in range(draws):
@@ -196,7 +196,7 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
 
 @compiled()
 def _random(keys, count):
-    state, found = np.empty(4 * LANES, dtype=np.uint32), np.empty((2, count, LANES), dtype=np.float32)
+    state, found = np.empty(STATE, dtype=np.uint32), np.empty((2, count, LANES), dtype=np.float32)
     begin(keys, state)
     for one in range(count):
         write(found[0, one], 0, uniform(state))
