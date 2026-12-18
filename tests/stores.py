@@ -25,13 +25,15 @@ from sv_pgs.dosage_store import (
     write_manifest,
     write_variant_ids,
 )
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.finished import IDENTITY_FILE, chromosome_identity
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.full_data_fit import FullDataFit, fit_empirical_bayes, stage0_lattice
+from sv_pgs.full_data_fit import fit_empirical_bayes, stage0_lattice
 from sv_pgs.scale_mixture import ScaleMixturePrior, scale_mixture_prior
 from sv_pgs.shared_codes import TrainingCodes
+from sv_pgs.side_by_side import StreamedDualSource
 from sv_pgs.store_block_source import GenotypeSufficientStatistics, StoreGenotypeBlockSource
+from sv_pgs.trait_data import DualGaussian
+from sv_pgs.trait_fit import FullDataFit
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
 

@@ -13,7 +13,6 @@ import pytest
 from sv_pgs import piece_sweeps
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.device_sweep import MOMENTS
-from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_sweeps import (
@@ -27,6 +26,7 @@ from sv_pgs.piece_sweeps import (
     half_bytes,
 )
 from sv_pgs.shared_crosses import WHOLE, crosses
+from sv_pgs.side_by_side import DualTileSource
 from tests.sweep_problem import sweep_problem
 from tests.test_sweep_models import host_reference
 
@@ -415,9 +415,13 @@ def test_the_table_has_every_record_s_correlation() -> None:
         numba.set_num_threads(workers)
 
 
-def test_copies_have_the_table_of_the_record_they_are_copies_of() -> None:
+@pytest.mark.parametrize("in_order", [False, True])
+def test_copies_have_the_table_of_the_record_they_are_copies_of(in_order: bool) -> None:
+    """Also where most records follow each other, before and after some that come later in the table."""
     table = np.random.default_rng(3).integers(-32767, 32768, (90, 90)).astype(np.int16)
     record = np.random.default_rng(4).integers(0, 90, 150)
+    if in_order:
+        record[:45], record[60:] = np.arange(5, 50), np.arange(90)
     table = np.tril(table) + np.tril(table, -1).T
     found = np.zeros((200, 200), dtype=np.int16)
     piece_sweeps._lay(piece_sweeps._folded(table), record, found, 50)

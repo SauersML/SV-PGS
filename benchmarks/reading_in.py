@@ -23,6 +23,7 @@ from collections.abc import Callable, Iterator
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from types import ModuleType
 from typing import Any
 
@@ -96,10 +97,10 @@ def timed(*places: tuple[ModuleType | type, str]) -> Iterator[Counter]:
             setattr(place, name, work)
 
 
-def brought_in(store: DosageStore, records: int, disk: Disk | None) -> tuple[SharedCodes, float, Counter]:
-    """The genotypes as a fit holds them, the seconds, and those of each of ``STEPS``."""
-    with timed((shared_codes, "launch"), (shared_codes, "finish"), (Disk, "write")) as spent:
-        began, codes = time.perf_counter(), SharedCodes(records, store.n_samples, disk=disk)
+def brought_in(store: DosageStore, records: int, folder: Path | None, threads: int) -> tuple[SharedCodes, float, Counter]:
+    """The genotypes as a fit holds them, in memory or in files of ``folder`` that have no name afterwards, the seconds, and those of each of ``STEPS``."""
+    with TemporaryDirectory(dir=folder) as own, timed((shared_codes, "launch"), (shared_codes, "finish"), (Disk, "write")) as spent:
+        began, codes = time.perf_counter(), SharedCodes(records, store.n_samples, disk=None if folder is None else Disk(Path(own), threads))
         shared_codes._fill(codes, store, np.arange(records), np.arange(store.n_samples))
         seconds = time.perf_counter() - began
     spent["the rest"] = seconds - sum(spent.values())
@@ -174,7 +175,7 @@ def main() -> None:
         before = from_disk()
         read, seconds = as_they_are(paths, threads)
         print(f"# the store's files as they are: {read / 1e9:.2f} GB in {seconds:.2f} s, {read / 1e6 / seconds:.0f} MB/s, {(from_disk() - before) / 1e9:.2f} GB of them from the disk", flush=True)
-    brought_in(store, min(2 * GROUP, records), Disk(options.folder, threads))  # compiles
+    brought_in(store, min(2 * GROUP, records), options.folder, threads)  # compiles
     for name, drop in (("from the disk", True), ("from the system's memory", False)):
         if drop:
             dropped(paths)
@@ -183,7 +184,7 @@ def main() -> None:
     print("\t".join(("held in", "seconds", "per million records", *STEPS, "GB of codes", "load")), flush=True)
     first = None
     for way in options.ways.split(","):
-        codes, seconds, spent = brought_in(store, records, Disk(options.folder, threads) if way == "file" else None)
+        codes, seconds, spent = brought_in(store, records, options.folder if way == "file" else None, threads)
         steps = "\t".join(f"{spent.pop(step, 0.0):.1f}" for step in STEPS)
         print(f"{way}\t{seconds:.1f}\t{seconds * million:.1f}\t{steps}\t{codes.held.codes / 1e9:.2f}\t{os.getloadavg()[0]:.0f}", flush=True)
         if spent:

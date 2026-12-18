@@ -2,7 +2,6 @@
 
     uv run --with msprime==1.4.5 python -m benchmarks.many_traits cohort WORK [--people 30000] [--records 100000] [--traits 32]
     uv run python -m benchmarks.many_traits fits WORK FIRST COUNT [--missing 0] [--one_ancestry TRAIT...] [--own] [--quantitative] [--seed 1] [--minutes 600] [--parts 3 [--part 1]]
-    uv run python -m benchmarks.many_traits sweeps [--people 30000] [--records 32768] [--traits 1 2 4 8 16 32]
 
 ``cohort`` simulates the people and yes/no traits, whose shares of cases are ``CASES`` in turn. ``fits`` fits COUNT of them
 from number FIRST on as one job and prints a row for each: the trait is its seed, the
@@ -12,9 +11,7 @@ traits take the shares given in turn. The traits of ``--one_ancestry`` were meas
 other has, as a study's cohort does (``all_of_us.cohort``). ``--quantitative``: zeros and ones are fitted as a quantitative trait. ``--parts N``: the traits are
 fitted by N jobs, each started with its ``--part`` from 1 on, which can run at the same time, on one machine each; the job without ``--part`` comes after them, brings their models together, fits
 what is missing and scores (``all_of_us.mirror.fetch_models``, as a study's jobs do). ``apart`` is how far the trait's scores in new people are from those of its fit alone
-(FIRST, 1), if that was run before, as a share of their spread. ``sweeps`` times one mean-field sweep of
-so many models over made-up codes on the host, all cores: a row for each number of models, with the median seconds of five
-sweeps after the first, which makes the correlations within pieces of records if none has made them.
+(FIRST, 1), if that was run before, as a share of their spread.
 
 r2, slope and ``apart`` are about the scores beyond the covariates. What the scores say about the difference between two populations the data
 hardly tell, because the covariates explain it as well.
@@ -28,10 +25,8 @@ import platform
 import re
 import shutil
 import sys
-import time
 from collections.abc import Mapping, Sequence
 from pathlib import Path
-from types import SimpleNamespace
 
 import numpy as np
 
@@ -51,9 +46,6 @@ TEST = 5_000
 ORDERS = 4
 """The random orders in each fit's search for other solutions. The package's own number is 64."""
 OWN = ("core_hours_a_trait", "apart", "issues", *profile_log.ROW)
-BLOCK = 8_192
-"""The records of an LD block."""
-COVARIATES, CLASSES, NODES = 8, 7, 138
 
 
 def cohort(work: Path, people: int, records: int, traits: int) -> None:
@@ -195,51 +187,6 @@ def fits(work: Path, first: int, count: int, shares: Sequence[float], one_ancest
     print(table_text((*FITS, *OWN), rows), end="", flush=True)
 
 
-def sweeps(people: int, records: int, traits: list[int]) -> None:
-    from sv_pgs.code_products import CodeBlockTile
-    from sv_pgs.dual_solve import covariate_whitener
-    from sv_pgs.host_kernels import one_processor_free
-    from sv_pgs.piece_sweeps import Pieces, PieceSweeps, entering
-
-    rng = np.random.default_rng(1)
-    bounds = [(first, min(first + BLOCK, records)) for first in range(0, records, BLOCK)]
-    tiles = []
-    for first, last in bounds:
-        codes = rng.integers(-127, 128, size=(last - first, people), dtype=np.int8)
-        tiles.append(CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 26))
-    covariates = np.column_stack([np.ones(people), rng.normal(size=(people, COVARIATES - 1))])
-    kept: dict = {}
-    source, pieces = SimpleNamespace(kept=lambda: kept), Pieces([np.arange(*bound) for bound in bounds])
-    classes = rng.integers(0, CLASSES, records)
-    print("people\trecords\ttraits\tcores\tseconds\tseconds_a_trait\tseconds_first")
-    with one_processor_free():
-        for models in traits:
-            roots = np.sqrt(rng.uniform(0.05, 0.25, (models, people)))
-            factors = [covariate_whitener(np, covariates * root[:, None]) for root in roots]
-            residuals = rng.normal(size=(models, people)) * roots
-            for root, factor, residual in zip(roots, factors, residuals):
-                basis = (covariates * root[:, None]) @ factor
-                residual -= basis @ (basis.T @ residual)
-            density = rng.normal(size=(models, CLASSES, NODES))
-            nothing = np.zeros((records, models))
-            swept = PieceSweeps(source, np.arange(records), np.ones(records), covariates, [entering(
-                pieces, masks=roots, residuals=residuals, columns=np.arange(COVARIATES), factors=factors, classes=classes,
-                log_density=density - np.log(np.exp(density).sum(axis=2, keepdims=True)),
-                grid=np.broadcast_to(np.linspace(-16.0, -2.0, NODES), density.shape), log_scale=nothing,
-                squares=np.repeat((roots * roots).sum(axis=1)[None, :], records, axis=0), mean=nothing, shift=nothing,
-            )])
-            seconds = []
-            for _sweep in range(6):
-                started = time.perf_counter()
-                swept.begin(np.ones(models))
-                for (first, _last), tile in zip(bounds, tiles):
-                    swept.step(first, tile)
-                swept.end()
-                seconds.append(time.perf_counter() - started)
-            median = float(np.median(seconds[1:]))
-            print(f"{people}\t{records}\t{models}\t{len(os.sched_getaffinity(0))}\t{median:.3f}\t{median / models:.4f}\t{seconds[0] - median:.2f}", flush=True)
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="command", required=True)
@@ -261,19 +208,13 @@ def main() -> None:
         command.add_argument("--parts", type=int, default=1, help="how many jobs share the traits")
         command.add_argument("--part", type=int, default=None, help="which of them this one is, from 1 on; without it the last one, which brings all together")
     fitting.add_argument("--minutes", type=float, default=600, help="the job's time limit")
-    sweeping = commands.add_parser("sweeps")
-    sweeping.add_argument("--people", type=int, default=30_000)
-    sweeping.add_argument("--records", type=int, default=32_768)
-    sweeping.add_argument("--traits", type=int, nargs="+", default=[1, 2, 4, 8, 16, 32])
     given = parser.parse_args()
     if given.command == "cohort":
         cohort(given.work, given.people, given.records, given.traits)
     elif given.command == "fits":
         fits(given.work, given.first, given.count, given.missing, given.one_ancestry, given.minutes, given.own, given.quantitative, given.seed, given.parts, given.part)
-    elif given.command == "one":
-        one(given.work, given.folder, given.first, given.count, given.missing, given.one_ancestry, given.own, given.quantitative, given.seed, given.parts, given.part)
     else:
-        sweeps(given.people, given.records, given.traits)
+        one(given.work, given.folder, given.first, given.count, given.missing, given.one_ancestry, given.own, given.quantitative, given.seed, given.parts, given.part)
 
 
 if __name__ == "__main__":

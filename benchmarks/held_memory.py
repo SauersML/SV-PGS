@@ -1,5 +1,7 @@
 """Which arrays hold the memory of a fit of many traits, and how much is that for each trait?
 
+Run again whenever a fit holds something new or takes more traits at a time: the forecast in ``sv_pgs.fit_memory`` must not be below what it finds.
+
     uv run python -m benchmarks.held_memory COHORT OUT [--people 100000] [--records 100000] [--traits 1 5 10] [--orders 16]
         [--told 400] [--sweeps 60] [--plans 400] [--minutes 60] [--plain] [--measured 1.0]
 

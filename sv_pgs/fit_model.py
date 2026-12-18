@@ -11,7 +11,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 from pathlib import Path
-from typing import Sequence
+from typing import Iterable, Sequence
 
 import numpy as np
 
@@ -33,15 +33,17 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import remove_tree
+from sv_pgs.first_compile import compile_first
 from sv_pgs.first_fit import Ended
-from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
 from sv_pgs.known_genes import add_where_known
 from sv_pgs.progress import log, tell
 from sv_pgs.published_parts import parts_of, with_published
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.score_files import PublishedScore
 from sv_pgs import stage2_wiring
+from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
+from sv_pgs.trait_fit import FitCertificate
 
 # The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
 # Chosen by hand: the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the
@@ -265,7 +267,7 @@ def _restart(request: FitRequest) -> Path:
     return request.work_dir / "restart" if request.restart_dir is None else request.restart_dir
 
 
-def _memory(request: FitRequest) -> list[Needed]:
+def _memory(request: FitRequest) -> Iterable[Needed]:
     """What decides the memory of ``request``'s fits. The store's digest, for which all of it is read, is needed only where a fit has begun before."""
     restart = _restart(request)
     store_key = request.store.digest if restart.is_dir() else None
@@ -275,14 +277,14 @@ def _memory(request: FitRequest) -> list[Needed]:
     return request_needs(
         request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
         reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, restart, store_key,
-    )
+    ).values()
 
 
 def require_memory(request: FitRequest) -> None:
     """TooLittleMemory where the budget doesn't hold ``request``'s fits, or their folder the genotypes, as ``fit`` says it before it begins."""
     for needed in _memory(request):
         stage2_wiring.require_memory(needed.size, needed.orders, needed.budget, needed.learning)
-        stage2_wiring.require_room(needed.size, request.work_dir)
+        stage2_wiring.require_room(needed.size, _restart(request))
 
 
 def needed_memory(request: FitRequest) -> int | None:
@@ -298,6 +300,8 @@ def memory_report(request: FitRequest) -> str:
 def fit(request: FitRequest) -> FittedModel | None:
     """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later. Each has a fit of its own; then the yes/no traits of the same
     people learn from each other (``related_traits``)."""
+    # A measured trait is fitted on the processors, also beside a card, and a yes/no trait only without one.
+    compile_first({TraitType(kind).value for kind in request.trait_types if kind == TraitType.QUANTITATIVE or not request.budget.device_ids}, request.budget.cpu_threads)
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key, sites = request.store.digest, sites_digest(request.store.root)
     identity = fit_identity(request, store_key)

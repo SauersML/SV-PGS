@@ -1,385 +1,481 @@
-strength	people	cases	shared	of	law	kept	variance_share	genes
-1	12000		0	all variants	alone	0.0083	1	40000
-1	12000		0	all variants	SVs share	0.0083	1	40000
-1	12000		0	all variants	all share	0.0083	1	40000
-1	12000		0	SVs	alone	0.0091	0.248	40000
-1	12000		0	SVs	SVs share	0.0091	0.248	40000
-1	12000		0	SVs	all share	0.0091	0.248	40000
-1	12000		0	SVs nobody in training has	alone	0	0.073	40000
-1	12000		0	SVs nobody in training has	SVs share	0	0.073	40000
-1	12000		0	SVs nobody in training has	all share	0	0.073	40000
-1	12000		0	SVs with 3 to 30 carriers a gene	alone	0.0026	0.118	40000
-1	12000		0	SVs with 3 to 30 carriers a gene	SVs share	0.0026	0.118	40000
-1	12000		0	SVs with 3 to 30 carriers a gene	all share	0.0026	0.118	40000
-1	12000		0.7	all variants	alone	0.0098	1	40000
-1	12000		0.7	all variants	SVs share	0.0104	1	40000
-1	12000		0.7	all variants	all share	0.0229	1	40000
-1	12000		0.7	SVs	alone	0.0082	0.247	40000
-1	12000		0.7	SVs	SVs share	0.0105	0.247	40000
-1	12000		0.7	SVs	all share	0.0141	0.247	40000
-1	12000		0.7	SVs nobody in training has	alone	0	0.07	40000
-1	12000		0.7	SVs nobody in training has	SVs share	0.0026	0.07	40000
-1	12000		0.7	SVs nobody in training has	all share	0.0129	0.07	40000
-1	12000		0.7	SVs with 3 to 30 carriers a gene	alone	0.0043	0.112	40000
-1	12000		0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0063	0.112	40000
-1	12000		0.7	SVs with 3 to 30 carriers a gene	all share	0.0155	0.112	40000
-1	12000		0.87	all variants	alone	0.0092	1	40000
-1	12000		0.87	all variants	SVs share	0.0097	1	40000
-1	12000		0.87	all variants	all share	0.0389	1	40000
-1	12000		0.87	SVs	alone	0.0058	0.257	40000
-1	12000		0.87	SVs	SVs share	0.0076	0.257	40000
-1	12000		0.87	SVs	all share	0.0279	0.257	40000
-1	12000		0.87	SVs nobody in training has	alone	0	0.067	40000
-1	12000		0.87	SVs nobody in training has	SVs share	0.0021	0.067	40000
-1	12000		0.87	SVs nobody in training has	all share	0.0186	0.067	40000
-1	12000		0.87	SVs with 3 to 30 carriers a gene	alone	0.0076	0.113	40000
-1	12000		0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0107	0.113	40000
-1	12000		0.87	SVs with 3 to 30 carriers a gene	all share	0.0488	0.113	40000
-1	12000		1	all variants	alone	0.0081	1	40000
-1	12000		1	all variants	SVs share	0.0084	1	40000
-1	12000		1	all variants	all share	0.0374	1	40000
-1	12000		1	SVs	alone	0.0085	0.232	40000
-1	12000		1	SVs	SVs share	0.0097	0.232	40000
-1	12000		1	SVs	all share	0.0337	0.232	40000
-1	12000		1	SVs nobody in training has	alone	0	0.071	40000
-1	12000		1	SVs nobody in training has	SVs share	0.0036	0.071	40000
-1	12000		1	SVs nobody in training has	all share	0.0165	0.071	40000
-1	12000		1	SVs with 3 to 30 carriers a gene	alone	0.0032	0.108	40000
-1	12000		1	SVs with 3 to 30 carriers a gene	SVs share	0.0084	0.108	40000
-1	12000		1	SVs with 3 to 30 carriers a gene	all share	0.0291	0.108	40000
-1	12000	0.01	0	all variants	alone	0.0003	1	40000
-1	12000	0.01	0	all variants	SVs share	0.0003	1	40000
-1	12000	0.01	0	all variants	all share	0.0003	1	40000
-1	12000	0.01	0	SVs	alone	-0.0003	0.254	40000
-1	12000	0.01	0	SVs	SVs share	-0.0003	0.254	40000
-1	12000	0.01	0	SVs	all share	-0.0003	0.254	40000
-1	12000	0.01	0	SVs nobody in training has	alone	0	0.072	40000
-1	12000	0.01	0	SVs nobody in training has	SVs share	0	0.072	40000
-1	12000	0.01	0	SVs nobody in training has	all share	0	0.072	40000
-1	12000	0.01	0	SVs with 3 to 30 carriers a gene	alone	0.0007	0.114	40000
-1	12000	0.01	0	SVs with 3 to 30 carriers a gene	SVs share	0.0007	0.114	40000
-1	12000	0.01	0	SVs with 3 to 30 carriers a gene	all share	0.0007	0.114	40000
-1	12000	0.01	0.7	all variants	alone	0.0001	1	40000
-1	12000	0.01	0.7	all variants	SVs share	0.0002	1	40000
-1	12000	0.01	0.7	all variants	all share	0.0006	1	40000
-1	12000	0.01	0.7	SVs	alone	0.0002	0.247	40000
-1	12000	0.01	0.7	SVs	SVs share	0.0005	0.247	40000
-1	12000	0.01	0.7	SVs	all share	0.001	0.247	40000
-1	12000	0.01	0.7	SVs nobody in training has	alone	0	0.071	40000
-1	12000	0.01	0.7	SVs nobody in training has	SVs share	0.0002	0.071	40000
-1	12000	0.01	0.7	SVs nobody in training has	all share	0.0003	0.071	40000
-1	12000	0.01	0.7	SVs with 3 to 30 carriers a gene	alone	-0.0006	0.113	40000
-1	12000	0.01	0.7	SVs with 3 to 30 carriers a gene	SVs share	-0.0007	0.113	40000
-1	12000	0.01	0.7	SVs with 3 to 30 carriers a gene	all share	0.0002	0.113	40000
-1	12000	0.01	0.87	all variants	alone	0.0007	1	40000
-1	12000	0.01	0.87	all variants	SVs share	0.0007	1	40000
-1	12000	0.01	0.87	all variants	all share	0.0014	1	40000
-1	12000	0.01	0.87	SVs	alone	0.001	0.259	40000
-1	12000	0.01	0.87	SVs	SVs share	0.001	0.259	40000
-1	12000	0.01	0.87	SVs	all share	0.0013	0.259	40000
-1	12000	0.01	0.87	SVs nobody in training has	alone	0	0.071	40000
-1	12000	0.01	0.87	SVs nobody in training has	SVs share	0.0002	0.071	40000
-1	12000	0.01	0.87	SVs nobody in training has	all share	0.0006	0.071	40000
-1	12000	0.01	0.87	SVs with 3 to 30 carriers a gene	alone	0.0006	0.115	40000
-1	12000	0.01	0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0011	0.115	40000
-1	12000	0.01	0.87	SVs with 3 to 30 carriers a gene	all share	0.0018	0.115	40000
-1	12000	0.01	1	all variants	alone	0.0004	1	40000
-1	12000	0.01	1	all variants	SVs share	0.0003	1	40000
-1	12000	0.01	1	all variants	all share	0.0011	1	40000
-1	12000	0.01	1	SVs	alone	0.0003	0.24	40000
-1	12000	0.01	1	SVs	SVs share	0.0002	0.24	40000
-1	12000	0.01	1	SVs	all share	0.0004	0.24	40000
-1	12000	0.01	1	SVs nobody in training has	alone	0	0.069	40000
-1	12000	0.01	1	SVs nobody in training has	SVs share	-0.0002	0.069	40000
-1	12000	0.01	1	SVs nobody in training has	all share	0.0008	0.069	40000
-1	12000	0.01	1	SVs with 3 to 30 carriers a gene	alone	-0.0004	0.099	40000
-1	12000	0.01	1	SVs with 3 to 30 carriers a gene	SVs share	-0.0004	0.099	40000
-1	12000	0.01	1	SVs with 3 to 30 carriers a gene	all share	0.001	0.099	40000
-1	100000		0	all variants	alone	0.109	1	40000
-1	100000		0	all variants	SVs share	0.109	1	40000
-1	100000		0	all variants	all share	0.109	1	40000
-1	100000		0	SVs	alone	0.1314	0.253	40000
-1	100000		0	SVs	SVs share	0.1314	0.253	40000
-1	100000		0	SVs	all share	0.1314	0.253	40000
-1	100000		0	SVs nobody in training has	alone	0	0.012	40000
-1	100000		0	SVs nobody in training has	SVs share	0	0.012	40000
-1	100000		0	SVs nobody in training has	all share	0	0.012	40000
-1	100000		0	SVs with 3 to 30 carriers a gene	alone	0.0047	0.064	40000
-1	100000		0	SVs with 3 to 30 carriers a gene	SVs share	0.0047	0.064	40000
-1	100000		0	SVs with 3 to 30 carriers a gene	all share	0.0047	0.064	40000
-1	100000		0.7	all variants	alone	0.0819	1	40000
-1	100000		0.7	all variants	SVs share	0.0871	1	40000
-1	100000		0.7	all variants	all share	0.1931	1	40000
-1	100000		0.7	SVs	alone	0.0762	0.244	40000
-1	100000		0.7	SVs	SVs share	0.0977	0.244	40000
-1	100000		0.7	SVs	all share	0.1633	0.244	40000
-1	100000		0.7	SVs nobody in training has	alone	0	0.012	40000
-1	100000		0.7	SVs nobody in training has	SVs share	0.0199	0.012	40000
-1	100000		0.7	SVs nobody in training has	all share	0.1059	0.012	40000
-1	100000		0.7	SVs with 3 to 30 carriers a gene	alone	0.0047	0.061	40000
-1	100000		0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0086	0.061	40000
-1	100000		0.7	SVs with 3 to 30 carriers a gene	all share	0.0543	0.061	40000
-1	100000		0.87	all variants	alone	0.0916	1	40000
-1	100000		0.87	all variants	SVs share	0.1018	1	40000
-1	100000		0.87	all variants	all share	0.2784	1	40000
-1	100000		0.87	SVs	alone	0.0473	0.241	40000
-1	100000		0.87	SVs	SVs share	0.09	0.241	40000
-1	100000		0.87	SVs	all share	0.2095	0.241	40000
-1	100000		0.87	SVs nobody in training has	alone	0	0.012	40000
-1	100000		0.87	SVs nobody in training has	SVs share	0.0264	0.012	40000
-1	100000		0.87	SVs nobody in training has	all share	0.1448	0.012	40000
-1	100000		0.87	SVs with 3 to 30 carriers a gene	alone	0.004	0.064	40000
-1	100000		0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0103	0.064	40000
-1	100000		0.87	SVs with 3 to 30 carriers a gene	all share	0.0891	0.064	40000
-1	100000		1	all variants	alone	0.1252	1	40000
-1	100000		1	all variants	SVs share	0.1305	1	40000
-1	100000		1	all variants	all share	0.3389	1	40000
-1	100000		1	SVs	alone	0.1107	0.242	40000
-1	100000		1	SVs	SVs share	0.1326	0.242	40000
-1	100000		1	SVs	all share	0.2725	0.242	40000
-1	100000		1	SVs nobody in training has	alone	0	0.012	40000
-1	100000		1	SVs nobody in training has	SVs share	0.0379	0.012	40000
-1	100000		1	SVs nobody in training has	all share	0.1901	0.012	40000
-1	100000		1	SVs with 3 to 30 carriers a gene	alone	0.0048	0.065	40000
-1	100000		1	SVs with 3 to 30 carriers a gene	SVs share	0.0143	0.065	40000
-1	100000		1	SVs with 3 to 30 carriers a gene	all share	0.1185	0.065	40000
-1	100000	0.01	0	all variants	alone	0.0066	1	40000
-1	100000	0.01	0	all variants	SVs share	0.0066	1	40000
-1	100000	0.01	0	all variants	all share	0.0066	1	40000
-1	100000	0.01	0	SVs	alone	0.0069	0.245	40000
-1	100000	0.01	0	SVs	SVs share	0.0069	0.245	40000
-1	100000	0.01	0	SVs	all share	0.0069	0.245	40000
-1	100000	0.01	0	SVs nobody in training has	alone	0	0.012	40000
-1	100000	0.01	0	SVs nobody in training has	SVs share	0	0.012	40000
-1	100000	0.01	0	SVs nobody in training has	all share	0	0.012	40000
-1	100000	0.01	0	SVs with 3 to 30 carriers a gene	alone	0.0003	0.067	40000
-1	100000	0.01	0	SVs with 3 to 30 carriers a gene	SVs share	0.0003	0.067	40000
-1	100000	0.01	0	SVs with 3 to 30 carriers a gene	all share	0.0003	0.067	40000
-1	100000	0.01	0.7	all variants	alone	0.0049	1	40000
-1	100000	0.01	0.7	all variants	SVs share	0.0049	1	40000
-1	100000	0.01	0.7	all variants	all share	0.0103	1	40000
-1	100000	0.01	0.7	SVs	alone	0.0018	0.237	40000
-1	100000	0.01	0.7	SVs	SVs share	0.0018	0.237	40000
-1	100000	0.01	0.7	SVs	all share	0.0037	0.237	40000
-1	100000	0.01	0.7	SVs nobody in training has	alone	0	0.012	40000
-1	100000	0.01	0.7	SVs nobody in training has	SVs share	0.001	0.012	40000
-1	100000	0.01	0.7	SVs nobody in training has	all share	0.0051	0.012	40000
-1	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	alone	0.0005	0.067	40000
-1	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0011	0.067	40000
-1	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	all share	0.0041	0.067	40000
-1	100000	0.01	0.87	all variants	alone	0.0054	1	40000
-1	100000	0.01	0.87	all variants	SVs share	0.0055	1	40000
-1	100000	0.01	0.87	all variants	all share	0.016	1	40000
-1	100000	0.01	0.87	SVs	alone	0.0057	0.25	40000
-1	100000	0.01	0.87	SVs	SVs share	0.0063	0.25	40000
-1	100000	0.01	0.87	SVs	all share	0.0121	0.25	40000
-1	100000	0.01	0.87	SVs nobody in training has	alone	0	0.012	40000
-1	100000	0.01	0.87	SVs nobody in training has	SVs share	0.0019	0.012	40000
-1	100000	0.01	0.87	SVs nobody in training has	all share	0.0092	0.012	40000
-1	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	alone	0.0001	0.064	40000
-1	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0009	0.064	40000
-1	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	all share	0.0055	0.064	40000
-1	100000	0.01	1	all variants	alone	0.0037	1	40000
-1	100000	0.01	1	all variants	SVs share	0.0046	1	40000
-1	100000	0.01	1	all variants	all share	0.0126	1	40000
-1	100000	0.01	1	SVs	alone	0.0065	0.255	40000
-1	100000	0.01	1	SVs	SVs share	0.01	0.255	40000
-1	100000	0.01	1	SVs	all share	0.0135	0.255	40000
-1	100000	0.01	1	SVs nobody in training has	alone	0	0.012	40000
-1	100000	0.01	1	SVs nobody in training has	SVs share	0.0023	0.012	40000
-1	100000	0.01	1	SVs nobody in training has	all share	0.007	0.012	40000
-1	100000	0.01	1	SVs with 3 to 30 carriers a gene	alone	0.0006	0.07	40000
-1	100000	0.01	1	SVs with 3 to 30 carriers a gene	SVs share	0.0013	0.07	40000
-1	100000	0.01	1	SVs with 3 to 30 carriers a gene	all share	0.0049	0.07	40000
-10	12000		0	all variants	alone	0.1189	1	40000
-10	12000		0	all variants	SVs share	0.1189	1	40000
-10	12000		0	all variants	all share	0.1189	1	40000
-10	12000		0	SVs	alone	0.1025	0.235	40000
-10	12000		0	SVs	SVs share	0.1025	0.235	40000
-10	12000		0	SVs	all share	0.1025	0.235	40000
-10	12000		0	SVs nobody in training has	alone	0	0.073	40000
-10	12000		0	SVs nobody in training has	SVs share	0	0.073	40000
-10	12000		0	SVs nobody in training has	all share	0	0.073	40000
-10	12000		0	SVs with 3 to 30 carriers a gene	alone	0.0584	0.109	40000
-10	12000		0	SVs with 3 to 30 carriers a gene	SVs share	0.0584	0.109	40000
-10	12000		0	SVs with 3 to 30 carriers a gene	all share	0.0584	0.109	40000
-10	12000		0.7	all variants	alone	0.1087	1	40000
-10	12000		0.7	all variants	SVs share	0.1143	1	40000
-10	12000		0.7	all variants	all share	0.2463	1	40000
-10	12000		0.7	SVs	alone	0.0994	0.241	40000
-10	12000		0.7	SVs	SVs share	0.1229	0.241	40000
-10	12000		0.7	SVs	all share	0.2188	0.241	40000
-10	12000		0.7	SVs nobody in training has	alone	0	0.07	40000
-10	12000		0.7	SVs nobody in training has	SVs share	0.0211	0.07	40000
-10	12000		0.7	SVs nobody in training has	all share	0.11	0.07	40000
-10	12000		0.7	SVs with 3 to 30 carriers a gene	alone	0.0245	0.11	40000
-10	12000		0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0551	0.11	40000
-10	12000		0.7	SVs with 3 to 30 carriers a gene	all share	0.194	0.11	40000
-10	12000		0.87	all variants	alone	0.0964	1	40000
-10	12000		0.87	all variants	SVs share	0.1027	1	40000
-10	12000		0.87	all variants	all share	0.2664	1	40000
-10	12000		0.87	SVs	alone	0.0895	0.243	40000
-10	12000		0.87	SVs	SVs share	0.1155	0.243	40000
-10	12000		0.87	SVs	all share	0.2247	0.243	40000
-10	12000		0.87	SVs nobody in training has	alone	0	0.072	40000
-10	12000		0.87	SVs nobody in training has	SVs share	0.0286	0.072	40000
-10	12000		0.87	SVs nobody in training has	all share	0.1371	0.072	40000
-10	12000		0.87	SVs with 3 to 30 carriers a gene	alone	0.0429	0.112	40000
-10	12000		0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0837	0.112	40000
-10	12000		0.87	SVs with 3 to 30 carriers a gene	all share	0.2543	0.112	40000
-10	12000		1	all variants	alone	0.0869	1	40000
-10	12000		1	all variants	SVs share	0.0985	1	40000
-10	12000		1	all variants	all share	0.3226	1	40000
-10	12000		1	SVs	alone	0.0928	0.263	40000
-10	12000		1	SVs	SVs share	0.1367	0.263	40000
-10	12000		1	SVs	all share	0.2719	0.263	40000
-10	12000		1	SVs nobody in training has	alone	0	0.069	40000
-10	12000		1	SVs nobody in training has	SVs share	0.0385	0.069	40000
-10	12000		1	SVs nobody in training has	all share	0.1914	0.069	40000
-10	12000		1	SVs with 3 to 30 carriers a gene	alone	0.0691	0.13	40000
-10	12000		1	SVs with 3 to 30 carriers a gene	SVs share	0.1253	0.13	40000
-10	12000		1	SVs with 3 to 30 carriers a gene	all share	0.3168	0.13	40000
-10	12000	0.01	0	all variants	alone	0.0038	1	40000
-10	12000	0.01	0	all variants	SVs share	0.0038	1	40000
-10	12000	0.01	0	all variants	all share	0.0038	1	40000
-10	12000	0.01	0	SVs	alone	0.0033	0.237	40000
-10	12000	0.01	0	SVs	SVs share	0.0033	0.237	40000
-10	12000	0.01	0	SVs	all share	0.0033	0.237	40000
-10	12000	0.01	0	SVs nobody in training has	alone	0	0.071	40000
-10	12000	0.01	0	SVs nobody in training has	SVs share	0	0.071	40000
-10	12000	0.01	0	SVs nobody in training has	all share	0	0.071	40000
-10	12000	0.01	0	SVs with 3 to 30 carriers a gene	alone	0.0002	0.114	40000
-10	12000	0.01	0	SVs with 3 to 30 carriers a gene	SVs share	0.0002	0.114	40000
-10	12000	0.01	0	SVs with 3 to 30 carriers a gene	all share	0.0002	0.114	40000
-10	12000	0.01	0.7	all variants	alone	0.0036	1	40000
-10	12000	0.01	0.7	all variants	SVs share	0.0039	1	40000
-10	12000	0.01	0.7	all variants	all share	0.0133	1	40000
-10	12000	0.01	0.7	SVs	alone	0.0094	0.254	40000
-10	12000	0.01	0.7	SVs	SVs share	0.0109	0.254	40000
-10	12000	0.01	0.7	SVs	all share	0.018	0.254	40000
-10	12000	0.01	0.7	SVs nobody in training has	alone	0	0.073	40000
-10	12000	0.01	0.7	SVs nobody in training has	SVs share	0.0019	0.073	40000
-10	12000	0.01	0.7	SVs nobody in training has	all share	0.0086	0.073	40000
-10	12000	0.01	0.7	SVs with 3 to 30 carriers a gene	alone	0.0052	0.119	40000
-10	12000	0.01	0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0078	0.119	40000
-10	12000	0.01	0.7	SVs with 3 to 30 carriers a gene	all share	0.0175	0.119	40000
-10	12000	0.01	0.87	all variants	alone	0.0061	1	40000
-10	12000	0.01	0.87	all variants	SVs share	0.0067	1	40000
-10	12000	0.01	0.87	all variants	all share	0.022	1	40000
-10	12000	0.01	0.87	SVs	alone	0.008	0.243	40000
-10	12000	0.01	0.87	SVs	SVs share	0.0104	0.243	40000
-10	12000	0.01	0.87	SVs	all share	0.0211	0.243	40000
-10	12000	0.01	0.87	SVs nobody in training has	alone	0	0.07	40000
-10	12000	0.01	0.87	SVs nobody in training has	SVs share	0.0019	0.07	40000
-10	12000	0.01	0.87	SVs nobody in training has	all share	0.0117	0.07	40000
-10	12000	0.01	0.87	SVs with 3 to 30 carriers a gene	alone	0.0002	0.12	40000
-10	12000	0.01	0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0014	0.12	40000
-10	12000	0.01	0.87	SVs with 3 to 30 carriers a gene	all share	0.0128	0.12	40000
-10	12000	0.01	1	all variants	alone	0.0097	1	40000
-10	12000	0.01	1	all variants	SVs share	0.0107	1	40000
-10	12000	0.01	1	all variants	all share	0.0319	1	40000
-10	12000	0.01	1	SVs	alone	0.0117	0.245	40000
-10	12000	0.01	1	SVs	SVs share	0.0157	0.245	40000
-10	12000	0.01	1	SVs	all share	0.0265	0.245	40000
-10	12000	0.01	1	SVs nobody in training has	alone	0	0.065	40000
-10	12000	0.01	1	SVs nobody in training has	SVs share	0.0023	0.065	40000
-10	12000	0.01	1	SVs nobody in training has	all share	0.015	0.065	40000
-10	12000	0.01	1	SVs with 3 to 30 carriers a gene	alone	0.0028	0.1	40000
-10	12000	0.01	1	SVs with 3 to 30 carriers a gene	SVs share	0.0061	0.1	40000
-10	12000	0.01	1	SVs with 3 to 30 carriers a gene	all share	0.0143	0.1	40000
-10	100000		0	all variants	alone	0.3656	1	40000
-10	100000		0	all variants	SVs share	0.3656	1	40000
-10	100000		0	all variants	all share	0.3656	1	40000
-10	100000		0	SVs	alone	0.3465	0.24	40000
-10	100000		0	SVs	SVs share	0.3465	0.24	40000
-10	100000		0	SVs	all share	0.3465	0.24	40000
-10	100000		0	SVs nobody in training has	alone	0	0.012	40000
-10	100000		0	SVs nobody in training has	SVs share	0	0.012	40000
-10	100000		0	SVs nobody in training has	all share	0	0.012	40000
-10	100000		0	SVs with 3 to 30 carriers a gene	alone	0.0523	0.068	40000
-10	100000		0	SVs with 3 to 30 carriers a gene	SVs share	0.0523	0.068	40000
-10	100000		0	SVs with 3 to 30 carriers a gene	all share	0.0523	0.068	40000
-10	100000		0.7	all variants	alone	0.3508	1	40000
-10	100000		0.7	all variants	SVs share	0.3732	1	40000
-10	100000		0.7	all variants	all share	0.6183	1	40000
-10	100000		0.7	SVs	alone	0.3712	0.255	40000
-10	100000		0.7	SVs	SVs share	0.459	0.255	40000
-10	100000		0.7	SVs	all share	0.5785	0.255	40000
-10	100000		0.7	SVs nobody in training has	alone	0	0.012	40000
-10	100000		0.7	SVs nobody in training has	SVs share	0.1776	0.012	40000
-10	100000		0.7	SVs nobody in training has	all share	0.3728	0.012	40000
-10	100000		0.7	SVs with 3 to 30 carriers a gene	alone	0.0547	0.064	40000
-10	100000		0.7	SVs with 3 to 30 carriers a gene	SVs share	0.1167	0.064	40000
-10	100000		0.7	SVs with 3 to 30 carriers a gene	all share	0.3253	0.064	40000
-10	100000		0.87	all variants	alone	0.3379	1	40000
-10	100000		0.87	all variants	SVs share	0.3743	1	40000
-10	100000		0.87	all variants	all share	0.7011	1	40000
-10	100000		0.87	SVs	alone	0.355	0.258	40000
-10	100000		0.87	SVs	SVs share	0.4962	0.258	40000
-10	100000		0.87	SVs	all share	0.6431	0.258	40000
-10	100000		0.87	SVs nobody in training has	alone	0	0.012	40000
-10	100000		0.87	SVs nobody in training has	SVs share	0.234	0.012	40000
-10	100000		0.87	SVs nobody in training has	all share	0.4793	0.012	40000
-10	100000		0.87	SVs with 3 to 30 carriers a gene	alone	0.0603	0.07	40000
-10	100000		0.87	SVs with 3 to 30 carriers a gene	SVs share	0.1685	0.07	40000
-10	100000		0.87	SVs with 3 to 30 carriers a gene	all share	0.4352	0.07	40000
-10	100000		1	all variants	alone	0.3935	1	40000
-10	100000		1	all variants	SVs share	0.4335	1	40000
-10	100000		1	all variants	all share	0.8035	1	40000
-10	100000		1	SVs	alone	0.3528	0.234	40000
-10	100000		1	SVs	SVs share	0.5236	0.234	40000
-10	100000		1	SVs	all share	0.7005	0.234	40000
-10	100000		1	SVs nobody in training has	alone	0	0.011	40000
-10	100000		1	SVs nobody in training has	SVs share	0.276	0.011	40000
-10	100000		1	SVs nobody in training has	all share	0.5677	0.011	40000
-10	100000		1	SVs with 3 to 30 carriers a gene	alone	0.0544	0.065	40000
-10	100000		1	SVs with 3 to 30 carriers a gene	SVs share	0.1881	0.065	40000
-10	100000		1	SVs with 3 to 30 carriers a gene	all share	0.507	0.065	40000
-10	100000	0.01	0	all variants	alone	0.0792	1	40000
-10	100000	0.01	0	all variants	SVs share	0.0792	1	40000
-10	100000	0.01	0	all variants	all share	0.0792	1	40000
-10	100000	0.01	0	SVs	alone	0.0946	0.251	40000
-10	100000	0.01	0	SVs	SVs share	0.0946	0.251	40000
-10	100000	0.01	0	SVs	all share	0.0946	0.251	40000
-10	100000	0.01	0	SVs nobody in training has	alone	0	0.012	40000
-10	100000	0.01	0	SVs nobody in training has	SVs share	0	0.012	40000
-10	100000	0.01	0	SVs nobody in training has	all share	0	0.012	40000
-10	100000	0.01	0	SVs with 3 to 30 carriers a gene	alone	0.0044	0.065	40000
-10	100000	0.01	0	SVs with 3 to 30 carriers a gene	SVs share	0.0044	0.065	40000
-10	100000	0.01	0	SVs with 3 to 30 carriers a gene	all share	0.0044	0.065	40000
-10	100000	0.01	0.7	all variants	alone	0.0524	1	40000
-10	100000	0.01	0.7	all variants	SVs share	0.0546	1	40000
-10	100000	0.01	0.7	all variants	all share	0.1198	1	40000
-10	100000	0.01	0.7	SVs	alone	0.061	0.263	40000
-10	100000	0.01	0.7	SVs	SVs share	0.0694	0.263	40000
-10	100000	0.01	0.7	SVs	all share	0.1183	0.263	40000
-10	100000	0.01	0.7	SVs nobody in training has	alone	0	0.012	40000
-10	100000	0.01	0.7	SVs nobody in training has	SVs share	0.0077	0.012	40000
-10	100000	0.01	0.7	SVs nobody in training has	all share	0.0533	0.012	40000
-10	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	alone	0.0038	0.066	40000
-10	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	SVs share	0.007	0.066	40000
-10	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	all share	0.024	0.066	40000
-10	100000	0.01	0.87	all variants	alone	0.0705	1	40000
-10	100000	0.01	0.87	all variants	SVs share	0.0739	1	40000
-10	100000	0.01	0.87	all variants	all share	0.2154	1	40000
-10	100000	0.01	0.87	SVs	alone	0.0617	0.241	40000
-10	100000	0.01	0.87	SVs	SVs share	0.0757	0.241	40000
-10	100000	0.01	0.87	SVs	all share	0.1752	0.241	40000
-10	100000	0.01	0.87	SVs nobody in training has	alone	0	0.012	40000
-10	100000	0.01	0.87	SVs nobody in training has	SVs share	0.0122	0.012	40000
-10	100000	0.01	0.87	SVs nobody in training has	all share	0.0992	0.012	40000
-10	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	alone	0.0043	0.068	40000
-10	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0091	0.068	40000
-10	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	all share	0.0582	0.068	40000
-10	100000	0.01	1	all variants	alone	0.0715	1	40000
-10	100000	0.01	1	all variants	SVs share	0.0767	1	40000
-10	100000	0.01	1	all variants	all share	0.2473	1	40000
-10	100000	0.01	1	SVs	alone	0.0834	0.246	40000
-10	100000	0.01	1	SVs	SVs share	0.1046	0.246	40000
-10	100000	0.01	1	SVs	all share	0.2171	0.246	40000
-10	100000	0.01	1	SVs nobody in training has	alone	0	0.011	40000
-10	100000	0.01	1	SVs nobody in training has	SVs share	0.0216	0.011	40000
-10	100000	0.01	1	SVs nobody in training has	all share	0.1317	0.011	40000
-10	100000	0.01	1	SVs with 3 to 30 carriers a gene	alone	0.0041	0.065	40000
-10	100000	0.01	1	SVs with 3 to 30 carriers a gene	SVs share	0.0111	0.065	40000
-10	100000	0.01	1	SVs with 3 to 30 carriers a gene	all share	0.0716	0.065	40000
+strength	people	cases	shared	of	law	kept	kept_se	gain	gain_se	variance_share	genes
+1	100000		0	all variants	alone	0.1106	0.0063	0	0	1	200000
+1	100000		0	all variants	SVs share	0.1106	0.0063	0	0	1	200000
+1	100000		0	all variants	all share	0.1106	0.0063	0	0	1	200000
+1	100000		0	SVs	alone	0.1261	0.0151	0	0	0.252	200000
+1	100000		0	SVs	SVs share	0.1261	0.0151	0	0	0.252	200000
+1	100000		0	SVs	all share	0.1261	0.0151	0	0	0.252	200000
+1	100000		0	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000		0	SVs nobody in training has	SVs share	0	0	0	0	0.012	200000
+1	100000		0	SVs nobody in training has	all share	0	0	0	0	0.012	200000
+1	100000		0	SVs with 3 to 30 carriers a gene	alone	0.0047	0.0004	0	0	0.063	200000
+1	100000		0	SVs with 3 to 30 carriers a gene	SVs share	0.0047	0.0004	0	0	0.063	200000
+1	100000		0	SVs with 3 to 30 carriers a gene	all share	0.0047	0.0004	0	0	0.063	200000
+1	100000		0.7	all variants	alone	0.0839	0.0044	0	0	1	200000
+1	100000		0.7	all variants	SVs share	0.0876	0.0045	0.0038	0.0006	1	200000
+1	100000		0.7	all variants	all share	0.1991	0.0071	0.1152	0.0055	1	200000
+1	100000		0.7	SVs	alone	0.0883	0.0082	0	0	0.252	200000
+1	100000		0.7	SVs	SVs share	0.1032	0.0086	0.0149	0.0024	0.252	200000
+1	100000		0.7	SVs	all share	0.1704	0.0089	0.0821	0.0046	0.252	200000
+1	100000		0.7	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000		0.7	SVs nobody in training has	SVs share	0.0155	0.0021	0.0155	0.0021	0.012	200000
+1	100000		0.7	SVs nobody in training has	all share	0.0949	0.0053	0.0949	0.0053	0.012	200000
+1	100000		0.7	SVs with 3 to 30 carriers a gene	alone	0.0054	0.0004	0	0	0.066	200000
+1	100000		0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0097	0.0006	0.0043	0.0004	0.066	200000
+1	100000		0.7	SVs with 3 to 30 carriers a gene	all share	0.0604	0.0042	0.055	0.0042	0.066	200000
+1	100000		0.87	all variants	alone	0.0941	0.0057	0	0	1	200000
+1	100000		0.87	all variants	SVs share	0.102	0.0059	0.008	0.001	1	200000
+1	100000		0.87	all variants	all share	0.263	0.0094	0.1689	0.0061	1	200000
+1	100000		0.87	SVs	alone	0.0891	0.012	0	0	0.25	200000
+1	100000		0.87	SVs	SVs share	0.1208	0.013	0.0318	0.0037	0.25	200000
+1	100000		0.87	SVs	all share	0.2231	0.0127	0.1341	0.0068	0.25	200000
+1	100000		0.87	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000		0.87	SVs nobody in training has	SVs share	0.0326	0.0037	0.0326	0.0037	0.012	200000
+1	100000		0.87	SVs nobody in training has	all share	0.1354	0.0067	0.1354	0.0067	0.012	200000
+1	100000		0.87	SVs with 3 to 30 carriers a gene	alone	0.0052	0.0005	0	0	0.066	200000
+1	100000		0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0113	0.0009	0.0062	0.0006	0.066	200000
+1	100000		0.87	SVs with 3 to 30 carriers a gene	all share	0.0757	0.0049	0.0705	0.0049	0.066	200000
+1	100000		1	all variants	alone	0.1156	0.0068	0	0	1	200000
+1	100000		1	all variants	SVs share	0.1234	0.0069	0.0078	0.001	1	200000
+1	100000		1	all variants	all share	0.3393	0.0104	0.2237	0.007	1	200000
+1	100000		1	SVs	alone	0.0873	0.0121	0	0	0.241	200000
+1	100000		1	SVs	SVs share	0.1195	0.0131	0.0322	0.0038	0.241	200000
+1	100000		1	SVs	all share	0.2588	0.013	0.1715	0.0079	0.241	200000
+1	100000		1	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000		1	SVs nobody in training has	SVs share	0.0359	0.0035	0.0359	0.0035	0.012	200000
+1	100000		1	SVs nobody in training has	all share	0.1939	0.0088	0.1939	0.0088	0.012	200000
+1	100000		1	SVs with 3 to 30 carriers a gene	alone	0.0051	0.0005	0	0	0.064	200000
+1	100000		1	SVs with 3 to 30 carriers a gene	SVs share	0.0148	0.0012	0.0097	0.0009	0.064	200000
+1	100000		1	SVs with 3 to 30 carriers a gene	all share	0.1194	0.0066	0.1143	0.0065	0.064	200000
+1	100000	0.2	0	all variants	alone	0.0637	0.0058	0	0	1	200000
+1	100000	0.2	0	all variants	SVs share	0.0637	0.0058	0	0	1	200000
+1	100000	0.2	0	all variants	all share	0.0637	0.0058	0	0	1	200000
+1	100000	0.2	0	SVs	alone	0.0692	0.0124	0	0	0.257	200000
+1	100000	0.2	0	SVs	SVs share	0.0692	0.0124	0	0	0.257	200000
+1	100000	0.2	0	SVs	all share	0.0692	0.0124	0	0	0.257	200000
+1	100000	0.2	0	SVs nobody in training has	alone	0	0	0	0	0.011	200000
+1	100000	0.2	0	SVs nobody in training has	SVs share	0	0	0	0	0.011	200000
+1	100000	0.2	0	SVs nobody in training has	all share	0	0	0	0	0.011	200000
+1	100000	0.2	0	SVs with 3 to 30 carriers a gene	alone	0.0021	0.0003	0	0	0.063	200000
+1	100000	0.2	0	SVs with 3 to 30 carriers a gene	SVs share	0.0021	0.0003	0	0	0.063	200000
+1	100000	0.2	0	SVs with 3 to 30 carriers a gene	all share	0.0021	0.0003	0	0	0.063	200000
+1	100000	0.2	0.7	all variants	alone	0.0401	0.0031	0	0	1	200000
+1	100000	0.2	0.7	all variants	SVs share	0.0423	0.0031	0.0022	0.0004	1	200000
+1	100000	0.2	0.7	all variants	all share	0.1039	0.0064	0.0637	0.0049	1	200000
+1	100000	0.2	0.7	SVs	alone	0.028	0.0056	0	0	0.244	200000
+1	100000	0.2	0.7	SVs	SVs share	0.037	0.0057	0.0091	0.0015	0.244	200000
+1	100000	0.2	0.7	SVs	all share	0.075	0.0068	0.047	0.0051	0.244	200000
+1	100000	0.2	0.7	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000	0.2	0.7	SVs nobody in training has	SVs share	0.0066	0.0008	0.0066	0.0008	0.012	200000
+1	100000	0.2	0.7	SVs nobody in training has	all share	0.0436	0.0042	0.0436	0.0042	0.012	200000
+1	100000	0.2	0.7	SVs with 3 to 30 carriers a gene	alone	0.0026	0.0003	0	0	0.066	200000
+1	100000	0.2	0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0049	0.0005	0.0023	0.0003	0.066	200000
+1	100000	0.2	0.7	SVs with 3 to 30 carriers a gene	all share	0.0276	0.0025	0.025	0.0025	0.066	200000
+1	100000	0.2	0.87	all variants	alone	0.044	0.0045	0	0	1	200000
+1	100000	0.2	0.87	all variants	SVs share	0.049	0.0047	0.0051	0.0009	1	200000
+1	100000	0.2	0.87	all variants	all share	0.14	0.0091	0.0961	0.0064	1	200000
+1	100000	0.2	0.87	SVs	alone	0.0489	0.0094	0	0	0.25	200000
+1	100000	0.2	0.87	SVs	SVs share	0.0691	0.0109	0.0202	0.0036	0.25	200000
+1	100000	0.2	0.87	SVs	all share	0.1276	0.0124	0.0788	0.0068	0.25	200000
+1	100000	0.2	0.87	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000	0.2	0.87	SVs nobody in training has	SVs share	0.0126	0.0016	0.0126	0.0016	0.012	200000
+1	100000	0.2	0.87	SVs nobody in training has	all share	0.0706	0.006	0.0706	0.006	0.012	200000
+1	100000	0.2	0.87	SVs with 3 to 30 carriers a gene	alone	0.0021	0.0003	0	0	0.065	200000
+1	100000	0.2	0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0043	0.0005	0.0022	0.0003	0.065	200000
+1	100000	0.2	0.87	SVs with 3 to 30 carriers a gene	all share	0.0349	0.0031	0.0328	0.003	0.065	200000
+1	100000	0.2	1	all variants	alone	0.0492	0.0053	0	0	1	200000
+1	100000	0.2	1	all variants	SVs share	0.0539	0.0054	0.0046	0.0007	1	200000
+1	100000	0.2	1	all variants	all share	0.1743	0.0103	0.125	0.0077	1	200000
+1	100000	0.2	1	SVs	alone	0.0621	0.0128	0	0	0.263	200000
+1	100000	0.2	1	SVs	SVs share	0.0796	0.0131	0.0175	0.0026	0.263	200000
+1	100000	0.2	1	SVs	all share	0.1542	0.0133	0.092	0.0076	0.263	200000
+1	100000	0.2	1	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000	0.2	1	SVs nobody in training has	SVs share	0.0176	0.0022	0.0176	0.0022	0.012	200000
+1	100000	0.2	1	SVs nobody in training has	all share	0.0876	0.0063	0.0876	0.0063	0.012	200000
+1	100000	0.2	1	SVs with 3 to 30 carriers a gene	alone	0.0027	0.0003	0	0	0.065	200000
+1	100000	0.2	1	SVs with 3 to 30 carriers a gene	SVs share	0.0074	0.0007	0.0046	0.0005	0.065	200000
+1	100000	0.2	1	SVs with 3 to 30 carriers a gene	all share	0.0467	0.0038	0.044	0.0038	0.065	200000
+1	100000	0.05	0	all variants	alone	0.02	0.0025	0	0	1	200000
+1	100000	0.05	0	all variants	SVs share	0.02	0.0025	0	0	1	200000
+1	100000	0.05	0	all variants	all share	0.02	0.0025	0	0	1	200000
+1	100000	0.05	0	SVs	alone	0.0254	0.0056	0	0	0.253	200000
+1	100000	0.05	0	SVs	SVs share	0.0254	0.0056	0	0	0.253	200000
+1	100000	0.05	0	SVs	all share	0.0254	0.0056	0	0	0.253	200000
+1	100000	0.05	0	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000	0.05	0	SVs nobody in training has	SVs share	0	0	0	0	0.012	200000
+1	100000	0.05	0	SVs nobody in training has	all share	0	0	0	0	0.012	200000
+1	100000	0.05	0	SVs with 3 to 30 carriers a gene	alone	0.0014	0.0002	0	0	0.065	200000
+1	100000	0.05	0	SVs with 3 to 30 carriers a gene	SVs share	0.0014	0.0002	0	0	0.065	200000
+1	100000	0.05	0	SVs with 3 to 30 carriers a gene	all share	0.0014	0.0002	0	0	0.065	200000
+1	100000	0.05	0.7	all variants	alone	0.0167	0.0014	0	0	1	200000
+1	100000	0.05	0.7	all variants	SVs share	0.0174	0.0014	0.0007	0.0002	1	200000
+1	100000	0.05	0.7	all variants	all share	0.0407	0.0036	0.024	0.003	1	200000
+1	100000	0.05	0.7	SVs	alone	0.0178	0.0023	0	0	0.257	200000
+1	100000	0.05	0.7	SVs	SVs share	0.0204	0.0025	0.0027	0.0009	0.257	200000
+1	100000	0.05	0.7	SVs	all share	0.0352	0.0036	0.0174	0.0025	0.257	200000
+1	100000	0.05	0.7	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000	0.05	0.7	SVs nobody in training has	SVs share	0.0031	0.0004	0.0031	0.0004	0.012	200000
+1	100000	0.05	0.7	SVs nobody in training has	all share	0.0163	0.002	0.0163	0.002	0.012	200000
+1	100000	0.05	0.7	SVs with 3 to 30 carriers a gene	alone	0.0013	0.0002	0	0	0.067	200000
+1	100000	0.05	0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0022	0.0003	0.0009	0.0002	0.067	200000
+1	100000	0.05	0.7	SVs with 3 to 30 carriers a gene	all share	0.0099	0.0014	0.0086	0.0013	0.067	200000
+1	100000	0.05	0.87	all variants	alone	0.0233	0.0024	0	0	1	200000
+1	100000	0.05	0.87	all variants	SVs share	0.0247	0.0024	0.0015	0.0003	1	200000
+1	100000	0.05	0.87	all variants	all share	0.0694	0.0064	0.0462	0.0055	1	200000
+1	100000	0.05	0.87	SVs	alone	0.0294	0.0069	0	0	0.256	200000
+1	100000	0.05	0.87	SVs	SVs share	0.0351	0.007	0.0057	0.0013	0.256	200000
+1	100000	0.05	0.87	SVs	all share	0.0669	0.0083	0.0375	0.0046	0.256	200000
+1	100000	0.05	0.87	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000	0.05	0.87	SVs nobody in training has	SVs share	0.0046	0.0009	0.0046	0.0009	0.012	200000
+1	100000	0.05	0.87	SVs nobody in training has	all share	0.0339	0.0052	0.0339	0.0052	0.012	200000
+1	100000	0.05	0.87	SVs with 3 to 30 carriers a gene	alone	0.0009	0.0002	0	0	0.065	200000
+1	100000	0.05	0.87	SVs with 3 to 30 carriers a gene	SVs share	0.002	0.0004	0.0011	0.0002	0.065	200000
+1	100000	0.05	0.87	SVs with 3 to 30 carriers a gene	all share	0.0183	0.002	0.0174	0.002	0.065	200000
+1	100000	0.05	1	all variants	alone	0.021	0.0024	0	0	1	200000
+1	100000	0.05	1	all variants	SVs share	0.0234	0.0025	0.0024	0.0004	1	200000
+1	100000	0.05	1	all variants	all share	0.0824	0.0072	0.0614	0.0061	1	200000
+1	100000	0.05	1	SVs	alone	0.0246	0.0048	0	0	0.248	200000
+1	100000	0.05	1	SVs	SVs share	0.0343	0.0059	0.0096	0.0017	0.248	200000
+1	100000	0.05	1	SVs	all share	0.0749	0.008	0.0503	0.0063	0.248	200000
+1	100000	0.05	1	SVs nobody in training has	alone	0	0	0	0	0.011	200000
+1	100000	0.05	1	SVs nobody in training has	SVs share	0.0091	0.0015	0.0091	0.0015	0.011	200000
+1	100000	0.05	1	SVs nobody in training has	all share	0.043	0.0038	0.043	0.0038	0.011	200000
+1	100000	0.05	1	SVs with 3 to 30 carriers a gene	alone	0.0009	0.0002	0	0	0.063	200000
+1	100000	0.05	1	SVs with 3 to 30 carriers a gene	SVs share	0.0025	0.0004	0.0017	0.0003	0.063	200000
+1	100000	0.05	1	SVs with 3 to 30 carriers a gene	all share	0.0185	0.0019	0.0177	0.0019	0.063	200000
+1	100000	0.01	0	all variants	alone	0.0039	0.0005	0	0	1	200000
+1	100000	0.01	0	all variants	SVs share	0.0039	0.0005	0	0	1	200000
+1	100000	0.01	0	all variants	all share	0.0039	0.0005	0	0	1	200000
+1	100000	0.01	0	SVs	alone	0.0032	0.001	0	0	0.25	200000
+1	100000	0.01	0	SVs	SVs share	0.0032	0.001	0	0	0.25	200000
+1	100000	0.01	0	SVs	all share	0.0032	0.001	0	0	0.25	200000
+1	100000	0.01	0	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000	0.01	0	SVs nobody in training has	SVs share	0	0	0	0	0.012	200000
+1	100000	0.01	0	SVs nobody in training has	all share	0	0	0	0	0.012	200000
+1	100000	0.01	0	SVs with 3 to 30 carriers a gene	alone	0.0003	0.0001	0	0	0.067	200000
+1	100000	0.01	0	SVs with 3 to 30 carriers a gene	SVs share	0.0003	0.0001	0	0	0.067	200000
+1	100000	0.01	0	SVs with 3 to 30 carriers a gene	all share	0.0003	0.0001	0	0	0.067	200000
+1	100000	0.01	0.7	all variants	alone	0.0053	0.0006	0	0	1	200000
+1	100000	0.01	0.7	all variants	SVs share	0.0055	0.0006	0.0002	0.0001	1	200000
+1	100000	0.01	0.7	all variants	all share	0.0101	0.0012	0.0048	0.0008	1	200000
+1	100000	0.01	0.7	SVs	alone	0.0062	0.0013	0	0	0.256	200000
+1	100000	0.01	0.7	SVs	SVs share	0.007	0.0013	0.0007	0.0003	0.256	200000
+1	100000	0.01	0.7	SVs	all share	0.0093	0.0015	0.003	0.0007	0.256	200000
+1	100000	0.01	0.7	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000	0.01	0.7	SVs nobody in training has	SVs share	0.0009	0.0002	0.0009	0.0002	0.012	200000
+1	100000	0.01	0.7	SVs nobody in training has	all share	0.0045	0.0006	0.0045	0.0006	0.012	200000
+1	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	alone	0.0003	0.0001	0	0	0.065	200000
+1	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0005	0.0002	0.0002	0.0001	0.065	200000
+1	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	all share	0.0023	0.0004	0.002	0.0003	0.065	200000
+1	100000	0.01	0.87	all variants	alone	0.0059	0.0007	0	0	1	200000
+1	100000	0.01	0.87	all variants	SVs share	0.0061	0.0008	0.0003	0.0002	1	200000
+1	100000	0.01	0.87	all variants	all share	0.0166	0.0016	0.0107	0.0012	1	200000
+1	100000	0.01	0.87	SVs	alone	0.0057	0.0014	0	0	0.252	200000
+1	100000	0.01	0.87	SVs	SVs share	0.0067	0.0018	0.001	0.0009	0.252	200000
+1	100000	0.01	0.87	SVs	all share	0.012	0.002	0.0063	0.0015	0.252	200000
+1	100000	0.01	0.87	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000	0.01	0.87	SVs nobody in training has	SVs share	0.0021	0.0004	0.0021	0.0004	0.012	200000
+1	100000	0.01	0.87	SVs nobody in training has	all share	0.0085	0.0009	0.0085	0.0009	0.012	200000
+1	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	alone	0.0004	0.0001	0	0	0.065	200000
+1	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0008	0.0002	0.0005	0.0001	0.065	200000
+1	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	all share	0.0046	0.0005	0.0043	0.0005	0.065	200000
+1	100000	0.01	1	all variants	alone	0.0045	0.0009	0	0	1	200000
+1	100000	0.01	1	all variants	SVs share	0.0048	0.0009	0.0003	0.0001	1	200000
+1	100000	0.01	1	all variants	all share	0.0179	0.0036	0.0134	0.003	1	200000
+1	100000	0.01	1	SVs	alone	0.0024	0.0014	0	0	0.249	200000
+1	100000	0.01	1	SVs	SVs share	0.0035	0.0017	0.0011	0.0006	0.249	200000
+1	100000	0.01	1	SVs	all share	0.0124	0.0024	0.01	0.0021	0.249	200000
+1	100000	0.01	1	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+1	100000	0.01	1	SVs nobody in training has	SVs share	0.0011	0.0004	0.0011	0.0004	0.012	200000
+1	100000	0.01	1	SVs nobody in training has	all share	0.0069	0.001	0.0069	0.001	0.012	200000
+1	100000	0.01	1	SVs with 3 to 30 carriers a gene	alone	0.0005	0.0001	0	0	0.066	200000
+1	100000	0.01	1	SVs with 3 to 30 carriers a gene	SVs share	0.0014	0.0002	0.0009	0.0002	0.066	200000
+1	100000	0.01	1	SVs with 3 to 30 carriers a gene	all share	0.0055	0.0007	0.005	0.0006	0.066	200000
+1	12000		0	all variants	alone	0.0104	0.0011	0	0	1	200000
+1	12000		0	all variants	SVs share	0.0104	0.0011	0	0	1	200000
+1	12000		0	all variants	all share	0.0104	0.0011	0	0	1	200000
+1	12000		0	SVs	alone	0.0104	0.0027	0	0	0.244	200000
+1	12000		0	SVs	SVs share	0.0104	0.0027	0	0	0.244	200000
+1	12000		0	SVs	all share	0.0104	0.0027	0	0	0.244	200000
+1	12000		0	SVs nobody in training has	alone	0	0	0	0	0.07	200000
+1	12000		0	SVs nobody in training has	SVs share	0	0	0	0	0.07	200000
+1	12000		0	SVs nobody in training has	all share	0	0	0	0	0.07	200000
+1	12000		0	SVs with 3 to 30 carriers a gene	alone	0.0046	0.0009	0	0	0.114	200000
+1	12000		0	SVs with 3 to 30 carriers a gene	SVs share	0.0046	0.0009	0	0	0.114	200000
+1	12000		0	SVs with 3 to 30 carriers a gene	all share	0.0046	0.0009	0	0	0.114	200000
+1	12000		0.7	all variants	alone	0.0073	0.0009	0	0	1	200000
+1	12000		0.7	all variants	SVs share	0.0076	0.0009	0.0003	0.0001	1	200000
+1	12000		0.7	all variants	all share	0.0172	0.0019	0.0099	0.0013	1	200000
+1	12000		0.7	SVs	alone	0.0051	0.0017	0	0	0.25	200000
+1	12000		0.7	SVs	SVs share	0.0061	0.0018	0.001	0.0005	0.25	200000
+1	12000		0.7	SVs	all share	0.0111	0.0023	0.006	0.0015	0.25	200000
+1	12000		0.7	SVs nobody in training has	alone	0	0	0	0	0.072	200000
+1	12000		0.7	SVs nobody in training has	SVs share	0.0014	0.0003	0.0014	0.0003	0.072	200000
+1	12000		0.7	SVs nobody in training has	all share	0.0089	0.0013	0.0089	0.0013	0.072	200000
+1	12000		0.7	SVs with 3 to 30 carriers a gene	alone	0.0036	0.0011	0	0	0.112	200000
+1	12000		0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0057	0.0013	0.002	0.0005	0.112	200000
+1	12000		0.7	SVs with 3 to 30 carriers a gene	all share	0.0147	0.0021	0.011	0.0017	0.112	200000
+1	12000		0.87	all variants	alone	0.0097	0.0014	0	0	1	200000
+1	12000		0.87	all variants	SVs share	0.0102	0.0015	0.0005	0.0002	1	200000
+1	12000		0.87	all variants	all share	0.0284	0.0044	0.0187	0.0036	1	200000
+1	12000		0.87	SVs	alone	0.0083	0.0017	0	0	0.257	200000
+1	12000		0.87	SVs	SVs share	0.0102	0.0021	0.002	0.0009	0.257	200000
+1	12000		0.87	SVs	all share	0.0228	0.003	0.0145	0.0025	0.257	200000
+1	12000		0.87	SVs nobody in training has	alone	0	0	0	0	0.069	200000
+1	12000		0.87	SVs nobody in training has	SVs share	0.0021	0.0004	0.0021	0.0004	0.069	200000
+1	12000		0.87	SVs nobody in training has	all share	0.0129	0.0017	0.0129	0.0017	0.069	200000
+1	12000		0.87	SVs with 3 to 30 carriers a gene	alone	0.005	0.001	0	0	0.114	200000
+1	12000		0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0072	0.0013	0.0022	0.0006	0.114	200000
+1	12000		0.87	SVs with 3 to 30 carriers a gene	all share	0.026	0.0051	0.021	0.0049	0.114	200000
+1	12000		1	all variants	alone	0.0087	0.0012	0	0	1	200000
+1	12000		1	all variants	SVs share	0.0101	0.0016	0.0013	0.0007	1	200000
+1	12000		1	all variants	all share	0.0315	0.0042	0.0227	0.0035	1	200000
+1	12000		1	SVs	alone	0.0097	0.0024	0	0	0.25	200000
+1	12000		1	SVs	SVs share	0.0149	0.0046	0.0052	0.0028	0.25	200000
+1	12000		1	SVs	all share	0.033	0.0085	0.0233	0.0069	0.25	200000
+1	12000		1	SVs nobody in training has	alone	0	0	0	0	0.071	200000
+1	12000		1	SVs nobody in training has	SVs share	0.0039	0.0008	0.0039	0.0008	0.071	200000
+1	12000		1	SVs nobody in training has	all share	0.0159	0.0019	0.0159	0.0019	0.071	200000
+1	12000		1	SVs with 3 to 30 carriers a gene	alone	0.0037	0.001	0	0	0.113	200000
+1	12000		1	SVs with 3 to 30 carriers a gene	SVs share	0.0078	0.0015	0.0041	0.0008	0.113	200000
+1	12000		1	SVs with 3 to 30 carriers a gene	all share	0.0245	0.0033	0.0208	0.0028	0.113	200000
+10	100000		0	all variants	alone	0.3888	0.0062	0	0	1	200000
+10	100000		0	all variants	SVs share	0.3888	0.0062	0	0	1	200000
+10	100000		0	all variants	all share	0.3888	0.0062	0	0	1	200000
+10	100000		0	SVs	alone	0.3828	0.012	0	0	0.247	200000
+10	100000		0	SVs	SVs share	0.3828	0.012	0	0	0.247	200000
+10	100000		0	SVs	all share	0.3828	0.012	0	0	0.247	200000
+10	100000		0	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000		0	SVs nobody in training has	SVs share	0	0	0	0	0.012	200000
+10	100000		0	SVs nobody in training has	all share	0	0	0	0	0.012	200000
+10	100000		0	SVs with 3 to 30 carriers a gene	alone	0.0606	0.0036	0	0	0.066	200000
+10	100000		0	SVs with 3 to 30 carriers a gene	SVs share	0.0606	0.0036	0	0	0.066	200000
+10	100000		0	SVs with 3 to 30 carriers a gene	all share	0.0606	0.0036	0	0	0.066	200000
+10	100000		0.7	all variants	alone	0.3452	0.0055	0	0	1	200000
+10	100000		0.7	all variants	SVs share	0.3672	0.0055	0.022	0.0008	1	200000
+10	100000		0.7	all variants	all share	0.609	0.0053	0.2638	0.0036	1	200000
+10	100000		0.7	SVs	alone	0.3432	0.0091	0	0	0.247	200000
+10	100000		0.7	SVs	SVs share	0.4322	0.0088	0.089	0.0032	0.247	200000
+10	100000		0.7	SVs	all share	0.5569	0.0071	0.2137	0.0045	0.247	200000
+10	100000		0.7	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000		0.7	SVs nobody in training has	SVs share	0.1476	0.0071	0.1476	0.0071	0.012	200000
+10	100000		0.7	SVs nobody in training has	all share	0.359	0.0073	0.359	0.0073	0.012	200000
+10	100000		0.7	SVs with 3 to 30 carriers a gene	alone	0.0532	0.0024	0	0	0.065	200000
+10	100000		0.7	SVs with 3 to 30 carriers a gene	SVs share	0.1144	0.0044	0.0612	0.0033	0.065	200000
+10	100000		0.7	SVs with 3 to 30 carriers a gene	all share	0.3288	0.0068	0.2755	0.0063	0.065	200000
+10	100000		0.87	all variants	alone	0.3528	0.0063	0	0	1	200000
+10	100000		0.87	all variants	SVs share	0.3849	0.0062	0.032	0.0009	1	200000
+10	100000		0.87	all variants	all share	0.7027	0.0048	0.3498	0.0044	1	200000
+10	100000		0.87	SVs	alone	0.3522	0.0112	0	0	0.25	200000
+10	100000		0.87	SVs	SVs share	0.4802	0.0101	0.128	0.0039	0.25	200000
+10	100000		0.87	SVs	all share	0.6344	0.0075	0.2822	0.0059	0.25	200000
+10	100000		0.87	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000		0.87	SVs nobody in training has	SVs share	0.2075	0.008	0.2075	0.008	0.012	200000
+10	100000		0.87	SVs nobody in training has	all share	0.4742	0.0079	0.4742	0.0079	0.012	200000
+10	100000		0.87	SVs with 3 to 30 carriers a gene	alone	0.0541	0.0032	0	0	0.066	200000
+10	100000		0.87	SVs with 3 to 30 carriers a gene	SVs share	0.1503	0.0067	0.0962	0.0049	0.066	200000
+10	100000		0.87	SVs with 3 to 30 carriers a gene	all share	0.4196	0.0085	0.3655	0.0076	0.066	200000
+10	100000		1	all variants	alone	0.3964	0.0064	0	0	1	200000
+10	100000		1	all variants	SVs share	0.4384	0.0062	0.0421	0.0009	1	200000
+10	100000		1	all variants	all share	0.8081	0.0039	0.4117	0.0044	1	200000
+10	100000		1	SVs	alone	0.3968	0.0123	0	0	0.25	200000
+10	100000		1	SVs	SVs share	0.565	0.0104	0.1682	0.0044	0.25	200000
+10	100000		1	SVs	all share	0.7301	0.0068	0.3333	0.0072	0.25	200000
+10	100000		1	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000		1	SVs nobody in training has	SVs share	0.2883	0.0084	0.2883	0.0084	0.012	200000
+10	100000		1	SVs nobody in training has	all share	0.5705	0.0073	0.5705	0.0073	0.012	200000
+10	100000		1	SVs with 3 to 30 carriers a gene	alone	0.0631	0.0043	0	0	0.064	200000
+10	100000		1	SVs with 3 to 30 carriers a gene	SVs share	0.203	0.0089	0.1399	0.0066	0.064	200000
+10	100000		1	SVs with 3 to 30 carriers a gene	all share	0.5169	0.008	0.4539	0.0072	0.064	200000
+10	100000	0.2	0	all variants	alone	0.3035	0.0066	0	0	1	200000
+10	100000	0.2	0	all variants	SVs share	0.3035	0.0066	0	0	1	200000
+10	100000	0.2	0	all variants	all share	0.3035	0.0066	0	0	1	200000
+10	100000	0.2	0	SVs	alone	0.2897	0.0141	0	0	0.245	200000
+10	100000	0.2	0	SVs	SVs share	0.2897	0.0141	0	0	0.245	200000
+10	100000	0.2	0	SVs	all share	0.2897	0.0141	0	0	0.245	200000
+10	100000	0.2	0	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.2	0	SVs nobody in training has	SVs share	0	0	0	0	0.012	200000
+10	100000	0.2	0	SVs nobody in training has	all share	0	0	0	0	0.012	200000
+10	100000	0.2	0	SVs with 3 to 30 carriers a gene	alone	0.0264	0.0019	0	0	0.064	200000
+10	100000	0.2	0	SVs with 3 to 30 carriers a gene	SVs share	0.0264	0.0019	0	0	0.064	200000
+10	100000	0.2	0	SVs with 3 to 30 carriers a gene	all share	0.0264	0.0019	0	0	0.064	200000
+10	100000	0.2	0.7	all variants	alone	0.247	0.0053	0	0	1	200000
+10	100000	0.2	0.7	all variants	SVs share	0.262	0.0054	0.015	0.0007	1	200000
+10	100000	0.2	0.7	all variants	all share	0.4875	0.0062	0.2405	0.004	1	200000
+10	100000	0.2	0.7	SVs	alone	0.2578	0.0112	0	0	0.255	200000
+10	100000	0.2	0.7	SVs	SVs share	0.3166	0.0114	0.0588	0.0027	0.255	200000
+10	100000	0.2	0.7	SVs	all share	0.4408	0.01	0.183	0.0047	0.255	200000
+10	100000	0.2	0.7	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.2	0.7	SVs nobody in training has	SVs share	0.085	0.0045	0.085	0.0045	0.012	200000
+10	100000	0.2	0.7	SVs nobody in training has	all share	0.2676	0.0065	0.2676	0.0065	0.012	200000
+10	100000	0.2	0.7	SVs with 3 to 30 carriers a gene	alone	0.0258	0.0016	0	0	0.067	200000
+10	100000	0.2	0.7	SVs with 3 to 30 carriers a gene	SVs share	0.05	0.0027	0.0242	0.0019	0.067	200000
+10	100000	0.2	0.7	SVs with 3 to 30 carriers a gene	all share	0.2108	0.0065	0.185	0.006	0.067	200000
+10	100000	0.2	0.87	all variants	alone	0.2641	0.0064	0	0	1	200000
+10	100000	0.2	0.87	all variants	SVs share	0.2888	0.0064	0.0247	0.0011	1	200000
+10	100000	0.2	0.87	all variants	all share	0.5912	0.0062	0.3271	0.0046	1	200000
+10	100000	0.2	0.87	SVs	alone	0.2765	0.0116	0	0	0.25	200000
+10	100000	0.2	0.87	SVs	SVs share	0.3752	0.0116	0.0987	0.004	0.25	200000
+10	100000	0.2	0.87	SVs	all share	0.5299	0.0089	0.2534	0.0058	0.25	200000
+10	100000	0.2	0.87	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.2	0.87	SVs nobody in training has	SVs share	0.1333	0.0065	0.1333	0.0065	0.012	200000
+10	100000	0.2	0.87	SVs nobody in training has	all share	0.3627	0.0069	0.3627	0.0069	0.012	200000
+10	100000	0.2	0.87	SVs with 3 to 30 carriers a gene	alone	0.028	0.0018	0	0	0.066	200000
+10	100000	0.2	0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0728	0.0042	0.0447	0.0032	0.066	200000
+10	100000	0.2	0.87	SVs with 3 to 30 carriers a gene	all share	0.3025	0.0071	0.2744	0.0066	0.066	200000
+10	100000	0.2	1	all variants	alone	0.2971	0.0071	0	0	1	200000
+10	100000	0.2	1	all variants	SVs share	0.3263	0.007	0.0292	0.0011	1	200000
+10	100000	0.2	1	all variants	all share	0.6953	0.0054	0.3983	0.0049	1	200000
+10	100000	0.2	1	SVs	alone	0.2959	0.0136	0	0	0.247	200000
+10	100000	0.2	1	SVs	SVs share	0.4141	0.0132	0.1182	0.0044	0.247	200000
+10	100000	0.2	1	SVs	all share	0.6086	0.0093	0.3127	0.0074	0.247	200000
+10	100000	0.2	1	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.2	1	SVs nobody in training has	SVs share	0.1716	0.008	0.1716	0.008	0.012	200000
+10	100000	0.2	1	SVs nobody in training has	all share	0.4641	0.0087	0.4641	0.0087	0.012	200000
+10	100000	0.2	1	SVs with 3 to 30 carriers a gene	alone	0.028	0.0023	0	0	0.065	200000
+10	100000	0.2	1	SVs with 3 to 30 carriers a gene	SVs share	0.0959	0.0061	0.0679	0.0053	0.065	200000
+10	100000	0.2	1	SVs with 3 to 30 carriers a gene	all share	0.3897	0.0084	0.3618	0.0081	0.065	200000
+10	100000	0.05	0	all variants	alone	0.1948	0.0066	0	0	1	200000
+10	100000	0.05	0	all variants	SVs share	0.1948	0.0066	0	0	1	200000
+10	100000	0.05	0	all variants	all share	0.1948	0.0066	0	0	1	200000
+10	100000	0.05	0	SVs	alone	0.205	0.0153	0	0	0.251	200000
+10	100000	0.05	0	SVs	SVs share	0.205	0.0153	0	0	0.251	200000
+10	100000	0.05	0	SVs	all share	0.205	0.0153	0	0	0.251	200000
+10	100000	0.05	0	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.05	0	SVs nobody in training has	SVs share	0	0	0	0	0.012	200000
+10	100000	0.05	0	SVs nobody in training has	all share	0	0	0	0	0.012	200000
+10	100000	0.05	0	SVs with 3 to 30 carriers a gene	alone	0.0105	0.0008	0	0	0.065	200000
+10	100000	0.05	0	SVs with 3 to 30 carriers a gene	SVs share	0.0105	0.0008	0	0	0.065	200000
+10	100000	0.05	0	SVs with 3 to 30 carriers a gene	all share	0.0105	0.0008	0	0	0.065	200000
+10	100000	0.05	0.7	all variants	alone	0.1519	0.0053	0	0	1	200000
+10	100000	0.05	0.7	all variants	SVs share	0.1606	0.0055	0.0087	0.0008	1	200000
+10	100000	0.05	0.7	all variants	all share	0.3261	0.0074	0.1742	0.0053	1	200000
+10	100000	0.05	0.7	SVs	alone	0.15	0.0108	0	0	0.251	200000
+10	100000	0.05	0.7	SVs	SVs share	0.1847	0.0113	0.0346	0.0032	0.251	200000
+10	100000	0.05	0.7	SVs	all share	0.2822	0.011	0.1322	0.0057	0.251	200000
+10	100000	0.05	0.7	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.05	0.7	SVs nobody in training has	SVs share	0.0386	0.0038	0.0386	0.0038	0.012	200000
+10	100000	0.05	0.7	SVs nobody in training has	all share	0.1673	0.0073	0.1673	0.0073	0.012	200000
+10	100000	0.05	0.7	SVs with 3 to 30 carriers a gene	alone	0.0118	0.0008	0	0	0.068	200000
+10	100000	0.05	0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0198	0.0013	0.008	0.0008	0.068	200000
+10	100000	0.05	0.7	SVs with 3 to 30 carriers a gene	all share	0.1151	0.0058	0.1032	0.0057	0.068	200000
+10	100000	0.05	0.87	all variants	alone	0.1729	0.0062	0	0	1	200000
+10	100000	0.05	0.87	all variants	SVs share	0.1882	0.0065	0.0153	0.0011	1	200000
+10	100000	0.05	0.87	all variants	all share	0.4415	0.009	0.2686	0.006	1	200000
+10	100000	0.05	0.87	SVs	alone	0.1729	0.0135	0	0	0.248	200000
+10	100000	0.05	0.87	SVs	SVs share	0.2346	0.0149	0.0617	0.004	0.248	200000
+10	100000	0.05	0.87	SVs	all share	0.3803	0.0132	0.2075	0.0062	0.248	200000
+10	100000	0.05	0.87	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.05	0.87	SVs nobody in training has	SVs share	0.061	0.004	0.061	0.004	0.012	200000
+10	100000	0.05	0.87	SVs nobody in training has	all share	0.2495	0.0073	0.2495	0.0073	0.012	200000
+10	100000	0.05	0.87	SVs with 3 to 30 carriers a gene	alone	0.0104	0.0008	0	0	0.066	200000
+10	100000	0.05	0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0259	0.0019	0.0155	0.0014	0.066	200000
+10	100000	0.05	0.87	SVs with 3 to 30 carriers a gene	all share	0.1766	0.0069	0.1662	0.0067	0.066	200000
+10	100000	0.05	1	all variants	alone	0.1916	0.0069	0	0	1	200000
+10	100000	0.05	1	all variants	SVs share	0.2101	0.0069	0.0185	0.0011	1	200000
+10	100000	0.05	1	all variants	all share	0.5245	0.0076	0.3329	0.0054	1	200000
+10	100000	0.05	1	SVs	alone	0.1747	0.0133	0	0	0.241	200000
+10	100000	0.05	1	SVs	SVs share	0.2515	0.013	0.0768	0.0043	0.241	200000
+10	100000	0.05	1	SVs	all share	0.4397	0.0103	0.265	0.0078	0.241	200000
+10	100000	0.05	1	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.05	1	SVs nobody in training has	SVs share	0.0894	0.0055	0.0894	0.0055	0.012	200000
+10	100000	0.05	1	SVs nobody in training has	all share	0.3349	0.0088	0.3349	0.0088	0.012	200000
+10	100000	0.05	1	SVs with 3 to 30 carriers a gene	alone	0.0105	0.0009	0	0	0.066	200000
+10	100000	0.05	1	SVs with 3 to 30 carriers a gene	SVs share	0.0315	0.0021	0.021	0.0016	0.066	200000
+10	100000	0.05	1	SVs with 3 to 30 carriers a gene	all share	0.2361	0.0077	0.2256	0.0076	0.066	200000
+10	100000	0.01	0	all variants	alone	0.074	0.0057	0	0	1	200000
+10	100000	0.01	0	all variants	SVs share	0.074	0.0057	0	0	1	200000
+10	100000	0.01	0	all variants	all share	0.074	0.0057	0	0	1	200000
+10	100000	0.01	0	SVs	alone	0.0877	0.0144	0	0	0.252	200000
+10	100000	0.01	0	SVs	SVs share	0.0877	0.0144	0	0	0.252	200000
+10	100000	0.01	0	SVs	all share	0.0877	0.0144	0	0	0.252	200000
+10	100000	0.01	0	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.01	0	SVs nobody in training has	SVs share	0	0	0	0	0.012	200000
+10	100000	0.01	0	SVs nobody in training has	all share	0	0	0	0	0.012	200000
+10	100000	0.01	0	SVs with 3 to 30 carriers a gene	alone	0.0035	0.0003	0	0	0.064	200000
+10	100000	0.01	0	SVs with 3 to 30 carriers a gene	SVs share	0.0035	0.0003	0	0	0.064	200000
+10	100000	0.01	0	SVs with 3 to 30 carriers a gene	all share	0.0035	0.0003	0	0	0.064	200000
+10	100000	0.01	0.7	all variants	alone	0.0621	0.004	0	0	1	200000
+10	100000	0.01	0.7	all variants	SVs share	0.0651	0.0041	0.003	0.0006	1	200000
+10	100000	0.01	0.7	all variants	all share	0.148	0.0072	0.086	0.005	1	200000
+10	100000	0.01	0.7	SVs	alone	0.0661	0.0076	0	0	0.252	200000
+10	100000	0.01	0.7	SVs	SVs share	0.078	0.0084	0.0119	0.0022	0.252	200000
+10	100000	0.01	0.7	SVs	all share	0.1356	0.0095	0.0695	0.0049	0.252	200000
+10	100000	0.01	0.7	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.01	0.7	SVs nobody in training has	SVs share	0.0115	0.0015	0.0115	0.0015	0.012	200000
+10	100000	0.01	0.7	SVs nobody in training has	all share	0.0667	0.0043	0.0667	0.0043	0.012	200000
+10	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	alone	0.0034	0.0003	0	0	0.065	200000
+10	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0063	0.0005	0.0029	0.0003	0.065	200000
+10	100000	0.01	0.7	SVs with 3 to 30 carriers a gene	all share	0.0343	0.0025	0.0309	0.0024	0.065	200000
+10	100000	0.01	0.87	all variants	alone	0.0586	0.0051	0	0	1	200000
+10	100000	0.01	0.87	all variants	SVs share	0.0627	0.0052	0.0042	0.0008	1	200000
+10	100000	0.01	0.87	all variants	all share	0.1756	0.0094	0.1171	0.0061	1	200000
+10	100000	0.01	0.87	SVs	alone	0.0649	0.0102	0	0	0.25	200000
+10	100000	0.01	0.87	SVs	SVs share	0.0816	0.011	0.0167	0.003	0.25	200000
+10	100000	0.01	0.87	SVs	all share	0.1529	0.0121	0.088	0.006	0.25	200000
+10	100000	0.01	0.87	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.01	0.87	SVs nobody in training has	SVs share	0.0161	0.0021	0.0161	0.0021	0.012	200000
+10	100000	0.01	0.87	SVs nobody in training has	all share	0.0948	0.0063	0.0948	0.0063	0.012	200000
+10	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	alone	0.0038	0.0004	0	0	0.066	200000
+10	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	SVs share	0.0077	0.0007	0.0039	0.0005	0.066	200000
+10	100000	0.01	0.87	SVs with 3 to 30 carriers a gene	all share	0.0573	0.0045	0.0535	0.0044	0.066	200000
+10	100000	0.01	1	all variants	alone	0.0641	0.0051	0	0	1	200000
+10	100000	0.01	1	all variants	SVs share	0.0705	0.0052	0.0064	0.001	1	200000
+10	100000	0.01	1	all variants	all share	0.2363	0.0097	0.1722	0.0071	1	200000
+10	100000	0.01	1	SVs	alone	0.0668	0.0109	0	0	0.249	200000
+10	100000	0.01	1	SVs	SVs share	0.0925	0.0116	0.0257	0.004	0.249	200000
+10	100000	0.01	1	SVs	all share	0.2057	0.0133	0.1389	0.0084	0.249	200000
+10	100000	0.01	1	SVs nobody in training has	alone	0	0	0	0	0.012	200000
+10	100000	0.01	1	SVs nobody in training has	SVs share	0.0266	0.0028	0.0266	0.0028	0.012	200000
+10	100000	0.01	1	SVs nobody in training has	all share	0.1338	0.0073	0.1338	0.0073	0.012	200000
+10	100000	0.01	1	SVs with 3 to 30 carriers a gene	alone	0.0033	0.0004	0	0	0.067	200000
+10	100000	0.01	1	SVs with 3 to 30 carriers a gene	SVs share	0.0093	0.0008	0.006	0.0005	0.067	200000
+10	100000	0.01	1	SVs with 3 to 30 carriers a gene	all share	0.0708	0.005	0.0675	0.0049	0.067	200000
+10	12000		0	all variants	alone	0.1294	0.0062	0	0	1	200000
+10	12000		0	all variants	SVs share	0.1294	0.0062	0	0	1	200000
+10	12000		0	all variants	all share	0.1294	0.0062	0	0	1	200000
+10	12000		0	SVs	alone	0.1312	0.0136	0	0	0.243	200000
+10	12000		0	SVs	SVs share	0.1312	0.0136	0	0	0.243	200000
+10	12000		0	SVs	all share	0.1312	0.0136	0	0	0.243	200000
+10	12000		0	SVs nobody in training has	alone	0	0	0	0	0.069	200000
+10	12000		0	SVs nobody in training has	SVs share	0	0	0	0	0.069	200000
+10	12000		0	SVs nobody in training has	all share	0	0	0	0	0.069	200000
+10	12000		0	SVs with 3 to 30 carriers a gene	alone	0.0625	0.0086	0	0	0.113	200000
+10	12000		0	SVs with 3 to 30 carriers a gene	SVs share	0.0625	0.0086	0	0	0.113	200000
+10	12000		0	SVs with 3 to 30 carriers a gene	all share	0.0625	0.0086	0	0	0.113	200000
+10	12000		0.7	all variants	alone	0.1065	0.0057	0	0	1	200000
+10	12000		0.7	all variants	SVs share	0.1117	0.0059	0.0052	0.0007	1	200000
+10	12000		0.7	all variants	all share	0.2359	0.009	0.1294	0.0055	1	200000
+10	12000		0.7	SVs	alone	0.1104	0.0112	0	0	0.252	200000
+10	12000		0.7	SVs	SVs share	0.1312	0.0121	0.0208	0.0028	0.252	200000
+10	12000		0.7	SVs	all share	0.2088	0.0123	0.0984	0.0058	0.252	200000
+10	12000		0.7	SVs nobody in training has	alone	0	0	0	0	0.07	200000
+10	12000		0.7	SVs nobody in training has	SVs share	0.0207	0.0022	0.0207	0.0022	0.07	200000
+10	12000		0.7	SVs nobody in training has	all share	0.1072	0.0053	0.1072	0.0053	0.07	200000
+10	12000		0.7	SVs with 3 to 30 carriers a gene	alone	0.0468	0.0052	0	0	0.112	200000
+10	12000		0.7	SVs with 3 to 30 carriers a gene	SVs share	0.0703	0.0066	0.0236	0.0036	0.112	200000
+10	12000		0.7	SVs with 3 to 30 carriers a gene	all share	0.1922	0.0104	0.1454	0.009	0.112	200000
+10	12000		0.87	all variants	alone	0.1022	0.0045	0	0	1	200000
+10	12000		0.87	all variants	SVs share	0.1106	0.0047	0.0084	0.001	1	200000
+10	12000		0.87	all variants	all share	0.2917	0.0087	0.1895	0.0068	1	200000
+10	12000		0.87	SVs	alone	0.1096	0.0108	0	0	0.25	200000
+10	12000		0.87	SVs	SVs share	0.1434	0.012	0.0338	0.0039	0.25	200000
+10	12000		0.87	SVs	all share	0.2613	0.0118	0.1516	0.0072	0.25	200000
+10	12000		0.87	SVs nobody in training has	alone	0	0	0	0	0.07	200000
+10	12000		0.87	SVs nobody in training has	SVs share	0.031	0.0034	0.031	0.0034	0.07	200000
+10	12000		0.87	SVs nobody in training has	all share	0.1574	0.0071	0.1574	0.0071	0.07	200000
+10	12000		0.87	SVs with 3 to 30 carriers a gene	alone	0.0616	0.0095	0	0	0.114	200000
+10	12000		0.87	SVs with 3 to 30 carriers a gene	SVs share	0.1045	0.0125	0.043	0.0054	0.114	200000
+10	12000		0.87	SVs with 3 to 30 carriers a gene	all share	0.2807	0.0154	0.2191	0.012	0.114	200000
+10	12000		1	all variants	alone	0.1134	0.0065	0	0	1	200000
+10	12000		1	all variants	SVs share	0.1259	0.0068	0.0125	0.0012	1	200000
+10	12000		1	all variants	all share	0.3535	0.0103	0.2401	0.0071	1	200000
+10	12000		1	SVs	alone	0.1138	0.0119	0	0	0.256	200000
+10	12000		1	SVs	SVs share	0.1627	0.0142	0.0489	0.0043	0.256	200000
+10	12000		1	SVs	all share	0.2981	0.0129	0.1843	0.0072	0.256	200000
+10	12000		1	SVs nobody in training has	alone	0	0	0	0	0.069	200000
+10	12000		1	SVs nobody in training has	SVs share	0.0492	0.004	0.0492	0.004	0.069	200000
+10	12000		1	SVs nobody in training has	all share	0.2072	0.0084	0.2072	0.0084	0.069	200000
+10	12000		1	SVs with 3 to 30 carriers a gene	alone	0.0772	0.0112	0	0	0.12	200000
+10	12000		1	SVs with 3 to 30 carriers a gene	SVs share	0.1461	0.0137	0.0689	0.0066	0.12	200000
+10	12000		1	SVs with 3 to 30 carriers a gene	all share	0.342	0.0143	0.2648	0.0114	0.12	200000

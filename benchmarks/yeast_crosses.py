@@ -62,6 +62,8 @@ RING = {
 CHROMOSOMES = ("I", "II", "III", "IV", "V", "VI", "VII", "VIII", "IX", "X", "XI", "XII", "XIII", "XIV", "XV", "XVI")
 REPEATED = ("YPD;;2", "YPD;;3")  # the control medium's second and third plates: the paper counts 38 traits
 GROUPS, FIFTH, CAUSAL, SEED = 4, 0.2, 120, 2019
+EXPLAINED = 1e-6
+"""A record whose variance beyond the covariates is below this, in squared dosages, is told by them alone; what is left is rounding."""
 MAP_SPACING = 10_000  # bases, about 4 cM: two crossovers in between are rare
 SIMULATED = "simulated"
 RESULTS = Path(__file__).with_name("results") / "yeast_crosses"
@@ -213,9 +215,10 @@ def build(data: Path, out: Path, workers: int) -> None:
         np.save(out / folder / "cross.npy", cross[order])
 
 
-def ridge(cohort: Path, out: Path, group: np.ndarray) -> list[dict]:
+def ridge(cohort: Path, out: Path, group: np.ndarray, standardized: bool = False) -> list[dict]:
     """The scores of ``methods.ridge`` for all traits of a cohort, less their mean in each ``group`` of those held out, from
     one decomposition of the relationship; and for each trait its heritability within these groups and the r2 expected there.
+    ``standardized``: one prior variance per standard deviation beyond the covariates, so that rare variants may act more strongly; it is ``ridge_standardized`` then.
 
     Given the training genotypes G of rank-one parts d with eigenvectors u, and the held-out ones' relationship t = K u,
     a score's variance is h^2 sum t^2 / (h d + 1 - h) in units of the outcome's, whatever the effects' distribution."""
@@ -229,6 +232,10 @@ def ridge(cohort: Path, out: Path, group: np.ndarray) -> list[dict]:
     for start in range(0, stored.shape[0], methods.CHUNK):
         dosages = np.asarray(stored[start : start + methods.CHUNK], dtype=np.float32) / np.float32(CODES_PER_DOSAGE)
         learned, scored = (part - (part @ mean) @ mean.T for part, mean in ((dosages[:, :count], basis), (dosages[:, count:], held_out)))
+        if standardized:
+            variance = np.einsum("ij,ij->i", learned, learned) / count
+            weight = np.sqrt(np.divide(1, variance, out=np.zeros_like(variance), where=variance > EXPLAINED))[:, None]
+            learned, scored = learned * weight, scored * weight
         kernel += learned.T @ learned
         between += scored.T @ learned
         own += np.einsum("ij,ij->j", scored, scored, dtype=np.float64)
@@ -244,11 +251,46 @@ def ridge(cohort: Path, out: Path, group: np.ndarray) -> list[dict]:
             spread = heritability * values + 1 - heritability
             genetic, noise = heritability * own_size, (1 - heritability) * (own.size - held_out.shape[1])
             expected.append({"cohort": cohort.name, "trait": trait, "heritability": genetic / (genetic + noise), "expected": heritability**2 * np.sum(squares / spread) / (genetic + noise)})
-            target = out / cohort.name / trait / "ridge.json"
+            target = out / cohort.name / trait / f"ridge{'_standardized' * standardized}.json"
             target.parent.mkdir(parents=True, exist_ok=True)
             np.savez(target.with_suffix(".npz"), genetic_mean=heritability * (turned @ (rotated / spread)))
             target.write_text(json.dumps(machine | {"seconds": shared, "peak_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6}, indent=1))
     return expected
+
+
+def ridge_in_crosses(cohort: Path, out: Path, group: np.ndarray) -> None:
+    """Ridge regression in each cross alone, as ``ridge_in_crosses``: a record may act differently in every one, but only the cross's own offspring say how much. Only for crosses
+    with offspring in the training."""
+    started = time.perf_counter()
+    stored, training = np.load(cohort / "codes.npy", mmap_mode="r"), np.load(cohort / "people.npz")["training"]
+    count, crosses = int(training.sum()), np.load(cohort / "cross.npy")
+    members = {number: (np.flatnonzero(crosses[:count] == number), np.flatnonzero(group == number)) for number in np.unique(group)}
+    kernels = {number: np.zeros((learned.size + scored.size, learned.size), dtype=np.float32) for number, (learned, scored) in members.items()}
+    for start in range(0, stored.shape[0], methods.CHUNK):
+        dosages = np.asarray(stored[start : start + methods.CHUNK], dtype=np.float32) / np.float32(CODES_PER_DOSAGE)
+        for number, (learned, scored) in members.items():
+            own = dosages[:, np.concatenate([learned, count + scored])]
+            own -= own[:, : learned.size].mean(axis=1, keepdims=True)
+            kernels[number] += own.T @ own[:, : learned.size]
+    turned = {}
+    for number, (learned, _) in members.items():
+        basis = np.full((learned.size, 1), learned.size**-0.5)
+        scale, values, vectors = methods.relationship(kernels[number][: learned.size], basis)
+        turned[number] = values, vectors, scale * kernels[number][learned.size :] @ vectors
+    shared = time.perf_counter() - started
+    machine = {"commit": compare_commits.git("rev-parse", "HEAD"), "cores": len(os.sched_getaffinity(0)), "limit": None, "python": platform.python_version(), "processor": processor()}
+    with np.load(cohort / "traits.npz") as traits:
+        for trait in (name for name in traits.files if not name.startswith("genetic")):
+            score = np.zeros(group.size)
+            for number, (learned, scored) in members.items():
+                values, vectors, between = turned[number]
+                rotated = vectors.T @ traits[trait][learned]
+                heritability = methods.restricted_heritability(values, rotated)
+                score[scored] = heritability * (between @ (rotated / (heritability * values + 1 - heritability)))
+            target = out / cohort.name / trait / "ridge_in_crosses.json"
+            target.parent.mkdir(parents=True, exist_ok=True)
+            np.savez(target.with_suffix(".npz"), genetic_mean=score)
+            target.write_text(json.dumps(machine | {"seconds": shared, "peak_gb": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6}, indent=1))
 
 
 def cohorts_in(folder: Path) -> list[Path]:
@@ -344,6 +386,7 @@ def main() -> None:
         step.add_argument("fits", type=Path)
     step.add_argument("data", type=Path)
     step.add_argument("--out", type=Path, default=RESULTS)
+    steps.choices["ridge"].add_argument("--as", dest="kind", choices=("per_dosage", "standardized", "in_crosses"), default="per_dosage", help="one prior variance per dosage or per standard deviation, or each cross alone")
     args = parser.parse_args()
     if args.step == "build":
         build(args.data, args.cohorts, args.workers)
@@ -352,7 +395,11 @@ def main() -> None:
     else:
         for number, folder in enumerate(cohorts_in(args.cohorts)):
             held_out = ~np.load(folder / "people.npz")["training"]
-            print(pd.DataFrame(ridge(folder, args.fits, np.load(folder / "cross.npy")[held_out])).to_csv(sep="\t", index=False, header=number == 0, float_format="%.4f"), end="", flush=True)
+            group = np.load(folder / "cross.npy")[held_out]
+            if args.kind == "in_crosses":
+                ridge_in_crosses(folder, args.fits, group)
+                continue
+            print(pd.DataFrame(ridge(folder, args.fits, group, args.kind == "standardized")).to_csv(sep="\t", index=False, header=number == 0, float_format="%.4f"), end="", flush=True)
 
 
 if __name__ == "__main__":

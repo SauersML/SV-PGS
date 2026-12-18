@@ -70,6 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     scores.add_argument("store", type=Path, metavar="STORE", help="the store with their genotypes: the one of the fit, or one that `sv-pgs import` made of other people's files")
     scores.add_argument("people", type=Path, metavar="PEOPLE", help="a table of the people to score, with a column id and the fit's covariates")
     scores.add_argument("output", type=Path, metavar="SCORES", help="the new table of scores")
+    scores.add_argument("--new", action="store_true", help="nobody in PEOPLE was in the fit. A version from `sv-pgs share` doesn't say who was, so it measures the accuracy only with this")
 
     shares = commands.add_parser(
         "share", help="Write a second version of a model, to give away, without the variants that few people carry.",
@@ -155,7 +156,7 @@ def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
 
         return share_model(args.result, args.store, args.people, args.output, args.carriers, budget)
     if args.command == "score":
-        return score_people(args.result, args.store, args.people, args.output, budget)
+        return score_people(args.result, args.store, args.people, args.output, budget, args.new)
     if not args.traits:
         raise InputError("--traits names no column")
     asked = args.store, args.people, args.result, args.traits, args.covariates, args.hold_out, args.prevalence, budget, args.published_score
