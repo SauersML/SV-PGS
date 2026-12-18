@@ -124,7 +124,7 @@ def _chances(squares, pull, effects, inverse, share, counted, begins, size, weig
     wide = np.zeros(effects.shape[0])
     for chain in numba.prange(effects.shape[0]):
         for record in range(effects.shape[1]):
-            if counted[record]:
+            if counted[record] > 0.0:
                 here = slice(begins[record], begins[record + 1])
                 mass, _middle, _precision = _parts(pull[chain, record], squares[record], effects[chain, record], inverse[record], share[record], (size[here], weight[here], odds[chain, here]))
                 wide[chain] += 1.0 / (1.0 + np.exp(mass[0] - mass[1]))
@@ -174,7 +174,7 @@ class Case:
         effects[strong], wide[strong[:2]] = [0.5, 0.15, 0.0, 4.0 * scales[PAIR[1]]], 0.1
         share = np.full(count, OFTEN)
         share[strong] = 0.5
-        self.inverse, self.share, self.counted = np.stack([np.full(count, float(records)), 1.0 / wide], axis=1), np.stack([1.0 - share, share], axis=1), share == OFTEN
+        self.inverse, self.share, self.counted = np.stack([np.full(count, float(records)), 1.0 / wide], axis=1), np.stack([1.0 - share, share], axis=1), (share == OFTEN).astype(np.float64)
         self.pair = (values[:, list(PAIR)] > 0.0).any(axis=1)
         known = 1.5 * rng.standard_normal(people) + np.where(second, 1.0, 0.0) + rng.normal(0.0, 0.7, people)
         low, high = -20.0, 20.0
