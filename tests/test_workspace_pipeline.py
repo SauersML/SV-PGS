@@ -531,6 +531,7 @@ def test_a_trait_can_come_from_a_table_of_ones_own_and_changes_no_other(workspac
     ([("1", 2.5, 40, "male"), ("2", "", 40, "male"), ("3", "NA", 40, "")], "research_id value age sex", "a value that is no number in line 3, 4."),
     ([("1", 2.5, 40, "male"), *(("", 2.5, 40, "male") for _line in range(12))], "research_id value age sex", "no research ID in line 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and others"),
     ([("1", "inf", 40, "male")], "research_id value age sex", "a value that is no number in line 2"),
+    ([("1", 2.5, 40, "male"), ("2", -9, 40, "male"), ("3", -9, 40, "")], "research_id value age sex", "(a measured one is -9.0), in line 3, 4."),
     ([("1", 2.5, 1980, "male"), ("", 2.5, 40, "male")], "research_id value age sex", "an age that isn't one in years in line 2; no research ID in line 3."),
     ([("1", 2.5, 40, "45880669"), ("2", 2.5, 40, "")], "research_id value age sex", "nobody whose sex is female or male"),
     ([("1", 2.5, 40, "male"), ("1", 2.7, 41, "male")], "research_id value age sex", "a person who has a line above in line 3."),
@@ -558,6 +559,14 @@ def test_a_table_of_ones_own_keeps_people_whose_sex_is_not_recorded(tmp_path, ca
     made = read_table(tmp_path / "made.tsv")
     assert [(row["sex_at_birth_concept_id"], float(row["age_at_measurement_x_female"])) for row in made] == [("male", 0), ("female", 50), ("", 0), ("", 0)]
     assert cli.main(["table", str(tmp_path / "own.tsv")]) == 0 and capsys.readouterr().out.endswith("own.tsv is right: 1-20 (suppressed) people, 1-20 (suppressed) of them without a recorded sex\n")
+
+
+@pytest.mark.parametrize("values", [(-9, -3.5, 2.5), ("-9.0", 1.5, 2.5)])
+def test_a_measured_minus_nine_in_a_table_of_ones_own_is_a_value(tmp_path, values) -> None:
+    """Beside other values below 0, or written as -9.0."""
+    rows = [(place, value, 40, "male") for place, value in enumerate(values)]
+    write_own_table(Path(_own_table(tmp_path / "own.tsv", rows)["table"]), tmp_path / "made.tsv")
+    assert [float(row["target"]) for row in read_table(tmp_path / "made.tsv")] == [float(value) for value in values]
 
 
 def test_a_run_with_only_tables_of_ones_own_asks_the_database_nothing(workspace, tmp_path, capsys) -> None:

@@ -209,6 +209,7 @@ def read_own_table(source: Path) -> list[tuple[Any, ...]]:
         raise ValueError(f"there is no table {source} on this machine. A job reads the ops bucket under /mnt/disks/ops.")
     people: dict[str, tuple[Any, ...]] = {}
     wrong: dict[str, list[int]] = {}
+    nines: list[int] = []
     with source.open(newline="", encoding="utf-8-sig") as handle:
         rows = csv.DictReader(handle, delimiter="\t", strict=True)
         try:
@@ -223,9 +224,14 @@ def read_own_table(source: Path) -> list[tuple[Any, ...]]:
                 ) if so]
                 for what in found:
                     wrong.setdefault(what, []).append(rows.line_num)
+                if (row["value"] or "").strip() == "-9":
+                    nines.append(rows.line_num)
                 people[person] = (person, value, age, age * age, age if sex == "female" else 0.0, sex if sex in SEXES else "")
         except csv.Error as error:
             raise ValueError(f"line {rows.line_num} of {source} has a quotation mark without its other one, or another fault of form: {error}.") from None
+    # PLINK's -9 is a value only where others are below 0 as well, as in the tool's own tables of people (``sv_pgs.tables``).
+    if nines and not any(value < 0.0 and value != -9.0 for _person, value, *_rest in people.values()):
+        wrong["-9, which PLINK writes for a missing value (a measured one is -9.0),"] = nines
     if wrong:
         told = "; ".join(f"{what} in line {', '.join(map(str, lines[:TOLD]))}{' and others' if len(lines) > TOLD else ''}" for what, lines in wrong.items())
         raise ValueError(f"{source} has {told}. Give each person one line, and leave out a person without a value.")
