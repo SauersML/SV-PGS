@@ -236,12 +236,16 @@ def pieces(workers: int) -> None:
 
 
 def unpacked(commit: str, folder: Path) -> str:
-    """The checkout of ``commit`` in ``folder``, with this one's ``hunt.py``: its package, and the study code that belongs to it. Returns its short name."""
+    """The checkout of ``commit`` in ``folder``, with this one's ``hunt.py``: its package, and the study code that belongs to it. Returns its short name.
+    It also gets the benchmark modules that are newer than itself, because a script of this checkout that is put there may import them."""
     short = subprocess.run(["git", "rev-parse", "--short=10", f"{commit}^{{commit}}"], cwd=REPOSITORY, check=True, capture_output=True, text=True).stdout.strip()
     folder.mkdir()
     archive = subprocess.run(["git", "archive", short, "sv_pgs", "all_of_us", ":(glob)benchmarks/*.py", ":(glob)benchmarks/prior_study/*.py", ":(glob)tests/*.py"], cwd=REPOSITORY, check=True, capture_output=True).stdout
     subprocess.run(["tar", "-x", "-C", str(folder)], input=archive, check=True)
     shutil.copy(Path(hunt.__file__), folder / "benchmarks" / "hunt.py")
+    for path in Path(__file__).parent.glob("*.py"):
+        if not (folder / "benchmarks" / path.name).exists():
+            shutil.copy(path, folder / "benchmarks")
     return short
 
 
