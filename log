@@ -1,0 +1,11 @@
+57 data sets; by pair: how the error of what is measured compares with its standard error (1 is right), the measured value with the whole one, the weight, and how likely a relative
+common rest, 40 % takes from 4 %: 570 pairs, error 2.37 (middle +1.63), whole 1.88, weight 0.0322 (middle +0.0135), relatives 0.172
+common rest, 4 % takes from 40 %: 570 pairs, error 0.91 (middle -0.23), whole 0.83, weight 0.0068 (middle -0.0010), relatives 0.047
+nothing common, 40 % takes from 40 %: 5130 pairs, error 1.59 (middle +0.05), whole 1.25, weight 0.0121 (middle +0.0008), relatives 0.070
+nothing common, 40 % takes from 4 %: 5130 pairs, error 1.67 (middle +0.01), whole 1.32, weight 0.0182 (middle +0.0011), relatives 0.084
+nothing common, 4 % takes from 40 %: 5130 pairs, error 0.85 (middle +0.01), whole 0.77, weight 0.0056 (middle +0.0006), relatives 0.046
+nothing common, 4 % takes from 4 %: 5130 pairs, error 0.86 (middle +0.00), whole 0.78, weight 0.0049 (middle +0.0006), relatives 0.051
+weight of the own score 40 %: 0.9948 4 %: 0.9994
+change of r2, all weights: 40 % -0.00357 (0.00040), 4 % -0.00011 (0.00007)
+change of r2, without those of the pairs with a common rest: 40 % -0.00206 (0.00030), 4 % -0.00018 (0.00006)
+change of r2, own and those only: 40 % -0.00155 (0.00018), 4 % +0.00007 (0.00004)
