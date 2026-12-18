@@ -33,8 +33,9 @@ from sv_pgs.artifact import (
 )
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.cli import FAILED_FITS, main
+from sv_pgs.code_arrays import open_column, write_column
 from sv_pgs.config import InputError, TraitType, VariantClass
-from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5, write_column
+from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, sites_md5
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest
