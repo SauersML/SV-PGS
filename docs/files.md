@@ -27,7 +27,8 @@ At the end the command says how many variants of each type it found, how well th
 
 ## People: `people.tsv`
 
-A line for each person, with the columns' names in the first line; tabs, semicolons, commas or spaces between them.
+A line for each person, with the columns' names in the first line; tabs, semicolons, commas or spaces between them. Between semicolons, `1,5` is read as 1.5; if every comma
+could as well set thousands apart, as in `1,750`, write a point or no comma.
 
 | Column | |
 |---|---|

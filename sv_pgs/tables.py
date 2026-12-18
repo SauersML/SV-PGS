@@ -49,13 +49,22 @@ def read_table(path: Path) -> Table:
         if len(row) != len(names):
             raise InputError(f"{path}, line {number}: {len(row)} values, but the first line names {len(names)} columns")
     table = {name: ["" if value.strip().lower() in MISSING else value.strip() for value in column] for name, column in zip(names, zip(*rows[1:]))}
-    return {name: _with_points(column) for name, column in table.items()} if apart == ";" else table
+    return _with_points(path, table) if apart == ";" else table
 
 
-def _with_points(values: list[str]) -> list[str]:
-    """A column of a table with semicolons, where spreadsheets in much of Europe write a decimal comma: its numbers with a point, if all of them are numbers then."""
-    pointed = [re.sub(r"^([+-]?\d+),(\d+)$", r"\1.\2", value) for value in values]
-    return values if _numbers(pointed) is None else pointed
+def _with_points(path: Path, table: Table) -> Table:
+    """A table with semicolons, where spreadsheets in much of Europe write a decimal comma: with a point in the columns that are numbers then. A table is written in one way, so where each comma could
+    as well set thousands apart, 1,750 being 1750, all stay as they are, and a column that is used then is refused."""
+    pointed = {name: [re.sub(r"^([+-]?\d+),(\d+)$", r"\1.\2", value) for value in values] for name, values in table.items()}
+    pointed = {name: values for name, values in pointed.items() if values != table[name] and _numbers(values) is not None}
+    commas = [value for name in pointed for value in table[name] if "," in value]
+    if not commas:
+        return table
+    if all(re.fullmatch(r"[+-]?[1-9]\d{0,2},\d{3}", value) for value in commas):
+        tell(f"{path.name}: numbers such as {commas[0]} in {', '.join(pointed)} may have a comma for decimals or for thousands, so they aren't read as numbers. Write a point, or no comma")
+        return table
+    tell(f"{path.name}: the comma in numbers such as {commas[0]} is read as a decimal one")
+    return table | pointed
 
 
 def write_table(path: Path, names: Sequence[str], rows: Iterable[Sequence[object]]) -> None:

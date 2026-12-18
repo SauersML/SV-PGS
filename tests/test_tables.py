@@ -85,6 +85,13 @@ def test_numbers_with_a_decimal_comma_are_read_between_semicolons(tmp_path: Path
     assert read_table(tmp_path / "table") == {"id": ["a", "b"], "x": ["1.5", ""], "y": ["-2", "3.25"], "words": ["1,2", "c,d"]}
 
 
+def test_a_comma_that_may_set_thousands_apart_is_no_decimal_comma(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """1,750 would be a thousand times too small beside 950. Another number of the table can say what its commas are."""
+    for others, height, said in ((("2", "3"), "1,750", "aren't read as numbers"), (("2", "1,5"), "1.750", "read as a decimal one"), (("0,125", "3"), "1.750", "read as a decimal one")):
+        (tmp_path / "table").write_text(f"id;x;y\na;950;{others[0]}\nb;1,750;{others[1]}\n")
+        assert read_table(tmp_path / "table")["x"] == ["950", height] and said in "".join(capsys.readouterr())
+
+
 def test_groups_become_columns_that_new_people_get_too(tmp_path: Path) -> None:
     people = _people(tmp_path, "id\tcentre\tage\n007\tnorth\t40\np2\tsouth\t50\np3\tnorth\t60\np4\teast\t\np5\t\t70\n")
     names, values, groups = people.covariates(["centre", "age"])

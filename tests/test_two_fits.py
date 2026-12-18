@@ -102,7 +102,7 @@ def test_a_trait_that_is_the_same_for_everybody_is_left_out_and_the_others_are_f
 
     monkeypatch.setattr(results, "save_fit", save)
     monkeypatch.setattr(results, "effect_report", lambda *_given: ([],))
-    failed = fit_people(store, table, tmp_path / "beside", ["shoes", *model.model_names, "hats"], model.covariate_names, "0", (), cpu_budget())
+    failed = fit_people(store, table, tmp_path / "beside", ["shoes", *model.model_names, "hats"], model.covariate_names, "0", ("shoes=0.1",), cpu_budget())
     assert fits == [model.model_names] and list(failed) == ["shoes", "hats"] and failed["shoes"].startswith("it is 2 for everybody")
     assert "shoes: NO FIT" in (tmp_path / "beside" / SUMMARY).read_text() and "shoes" not in read_table(tmp_path / "beside" / PEOPLE)
 

@@ -10,7 +10,7 @@ import hashlib
 import itertools
 import os
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from operator import itemgetter
 from pathlib import Path
@@ -274,11 +274,13 @@ def _fitted(request: FitRequest, target: Path) -> FittedModel:
     return model
 
 
-def _prevalences(asked: Sequence[str], request: FitRequest) -> dict[str, float]:
-    """How common yes/no traits are in the population, from what was ``asked``, each TRAIT=SHARE."""
+def _prevalences(asked: Sequence[str], request: FitRequest, silent: Collection[str]) -> dict[str, float]:
+    """How common yes/no traits are in the population, from what was ``asked``, each TRAIT=SHARE. One of a ``silent`` trait, which is left out of the fit, isn't needed."""
     kinds, found = dict(zip(request.model_names, request.trait_types)), dict[str, float]()
     for given in asked:
         trait, _is, share = given.rpartition("=")
+        if trait in silent:
+            continue
         if trait not in kinds:
             raise InputError(f"--prevalence {given}: it takes TRAIT=SHARE, and {trait or given!r} is none of the traits {', '.join(kinds)}")
         if kinds[trait] != TraitType.BINARY:
@@ -302,11 +304,11 @@ def check_fit(store_path: Path, table: Path, folder: Path, traits: Sequence[str]
     """``sv-pgs fit --check``: read the files as the fit would, say whom it learns from and what memory it needs, and stop."""
     _own_or_new(folder)
     with DosageStore.open(store_path) as store:
-        request, _people, _reading, _silent = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
+        request, _people, _reading, silent = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
         for name, kind, training, known in zip(request.model_names, request.trait_types, request.training.T, np.isfinite(request.targets).T):
             held = f"; {(known & ~training).sum():,} of them are held out from a first fit, which measures the score" if (known & ~training).any() else ""
             print(f"{name}: {'yes/no' if kind == TraitType.BINARY else 'measured'}, {known.sum():,} people to learn from{held}")
-        _prevalences(prevalence, request)
+        _prevalences(prevalence, request, silent)
         print(memory_report(_with_everybody(request, folder)))
 
 
@@ -325,7 +327,7 @@ def fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str
 def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, prevalence: Sequence[str], budget: ComputeBudget, published: Sequence[Path] = ()) -> dict[str, str]:
     with DosageStore.open(store_path) as store:
         first, people, reading, silent = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
-        common = _prevalences(prevalence, first)
+        common = _prevalences(prevalence, first, silent)
         everybody, held = _with_everybody(first, folder), np.isfinite(first.targets) & ~first.training
         measured: list[tuple[object, ...]] = []
         unmeasured: dict[str, str] = {}
