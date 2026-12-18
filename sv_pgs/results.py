@@ -206,7 +206,7 @@ def _fitted(request: FitRequest, target: Path) -> FittedModel:
         save_fit(request, target)
     model = load_model(target)
     if model.provenance.problem_digest != request_problem(request):
-        raise InputError(f"{target.parent} has a model of other people, traits or covariates than this command asks for. Choose another name, or delete it")
+        raise InputError(f"{target.parent} has a model of other genotypes, people, traits or covariates than this command asks for. Choose another name, or delete it")
     # A finished result stands as it is, whoever fitted it, and only its tables are made anew.
     if model.provenance.code_digest != code_digest() and not (target.parent / SUMMARY).exists():
         raise InputError(f"{target} was fitted by another version of this package. Delete that folder and it is fitted again, or choose another name for the result")
