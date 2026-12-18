@@ -120,7 +120,7 @@ def test_a_failed_trait_has_its_reason_and_costs_no_other_and_a_stopped_one_has_
     path = tmp_path / "study"
     path.write_bytes(pickle.dumps(study))
 
-    def package(one, _hidden, keep):
+    def package(one, _hidden, keep, _law):
         trait = int(np.flatnonzero((study.traits == one.traits).all(axis=0))[0])
         keep.with_suffix(".log.gz").write_bytes(gzip.compress(b"a line"))
         if trait:
@@ -138,5 +138,5 @@ def test_a_failed_trait_has_its_reason_and_costs_no_other_and_a_stopped_one_has_
         raise hunt.drivers.Stopped("at the limit")
 
     monkeypatch.setattr(hunt.drivers, "package", stopped)
-    ended = hunt.fitted(hunt.alone(study, 0), tmp_path / "kept.npz", 60, False)
+    ended = hunt.fitted(hunt.alone(study, 0), tmp_path / "kept.npz", 60)
     assert not hunt.scored(ended) and ended["why"] == "Stopped: at the limit" and ended["last"] == ["a line"]
