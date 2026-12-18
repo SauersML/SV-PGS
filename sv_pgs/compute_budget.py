@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from sv_pgs.config import InputError
-from sv_pgs.progress import process_bytes, tell
+from sv_pgs.progress import process_bytes, process_sizes, tell
 
 _CGROUP_V1_UNLIMITED = (2**63 - 1) // os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PAGE_SIZE")
 """What cgroup v1 reports for "no limit": PAGE_COUNTER_MAX pages (LONG_MAX / PAGE_SIZE), in bytes
@@ -162,21 +162,10 @@ cgroup's headroom is every task's at once, and the allotment is this task's shar
 
 
 def _address_space_headroom_bytes() -> int | None:
-    """What RLIMIT_AS still lets the process map, its soft limit less the current ``VmSize``, or None when unlimited. The kernel
+    """What RLIMIT_AS still lets the process map, its soft limit less its ``VmSize``, or None when unlimited. The kernel
     enforces it on every mapping, whether or not its pages are touched."""
     soft, _hard = resource.getrlimit(resource.RLIMIT_AS)
-    if soft == resource.RLIM_INFINITY:
-        return None
-    status_file = Path("/proc/self/status")
-    with open(status_file, encoding="ascii") as status:
-        for line in status:
-            if line.startswith("VmSize:"):
-                key, value, unit = line.split()
-                if unit != "kB":
-                    raise RuntimeError(f"{status_file} reports VmSize in {unit}, not kB")
-                # /proc/self/status reports VmSize in kB.
-                return max(int(soft) - int(value) * 1024, 0)
-    raise RuntimeError(f"{status_file} has no VmSize line")
+    return None if soft == resource.RLIM_INFINITY else max(soft - process_sizes("VmSize")[0], 0)
 
 
 def usable_host_bytes() -> int:
@@ -198,11 +187,9 @@ def usable_host_bytes() -> int:
     return min(limits)
 
 
-# A third of the 645 MB outside the pool with which three fits side by side ran out of their count on an H100; it decides how many traits go side by side and
-# nothing else.
 LIBRARIES_BYTES = 215_000_000
-"""What cuBLAS and cuSOLVER are taken to keep on a card for each thread that calls them, for as long as it lives. Three fits side by side on an H100 had 645 MB
-or more outside CuPy's pool. A product and a factorization in float64 alone took 46 to 50 MB a thread on an A100 (CuPy 13.6, driver 580)."""
+"""What cuBLAS and cuSOLVER are taken to keep on a card for each thread that calls them, for as long as it lives: a third of the 645 MB or more that
+three fits side by side had outside CuPy's pool on an H100. A product and a factorization alone take about 50 MB on an A100. It only decides how many fits go side by side."""
 
 
 def _initialize_device_libraries(cupy: Any) -> None:
