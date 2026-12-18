@@ -1,1 +1,1 @@
-{"name": "traits3-traits_five", "run": "50268571337", "time": 1797588546, "state": "started", "sha": "7db5465f8ec05a1f9b4a6e1f0c9c2a94fe6fa3b7", "minutes": 15, "waited": 6389}
+{"name": "traits3-traits_five", "run": "50268571337", "time": 1797588547, "state": "answered", "sha": "7db5465f8ec05a1f9b4a6e1f0c9c2a94fe6fa3b7", "minutes": 15, "waited": 6389, "machine": "4 x AMD EPYC 7763 64-Core Processor", "exit": 0, "seconds": 569, "prepared": 2, "out": 0, "free": 89717026816}

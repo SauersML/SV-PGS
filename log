@@ -1,0 +1,79 @@
+== bp
+      12.8 s: 254 people, 2 sizes: -3539.360 -> -3516.585, left 2.8e+01, 21 E-steps, 0.11 s; exponent 1.245, u 0.69, sizes [7.940e+01 1.853e+06], shares [9.99e-01 5.91e-04], rounding 1.6e-01
+      13.3 s: 254 people, 3 sizes: -3516.491 -> -3516.458, left 9.7e+01, 82 E-steps, 0.52 s; exponent 1.248, u 0.68, sizes [7.941e+01 1.787e+06 1.829e+06], shares [9.98e-01 5.75e-04 9.60e-04], rounding 1.6e-01
+      13.7 s: 1247 people, 2 sizes: -16929.190 -> -16915.657, left 2.3e-03, 17 E-steps, 0.31 s; exponent 1.020, u 0.57, sizes [7.889e+01 1.191e+06], shares [1. 0.], rounding 1.6e-01
+      14.1 s: 200 E-steps, the last 0.109 s
+      20.1 s: 400 E-steps, the last 0.011 s
+      27.4 s: 600 E-steps, the last 0.012 s
+      30.9 s: 1247 people, 3 sizes: -16928.204 -> -16915.681, left 4.8e+02, 521 E-steps, 17.16 s; exponent 1.031, u 0.58, sizes [7.864e+01 1.242e+06 1.222e+06], shares [9.99e-01 6.20e-04 5.40e-04], rounding 1.6e-01
+      31.0 s: 1247 people, 2 sizes, held: -16917.257 -> -16916.188, left 8.1e-03, 9 E-steps, 0.11 s; exponent 1.023, u 0.63, sizes [7.781e+01 1.179e+06], shares [1. 0.], rounding 1.6e-01
+      31.2 s: 1247 people, 2 sizes, held: -16918.566 -> -16917.817, left 8.7e-03, 11 E-steps, 0.15 s; exponent 1.016, u 0.69, sizes [7.671e+01 1.157e+06], shares [1. 0.], rounding 1.6e-01
+      31.4 s: 1247 people, 2 sizes, held: -16921.283 -> -16920.536, left 2.7e-03, 12 E-steps, 0.16 s; exponent 1.027, u 0.75, sizes [7.576e+01 1.190e+06], shares [1. 0.], rounding 1.6e-01
+      31.5 s: 1247 people, 2 sizes, held: -16916.852 -> -16916.219, left 4.0e-03, 13 E-steps, 0.14 s; exponent 1.020, u 0.51, sizes [8.004e+01 1.188e+06], shares [1. 0.], rounding 1.6e-01
+      31.6 s: 1247 people, 2 sizes, held: -16918.516 -> -16917.863, left 1.9e-03, 9 E-steps, 0.10 s; exponent 1.010, u 0.45, sizes [8.118e+01 1.173e+06], shares [1. 0.], rounding 1.6e-01
+      31.8 s: 1247 people, 2 sizes, held: -16921.422 -> -16920.579, left 1.6e-03, 16 E-steps, 0.18 s; exponent 1.013, u 0.39, sizes [8.243e+01 1.186e+06], shares [1. 0.], rounding 1.6e-01
+SCORE bp gross 0.002: finite True, 1247 people, 4353 readings, 31.8 s, 790 E-steps of 29.9 s, 4 threads, exponent 1.020, sizes [7.889e+01 1.191e+06], reliability 0.8269, repeatability 0.0871+-0.0032, evidence -16953.36
+   best     r2 0.8170   below best +0.0000 (SE 0.0000)
+   step     r2 0.8157   below best +0.0013 (SE 0.0013)
+ended 0
+== wbc
+       3.9 s: 253 people, 2 sizes: -1515.136 -> -1494.724, left 1.7e+01, 117 E-steps, 3.54 s; exponent 0.919, u 1.20, sizes [7.975e-01 1.506e+03], shares [1. 0.], rounding 1.6e-07
+       4.1 s: 253 people, 3 sizes: -1494.724 -> -1494.724, left 5.4e+01, 4 E-steps, 0.22 s; exponent 0.919, u 1.20, sizes [7.975e-01 1.506e+03 6.682e-01], shares [9.98e-01 1.29e-03 9.77e-04], rounding 1.6e-07
+       4.4 s: 1247 people, 2 sizes: -7181.608 -> -7171.664, left 9.9e-03, 20 E-steps, 0.25 s; exponent 0.851, u 1.09, sizes [7.919e-01 1.966e+03], shares [1. 0.], rounding 1.6e-07
+   SLOW 31.94 s, 1247 people, tau2 1.08e-06, shares [4.99e-02 3.97e-05 9.50e-01], sizes [7.876e-01 6.629e+02 1.595e-07], value -24666.2, 1/step at most 8, median 8
+   SLOW 37.54 s, 1247 people, tau2 6.82e-07, shares [1.57e-02 1.95e-04 9.84e-01], sizes [7.991e-01 2.926e+03 1.600e-07], value -29302.9, 1/step at most 8, median 8
+      81.2 s: 200 E-steps, the last 0.415 s
+     105.8 s: 1247 people, 3 sizes: -7181.605 -> -7171.657, left 5.4e-02, 118 E-steps, 101.36 s; exponent 0.854, u 1.09, sizes [7.909e-01 2.005e+03 1.597e-07], shares [9.99e-01 1.25e-03 6.82e-05], rounding 1.6e-07
+     105.9 s: 1247 people, 2 sizes, held: -7172.386 -> -7172.154, left 6.1e-03, 6 E-steps, 0.08 s; exponent 0.862, u 1.14, sizes [7.807e-01 2.060e+03], shares [1. 0.], rounding 1.6e-07
+     106.0 s: 1247 people, 2 sizes, held: -7173.862 -> -7173.677, left 9.0e-03, 6 E-steps, 0.07 s; exponent 0.868, u 1.20, sizes [7.703e-01 2.099e+03], shares [1. 0.], rounding 1.6e-07
+     106.1 s: 1247 people, 2 sizes, held: -7176.384 -> -7176.221, left 6.0e-03, 6 E-steps, 0.08 s; exponent 0.875, u 1.25, sizes [7.603e-01 2.122e+03], shares [1. 0.], rounding 1.6e-07
+     106.2 s: 1247 people, 2 sizes, held: -7172.350 -> -7172.195, left 1.5e-03, 4 E-steps, 0.05 s; exponent 0.845, u 1.03, sizes [8.032e-01 1.966e+03], shares [1. 0.], rounding 1.6e-07
+     106.2 s: 1247 people, 2 sizes, held: -7173.972 -> -7173.765, left 2.6e-03, 3 E-steps, 0.04 s; exponent 0.838, u 0.98, sizes [8.150e-01 1.922e+03], shares [1. 0.], rounding 1.6e-07
+     106.2 s: 1247 people, 2 sizes, held: -7176.584 -> -7176.369, left 3.9e-03, 3 E-steps, 0.03 s; exponent 0.831, u 0.92, sizes [8.272e-01 1.889e+03], shares [1. 0.], rounding 1.6e-07
+SCORE wbc gross 0.002: finite True, 1247 people, 4353 readings, 106.2 s, 333 E-steps of 105.5 s, 4 threads, exponent 0.851, sizes [7.919e-01 1.966e+03], reliability 0.8864, repeatability 0.4207+-0.0057, evidence -7209.37
+   best     r2 0.8679   below best +0.0000 (SE 0.0000)
+   step     r2 0.8622   below best +0.0057 (SE 0.0016)
+ended 0
+== ldl
+       0.2 s: 42 people, 1 sizes: -618.278 -> -602.268, left 1.0e-02, 6 E-steps, 0.01 s; exponent 0.836, u 1.35, sizes [139.297], shares [1.], rounding 1.6e-07
+       0.2 s: 42 people, 2 sizes: -611.416 -> -602.262, left 2.5e+00, 26 E-steps, 0.06 s; exponent 0.814, u 1.35, sizes [137.413 139.735], shares [0.52 0.48], rounding 1.6e-07
+       0.4 s: 254 people, 1 sizes: -5274.562 -> -4089.686, left 1.3e-02, 35 E-steps, 0.13 s; exponent -0.289, u 1.33, sizes [239.119], shares [1.], rounding 2.1e-07
+       0.5 s: 254 people, 2 sizes: -3976.828 -> -3949.359, left 3.3e+01, 29 E-steps, 0.12 s; exponent 0.894, u 1.97, sizes [1.406e+02 4.690e+05], shares [1.00e+00 2.97e-07], rounding 1.6e-07
+   SLOW 26.84 s, 254 people, tau2 1.13e-06, shares [5.95e-07 1.00e+00 5.86e-10], sizes [1.407e+02 1.594e-07 4.719e+05], value -18912.1, 1/step at most 10, median 10
+   SLOW 60.02 s, 254 people, tau2 1.81e-06, shares [0. 0. 1.], sizes [1.349e+02 1.594e-07 1.594e-07], value -13583.2, 1/step at most 10, median 7
+      89.0 s: 254 people, 3 sizes: -3942.132 -> -3942.069, left 9.1e+00, 24 E-steps, 88.53 s; exponent 0.894, u 1.96, sizes [1.408e+02 1.594e-07 4.572e+05], shares [1. 0. 0.], rounding 1.6e-07
+      89.1 s: 254 people, 4 sizes: -3942.069 -> -3942.069, left 4.1e+01, 2 E-steps, 0.06 s; exponent 0.894, u 1.96, sizes [1.408e+02 1.594e-07 4.572e+05 1.712e+02], shares [9.98e-01 0.00e+00 1.00e-03 9.77e-04], rounding 1.6e-07
+      91.0 s: 1247 people, 3 sizes: -18883.137 -> -18871.188, left 1.2e-02, 22 E-steps, 0.43 s; exponent 0.826, u 1.82, sizes [1.409e+02 1.599e-07 5.555e+05], shares [1. 0. 0.], rounding 1.6e-07
+ended 124
+== egfr
+       0.9 s: 254 people, 3 sizes: -3602.982 -> -3602.982, left 1.0e+02, 5 E-steps, 0.19 s; exponent -0.612, u 1.84, sizes [6.863e+01 5.754e+05 4.259e+05], shares [9.99e-01 3.60e-05 9.77e-04], rounding 3.2e-03
+       1.3 s: 1247 people, 2 sizes: -17157.980 -> -17128.366, left 8.6e-04, 20 E-steps, 0.32 s; exponent -0.545, u 1.80, sizes [6.357e+01 3.149e+05], shares [1. 0.], rounding 2.9e-03
+      12.4 s: 200 E-steps, the last 0.142 s
+      40.9 s: 400 E-steps, the last 0.138 s
+      69.4 s: 600 E-steps, the last 0.135 s
+      82.2 s: 1247 people, 3 sizes: -17145.249 -> -17128.378, left 2.1e-02, 569 E-steps, 80.94 s; exponent -0.545, u 1.81, sizes [6.349e+01 2.924e-03 3.162e+05], shares [1. 0. 0.], rounding 2.9e-03
+      82.5 s: 1247 people, 2 sizes, held: -17129.061 -> -17128.895, left 6.0e-02, 15 E-steps, 0.24 s; exponent -0.549, u 1.86, sizes [6.270e+01 3.093e+05], shares [1. 0.], rounding 2.9e-03
+      82.6 s: 1247 people, 2 sizes, held: -17130.539 -> -17130.447, left 8.6e-04, 5 E-steps, 0.08 s; exponent -0.554, u 1.91, sizes [6.188e+01 3.182e+05], shares [1. 0.], rounding 2.9e-03
+      82.7 s: 1247 people, 2 sizes, held: -17133.096 -> -17133.029, left 1.7e-03, 5 E-steps, 0.08 s; exponent -0.557, u 1.96, sizes [6.108e+01 3.203e+05], shares [1. 0.], rounding 2.9e-03
+      82.9 s: 1247 people, 2 sizes, held: -17129.041 -> -17128.896, left 1.4e-02, 13 E-steps, 0.15 s; exponent -0.540, u 1.75, sizes [6.447e+01 3.139e+05], shares [1. 0.], rounding 2.9e-03
+      83.0 s: 1247 people, 2 sizes, held: -17130.797 -> -17130.477, left 1.6e-02, 13 E-steps, 0.15 s; exponent -0.536, u 1.70, sizes [6.545e+01 3.069e+05], shares [1. 0.], rounding 2.9e-03
+      83.2 s: 1247 people, 2 sizes, held: -17133.381 -> -17133.136, left 3.1e-02, 17 E-steps, 0.20 s; exponent -0.535, u 1.65, sizes [6.635e+01 3.083e+05], shares [1. 0.], rounding 2.9e-03
+WARNING:all_of_us.phenotype_measurement:a measured trait's fit may end short of its maximum: its next step promised 0.0595 nats, and none gained
+SCORE egfr gross 0.002: finite True, 1247 people, 4353 readings, 83.2 s, 775 E-steps of 81.3 s, 4 threads, exponent -0.545, sizes [6.357e+01 3.149e+05], reliability 0.9397, repeatability 0.4671+-0.0063, evidence -17166.07
+   best     r2 0.9299   below best +0.0000 (SE 0.0000)
+   step     r2 0.9155   below best +0.0144 (SE 0.0018)
+ended 0
+== lognormal-20000
+       0.3 s: 147 people, 1 sizes: -2448.343 -> -1415.756, left 1.5e-03, 29 E-steps, 0.06 s; exponent -0.657, u 0.37, sizes [59.584], shares [1.], rounding 2.5e-05
+       0.3 s: 147 people, 2 sizes: -1444.695 -> -1409.026, left 1.1e-02, 14 E-steps, 0.03 s; exponent -0.210, u 0.36, sizes [  53.694 1747.872], shares [0.99 0.01], rounding 2.0e-05
+       0.5 s: 147 people, 3 sizes: -1409.026 -> -1408.955, left 1.5e-02, 55 E-steps, 0.20 s; exponent -0.176, u 0.38, sizes [  49.638 2212.273  115.661], shares [0.92 0.01 0.07], rounding 2.0e-05
+       0.7 s: 1824 people, 2 sizes: -17326.236 -> -17302.145, left 4.5e-03, 5 E-steps, 0.08 s; exponent 0.032, u 0.21, sizes [  53.601 4353.77 ], shares [0.99 0.01], rounding 1.9e-05
+   SLOW 5.20 s, 1824 people, tau2 0.000749, shares [0.22 0.01 0.77], sizes [4.982e+01 1.216e+03 1.875e-05], value -25364.4, 1/step at most 11, median 9
+       9.8 s: 200 E-steps, the last 0.040 s
+      17.4 s: 400 E-steps, the last 0.038 s
+      23.9 s: 1824 people, 3 sizes: -17320.805 -> -17287.624, left 4.0e-02, 467 E-steps, 23.25 s; exponent 0.032, u 0.39, sizes [  22.608 5174.279   81.343], shares [0.45 0.01 0.54], rounding 1.9e-05
+      25.0 s: 600 E-steps, the last 0.020 s
+      29.6 s: 1824 people, 4 sizes: -17309.749 -> -17287.605, left 1.9e+00, 207 E-steps, 5.67 s; exponent 0.032, u 0.40, sizes [  20.852 5144.136   79.505   25.495], shares [0.37 0.01 0.56 0.06], rounding 1.9e-05
+      33.7 s: 20000 people, 3 sizes: -185431.355 -> -185400.028, left 5.7e-03, 9 E-steps, 2.55 s; exponent 0.019, u 0.35, sizes [  25.608 5217.816   80.908], shares [0.51 0.01 0.49], rounding 1.9e-05
+      50.3 s: 800 E-steps, the last 0.349 s
+ended 124
