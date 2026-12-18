@@ -89,8 +89,10 @@ from. No other score of the table had been made for any of these traits.
 
 ## How to run it
 
-`benchmarks/prior_study/medium_svs.py` has the commands for the fits and the exact scores at its top. Its `shares` gives the table above:
+The experiment is finished, and `benchmarks/prior_study/medium_svs.py` has left main. The commit below has it, with the commands for the fits and the exact scores at its top. Its `shares`
+gives the table above, and did so there:
 
+    git checkout e4737871
     uv run python -c "
     from pathlib import Path
     from benchmarks.prior_study.ceiling_tables import read
