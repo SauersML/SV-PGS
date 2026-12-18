@@ -544,6 +544,80 @@ def test_a_trait_s_chains_have_the_same_bits_beside_one_with_more_covariates() -
     assert_same(run([0]), run([0, 1]), those=slice(0, 3))
 
 
+def in_one_read(source: Source, problem: dict, wanted: list[tuple]) -> None:
+    """``wanted``: chains, their noise and the pieces that move."""
+    work = piece_chains.one_read(source, [(*own, None) for own in wanted])
+    for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
+        work.block(start, stop, tile, {}, {})
+    work.answers()
+
+
+def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each_has_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also where they don't move the same pieces, and where one has read by itself in between."""
+    monkeypatch.setattr(piece_sweeps, "PIECE", 50)
+    problem, counts, drawn, launched = made(14, samples=2_500), [3, 4, 2], list[int](), piece_chains.launch
+    pieces = Pieces(problem["member_blocks"])
+    numbers = list(range(len(pieces.bounds) - 1))
+    moving = [[None, None, numbers[::2]], [numbers[1:], None, None], [None, None, None]]
+
+    def launch(kernel, products, *arguments):
+        if kernel is piece_chains._draw:
+            drawn.append(products.shape[1])
+        return launched(kernel, products, *arguments)
+
+    def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
+        return chains_over(problem, [chains_of(part_of(problem, trait, pieces), counts[trait])], [trait], source=source, sets=range(counts[trait]), passes=passes, seed=3)
+
+    def noise(trait: int) -> np.ndarray:
+        return np.full(counts[trait], problem["noise"][trait])
+
+    alone, source = [begun(trait, Source()) for trait in range(3)], Source()
+    for trait, chains in enumerate(alone):
+        for those in moving[trait]:
+            read(chains, problem, noise(trait), those)
+    together = [begun(trait, source) for trait in range(3)]
+    monkeypatch.setattr(piece_chains, "launch", launch)
+    for turn, sets in enumerate(([[0, 1, 2]], [[0, 1], [2]], [[0, 1, 2]])):
+        for traits in sets:
+            in_one_read(source, problem, [(together[trait], noise(trait), moving[trait][turn]) for trait in traits])
+    for chains, others in zip(alone, together, strict=True):
+        assert_same(chains, others)
+        np.testing.assert_array_equal(chains.visits, others.visits)
+    assert len(numbers) > 2 and drawn == [5, *[9] * (len(numbers) - 1), *[7] * len(numbers), *[2] * len(numbers), *(9 if number % 2 == 0 else 6 for number in numbers)]
+    # One with other passes is a set of its own, and both sets pass a piece before the next one comes.
+    other, by_itself = begun(1, source, passes=3), begun(1, Source(), passes=3)
+    drawn.clear()
+    in_one_read(source, problem, [(chains, noise(trait), None) for chains, trait in ((together[0], 0), (other, 1), (together[2], 2))])
+    assert drawn == [5, 4] * len(numbers) and len(numbers) > len(problem["bounds"])
+    for chains, others, trait in ((alone[0], together[0], 0), (by_itself, other, 1), (alone[2], together[2], 2)):
+        read(chains, problem, noise(trait))
+        assert_same(chains, others)
+    # A set has a largest size, and a fit goes into the first that has room for it.
+    monkeypatch.setattr(piece_chains, "_TOGETHER", 6)
+    assert [[together.index(own) for own in those] for those in piece_chains._alike(together)] == [[0, 2], [1]]
+
+
+def test_fits_with_other_covariates_and_people_have_their_own_bits_in_one_set() -> None:
+    problem, rng = linked_problem(2), np.random.default_rng(16)
+    samples = problem["covariates"].shape[0]
+    covariates = np.column_stack([np.ones(samples), rng.standard_normal((samples, 70))])
+    adjusted = [own for own, _coefficients in shared_covariates(covariates, np.stack([np.arange(71) < 37, np.ones(71, dtype=bool)]), np.ones((samples, 2), dtype=bool))]
+    pieces, noise = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], 3)
+
+    def begun(trait: int, source: Source) -> PieceChains:
+        return chains_over(problem, [adjusting(problem, adjusted[trait], pieces, 3)], [trait], {trait: adjusted[trait]}, source=source, sets=range(3), passes=2, seed=9)
+
+    alone, source = [begun(trait, Source()) for trait in range(2)], Source()
+    together = [begun(trait, source) for trait in range(2)]
+    assert len(piece_chains._alike(together)) == 1
+    for _turn in range(2):
+        for chains in alone:
+            read(chains, problem, noise)
+        in_one_read(source, problem, [(chains, noise, None) for chains in together])
+    for chains, others in zip(alone, together, strict=True):
+        assert_same(chains, others)
+
+
 def test_a_set_has_the_sums_of_its_chains() -> None:
     problem = made(15)
     pieces, found = Pieces(problem["member_blocks"]), []
