@@ -48,10 +48,9 @@ from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
 from sv_pgs.trait_fit import FitCertificate
 
-# The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
-# Chosen by hand: the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the
-# scorer needs.
+# Chosen by hand: derive it from the Monte Carlo accuracy that the scores need.
 DRAW_COUNT = 64
+"""The posterior draws of a model's effects, K. Every tolerance of the certificate is 1/(2K) nats."""
 
 
 @dataclasses.dataclass(frozen=True)
