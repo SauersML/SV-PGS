@@ -28,16 +28,12 @@ import gzip
 import json
 import os
 import re
-import subprocess
-import sys
 import tempfile
 import time
 import traceback
 from collections.abc import Iterator, Mapping, Sequence, Set
-from concurrent.futures import ThreadPoolExecutor
 from itertools import product
 from pathlib import Path
-from queue import Queue
 from typing import TYPE_CHECKING, Any
 
 import numba
@@ -45,7 +41,7 @@ import numpy as np
 from scipy.special import ndtr, ndtri
 from scipy.stats import norm
 
-from benchmarks import judge, profile_log
+from benchmarks import judge, profile_log, side_by_side
 from benchmarks.evolve import GROUPS, LENGTH, SAMPLE, SEED, STRENGTHS, TRAITS
 from benchmarks.machine import peak_gb, provenance
 from benchmarks.prior_study.ceiling import _change, _weigh, linked
@@ -676,42 +672,33 @@ def fit(arguments: argparse.Namespace) -> None:
 
     job = PLANS[arguments.plan] | {"name": arguments.plan, "fit_seed": arguments.fit_seed} | ({"traits": arguments.traits} if arguments.traits else {}) | ({"methods": arguments.methods} if arguments.methods else {})
     if arguments.region:
+        tell = side_by_side.telling()
         strength, _, seed = arguments.region.partition("_")
         others = sorted(folder for folder in arguments.genomes.glob(f"{strength}_*") if folder.name != arguments.region and (folder / "sites.npz").exists())
         relations = {key: Relation.of(others, *key) for key in dict.fromkeys(relation_of(name, by_frequency) for name in job["traits"] for by_frequency in (True, False))} if others else {}
         for line in fit_region(arguments.genomes / arguments.region, int(seed), job, relations, arguments.keep, finished(arguments.done, arguments.plan, arguments.region)):
-            print("LINE " + json.dumps(line), flush=True)
+            tell(line)
         return
-    processors, free, about = sorted(os.sched_getaffinity(0)), Queue(), provenance()
-    for worker in range(arguments.workers):
-        free.put(processors[worker * arguments.threads : (worker + 1) * arguments.threads])
-    environment = os.environ | {name: str(arguments.threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
+    workers, about, crashed = side_by_side.Workers(arguments.workers, arguments.threads), provenance(), []
     again = ["--genomes", str(arguments.genomes), "--plan", arguments.plan, "--fit-seed", str(arguments.fit_seed), *(["--keep", str(arguments.keep)] if arguments.keep else []), *(["--traits", *arguments.traits] if arguments.traits else []),
              *(["--methods", *arguments.methods] if arguments.methods else []), *(["--done", *map(str, arguments.done)] if arguments.done else [])]
 
     def one(name: str) -> None:
-        mine = free.get()
-        command = [sys.executable, "-m", "benchmarks.evolved_traits", "fit", "--region", name, *again]
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, env=environment, preexec_fn=lambda: os.sched_setaffinity(0, mine)) as running:
-            rest = []
-            for text in running.stdout:
-                if not text.startswith("LINE "):
-                    rest = [*rest[-8:], text.rstrip()]
-                    continue
-                line = json.loads(text[5:]) | {"plan": arguments.plan, "strength": name.partition("_")[0], "cores": arguments.threads} | about
-                with arguments.out.open("a") as handle:
-                    handle.write(json.dumps(line) + "\n")
-                scored = {label: round(values["r2"], 3) for label, values in line.get("scored", {}).items()}
-                print(name, line["trait"], line["method"], line.get("failed") or scored, line.get("converged", ""), f"{line.get('seconds', 0):.0f} s", flush=True)
-        if running.returncode:
-            print(name, "ended with", running.returncode, *rest, sep="\n  ", flush=True)
-        free.put(mine)
+        for line in workers.told("evolved_traits", "fit", "--region", name, *again):
+            if "status" in line:
+                print(name, "ended with", line["status"], *line["last"], sep="\n  ", flush=True)
+                crashed.append(name)
+                continue
+            line |= {"plan": arguments.plan, "strength": name.partition("_")[0], "cores": arguments.threads} | about
+            side_by_side.add(arguments.out, line)
+            scored = {label: round(values["r2"], 3) for label, values in line.get("scored", {}).items()}
+            print(name, line["trait"], line["method"], line.get("failed") or scored, line.get("converged", ""), f"{line.get('seconds', 0):.0f} s", flush=True)
 
     wanted = {(trait, method) for trait in job["traits"] for method in job["methods"]}
     names = [f"{strength}_{seed}" for seed in range(*arguments.seeds) for strength in arguments.strengths if (arguments.genomes / f"{strength}_{seed}" / "sites.npz").exists()]
-    names = [name for name in names if wanted - finished(arguments.done, arguments.plan, name)]
-    with ThreadPoolExecutor(arguments.workers) as pool:
-        list(pool.map(one, names))
+    workers.each(one, [name for name in names if wanted - finished(arguments.done, arguments.plan, name)])
+    if crashed:
+        raise SystemExit(f"these regions' programs crashed, and what they hadn't fitted has no line: {', '.join(sorted(crashed))}")
 
 
 def cohort(arguments: argparse.Namespace) -> None:
