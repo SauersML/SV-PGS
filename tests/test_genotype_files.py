@@ -128,6 +128,37 @@ def test_a_stopped_import_goes_on_and_ends_with_the_same_bytes(tmp_path: Path, m
     assert files and all((tmp_path / "at_once" / path).read_bytes() == (tmp_path / "stopped" / path).read_bytes() for path in files)
 
 
+def _of_build(path: Path, *contigs: str) -> Path:
+    """A VCF with one record on the first of these ``contigs``, each a name or name,length=N, and with all of them in its header."""
+    path.parent.mkdir(exist_ok=True)
+    people = [f"P{person}" for person in range(5)]
+    path.write_text(
+        "##fileformat=VCFv4.2\n" + "".join(f"##contig=<ID={contig}>\n" for contig in contigs) + "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"\">\n"
+        + "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *people]) + "\n"
+        + "\t".join([contigs[0].partition(",")[0], "1000", "a", "A", "C", ".", ".", ".", "GT", *["0/1", "0/0", "0/1", "1/1", "0/0"]]) + "\n"
+    )
+    return path
+
+
+def test_any_chromosome_s_length_tells_the_build(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    def said(name: str, *files: Path) -> tuple[set[str], bool]:
+        """The build in the store, and whether the import told how to state it."""
+        import_genotypes(files, tmp_path / name, None, 1, 1 << 30)
+        return {chromosome["genome_build"] for chromosome in json.loads((tmp_path / name / IDENTITY_FILE).read_text()).values()}, "--build GRCh38" in capsys.readouterr().err
+
+    newer, older = _of_build(tmp_path / "newer/chr21.vcf", "chr21,length=46709983"), _of_build(tmp_path / "older/chr21.vcf", "21,length=48129895")
+    silent = _of_build(tmp_path / "silent/chr22.vcf", "chr22")
+    assert said("of_newer", newer) == ({"GRCh38"}, False) and said("of_older", older) == ({"GRCh37"}, False)
+    assert said("of_silent", silent) == ({"not stated"}, True)
+    # One file that says it speaks for those that don't, and a header of two builds says nothing.
+    assert said("of_two", newer, silent) == ({"GRCh38"}, False)
+    assert said("of_mixed", _of_build(tmp_path / "mixed.vcf", "chr21,length=46709983", "22,length=51304566")) == ({"not stated"}, True)
+
+    with pytest.raises(InputError, match=r"newer/chr21.vcf says GRCh38, .*older/chr21.vcf says GRCh37"):
+        import_genotypes([newer, older], tmp_path / "both", None, 1, 1 << 30)
+    assert not (tmp_path / "both").exists()
+
+
 def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path) -> None:
     people = [f"P{person}" for person in range(5)]
     values = np.random.default_rng(4).integers(0, 3, (len(SITES[:2]), len(people))).astype(float)
@@ -139,10 +170,6 @@ def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path) -> Non
 
     assert said("silent", None) == {"not stated"}
     assert said("told", "GRCh38") == {"GRCh38"}
-    vcf = tmp_path / "other.vcf"
-    vcf.write_text(
-        "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=249250621>\n##FORMAT=<ID=GT,Number=1,Type=String,Description=\"\">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t"
-        + "\t".join(people) + "\nchr1\t1000\ta\tA\tC\t.\t.\t.\tGT" + "\t0/1" * len(people) + "\n"
-    )
+    vcf = _of_build(tmp_path / "other.vcf", "chr1,length=249250621")
     with pytest.raises(InputError, match="other.vcf says GRCh37, --build says GRCh38"):
         import_genotypes([vcf], tmp_path / "both", None, 1, 1 << 30, "GRCh38")

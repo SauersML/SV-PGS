@@ -50,9 +50,23 @@ PIECE_RECORDS = 20_000
 _TOLD_EVERY = 60.0
 """Seconds between two lines about how far the import is: a minute. Nothing that is written depends on it."""
 _NOT_A_VARIANT = ("*", "<*>", "<NON_REF>")
-_ASSEMBLIES = {248_956_422: "GRCh38", 249_250_621: "GRCh37", 248_387_328: "T2T-CHM13"}
-"""Genome builds by the length of their chromosome 1."""
-BUILDS = tuple(_ASSEMBLIES.values())
+_LENGTHS = {
+    "GRCh38": (
+        248_956_422, 242_193_529, 198_295_559, 190_214_555, 181_538_259, 170_805_979, 159_345_973, 145_138_636, 138_394_717, 133_797_422, 135_086_622, 133_275_309,
+        114_364_328, 107_043_718, 101_991_189, 90_338_345, 83_257_441, 80_373_285, 58_617_616, 64_444_167, 46_709_983, 50_818_468, 156_040_895,
+    ),
+    "GRCh37": (
+        249_250_621, 243_199_373, 198_022_430, 191_154_276, 180_915_260, 171_115_067, 159_138_663, 146_364_022, 141_213_431, 135_534_747, 135_006_516, 133_851_895,
+        115_169_878, 107_349_540, 102_531_392, 90_354_753, 81_195_210, 78_077_248, 59_128_983, 63_025_520, 48_129_895, 51_304_566, 155_270_560,
+    ),
+    "T2T-CHM13": (
+        248_387_328, 242_696_752, 201_105_948, 193_574_945, 182_045_439, 172_126_628, 160_567_428, 146_259_331, 150_617_247, 134_758_134, 135_127_769, 133_324_548,
+        113_566_686, 101_161_492, 99_753_195, 96_330_374, 84_276_897, 80_542_538, 61_707_364, 66_210_255, 45_090_682, 51_324_926, 154_259_566,
+    ),
+}
+"""The bases of chromosomes 1 to 22 and X in each genome build, from UCSC's chrom.sizes of hg38, hg19 and hs1. No two of these numbers are the same, so each tells the build."""
+BUILDS = tuple(_LENGTHS)
+_BUILD_OF = {(chromosome, length): build for build, lengths in _LENGTHS.items() for chromosome, length in enumerate(lengths, start=1)}
 
 
 def declared_header_fields(path: str | Path) -> set[tuple[str, str]]:
@@ -231,7 +245,8 @@ def _vcf_pieces(path: Path) -> tuple[list[tuple[Any, ...]], str | None]:
         lengths = dict(zip(reader.seqnames, reader.seqlens))
     except AttributeError:  # the header gives none
         lengths = {}
-    build = next((_ASSEMBLIES[length] for name, length in lengths.items() if chromosome_of(name) == 1 and length in _ASSEMBLIES), None)
+    builds = {_BUILD_OF[own] for name, length in lengths.items() if (own := (chromosome_of(name), length)) in _BUILD_OF}
+    build = builds.pop() if len(builds) == 1 else None  # a header put together from files of two builds tells none
     if not any(Path(f"{path}{ending}").exists() for ending in (".tbi", ".csi")):
         tell(f"{path.name} has no index, so one processor reads it alone; after `bcftools index {path}` all of them do")
         return [()], build
@@ -784,9 +799,14 @@ def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, threa
 def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int, memory_bytes: int, build: str | None) -> None:
     """Write the store into ``folder``, where the pieces are kept too."""
     sources = [Source.of(path) for path in files]
-    said = {source.build: source.path.name for source in sources if source.build} | ({build: "--build"} if build else {})
+    said = {source.build: str(source.path) for source in sources if source.build} | ({build: "--build"} if build else {})
     if len(said) > 1:
-        raise InputError("the genotypes are of different genome builds: " + ", ".join(f"{name} says {one}" for one, name in said.items()))
+        raise InputError(
+            "the genotypes are of different genome builds, and a store can only be of one: " + ", ".join(f"{name} says {one}" for one, name in said.items())
+            + (". Leave --build out where the files say it themselves" if build else ". Bring them to the same build first"))
+    if not said:
+        tell(f"no file says which genome build its positions are of, so a fit won't know what the variants do to genes. The scores work without it. If it is {BUILDS[0]} (hg38), "
+             f"stop and give the same command with --build {BUILDS[0]}; it goes on from there")
     people, stated = _people(sources), stated_svs(svs)
     # Half of the memory for the codes that the processes hold, a byte for each person and record.
     at_once = max(DEFAULT_INNER_CHUNK_ROWS, min(PIECE_RECORDS, memory_bytes // (2 * threads * len(people))))
