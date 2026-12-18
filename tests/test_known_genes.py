@@ -13,7 +13,7 @@ from sv_pgs.function_annotations import GENE_CHANGES, annotate_store, variant_of
 from sv_pgs.finished import IDENTITY_FILE
 from sv_pgs.known_genes import CHROMOSOMES, FILE, SOURCES, add_gene_columns, add_where_known, changed_bases, read_known_genes, write_known_genes
 from sv_pgs.variant_typing import variant_class_and_length
-from tests.test_function_annotations import made, records, write_inputs  # noqa: F401  (made: a fixture)
+from tests.test_function_annotations import CODING, GENES, made, records, write_inputs  # noqa: F401  (made: a fixture)
 
 COLUMNS = ("gene_change", "coding_share", "gene_tolerance", "log_tss_distance", "promoters", "enhancers")
 
@@ -38,6 +38,21 @@ def typed(rows: list[tuple], folder: Path) -> tuple[Path, Path]:
     return store, sites
 
 
+def in_place(bases: str) -> list[tuple]:
+    """Other bases in place of those from ``first`` on, more or fewer of them, written with the base before, and what each does to the gene."""
+    shift, *_ = GENES["ENSG01.3"]
+    coding = np.concatenate([np.arange(*part) for part in CODING + shift]).tolist()
+    other, rows = {"A": "C", "C": "G", "G": "T", "T": "A"}, []
+    # The first two start before the coding sequence and reach over its first part.
+    for first, lost, gained, change in (
+        (shift + 50, 300, 100, "copy lost"), (shift + 51, 300, 1_000, "copy lost"), (coding[40], 300, 1_000, "copy lost"), (coding[41], 300, 280, "copy lost"),
+        (coding[42], 3, 3, "amino acids"), (coding[45], 5, 2, "amino acids"), (shift + 215, 60, 200, "outside exons"),
+    ):
+        gone = bases[first : first + lost]
+        rows.append((first, bases[first - 1] + gone, bases[first - 1] + other[gone[0]] + "A" * (gained - 2) + other[gone[-1]], ".", [], change, 0.0, ""))
+    return rows
+
+
 @pytest.fixture
 def known(made: dict, tmp_path: Path) -> Path:  # noqa: F811
     write_known_genes(made["folder"], tmp_path / "known.npz", ("chr22",))
@@ -45,7 +60,7 @@ def known(made: dict, tmp_path: Path) -> Path:  # noqa: F811
 
 
 def test_a_fit_says_of_each_record_what_the_sequence_says(made: dict, known: Path, tmp_path: Path) -> None:  # noqa: F811
-    rows = records(made["bases"])
+    rows = sorted([*records(made["bases"]), *in_place(made["bases"])], key=lambda row: row[0])
     store, sites = typed(rows, tmp_path)
     with DosageStore.open(store) as opened:
         add_gene_columns(opened, known)
@@ -57,6 +72,7 @@ def test_a_fit_says_of_each_record_what_the_sequence_says(made: dict, known: Pat
         add_gene_columns(opened, known)
         assert dict(opened.variant_table.annotations).keys() == exact.keys()
     assert legends["gene_change"] == GENE_CHANGES
+    assert [GENE_CHANGES[code] for code in exact["gene_change"]] == [change for *_, change, _share, _gene in rows]
     for index, (position, ref, alt, info, *_) in enumerate(rows):
         given = said(info)
         variant = variant_of(position, ref, alt, given.get("SVTYPE"), abs(float(given["SVLEN"])) if "SVLEN" in given else None, int(given["END"]) if "END" in given else None)
