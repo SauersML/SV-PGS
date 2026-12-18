@@ -42,7 +42,7 @@ from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
 from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
-from sv_pgs.visits import SUMS, Law as EffectLaw, Laws, all_measured, draw, laid, links
+from sv_pgs.visits import STRETCH, SUMS, Law as EffectLaw, Laws, all_measured, draw, laid, links
 
 NEAR_COPY = 0.9
 WAYS = ("fitted", "nothing", "moving", "shifted", "long", "nothing_moving")
@@ -135,11 +135,12 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
             own = effect[:, here].copy()
             steps, sums = own.astype(np.float64), np.empty((chains, len(SUMS), stop - first))
             own_law = Laws(*shared, law.classes[None, here], law.log_scale[None, here], np.ones((1, stop - first)))
+            wide = np.pad(table, ((0, 0), (0, -len(table) % STRETCH)))[None]
             began = time.perf_counter()
             launch(
-                draw, np.arange(chains), products, np.arange(stop - first), signs[here], table[None], np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
+                draw, np.arange(chains), 0, products, np.arange(stop - first), signs[here], wide, np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
                 np.ones((1, stop - first)), *linked,
-                own_law, all_measured(1, stop - first), owner, np.zeros(1, dtype=np.int64), size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner, rng.integers(2**32, size=chains), own, steps, sums,
+                own_law, all_measured(1, stop - first), owner, np.zeros(1, dtype=np.int64), size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner, rng.integers(2**64, size=(chains, 2), dtype=np.uint64), own, steps, sums,
             )
             drawing += time.perf_counter() - began
             effect[:, here], single[here], means[:, here] = own, own.T, sums[:, SUMS.index("mean")] / inner

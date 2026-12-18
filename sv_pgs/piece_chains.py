@@ -23,13 +23,14 @@ import numpy as np
 from sv_pgs.covariates import Adjusted
 from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.host_kernels import launch
+from sv_pgs.lanes import LANES
 from sv_pgs.fit_journal import midway
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _tables, _Tables, move, shares_of
 from sv_pgs.progress import timing
 from sv_pgs.shared_crosses import all_or_nothing
 from sv_pgs.shared_rows import PEOPLE, column_sums
-from sv_pgs.visits import KINDS, LANES, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, shared_by_chains
+from sv_pgs.visits import BLOCK, KINDS, OWN_TERMS, STRETCH, SUMS, WORD, Law, Laws, draw, laid, links, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, terms_of
 
 
@@ -79,11 +80,12 @@ class Model(NamedTuple):
 def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: int = 0) -> int:
     """The host's bytes of ``chains`` of one trait, beside its ``Model``, the laws they are told of and the sums of their sets. Each holds its effects and of every person its residual, in a read also the
     weight, image and carried residual in single precision and, as it begins or ends, the residual once more (``_OneSet``); and what it finds at a piece, also for ``numbers`` of the law. The piece's
-    terms under each node, and what was seen of the nodes, are there once for each processor."""
+    terms under each node, what was seen of the nodes and what else a member has there (``visits``) are there once for each processor, and its correlations within its block at most once for each chain."""
     single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
     of_people = single * len(("weight", "image", "carried")) + double * len(("residual", "weighted by person"))
-    at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
-    on_processor = single * (KINDS + 2) * (nodes + LANES)
+    at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect"))) + single * BLOCK
+    once = ("middle", "start", "own", "per", "drawn", "acting", "resting", "least", "moved", "uniform", "other", "normal", "wait"), ("unit", "precise", "at rest", "to act", "node", "bits")
+    on_processor = single * ((KINDS + 2) * (nodes + LANES) + len(once[0]) + len(SUMS)) + double * len(once[1])
     return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, numba.get_num_threads()) * on_processor * piece
 
 
@@ -201,12 +203,13 @@ def _drawn(
     """The passes of every chain of the ``fits`` over a piece, with their ``products`` [records, chains]: its members' effects and how far each went [chains, members], and the sums over the
     passes that count (``draw``)."""
     width, first = here.stop - here.start, fits[0]
-    tables, loads = np.empty((len(common.tables), width, width), dtype=np.int16), np.zeros((len(common.weighed), width, int(common.lanes.max())), dtype=np.float32)
+    wide = -(-width // STRETCH) * STRETCH
+    tables, loads = np.zeros((len(common.tables), width, wide), dtype=np.int16), np.zeros((len(common.weighed), width, int(common.lanes.max())), dtype=np.float32)
     for source, into in zip(common.tables, tables):
         source.of(number, genotypes.codes, genotypes.record)
-        into[:] = source.table(number)
+        into[:, :width] = source.table(number)
     for own, among, load in zip(common.weighed, common.among.tolist(), loads):
-        own.at(number, here, genotypes, tables[among])
+        own.at(number, here, genotypes, tables[among, :, :width])
         load[:, : own.lanes] = own.load[here]
     linked, _ends, partners = zip(*(own.links[number] for own in common.weighed))
     laws, members, first_class = [law for fit in fits for law in fit.laws.values()], first._pieces.members[here], np.zeros(width, dtype=np.uint8)
@@ -221,14 +224,11 @@ def _drawn(
     )
     effect, squares = np.concatenate([fit.effect.take(members, axis=1) for fit in fits]), np.stack([values[members] for fit in fits for values in fit._squares])[common.owner]
     steps, found = effect.astype(np.float64), np.empty((len(effect), len(SUMS) + first._numbers, members.size))
-    keys = np.array(
-        [np.random.SeedSequence([fit._seed, trait, chain, fit.reads, number]).generate_state(1)[0] for fit in fits for trait, chain in fit._names.tolist()], dtype=np.int64,
-    )
     signs, left, ends = first._sign[members], np.stack([own.left[here] for own in common.weighed]), np.cumsum([0, *map(len, linked)])
     for chains, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect):
         launch(
-            draw, chains, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.concatenate(partners), laws_here, likelihoods, common.owner,
-            common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, effect, steps, found,
+            draw, chains, number, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.concatenate(partners), laws_here, likelihoods, common.owner,
+            common.covered, common.sizes, squares, common.noise, first._before, first._passes, np.concatenate([fit._keys for fit in fits]), effect, steps, found,
         )
         del likelihoods
     return effect, steps, found
@@ -499,6 +499,8 @@ class PieceChains:
         if np.any(np.asarray(noise)[np.isin(self._names[:, 0], list(self._about))] != 1.0):
             raise ValueError("a yes/no trait's noise is in its weights")
         self._weigh_anew()
+        # With the number of a piece these decide a chain's random numbers there (``draw``).
+        self._keys = np.stack([np.random.SeedSequence([self._seed, trait, chain, self.reads]).generate_state(2, np.uint64) for trait, chain in self._names.tolist()])
         self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0
         self._moving = self._of_read = frozenset(range(len(self._pieces.bounds) - 1) if pieces is None else pieces)
         self._before_it = 0 if self._midway is None else int(self._midway[0])

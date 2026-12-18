@@ -106,14 +106,25 @@ def growth(value):
     return x * (one + x * (second + x * (third + x * (fourth + x * (fifth + x * (sixth + x * seventh)))))) * power + (power - one)
 
 
+@compiled(nogil=True, fastmath={"contract"})
+def _doubled(x, halvings):
+    """log(1 + x) + ``halvings`` log 2, x from 1 / sqrt(2) - 1 to sqrt(2) - 1."""
+    a, b, c, d, e, f, g, h, k = _LOGARITHM
+    series = (((((((a * x + b) * x + c) * x + d) * x + e) * x + f) * x + g) * x + h) * x + k
+    return (x + (x * x * (x * series) - np.float32(0.5) * x * x)) + halvings * _LN2_LOW + halvings * _LN2_HIGH
+
+
 @compiled(nogil=True, error_model="numpy", fastmath={"contract"})
 def logarithm(value):
     """log(1 + value) for a value of at least -1/2, also where that is far below 1."""
-    a, b, c, d, e, f, g, h, k = _LOGARITHM
-    one, half = np.float32(1.0), np.float32(0.5)
+    one = np.float32(1.0)
     whole = one + value
     lost = (value - (whole - one)) / whole  # what the sum has rounded away
-    halvings, rest = _halvings(whole), _halved(whole)
-    x = (rest - one) + lost * rest
-    series = (((((((a * x + b) * x + c) * x + d) * x + e) * x + f) * x + g) * x + h) * x + k
-    return (x + (x * x * (x * series) - half * x * x)) + halvings * _LN2_LOW + halvings * _LN2_HIGH
+    rest = _halved(whole)
+    return _doubled((rest - one) + lost * rest, _halvings(whole))
+
+
+@compiled(nogil=True, fastmath={"contract"})
+def natural(value):
+    """The logarithm of a positive number that has all its digits."""
+    return _doubled(_halved(value) - np.float32(1.0), _halvings(value))
