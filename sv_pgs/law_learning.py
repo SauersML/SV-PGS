@@ -8,7 +8,7 @@ a start is what its chains leave of the trait on average.
 After its rounds a trait is asked whether it has settled (``settled``). If not, as many follow again as it has had, from where laws and chains stand, and only the new ones count.
 
 A yes/no trait's effects are on the log odds, with the people's exact likelihood (``yes_no_terms``), and its noise is 1. All chains write that likelihood about the same log odds: at first the
-covariates' alone, and after a twentieth of the rounds, before those whose means are kept, and before reads under laws that are held for good (``Starts.turn``), what they have come to on average."""
+covariates' and what published scores say, and after a twentieth of the rounds, before those whose means are kept, and before reads under laws that are held for good (``Starts.turn``), what they have come to on average."""
 from __future__ import annotations
 
 import os
@@ -72,16 +72,20 @@ class Trait(NamedTuple):
     noise: float
     labels: F64Array | None
     """The zeros and ones of a yes/no trait, by person of the fit; only those of people who count are read."""
+    outside: F64Array | None
+    """What is known of a yes/no trait's log odds before the fit, by person: the sum of ``published_scores``. Its effects are those beside it. A measured trait's comes off its values before Stage 0."""
 
     @classmethod
-    def of(cls, main: Any, noise: float, places: I64Array | None = None, labels: F64Array | None = None) -> Trait:
+    def of(cls, main: Any, noise: float, places: I64Array | None = None, labels: F64Array | None = None, outside: F64Array | None = None) -> Trait:
         """``places``: the trait's own records, all where None. One of which the covariates leave no more than rounding isn't one."""
+        if labels is None and outside is not None:
+            raise ValueError("what is known of a measured trait before its fit comes off its values, not into its chains")
         people = int(main.training_counts[0])
         left = main.member_squares[:, 0] / people
         own = left > np.finfo(np.float64).eps * people
         if places is not None:
             own &= np.isin(np.arange(own.size), places)
-        return cls(main, own, np.where(own, left, 1.0), noise, labels)
+        return cls(main, own, np.where(own, left, 1.0), noise, labels, np.zeros(labels.size) if labels is not None and outside is None else outside)
 
     @property
     def counted(self) -> BoolArray:
@@ -156,7 +160,7 @@ class Starts:
     def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0) -> PieceChains:
         """Chains of these ``names``, each one's start and its number there, that have no effects yet."""
         main, count = self.trait.main, self.count
-        alone = None if self.trait.labels is None else self._about(np.zeros(self._counted.size))
+        alone = None if self.trait.outside is None else self._about(self.trait.outside)
         return PieceChains(
             main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted] * count, [chains_of(nothing_yet(main, alone), len(names))], names=names,
             sets=sets, passes=passes, before=before, numbers=numbers, seed=self._seed, yes_no=None if alone is None else dict.fromkeys(range(count), alone),
@@ -452,12 +456,12 @@ class Learned(NamedTuple):
 
 def learn(
     main: Any, moment: MomentStart, columns: effect_law.OwnColumns, base: F64Array, places: I64Array | None = None, labels: F64Array | None = None, starts: Sequence[str] = STARTS, *, seed: int,
-    rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, again: int = AGAIN,
+    rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, again: int = AGAIN, outside: F64Array | None = None,
 ) -> Learned:
-    """The law of one trait from each of the ``starts``. ``main``, ``places`` and ``labels``: ``Trait``'s. ``moment``: what Stage 0 says of the trait's noise and an effect's expected variance, for a yes/no
+    """The law of one trait from each of the ``starts``. ``main``, ``places``, ``labels`` and ``outside``: ``Trait``'s. ``moment``: what Stage 0 says of the trait's noise and an effect's expected variance, for a yes/no
     trait on the log odds. ``columns`` and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); what they say of a record outside ``places``
     changes nothing. ``rounds`` is how many it gets at first, and ``again`` how often at most as many follow again (``learned``)."""
-    side = _begun(Trait.of(main, moment.noise, places, labels), columns, base, len(starts), chains, passes, seed)
+    side = _begun(Trait.of(main, moment.noise, places, labels, outside), columns, base, len(starts), chains, passes, seed)
     if labels is None:
         explained = Explained(main.projected_targets[0], len(starts), chains)
     else:
