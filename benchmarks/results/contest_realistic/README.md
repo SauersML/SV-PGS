@@ -42,9 +42,9 @@ traits have both numbers as published, on a whole chromosome, so that every tool
 - **The sampling method inside the package** is a row of its own: the first commit of `main` that passes its small fits of measured traits and whose `fit` learns a measured trait's law from samples of its effects and takes the posterior means from
   them too. It is `5ab2e913fd0b956af110d385988d5929e4f1fdec`, written here at 17:18 (US Central) on 17 December 2026, before its first fit. It fits the two measured kinds, seeds 2000000 to 2000005. This rule was written at 16:58 on 17 December 2026, two minutes before that commit; what counts as a fault and the lines on the sampler's settings were added by 17:05, before it was named here. All of it was written after `r2` and slopes of
   `ddc6839d` on some of these seeds had been read.
-  - **Known before its first fit:** on an earlier commit with the same draws of the effects' overall size and of the noise (`86eab340`), a small made-up trait's scores came out about 6% too small against the exact
-    posterior, with the right `r2`. The cause isn't known, nobody has measured it with 100,000 people, and on this commit the test that found it can't answer the question. It counts as still there: about 0.06 of a slope above 1 may come from
-    it and not from the learned law. The condition for the slope below stays as it is.
+  - **Corrected at 18:50, after its first fit:** before that fit this page said that scores probably come out about 6% too small, because a test on a small made-up trait had said so. The test was wrong, not the sampler: it
+    held the scores to the exact posterior at the true overall size of the effects, while the sampler draws that size too, and on so small a trait the two differ by up to 0.09 in slope. The test now compares with the
+    average over the size (`8219318f`) and passes on `e264103a`.
   - **One trait goes first, alone:** seed 2000002 of `real_most_polygenic`. Of the three seeds of this kind read so far it is the one on which `ddc6839d` shrank its score most: the slope against the true genetic
     value was 1.45 there (1.16 and 1.36 on the others, 1.32 on average). The other eleven follow if this fit ends by itself, names no fault, and has a slope against the true genetic value closer to 1 than 1.32, so
     between 0.68 and 1.32. Its `r2` decides nothing here.
