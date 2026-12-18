@@ -425,12 +425,12 @@ class _Rounds:
 
 
 def learned(
-    starts: Starts, names: Sequence[str], levels: Sequence[float], columns: int, rounds: int, share: int, seed: int, explained: Explained | None = None, first: int = FIRST, later: int = LATER,
+    starts: Starts, names: Sequence[str], levels: Sequence[float], farthest: np.ndarray, rounds: int, share: int, seed: int, explained: Explained | None = None, first: int = FIRST, later: int = LATER,
 ) -> tuple[list[dict], np.ndarray]:
     """What ``effect_law.Update.found`` gives of each law, with the ``way`` there, the ``seconds``, the number of ``rounds`` and the ``parts`` that they were with (``_Rounds.parts``), and the effects' means over the last half of these. Each law begins at a start of
-    ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read whose means are
+    ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for as many columns as ``farthest`` says how far they go (``effect_law.farthest_of``). ``explained`` is told of every read whose means are
     kept. ``first``: how many stretches it begins on (``Starts.parts``), and ``later`` how many rounds it gets with each further part. In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
-    updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
+    updates = [effect_law.Update(name, level, farthest, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, names, updates, explained, rounds, share, starts.parts(first), later)
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
@@ -499,5 +499,5 @@ def learn(
         explained = OnLogOdds(trait.labels, trait.gaussian.adjusted.own, trait.counted, len(starts), chains)
     # The moment's variance is the mean over the trait's own records, a law's level that of a record whose log scale is 0.
     level = trait.expected / float(np.exp(base[trait.own]).mean())
-    laws, means = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, first, later)
+    laws, means = learned(side, starts, [level] * len(starts), effect_law.farthest_of(columns), rounds, share, seed, explained, first, later)
     return Learned(laws, means, side.noise, side, verdict(starts, explained, laws))
