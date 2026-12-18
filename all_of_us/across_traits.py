@@ -101,8 +101,9 @@ def _across_row(tested: Tested, fold: int, relative: tuple[float, float, float],
 def _all_traits(traits: Sequence[Tested], fold: int) -> tuple[tuple[Any, ...], dict[str, float], list[Tested]]:
     """The row of ``traits`` together, each one's share of its weighted sum (none where the sum may be 0: they would say nothing), and the mean of
     their gains, none where no trait counts."""
-    # Summed in one order, so that the last digit is the same however the traits are listed.
-    first, counted = traits[0], sorted((one for one in traits if not one.not_counted), key=lambda one: one.trait)
+    # In one order, so that the last digit and the reasons are the same however the traits are listed.
+    first, traits = traits[0], sorted(traits, key=lambda one: one.trait)
+    counted = [one for one in traits if not one.not_counted]
     reasons = Counter(why for one in traits for why in one.not_counted)
     said = "; ".join([f"{len(counted)} of {len(traits)} traits", *(f"{why}: {number}" for why, number in reasons.items())])
     if not counted:
