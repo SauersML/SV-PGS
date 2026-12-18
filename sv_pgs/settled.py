@@ -107,7 +107,7 @@ class Explained:
 
 class OnLogOdds(Explained):
     """A yes/no trait's. ``labels``, its zeros and ones, ``covariates``, the intercept among them, and ``counted``, who counts for it, are by person of the fit. What the covariates explain of the log odds
-    is no part of a score."""
+    is no part of a score, neither by the odds themselves nor by the slope that takes a person's own label out of them."""
 
     def __init__(self, labels: np.ndarray, covariates: np.ndarray, counted: BoolArray, starts: int, chains: int) -> None:
         super().__init__(labels[counted], starts, chains)
@@ -129,6 +129,7 @@ class OnLogOdds(Explained):
 
     def _slopes(self, fitted: F64Array, unknown: F64Array) -> tuple[F64Array, F64Array]:
         slopes = self._slope / self.reads
+        slopes -= slopes @ self._whole @ self._whole.T
         apart = np.array([_between(own @ slope.T) for own, slope in zip(fitted, slopes, strict=True)])
         return slopes, (self._along.mean(axis=1) / self.reads - apart) / self._target.size
 
