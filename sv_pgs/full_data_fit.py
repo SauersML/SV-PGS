@@ -908,7 +908,6 @@ class _FullDataMeanField:
         # their moments and residuals are with the sweeps' kernels until ``_fetch_moments``.
         self._layout: SweepLayout | None = None
         self._swept: _Swept | None = None
-        self._ended: _Swept | None = None  # the last sweeps, their state on the host already: until the next one its models can look beyond them (``_onward``)
         # What rounding beyond float64's moves the models' objectives by from sweep to sweep (``wide_sweeps``), and by how much they were off where a solve last ended.
         self.single_rounding, self.single_offset = np.zeros(model_count), np.zeros(model_count)
         # Each model's last sweep on a card, with its laws in double and its exact residual.
@@ -1411,7 +1410,6 @@ class _FullDataMeanField:
         goes_on = swept is not None and all(swept.requests.get(model) is own for model, own in requests.items())
         if not goes_on or requests.keys() != swept.requests.keys():
             self._fetch_moments()
-        self._ended = None  # nobody looks beyond a sweep any more once the next begins, and its laws would stand beside the new ones
         if goes_on:
             return swept.sweeps.part(swept.rows.start + np.searchsorted(sorted(swept.requests), sorted(requests)))
         swept = None  # its laws go before the next ones are made
@@ -1473,7 +1471,6 @@ class _FullDataMeanField:
         for model in models:
             self._exact.pop(model, None)
         squares, totals, self.single_rounding[models] = once("sweep", lambda: self.gaussian.source.together(_sweep_each, (self, requests)))
-        self._ended = None
         # From here on the moments are the sweeps', wherever a stopped fit had put these models before.
         for model in models:
             self._behind.pop(model, None)
@@ -1500,14 +1497,10 @@ class _FullDataMeanField:
     def _fetch_moments(self) -> None:
         """The moments and residuals of the models swept on the devices, on the host: before anything there reads or moves
         them (a solve's end, a binary model's site update)."""
-        if self._swept is not None:
-            self._ended, self._swept = self._swept, None
-            self._fetch(self._ended, sorted(self._ended.requests))
-
-    def _fetch(self, swept: _Swept, models: list[int]) -> None:
-        """Of ``models``, which stand side by side in ``swept``."""
-        first = swept.rows.start + sorted(swept.requests).index(models[0])
-        rows, wide = slice(first, first + len(models)), isinstance(swept.sweeps, WideSweeps)
+        swept, self._swept = self._swept, None
+        if swept is None:
+            return
+        models, rows, wide = sorted(swept.requests), swept.rows, isinstance(swept.sweeps, WideSweeps)
         moments, totals = swept.sweeps.moments(self._kernels, rows) if wide else (swept.sweeps.moments(rows), None)
         for name, values in moments.items():
             getattr(self, name)[:, models] = values
@@ -1622,24 +1615,8 @@ class _FullDataMeanField:
                         sweeps[model] += 1
         finally:
             self._fetch_moments()
-            self._ended = None
         self._check_residuals(models)
         return [outcomes[model] for model in models]
-
-    @recorded
-    @part("onward")
-    def _onward(self, model: int, tolerance: float) -> float:
-        """How much further the ELBO rises from where ``model``'s last sweep left it, its state moved there if that may be more than the ``tolerance``
-        (``PieceSweeps.onward``). Panels, on several cards, don't look."""
-        swept = self._swept or self._ended
-        if swept is None:
-            raise RuntimeError("a look beyond a sweep needs the sweep")
-        if not isinstance(swept.sweeps, (PieceSweeps, WideSweeps)):
-            return 0.0
-        onward = swept.sweeps.onward(swept.rows.start + sorted(swept.requests).index(model), tolerance)
-        if onward > 0.0 and swept is self._ended:
-            self._fetch(swept, [model])
-        return onward
 
     def _solve_steps(
         self, model: int, hyperparameters: MixtureHyperparameters, pass_budget: int | None,
@@ -1649,7 +1626,7 @@ class _FullDataMeanField:
         within the tolerance. A sweep after which the solve goes on gained more than its rounding or leaves a noise step worth
         more than the tolerance, and the ELBO is bounded, so the sweeps end. That says nothing about when: a solve is refused at its call's
         last sweep (``_solved``). The remainder is an estimate, no bound: on the way past a saddle the gains shrink before they
-        grow again. So a solve ends only where a look beyond (``_onward``) finds no more than the tolerance either, and else goes on from there.
+        grow again.
 
         Sweeps in single precision carry an ELBO that is off by a part of its own, which stays, and by a part that drifts. Where they settle, or
         seem to lose, the state is valued in double. If what they are off by has moved by more than a solve may leave since the last time, in this solve
@@ -1772,14 +1749,6 @@ class _FullDataMeanField:
                     continue
                 self.mean_move[model] += 2.0 * unlike
                 rounding += unlike
-            onward = self._onward(model, tolerance)
-            elbo = self.elbo[model] = value = value + onward
-            if onward > tolerance:
-                # The noise that waits is the best one of the state before.
-                previous_gain, pending_noise = None, None
-                if single:  # nor is the next sweep's ELBO compared with this one, which is exact
-                    settled, elbo = value, None
-                continue
             model_sites = self.sites[model]
             if model_sites is None:
                 return
