@@ -115,13 +115,12 @@ def test_a_records_own_term_is_the_sum_over_its_people():
             assert abs(yes_no.lost(bend[record], far) - exact) < 0.01 * max(exact, 0.1)
 
 
-def _read(folder, codes, values, covariates):
+def _read(folder, codes, values, covariates, pool):
     np.save(folder / "codes.npy", (codes * 127).astype(np.uint8))
     np.savez(folder / "people.npz", covariates=covariates, training=np.ones(values.size, dtype=bool))
     np.savez(folder / "traits.npz", ill=values, genetic_ill=np.zeros(values.size), slope_ill=1.0)
     law_test.shared(folder)
-    with ThreadPoolExecutor(1) as pool:
-        return yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), np.load(folder / "gram.npy"), 1, pool)
+    return yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), np.load(folder / "gram.npy"), 1, pool)
 
 
 def test_a_likelihood_is_flat_beside_covariates_where_all_carriers_are_cases_or_none_is(tmp_path):
@@ -131,7 +130,8 @@ def test_a_likelihood_is_flat_beside_covariates_where_all_carriers_are_cases_or_
     values, codes = (rng.random(people) < 0.012 + 0.02 * covariates[:, 0]).astype(float), np.zeros((3, people))
     codes[0, :5], codes[1, 5:25], codes[2] = 1.0, 1.0, rng.random(people) < 0.3
     values[:5], values[5:25] = 1.0, 0.0
-    products = _read(tmp_path, codes, values, covariates)
+    with ThreadPoolExecutor(1) as pool:
+        products = _read(tmp_path, codes, values, covariates, pool)
     information = products.noise(np.zeros(1)) * np.square(products.weight) * np.diag(products.gram)
     scale = yes_no.units(information) / 127.0
 
@@ -141,7 +141,7 @@ def test_a_likelihood_is_flat_beside_covariates_where_all_carriers_are_cases_or_
 
     for record, odds in ((0, (-2.0, 1.0, 5.0, 20.0, 900.0)), (1, (-900.0, -20.0, -5.0, -1.0, 1.0)), (2, (-1.0, -0.3, 0.3, 1.0))):
         for effect in odds:
-            own = effect * products.own[record] * products.weight[record] * 127.0 - yes_no.lost(products.bend[record], effect * scale[record])
+            own = effect / 127.0 * products.own[record] * products.weight[record] - yes_no.lost(products.bend[record], effect * scale[record])
             assert abs(own - gained(effect * codes[record]) + gained(np.zeros(people))) < 0.5
     counted = products.most / scale
     assert 6.0 < counted[0] < 11.0
@@ -173,9 +173,10 @@ def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path)
         codes[record, rng.choice(np.flatnonzero(values) if record < 20 else people, 1 + record % 5, replace=False)] = 1.0
         codes[record + 1] = codes[record]
     codes[200:] = rng.random((20, people)) < 0.2
-    products, mean = _read(tmp_path, codes, values, covariates), 1e-4
+    mean = 1e-4
     law = np.full(220, 0.95), np.full(220, np.log(mean / 0.95) - 0.5 * 4.2**2), 4.2, np.full(220, np.log(0.05 * mean))
     with ThreadPoolExecutor(1) as pool:
+        products = _read(tmp_path, codes, values, covariates, pool)
         odds = learn_law.means_of(products, [law], 60, 3, pool) / products.noise(np.zeros(1)) * 127.0
     assert np.isfinite(odds).all()
     assert np.abs(odds).max() < 20.0
