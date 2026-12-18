@@ -223,7 +223,8 @@ def drawn_law(study: Study, flat: bool) -> GivenLaw:
 
 @contextlib.contextmanager
 def laws_at_records() -> Iterator[list[dict[str, list]]]:
-    """Of every law learned inside, by start: its ``numbers``; over the trait's own records the share that ``acts`` and the genetic variance ``expected``; and the part of that in the records that don't act, ``small``."""
+    """Of every law learned inside, by start: its ``numbers``; over the trait's own records the share that ``acts`` and the genetic variance ``expected``; and the part of that in the records that don't act, ``small``; and
+    the trait's own evidence about the numbers, -1/2 x'Mx + b'x with the ``matrix`` M and ``linear`` b, before any prior."""
     learn, seen = law_learning.learn, []
 
     def learning(main: object, moment: object, columns: object, base: np.ndarray, *arguments: object, **options: object) -> object:
@@ -233,7 +234,7 @@ def laws_at_records() -> Iterator[list[dict[str, list]]]:
             law = nodes_of(numbers, columns, base)
             whole, others = second_moment(law)[own].sum(), second_moment(dataclasses.replace(law, acting=np.zeros(own.size)))[own] @ (1 - law.acting[own])
             rows.append((numbers.tolist(), float(law.acting[own].mean()), float(whole), float(others / whole)))
-        seen.append(dict(zip(("numbers", "acts", "expected", "small"), map(list, zip(*rows)))))
+        seen.append(dict(zip(("numbers", "acts", "expected", "small"), map(list, zip(*rows)))) | {name: [law[name].tolist() for law in found.laws] for name in ("matrix", "linear", "linear_error")})
         return found
 
     with replaced(law_learning, required=False, learn=learning):
@@ -244,7 +245,7 @@ def told_law(law: object, seen: Sequence[Mapping[str, list]]) -> dict[str, list]
     """What each start of a fit learned of its law, ``effect_law.SavedLaw``'s fields and those of the one of ``laws_at_records`` with its numbers; None for a fit that learned none from samples."""
     if not isinstance(law, SavedLaw) or not law.starts.size:
         return None
-    fields = {name: getattr(law, name).tolist() for name in ("starts", "columns", "spreads", "numbers", "matters", "factors", "prior")}
+    fields = {name: getattr(law, name).tolist() for name in ("starts", "columns", "means", "spreads", "level", "numbers", "matters", "factors", "prior")}
     return fields | next(found for found in seen if found["numbers"] == fields["numbers"])
 
 
