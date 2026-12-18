@@ -7,7 +7,8 @@ seconds of one read of the genotypes, which draws every effect ``passes`` times,
 kernel took in a read. ``to the card`` are the seconds until every record is packed and there. ``layouts`` are those that two layouts with other borders take after that, tables of
 correlations and partners for trades included, waited for after every launch, with the kernels' own beside them as ``laying out``. ``size and noise`` are those between two reads. With several ``cards`` each has some of the people, and ``crossing`` are the seconds that a read spends on what they give
 each other, the wait for the slowest included, and ``crossing, GB`` what comes to the first card in it. The traits have a yes/no trait's weights, or with ``--lacked`` they
-are measured ones, each of which so large a share of the people lack, others for each. Each has tables of its own, made in every read, but where nobody lacks a measured one: those go by one for all."""
+are measured ones, each of which so large a share of the people lack, others for each. Each has tables of its own, made at the first
+read of a layout and kept while the card has room, but where nobody lacks a measured one: those go by one for all."""
 from __future__ import annotations
 
 import argparse
@@ -26,7 +27,8 @@ from sv_pgs import card_sampler, card_tables
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_sampler import CardSampler, Prior, squares, two_layouts
 from sv_pgs.card_shares import Share, Shares
-from sv_pgs.compute_budget import _cupy
+from sv_pgs.compute_budget import _cupy, detect_compute_budget
+from sv_pgs.memory_broker import memory_scope
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_sweeps import PIECE
 
@@ -150,7 +152,8 @@ def main() -> None:
             del layouts
             cupy.get_default_memory_pool().free_all_blocks()
 
-    Shares(cupy, range(given.cards), people).run(work)
+    with memory_scope(detect_compute_budget()):
+        Shares(cupy, range(given.cards), people).run(work)
 
 
 if __name__ == "__main__":

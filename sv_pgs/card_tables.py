@@ -1,11 +1,13 @@
 """The correlations by which a card's chains pass a step on inside a piece (``cuda/tables.cu``): among a trait's own people, without what its covariates explain there.
 
 Traits for which everybody counts alike go by one table, which stays on the card. One that some people lack, or whose people have weights as a yes/no trait's do, has a table of its own: in
-everybody's, a record that varies most among people who hardly count would stand for another one. Such tables would take gigabytes a trait, so they are made when a piece is drawn and are gone
-after it. Of people who all weigh the same, whichever are fewer, those who count or those who don't, are gone over, and in the second case everybody's sums less theirs are the trait's."""
+everybody's, a record that varies most among people who hardly count would stand for another one. Such tables can take gigabytes a trait, so they are made when a piece is first drawn, and stay
+in what room the card has left until the weights change or something else needs it. Of people who all weigh the same, whichever are fewer, those who count or those who don't, are gone over, and in the second case everybody's sums less theirs are the trait's."""
 from __future__ import annotations
 
+import weakref
 from collections.abc import Sequence
+from dataclasses import dataclass
 from typing import Any, NamedTuple
 
 import numpy as np
@@ -13,7 +15,7 @@ import numpy as np
 from sv_pgs.card_genotypes import CardGenotypes, Group, People
 from sv_pgs.card_shares import CHUNK
 from sv_pgs.cuda import kernel
-from sv_pgs.memory_broker import to_host
+from sv_pgs.memory_broker import current_broker, device_pool, to_host
 from sv_pgs.piece_sweeps import _UNIT
 from sv_pgs.visits import LINKED
 
@@ -33,15 +35,21 @@ class _Few(NamedTuple):
     roots: Any
 
 
+@dataclass(eq=False)
+class Table:
+    """Of the pieces of a group that this card draws: a trait's ``correlations`` [piece][width][width], in units of 1 / 32767, and ``links`` [piece][width][width / ``WORD``]."""
+
+    correlations: Any
+    links: Any
+
+
 class Tables:
-    """The tables of some ``traits`` of a ``state``, whose weights are 1 at most, on ``genotypes`` in pieces of at most ``width`` records. The root of a weight is rounded to float16, and all sums
-    here are at its square: so they belong together, and a weight is off by a thousandth of itself at most, 1 and 0 not at all."""
+    """The tables of some ``traits`` of a ``state``, whose weights are 1 at most, on ``genotypes`` in pieces of at most ``width`` records. The roots of the weights are
+    float16 numbers, as ``LogOdds`` makes them and as those of 1 and 0 are: so a product of two records' values, each times the root, is one by the weights that the reads take."""
 
     def __init__(self, genotypes: CardGenotypes, state: People, traits: Sequence[int], width: int) -> None:
         cupy, share, state = genotypes.cupy, state.share, state.only(genotypes.cupy, traits)
         roots = cupy.sqrt(state.weights).astype(cupy.float16)
-        state.weights = cupy.square(roots.astype(cupy.float32))
-        state.weigh(cupy, slice(0, len(roots)))
         uneven = to_host(share.total(cupy.count_nonzero(roots * (1.0 - roots), axis=1))) > 0
         self._genotypes, self._state, self._width = genotypes, state, width
         self._peaks, totals = genotypes.peaks_of(state)
@@ -57,8 +65,42 @@ class Tables:
         kept = values > share.everybody * np.finfo(np.float64).eps * values[:, -1:]
         self._roots = cupy.asarray(np.ascontiguousarray(vectors * (kept / np.sqrt(np.where(kept, values, 1.0)))[:, None]))
         self._chunks = np.minimum(chunks, genotypes.people).tolist()
+        self._kept = dict[tuple[Group, int], Table]()
 
-    def make(self, group: Group, own: slice, homes: Sequence[int], traits: Sequence[int], tables: Any, links: Any) -> None:
+    def of(self, group: Group, own: slice, homes: Sequence[int], traits: Sequence[int]) -> dict[int, Table]:
+        """Each of the ``traits``' ``Table`` for a ``group`` that is open, as ``make`` takes it, made now where it isn't there any more. All cards make one together, so one that is lost
+        on any of them is made again on all."""
+        cupy, share = self._genotypes.cupy, self._state.share
+        found = {trait: self._kept.get((group, trait)) for trait in traits}
+        lost = np.array([table is None for table in found.values()], dtype=np.int32)
+        if share.count > 1:
+            lost = to_host(share.total(cupy.asarray(lost)))
+        if missing := [trait for trait, cards in zip(traits, lost, strict=True) if cards]:
+            shape = own.stop - own.start, self._width
+            found |= {trait: Table(cupy.empty((*shape, self._width), dtype=np.int16), cupy.empty((*shape, self._width // WORD), dtype=np.uint32)) for trait in missing}
+            self.make(group, own, homes, missing, [found[trait].correlations for trait in missing], [found[trait].links for trait in missing])
+            for trait in missing:
+                self._keep((group, trait), found[trait])
+        return found
+
+    def _keep(self, place: tuple[Group, int], table: Table) -> None:
+        """``table`` stays if the ledger has room for it beside everything there, until the ledger wants the room back."""
+        broker, itself = current_broker(), weakref.ref(self)  # the ledger must not hold tables that nobody else does
+
+        def leave() -> None:
+            if (tables := itself()) is not None:
+                tables._kept.pop(place, None)
+
+        self._kept.pop(place, None)
+        if broker is None:
+            return
+        size = table.correlations.nbytes + table.links.nbytes
+        lease = broker.admit(device_pool(int(self._genotypes.cupy.cuda.runtime.getDevice())), size, "the correlations among a trait's own people", leave, allocated=True)
+        if lease is not None:
+            self._kept[place] = table
+            lease.release_with(table)
+
+    def make(self, group: Group, own: slice, homes: Sequence[int], traits: Sequence[int], tables: Sequence[Any], links: Sequence[Any]) -> None:
         """The ``traits``' ``tables`` [trait][piece][width][width], in units of 1 / 32767, and ``links`` [trait][piece][width][width / ``WORD``], of the pieces ``own``
         of a ``group`` that is open. The card ``homes`` [piece] draws each piece, and has the sums over all people."""
         genotypes, state, share, wide = self._genotypes, self._state, self._state.share, self._state.wide
@@ -79,7 +121,7 @@ class Tables:
                     *sums, across[trait, :, start:], state.weighted[trait], self._roots[trait], group.means[start:], self._totals[trait], records, size, loads, per_root,
                 ))
                 launch("correlate")((self._width,), (_THREADS,), (
-                    *sums, group.means[start:], self._totals[trait], loads, per_root, records, linked, tables[place, number - own.start], links[place, number - own.start],
+                    *sums, group.means[start:], self._totals[trait], loads, per_root, records, linked, tables[place][number - own.start], links[place][number - own.start],
                 ))
 
 
