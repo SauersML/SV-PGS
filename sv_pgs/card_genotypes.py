@@ -107,14 +107,20 @@ class People:
         self.places = cupy.asarray([own.data.ptr for own in self.covariates], dtype=np.uint64)
         self.weights = weights
         self._seat(cupy, residuals, owner)
+        shape = len(weights), self.wide
+        self.weighted, self.grams, self.inverses = cupy.empty(shape), np.empty((*shape, self.wide)), cupy.empty((*shape, self.wide))
+        self.weigh(cupy, slice(0, len(weights)))
+
+    def weigh(self, cupy: Any, diseases: slice) -> None:
+        """What the weights of these diseases give with their covariates, once they have changed: for those ``beside``, too."""
         sums = [
             by_chunk(cupy, own[: self.wide], cupy.concatenate([weight[None], own[: self.wide].astype(np.float64) * weight]))
-            for own, weight in zip(self.covariates, weights, strict=True)
+            for own, weight in zip(self.covariates[diseases], self.weights[diseases], strict=True)
         ]
         found = self.share.sum_of_chunks(cupy, cupy.stack(sums, axis=1))  # [disease][covariate][the weights and then the covariates times them]
-        self.weighted, self.grams = found[:, :, 0].copy(), to_host(found[:, :, 1:])
+        self.weighted[diseases], self.grams[diseases] = found[:, :, 0], to_host(found[:, :, 1:])
         # Of (C'WC)^+: among the people of one disease a covariate can be constant.
-        self.inverses = cupy.asarray(np.linalg.pinv(self.grams, rcond=self.share.everybody * np.finfo(np.float64).eps, hermitian=True))
+        self.inverses[diseases] = cupy.asarray(np.linalg.pinv(self.grams[diseases], rcond=self.share.everybody * np.finfo(np.float64).eps, hermitian=True))
 
     def _seat(self, cupy: Any, residuals: Any, owner: np.ndarray) -> None:
         columns, own = residuals.shape[0], self.wide
@@ -135,13 +141,6 @@ class People:
         other.covariates, other.grams = [self.covariates[own] for own in diseases], self.grams[list(diseases)]
         for name in ("weights", "places", "weighted", "inverses"):
             setattr(other, name, getattr(self, name)[which])
-        return other
-
-    def alone(self, column: int) -> People:
-        """One column by itself, in the same places."""
-        other = copy(self)
-        for name in ("residuals", "owner", "parts", "steps", "peaks", "totals", "curvatures"):
-            setattr(other, name, getattr(self, name)[column : column + 1])
         return other
 
 
@@ -261,9 +260,9 @@ class CardGenotypes:
         self._add_back(self.tile, records, 1, records, block.dosages, products)
         return products, sums[0]
 
-    def products_among(self, rows: slice, places: Any, borders: Sequence[int], apart: bool) -> Any:
+    def products_among(self, rows: slice, places: Any, borders: Sequence[int], apart: bool, roots: Any = None) -> Any:
         """The products of the tile's open ``rows`` with each other [record][record], summed over this card's people at these ``places``, or over all, in float64. ``borders``: where each ``CHUNK``
-        begins and ends among them, whose sums are ``apart`` where they are no whole numbers."""
+        begins and ends among them, whose sums are ``apart`` where they are no whole numbers. With ``roots`` [place], in float16, each person's values are multiplied by their own before."""
         records, values = rows.stop - rows.start, self.tile[rows]
         found = self.cupy.zeros((records, records))
         if places is not None and places.size:
@@ -271,7 +270,9 @@ class CardGenotypes:
             kernel("tables", "choose", WIDTH=_THREADS, COVARIATES=1)((-(-places.size // _THREADS), records), (_THREADS,), (
                 self.tile[rows], places, np.int32(places.size), np.int64(self.people), values,
             ))
-        for first, last in pairwise(borders if apart else (borders[0], borders[-1])):
+            if roots is not None:
+                values[:, : places.size] *= roots
+        for first, last in pairwise(borders if apart or roots is not None else (borders[0], borders[-1])):
             if first < last:
                 self._product(values, records, records, True, first, last, values)
                 self._join(records, 1, records, found)

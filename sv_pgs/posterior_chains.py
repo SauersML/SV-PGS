@@ -23,7 +23,7 @@ from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.effect_law import second_moment
 from sv_pgs.fit_journal import Apart, arrived, once, pause
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_chains import SUMS, PieceChains, averaging_bytes, chains_bytes, chains_of
+from sv_pgs.piece_chains import SUMS, PieceChains, averaging_bytes, chains_of
 from sv_pgs.piece_sweeps import Part
 from sv_pgs.prior_average import expected_heritability, law_heritability, size_prior
 from sv_pgs.progress import log
@@ -36,10 +36,10 @@ _HALVES = 2
 """The chains add up in two halves: how far these lie apart is the average's error."""
 
 
-def sampling_bytes(chains: int, members: int, samples: int, nodes: int) -> int:
-    """The host's bytes that a model's sampling holds beside its fixed point: the ``chains``, one sum of their signs, and their halves' sums, which at the end stand beside their averages
-    and the visits they are divided by. The draws lie in a file."""
-    return chains_bytes(chains, members, samples, nodes) + averaging_bytes(_HALVES, members) + np.dtype(np.float64).itemsize * members
+def summing_bytes(laws: int, members: int) -> int:
+    """The host's bytes that a model's sampling holds beside its chains: their halves' sums, one sum of their signs, and each effect's variance expected under each of the ``laws``. The draws lie in a
+    file."""
+    return averaging_bytes(_HALVES, members) + np.dtype(np.float64).itemsize * (1 + laws) * members
 
 
 def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
@@ -110,7 +110,7 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
     def begun() -> _Beginning:
         part = main._part({model: hyperparameters})
         return _Beginning(
-            chains=lambda: chains_from(main, part, CHAINS, _HALVES, PASSES, seed), nodes=part.grid.shape[-1], noise=np.full(CHAINS, float(main.noise[model])),
+            chains=lambda: chains_from(main, part, CHAINS, _HALVES, PASSES, seed), noise=np.full(CHAINS, float(main.noise[model])),
             priors=[size_prior(expected_heritability(main.prior, hyperparameters.coefficients, own))] * CHAINS, expected=prior_second_moment(main.prior, hyperparameters)[None],
         )
 
@@ -125,7 +125,7 @@ def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN) ->
         trait, count = starts.trait, len(starts.laws)
         priors, of_law = [size_prior(law_heritability(law, trait.own)) for law in starts.laws], np.repeat(np.arange(count), CHAINS // count)
         return _Beginning(
-            chains=lambda: starts.copied(CHAINS, PASSES), nodes=starts.laws[0].log_weight.size, noise=starts.noise[of_law], priors=[priors[law] for law in of_law],
+            chains=lambda: starts.copied(CHAINS, PASSES), noise=starts.noise[of_law], priors=[priors[law] for law in of_law],
             expected=np.stack([np.where(trait.own, second_moment(law) / trait.left, 0.0) for law in starts.laws]),
         )
 
@@ -133,11 +133,10 @@ def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN) ->
 
 
 class _Beginning(NamedTuple):
-    """What a walk begins with: how its ``chains`` are made and how many ``nodes`` their laws have, each chain's ``noise`` variance and prior of its size, and each effect's variance ``expected`` at
+    """What a walk begins with: how its ``chains`` are made, each chain's ``noise`` variance and prior of its size, and each effect's variance ``expected`` at
     a size of 0 under each law that as many of the chains have, one after the other [laws, members]."""
 
     chains: Callable[[], PieceChains]
-    nodes: int
     noise: F64Array
     priors: Sequence[Callable[[float], float]]
     expected: F64Array
@@ -173,13 +172,12 @@ class _Sampling:
 
     def _sampled(self, beginning: _Beginning) -> Posterior:
         main, model, draws, broker = self._main, self._model, self._draws, current_broker()
-        # On cards the chains take nothing of the host.
-        nbytes = sampling_bytes(CHAINS if main.gaussian.array_module is np else 0, draws.shape[0], main.sample_count, beginning.nodes)
-        with broker.reserve(HOST, nbytes, "a posterior's chains") if broker is not None else nullcontext():
-            self._noise, self._moving = beginning.noise, beginning.chains()
+        # The chains that learned a law go before these are made, so nothing is asked for that they still have.
+        self._noise, self._moving = beginning.noise, beginning.chains()
+        with broker.reserve(HOST, summing_bytes(len(beginning.expected), draws.shape[0]), "a posterior's sums") if broker is not None else nullcontext():
             self._walk(self._moving, [np.asarray(main.projected_targets[model], dtype=np.float64)] * len(beginning.expected), beginning.priors)
             # The chains are most of what this holds, and they go with the walk.
-            averages, self._moving = self._moving.averages(), None
+            averages, self._moving = self._moving.last_averages(), None
             return _ended(main, model, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes)), beginning.expected, draws)
 
     def _walk(self, moving: PieceChains, targets: Sequence[Any], priors: Sequence[Callable[[float], float]]) -> None:
@@ -197,6 +195,7 @@ class _Sampling:
             if read == burn:
                 moving.restart()
             moving.read(self._noise)
+            main.gaussian.count.note(chains, "sampling")
             rescaled(moving, targets, whole, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.

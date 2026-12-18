@@ -16,6 +16,7 @@ A column is left out where it adds nothing resolvable to those before it.
 from __future__ import annotations
 
 from dataclasses import dataclass
+from functools import cached_property
 from typing import Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
@@ -24,7 +25,8 @@ from scipy.interpolate import BSpline
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import VariantClass
-from sv_pgs.effect_law import FREQUENCY_SLOPE
+from sv_pgs.content_identity import named_digest
+from sv_pgs.effect_law import FREQUENCY_SLOPE, OwnColumns
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.scale_mixture import AnnotationGroup, _sum_to_zero_rows
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
@@ -280,8 +282,8 @@ class LawColumns:
     """What every column is divided by once its mean is taken off."""
     level: float
     """The log of the scale's mean."""
-    _columns: tuple[_LawColumn, ...]
-    """Those after the frequency."""
+    others: F64Array
+    """Those after the frequency, of all records [records, columns - 1]: every trait has these, less their means and over their spreads."""
     _log_reliability: F64Array
 
     @classmethod
@@ -295,27 +297,32 @@ class LawColumns:
         middle = float(length[known].sum() / max(np.count_nonzero(known), 1))
         always = ((structural, float(structural.mean())), (np.where(known, length, middle), middle))
         columns = (*(_LawColumn(name, values.__getitem__, mean) for name, (values, mean) in zip(_ALWAYS[1:], always)), *_law_annotations(annotations, legends))
+        others = np.empty((len(variance), len(columns)))
+        for place, column in enumerate(columns):
+            others[:, place] = column.at(slice(None))
+        means, spreads = (np.array([getattr(column, what) for column in columns]) for what in ("mean", "spread"))
+        others -= means
+        others /= spreads
         frequency, scale = _frequency_and_scale(variance, log_reliability)
         return cls(
-            names=(_ALWAYS[0], *(column.name for column in columns)), means=np.array([frequency.mean(), *(column.mean for column in columns)]),
-            spreads=np.array([1.0, *(column.spread for column in columns)]), level=float(np.log(np.exp(scale).mean())),
-            _columns=columns, _log_reliability=log_reliability,
+            names=(_ALWAYS[0], *(column.name for column in columns)), means=np.append(frequency.mean(), means), spreads=np.append(1.0, spreads),
+            level=float(np.log(np.exp(scale).mean())), others=others, _log_reliability=log_reliability,
         )
 
-    def at(self, rows: I64Array | slice, variance: F64Array) -> tuple[F64Array, F64Array]:
-        """A trait's columns [records, columns] and every record's log scale where all their numbers are 0. ``rows``: the places of its records among all;
+    @cached_property
+    def digest(self) -> str:
+        """Names what all traits have in common."""
+        return named_digest({"names": np.array(self.names), "others": self.others})
+
+    def at(self, rows: I64Array | slice, variance: F64Array) -> tuple[OwnColumns, F64Array]:
+        """A trait's columns and every record's log scale where all their numbers are 0. ``rows``: the places of its records among all, for another one has 0 as its frequency and its scale;
         ``variance``: Var(D) of each among its own people.
 
         The scale is that of the standardized dosage's effect and so has Var(D): with r^2 in it as well an imputed record would be shrunk twice. A column that is
         the same in all of a trait's records only adds to the numbers that every record has, and the trait tells no more than their sum."""
-        frequency, scale = _frequency_and_scale(variance, self._log_reliability[rows])
-        columns = np.empty((frequency.shape[0], len(self.names)))
-        columns[:, 0] = frequency
-        for place, column in enumerate(self._columns, 1):
-            columns[:, place] = column.at(rows)
-        columns -= self.means
-        columns /= self.spreads
-        return columns, scale - self.level
+        (frequency, scale), found = _frequency_and_scale(variance, self._log_reliability[rows]), np.zeros((2, len(self.others)))
+        found[0, rows], found[1, rows] = frequency - self.means[0], scale - self.level
+        return OwnColumns(found[0], self.others), found[1]
 
 
 def _frequency_and_scale(variance: F64Array, log_reliability: F64Array) -> tuple[F64Array, F64Array]:

@@ -45,7 +45,16 @@ def test_log_odds_and_residuals_are_those_of_the_processors() -> None:
         np.testing.assert_allclose(residuals.get()[:, :PEOPLE], kept(host), atol=2e-6, err_msg=f"after {turn} turns")
         assert not residuals.get()[:, PEOPLE:].any()
         if turn < 2:
+            before = card.held(), residuals.copy()
             card.turn(residuals)
             # What a chain's residuals say of its log odds has the covariates' best part about the old ones.
             odds = np.stack([own.predictors(np.divide(each, np.sqrt(own.weights), out=np.zeros_like(each), where=own.weights > 0.0)) for own, each in zip(host, kept(host).reshape(3, CHAINS, PEOPLE), strict=True)])
             host = [about(own, covariates.T, each.mean(axis=0), here) for own, each, here in zip(zeros, odds, counted, strict=True)]
+    # One of them turns alone, from what was held, as it does beside the others, who stay as they are.
+    again, (held, own) = LogOdds(cupy, [Covariates(cupy, single(covariates))] * 3, labels), before
+    again.go_on(held)
+    alone, others = slice(CHAINS, 2 * CHAINS), [0, 2]
+    again.only(slice(1, 2)).turn(own[alone])
+    np.testing.assert_array_equal(again.held()[:, 1], card.held()[:, 1])
+    np.testing.assert_array_equal(again.held()[:, others], held[:, others])
+    np.testing.assert_array_equal(own.get()[alone], residuals.get()[alone])

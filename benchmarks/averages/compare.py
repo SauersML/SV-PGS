@@ -290,8 +290,8 @@ def main() -> None:
     else:
         rows = [json.loads(line) for task in tasks for path in given.out.glob(f"rows*/{task[1]}.{task[2]}.jsonl") for line in path.read_text().splitlines()]
         printed(rows, given.against)
-    if failed := sum(row["way"] == "failed" for row in rows):
-        sys.exit(f"{failed} of {len(tasks)} traits failed")
+    if failed := [row for row in rows if row["way"] == "failed"]:
+        sys.exit(f"{len(failed)} of {len(tasks)} traits failed, {failed[0]['setting']} {failed[0]['seed']} by this:\n{failed[0]['why']}")
 
 
 if __name__ == "__main__":

@@ -121,6 +121,8 @@ def test_chains_have_the_posterior_s_moments(ancestry: bool) -> None:
         wanted, error = (evidence[0] - evidence[1]) / (2.0 * far), slopes[:, number].std(ddof=1) / np.sqrt(count)
         assert abs(slopes[:, number].mean() - wanted) <= 5.0 * error + 1e-4, (number, slopes[:, number].mean(), wanted, error)
         assert error < 0.03, (number, error)
+    np.testing.assert_array_equal(chains.last_averages(), averages)
+    assert not chains.sums.any()
 
 
 def test_the_overall_size_is_drawn_with_the_effects() -> None:

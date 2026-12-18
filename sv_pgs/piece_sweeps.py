@@ -17,21 +17,15 @@ most -a^2 times the fall foreseen, and is 1 where the table is exact. Where E <=
 together; a piece that goes its whole way takes twice as many the next time. One member's step needs no table, so a model never gets stuck.
 A model's first sweep compares with the laws that have the means it starts from, so it makes none worse either.
 
-Sweeps slow down at a saddle of F and gain more again behind it (``PieceSweeps.onward``). In the means, each in its law's standard deviations, F's second derivative is
-(1 - A^2) + A R A with A^2 = w_j v_j on the diagonal and R the correlations. R is never negative, so F falls both ways from a flat place only where some w_j v_j is above 1:
-where a law has two far modes, and a neighbour that could have the effect as well.
-
 The models may differ in people, covariates, classes, noise, lattice and turns. Each one's sums are its own and run in one order, whichever models stand beside it
 and however many threads there are.
 """
 from __future__ import annotations
 
 import hashlib
-from concurrent.futures import ThreadPoolExecutor
-from contextlib import nullcontext
 from dataclasses import dataclass, fields, replace
 from functools import cached_property
-from typing import Any, Callable, Iterator, NamedTuple, Sequence
+from typing import Any, Callable, NamedTuple, Sequence
 
 import numba
 import numpy as np
@@ -39,7 +33,7 @@ import numpy as np
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.host_kernels import _launch_blas, launch, row_sums
+from sv_pgs.host_kernels import launch, row_sums
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, to_host
 from sv_pgs.shared_codes import SharedCodes
@@ -48,9 +42,6 @@ from sv_pgs.shared_rows import SharedRows, column_sums
 
 PIECE = 1024
 """The members that share one table of correlations."""
-
-_LENGTHS = 2.0 ** np.arange(-6.0, 4.0)
-"""The lengths tried along each way that may lead further, in standard deviations of the laws. Which are tried decides only how much of a fall is found."""
 
 _SQUARE = 128
 """The members whose first laws one task makes."""
@@ -84,10 +75,10 @@ _PRODUCTS = 10.0
 """What the products with a piece's genotypes take, in passes over its members, at 100,000 people. After p passes a visit has taken ``_PRODUCTS`` + p, and what it has gained in
 that time is what the next piece can be expected to gain: a model goes on to it once a pass gains less than its share of that."""
 
-_KL, _SIZE, _MEAN, _VARIANCE, _SHIFT, _LEFT = range(6)
+_KL, _SIZE, _MEAN, _VARIANCE, _SHIFT = range(5)
 """What a law leaves per member, on the second axis of the laws held. ``_SIZE`` is that of the KL term's pieces."""
 
-_QUANTITIES = _LEFT + 1
+_QUANTITIES = _SHIFT + 1
 
 _GOING_ON = (_KL, _MEAN, _VARIANCE, _SHIFT)
 """What a sweep reads of the laws held before it: of each member it writes the others first."""
@@ -373,7 +364,7 @@ def _walk(products, record, signs, table, turns, begins, ends, models, classes, 
             omega, root, product = squares[model, j] / s, signs[j] * np.sqrt(squares[model, j]), signs[j] * products[record[j], k]
             step = laws[k, _MEAN, j] - held[model, _MEAN, j]
             along = step * product / s
-            steps[k, j], laws[k, _LEFT, j] = step, product - root * np.float64(moved[j])
+            steps[k, j] = step
             change += laws[k, _KL, j] - held[model, _KL, j] + 0.5 * omega * (laws[k, _VARIANCE, j] - held[model, _VARIANCE, j]) - along
             square += omega * step * step
             size += laws[k, _SIZE, j] + abs(along)
@@ -438,116 +429,6 @@ def _begin_laws(models, classes, squares, log_scale, log_density, grid, node_cou
                 held[model, _MEAN, j], held[model, _SHIFT, j], squares[model, j] / noise[model], log_scale[model, j],
                 log_density[model, classes[model, j], :count], grid[model, classes[model, j], :count], scratch, held[model, :, j],
             )
-
-
-@compiled(nogil=True)
-def _form(table, amplitudes, rows, columns):
-    """Part of 1 - A^2 + A R A: the members ``rows`` by ``columns``, ``amplitudes`` their signed w_j^1/2 v_j^1/2."""
-    form = np.empty((rows.shape[0], columns.shape[0]))
-    for a in range(rows.shape[0]):
-        for b in range(columns.shape[0]):
-            form[a, b] = _UNIT * table[rows[a], columns[b]] * amplitudes[rows[a]] * amplitudes[columns[b]] if rows[a] != columns[b] else 1.0
-    return form
-
-
-@compiled(nogil=True, error_model="numpy")
-def _led(table, amplitudes, chosen, rest, slope, tolerance):
-    """Who of the ``rest`` goes along as the members ``chosen`` move, and by how much: a column for each of those and one for the ``slope``. Then the form and the slope
-    that the chosen ones have with them. Whoever stays would add no more than the tolerance, all of them together, to a step of one standard deviation in any direction:
-    where the others' steps pull at them with g, that is at most sum g_j^2 / 2 (1 - w_j v_j), for the rest's own form is no less than 1 - A^2, also beside those who go."""
-    whole, count = _form(table, amplitudes, chosen, chosen), chosen.shape[0]
-    led, follow, own, left = np.empty(0, dtype=np.int64), np.zeros((0, count + 1)), whole, slope[chosen]
-    pull = _form(table, amplitudes, rest, chosen)
-    while True:
-        share = np.zeros(rest.shape[0])
-        for i in range(rest.shape[0]):
-            for a in range(count):
-                share[i] += pull[i, a] ** 2 / (1.0 - amplitudes[rest[i]] ** 2)
-        weakest = np.argsort(share)
-        more = np.cumsum(share[weakest]) > 2.0 * tolerance
-        if not np.any(more):
-            return led, follow, own, left
-        led, rest = np.concatenate((led, rest[weakest[more]])), rest[weakest[~more]]
-        across, right = _form(table, amplitudes, chosen, led), np.empty((led.shape[0], count + 1))
-        for i in range(led.shape[0]):
-            right[i, :-1], right[i, -1] = across[:, i], slope[led[i]]
-        follow = np.ascontiguousarray(np.linalg.solve(_form(table, amplitudes, led, led), right))
-        taken = np.dot(across, follow)
-        own, left = whole - taken[:, :-1], slope[chosen] - taken[:, -1]
-        if not rest.shape[0]:
-            return led, follow, own, left
-        pull = _form(table, amplitudes, rest, chosen) - np.dot(_form(table, amplitudes, rest, led), follow)[:, :-1]
-
-
-@compiled(nogil=True, error_model="numpy")
-def _look(table, signs, squares, classes, log_scale, log_density, grid, noise, held, tolerance, steps):
-    """``steps`` becomes the best way out of a piece's place. Returns how much F falls along it as the table foresees. Tried are the direction in which F curves the
-    least and all others in which it curves downward, both ways, and Newton's step where there is none. The members with w_j v_j below 1 follow the others at their own
-    best, which they have, for without the others F curves upward. A law counts as it is, but where its price to second order, half the square of its
-    standard deviations, is within its share of the tolerance. The products x_j'u are those that the sweep left, so no genotype is read."""
-    weights, spread, products = squares / noise, np.sqrt(held[_VARIANCE]), held[_LEFT]
-    ratios, slope = weights * held[_VARIANCE], spread * (products / noise + weights * held[_MEAN] - held[_SHIFT])
-    # The table's rounding is left to the wide ones, so that the others' part of the form is positive with it too.
-    wide = ratios > 1.0 - 0.5 * products.shape[0] * _UNIT
-    chosen, amplitudes = np.flatnonzero(wide), signs * np.sqrt(ratios)
-    rest, follow, own, left = _led(table, amplitudes, chosen, np.flatnonzero(~wide), slope, tolerance)
-    values, vectors = np.linalg.eigh(0.5 * (own + own.T))
-    newton = np.linalg.solve(own, left) if values[0] > 0.0 else np.zeros(chosen.shape[0])
-    downward = max(1, np.sum(values < 0.0))
-    scratch, law, best = np.empty((5, grid.shape[1])), np.empty(held.shape[0]), 0.0
-    for way in range(2 * downward + 1):
-        last, side = way == 2 * downward, -1.0 if way % 2 else 1.0
-        leading, move = newton if last else side * vectors[:, way // 2], np.empty(products.shape[0])
-        move[:] = 0.0
-        move[chosen], move[rest] = leading, (1.0 if last else 0.0) * follow[:, -1]
-        for a in range(chosen.shape[0]):
-            for i in range(rest.shape[0]):
-                move[rest[i]] -= follow[i, a] * leading[a]
-        bend = (np.sum(slope * move) if last else values[way // 2]) - np.sum((1.0 - ratios) * move**2)
-        changes = 0.5 * bend * _LENGTHS**2 - np.sum(spread * move * products) / noise * _LENGTHS
-        for j in np.flatnonzero(move):
-            shift = held[_SHIFT, j]
-            for length in range(_LENGTHS.shape[0]):
-                part = _LENGTHS[length] * move[j]
-                if 0.5 * part**2 <= tolerance / products.shape[0]:
-                    changes[length] += part * spread[j] * (held[_SHIFT, j] - weights[j] * held[_MEAN, j]) + 0.5 * (1.0 - ratios[j]) * part**2
-                    continue
-                _law_with_mean(held[_MEAN, j] + part * spread[j], shift, weights[j], log_scale[j], log_density[classes[j]], grid[classes[j]], scratch, law)
-                shift = law[_SHIFT]
-                changes[length] += law[_KL] - held[_KL, j] + 0.5 * weights[j] * (law[_VARIANCE] - held[_VARIANCE, j])
-        for length in range(_LENGTHS.shape[0]):
-            if -changes[length] > best:
-                best = -changes[length]
-                steps[:] = _LENGTHS[length] * spread * move
-    return best
-
-
-_LOOKING = ("form", "with its transpose", "half of that", "vectors", "the solver's", "and its second")
-"""The most that one look (``_look``) holds at once, each the square of its piece's width."""
-
-
-def look_bytes(width: int) -> int:
-    return np.dtype(np.float64).itemsize * len(_LOOKING) * width**2
-
-
-def ways_on(look: Callable[[int], float], widths: np.ndarray, tolerance: float) -> Iterator[int]:
-    """Which pieces to move, of those with ``widths`` members: whoever's way on (``look``, how much it foresees) promises most first, until the rest together
-    promise no more than ``tolerance``."""
-    broker, scratch, count = current_broker(), look_bytes(int(widths.max())), widths.shape[0]
-
-    def looks() -> list[float]:
-        # The room is asked for within the launch, so of the fits side by side one at a time has it.
-        workers = min(numba.get_num_threads(), count, max(1, broker.reclaimable(HOST) // scratch if broker else count))
-        with broker.reserve(HOST, workers * scratch, "the look beyond a solve's end") if broker else nullcontext(), ThreadPoolExecutor(workers) as pool:
-            return list(pool.map(look, range(count)))
-
-    foreseen = np.array(_launch_blas(looks))
-    left = float(foreseen.sum())
-    for at in np.argsort(-foreseen, kind="stable").tolist():
-        if left <= tolerance:
-            return
-        left -= foreseen[at]
-        yield at
 
 
 @compiled(parallel=True, nogil=True)
@@ -803,47 +684,6 @@ class PieceSweeps:
         for model, (held, squares) in enumerate(zip(self._models.held, self._models.squares)):
             totals[model] = held[_KL].sum(), (squares * held[_VARIANCE]).sum(), held[_SIZE].sum()
         return self.residuals(), totals
-
-    def onward(self, model: int, tolerance: float) -> float:
-        """How much further F falls from where ``model`` stands after a sweep, the model moved there. Where all pieces' best ways (``_look``) together foresee no more
-        than ``tolerance``, it stays as it is: so does each without a law that has w_j v_j above 1."""
-        state, noise = self._models, self._noise[model]
-        wide = np.flatnonzero(state.squares[model] * state.held[model][_VARIANCE] > noise)
-        numbers = np.unique(np.searchsorted(self._pieces.bounds, wide, side="right") - 1).tolist()
-        if not numbers:
-            return 0.0
-        nodes, steps = state.node_counts[model], np.zeros(state.held[model].shape[1])
-
-        def look(at: int) -> float:
-            here = slice(*self._pieces.bounds[numbers[at] : numbers[at] + 2])
-            return _look(
-                self._tables.table(numbers[at]), self._signs[here], state.squares[model][here], state.classes[model][here], state.log_scale[model][here],
-                state.log_density[model, :, :nodes], state.grid[model, :, :nodes], noise, state.held[model][:, here], tolerance, steps[here],
-            )
-
-        fell = sum((self._go(model, numbers[at], steps) for at in ways_on(look, np.diff(self._pieces.bounds)[numbers], tolerance)), 0.0)
-        if fell > 0.0:
-            np.divide(self._carried[:, model], state.masks[model], out=state.residuals[model], where=state.masks[model] > 0.0)
-        return fell
-
-    def _go(self, model: int, number: int, steps: np.ndarray) -> float:
-        """How much F falls as the piece ``number`` goes its ``steps``; where F would rise it goes back, to the last digits."""
-        here, state, one, noise = slice(*self._pieces.bounds[number : number + 2]), self._models, np.array([model]), self._noise[model]
-        genotypes, own, steps = self._tables.made[number], slice(model, model + 1), steps[None, here]
-        classes, squares, log_scale, laid = self._side_by_side([model], here)
-        held = laid[0]
-        products = self._signs[here] * genotypes.codes.back(np.ascontiguousarray(self._carried[:, one]), self._sums[one])[genotypes.record, 0]
-        laws, first, last, turns = laid.copy(), np.zeros(1, dtype=np.int64), np.array([held.shape[1]]), np.arange(held.shape[1])[None]
-        prior = first, classes, squares, log_scale, state.log_density[own], state.grid[own], state.node_counts[own], self._noise[own]
-        launch(_shorten, first, turns, first, last, *prior, laid, steps, laws)
-        change = laws[0] - held
-        linear = np.sum(change[_KL] + 0.5 * squares[0] / noise * change[_VARIANCE] - steps[0] * products / noise)
-        fell = -float(linear + 0.5 * self._move_by(genotypes, here, one, steps)[0] / noise)
-        if not fell > 0.0:
-            self._move_by(genotypes, here, one, -steps)
-            return 0.0
-        state.held[model][:, here] = laws[0]
-        return fell
 
     def _side_by_side(self, models: Sequence[int], here: slice) -> tuple[np.ndarray, ...]:
         """``models``' classes, squares, log scales and laws of one piece's members, with the members last."""

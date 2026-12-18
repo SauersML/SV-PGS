@@ -697,8 +697,8 @@ def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: i
 
 
 def averaging_bytes(sets: int, members: int) -> int:
-    """The host's bytes of the sums of ``sets`` of chains, which at the end stand beside their averages and the visits these are divided by."""
-    return np.dtype(np.float64).itemsize * sets * (len(("sums", "averages")) * len(SUMS) + 1) * members
+    """The host's bytes of the sums of ``sets`` of chains, in whose place their averages come at the end (``last_averages``), and of the visits that one set's are divided by, in both orders."""
+    return np.dtype(np.float64).itemsize * (sets * len(SUMS) + len(("visits", "by piece"))) * members
 
 
 def explained_bytes(members: int, covariates: int) -> int:
@@ -759,6 +759,9 @@ class PieceChains(PieceSweeps):
         self, source: Any, group: np.ndarray, sign: np.ndarray, adjusted: Sequence[Adjusted], parts: Sequence[Part], *, names: np.ndarray, sets: Sequence[int], passes: int, seed: int,
         before: int = 0, numbers: int = 0, yes_no: Mapping[int, Reference] | None = None,
     ) -> None:
+        members, nodes, broker = parts[0].pieces[0].members.size, max(part.grid.shape[-1] for part in parts), current_broker()
+        if broker is not None:
+            broker.reserve(HOST, chains_bytes(len(names), members, parts[0].masks.shape[1], nodes, numbers), "the chains of effects").release_with(self)
         super().__init__(source, group, sign, adjusted[0].values, parts)
         self._names, self._sets = np.asarray(names, dtype=np.int64), np.asarray(sets, dtype=np.int64)
         if self._names.shape != (self.model_count, 2) or self._sets.shape != (self.model_count,) or np.unique(self._names, axis=0).shape[0] != self.model_count:
@@ -771,14 +774,16 @@ class PieceChains(PieceSweeps):
             int(trait): Law(state.log_density[one, :, : state.node_counts[one]], state.grid[one, :, : state.node_counts[one]], state.log_scale[one][place])
             for trait, one in zip(traits, self._first)
         }
-        self.effect = np.stack([own[_MEAN, place].astype(np.float32) for own in state.held])
+        self.effect = np.empty((self.model_count, members), dtype=np.float32)
+        for own, into in zip(state.held, self.effect, strict=True):
+            into[:] = own[_MEAN, place]
         self.sizes = np.zeros(self.model_count)
         self.visits = np.zeros((int(self._sets.max()) + 1, len(self._pieces.bounds) - 1), dtype=np.int64)
         self._gather: Callable[[int, np.ndarray, np.ndarray], None] | None = None
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
         self._adjusted, self._weighed = list(adjusted), list[_Weighed]()
         self._by_trait: list[_Weighed | None] = [None] * traits.size
-        self._about, members, broker = dict(yes_no or {}), self.effect.shape[1], current_broker()
+        self._about = dict(yes_no or {})
         self._told = {trait: set[int]() for trait in self._about}  # the pieces whose records have said what they have to about it
         self._asked = dict[int, Asked]()  # while there are others
         if broker is not None and self._about:
@@ -815,10 +820,21 @@ class PieceChains(PieceSweeps):
 
     def averages(self) -> np.ndarray:
         """[sets, ``SUMS`` and then the law's numbers, members]: the sums over the passes since ``restart``. A piece that no read has moved has none."""
-        visits = np.empty((self.sums.shape[0], 1, self.sums.shape[2]))
-        visits[:, 0, self._pieces.members] = np.repeat(self.visits, np.diff(self._pieces.bounds), axis=1)
+        return self._over_visits(self.sums.copy())
+
+    def last_averages(self) -> np.ndarray:
+        """``averages`` in the place of the sums, which end with them."""
+        sums = self.sums
+        del self.sums
+        return self._over_visits(sums)
+
+    def _over_visits(self, sums: np.ndarray) -> np.ndarray:
+        widths, visits = np.diff(self._pieces.bounds), np.empty(sums.shape[2])
         with np.errstate(invalid="ignore"):
-            return self.sums / visits
+            for own, of_pieces in zip(sums, self.visits, strict=True):
+                visits[self._pieces.members] = np.repeat(of_pieces, widths)
+                own /= visits
+        return sums
 
     def resize(self, factors: np.ndarray, targets: np.ndarray) -> None:
         """Every chain's effects times its factor c, and the variances they are drawn from times c^2. ``targets`` [traits, n], the traits in rising order: W^1/2 (z - C g),
@@ -870,6 +886,16 @@ class PieceChains(PieceSweeps):
         self.restart()
         for name, values in held.items():
             getattr(self, name)[:] = values
+
+    @property
+    def weighed(self) -> list[_Weighed | None]:
+        """What each trait's people say of the members by the weights that they have (``_Weighed``), None before a read. Chains of the same traits can take it over: it is made again only where the weights
+        are others by the next read."""
+        return self._by_trait
+
+    @weighed.setter
+    def weighed(self, by_trait: list[_Weighed | None]) -> None:
+        self._by_trait = list(by_trait)
 
     def _weigh_anew(self) -> None:
         """Every trait goes by the weights that its people have now. What it went by before is given back first, unless another still does, here or in other chains on the source."""

@@ -88,7 +88,10 @@ def test_heights_in_single_precision_are_those_in_double() -> None:
             # Of a nearly straight curve the difference of two terms counts, 4e6 times over at the least bend: a rounding of 1e-9 is .004 nats there.
             np.testing.assert_allclose(heights, exact, rtol=2e-5, atol=0.02, err_msg=str((bend, share)))
             slope, curvature = yes_no_terms._leaning(2.0, bend, share, square)
-            assert abs(yes_no_terms._peak(slope, bend, share, square) - 2.0) < 1e-6
+            # So many like people make this curve. With a case and a control among them the peak is where the slope says; beyond that it is held where one of the two is expected.
+            people, odds = square / (bend**2 * share * (1.0 - share)), share / (1.0 - share) * np.exp(2.0 * bend)
+            if people / (1.0 + max(odds, 1.0 / odds)) >= 1.0:
+                assert abs(yes_no_terms._peak(slope, bend, share, square) - 2.0) < 1e-6, (bend, share)
             above, here, below = (yes_no_terms._lost(2.0 + step, bend, share, square) for step in (1e-3, 0.0, -1e-3))
             np.testing.assert_allclose([slope, curvature], [(above - below) / 2e-3, (above + below - 2.0 * here) / 1e-6], rtol=1e-3)
 

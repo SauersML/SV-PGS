@@ -1,12 +1,13 @@
 """A measured trait's fit whose law of effects is learned from samples, or given."""
 from __future__ import annotations
 
+import re
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from sv_pgs import law_learning
+from sv_pgs import law_learning, posterior_chains
 from sv_pgs.artifact import FittedModel, load_model, model_subset, save_model
 from sv_pgs.effect_law import SavedLaw, nodes_of
 from sv_pgs.fit_model import fit
@@ -31,10 +32,13 @@ def _half_acting(variance: float) -> GivenLaw:
     return lambda rows, _scales, _left: nodes_of(numbers, np.zeros((rows.size, 0)), np.zeros(rows.size))
 
 
-def test_a_measured_trait_s_law_is_learned_from_two_starts_and_saved_with_its_verdict(tmp_path: Path) -> None:
+def test_a_measured_trait_s_law_is_learned_from_two_starts_and_saved_with_its_verdict(tmp_path: Path, capfd: pytest.CaptureFixture[str]) -> None:
     store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     fitted = fit(trait_request(store, covariate, trait, training, tmp_path / "work"))
+    said = "".join(capfd.readouterr())
+    learning, sampling = (int(re.search(rf"timing: {phase} .* reads=(\d+)", said)[1]) for phase in ("law_learning", "posterior_chains"))
+    assert learning >= law_learning.ROUNDS and sampling >= posterior_chains.BURN + posterior_chains.READS
     law, terms = fitted.hyperparameters[0], fitted.certificate
     assert isinstance(law, SavedLaw) and law.starts.tolist() == list(law_learning.STARTS) and law.columns[:3].tolist() == ["frequency", "SV", "SV length"]
     assert law.numbers.shape == (2, 4 + 2 * law.columns.size) and law.factors.shape == (2, law.columns.size, 3) and np.isfinite(law.numbers).all()

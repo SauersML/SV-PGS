@@ -64,7 +64,7 @@ from sv_pgs.imputation_reliability import checked_log_reliability, standardized_
 from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, frequency_annotation, most_columns, most_law_columns, smooth_shift_record, structural_records,
 )
-from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, SavedLaw
+from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.phase_timer import GB, timing
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.product_statistics import compute_product_statistics
@@ -507,7 +507,7 @@ class _LawRecords:
 
     statistics: GenotypeSufficientStatistics
     places: I64Array
-    columns: F64Array
+    columns: OwnColumns
     scale: F64Array
     digest: str
 
@@ -515,9 +515,9 @@ class _LawRecords:
     def of(cls, statistics: GenotypeSufficientStatistics, members: I64Array, codes_per_unit: NDArray, law: LawColumns) -> _LawRecords:
         """``members``: the store rows of the group's records."""
         rows = np.asarray(statistics.active_rows, dtype=np.int64)
-        places, columns, scale = np.searchsorted(members, rows), np.zeros((members.size, len(law.names))), np.zeros(members.size)
-        columns[places], scale[places] = law.at(places, _dosage_variance(statistics, codes_per_unit))
-        return cls(statistics, places, columns, scale, named_digest({"rows": rows, "names": np.array(law.names), "columns": columns, "scale": scale}))
+        places = np.searchsorted(members, rows)
+        columns, scale = law.at(places, _dosage_variance(statistics, codes_per_unit))
+        return cls(statistics, places, columns, scale, named_digest({"rows": rows, "law": law.digest, "frequency": columns.frequency, "scale": scale}))
 
 
 def _dosage_variance(statistics: GenotypeSufficientStatistics, codes_per_unit: NDArray) -> F64Array:
@@ -620,7 +620,9 @@ def _fit_group(
 
     for model, covariate_fit in enumerate(covariate_fits):
         if results[model] is None and covariate_fit.explained:
-            results[model] = null_model(model, "the covariates explain every training target to working precision")
+            values = targets[training[:, model], model]
+            alike = f"all {values.size:,} people it learns from have the same value, {values[0]:g}"
+            results[model] = null_model(model, alike if np.ptp(values) == 0.0 else "the covariates explain every training target to working precision")
     # The models with a residual to fit, the columns of Stage 0's targets and of the likelihood.
     genetic = [model for model, result in enumerate(results) if result is None]
 
@@ -983,7 +985,7 @@ def fit_models(
     clean(restart)
     log_reliability = store_log_reliability(store, log_variance_offset)
     groups, held = model_groups(targets, training, trait_types), held_out(targets, training)
-    log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups (``model_groups``)")
+    log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups")
     # Before anything is made that takes long: whether the machine holds the fits that are left, those with the most people first.
     there = np.array([Unit(restart / "models" / str(model), identity).record() is not None for model in range(training.shape[1])])
     orders = kept_orders(MODE_ORDERS if mode_orders is None else mode_orders)
