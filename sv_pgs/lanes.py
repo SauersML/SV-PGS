@@ -1,5 +1,5 @@
-"""Eight numbers of single precision in one register, for compiled loops that take eight chains one step at a time. A loop writes them as if they were one number: the four operations take ``Eight`` with
-``Eight`` or with a plain number, which then stands in every lane. The compiler can't be relied on for this: a loop of eight steps inside another one stays eight steps wherever it can't rule out that two arrays
+"""Eight numbers of single precision in one register, for compiled loops that take eight chains one step at a time. A loop writes them as if they were one number: the four operations take ``Numbers`` with
+as many or with a plain number, which then stands in every lane. The compiler can't be relied on for this: a loop of eight steps inside another one stays eight steps wherever it can't rule out that two arrays
 overlap.
 
 A kernel that has such numbers calls at least one function from here, so this file's text is part of what a compiled kernel is kept under (``compiled``)."""
@@ -28,20 +28,29 @@ NUMBERS, WORDS = ir.VectorType(NUMBER, LANES), ir.VectorType(BITS, LANES)
 _FUSED = ("contract",)
 
 
-class Eight(types.Type):
-    """Eight numbers of single precision."""
+class Numbers(types.Type):
+    """So many numbers of single precision."""
 
-    def __init__(self) -> None:
-        super().__init__(name="Eight")
+    def __init__(self, count: int) -> None:
+        self.count = count
+        super().__init__(name=f"{count} numbers")
+
+    @property
+    def held(self) -> Any:
+        """The same in LLVM."""
+        return ir.VectorType(NUMBER, self.count)
 
 
-EIGHT = Eight()
+WIDE = 2 * LANES
+"""The numbers that a register of AVX-512 holds. Another processor takes two for them, with the same bits."""
+
+EIGHT, SIXTEEN = Numbers(LANES), Numbers(WIDE)
 
 
-@register_model(Eight)
+@register_model(Numbers)
 class _Model(models.PrimitiveModel):
     def __init__(self, manager: Any, kind: Any) -> None:
-        super().__init__(manager, kind, NUMBERS)
+        super().__init__(manager, kind, kind.held)
 
 
 def constant(kind: Any, number: float) -> Any:
@@ -49,15 +58,20 @@ def constant(kind: Any, number: float) -> Any:
     return ir.Constant(kind, [number] * kind.count if isinstance(kind, ir.VectorType) else number)
 
 
-@intrinsic
-def every(_context, number):
-    """The ``number`` in every lane."""
+def _every(kind: Numbers) -> Any:
+    @intrinsic
+    def lanes(_context, number):
+        def code(_context, builder, _kinds, values):
+            nothing, places = ir.Constant(kind.held, ir.Undefined), ir.VectorType(BITS, kind.count)
+            return builder.shuffle_vector(builder.insert_element(nothing, values[0], constant(BITS, 0)), nothing, constant(places, 0))
 
-    def code(_context, builder, _kinds, values):
-        nothing = ir.Constant(NUMBERS, ir.Undefined)
-        return builder.shuffle_vector(builder.insert_element(nothing, values[0], constant(BITS, 0)), nothing, constant(WORDS, 0))
+        return signature(kind, types.float32), code
 
-    return signature(EIGHT, types.float32), code
+    return lanes
+
+
+every, every_two = _every(EIGHT), _every(SIXTEEN)
+"""The number in every lane of eight and of sixteen."""
 
 
 def _moved(builder: Any, values: Any, places: list[int]) -> Any:
@@ -126,22 +140,24 @@ def _of_two(build: Callable[[Any, Any, Any], Any]) -> Any:
         def code(_context, builder, _kinds, values):
             return build(builder, *values)
 
-        return signature(EIGHT, EIGHT, EIGHT), code
+        return signature(a, a, b), code
 
     return lanes
 
 
 def _also_for(operation: Any, lanes: Any) -> None:
-    """``operation`` takes ``Eight`` by ``lanes``."""
+    """``operation`` takes ``Numbers`` by ``lanes``."""
 
     @overload(operation)
     def either(a, b):
-        if isinstance(a, Eight) and isinstance(b, Eight):
+        if isinstance(a, Numbers) and isinstance(b, Numbers):
             return lambda a, b: lanes(a, b)
-        if isinstance(a, Eight) and isinstance(b, types.Number):
-            return lambda a, b: lanes(a, every(np.float32(b)))
-        if isinstance(a, types.Number) and isinstance(b, Eight):
-            return lambda a, b: lanes(every(np.float32(a)), b)
+        if isinstance(a, Numbers) and isinstance(b, types.Number):
+            alike = every if a.count == LANES else every_two
+            return lambda a, b: lanes(a, alike(np.float32(b)))
+        if isinstance(a, types.Number) and isinstance(b, Numbers):
+            alike = every if b.count == LANES else every_two
+            return lambda a, b: lanes(alike(np.float32(a)), b)
         return None
 
 
@@ -232,15 +248,36 @@ def read(_context, array, at):
 
 
 @intrinsic
-def read_whole(_context, array, at):
-    """``read`` for whole numbers of 16 bits."""
+def read_two(_context, array, at):
+    """array[at : at + 16], as ``read``."""
 
     def code(context, builder, kinds, values):
-        halves = ir.VectorType(ir.IntType(np.iinfo(np.int16).bits), LANES)
-        found = builder.load(_place(context, builder, kinds.args[0], *values, halves), align=np.dtype(np.int16).itemsize)
-        return builder.sitofp(builder.sext(found, WORDS), NUMBERS)
+        return builder.load(_place(context, builder, kinds.args[0], *values, SIXTEEN.held), align=np.dtype(np.float32).itemsize)
 
-    return signature(EIGHT, array, types.int64), code
+    return signature(SIXTEEN, array, types.int64), code
+
+
+@intrinsic
+def read_two_whole(_context, array, at):
+    """``read_two`` for whole numbers of 16 bits."""
+
+    def code(context, builder, kinds, values):
+        halves = ir.VectorType(ir.IntType(np.iinfo(np.int16).bits), WIDE)
+        found = builder.load(_place(context, builder, kinds.args[0], *values, halves), align=np.dtype(np.int16).itemsize)
+        return builder.sitofp(builder.sext(found, ir.VectorType(BITS, WIDE)), SIXTEEN.held)
+
+    return signature(SIXTEEN, array, types.int64), code
+
+
+@intrinsic
+def folded(_context, a):
+    """The first eight of sixteen and the last eight, added up."""
+
+    def code(_context, builder, _kinds, values):
+        first, second = (builder.shuffle_vector(values[0], values[0], ir.Constant(WORDS, list(range(start, start + LANES)))) for start in (0, LANES))
+        return builder.fadd(first, second)
+
+    return signature(EIGHT, SIXTEEN), code
 
 
 @intrinsic
@@ -259,13 +296,13 @@ def ahead(_context, array, at):
 
 @intrinsic
 def write(_context, array, at, value):
-    """array[at : at + 8] = value, with ``at`` as in ``read``."""
+    """array[at : at + 8] = value, or as many as it has, with ``at`` as in ``read``."""
 
     def code(context, builder, kinds, values):
-        builder.store(values[2], _place(context, builder, kinds.args[0], *values[:2]), align=np.dtype(np.float32).itemsize)
+        builder.store(values[2], _place(context, builder, kinds.args[0], *values[:2], kinds.args[2].held), align=np.dtype(np.float32).itemsize)
         return context.get_dummy_value()
 
-    return signature(types.none, array, types.int64, EIGHT), code
+    return signature(types.none, array, types.int64, value), code
 
 
 # Blackman and Vigna's xoshiro128+, whose upper bits are its good ones: its shifts and its rotation.
