@@ -36,11 +36,10 @@ from sv_pgs.artifact import FittedModel, model_subset
 from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, record_lengths
-from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPEAT, REPORT, SMALL, effect_report, variant_types
+from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPEAT, REPORT, REPORT_PEOPLE, SMALL, effect_report, variant_types
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import Unit, facts
 from sv_pgs.model_acceptance import require_scorable
-from sv_pgs.results import REPORT_PEOPLE
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 LENGTH_DECADE = 10
