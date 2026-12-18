@@ -298,8 +298,8 @@ def agreed(settings: dict, most_usd: float, config: dict) -> bool:
 
 
 def record(settings: dict, most_usd: float) -> Path:
-    """The submitted job in a file that round.py --follow takes in a round's place: its own settings, and what it and the jobs that go on from it
-    may cost together, the most that it alone could."""
+    """The submitted job in a file that round.py --follow takes in a round's place: its own settings, and the cost after which no further job
+    goes on from it, the most that it alone could have."""
     name = f"svpgs-{settings['RUN_ID']}-{settings['BUDGET_SLOT']}"
     path = Path(os.environ.get("SVPGS_FOLLOW_STATE") or Path.home() / ".svpgs-follow") / "jobs" / f"{name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
