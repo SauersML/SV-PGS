@@ -530,10 +530,11 @@ class People:
 
 
 class Judge:
-    """What the ``people`` say of one chain's moves. The chain's own likelihood decides where a move goes; whether it is made is up to theirs, so that what the chain draws from is right whatever its own is."""
+    """What the ``people`` say of one chain's moves. The chain's own likelihood decides where a move goes; whether it is made is up to theirs, so that what the chain draws from is right whatever its own is.
+    ``missed``: how much further than the chain's own the people's rose, for every move so far. Beyond a few nats either way hardly a move is made, and a chain that stands still looks settled."""
 
     def __init__(self, people: People) -> None:
-        self.people, self.score = people, np.zeros(len(people.training))
+        self.people, self.score, self.missed = people, np.zeros(len(people.training)), list[float]()
         self.height, self.slopes = people.fitted(self.score, np.zeros(people.design.shape[1]))
 
     def stand(self, odds: np.ndarray) -> None:
@@ -545,7 +546,8 @@ class Judge:
         """Makes a move by ``step`` in the effects per code of the records from ``first`` on, or not. ``believed``: how far the chain's own likelihood rose by it."""
         score = self.score + self.people.given(step, first)
         height, slopes = self.people.fitted(score, self.slopes)
-        if not np.log(rng.random()) < height - self.height - believed:
+        self.missed.append(height - self.height - believed)
+        if not np.log(rng.random()) < self.missed[-1]:
             return False
         self.score, self.height, self.slopes = score, height, slopes
         return True
