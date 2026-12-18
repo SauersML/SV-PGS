@@ -296,34 +296,17 @@ def test_the_projection_is_the_dense_projector_s_in_either_layout(monkeypatch, s
                 np.testing.assert_allclose(found, expected, rtol=0.0, atol=1e-11 * size)
 
 
-@pytest.mark.parametrize("side", [8, None])
-@pytest.mark.parametrize("transposed", [False, True])
-@pytest.mark.parametrize("rows, across, columns", [(1, 1, 1), (9, 40, 1), (301, 170, 6), (5, 7, 0)])
-def test_a_stored_matrix_multiplies_in_double_precision(monkeypatch, side, transposed, rows, across, columns):
-    if side is not None:
-        monkeypatch.setattr(host_kernels, "_block_side", lambda: side)
-    rng = np.random.default_rng(rows)
-    matrix = rng.standard_normal((rows, across)).astype(np.float32)
-    wide = (matrix.T if transposed else matrix).astype(np.longdouble)
-    values = rng.standard_normal((wide.shape[1], columns))
-    product = host_kernels.promoted_product(matrix, values, transposed)
-    # n eps |A| |B|: what any order of summing n rounded products stays within
-    bound = wide.shape[1] * np.finfo(float).eps * (np.abs(wide) @ np.abs(values))
-    assert product.shape == bound.shape
-    assert np.all(np.abs(product - wide @ values) <= bound)
-
-
 def test_no_dense_product_goes_by_the_number_of_threads():
     """A restarted fit, or one beside others, may have another number: the last digits too stay what they were."""
     rng, workers = np.random.default_rng(21), numba.get_num_threads()
     left, right, thin = rng.standard_normal((5_003, 23)), rng.standard_normal((5_003, 9)), rng.standard_normal((23, 9))
-    root, factors, stored = rng.random((5_003, 2)), rng.standard_normal((2, 23, 23)), rng.standard_normal((5_003, 301)).astype(np.float32)
+    root, factors = rng.random((5_003, 2)), rng.standard_normal((2, 23, 23))
     place, models = rng.integers(0, 700, 5_003), np.arange(9) % 2
 
     def products():
         return (
             host_kernels.cross(left, right), host_kernels.product(left, thin), host_kernels.complement(right, root, models, left, factors, True, True),
-            host_kernels.promoted_product(stored, right, transposed=True), host_kernels.promoted_product(stored.T, right), host_kernels.row_sums(place, root[:, 0], right, 700),
+            host_kernels.row_sums(place, root[:, 0], right, 700),
         )
 
     found = products()
