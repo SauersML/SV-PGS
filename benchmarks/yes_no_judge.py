@@ -18,9 +18,9 @@ record a parabola from products of records, for a rare one the likelihood of its
 twenty. A trait's r2 by samples is the mean over the two starts of ``averages.learn_law`` with one law; a search that doesn't finish has r2 0 and is named.
 
 - The samples go in if at 20, 5 and 1 % cases each their mean r2 isn't below the search's by more than one standard error of the paired difference, if over these thirty traits together their mean slope isn't further from 1, and if
-  every learned law gave a score and expects at most three times its trait's true variance. If they fall short at 1 % alone, a person decides. At .1 % the difference is shown and decides nothing.
+  every learned law gave a score and expects at most three times its trait's true variance. If they fall short at 1 % alone, that isn't decided by this rule but by the size and the cause. At .1 % the difference is shown and decides nothing.
 - Then the package's own fit by samples runs on the same forty. If its mean r2 at one of the three shares is below that of ``learn_law`` by more than one standard error of the paired difference, the samples come out again.
-- Ten traits a share see a loss of less than about two standard errors only by luck, so each difference is given with its error."""
+- With ten traits a share a true loss of one standard error passes about every second time, so each difference is given with its error."""
 from __future__ import annotations
 
 import argparse
