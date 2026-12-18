@@ -150,8 +150,8 @@ def _entry(context, builder, kind, array, at):
 
 
 def _row(context, builder, kind, array, at, lanes):
-    """Where the row ``at`` of an array [rows, lanes] lies, as one vector."""
-    place = cgutils.get_item_pointer(context, builder, kind, arrayobj.make_array(kind)(context, builder, array), [at, context.get_constant(types.intp, 0)])
+    """Where the row ``at`` of an array [rows, lanes] lies, or that at several places of one with more axes, as one vector."""
+    place = cgutils.get_item_pointer(context, builder, kind, arrayobj.make_array(kind)(context, builder, array), [*(at if isinstance(at, tuple) else (at,)), context.get_constant(types.intp, 0)])
     return builder.bitcast(place, ir.VectorType(context.get_value_type(kind.dtype), lanes.count).as_pointer())
 
 
@@ -263,18 +263,20 @@ def _add_sum(context, builder, kind, lanes, into, count, term):
 
 
 @intrinsic
-def _add_rows(typingctx, target, t, values, source, lanes):
-    """target[t] += the sum of values[e] source[e]."""
+def _add_explained(typingctx, target, i, people, trait, along, own, lanes):
+    """target[i] += the sum of people[i, ``trait``, 1 + e] along[``own``, e] over the covariates e."""
     def generated(context, builder, signature, arguments):
-        (own, kind), at, (factors, of_factors), (rows, of_rows), _lanes = zip(arguments, signature.args)
+        (target_, kind), person, (weights, of_weights), trait, (rows, of_rows), own, _lanes = zip(arguments, signature.args)
+        person, trait, own = (context.cast(builder, *number, types.intp) for number in (person, trait, own))
+        shares, one = arrayobj.make_array(of_weights)(context, builder, weights), context.get_constant(types.intp, 1)
 
         def term(e):
-            return builder.load(_entry(context, builder, of_factors, factors, e)), _row(context, builder, of_rows, rows, e, lanes)
+            return builder.load(cgutils.get_item_pointer(context, builder, of_weights, shares, [person, trait, builder.add(e, one)])), _row(context, builder, of_rows, rows, (own, e), lanes)
 
-        count = builder.extract_value(arrayobj.make_array(of_factors)(context, builder, factors).shape, 0)
-        _add_sum(context, builder, kind, lanes, _row(context, builder, kind, own, context.cast(builder, *at, types.intp), lanes), count, term)
+        count = builder.sub(builder.extract_value(shares.shape, 2), one)
+        _add_sum(context, builder, kind, lanes, _row(context, builder, kind, target_, person, lanes), count, term)
         return context.get_dummy_value()
-    return types.void(target, t, values, source, lanes), generated
+    return types.void(target, i, people, trait, along, own, lanes), generated
 
 
 @intrinsic
@@ -379,7 +381,7 @@ def _take_lists(form, group, b, mine, far, steps, tile, lanes):
     for j in range(GROUP):
         variant, record, first = mine[j], group * GROUP + j, e
         e += np.int64(form.counts[group, b, j])
-        if variant < 0:
+        if variant < 0 or first == e and form.line[record] < 0:  # few blocks have anybody with a rare record
             continue
         rule, line = _rule(form, record), form.line[record]
         if line >= 0:
@@ -414,7 +416,7 @@ def _back_block(form, part, g, b, far, tile, held, sums, total, lanes):
     e = np.int64(form.begin[group, b])
     for j in range(GROUP):
         own, e = e, e + np.int64(form.counts[group, b, j])
-        if mine[j] < 0:
+        if mine[j] < 0 or own == e and form.line[low + j] < 0:
             continue
         rule, line = _rule(form, low + j), form.line[low + j]
         if line >= 0:
@@ -721,7 +723,7 @@ def _take_covariates(tile, image, people, covered, theirs, along, lanes):
     for i in range(tile.shape[0]):
         for trait in range(covered.shape[0]):
             _take_weighed(tile, i, people[i, covered[trait], 0], image, i, theirs, trait, lanes)
-            _add_rows(tile, i, people[i, covered[trait], 1:], along[trait], lanes)
+            _add_explained(tile, i, people, covered[trait], along, trait, lanes)
 
 
 @compiled(nogil=True)
