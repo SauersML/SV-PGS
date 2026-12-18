@@ -184,10 +184,11 @@ def judged(problem: Problem, engine: Engine, means: np.ndarray) -> list[dict[str
 
 
 def columns_of(problem: Problem, engine: Engine, more: list[str]) -> tuple[LawColumns, effect_law.OwnColumns, np.ndarray]:
-    """``learn_law.columns_of`` over the records of the fit; ``more``: annotations beside those that the cohort names."""
+    """``learn_law.columns_of`` over the records of the fit, the scale per standard deviation that the covariates leave; ``more``: annotations beside those that the cohort names."""
     names = [*problem.records.get("annotation_names", np.array([], dtype=str)).tolist(), *more]
     own = {name: problem.records[name][engine.rows] for name in ("kind", "sv_length", *names)}
-    return learn_law.columns_of(own | {"annotation_names": np.array(names, dtype=str)}, np.square(engine.scales / CODES_PER_ALLELE))
+    design, columns, scale = learn_law.columns_of(own | {"annotation_names": np.array(names, dtype=str)}, np.square(engine.scales / CODES_PER_ALLELE))
+    return design, columns, scale + np.log(engine.left)
 
 
 def write(path: Path, engine: Engine, records: int, found: dict, design: LawColumns, columns: effect_law.OwnColumns, base: np.ndarray, label: str, r2: float) -> None:

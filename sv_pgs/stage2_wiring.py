@@ -512,7 +512,10 @@ class _OwnRecords:
 @dataclass(frozen=True)
 class _LawRecords:
     """The records that say something about the measured traits of one Stage 0, its ``statistics``: their ``places`` among the group's, and what a law is learned over, over all of the group's:
-    the ``columns`` and each one's own log ``scale`` (``LawColumns.at``), 0 for a record that isn't among theirs. The ``digest`` names all of it."""
+    the ``columns`` and each one's own log ``scale``, 0 for a record that isn't among theirs. The ``digest`` names all of it.
+
+    ``LawColumns.at`` has the scale per standard deviation, a law's is per standard deviation that the covariates leave (``law_learning.Trait.left``). So their share goes into it: an effect per allele
+    then has the variance that its record's frequency and annotations say, however much of the record the covariates explain."""
 
     statistics: GenotypeSufficientStatistics
     places: I64Array
@@ -526,6 +529,7 @@ class _LawRecords:
         rows = np.asarray(statistics.active_rows, dtype=np.int64)
         places = np.searchsorted(members, rows)
         columns, scale = law.at(places, _dosage_variance(statistics, codes_per_unit))
+        scale[places] += np.log(statistics.diagonal)[statistics.ties.group]
         return cls(statistics, places, columns, scale, named_digest({"rows": rows, "law": law.digest, "frequency": columns.frequency, "scale": scale}))
 
 

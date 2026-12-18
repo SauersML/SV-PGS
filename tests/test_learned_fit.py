@@ -8,11 +8,15 @@ import numpy as np
 import pytest
 
 from sv_pgs import law_learning, posterior_chains
+from sv_pgs.annotation_design import LawColumns
 from sv_pgs.artifact import FittedModel, load_model, model_subset, save_model
-from sv_pgs.effect_law import SavedLaw, nodes_of
+from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw, nodes_of
 from sv_pgs.fit_model import fit
 from sv_pgs.learned_fit import GivenLaw
-from tests.stores import trait_request, trait_store
+from sv_pgs.product_statistics import compute_product_statistics
+from sv_pgs.stage2_wiring import _dosage_variance, _LawRecords
+from tests.budgets import cpu_budget
+from tests.stores import all_codes, trait_request, trait_store
 from tests.test_stage2_wiring import _fit
 
 
@@ -74,6 +78,32 @@ def test_a_given_law_is_sampled_and_nothing_is_learned(tmp_path: Path, monkeypat
     assert np.min(left) < 0.99
     np.testing.assert_allclose(size, size[0], rtol=1e-5)
     assert _r2(_scores(store, scoring)[~training], genetic[~training]) > 0.2
+
+
+def test_a_law_s_variance_per_allele_goes_by_the_trait_s_own_people_whatever_the_covariates_explain(tmp_path: Path) -> None:
+    """Where all numbers of a law are 0 an effect per allele has the published variance at its record's frequency among the trait's own people: neither the group's other people nor a covariate that is
+    nearly the record itself changes that. A record that varies only among the others isn't the trait's."""
+    store, _covariate, trait, _genetic = trait_store(tmp_path / "store", 7, tied=True)
+    codes, everybody = np.asarray(store.read_codes(0, store.n_variants)).astype(np.float64), np.ones((store.n_samples, 1))
+    carried = (codes > 0).sum(axis=1)
+    rarest = int(np.argmin(np.where(carried > 0, carried, np.iinfo(np.int64).max)))
+    own = (codes[rarest] == 0) & (np.arange(store.n_samples) % 3 > 0)
+    common = int(np.argmax(codes[:, own].var(axis=1)))
+    nearly = codes[common] + 0.1 * codes[common].std() * np.random.default_rng(5).standard_normal(store.n_samples)
+    covariates = np.column_stack([everybody, nearly])
+    group, its_own = (
+        compute_product_statistics(store, all_codes(store), design, trait[:, None], 1, cpu_budget(), 1 << 28, counted) for design, counted in ((everybody, None), (covariates, own))
+    )
+    members, units = np.asarray(group.active_rows), store.variant_table.codes_per_unit
+    none = np.zeros(members.size)
+    law = LawColumns.of(_dosage_variance(group, units), none, none.astype(bool), np.full(members.size, np.nan), {}, {})
+    records = _LawRecords.of(its_own, members, units, law)
+    assert rarest in members and rarest not in members[records.places] and records.scale[np.searchsorted(members, rarest)] == 0.0
+    varies = codes[members[records.places]][:, own]
+    left = np.mean(np.square(varies.T - covariates[own] @ np.linalg.lstsq(covariates[own], varies.T, rcond=None)[0]), axis=0)
+    assert np.min(left / varies.var(axis=1)) < 0.05
+    per_code = records.scale[records.places] - np.log(left) - FREQUENCY_SLOPE[0] * np.log(varies.var(axis=1))
+    np.testing.assert_allclose(per_code, per_code[0], atol=1e-6)
 
 
 def test_a_trait_with_missing_people_gets_a_score_and_no_effect_where_its_people_don_t_vary(tmp_path: Path) -> None:
