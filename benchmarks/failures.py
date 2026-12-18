@@ -325,7 +325,7 @@ def attempt(data: Data, store, budget, work_dir: Path) -> list[dict[str, object]
     """What the package makes of each trait of ``data``: ``fitted_rows``, or the error that ended the call."""
     from sv_pgs import fit_model
     from sv_pgs.config import TraitType
-    from sv_pgs.data import InputError
+    from sv_pgs.config import InputError
 
     work_dir.mkdir(exist_ok=True)
     everyone, traits, width = np.arange(data.targets.shape[0]), len(data.kinds), data.covariates.shape[1]

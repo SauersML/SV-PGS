@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import pytest
 
 import sv_pgs.compute_budget as compute_budget
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError
 
 
 def _write(path: Path, text: str) -> None:

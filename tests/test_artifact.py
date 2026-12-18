@@ -20,6 +20,7 @@ from sv_pgs.artifact import (
     cohort_digest,
     code_digest,
     load_model,
+    map_archive,
     model_part,
     model_subset,
     offset_digest,
@@ -32,8 +33,7 @@ from sv_pgs.artifact import (
 )
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.cli import FAILED_FITS, main
-from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5, write_column
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
@@ -155,8 +155,6 @@ def test_a_model_s_draws_are_saved_in_single_precision_and_come_back_to_the_bit(
 
 def test_a_loaded_model_is_a_map_of_its_file(tmp_path: Path, store_root: Path) -> None:
     """Every array lies in the file where a map can use it as it is, NumPy reads the same file, and what is written to an array does not reach it."""
-    from sv_pgs.data import map_archive
-
     save_model(tmp_path / "model", _model(np.random.default_rng(3), store_root))
     path = tmp_path / "model" / "arrays.npz"
     before = path.read_bytes()
