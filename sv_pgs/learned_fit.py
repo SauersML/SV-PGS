@@ -1,7 +1,8 @@
 """A measured trait's fit from samples of its effects: the law they follow, learned or given, and the posterior under it.
 
 Nothing is solved or searched. Stage 0's moments say how large the noise and the effects are at first. The chains of two starts that lie far from each other read the genotypes together and learn a law
-each (``law_learning``), and ``settled`` says whether they agree. The same chains go on under these laws for the means, the draws and the intervals (``posterior_chains``)."""
+each (``law_learning``), and ``settled`` says whether they agree. The same chains go on under these laws for the means, the draws and the intervals (``posterior_chains``). After a fit on most of the
+same people nothing is learned again: that one's law holds, and its chains go on (``first_fit``)."""
 from __future__ import annotations
 
 import time
@@ -15,6 +16,7 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.effect_law import TRAIT, Nodes, OwnColumns, SavedLaw, factors
+from sv_pgs.first_fit import Ended
 from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, state_digest
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.posterior_chains import sample_further
@@ -28,14 +30,22 @@ GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
 
 def fit_from_samples(
     gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, own: GenotypeSufficientStatistics, places: I64Array, law: LawColumns, columns: OwnColumns, scale: F64Array, *,
-    draw_count: int, working_bytes: int, seed: int, folder: Path, given: GivenLaw | None = None,
+    draw_count: int, working_bytes: int, seed: int, folder: Path, given: GivenLaw | None = None, begun: Ended | None = None,
 ) -> FullDataFit:
     """The fit of ``gaussian``'s only trait on the records of ``statistics``, those of its group. ``own``: Stage 0's statistics of the trait's own people, whose records have these ``places`` among the
-    group's. ``columns`` and the log ``scale``, of every record of the group, are what the law is learned over (``law.at``). With a ``given`` law nothing is learned, and there is no verdict on it."""
+    group's. ``columns`` and the log ``scale``, of every record of the group, are what the law is learned over (``law.at``). With a ``given`` law nothing is learned, and there is no verdict on it.
+    ``begun``: how an earlier fit of the trait on some of these people ended."""
     moment, = moment_starts(own, np.zeros(own.ties.member_count), gaussian.training_counts)
     trait = Trait.of(gaussian, statistics, moment, places)
     began, before = time.perf_counter(), gaussian.count.passes
-    if given is None:
+    known, stood = None if begun is None else begun.law_over(law), {}
+    if known is not None:
+        log(f"the effects' law is the one that {begun.model.model_names[begun.index]} had in the first fit, and its chains go on from where they stood")
+        seed ^= 1  # with the first fit's own random numbers they would take the same steps again
+        chains = law_learning.holding(trait, columns, scale, known.numbers, seed=seed)
+        stood["stood"] = begun.stood(np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64))
+        saved, verdict, settled, notes = known, None, True, ()
+    elif given is None:
         learned = law_learning.learn(trait, columns, scale, seed=seed)
         saved, verdict, chains = _saved(law, learned), learned.verdict, learned.chains
         del learned  # with the effects' means, which nobody here asks for
@@ -48,7 +58,7 @@ def fit_from_samples(
         saved, verdict, settled, notes = SavedLaw.none(), None, True, ("its law of effects was given, not learned",)
     began, before = time.perf_counter(), gaussian.count.passes
     draws = _filed((statistics.ties.member_count, draw_count), np.float32, folder)
-    posterior = sample_further(chains, draws, seed)
+    posterior = sample_further(chains, draws, seed, **stood)
     timing("posterior_chains", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
     alpha = trait.covariate_coefficients(posterior.mean)
     return FullDataFit(
