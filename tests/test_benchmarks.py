@@ -31,7 +31,7 @@ def test_a_score_is_judged_beyond_the_covariates_and_is_negative_where_it_points
         judge.score_beyond(covariates, np.where(np.arange(known.size) == 5, np.nan, known))
 
 
-@pytest.mark.skipif(len(os.sched_getaffinity(0)) < 2, reason="needs two processors")
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity") or len(os.sched_getaffinity(0)) < 2, reason="needs two processors")
 def test_programs_side_by_side_share_no_processor_and_each_adds_a_whole_line(tmp_path):
     workers, out = side_by_side.Workers(2, 1), tmp_path / "lines.jsonl"
     program = "import os, time; begun = time.monotonic(); time.sleep(0.2); print(os.sched_getaffinity(0), begun, time.monotonic(), os.environ['NUMBA_NUM_THREADS'], sep='|')"
