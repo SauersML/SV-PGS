@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from sv_pgs.config import InputError
-from sv_pgs.progress import log, process_bytes
+from sv_pgs.progress import process_bytes, tell
 
 _CGROUP_V1_UNLIMITED = (2**63 - 1) // os.sysconf("SC_PAGE_SIZE") * os.sysconf("SC_PAGE_SIZE")
 """What cgroup v1 reports for "no limit": PAGE_COUNTER_MAX pages (LONG_MAX / PAGE_SIZE), in bytes
@@ -247,7 +247,7 @@ def detect_compute_budget(command: bool = False) -> ComputeBudget:
         # What a fit keeps on one card is on CuPy's current one, the first. Among cards asked for, CuPy's numbers are not the user's.
         others = ",".join(str(card[0]) for card in cards)
         if command and not asked_for:
-            log(f"{'; '.join(in_the_way)}. The command begins again without it, with CUDA_VISIBLE_DEVICES={others}")
+            tell(f"{'; '.join(in_the_way)}. The command begins again without it, with CUDA_VISIBLE_DEVICES={others}")
             os.environ["CUDA_VISIBLE_DEVICES"] = others
             os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
         in_the_way.append(f"a fit cannot do without the first of its cards{'' if asked_for else f': CUDA_VISIBLE_DEVICES={others} leaves it out'}")
@@ -256,7 +256,7 @@ def detect_compute_budget(command: bool = False) -> ComputeBudget:
         why = f"{len(cards)} of {exposed} graphics cards can be used: {'; '.join(in_the_way)}"
         if asked_for:
             raise InputError(f"{why}. CUDA_VISIBLE_DEVICES asks for them; with CUDA_VISIBLE_DEVICES= the work runs on the processors.")
-        log(f"  {why}{'' if cards else '. The work runs on the processors'}")
+        tell(f"{why}{'' if cards else '. The work runs on the processors'}")
     budget = ComputeBudget(
         device_kind="cuda" if cards else "cpu",
         device_ids=tuple(card[0] for card in cards),
@@ -265,5 +265,5 @@ def detect_compute_budget(command: bool = False) -> ComputeBudget:
         host_bytes=usable_host_bytes(),
         cpu_threads=len(os.sched_getaffinity(0)),
     )
-    log("this machine: " + budget.describe())
+    tell("this machine: " + budget.describe())
     return budget

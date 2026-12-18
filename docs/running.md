@@ -18,7 +18,7 @@ A finished output is never overwritten. Choose another name, or delete it first.
 
 ## What a run says
 
-The screen shows how far the run is. `log.txt` in the result's folder has everything, with times and memory. With several traits, each finished one
+The screen shows how far the run is, with the time since it began. `log.txt` in the result's folder has everything, with times and memory. With several traits, each finished one
 is followed by how long the others will take at that pace.
 
 ## Graphics cards
