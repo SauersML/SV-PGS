@@ -47,12 +47,10 @@ RARE_VARIANCE = 0.012
 of selection of Schoech et al. 2019. Neither paper of ``FREQUENCY_SLOPE`` has a measurement in people for rare variants alone."""
 
 
-def structural_records(labels: Sequence[str], class_index: I64Array, lengths: F64Array | None) -> BoolArray:
+def structural_records(labels: Sequence[str], class_index: I64Array, lengths: F64Array) -> BoolArray:
     """The records that are structural variants: of ``COMMUNITY_SV_MINIMUM_LENGTH`` bases or more, or of a length that isn't known, which only a
-    symbolic record's is, and neither single bases nor tandem repeats. Without ``lengths`` deletions and insertions count as short."""
+    symbolic record's is, and neither single bases nor tandem repeats."""
     never = np.isin(labels, (VariantClass.SNV.value, VariantClass.STR_VNTR_REPEAT.value))
-    if lengths is None:
-        return ~(never | np.isin(labels, (VariantClass.DELETION.value, VariantClass.INSERTION.value)))[class_index]
     return ~never[class_index] & ~(np.asarray(lengths, dtype=np.float64) < COMMUNITY_SV_MINIMUM_LENGTH)
 
 
