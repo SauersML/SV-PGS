@@ -38,8 +38,8 @@ _ASTRAY = 0.01
 it replaces the number."""
 _SURE = np.log(1000.0)
 """The genotypes decide where one answer makes them a thousand times as likely as the other. Elsewhere the people's sex does."""
-_ONES, _TWOS, _ONE_COPY, _TWO_COPIES, HAPLOID = range(5)
-_AT_PLACES = 5
+_ONES, _TWOS, _ONE_COPY, _TWO_COPIES, HAPLOID = range(5)  # 5: one row for each of these names
+_AT_PLACES = HAPLOID + 1
 """The rows of ``counted``: how often a person's value is one ALT allele and how often two; how often a copy number is 1 and how often 2; how many of the genotypes are written with a single allele, which only
 the reader of a file sees and adds; and from ``_AT_PLACES`` on the first two again, at each build's known places alone."""
 
