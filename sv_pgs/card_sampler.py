@@ -82,7 +82,7 @@ def sampler_bytes(people: int, records: int, covariates: int, traits: int, chain
     crossing = 0 if parts == 1 else 2 * double
     by_group = columns * width * (2 * double + single * laws + crossing)
     # The points of a read are gone when curves are written, and these before the next one.
-    for_a_time = max(single * columns * width * points * (1 + numbers), curves_bytes(own, covariates, yes_no, 1, PIECE, -(-own // CHUNK)) if yes_no else 0)
+    for_a_time = max(single * columns * width * points * (1 + numbers), curves_bytes(own, covariates, yes_no, 1, PIECE, -(-own // CHUNK), cards) if yes_no else 0)
     # A trait's weights, start and target by person, and what a column's sums hold beside the covariates.
     by_person = own * (single * (columns + 3 * traits)) + double * columns * max(own // GROUP, -(-people // CHUNK)) * (3 + covariates)
     return by_record + by_group + for_a_time + by_person + tables_bytes(own, width, -(-width // PIECE // parts), PIECE, covariates, lacked)
