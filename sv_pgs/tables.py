@@ -82,11 +82,11 @@ READING_COLUMNS = ("column", "used_as", "value", "read_as")
 
 @dataclass(frozen=True)
 class Reading:
-    """How a fit read its table of people. Another table is read alike: a word that the fit doesn't know would else count as the group that the others are compared with, and a trait that is 1 for
-    everybody could be yes or no."""
+    """How a fit read its table of people. Another table is read alike: a word that the fit doesn't know would else count as the group that the others are compared with, a sex that is 1 or 2 in the one
+    and 0 or 1 in the other would be another number for everybody, and a trait that is 1 for everybody could be yes or no."""
 
     groups: dict[str, list[str]]
-    """The words of each covariate that is a group, first the one that the others are compared with."""
+    """The words of each covariate that is a group, first the one that the others are compared with; and the numbers of one that has no more than two, which are groups as well."""
     one_is_no: frozenset[str]
     """The yes/no traits that are 1 for no and 2 for yes, PLINK's way."""
 
@@ -97,8 +97,9 @@ class Reading:
             no, yes = ("1", "2") if trait in self.one_is_no else ("0", "1")
             rows += [(trait, "trait", no, "no"), (trait, "trait", yes, "yes")] if kind == TraitType.BINARY else [(trait, "trait", "NA", "number")]
         for name in covariates:
-            words = self.groups.get(name)
-            rows += [(name, "covariate", word, "group" if place else "group that the others are compared with") for place, word in enumerate(words)] if words else [(name, "covariate", "NA", "number")]
+            words = self.groups.get(name, ["NA"])
+            numbers = "NA" in words or _numbers(words) is not None
+            rows += [(name, "covariate", word, "number" if numbers else "group" if place else "group that the others are compared with") for place, word in enumerate(words)]
         write_table(path, READING_COLUMNS, rows)
 
     @classmethod
@@ -213,6 +214,11 @@ class People:
         for name in names:
             if (numbers := self._measured(name)) is not None:
                 made[name] = numbers
+                words = {number: word for number, word in zip(numbers.tolist(), self.column(name)) if not np.isnan(number)}
+                if 1 <= len(words) <= 2:
+                    groups[name] = [words[number] for number in sorted(words)]
+                if len(words) == 1:
+                    tell(f"the covariate {name} is {groups[name][0]} for everybody, so it says nothing")
                 continue
             times = Counter(value for value in self.column(name) if value)
             levels = [level for level, _times in times.most_common()]
@@ -226,7 +232,7 @@ class People:
                 raise InputError(f"{self.path}: in the covariate {name} most people have a text that nobody else has, such as {levels[-1]!r}. A covariate is a number, or a group that several people share")
             groups[name] = levels
             made |= {f"{name}={level}": self._is(name, level) for level in levels[1:]}
-            tell(f"the covariate {name} has the groups {', '.join(levels)}; the others are compared with {levels[0]}")
+            tell(f"the covariate {name} is {levels[0]} for everybody, so it says nothing" if len(levels) == 1 else f"the covariate {name} has the groups {', '.join(levels)}; the others are compared with {levels[0]}")
         return list(made), np.column_stack(list(made.values())) if made else np.zeros((len(self.names), 0)), groups
 
     def _is(self, name: str, level: str) -> F64Array:
@@ -235,11 +241,15 @@ class People:
     def as_fitted(self, names: Sequence[str], groups: Mapping[str, Sequence[str]]) -> F64Array:
         """The covariates that a model has under these ``names``, with the ``groups`` that its fit found (``covariates``), for these people."""
         made = {f"{name}={word}": (name, word) for name, words in groups.items() for word in words[1:]}
-        for name in dict.fromkeys(made[column][0] for column in names if column in made):
-            others = Counter(value for value in self.column(name) if value and value not in groups[name])
+        for name in dict.fromkeys(made[column][0] if column in made else column for column in names):
+            words, numbers = groups.get(name, []), None
+            if words and (known := _numbers(words)) is not None and (numbers := self._measured(name)) is not None:
+                others = Counter(word for word, number in zip(self.column(name), numbers.tolist()) if not np.isnan(number) and number not in known)
+            else:
+                others = Counter(value for value in self.column(name) if words and value and value not in words)
             for word, count in others.most_common(1):
                 raise InputError(
-                    f"{self.path}: the covariate {name} is {word!r} for {count:,} people, and the fit knows only {', '.join(groups[name])}. Write the same groups the same way. Write NA for people of "
+                    f"{self.path}: the covariate {name} is {word!r} for {count:,} people, and the fit knows only {', '.join(words)}. Write the same groups the same way. Write NA for people of "
                     "another group: they get a score, but no prediction"
                 )
         columns = []
