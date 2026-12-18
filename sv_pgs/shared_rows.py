@@ -709,8 +709,9 @@ def _hand_over_people(form, leaving, steps, entering, noted, s, blocks, column, 
 
 
 @compiled(nogil=True)
-def _hand_over_task(form, leaving, right, lift, scale, steps, entering, noted, shift, factor, task, blocks, column, carried, chosen, people, which, along, values, everybody, room, sums, found, out, lanes):
-    """``task``: the values of a leaving run, behind all those what everybody gets from the leaving records, then the notes of an entering run, a stretch of people, and at last ``RUN`` products of all people."""
+def _hand_over_task(form, leaving, right, lift, scale, steps, entering, noted, shift, factor, task, first, blocks, column, carried, chosen, people, which, along, values, everybody, room, sums, found, out, lanes):
+    """``task``: the values of a leaving run, behind all those what everybody gets from the leaving records, then the notes of an entering run, made with the ``first`` tile, a stretch of people, and at last ``RUN``
+    products of all people."""
     runs, stretches, records = leaving.runs.shape[0], blocks.shape[0] - 1, shift.shape[0]
     stretch = task - runs - 1 - entering.runs.shape[0]
     after = stretch - stretches
@@ -721,7 +722,7 @@ def _hand_over_task(form, leaving, right, lift, scale, steps, entering, noted, s
             for k in range(column, min(column + len(lanes), chosen.shape[0])):
                 everybody[k] += lift[variant] * scale[variant] * right[variant, k]
     elif stretch < 0:
-        if column == 0:  # they are the same for every tile
+        if first:  # they are the same for every tile
             _note(form, entering, task - runs - 1, noted)
     elif after < 0:
         _hand_over_people(form, leaving, steps, entering, noted, stretch, blocks, column, carried, chosen, people, which, along, values, everybody, room, sums, found, lanes)
@@ -756,7 +757,7 @@ def _hand_over_of(lanes):
                 moved = steps[column * right.shape[0] : last * right.shape[0]]
                 of_runs, desk, of_people = values[column * rows : last * rows], desk[: desks * width], found[column * stretches * records : last * stretches * records]
                 _hand_over_task(
-                    form, leaving, right, lift, scale, moved.reshape((-1, len(lanes))), entering, noted, shift, factor, task // tiles, blocks, column, carried, chosen, people, which, along,
+                    form, leaving, right, lift, scale, moved.reshape((-1, len(lanes))), entering, noted, shift, factor, task // tiles, task % tiles == 0, blocks, column, carried, chosen, people, which, along,
                     of_runs.reshape((rows, len(lanes))), everybody, desk.reshape((desks, len(lanes))), sums, of_people.reshape((stretches * records, len(lanes))), out, lanes,
                 )
                 add(ended, 0, 1)
@@ -1022,7 +1023,7 @@ def handed_over(
         moved = _tiled(steps, scale, wide, np.float32)
         if begun is not None:
             begun()
-        # The widest tiles go first, and the first of them notes the entering tables for all. ``threads`` have a task, and whoever ``begun`` has started has the processor of the one that sleeps.
+        # Every start notes the entering tables anew: the room is free between two, and another product may have it then. ``threads`` have a task, and whoever ``begun`` has started has the processor of the one that sleeps.
         with whole_team():
             for alike in _by_width(wide):
                 launch(
