@@ -32,6 +32,8 @@ from sv_pgs.progress import log, spelled, tell, timing
 
 LOOPS = Path(__file__).with_name("loops.json")
 _PLAIN = {str(kind): kind for kind in (*types.number_domain, types.boolean, types.none, types.npy_rng)}
+_FAILED = ".failed"
+"""Behind the name of a loop's file: this code can't be compiled for these arguments, so no later fit tries it ahead again."""
 SAID_EVERY = 5.0
 """Seconds between two lines on the screen while loops compile. Whoever waits should see that it goes on; it changes nothing else."""
 
@@ -100,11 +102,14 @@ def serve() -> None:
     answers, sys.stdout = sys.stdout, sys.stderr
     for line in sys.stdin:
         name, forms = json.loads(line)
+        kernel, kinds = kernel_of(name), tuple(map(read, forms))
         try:
-            kernel_of(name).compile(tuple(map(read, forms)))
+            kernel.compile(kinds)
             wrong = ""
         except Exception as error:
             wrong = f"{type(error).__name__}: {error}"
+            with suppress(OSError):  # a full disk: the next fit tries it again
+                Path(compiled.file_of(kernel, kinds) + _FAILED).touch()
         print(json.dumps(wrong), file=answers, flush=True)
 
 
@@ -124,7 +129,8 @@ def _is_missing(name: str, forms: Sequence[Any]) -> bool:
     if not kinds or len(kinds) != kernel.py_func.__code__.co_argcount:
         log(f"loops.json has {name} for arguments that it no longer takes")
         return False
-    return not compiled.is_kept(kernel, kinds)
+    file = compiled.file_of(kernel, kinds)
+    return not (os.path.exists(file) or os.path.exists(file + _FAILED))
 
 
 def _side_by_side(rows: Sequence[tuple[str, Sequence[Any]]], processes: int, folder: str) -> None:

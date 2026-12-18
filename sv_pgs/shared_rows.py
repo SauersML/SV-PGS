@@ -30,7 +30,6 @@ from sv_pgs.shared_codes import _ROWS_OF_A_BLOCK, GROUP, PART, PARTS, PEOPLE, RU
 
 # Columns multiplied at once: whole 64-byte cache lines of float64, or half a line; a column has the same bits in each, so it changes the time alone.
 _WIDTHS = (64, 32, 16, 8, 4, 1)
-_L64, _L32, _L16, _L8, _L4, _L1 = ((0,) * width for width in _WIDTHS)
 """The numbers of columns the kernels are compiled for. A tuple of that length tells them, so that every inner loop has a fixed length."""
 # About how many sums of its own a product back is cut into: enough that most of 64 threads find work, and few enough that adding them up costs little beside
 # making them; it orders the terms of a sum and changes nothing else.
@@ -233,7 +232,7 @@ def _add_rows(typingctx, target, t, values, source, places, lanes):
 def _put(target, t, value, source, s, lanes):
     """target[t] += value source[s], in the rows' precision. The compiler makes vectors of the widest tile's loop by itself, a narrower one it takes number by number."""
     value = target.dtype.type(value)
-    if len(_L64) > len(lanes) > 1:
+    if _WIDTHS[0] > len(lanes) > 1:
         _put_vector(target, t, value, source, s, lanes)
     else:
         for k in range(len(lanes)):
@@ -603,33 +602,32 @@ def _forward_task(form, part, task, power, right, shift, factor, steps, column, 
                     whole[k] += shift[variant] * factor[variant] * right[variant, k]
 
 
-@compiled(parallel=True, nogil=True)
-def _forward(form, part, power, right, shift, factor, steps, wide, at, values, image, threads):
-    """All runs, blocks of people and tiles of columns, from one start of the threads. ``steps``: ``right`` times ``factor`` (``_tiled``), the other arguments as in ``_back``."""
-    first, blocks, whole = part.runs.shape[0] + 1, form.counts.shape[1], np.zeros(right.shape[1])
-    ends = np.array([first * wide.shape[0], (first + blocks) * wide.shape[0]])
-    taken, ended = np.zeros((ends.shape[0], threads * _LINE), np.int64), np.zeros(_LINE, np.int64)
-    for thread in numba.prange(threads):
-        while True:
-            task = _next_in_order(taken, ended, ends, np.int64(thread))
-            if task < 0:
-                break
-            c, own = task % wide.shape[0], task // wide.shape[0]
-            column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
-            moved = steps[column * right.shape[0] : (column + width) * right.shape[0]]
-            if width == len(_L64):
-                _forward_task(form, part, own, power, right, shift, factor, moved.reshape((-1, len(_L64))), column, held.reshape((-1, len(_L64))), whole, image, _L64)
-            elif width == len(_L32):
-                _forward_task(form, part, own, power, right, shift, factor, moved.reshape((-1, len(_L32))), column, held.reshape((-1, len(_L32))), whole, image, _L32)
-            elif width == len(_L16):
-                _forward_task(form, part, own, power, right, shift, factor, moved.reshape((-1, len(_L16))), column, held.reshape((-1, len(_L16))), whole, image, _L16)
-            elif width == len(_L8):
-                _forward_task(form, part, own, power, right, shift, factor, moved.reshape((-1, len(_L8))), column, held.reshape((-1, len(_L8))), whole, image, _L8)
-            elif width == len(_L4):
-                _forward_task(form, part, own, power, right, shift, factor, moved.reshape((-1, len(_L4))), column, held.reshape((-1, len(_L4))), whole, image, _L4)
-            else:
-                _forward_task(form, part, own, power, right, shift, factor, moved.reshape((-1, 1)), column, held.reshape((-1, 1)), whole, image, _L1)
-            add(ended, 0, 1)
+def _forward_of(lanes):
+    """The product forward for tiles of so many lanes (``_back_of``)."""
+
+    @compiled(parallel=True, nogil=True)
+    def forward(form, part, power, right, shift, factor, steps, wide, at, values, image, threads):
+        """All runs, blocks of people and tiles of columns, from one start of the threads. ``steps``: ``right`` times ``factor`` (``_tiled``), the other arguments as in ``_back``."""
+        first, blocks, whole = part.runs.shape[0] + 1, form.counts.shape[1], np.zeros(right.shape[1])
+        ends = np.array([first * wide.shape[0], (first + blocks) * wide.shape[0]])
+        taken, ended = np.zeros((ends.shape[0], threads * _LINE), np.int64), np.zeros(_LINE, np.int64)
+        for thread in numba.prange(threads):
+            while True:
+                task = _next_in_order(taken, ended, ends, np.int64(thread))
+                if task < 0:
+                    break
+                c, own = task % wide.shape[0], task // wide.shape[0]
+                column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
+                moved = steps[column * right.shape[0] : (column + width) * right.shape[0]]
+                _forward_task(
+                    form, part, own, power, right, shift, factor, moved.reshape((-1, len(lanes))), column, held.reshape((-1, len(lanes))), whole, image, lanes,
+                )
+                add(ended, 0, 1)
+
+    return forward
+
+
+_FORWARD = {width: _forward_of((0,) * width) for width in _WIDTHS}
 
 
 @compiled(nogil=True)
@@ -737,60 +735,36 @@ def _hand_over_task(form, leaving, right, lift, scale, steps, entering, noted, s
             _back_out(shift, factor, column, variant, found, variant, whole, out, lanes)
 
 
-@compiled(parallel=True, nogil=True)
-def _hand_over(form, leaving, right, lift, scale, steps, entering, noted, shift, factor, blocks, wide, carried, chosen, people, which, along, values, everybody, room, sums, found, out, threads):
-    """``handed_over`` from one start of the threads."""
-    tiles, stretches, records, rows = wide.shape[0], blocks.shape[0] - 1, shift.shape[0], leaving.ahead[-1]
-    first = leaving.runs.shape[0] + 1 + entering.runs.shape[0]
-    ends, each = np.array([first, first + stretches, first + stretches - (-records // RUN)]) * tiles, room.shape[0] // threads
-    desks = each // np.max(wide[:, 1])
-    taken, ended = np.zeros((ends.shape[0], threads * _LINE), np.int64), np.zeros(_LINE, np.int64)
-    for thread in numba.prange(threads):
-        while True:
-            task = _next_in_order(taken, ended, ends, np.int64(thread))
-            if task < 0:
-                break
-            column, width = wide[task % tiles, 0], wide[task % tiles, 1]
-            last, desk = column + width, room[np.int64(thread) * each :]
-            moved = steps[column * right.shape[0] : last * right.shape[0]]
-            of_runs, desk, of_people = values[column * rows : last * rows], desk[: desks * width], found[column * stretches * records : last * stretches * records]
-            if width == len(_L64):
+def _hand_over_of(lanes):
+    """``handed_over`` from one start of the threads, for tiles of so many lanes (``_back_of``)."""
+
+    @compiled(parallel=True, nogil=True)
+    def hand_over(form, leaving, right, lift, scale, steps, entering, noted, shift, factor, blocks, wide, carried, chosen, people, which, along, values, everybody, room, sums, found, out, threads):
+        """``handed_over`` from one start of the threads."""
+        tiles, stretches, records, rows = wide.shape[0], blocks.shape[0] - 1, shift.shape[0], leaving.ahead[-1]
+        first = leaving.runs.shape[0] + 1 + entering.runs.shape[0]
+        ends, each = np.array([first, first + stretches, first + stretches - (-records // RUN)]) * tiles, room.shape[0] // threads
+        desks = each // len(lanes)
+        taken, ended = np.zeros((ends.shape[0], threads * _LINE), np.int64), np.zeros(_LINE, np.int64)
+        for thread in numba.prange(threads):
+            while True:
+                task = _next_in_order(taken, ended, ends, np.int64(thread))
+                if task < 0:
+                    break
+                column, width = wide[task % tiles, 0], len(lanes)
+                last, desk = column + width, room[np.int64(thread) * each :]
+                moved = steps[column * right.shape[0] : last * right.shape[0]]
+                of_runs, desk, of_people = values[column * rows : last * rows], desk[: desks * width], found[column * stretches * records : last * stretches * records]
                 _hand_over_task(
-                    form, leaving, right, lift, scale, moved.reshape((-1, len(_L64))), entering, noted, shift, factor, task // tiles, blocks, column, carried, chosen, people, which, along,
-                    of_runs.reshape((rows, len(_L64))), everybody,
-                    desk.reshape((desks, len(_L64))), sums, of_people.reshape((stretches * records, len(_L64))), out, _L64,
+                    form, leaving, right, lift, scale, moved.reshape((-1, len(lanes))), entering, noted, shift, factor, task // tiles, blocks, column, carried, chosen, people, which, along,
+                    of_runs.reshape((rows, len(lanes))), everybody, desk.reshape((desks, len(lanes))), sums, of_people.reshape((stretches * records, len(lanes))), out, lanes,
                 )
-            elif width == len(_L32):
-                _hand_over_task(
-                    form, leaving, right, lift, scale, moved.reshape((-1, len(_L32))), entering, noted, shift, factor, task // tiles, blocks, column, carried, chosen, people, which, along,
-                    of_runs.reshape((rows, len(_L32))), everybody,
-                    desk.reshape((desks, len(_L32))), sums, of_people.reshape((stretches * records, len(_L32))), out, _L32,
-                )
-            elif width == len(_L16):
-                _hand_over_task(
-                    form, leaving, right, lift, scale, moved.reshape((-1, len(_L16))), entering, noted, shift, factor, task // tiles, blocks, column, carried, chosen, people, which, along,
-                    of_runs.reshape((rows, len(_L16))), everybody,
-                    desk.reshape((desks, len(_L16))), sums, of_people.reshape((stretches * records, len(_L16))), out, _L16,
-                )
-            elif width == len(_L8):
-                _hand_over_task(
-                    form, leaving, right, lift, scale, moved.reshape((-1, len(_L8))), entering, noted, shift, factor, task // tiles, blocks, column, carried, chosen, people, which, along,
-                    of_runs.reshape((rows, len(_L8))), everybody,
-                    desk.reshape((desks, len(_L8))), sums, of_people.reshape((stretches * records, len(_L8))), out, _L8,
-                )
-            elif width == len(_L4):
-                _hand_over_task(
-                    form, leaving, right, lift, scale, moved.reshape((-1, len(_L4))), entering, noted, shift, factor, task // tiles, blocks, column, carried, chosen, people, which, along,
-                    of_runs.reshape((rows, len(_L4))), everybody,
-                    desk.reshape((desks, len(_L4))), sums, of_people.reshape((stretches * records, len(_L4))), out, _L4,
-                )
-            else:
-                _hand_over_task(
-                    form, leaving, right, lift, scale, moved.reshape((-1, 1)), entering, noted, shift, factor, task // tiles, blocks, column, carried, chosen, people, which, along,
-                    of_runs.reshape((rows, 1)), everybody,
-                    desk.reshape((desks, 1)), sums, of_people.reshape((stretches * records, 1)), out, _L1,
-                )
-            add(ended, 0, 1)
+                add(ended, 0, 1)
+
+    return hand_over
+
+
+_HAND_OVER = {width: _hand_over_of((0,) * width) for width in _WIDTHS}
 
 
 @compiled(parallel=True, nogil=True)
@@ -961,7 +935,7 @@ class SharedRows:
         with workers_for(self.size * right.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as values:
             steps = _tiled(right, factor, self._tiles(right.shape[1]), image.dtype)
             for part, _stretches, wide, at in turns:
-                launch(_forward, self._form, part, power, right, shift, factor, steps, wide, at, values.view(image.dtype), image, numba.get_num_threads())
+                launch(_FORWARD[wide[0, 1]], self._form, part, power, right, shift, factor, steps, wide, at, values.view(image.dtype), image, numba.get_num_threads())
 
     def back(self, left: Any, whole: NDArray[np.float64] | None = None, kind: type[np.floating] = np.float64) -> NDArray[np.float64]:
         """X' left [p, K] for left [n, K], added up in the precision ``kind``, and ``whole`` its columns' sums where the caller has them."""
@@ -1048,8 +1022,10 @@ def handed_over(
         moved = _tiled(steps, scale, wide, np.float32)
         if begun is not None:
             begun()
-        launch(
-            _hand_over, form, of_leaving, steps, lift, scale, moved, of_entering, noted, shift, factor, stretches, wide, carried, chosen, people, which, along, values, whole,
-            desks, sums, found, out, threads,
-        )
+        # The widest tiles go first, and the first of them notes the entering tables for all.
+        for alike in _by_width(wide):
+            launch(
+                _HAND_OVER[alike[0, 1]], form, of_leaving, steps, lift, scale, moved, of_entering, noted, shift, factor, stretches, alike, carried, chosen, people, which, along, values, whole,
+                desks, sums, found, out, threads,
+            )
     return out

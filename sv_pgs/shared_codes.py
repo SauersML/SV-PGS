@@ -849,8 +849,8 @@ def read_together(store: DosageStore, records: int) -> int:
 
 
 def reading_bytes(store: DosageStore, records: int) -> int:
-    """What the store's codes take while so many ``records`` are packed: those that are read at a time, the next ones, and what packing writes beside them, at most .76 bytes a code where it was
-    measured."""
+    """What the store's codes take while so many ``records`` are packed: those that are read at a time, the next ones, and what packing writes beside them."""
+    # 3 bytes a code: one in each of the two buffers, and one for what packing writes, which was at most .76 where it was measured.
     return 3 * read_together(store, records) * store.n_samples
 
 

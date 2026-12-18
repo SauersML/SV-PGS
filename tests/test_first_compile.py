@@ -1,6 +1,7 @@
 """The loops that are compiled before a fit: the list says what it means, and the processes leave each loop where the fit looks for it."""
 import json
 import sys
+from pathlib import Path
 
 import numba
 import numpy as np
@@ -34,7 +35,9 @@ def test_a_type_is_read_as_it_was_written():
 
 
 def test_every_loop_of_the_list_is_there_and_takes_these_arguments():
-    for name, forms, kinds in json.loads(first_compile.LOOPS.read_text()):
+    rows = json.loads(first_compile.LOOPS.read_text())
+    assert all(any(kind in kinds for _name, _forms, kinds in rows) for kind in ("quantitative", "binary")), "a kind of trait has no loops in the list"
+    for name, forms, kinds in rows:
         kernel = first_compile.kernel_of(name)
         assert first_compile.name_of(kernel) == name
         assert len(forms) == kernel.py_func.__code__.co_argcount, name
@@ -73,7 +76,7 @@ def test_the_fit_finds_the_loops_that_other_processes_compiled(listed, monkeypat
     assert outer(np.arange(4.0)) == 13.0
 
 
-def test_a_loop_that_cannot_be_compiled_is_left_to_the_fit(listed, capfd):
+def test_a_loop_that_cannot_be_compiled_is_left_to_the_fit(listed, monkeypatch, capfd):
     first_compile.compile_first(frozenset({"binary", "quantitative"}), 2)
     first = capfd.readouterr().err
     assert "failed=0" in first and len(list(listed.glob("*.nbc"))) == 4
@@ -82,7 +85,10 @@ def test_a_loop_that_cannot_be_compiled_is_left_to_the_fit(listed, capfd):
     first_compile.LOOPS.write_text(json.dumps([*rows, ["loops_of_a_test.TABLE.7", ["none", "float64"], ["quantitative"]]]))
     first_compile.compile_first(frozenset({"quantitative"}), 2)
     assert "loops_of_a_test.TABLE.7 was not compiled ahead" in capfd.readouterr().err
-    assert not compiled.is_kept(first_compile.kernel_of("loops_of_a_test.TABLE.7"), (types.none, types.float64))
+    assert not Path(compiled.file_of(first_compile.kernel_of("loops_of_a_test.TABLE.7"), (types.none, types.float64))).exists()
+    monkeypatch.setattr(first_compile, "_side_by_side", lambda *_: pytest.fail("the same code can't be compiled now either"))
+    first_compile.compile_first.cache_clear()
+    first_compile.compile_first(frozenset({"quantitative"}), 2)
 
 
 def test_a_process_that_ends_leaves_its_loops_to_the_others_or_the_fit(listed, monkeypatch, capfd):

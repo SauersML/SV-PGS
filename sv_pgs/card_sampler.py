@@ -402,9 +402,9 @@ class CardSampler:
         self.sizes += 2.0 * np.log(factors)
 
     def measured(self, targets: Any) -> np.ndarray:
-        """r'W^-1 r and r'W^-1 target of each chain [2][column]: with the target's own they give the noise and what a factor of the effects changes."""
+        """r'W^-1 r, e'W^-1 e and e'W^-1 target of each chain [3][column], where its effects explain e = target - r: they give the noise and what a factor of the effects changes."""
         residuals, chunks = self.state.residuals, -(-self.state.residuals.shape[1] // CHUNK)
-        found = self._cupy.empty((chunks, 2, self.sizes.size))
+        found = self._cupy.empty((chunks, 3, self.sizes.size))
         self._launch("measure")((self.sizes.size, chunks), (_THREADS,), (
             residuals, targets, self.state.weights, self.state.owner, np.int32(residuals.shape[1]), np.int32(self.sizes.size), found,
         ))
