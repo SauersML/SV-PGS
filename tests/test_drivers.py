@@ -1,6 +1,7 @@
 """The map of what drives the package's accuracy (``benchmarks/drivers.py``, ``drivers_map.py``): its settings, people, exact scores and tables."""
 import inspect
 import time
+from dataclasses import replace
 from types import SimpleNamespace
 
 import numpy as np
@@ -10,8 +11,8 @@ from scipy.special import ndtr
 
 from benchmarks import best_score, drivers, drivers_map
 from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
-from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws
-from tests.oracles import draws_of
+from sv_pgs.draw_laws import SampledDraws
+from tests.oracles import normal_law
 
 
 @pytest.fixture
@@ -49,10 +50,8 @@ def test_the_told_variance_is_the_posteriors_and_the_kept_draws_are_those_of_the
     study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": 1_000, "sv_variance": 0.3}, 1)
     rows = np.flatnonzero(study.codes[:, :1_000].std(axis=1))
     scale, count = study.codes[:, :1_000].std(axis=1)[rows], rows.size
-    draws = draws_of(ProductMixtureDraws(  # one normal prior and one posterior for every record: variance .01 and .005, mean .02
-        class_index=np.zeros(count, dtype=np.int64), log_scale=np.zeros(count), log_density=np.zeros((1, 1)), log_variance_grid=np.array([np.log(0.01)]),
-        shift=np.full((3, count), 4.0), omega=np.full((3, count), 100.0), weights=np.array([[0.1], [0.2], [0.7]]), place=np.zeros(count, dtype=np.int64), key=(1, 2), draw_count=64,
-    ))
+    # One normal prior and one posterior for every record: variance .01 and .005, mean .02.
+    draws = replace(normal_law(np.full(count, 0.02), np.full(count, np.sqrt(0.005)), 64), prior_variance=np.full(count, 0.01))
     scoring = SimpleNamespace(store_rows=rows, signed_scales=scale, coefficients=np.full(count, 0.02), posterior_draws=draws, draw_count=64, draw_spread=None)
     told = drivers.by_side(study, 0, scoring)
     drivers.keep_posterior(tmp_path / "kept.npz", study, (scoring,), ({"nodes": np.log([0.01])},))

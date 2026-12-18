@@ -137,7 +137,7 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
             own_law = Laws(*shared, law.classes[None, here], law.log_scale[None, here], np.ones((1, stop - first)))
             began = time.perf_counter()
             launch(
-                draw, products, np.arange(stop - first), signs[here], table[None], np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
+                draw, np.arange(chains), products, np.arange(stop - first), signs[here], table[None], np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
                 np.ones((1, stop - first)), *linked,
                 own_law, all_measured(1, stop - first), owner, np.zeros(1, dtype=np.int64), size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner, rng.integers(2**32, size=chains), own, steps, sums,
             )

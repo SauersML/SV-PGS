@@ -1,5 +1,9 @@
 # At 10,000, 30,000 and 100,000 people, is SV-PGS more accurate than the best other tools?
 
+<!-- version -->
+*Made with 307f6956 (2026-12-17), the newest of 6 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Not by the bar set here. The one version fitted, `0c139f4c`, misses it at 10,000 and at 30,000 people; at 100,000 only one seed of six is complete, too few for a verdict. It is
 surely behind ridge regression where many variants act: by 0.019 in r2 for a measured trait with 10,000 people and by 0.037 with 30,000. Over all ten kinds of trait at heritability 0.05 it is
 surely ahead of every single tool that ran, but not of the tool that is best on each trait. At heritability 0.008 it is not surely ahead of logistic ridge regression. Its scores are too small in most kinds.

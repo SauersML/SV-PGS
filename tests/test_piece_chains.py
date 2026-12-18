@@ -189,8 +189,8 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 def test_a_chain_never_holds_more_than_counted() -> None:
     """Neither while it is made nor in its reads. With many people and few records the people are all that matters; what doesn't grow with the chains goes with the difference, as long as both times
     there are enough of them to make the peak. Each number of chains is measured once before it counts: the room for a product's sums stays with the genotypes, whoever asked for it first, and is counted
-    there (``fit_memory.once_bytes``), kernels are compiled for some numbers of columns alone, and the source's tables are there afterwards. To make one takes room for every processor, which on many of
-    them is more than the chains have at any time."""
+    there (``fit_memory.once_bytes``), kernels are compiled for some numbers of columns alone, and the source's tables are there afterwards. To make one takes room for every processor, with
+    many of them more than the beginning of a read does."""
     samples, few, many, source = 20_000, 80, 160, Source()
     problem = linked_problem(1, samples=samples)
     pieces = Pieces(problem["member_blocks"])
@@ -510,10 +510,10 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
     numbers = list(range(len(pieces.bounds) - 1))
     moving = [[None, None, numbers[::2]], [numbers[1:], None, None], [None, None, None]]
 
-    def launch(kernel, products, *arguments):
+    def launch(kernel, first, *arguments):
         if kernel is piece_chains.draw:
-            drawn.append(products.shape[1])
-        return launched(kernel, products, *arguments)
+            drawn.append(first.size)  # the chains
+        return launched(kernel, first, *arguments)
 
     def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
         return chains_over(problem, [chains_of(part_of(problem, trait, pieces), counts[trait])], [trait], source=source, sets=range(counts[trait]), passes=passes, seed=3)
