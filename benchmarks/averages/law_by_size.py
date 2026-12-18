@@ -160,23 +160,25 @@ def sizes_of(learners: list[Learner]) -> np.ndarray:
     return np.array([(learner.parts, learner.together, learner.draws[0], learner.stretches.start, learner.stretches.stop) for learner in learners])
 
 
-def about(of_draw: list[Products], draw_of: Sequence[int], middles: np.ndarray, effects: np.ndarray) -> list[Products]:
-    """Every draw's products for a likelihood written about its ``middles`` [draws, records], per code; its chains' ``effects`` are taken into their unit."""
+def about(of_draw: list[Products], draw_of: Sequence[int], middles: np.ndarray, squares: np.ndarray, effects: np.ndarray) -> list[Products]:
+    """Every draw's products for a likelihood written about its ``middles`` [draws, records], per code, and averaged over how far its chains lie from them, which their mean sum of ``squares`` tells
+    (``Products.about``); the chains' ``effects`` are taken into the new unit."""
     found, chain_draws = [], np.asarray(draw_of)
     for draw, own in enumerate(of_draw):
         chains = np.flatnonzero(chain_draws == draw)
-        products, effects[chains] = own.about(middles[draw], effects[chains])
+        products, effects[chains] = own.about(middles[draw], effects[chains], float(squares[draw]))
         found.append(products)
     return found
 
 
 def learned(given: argparse.Namespace, kind: str, learners: list[Learner], of_draw: list[Products], draw_of: Sequence[int], names: Sequence[str], columns: np.ndarray, base: np.ndarray,
             others: ProcessPoolExecutor, pool: ThreadPoolExecutor, began: float, reading: float) -> tuple[list[dict], list[Products]]:
-    """What every learner found, saved beside the table with the effects that each draw's likelihood was last written about, and the draws' products about these. ``reading`` seconds went into all draws'
-    first products."""
+    """What every learner found, saved beside the table with what each read of the draws' likelihoods was about, and the draws' products after the last. ``reading`` seconds went into all draws' first
+    products."""
     first, chains = of_draw[0], len(draw_of)
     products, deviations = [of_draw[draw] for draw in draw_of], [of_draw[draw].per_deviation() for draw in draw_of]
-    middles, total, since = np.zeros((len(of_draw), len(first.gram))), np.zeros((len(of_draw), len(first.gram))), 0
+    chains_of, reads = [np.flatnonzero(np.asarray(draw_of) == draw) for draw in range(len(of_draw))], []
+    total, square, since = np.zeros((len(of_draw), len(first.gram))), np.zeros(len(of_draw)), 0
     laws, pieces = Laws(chains, first), np.empty((chains, len(first.stretches)), int)
     effects, explained = np.zeros((chains, len(first.gram))), np.zeros((chains, len(first.stretches)))
     for learner in learners:
@@ -184,8 +186,9 @@ def learned(given: argparse.Namespace, kind: str, learners: list[Learner], of_dr
     before, draws = time.perf_counter(), len({draw for learner in learners for draw in learner.draws})
     for turn in range(given.rounds):
         if turn in (given.rounds // 20, given.rounds // 2) and since:
-            middles, total, since = total / since, np.zeros_like(total), 0
-            of_draw = about(of_draw, draw_of, middles, effects)
+            reads.append((total / since, square / since))
+            of_draw = about(of_draw, draw_of, *reads[-1], effects)
+            total, square, since = np.zeros_like(total), np.zeros_like(square), 0
             products, deviations = [of_draw[draw] for draw in draw_of], [of_draw[draw].per_deviation() for draw in draw_of]
         for learner in learners:
             rows = rows_of(first, learner.stretches)
@@ -193,7 +196,8 @@ def learned(given: argparse.Namespace, kind: str, learners: list[Learner], of_dr
         burn = given.sweeps if turn == 0 else given.sweeps // 8
         slopes, means = swept(products, deviations, laws, effects, explained, burn, given.sweeps, 100_000_000 * (given.seed + 1) + 1_000_000 * turn, pool, columns, pieces)
         for draw, own in enumerate(of_draw):
-            total[draw] += own.per_code(means[np.asarray(draw_of) == draw].mean(axis=0))
+            total[draw] += own.per_code(means[chains_of[draw]].mean(axis=0))
+            square[draw] += np.mean([own.apart(effects[chain], explained[chain]).sum() for chain in chains_of[draw]])
         since += 1
         sampled_at = time.perf_counter()
         for learner, update in zip(learners, others.map(moved, [learner.update for learner in learners], [[slopes[member] for member in learner.members] for learner in learners])):
@@ -213,7 +217,8 @@ def learned(given: argparse.Namespace, kind: str, learners: list[Learner], of_dr
     given.out.parent.mkdir(parents=True, exist_ok=True)
     np.savez(given.out.with_name(f"{given.out.stem}.{kind}.npz"), names=names, size=sizes_of(learners),
              away=np.array([law["away"] for law in found]), numbers=np.stack([law["numbers"] for law in found]), error=np.stack([law["draws"].std(axis=0) for law in found]),
-             draws=np.stack([law["draws"][np.linspace(0, len(law["draws"]) - 1, DRAWN).astype(int)] for law in found]), middles=middles)
+             draws=np.stack([law["draws"][np.linspace(0, len(law["draws"]) - 1, DRAWN).astype(int)] for law in found]),
+             middles=np.array([middles for middles, _squares in reads]), squares=np.array([squares for _middles, squares in reads]))
     print("LEARNED", kind, "laws further than one step from the last round", sum(law["away"] > 1.0 for law in found), "of", len(found), f"[{time.perf_counter() - began:.0f} s]", flush=True)
     return found, of_draw
 
@@ -237,7 +242,8 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
         if not np.array_equal(saved["size"], sizes_of(learners)):
             raise ValueError(f"{given.saved} holds the laws of other draws or sizes")
         found = [{"numbers": numbers, "draws": draws} for numbers, draws in zip(saved["numbers"], saved["draws"], strict=True)]
-        of_draw = about(of_draw, range(len(of_draw)), saved["middles"], np.zeros((len(of_draw), len(gram))))
+        for middles, squares in zip(saved["middles"], saved["squares"], strict=True):  # each in the unit of the one before
+            of_draw = about(of_draw, range(len(of_draw)), middles, squares, np.zeros((len(of_draw), len(gram))))
     else:
         found, of_draw = learned(given, kind, learners, of_draw, draw_of, names, columns, base, others, pool, began, reading)
     deviation_of = [own.per_deviation() for own in of_draw]
