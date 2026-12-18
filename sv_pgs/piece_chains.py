@@ -385,7 +385,7 @@ class _OneSet:
         _by_record(genotypes.record, signs, steps, of_records)
         for place, own in enumerate(common.weighed):
             own.along(here, signs, steps, np.flatnonzero(common.covered[common.owner] == place), along)
-        after, helped = fits[0]._at_hand(then, genotypes.codes, start, tile), list[Future[_Ready | None]]()
+        after = fits[0]._at_hand(then, genotypes.codes, start, tile)
 
         def beside() -> _Ready | None:
             for fit, its in zip(fits, common.of):
@@ -394,9 +394,9 @@ class _OneSet:
 
         # The fits take their effects when nothing can keep the residuals from moving any more: a read that breaks off has moved a piece or it hasn't.
         brought = handed_over(
-            genotypes.codes, of_records, after, self._carried, chains, self._people, self._which, along, lambda: helped.append(begin(self._helper, beside)),
+            genotypes.codes, of_records, after, self._carried, chains, self._people, self._which, along,
         )
-        self._ready, self._products = helped[0].result(), None if after is None else brought
+        self._ready, self._products = beside(), None if after is None else brought
 
 
 class PieceChains:
