@@ -426,6 +426,24 @@ def test_records_that_follow_the_covariates_have_the_posterior_of_what_these_lea
             assert np.max(error) < 0.05 * np.max(np.abs(expected)), (model, name, error)
 
 
+def test_within_a_read_the_residuals_keep_nothing_of_the_covariates() -> None:
+    """The records follow the covariates, and the second trait's people have weights of their own. After every block, before the end of a read cleans them, the residuals are at right angles to the
+    covariates as far as single precision goes: what comes off with each step is all that these explain of it."""
+    problem, count = ancestry_problem(3), 4
+    chains = chains_over(problem, {trait: (model_of(problem, trait), count) for trait in range(2)}, sets=range(2 * count), passes=4, seed=7)
+    size, moved = np.sqrt(np.sum(np.square(problem["covariates"]), axis=0)), 0
+    for _turn in range(3):
+        work = piece_chains.one_read(chains._source, [(chains, np.repeat(problem["noise"], count), None, None)])
+        for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
+            before = chains._under_way.copy()
+            work.block(start, stop, tile, {}, {})
+            carried = chains._under_way.astype(np.float64)
+            moved += not np.array_equal(before, chains._under_way)
+            assert np.max(np.abs(problem["covariates"].T @ carried) / np.outer(size, np.sqrt(np.sum(carried**2, axis=0)))) < 1e-5
+        work.answers()
+    assert moved == 3 * len(problem["bounds"])
+
+
 def assert_residuals(problem: dict, models: np.ndarray, chains: PieceChains, residuals: np.ndarray) -> None:
     for chain, (model, effect) in enumerate(zip(models, chains.states(), strict=True)):
         expected = problem["residuals"][model] - problem["projected"][model] @ effect
