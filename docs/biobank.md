@@ -95,8 +95,17 @@ A disease that isn't there is an entry of its own in `diseases`:
 a measured trait already has. A person with one of the codes, or a more special one, on two dates is a case. A code that the
 database's `concept` table lacks stops the run, which then names it.
 
-**The measured traits that the package names aren't released yet**, because making their values from the raw measurements doesn't end for some of
-them. The launcher starts no job that would make them. Until then a measured trait comes from a table of your own, as an entry in `traits`:
+A measured trait that the package names gets one value for each person from all of their readings. What became of the readings stands in the trait's
+`.tsv.metadata.json`, where small numbers of people are hidden:
+
+- A reading in another known unit is converted. One in a unit that the package doesn't know is left out, and `unrecognized_unit_person_counts` says how many
+  people have such readings, by the unit's label.
+- Zero, a negative number and "less than" or "more than" are left out. `excluded_row_counts` counts them by reason.
+- An impossible value under a right unit, such as 9,999,999, stays in and hardly moves the person's value. Nothing counts it, because these traits have no
+  range of plausible values. The same holds for a reading whose unit's label is wrong.
+- `mean_target_reliability` says how good the values are. Don't go by `repeatability`: a few impossible readings can bring it to nearly 0 while the values are good.
+
+This was tested on made-up readings, not yet on real health records. A measured trait can also come from a table of your own, as an entry in `traits`:
 
 ```json
 {"name": "my_ldl", "table": "/data/my_ldl.tsv"}

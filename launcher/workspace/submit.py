@@ -23,11 +23,11 @@ import tempfile
 
 try:
     from launcher.workspace import budget_guard, spend
-    from launcher.workspace.cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, Unavailable, begun_with, left_in, steps_of, unreleased
+    from launcher.workspace.cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, Unavailable, begun_with, left_in, steps_of
 except ImportError:  # run as a script, from its own directory
     import budget_guard
     import spend
-    from cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, Unavailable, begun_with, left_in, steps_of, unreleased
+    from cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, Unavailable, begun_with, left_in, steps_of
 
 HERE = Path(__file__).resolve().parent
 LOCAL_SSD_GB = 375
@@ -306,6 +306,10 @@ def likelihood_of(cloud: Gcloud, run: str, config: dict) -> str:
     return "gaussian_working"
 
 
+OF_DISEASES = "Fits of yes/no traits are still being repaired: with few cases, ridge regression found more in our tests."
+"""What a run with diseases is told before it costs anything. Its report says the same (all_of_us.report). Goes away with the repair."""
+
+
 def asks_the_database(config: dict) -> bool:
     """Whether a run's phenotypes come from the health records: those of its diseases, and of each measured trait that has no table of its own."""
     return bool(config.get("diseases")) or any(isinstance(entry, str) for entry in config.get("traits") or [])
@@ -355,10 +359,8 @@ def agreed(settings: dict, most_usd: float, config: dict) -> bool:
                          "a run without that store to convert it again.")
     if base and (left := left_in(cloud, base)):
         print(left)
-    print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {settings['DISEASE_LIKELIHOOD']}." if "fit" in steps and config.get("diseases") else ""))
+    print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {settings['DISEASE_LIKELIHOOD']}. {OF_DISEASES}" if "fit" in steps and config.get("diseases") else ""))
     if any(why[name] for name in shown if name == "phenotypes"):
-        if no := unreleased(config):
-            raise RoundError(no)
         if asks_the_database(config):
             print(f"Its database queries come on top, at most ${settings['QUERY_CAP_USD']} (QUERY_CAP_USD) in each attempt that still lacks tables. all-of-us queries says beforehand what they cost, free of charge.")
         else:

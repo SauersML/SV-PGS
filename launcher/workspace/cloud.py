@@ -247,15 +247,6 @@ def same_versions(step: str, record: dict, wanted: dict, config: dict) -> bool |
     return record["versions"] == {name: wanted[name] for name in names} if record.get("versions") else None
 
 
-def unreleased(config: dict) -> str:
-    """Why no job may make a run's phenotypes yet, empty where one may: for some of the measured traits that the package defines, making their
-    values from the raw measurements doesn't end. Goes away with the version of "phenotypes of traits" that mends it."""
-    named = [entry for entry in config.get("traits") or [] if isinstance(entry, str)]
-    if not named:
-        return ""
-    return f"{', '.join(named)}: values from raw measurements aren't released yet. Give a table of your own, as {{name, table}} in traits (docs/biobank.md)"
-
-
 def unfinished_fits(cloud: Gcloud, run: str, within: str = "") -> set:
     """The fits that a run's mirror holds begun and not finished: "fit", or each one ``within`` its regions (REGIONS/*/). Before
     16 December 2026 a fit was begun in fit.partial."""
