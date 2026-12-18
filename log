@@ -1,0 +1,26 @@
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] timing: fit_journal 0.0 s saves=118 answers=2 copied=0.000
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] fit journal: 0: save 118, 0.000 GB, is on the disk after 0.0 s
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] timing: fit_journal 0.0 s saves=119 answers=2 copied=0.000
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] fit journal: 0: save 119, 0.000 GB, is on the disk after 0.0 s
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] timing: fit_journal 0.0 s saves=120 answers=2 copied=0.000
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] fit journal: 0: save 120, 0.000 GB, is on the disk after 0.0 s
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] timing: fit_journal 0.0 s saves=121 answers=2 copied=0.000
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] fit journal: 0: save 121, 0.000 GB, is on the disk after 0.0 s
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] timing: fit_journal 0.0 s saves=122 answers=2 copied=0.000
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] fit journal: 0: save 122, 0.000 GB, is on the disk after 0.0 s
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] timing: fit_journal 0.0 s saves=123 answers=2 copied=0.000
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] fit journal: 0: save 123, 0.000 GB, is on the disk after 0.0 s
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] timing: fit_journal 0.0 s saves=124 answers=2 copied=0.000
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] posterior: 16 chains, 8 reads of 10 passes that count; noise 0.495749 from 0.531791 at first; variances times 0.95, 0.28 either way in the log; the chains' error is 0.000275 of the score's variance
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] fit journal: 0: save 124, 0.000 GB, is on the disk after 0.0 s
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] timing: fit_journal 0.0 s saves=125 answers=2 copied=0.000
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] timing: posterior_chains 0.6 s models=1 reads=7
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] fit journal: 0: save 125, 0.000 GB, is on the disk after 0.0 s
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 175 MB] stage2 wiring: 318 reduced columns in 2 blocks, 400 training samples, 1 models on 1 sets of people and covariates
+[2026-12-18 06:37:24 | 5.3s | peak 368 MB | 169 MB] stage2 wiring: completed models 0 in 0.734 seconds
+=========================== short test summary info ============================
+FAILED tests/test_fit_journal.py::test_a_fit_goes_on_on_another_type_of_processor - AssertionError: assert (3 > 1 and 8 == 2)
+ +  where 8 = len([(<sv_pgs.dosage_store.DosageStore object at 0x7fba90b4ca70>, <sv_pgs.shared_codes.TrainingCodes object at 0x7fba905a8...t(device_kind='cpu', device_ids=(), device_names=(), device_bytes=(), host_bytes=2147483648, cpu_threads=2), ...), ...])
+!!!!!!!!!!!!!!!!!!!!!!!!!! stopping after 1 failures !!!!!!!!!!!!!!!!!!!!!!!!!!!
+1 failed in 5.49s
+red is what this one shall be
