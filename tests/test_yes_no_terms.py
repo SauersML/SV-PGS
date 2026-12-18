@@ -83,6 +83,36 @@ def test_no_likelihood_rises_for_ever(carriers: tuple[int, int], ill: tuple[int,
         assert abs(yes_no_terms._lost(effect * unit, bend, share, 1.0) - exact) < 0.05 + 0.1 * exact, (effect, exact)
 
 
+@pytest.mark.parametrize("cases", [0.05, 0.01])
+def test_no_curve_ends_steeper_than_the_people_s_likelihood(cases: float) -> None:
+    """Records with 10 to 4,000 carriers, some of whom something else has made likely cases, and as many of the other allele. Other effects can move a record as far as they like: K's slope there is a sum of
+    x (p' - p) for the people's new chances p', so none of its ends is beyond what all carriers as cases, or all as controls, give."""
+    rng, people = np.random.default_rng(8), 10_000
+    alleles, strong = np.zeros((8, people)), np.zeros(people)
+    for record, carriers in enumerate((10, 60, 700, 4_000)):
+        own = rng.choice(people, carriers, replace=False)
+        alleles[record, own], strong[own[: carriers // 7]] = rng.choice([0.4, 1.0, 2.0], carriers, p=[0.2, 0.7, 0.1]), rng.uniform(2.0, 6.0, carriers // 7)
+    alleles[4:] = 2.0 - alleles[:4]
+    codes, covariates = np.rint(alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8), np.ones((people, 1))
+    labels = (rng.random(people) < expit(np.log(cases / (1.0 - cases)) + strong)).astype(np.float64)
+    reference = about(labels, covariates, strong, np.ones(people, dtype=bool))
+    terms = terms_of(CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 24).host_codes, Asked.about(reference, covariates))
+    ends = {}
+    for record in range(len(codes)):
+        unit, bend, share = np.sqrt(terms.square[record]) * codes[record].std() / CODES_PER_DOSAGE, terms.bend[record], terms.share[record]
+        x = (codes[record] / CODES_PER_DOSAGE + 1.0) / unit
+        present, absent = x, 2.0 / unit - x
+        rises = min(present @ (1.0 - reference.chance), absent @ reference.chance)
+        falls = min(present @ reference.chance, absent @ (1.0 - reference.chance))
+        towards, away = 1.0 / (abs(bend) * share), 1.0 / (abs(bend) * (1.0 - share))
+        ends[record] = np.round([towards, rises if bend > 0.0 else falls, away, falls if bend > 0.0 else rises, abs(terms.pull[record])], 3).tolist()
+        # What the people's likelihood does lies within, wherever it is asked.
+        for far in (-30.0, 30.0):
+            above, below = (_least_loss(reference.chance, covariates, (far + step) * x) for step in (0.5, -0.5))
+            assert -falls * 1.001 - 1e-6 <= above - below <= rises * 1.001 + 1e-6, (record, far, above - below, falls, rises)
+    assert all(towards <= 1.001 * most and away <= 1.001 * least for towards, most, away, least, _pull in ends.values()), ends
+
+
 @compiled(error_model="numpy")
 def _heights(line, shift, pull, bend, share, square):
     """The log likelihood at the points of the ``line`` in eight lanes, all with the same curve [points, 8]."""

@@ -12,7 +12,7 @@ that aren't linked, for perfect copies, and wherever K is a parabola. Here
     K(u) = omega / (c^2 q (1 - q)) (log(1 + q (e^(c u) - 1)) - q c u),
 
 whose third and fourth derivative at 0 are K's own (``_shaped``), and whose slope far out is never less than s: where all carriers are cases the likelihood gets flat and doesn't rise for ever. That is K itself for a rare allele, q the chance of its carriers, for a rare disease, q the allele's share, and for a
-parabola, c = 0. Where the dosages of a rare allele differ so much that no q has both derivatives, the third counts and q is 0.
+parabola, c = 0. Far out it is no steeper than the people's likelihood can be, however far other effects move the record: where that and both derivatives can't all hold, the fourth one gives way.
 
 The curve changes its shape within 1 / |c|, one log odd per allele for called genotypes. Where hardly a case is expected among a record's carriers that is far less than its standard error 1 / omega^1/2, and
 where many more cases than expected are found the likelihood is narrower at its peak than at eta0. The unit of all distances is the smallest of the three (``in_units``). Across a node of the law that is narrow in that unit the likelihood is the parabola at u = B, and all goes in closed form: the many small
@@ -29,6 +29,7 @@ from scipy.special import expit
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
 from sv_pgs.compiled import compiled, launch
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.lanes import smaller
 from sv_pgs.exponentials import WIDEST, growth, logarithm
@@ -53,8 +54,8 @@ _PARTS = 8
 """The steps of Runge and Kutta's fourth order from one point to the next."""
 
 # The curve differs from the one at the bound by less than 1e-4 of itself within 30 standard errors, and a smaller c would lose digits of single precision.
-_FLATTEST, _RAREST = 1e-3, 1e-6
-"""The least c, per standard error, and the least q. Below them K is what it is at them to single precision."""
+_FLATTEST = 1e-3
+"""The least c, per standard error. Below it K is what it is there to single precision."""
 
 
 class Reference(NamedTuple):
@@ -216,11 +217,12 @@ class Terms(NamedTuple):
         return Terms(self.square[record], self.pull[record] * sign, self.bend[record] * sign, self.share[record])
 
 
-def _shaped(powers: F64Array, square: F64Array, pull: F64Array, scales: F64Array) -> tuple[F64Array, F64Array]:
+def _shaped(powers: F64Array, square: F64Array, pull: F64Array, scales: F64Array, falls: F64Array, rises: F64Array) -> tuple[F64Array, F64Array]:
     """``bend`` and ``share`` from ``powers`` [5, records, 3], the sums over the people of a record's code to the power 0 to 4, counted from any origin, times w, w (1 - 2 p) and
     w (1 - 6 p (1 - p)). The constant is fitted anew at every effect. With the share r of the ``square`` that all covariates leave, K(u) is K0(r u) / r, K0 that of the constant alone: its curvature is
     the ``square``, and far out its slope is K0's, since the score isn't shared with them. Where people's chances differ much, the curve with both derivatives can still end in a slope below the score, which
-    the exact one never does. Then the score takes the place of the fourth derivative."""
+    the exact one never does. Then the score takes the place of the fourth derivative. ``falls`` and ``rises``, per code, are the steepest slopes that the exact curve can have below and above no effect
+    (``_steepest``); where the curve would end in a steeper one, that takes its place likewise."""
     none, first, second, third, fourth = powers
     middle = (first[:, 0] / none[:, 0])[:, None]
     squares = second - 2.0 * middle * first + middle**2 * none
@@ -230,19 +232,33 @@ def _shaped(powers: F64Array, square: F64Array, pull: F64Array, scales: F64Array
     whole, unit = np.where(there, squares[:, 0], 1.0), scales * np.sqrt(np.where(there, square, 1.0))
     # From here on per standard error: r / unit is unit / whole.
     lean, peak = cubes[:, 1] / whole * unit / whole, (fourths[:, 2] - 3.0 * np.square(squares[:, 1]) / none[:, 0]) / whole * np.square(unit / whole)
-    size = np.abs(lean)
-    steep = np.sqrt(np.maximum(np.maximum(3.0 * lean**2 - 2.0 * peak, lean**2), _FLATTEST**2))
+    size, up, down = np.abs(lean), unit / np.where(there, rises, 1.0), unit / np.where(there, falls, 1.0)
+    along, against = np.where(lean < 0.0, down, up), np.where(lean < 0.0, up, down)
+    steep = np.sqrt(np.maximum(3.0 * lean**2 - 2.0 * peak, _FLATTEST**2))
+    # The slope's ends are 1 / (steep share) towards the bend and 1 / (steep (1 - share)) away from it, and the third derivative is steep (1 - 2 share).
+    steep = np.maximum(np.maximum(steep, size + 2.0 * along), 2.0 * against - size)
     share = 0.5 * (1.0 - size / steep)
-    # The slope's ends are 1 / (steep share) towards the bend and 1 / (steep (1 - share)) away from it.
     most, towards = 1.0 / np.maximum(np.abs(pull), np.finfo(np.float64).tiny), (pull < 0.0) == (lean < 0.0)
     short = steep * np.where(towards, share, 1.0 - share) > most
     steep = np.where(short, np.where(towards, size + 2.0 * most, np.maximum(2.0 * most - size, most)), steep)
     share = np.where(short, np.where(towards, most / steep, 1.0 - most / steep), share)
-    return np.where(there, np.where(lean < 0.0, -steep, steep), _FLATTEST), np.where(there, np.clip(share, _RAREST, 0.5), 0.5)
+    return np.where(there, np.where(lean < 0.0, -steep, steep), _FLATTEST), np.where(there, np.clip(share, np.minimum(along / steep, 0.5), 0.5), 0.5)
+
+
+def _steepest(codes: F64Array, cases: F64Array, whole: F64Array) -> tuple[F64Array, F64Array]:
+    """The steepest slopes of K below and above no effect, per code, for records with the sums ``codes`` of the signed codes and ``cases`` of these times p, over people of whom ``whole`` has the number and the sum of p.
+
+    At the constant's best value its own slope is zero, so K's is the sum of (x - a) (p' - p) for any a, with p' the chances under the effect. With all people on one side of a, that is at most what it is when each of
+    them turns into a case, or a control. Counted from no allele few carriers bound it, and from two alleles few cases."""
+    people, expected = whole
+    absent, present = codes + CODES_PER_DOSAGE * people, CODES_PER_DOSAGE * people - codes
+    ill, spared = cases + CODES_PER_DOSAGE * expected, CODES_PER_DOSAGE * expected - cases
+    return np.minimum(ill, present - spared), np.minimum(absent - ill, spared)
 
 
 class Asked(NamedTuple):
-    """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], with the sums ``whole``, and ``curved``, its first three columns; and the reference's ``factor``."""
+    """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], with the sums ``whole``, and ``curved``, its first three columns; and the reference's ``factor``. The last
+    two columns are 1 for people who count, and their chances."""
 
     linear: F64Array
     whole: F64Array
@@ -254,7 +270,7 @@ class Asked(NamedTuple):
         weights, spread = reference.weights, reference.chance * (1.0 - reference.chance)
         # The fourth derivative of log(1 + e^x) is p (1 - p) (1 - 6 p (1 - p)).
         curved = np.column_stack([weights, weights * (1.0 - 2.0 * reference.chance), weights * (1.0 - 6.0 * spread)])
-        linear = np.column_stack([curved, reference.pull, weights[:, None] * covariates])
+        linear = np.column_stack([curved, reference.pull, weights[:, None] * covariates, weights > 0.0, reference.chance])
         return cls(linear, linear.sum(axis=0), curved, reference.factor)
 
 
@@ -265,12 +281,13 @@ def terms_of(codes: Any, asked: Asked) -> Terms:
     first, shift = codes.back_powers(linear, 1), codes.shift
     # The third and fourth power of the codes, for the third and fourth derivative.
     powers = np.stack([np.broadcast_to(whole[:3], (first.shape[0], 3)), first[:, :3], *(codes.back_powers(curved, power) for power in (2, 3, 4))])
-    products = (first[:, 3:] + shift[:, None] * whole[3:]) / codes.scales[:, None]
+    products = (first[:, 3:-2] + shift[:, None] * whole[3:-2]) / codes.scales[:, None]
     plain = (powers[2, :, 0] + shift * (2.0 * powers[1, :, 0] + shift * whole[0])) / np.square(codes.scales)
     square = plain - np.square(products[:, 1:] @ factor).sum(axis=1)
     square[square <= codes.samples * np.finfo(np.float64).eps * plain] = 0.0
     pull = np.divide(products[:, 0], np.sqrt(square), out=np.zeros(square.size), where=square > 0.0)
-    return Terms(square, pull, *_shaped(powers, square, pull, codes.scales))
+    counted, expected = (first[:, -2:] + (shift + codes.means)[:, None] * whole[-2:]).T
+    return Terms(square, pull, *_shaped(powers, square, pull, codes.scales, *_steepest(counted, expected, whole[-2:])))
 
 
 CURVE = ("pull", "bend", "share", "square")
