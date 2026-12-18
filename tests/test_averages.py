@@ -11,6 +11,7 @@ from benchmarks.averages import law_slopes, learn_law, reads_needed, same_people
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
 from sv_pgs.annotation_design import LawColumns
+from sv_pgs.prior_average import law_excess
 
 
 def _problem(nodes: np.ndarray, weights: np.ndarray, records: int = 60, people: int = 150) -> solvers.Problem:
@@ -261,6 +262,42 @@ def test_rounds_of_an_eighth_come_to_a_strong_trait_s_law():
     # as that of 8e8ae72e did on measured traits of 100,000 people.
     found, less = far_from_a_strong_trait_s_law(effect_law.Update("few", 4e-7, 12, 96, 130, 1), 96, 130)
     assert found["away"] < 1.0 and less < found["numbers"].size
+
+
+def records_of_a_law() -> tuple[effect_law.OwnColumns, np.ndarray, np.ndarray]:
+    rng = np.random.default_rng(2)
+    return effect_law.OwnColumns(rng.normal(size=3000), rng.normal(size=(3000, 2))), rng.normal(0.0, 0.3, 3000), rng.random(3000) < 0.8
+
+
+def test_how_far_a_law_expects_too_much_has_the_slope_of_small_differences():
+    columns, base, own = records_of_a_law()
+    numbers = np.array([-3.0, -5.0, 0.2, -9.0, 0.5, -0.3, 0.2, 0.4, 0.1, -0.2])
+    excess_of = lambda numbers: law_excess(effect_law.nodes_of(numbers, columns, base), own, columns, 1.0)  # noqa: E731
+    far, slope = excess_of(numbers)
+    steps = 0.02 * np.eye(numbers.size)
+    np.testing.assert_allclose(slope, [(excess_of(numbers + step)[0] - excess_of(numbers - step)[0]) / 0.04 for step in steps], rtol=0.03, atol=0.01)
+    assert far > 0.0
+    # A law that can't expect as much as the middle of the prior isn't held back at all.
+    assert excess_of(numbers - np.array([0.0, 10.0, 0.0, 6.0, *np.zeros(6)])) is None
+
+
+def test_the_law_handed_out_is_where_its_prior_and_the_trait_agree_on_what_it_expects():
+    # Every piece says that more variance is better, by 2 nats a step in the log, and says it alike everywhere: only the priors hold the law.
+    columns, base, own = records_of_a_law()
+    known = np.full((2, 10), np.nan)
+    known[:, 4:] = [[0.0], [0.5]]
+    update = effect_law.Update("few", 1e-4, 3, 4, 4, 1, known=known)
+    excess_of = lambda numbers: law_excess(effect_law.nodes_of(numbers, columns, base), own, columns, 1.0)  # noqa: E731
+    push = np.zeros((2, update.pieces, 10))
+    push[:, :, 1] = 2.0 / (4 * update.pieces)
+    for _round in range(4):
+        update.take(range(4), [push] * 4, excess_of(update.numbers))
+    free, held = update.found()["numbers"], update.found(excess_of)["numbers"]
+    np.testing.assert_allclose(free[1], update.centre[1] + 2.0 * effect_law.PRIOR_SPREAD[1] ** 2)
+    far, slope = excess_of(held)
+    assert far < 0.8 * excess_of(free)[0]
+    precision = np.concatenate([effect_law.PRIOR_SPREAD, np.full(6, 0.5)]) ** -2.0
+    np.testing.assert_allclose(2.0 * (np.arange(10) == 1) - precision * (held - update.centre) - far * slope, 0.0, atol=0.03)
 
 
 def test_the_level_is_the_mean_of_what_the_products_allow():
