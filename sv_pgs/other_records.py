@@ -1,6 +1,6 @@
 """A fitted model on another store's records, so that it scores people whose genotypes come from other files than the ones it was fitted on.
 
-A record is the same one if its position and alleles are, both without the bases that the two alleles share (``_shortest``), so one ALT allele of several has the form of a record
+A record is the same one if its position and alleles are, both without the bases that the two alleles share (``shortest``), so one ALT allele of several has the form of a record
 of its own. An allele without a sequence, such as <DEL>, also needs the same end or length, or the same ID, and none that contradicts; a structural variant that is only near is another.
 
 Which allele a file counts can differ: PLINK puts the rarer one first, and an array may name the other strand. Whether a file does so shows in its SNVs whose alleles aren't
@@ -24,7 +24,7 @@ import itertools
 import math
 import re
 from collections import Counter
-from collections.abc import Iterator
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, replace
 from operator import itemgetter
 from pathlib import Path
@@ -47,8 +47,6 @@ SNV, MIRRORED, INDEL, LONG, SYMBOLIC, COPY_NUMBER = range(6)
 """An SNV; one whose alleles are each other's complement; other alleles with a sequence, whose lengths differ by less than an SV's, or by as much; those without a sequence; and how many
 copies of a piece somebody has."""
 _COMPLEMENT = str.maketrans("ACGT", "TGCA")
-_AFTER = "chr23"
-"""Where a file has no chromosome left."""
 _AT_ONCE = 65_536
 """Records whose draws are summed at once."""
 
@@ -72,7 +70,7 @@ class Allele(NamedTuple):
     facts: Facts | None
 
 
-def _shortest(position: int, ref: str, alt: str) -> tuple[int, str, str]:
+def shortest(position: int, ref: str, alt: str) -> tuple[int, str, str]:
     """The same change without the bases that both alleles have at their end, and then at their start; each keeps one."""
     most, last = min(len(ref), len(alt)) - 1, 0
     while last < most and ref[-1 - last] == alt[-1 - last]:
@@ -90,10 +88,10 @@ def _allele(fields: list[str]) -> Allele:
         # A breakend's allele names both of its ends. An insertion ends where it begins, which says no more than its position.
         facts = Facts(None, None, "", None) if re.search(r"[\[\]]", ref + alt) else Facts(None if end == int(position) else end, length, identifier, codes)
         return Allele(int(position), *("" if allele.isalpha() else allele for allele in (ref, alt)), facts)
-    return Allele(*_shortest(int(position), ref.upper(), alt.upper()), None)
+    return Allele(*shortest(int(position), ref.upper(), alt.upper()), None)
 
 
-def _chromosomes(sites: Path) -> Iterator[tuple[str, list[Allele]]]:
+def chromosomes(sites: Path) -> Iterator[tuple[str, list[Allele]]]:
     """A store's records with their alleles (``genotype_files.SITES_FILE``), a chromosome after the other."""
     with gzip.open(sites, "rt", encoding="utf-8") as lines:
         records = (line.rstrip("\n").split("\t") for line in lines if not line.startswith("#"))
@@ -162,25 +160,35 @@ def _find(own: list[Allele], other: list[Allele]) -> tuple[I64Array, NDArray, ND
     return row, how, kind, both, met, each
 
 
-def find(sites: Path, other: Path) -> Found:
-    """The records of the store with these ``sites`` in the one with the ``other``. Both have their chromosomes in ascending order. Where most SNVs of the one meet other alleles
-    in the other, the positions are those of another genome build."""
-    others, start, alleles, there, parts = _chromosomes(other), 0, list[Allele](), 0, []
-    for chromosome, own in _chromosomes(sites):
+def matched(records: Iterable[tuple[str, list[Allele]]], others: Iterator[tuple[str, list[Allele]]]) -> tuple[Found, bool]:
+    """The ``records`` among the ``others``, both a chromosome after the other in ascending order, and whether the two can be on the same genome build: where they aren't, most SNVs of the one meet
+    other alleles in the other."""
+    start, alleles, there, parts = 0, list[Allele](), 0, []
+    for chromosome, own in records:
         while there < _number(chromosome):
             start += len(alleles)
-            name, alleles = next(others, (_AFTER, []))
+            name, alleles = next(others, (chromosome, []))
             there = _number(name)
         row, *rest = _find(own, alleles if there == _number(chromosome) else [])
         parts.append((np.where(row >= 0, row + start, -1), *rest))
+    if not parts:
+        nothing = np.zeros(0, dtype=np.int64)
+        return Found(nothing, nothing.astype(bool), nothing.astype(np.int8), nothing.astype(bool), nothing.astype(np.float64)), False
     row, how, kind, both, met, each = (np.concatenate(part) for part in zip(*parts, strict=True))
-    if not (row >= 0).any() or 2 * np.count_nonzero(met & (row >= 0)) < np.count_nonzero(met):
-        raise InputError(f"{other.parent} has {np.count_nonzero(row >= 0):,} of the model's {row.size:,} records. Records are found by chromosome, position and alleles: are both on the same genome build?")
     turned = np.isin(how, (TURNED, OTHER_STRAND_TURNED))
     strands = bool(np.isin(how[kind == SNV], (OTHER_STRAND, OTHER_STRAND_TURNED)).any())
     in_order = not turned[kind == SNV].any()
     uncertain = (row >= 0) & (((kind == MIRRORED) & strands) | (np.isin(kind, (MIRRORED, INDEL, LONG)) & (turned if in_order else both)))
-    return Found(np.where(uncertain, -1, row), turned & ~uncertain, kind, uncertain, each)
+    return Found(np.where(uncertain, -1, row), turned & ~uncertain, kind, uncertain, each), bool((row >= 0).any() and 2 * np.count_nonzero(met & (row >= 0)) >= np.count_nonzero(met))
+
+
+def find(sites: Path, other: Path) -> Found:
+    """The records of the store with these ``sites`` in the one with the ``other``."""
+    found, same_build = matched(chromosomes(sites), chromosomes(other))
+    if not same_build:
+        there = np.count_nonzero((found.row >= 0) | found.uncertain)
+        raise InputError(f"{other.parent} has {there:,} of the model's {found.row.size:,} records. Records are found by chromosome, position and alleles: are both on the same genome build?")
+    return found
 
 
 def _unlisted(found: Found, frequency: F64Array, nobody: BoolArray, people: int) -> F64Array:

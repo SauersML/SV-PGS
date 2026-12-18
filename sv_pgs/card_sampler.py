@@ -227,9 +227,8 @@ class Likelihoods:
     def tell(self, cupy: Any, layout: Layout, people: People, squares: Any, about: LogOdds, effects: Any, laws: slice) -> None:
         """What the ``people``, who have the weights of the log odds that the likelihoods are written ``about``, say there, for a run of the ``laws``: as many of each trait. ``squares``
         [record][trait] are the records' at these weights, and ``effects`` [record][column] those in the log odds: the mean of each trait's columns. Both are on the card in float32."""
-        chance, traits, terms = about.chance, len(about.chance), self.terms[:, laws]
-        # The fourth derivative of log(1 + e^eta) is p (1 - p) (1 - 6 p (1 - p)).
-        columns = cupy.concatenate([people.weights, people.weights * (1.0 - 2.0 * chance), people.weights * (1.0 - 6.0 * chance * (1.0 - chance)), about.pull])
+        traits, terms = len(about.pull), self.terms[:, laws]
+        columns = cupy.concatenate([people.weights, *about.bends(), about.pull])
         totals = people.share.sum_of_chunks(cupy, by_chunk(cupy, columns, cupy.ones_like(columns[:1])))[:, 0]
         each, chains, far = terms.shape[1] // traits, effects.shape[1] // traits, []
         for group, members, sums in zip(layout.genotypes.groups, layout.members, layout.genotypes.powers(people, columns), strict=True):
