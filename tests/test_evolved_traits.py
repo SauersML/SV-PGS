@@ -1,4 +1,5 @@
 """What ``benchmarks/evolve.py`` and ``benchmarks/evolved_traits.py`` compute from the regions that evolved."""
+import json
 from itertools import product
 from pathlib import Path
 from types import SimpleNamespace
@@ -6,6 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
+from benchmarks import evolved_traits
 from benchmarks.evolve import GROUPS, SAMPLE
 from benchmarks.evolved_traits import HOME, Design, People, Relation, bar_rows, reported, works_of
 from benchmarks.simulate import CODES_PER_ALLELE
@@ -93,3 +95,21 @@ def test_knowing_where_a_record_lies_moves_its_prior_and_leaves_the_average_as_i
         np.testing.assert_allclose(after.mean(axis=0), before.mean(axis=0), atol=0.01)
     assert abs(exons[works == 1, 0].mean() - 0.5) < 0.03 and abs(exons[works != 1, 0].mean() - np.mean(effects[works != 1] == 0)) < 0.02
     assert abs(elements[works == 2, 0].mean() - 0.8) < 0.03 and elements[works == 0, 0].min() > 0.98
+
+
+def test_a_region_whose_program_crashes_is_named_once_the_others_are_through(tmp_path, monkeypatch):
+    for region in ("weak_0", "weak_1"):
+        (tmp_path / region).mkdir()
+        (tmp_path / region / "sites.npz").touch()
+
+    def told(_workers, *command):
+        region = command[command.index("--region") + 1]
+        yield {"status": -9, "last": ["out of memory"]} if region == "weak_0" else {"region": region, "trait": "some_evolved", "method": "ridge", "scored": {}}
+
+    monkeypatch.setattr(evolved_traits.side_by_side.Workers, "told", told)
+    monkeypatch.setattr("sys.argv", ["evolved_traits", "fit", "--genomes", str(tmp_path), "--plan", "main", "--strengths", "weak", "--seeds", "0", "2", "--traits", "some_evolved",
+                                     "--methods", "ridge", "--threads", "1", "--out", str(tmp_path / "fits.jsonl")])
+    with pytest.raises(SystemExit, match="weak_0"):
+        evolved_traits.main()
+    line, = map(json.loads, (tmp_path / "fits.jsonl").read_text().splitlines())
+    assert (line["region"], line["plan"], line["strength"]) == ("weak_1", "main", "weak")
