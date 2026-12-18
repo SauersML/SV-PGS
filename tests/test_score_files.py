@@ -100,13 +100,13 @@ def test_lines_that_say_too_little_are_left_out_and_counted(tmp_path: Path) -> N
 def test_the_store_tells_an_other_allele_that_the_file_does_not(tmp_path: Path, inferred: str) -> None:
     score = _score(tmp_path, [
         (1, 100, "G", 0.1, inferred), (1, 200, "C", 0.2, inferred), (2, 50, "G", 0.3, inferred), (2, 90, "T", 0.4, inferred),
-        # The first could be beside C or G. The store has only one that goes with the second, and none for the third.
+        # The first could be beside C or G. The second is in A/G as it is and in A/C on the other strand. The store has nothing for the third.
         (2, 150, "A", 0.5, inferred), (2, 150, "G", 0.6, inferred), (2, 160, "A", 0.7, inferred),
     ], ("chr_name", "chr_position", "effect_allele", "effect_weight", "hm_inferOtherAllele"))
-    assert score.rows.tolist() == [0, 1, 3, 4, 7]
+    assert score.rows.tolist() == [0, 1, 3, 4]
     # The third and the fourth name the other strand: G there is C here, and T is A.
-    np.testing.assert_allclose(score.effects, [0.1, -0.2, 0.3, -0.4, 0.6])
-    assert score.without_other == 2 and score.other_strand == pytest.approx(0.4)
+    np.testing.assert_allclose(score.effects, [0.1, -0.2, 0.3, -0.4])
+    assert (score.without_other, score.other_strand) == (3, 0.5)
 
 
 @pytest.mark.parametrize(("turned", "counts"), [(0, 1.0), (1, 0.5), (2, 0.0), (4, -1.0)])
