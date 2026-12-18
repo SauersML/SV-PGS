@@ -31,11 +31,10 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks import law_test
-from benchmarks.averages.law_slopes import placed
 from benchmarks.compare_commits import said
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
-from sv_pgs.annotation_design import LawColumns
+from sv_pgs.annotation_design import LawColumns, standardized_terms
 from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors, level_of, nodes_of, slopes_of
 
@@ -295,6 +294,13 @@ def spread_of(gram: np.ndarray, people: int) -> np.ndarray:
     ``law_test.spreads`` counts the people outside the fit as well. In a small study a record can vary almost only among these, and with their variance the law would let its effect per allele be
     thousands of times larger than that of others, on what one carrier or none says."""
     return np.diag(gram).astype(np.float64) / (people * CODES_PER_ALLELE**2)
+
+
+def placed(deviation: np.ndarray) -> np.ndarray:
+    """The package's own offset of every record's log variance per standard deviation, from the records' standard deviations in alleles; a record that doesn't vary has none."""
+    found, varies = np.zeros(deviation.size), deviation > 0.0
+    found[varies] = standardized_terms(deviation[varies], np.ones(np.count_nonzero(varies)), np.zeros(np.count_nonzero(varies)))[0]
+    return found
 
 
 def offsets(gram: np.ndarray, spread: np.ndarray, left: np.ndarray) -> np.ndarray:

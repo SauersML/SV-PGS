@@ -772,6 +772,64 @@ def test_reads_that_take_turns_between_layouts_have_the_posterior_s_means(lackin
     assert 0.8 < np.mean(apart**2) < 1.6 and np.max(np.abs(apart)) < 8.0, (np.mean(apart**2), np.max(np.abs(apart)))
 
 
+def many_blocks(seed: int) -> list[dict]:
+    """290 members in two blocks of the genotypes. Each of 250 records is linked to those before it, six are near copies of one 40 places back, and 40 members are copies of a record, next to it or 40 places on, with either
+    sign: so partners lie in different blocks of ``visits.BLOCK``, pieces and blocks. Each of two traits is measured in about 60 % of the people, mostly those on one side of a covariate that the records
+    follow. The law is normal, so each has a posterior in closed form: its ``mean``, its ``covariance``, and what the effects are ``turned`` by to have variances of 1 without covariance, the narrowest direction first."""
+    rng, people, ends = np.random.default_rng(seed), 600, (0, 120, 250)
+    side, latent, group = np.where(rng.random(people) < 0.5, -1, 1), rng.standard_normal((ends[-1], people)), []
+    for record in range(1, ends[-1]):
+        latent[record] = 0.85 * latent[record - 1] + np.sqrt(1.0 - 0.85**2) * latent[record]
+    codes = np.clip(np.rint(35.0 * latent + 20.0 * side), -127, 127).astype(np.int8)
+    for first, way in ((5, 1), (30, -1), (75, 1), (125, -1), (160, 1), (205, -1)):
+        codes[first + 40] = np.where(rng.random(people) < 0.97, way * codes[first], codes[first + 40])
+    for start, stop in zip(ends, ends[1:]):
+        own = list(range(start, stop))
+        for number, record in enumerate((start + rng.choice(75, 20, replace=False)).tolist()):
+            own.insert(own.index(record) + (40 if number % 3 == 0 else 1), record)
+        group.append(own)
+    member_blocks, group = [np.arange(140), np.arange(140, 290)], np.concatenate(group)
+    sign, log_scale, middle, scale = np.where(rng.random(290) < 0.5, -1.0, 1.0), rng.normal(0.0, 0.7, 290), codes.mean(axis=1), codes.std(axis=1)
+    records, covariates = ((codes.T - middle) / scale)[:, group] * sign, np.column_stack([np.ones(people), side + rng.normal(0.0, 0.3, people), rng.standard_normal(people)])
+    training, together, problems = np.column_stack([rng.random(people) < np.where(way * side > 0, 0.8, 0.4) for way in (1, -1)]), SharedCodes.of(codes), []
+    for (own, _coefficients), counted in zip(shared_covariates(covariates, np.ones((2, 3), dtype=bool), training), training.T.astype(np.float64), strict=True):
+        outcome = records @ (rng.standard_normal(290) * np.sqrt(0.02) * (rng.random(290) < 0.2)) + 0.5 * side + rng.standard_normal(people)
+        basis = own.own @ covariate_whitener(np, own.own)
+        design, residual = (values - basis @ (basis.T @ values) for values in ((records.T * counted).T, outcome * counted))
+        covariance = np.linalg.inv(design.T @ design + np.diag(np.exp(-log_scale) / 0.02))
+        variances, axes = np.linalg.eigh(covariance)
+        problems.append(dict(
+            tiles=[CodeBlockTile.from_rows(together, np.arange(*own), middle[slice(*own)], scale[slice(*own)]) for own in zip(ends, ends[1:])], bounds=list(zip(ends, ends[1:])), member_blocks=member_blocks,
+            group=group, sign=sign, classes=np.zeros(290, dtype=np.int64), covariates=covariates, masks=counted[None], projected=[design], residuals=residual[None], adjusted=own,
+            grid=np.full((1, 1, 1), np.log(0.02)), log_density=np.zeros((1, 1, 1)), log_scale=log_scale[:, None], squares=np.sum(design**2, axis=0)[:, None], mean=covariance @ (design.T @ residual),
+            covariance=covariance, turned=axes / np.sqrt(variances),
+        ))
+    return problems
+
+
+def test_records_linked_across_many_blocks_have_the_posterior_s_covariance(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A piece is drawn block by block, and a trade between two of its blocks has to count steps that neither has been told of yet. If it doesn't, the narrow directions of the posterior come out about half as wide again."""
+    for module in (piece_sweeps, piece_chains):
+        monkeypatch.setattr(module, "PIECE", 100)
+    problems, count, first, reads = many_blocks(1), 16, 60, 360
+    models = {trait: (adjusting(problem, problem["adjusted"]), count) for trait, problem in enumerate(problems)}
+    chains = chains_over(problems[0], models, sets=np.arange(2 * count) // 2, passes=4, seed=7, layouts=2, paired=True)
+    assert [own.pieces.bounds.tolist() for own in chains._layouts] == [[0, 100, 140, 240, 290], [0, 50, 140, 190, 290]]
+    wide = np.zeros((2, 290))
+    for turn in range(first + reads):
+        if turn == first:
+            chains.restart()
+        read(chains, problems[0], np.ones(2 * count))
+        if turn >= first:
+            for own, states, problem in zip(wide, np.split(chains.states(), 2), problems):
+                own += np.mean(((states - problem["mean"]) @ problem["turned"]) ** 2, axis=0) / reads
+    for own, means, problem in zip(wide, np.split(chains.averages()[:, SUMS.index("mean")], 2), problems):
+        quarters = [part.mean() for part in np.array_split(own, 4)]
+        assert np.max(np.abs(np.array(quarters) - 1.0)) < 0.04, quarters
+        away = np.abs(means.mean(axis=0) - problem["mean"]) / np.sqrt(np.diagonal(problem["covariance"]))
+        assert np.max(away) < 0.15, np.max(away)
+
+
 def test_chains_go_on_elsewhere_in_the_layout_whose_turn_it_is() -> None:
     problem = long_problem(22)
     noise = np.ones(3)

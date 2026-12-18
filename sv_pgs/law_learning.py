@@ -7,8 +7,8 @@ a start is what its chains leave of the trait on average.
 
 After its rounds a trait is asked whether it has settled (``settled``). If not, it keeps the law that it has, and the fit says so: more rounds gain nothing (``ROUNDS``).
 
-The way from a start to the answer takes many rounds, and a law has a dozen numbers: a part of a large genome shows where they lie. So the rounds begin on a small part (``growing``), the rest of the genome
-without effects and what it explains in the noise. Then they go on with more of it, from where laws and chains stand, and at last with all. Only what all of it says is handed out.
+A measured trait's rounds are with all of the genome from the first one. A yes/no trait's begin on a small part of a large genome (``growing``), the rest of it without effects and what it explains in the
+noise. Then they go on with more of it, from where laws and chains stand, and at last with all. Only what all of it says is handed out.
 
 A yes/no trait's effects are on the log odds, with the people's exact likelihood (``yes_no_terms``), and its noise is 1. All chains write that likelihood about the same log odds: at first the
 covariates' and what published scores say, and after a twentieth of the rounds, before a larger part of the genome, before those whose means are kept, and before reads under laws that are held for good (``Starts.turn``), what they have come to on average."""
@@ -50,15 +50,18 @@ ROUNDS, SHARE = 65, 8
 """How many rounds a law gets, and that an eighth of its pieces moves in each: nine passes over them, as the first round reads all twice. Going on for as long again where a trait hadn't settled, up to three
 times, gained nothing: r2 changed by -.0043 (standard error .0029; 15 measured traits of 10,000 people and 10,000 records, two seeds each, c3b61781)."""
 
-# How much of the genome a law begins on, chosen by hand: as much as tells its numbers within a step, from the people and the heritability.
+# How much of the genome a yes/no trait's law begins on, chosen by hand: as much as tells its numbers within a step, from the people and the heritability.
 FIRST, GROWS, RUN = 96, 8, 8
-"""A law begins on so many pieces of the genome, about 100,000 records, and goes on with so many times more, until what would come next is over half of it: then with all. ``RUN`` pieces follow each other in
-the genome, so that what LD brings in from pieces without effects comes at few borders."""
+"""A yes/no trait's law begins on so many pieces of the genome, about 100,000 records, and goes on with so many times more, until what would come next is over half of it: then with all. ``RUN`` pieces
+follow each other in the genome, so that what LD brings in from pieces without effects comes at few borders.
+
+A measured trait's law begins on all of them, because a part can mislead it for good. With all 15 strong records of a trait in the first part, r2 was .5250 after 65 more rounds with everything and .5282 after
+100 or 150, against .5317 with everything from the start. With none of them there it was .5281 against .5240: the first part helped, by less. That is with 100,000 people
+and a million records, the mean of two seeds (``strong_on_weak``, a53f83ef with the products of 6424fcc7). The first part took 25 to 49 s of the learning (967ab1c5). Nobody has measured it for yes/no traits."""
 
 # How many rounds a further part gets, chosen by hand: as few as give the law that everything at once gives. Down to ``2 * SHARE`` their last half still moves every piece.
 LATER = ROUNDS
-"""How many rounds a law gets with each further part of the genome, the last one of everything too. Fewer aren't enough where the first part misleads: with all 15 strong records of a trait in it, 32 rounds lost
-.0096 of r2 (standard error .0047) and 16 lost .0127 (.0062) against everything at once, and the fit still counted as settled (100,000 people, a million records, one seed, 967ab1c5; ``strong_on_weak``)."""
+"""How many rounds a law that began on a part gets with each further one, the last one of everything too."""
 
 # How often a round draws the effects that move, chosen by hand: as often as makes the slopes' own error smallest for the time of a read.
 PASSES = 10
@@ -491,16 +494,17 @@ class Learned(NamedTuple):
 
 def learn(
     trait: Trait, columns: effect_law.OwnColumns, base: F64Array, starts: Sequence[str] = STARTS, *, seed: int,
-    rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, first: int = FIRST, later: int = LATER,
+    rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, first: int | None = None, later: int = LATER,
 ) -> Learned:
     """The law of the ``trait`` from each of the ``starts``. ``columns`` and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); what they say of
-    a record that isn't the trait's own changes nothing. ``rounds`` is how many it gets, ``first`` how many pieces of the genome it begins on, and ``later`` how many rounds it gets with each further part."""
+    a record that isn't the trait's own changes nothing. ``rounds`` is how many it gets, ``first`` how many pieces of the genome it begins on, by itself all
+    for a measured trait and ``FIRST`` for a yes/no one, and ``later`` how many rounds it gets with each further part."""
     side = _begun(trait, columns, base, len(starts), chains, passes, seed)
     if trait.labels is None:
-        explained = Explained(trait.target, len(starts), chains)
+        explained, usual = Explained(trait.target, len(starts), chains), len(side.stretches)
     else:
-        explained = OnLogOdds(trait.labels, trait.gaussian.adjusted.own, trait.counted, len(starts), chains)
+        explained, usual = OnLogOdds(trait.labels, trait.gaussian.adjusted.own, trait.counted, len(starts), chains), FIRST
     # The moment's variance is the mean over the trait's own records, a law's level that of a record whose log scale is 0.
     level = trait.expected / float(np.exp(base[trait.own]).mean())
-    laws, means = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, first, later)
+    laws, means = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, usual if first is None else first, later)
     return Learned(laws, means, side.noise, side, verdict(starts, explained, laws))

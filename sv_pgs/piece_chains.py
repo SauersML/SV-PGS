@@ -14,7 +14,7 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Callable, Iterator, Mapping, Sequence
-from concurrent.futures import Future, ThreadPoolExecutor, wait
+from concurrent.futures import Future, ThreadPoolExecutor
 from functools import cached_property
 from itertools import zip_longest
 from typing import Any, NamedTuple
@@ -182,13 +182,8 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[
 
     def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
         # All sets are at a piece before the next one comes, so what is kept of a piece is needed in one go.
-        try:
-            for _numbers in zip_longest(*(own.through(start, tile) for own in sets)):
-                pass
-        finally:  # a read that breaks off goes on after the last piece that its fits have
-            wait([own.taking for own in sets])
-        for own in sets:
-            own.taking.result()
+        for _numbers in zip_longest(*(own.through(start, tile) for own in sets)):
+            pass
         for chains, *_rest in wanted:
             chains.passed()
 
@@ -339,17 +334,12 @@ def _drawn(
     return effect, steps, found
 
 
-def _taken(fits: Sequence[PieceChains], of: Sequence[slice], number: int, members: np.ndarray, effect: np.ndarray, found: np.ndarray) -> None:
-    """Each of the ``fits`` takes what ``_drawn`` gave for its chains."""
-    for fit, its in zip(fits, of):
-        fit._take(number, members, effect[its], found[its])
-
-
 class _OneSet:
     """The chains of ``fits``, one or several, as one set for a read that all of them have begun. What a step changes for all people is in one array, of which each fit has its columns: so one
     product serves a piece for all of them, and no processor waits while another fit's few chains are drawn. Each chain has the same bits whatever stands beside it.
 
-    A helper has the processor that the loops leave free (``one_processor_free``): while the residuals move for one piece it gets the next one ``_Ready``, and then the fits take what the first has found."""
+    A helper has the processor that the loops leave free (``one_processor_free``): while the residuals move for one piece, the fits take what it has found and the next one gets ``_Ready``. It has nothing
+    to do at any other time, for the draws may have every processor."""
 
     def __init__(self, fits: Sequence[PieceChains]) -> None:
         self._fits, self._commons = list(fits), dict[tuple[int, ...], _Common]()
@@ -367,10 +357,9 @@ class _OneSet:
         """The piece that the same fits move next, in the same block or a later one."""
         self._products: np.ndarray | None = None
         """Of the piece that moves next, where the one before has brought them."""
-        self._ready: Future[_Ready] | None = None
+        self._ready: _Ready | None = None
         self._helper = ThreadPoolExecutor(1, thread_name_prefix="next-piece")
-        self.taking: Future[Any] = begin(self._helper, int)
-        """The last piece that moved, on its way to its fits. At first it is nothing, so that the helper is there before a piece moves: a machine may have no room for one more thread."""
+        begin(self._helper, int).result()  # so that it is there before a piece moves: a machine may have no room for one more thread
 
     def through(self, start: int, tile: Any) -> Iterator[int]:
         """The next block, whose first column is ``start``, piece by piece: the number of each, moved or not, when it is done."""
@@ -389,20 +378,25 @@ class _OneSet:
         common, directions, then = self._commons[movers], self._people.shape[2] - 1, self._then.get(number)
         if products is None:
             products = handed_over(None, np.zeros((0, chains.size)), genotypes.codes, self._carried, chains, self._people, self._which, np.zeros((directions, chains.size), dtype=np.float32))
-        effect, steps, found = _drawn(fits, common, number, here, genotypes, _Ready.of(fits, common, number) if ready is None else ready.result(), products)
-        if then is not None:
-            self._ready = begin(self._helper, _Ready.of, fits, common, then)
+        effect, steps, found = _drawn(fits, common, number, here, genotypes, _Ready.of(fits, common, number) if ready is None else ready, products)
         members = fits[0]._pieces.members[here]
         signs, along = fits[0]._sign[members], np.zeros((directions, chains.size), dtype=np.float32)
         of_records = np.zeros((genotypes.codes.place.size, chains.size))
         _by_record(genotypes.record, signs, steps, of_records)
         for place, own in enumerate(common.weighed):
             own.along(here, signs, steps, np.flatnonzero(common.covered[common.owner] == place), along)
-        # What can fail comes before the fits take their effects: a read that breaks off has moved a piece or it hasn't.
-        after = fits[0]._at_hand(then, genotypes.codes, start, tile)
-        self.taking.result()
-        brought = handed_over(genotypes.codes, of_records, after, self._carried, chains, self._people, self._which, along)
-        self.taking, self._products = begin(self._helper, _taken, fits, common.of, number, members, effect, found), None if after is None else brought
+        after, helped = fits[0]._at_hand(then, genotypes.codes, start, tile), list[Future[_Ready | None]]()
+
+        def beside() -> _Ready | None:
+            for fit, its in zip(fits, common.of):
+                fit._take(number, members, effect[its], found[its])
+            return None if then is None else _Ready.of(fits, common, then)
+
+        # The fits take their effects when nothing can keep the residuals from moving any more: a read that breaks off has moved a piece or it hasn't.
+        brought = handed_over(
+            genotypes.codes, of_records, after, self._carried, chains, self._people, self._which, along, lambda: helped.append(begin(self._helper, beside)),
+        )
+        self._ready, self._products = helped[0].result(), None if after is None else brought
 
 
 class PieceChains:

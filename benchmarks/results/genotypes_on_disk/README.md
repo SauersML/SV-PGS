@@ -1,5 +1,9 @@
 # How much longer does a fit read its genotypes when they lie on a disk?
 
+<!-- version -->
+*Made with 36eb5205 (2026-12-18), the newest of 2 versions here.*
+<!-- /version -->
+
 **Answer.** About a tenth: a read of all genotypes with the draws of the effects in between took 10% longer (standard error 3%) from a file on a network disk than from memory, for four measured traits at once.
 Most of that is there even when the whole file is in the system's memory, so a faster disk alone would not save much. It needs the next records to be read ahead: without that the products take 2.4 times as long.
 Every bit of the results is the same.
