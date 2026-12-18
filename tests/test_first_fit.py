@@ -40,7 +40,7 @@ def test_a_law_says_the_same_of_every_record_in_the_numbers_of_other_people() ->
         factors=np.ones((*none.shape, 3)), prior=np.zeros((len(first.names), 3)), by_round=np.stack([numbers, numbers], axis=1),
     )
     moved = moved_law(law, second)
-    np.testing.assert_array_equal(moved.by_round[:, 1], moved.numbers)
+    np.testing.assert_allclose(moved.by_round[:, 1], moved.numbers, rtol=0, atol=1e-14)  # the same sums, but not in the same order
     for own, its in zip(numbers, moved.numbers, strict=True):
         # The same people's variances in both, so that only the numbers differ.
         before, after = (nodes_of(told, *law_columns.at(rows, variance[some], 500)) for told, law_columns, rows in ((own, first, np.arange(some.size)), (its, second, some)))
