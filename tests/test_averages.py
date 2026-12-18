@@ -124,6 +124,18 @@ def test_rounds_of_an_eighth_come_to_a_strong_trait_s_law():
     assert found["away"] < 1.0 and less < found["numbers"].size
 
 
+def test_the_law_handed_out_is_one_among_those_that_the_rounds_ran_with():
+    """The trait says next to nothing about its law, but the share that acts has a steep slope in every round, as while a law is on its way: the quadratic's best place is far beyond all rounds."""
+    rng, update = np.random.default_rng(5), effect_law.Update("few", 1e-6, 2, 40, 20, 1)
+    steady = 60.0 / (40 * update.pieces) * np.eye(update.numbers.size)[0]
+    for _turn in range(20):
+        update.take(range(40), steady + rng.normal(0.0, 1e-3, (40, 2, update.pieces, update.numbers.size)))
+    found, ran = update.found(), np.array(update.by_round[-10:])
+    assert found["further"] > 50.0
+    assert (ran.min(axis=0) <= found["numbers"]).all() and (found["numbers"] <= ran.max(axis=0)).all()
+    np.testing.assert_allclose(found["draws"].mean(axis=0), found["numbers"], atol=0.35)
+
+
 def test_the_columns_posterior_is_the_sum_over_all_their_widths():
     """Two columns, one that matters and one with a slope of 2.3 standard errors by chance, linked with each other and with the trait's own numbers."""
     rng, centre = np.random.default_rng(4), np.array([-4.6, -7.0, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0])
