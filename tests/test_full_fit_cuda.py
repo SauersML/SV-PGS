@@ -14,9 +14,8 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.wide_sweeps import CardCodes
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, detected_cards
 from tests.stores import SAMPLES, TRAINING, trait_store
-from tests.test_sweep_models_cuda import _cuda_budget
 
 pytestmark = pytest.mark.cuda
 
@@ -51,7 +50,7 @@ def test_traits_side_by_side_with_just_their_room_on_a_card_are_each_the_trait_t
     store, covariate, _quantitative, genetic = trait_store(tmp_path / "store", 7)
     odds = 0.3 * covariate + 2.0 * genetic
     traits = np.column_stack([np.random.default_rng(seed).random(SAMPLES) < expit(odds - rarer) for seed, rarer in ((8, 0.0), (9, 1.0), (10, 2.0))])
-    covariates, budget = np.column_stack([np.ones(SAMPLES), covariate]), _cuda_budget(1)
+    covariates, budget = np.column_stack([np.ones(SAMPLES), covariate]), detected_cards(1)
     alone = [_scores(store, covariates, traits[:, [trait]], budget, tmp_path / f"alone{trait}", (TraitType.BINARY,), 16) for trait in range(3)]
     _host, card = counted[-1]
     # A piece more, since what is there before the count isn't the same to the byte in every fit.
@@ -89,7 +88,7 @@ def test_traits_with_their_own_people_and_covariates_are_each_on_a_card_the_trai
     traits = (generator.random(odds.shape) < expit(odds)).astype(np.float64)
     traits[:TRAINING][generator.random((TRAINING, 2)) > [0.9, 0.7]] = np.nan
     traits[:TRAINING, 1][carried[rare][:, :TRAINING].any(axis=0)] = np.nan
-    kinds, card = (TraitType.BINARY,) * 2, _cuda_budget(1)
+    kinds, card = (TraitType.BINARY,) * 2, detected_cards(1)
     capsys.readouterr()
     together = _scores(store, covariates, traits, card, tmp_path / "together", kinds, covariate_columns=own)
     log = capsys.readouterr().err
@@ -115,7 +114,7 @@ def test_a_fit_on_cuda_devices_gives_the_host_s_scores(tmp_path: Path, capsys: p
     problem = store, np.column_stack([np.ones(SAMPLES), covariate]), np.column_stack([quantitative, binary])
     host = _scores(*problem, cpu_budget(), tmp_path / "host")
     capsys.readouterr()
-    device = _scores(*problem, _cuda_budget(devices), tmp_path / "device")
+    device = _scores(*problem, detected_cards(devices), tmp_path / "device")
     log = capsys.readouterr().err
     assert f"run on CUDA devices {', '.join(map(str, range(devices)))}\n" in log
     # The codes fit in the devices' memory, so no pass after the first may read the store.

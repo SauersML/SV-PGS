@@ -226,6 +226,15 @@ def test_linear_predictor_adds_the_intercept_and_covariates_per_model():
         assert_within(linear_predictor[:, model_index], expected, 2.0 * gamma(model.alpha.shape[0] + 1) * magnitude)
 
 
+def test_people_with_the_same_covariates_get_the_same_number_wherever_they_stand():
+    random_generator = np.random.default_rng(4)
+    codes = random_codes(random_generator, variant_count=30, sample_count=40)
+    kinds, of = random_generator.normal(size=(3, 7)), random_generator.integers(0, 3, 1_003)
+    for model in two_fold_models(codes, random_generator):
+        model = replace(model, alpha=random_generator.normal(size=8), covariate_draws=np.zeros((8, 0)), covariate_spread=np.zeros((8, 1)))
+        np.testing.assert_array_equal(model.of_covariates(kinds[of]), model.of_covariates(kinds)[of])
+
+
 def test_a_one_draw_binary_model_carries_its_variance_into_the_damped_predictive():
     random_generator = np.random.default_rng(11)
     codes = random_codes(random_generator, variant_count=80, sample_count=50)

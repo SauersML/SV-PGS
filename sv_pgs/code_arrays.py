@@ -360,10 +360,11 @@ def scratch(name: str, byte_count: int) -> U8Array:
 
 
 class CodeArray:
-    """Read access to one sharded uint8 code array written by :class:`CodeShardWriter`."""
+    """Read access to one sharded uint8 code array written by :class:`CodeShardWriter`. A shard that isn't there when it is first read is
+    asked for once: after ``bring`` of its path it is, whole."""
 
-    def __init__(self, directory: Path) -> None:
-        self.directory = Path(directory)
+    def __init__(self, directory: Path, bring: Callable[[Path], None] | None = None) -> None:
+        self.directory, self._bring = Path(directory), bring
         self.layout = _layout_of(_read_metadata(self.directory, lambda found: _code_array_metadata(_layout_of(found))))
         self._open_shards: dict[int, _OpenShard] = {}
         self._lock = threading.Lock()
@@ -371,6 +372,8 @@ class CodeArray:
     def _open_shard(self, shard_index: int) -> _OpenShard:
         layout = self.layout
         path = _shard_path(self.directory, shard_index)
+        if self._bring is not None and not path.exists():
+            self._bring(path)
         descriptor = os.open(path, os.O_RDONLY)
         try:
             file_bytes = os.fstat(descriptor).st_size

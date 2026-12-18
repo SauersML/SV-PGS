@@ -22,7 +22,7 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sv_pgs.finished import RECORD, UNDER_WAY, discard, places, read_record, sync, write_record
+from sv_pgs.finished import AWAY, RECORD, UNDER_WAY, discard, places, read_record, sync, write_record
 from all_of_us.bucket import GcsRemote, Object, Remote, cpus, crc32c, download
 from all_of_us.config import ARMS, REGIONS_DIRECTORY
 from all_of_us.run import (
@@ -200,7 +200,8 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
     name, content = place.name, (place / COMPLETE_FILE).read_bytes()  # before its files are listed: a step made again meanwhile is seen by its record
     entries = [path for path in sorted(place.rglob("*")) if path.relative_to(place).parts[0] != BATCHES]
     sizes = {path.relative_to(place).as_posix(): path.stat().st_size for path in entries if path.is_file() and path != place / COMPLETE_FILE}
-    if name in CARRIED and any(base.read(f"{name}/{COMPLETE_FILE}") == content for base in bases):
+    # What came here without its store's codes is whole where it came from.
+    if (place / AWAY).is_file() or name in CARRIED and any(base.read(f"{name}/{COMPLETE_FILE}") == content for base in bases):
         return
     key = json.loads(content)["key"]
     _refuse_other(remote, name, key)
@@ -235,9 +236,13 @@ def _push_begun(remote: Remote, place: Path, push_units: Callable[[Path, str, Ma
     if f"{place.name}/{KEY_FILE}" not in held:
         _take(remote, place.name, key)
     names = _relative((path for path in place.rglob("*") if path.is_file()), place) if place.name in CARRIED else ()
-    for record, files in _chromosomes(place.name, names).items():
+    finished = _chromosomes(place.name, names)
+    for record, files in finished.items():
         _send(remote, held, place.name, place, files, record, (place / record).read_bytes(), key=key)
     push_units(place, place.name, held)
+    # The batches that a finished chromosome was made of.
+    done = {Path(record).stem for record in finished}
+    remote.delete([name for name in sorted(held) if name.startswith(f"{place.name}/{BATCHES}/") and name.split("/")[2] in done])
 
 
 class PushIncomplete(RuntimeError):
@@ -251,7 +256,7 @@ class PushIncomplete(RuntimeError):
         self.names = [name for name, _error in failures]
 
 
-def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms: Sequence[str] | None = None) -> None:
+def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms: Sequence[str] | None = None, ending: bool = False) -> None:
     """Send the run's durable state that the mirror lacks: the restart units first (a finished model is the newest
     progress), of the fit's those of ``arms`` only where given (a job that fits those arms), then the steps, but those of ``bases``. A
     file the driver moves away during the push (a step set aside, a released unit) ends that directory's push for this time. A
@@ -260,7 +265,10 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
     Only a push that sent everything removes what the restart folders no longer hold (``_left``), found before anything is sent:
     what took its place is then on the mirror. And only after everything else goes an arm's ARM_DONE, with which another arm's job
     takes this one's parts for whole. A push during which something moved leaves it to the next one, and there is a next one: only a
-    driver moves anything, and the job pushes once more after its driver has ended. What a fit under way goes on from is pushed by itself."""
+    driver moves anything, and the job pushes once more after its driver has ended. What a fit under way goes on from is pushed by itself.
+
+    On a machine that is ``ending`` in seconds, a push beside a fit sends what the fit has finished and saved and nothing else: the rest can be made
+    again, and its sending would keep the save that comes meanwhile from going out."""
     failed: list[tuple[str, BaseException]] = []
     moved: list[str] = []
 
@@ -268,10 +276,9 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
         LOGGER.warning("run mirror: %s was not pushed (%s: %s); the push goes on", name, type(error).__name__, error)
         failed.append((name, error))
 
-    def push_units(folder: Path, prefix: str, held: Mapping[str, Object]) -> None:
-        # A finished model first: it is the fit's newest state.
-        found = [place for place in places(folder) if UNDER_WAY not in place.relative_to(folder).parts]
-        send(sorted(found, key=lambda place: (place.name == ARM_DONE, place.parent.name != "models", place)), folder, prefix, held, moved)
+    def push_units(folder: Path, prefix: str, held: Mapping[str, Object], models: Collection[bool] = (True, False)) -> None:
+        found = [place for place in places(folder) if UNDER_WAY not in place.relative_to(folder).parts and (place.parent.name == "models") in models]
+        send(sorted(found, key=lambda place: (place.name == ARM_DONE, place)), folder, prefix, held, moved)
 
     def push_journal(journal: str) -> None:
         """What one fit goes on from. Fits are saved while others' saves are sent, so each is looked up when its turn comes, and what was there before
@@ -310,11 +317,15 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
         return max((journal for journal in journals if name.startswith(f"{journal}/")), key=len, default=None)
 
     left = _left(run_directory, [name for name in mirrored_names if journal_of(name) is None])
+    # The fit's newest state first: its finished models, then what each fit goes on from. The rest can be made again, and can take minutes to send.
     for prefix, folder in folders.items():
-        push_units(folder, prefix, names[prefix])
+        push_units(folder, prefix, names[prefix], models=(True,))
     for journal in sorted(journals):
         push_journal(journal)
-    for step in STEP_NAMES:
+    everything = not ending or not (run_directory / "fit" / KEY_FILE).is_file() or (run_directory / "fit" / COMPLETE_FILE).is_file()
+    for prefix, folder in folders.items() if everything else ():
+        push_units(folder, prefix, names[prefix], models=(False,))
+    for step in STEP_NAMES if everything else ():
         place = run_directory / step
         # A region's link to its run's step is sent by the run's own push.
         if place.is_symlink() or not any((place / file).is_file() for file in (KEY_FILE, COMPLETE_FILE)):
@@ -329,14 +340,14 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
             moved.append(step)
         except Exception as error:  # noqa: BLE001 - one step's failed upload must not stop the others'
             failing(step, error)
-    if left and not failed and not moved:
+    if everything and left and not failed and not moved:
         remote.delete(_left(run_directory, left))
         LOGGER.info("run mirror: removed %d restart files the fit released", len(left))
     regions = run_directory / REGIONS_DIRECTORY
     for region in sorted(regions.iterdir()) if regions.is_dir() else ():
         inside = f"{REGIONS_DIRECTORY}/{region.name}/"
         try:
-            push(region, remote.within(inside), arms=arms)
+            push(region, remote.within(inside), arms=arms, ending=ending)
         except PushIncomplete as incomplete:
             failed.extend((inside + name, error) for name, error in incomplete.failures)
     if failed:
@@ -451,18 +462,26 @@ def fetch_restart(remote: Remote, run_directory: Path, own: str) -> None:
     os.rename(aside, folder)
 
 
-def fetch_units(remote: Remote, place: Path, key: str, arms: Sequence[str]) -> None:
+def fetch_units(remote: Remote, place: Path, key: str, arms: Sequence[str], chromosomes: Sequence[str] | None = None) -> None:
     """Bring to ``place``, a step begun on this disk under ``key``, what the mirror holds finished of it under the same key and this
-    disk lacks: the units of ``arms``, and a store or direct_sv step's chromosomes, each one's record last, so that a chromosome cut
-    off here is made again as after any stop."""
+    disk lacks: its units, of the arms' only those of ``arms``, and a store or direct_sv step's chromosomes, each one's record last, so that a
+    chromosome cut off here is made again as after any stop. Where ``chromosomes`` names some, this run makes only them, and nothing of the others comes."""
     step = place.name
     if key_at(remote, step) != key:
         return
     held = remote.objects(f"{step}/")
-    units = {unit: place / unit.removeprefix(f"{step}/") for unit in _named(held) if unit != step and unit.split("/")[2] in arms}
+    # A unit lies in its arm's folder or in its chromosome's, and a finished chromosome needs its batches no more.
+    left_out = {*ARMS} - {*arms} | {Path(record).stem for record in _chromosomes(step, [name.removeprefix(f"{step}/") for name in held])}
+
+    def wanted(part: str) -> bool:
+        return part not in left_out and (chromosomes is None or part in chromosomes)
+
+    units = {unit: place / unit.removeprefix(f"{step}/") for unit in _named(held) if unit != step and wanted(unit.split("/")[2])}
     _fetch(remote, held, {unit: here for unit, here in units.items() if read_record(here) is None})
-    chromosomes = _chromosomes(step, [name.removeprefix(f"{step}/") for name in held])
-    lacking = {record: files for record, files in chromosomes.items() if not (place / record).is_file()}
+    lacking = {
+        record: files for record, files in _chromosomes(step, [name.removeprefix(f"{step}/") for name in held]).items()
+        if not (place / record).is_file() and (chromosomes is None or Path(record).stem in chromosomes)
+    }
     before = {record: remote.read(f"{step}/{record}") for record in lacking}
     names = [file for files in lacking.values() for file in files]
     came = dict(zip(names, download([(remote, f"{step}/{file}", place / file, held[f"{step}/{file}"]) for file in names])))

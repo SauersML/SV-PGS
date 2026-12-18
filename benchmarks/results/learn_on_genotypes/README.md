@@ -2,8 +2,8 @@
 
 **Answer.** Yes for 10,000 people and 10,000 records, if every round draws all effects anew: the r2 is then .0003 below that of the same learner with all products (standard error .0006). With an eighth of the genome
 a round it isn't as good at this size, .0036 below on average (standard error .0033) and .055 for one trait. With 100,000 people and 100,000 records an eighth a round is enough on the two
-traits we tried: the r2 is within .006 of the true law's after 65 rounds and within .005 after 260, from both starts, in 3.3 GB. The learner now goes on by itself until a
-trait has settled: both did after 130 rounds, within .002 of the true law from both starts.
+traits we tried: the r2 is within .006 of the true law's after 65 rounds and within .005 after 260, from both starts, in 3.3 GB. At commit 35b6215d the learner went on by itself until a trait had settled:
+both did after 130 rounds, within .002 of the true law from both starts. Since commit 0b2b06d5 it stops after 65 rounds and says whether the trait has settled.
 
 **Why.** The learner `benchmarks/averages/learn_law.py` finds the law of the effects from samples of them. It needs the product of every record with every other one, which is 40 GB for 100,000 records and 4 TB for a
 million. `benchmarks/averages/learn_on_genotypes.py` takes the same steps, but its samples come from the package's own chains, which go through the genotypes piece by piece and keep what is left of the trait
@@ -53,6 +53,8 @@ whether it has settled (`sv_pgs/settled.py`): the scores from both starts agree,
 
 ### Rounds that go on until the trait has settled
 
+This is no longer how it works. Commit 0b2b06d5 took it out: over 15 measured traits with 10,000 people and 10,000 records, going on lost .0090 of r2 (standard error .0043).
+
 At commit 35b6215d a trait that hasn't settled after 65 rounds gets as many again, up to 520 in all, and only the new ones count. Its "yes" isn't the one of the table above: since commit 3ca1fd4a a start still moves if its scores do,
 no longer if a number of its law does. The bars, from before the run: settled after at most 260 rounds, r2 within .01 of that with the true law from both starts, at most 150 seconds of learning. All are met, with one draw of each trait.
 
@@ -67,8 +69,9 @@ no longer if a number of its law does. The bars, from before the run: settled af
 - **With another step from law to law it failed.** At commit 810c95fe neither trait settled within 520 rounds, and r2 fell to .16 and .22 for `measured_0` (true law .71) and to .32 and
   .28 for `published_0` (.91). The verdict said "no" every time. That step is withdrawn; the table has the one from before it.
 - **The step has changed once more since,** in commit 591f4350. It isn't measured against these bars.
-- **The seconds aren't a fair measure of the learner.** What comes before the chains took 176 and 223 seconds in this run and 10 to 26 in the others here, and a round took twice as long as at 810c95fe on the same type of
-  processor. We don't know the cause yet.
+- **The seconds aren't a fair measure of the learner.** What comes before the chains took 176 and 223 seconds in this run and 10 to 26 in the others here. The cause was a file that a fit wrote its genotypes into, on a network disk. It
+  came with commit 1b7b3fea and is gone since 6d79247e.
+- **Whether the rounds were slower too isn't settled.** They took .47 seconds each, against .23 at 810c95fe on the same type of processor. But that run had 520 rounds and this one 130, so the slow first one weighs four times as much here.
 
 ### Does the slope fall as far as the law's information says?
 

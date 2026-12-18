@@ -19,7 +19,7 @@ from typing import Any, TypeAlias
 
 import numpy as np
 
-from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS, is_small, reportable_count, suppressed_levels
+from all_of_us.small_counts import MINIMUM_REPORTED_PARTICIPANTS, is_small, reportable_count, suppressed_levels
 
 LOGGER = logging.getLogger(__name__)
 EXPORTABLE_FILE = "_EXPORTABLE.json"
@@ -66,7 +66,7 @@ COMPARISON = Table(
     values=f"{_INTERVAL} z p_value relative_estimate relative_ci_low relative_ci_high inference", notes="certified",
 )
 """The paired difference of two methods on the same people, positive where the ``candidate`` predicts better. A partial r^2's is also given
-over the baseline's, with no ends where the baseline's own may be 0 (``held_out_comparison.relative_gain``). ``certified`` is yes where
+over the baseline's, blank where the baseline's own may be 0 (``held_out_comparison.relative_gain``). ``certified`` is yes where
 every fit of both arms is, and else no (UNCERTIFIED says which). A fit that never tried one of its penalty weights is not: its record
 beside the saved model counts them (``never_tried``)."""
 QUARANTINED = Table("quarantined.tsv", "trait quarantined_fits")
@@ -75,17 +75,29 @@ UNCERTIFIED = Table("uncertified.tsv", "trait uncertified_fits")
 """Each reported trait with a fit that missed certification, with its arms and their fatal codes."""
 PANEL = Table("panel.tsv", "trait", PEOPLE, labels="metric", values="estimate standard_error z p_one_sided p_hommel", notes="weight", cell=("fold", ""))
 """Each trait's pre-registered test on the panel's primary fold, then the panel's weighted z."""
-META_ANALYSIS = Table(
-    "meta_analysis.tsv",
-    f"candidate baseline cell level model traits {_INTERVAL} z p_value heterogeneity_q heterogeneity_p i_squared tau_squared positive_traits",
+ALL_TRAITS = "all traits"
+"""The row of ACROSS_TRAITS, and of HETEROGENEITY, that takes the traits together."""
+ACROSS_TRAITS = Table(
+    "across_traits.tsv",
+    f"candidate baseline cell level trait people fold relative_gain relative_ci_low relative_ci_high {_INTERVAL} z p_value baseline_r2 share_of_sum own_p",
+    notes="counted led_by own_gains",
 )
-"""Each pair's differences in partial r^2 combined over the traits whose single test fold gives them a p-value
-(``held_out_comparison.meta_analysis``), fixed and random effects, under the traits' covariance."""
+"""How much better the ``candidate`` predicts than the ``baseline`` over all traits, then in each of them, on the test ``fold`` alone
+(``WorkspaceConfig.test_fold``). The main number is the first row's ``relative_gain``: the candidate's partial r^2 summed over the traits, over the
+baseline's, less 1, each trait weighted by the precision that its number of people and share of cases give it (``across_traits.Tested``). Its ``people``
+are "main", all but the config's ``left_out_people``; the second row is the same for everybody and not the main number. A trait's row is for the main
+people where there are any. ``counted`` says how many traits of how many a number for all takes and why it leaves the others out: a fit that didn't
+converge (UNCERTIFIED), scores that can't be used (QUARANTINED), an arm that found no genetic signal, where the two arms are compared, or too few
+people. ``estimate`` is the gain in r^2 itself, in a row for all traits the plain mean of the same traits' gains. No r^2 here is the
+``pgs_partial_r2`` of ACCURACY, the plain square: each is less its excess on average, and a yes/no trait's is on the scale of its liability at the share
+of cases among the cell's people (``held_out_comparison.summand``). One without signal is 0 on average, so it is often below 0 and stays so: cut there,
+the excess would come back. ``share_of_sum`` is a trait's part of the main number's weighted sum, below 0 with its r^2, and ``led_by`` names those that
+have more than half of it. ``own_gains`` is the second number: how many of the counted traits, and which, gain by a test of their own, whose one-sided
+p-value ``own_p`` is corrected for the number of traits, so that a trait without a gain is named in at most 5% of studies (``across_traits.OWN_GAIN_ERROR``)."""
 TRAIT_COVARIANCE = Table("trait_covariance.tsv", "candidate baseline cell level trait other_trait covariance")
-"""The covariance of every two traits' differences behind each meta-analysis, so a meta-analysis across
-runs keeps each run's own correlations."""
+"""The covariance of every two traits' gains in ACROSS_TRAITS, for a mean over the traits of several runs."""
 HETEROGENEITY = Table("heterogeneity.tsv", "trait candidate baseline cell levels estimates q degrees p_value")
-"""Whether a pair's difference differs between a grouping's levels, per trait and ``combined``: Cochran's Q under the levels'
+"""Whether a pair's difference differs between a grouping's levels, per trait and for the mean gain of ALL_TRAITS: Cochran's Q under the levels'
 covariance, over the levels whose difference is shown with a p-value."""
 EFFECTS_BY_CLASS = Table(
     "effects_by_class.tsv", "trait arm variant_class length_bin", "variants", "positive_mean negative_mean",
@@ -102,6 +114,12 @@ EFFECTS_BY_TYPE = Table(
 """What each arm's all-rows model says of each type of variant: the package's own report (``sv_pgs.effects_by_type``; docs/formats.md says what each
 quantity is and how far to trust it), over people drawn from the cohort. Numbers of variants among the quantities are estimates, not counts of
 records. For a disease no variance is given, since its share of cases in the population isn't known here."""
+SV_CARRIERS = Table("sv_carriers.tsv", "trait cell level", PEOPLE, labels="metric chosen_variants", values=_INTERVAL)
+"""How much better the arm with structural variants predicts the held-out people who carry (``carriers`` yes) one of those with the largest learned
+effects than the arm without them does, beside those who carry none and everybody (``all_of_us.sv_carriers``). The variants were chosen on the
+people in training alone, ``chosen_variants`` of them, one number for each fold. ``squared_error_reduction`` is over the variance that the
+covariates leave of the trait, so its mean over everybody is about the gain in r^2; ``log_likelihood_gain`` is a disease's, by its frozen
+probabilities. The intervals describe: they are no test, and take the fitted models as they are."""
 LOCUS_VARIANCE = Table(
     "locus_variance.tsv", "trait arm locus kind chromosome start end variant_type variants rare_left_out genetic_variance genome_share window_share"
 )
@@ -109,9 +127,8 @@ LOCUS_VARIANCE = Table(
 under 21 expected carriers are only counted, in ``rare_left_out`` (``locus_variance``)."""
 TABLES = {
     table.name: table for table in (
-        ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, META_ANALYSIS, TRAIT_COVARIANCE, HETEROGENEITY,
-        EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, GENETIC_VARIANCE,
-        LOCUS_VARIANCE,
+        ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY,
+        EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, GENETIC_VARIANCE, SV_CARRIERS, LOCUS_VARIANCE,
     )
 }
 """Every table that may be exported, by file name; one not named here never is."""

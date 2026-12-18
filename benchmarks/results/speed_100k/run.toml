@@ -1,0 +1,16 @@
+# Nobody has run these steps again yet.
+data = "made up"
+cores = 16
+memory_gb = 64
+
+[[step]]  # measured traits
+with = ["msprime==1.4.5"]
+run = """
+python -m benchmarks.speed fit 2k $OUT/work > $OUT/2k.txt
+python -m benchmarks.speed fit 100k $OUT/work --people 30000 --minutes 105 > $OUT/30k.txt
+python -m benchmarks.speed fit 100k $OUT/work --minutes 300 > $OUT/100k.txt
+"""
+
+[[step]]  # eight diseases together that one in ten has
+with = ["msprime==1.4.5"]
+run = "python -m benchmarks.speed fit 100k $OUT/work --people 30000 --traits 8 --cases 0.1 > $OUT/8_diseases.txt"

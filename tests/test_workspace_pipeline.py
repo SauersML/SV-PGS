@@ -21,10 +21,13 @@ from all_of_us.held_out import write_baseline_scores
 from all_of_us.mirror import push
 from all_of_us.output_tables import check_exportable, read_table
 from all_of_us.people import read_cohort
-from all_of_us.phenotypes import disease_named, phenotype_fingerprint, prepare_sample_table, trait_named
+from all_of_us.phenotypes import prepare_sample_table
+from all_of_us.trait_definitions import disease_named, trait_named
+from all_of_us.trait_queries import phenotype_fingerprint
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES, read_config
 from all_of_us.traits import phenotype_inputs, phenotypes_step
+from benchmarks import profile_log
 from benchmarks.bench_real import aou_rivals
 from sv_pgs import artifact, fit_model
 from sv_pgs.config import TraitType
@@ -74,6 +77,29 @@ def test_the_production_bindings_hand_the_fit_step_s_request_to_the_real_fitter(
     assert parameter.kind is inspect.Parameter.POSITIONAL_OR_KEYWORD and parameter.default is inspect.Parameter.empty
     # The request the fit step builds is the fitter's own class, not a copy of its fields.
     assert FitRequest is fit_model.FitRequest is FitRequest
+
+
+def test_a_run_with_the_package_s_own_fit_does_nothing_the_second_time_but_look_at_its_inputs(workspace, capsys) -> None:
+    """The one run here with the real measurement model, fit and scorer. Started again it reuses every step, and a reused step takes no time for
+    anything but its key and what its input files are: at full size, genotypes that are read for nothing cost hours."""
+    from all_of_us.config import workspace_bindings
+
+    synthetic, client = workspace
+    config = WorkspaceConfig.from_mapping(synthetic.raw | {
+        "cross_fit": False, "direct_sv": {"gatksv_calls": synthetic.gatksv_pattern},
+        "panel": {"primary_fold": 0, "weights": {name: 1.0 for name in synthetic.raw["diseases"] + synthetic.raw["traits"]}},
+    })
+    logs = []
+    for _start in range(2):
+        run_pipeline(config, dataclasses.replace(workspace_bindings(), bigquery_client=lambda: client), BUDGET)
+        logs.append(capsys.readouterr().err.splitlines())
+    first, second = (profile_log.parse(log).phases for log in logs)
+    for phases, state in ((first, "computed"), (second, "reused")):
+        assert [(phase.name, phase.extra["state"]) for phase in phases if phase.name.startswith("step_")] == [(f"step_{step}", state) for step in STEP_NAMES]
+    assert sum("] stage2 wiring: group " in line for line in logs[0]) == 4  # two traits, each with and without SVs
+    assert sum(int(phase.extra["models"]) for phase in first if phase.name == "score_batch") == 4
+    looks = {f"{step}_key" for step in STEP_NAMES} | {"bytes_digest", "genotype_file_fingerprint"}
+    assert {phase.name for phase in second if not phase.name.startswith("step_")} <= looks
 
 
 def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
@@ -205,6 +231,10 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     # beta' Sigma beta, Sigma the covariance of the standardized genotypes the all-rows model scores, LD terms included.
     variance = pd.read_csv(run / "effects" / "genetic_variance.tsv", sep="\t")
     assert list(variance.columns) == list(output_tables.GENETIC_VARIANCE.columns)
+    # What the carriers of the largest structural effects gain is read on the same held-out people as the accuracy.
+    carriers = read_table(run / "effects" / "sv_carriers.tsv")
+    counted = {row["trait"]: row["n"] for row in read_table(run / "report" / "accuracy.tsv") if row["cell"] == "all" and row["metric"] == "pgs_partial_r2"}
+    assert {row["trait"]: row["n"] for row in carriers if row["cell"] == "all"} == counted and set(counted) == set(traits)
     with DosageStore.open(run / "store" / "store") as store:
         for trait_index, trait in enumerate(traits):
             observed = np.isfinite(cohort["targets"][:, trait_index])
@@ -602,7 +632,7 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
     shown = [row for row in accuracy if row["cell"] == "all" and row["metric"] == "pgs_partial_r2" and row["value"]]
     assert shown and all({row["method"] for row in shown if row["trait"] == trait} == methods for trait in {row["trait"] for row in shown})
     assert summaries["report"]["files"] == [
-        "accuracy.tsv", "comparison.tsv", "quarantined.tsv", "uncertified.tsv", "meta_analysis.tsv", "trait_covariance.tsv", "heterogeneity.tsv",
+        "accuracy.tsv", "comparison.tsv", "quarantined.tsv", "uncertified.tsv", "across_traits.tsv", "trait_covariance.tsv", "heterogeneity.tsv",
     ]
     for name in summaries["report"]["files"]:
         check_exportable(run / "report" / name)
@@ -796,7 +826,7 @@ def test_two_arms_fitted_apart_reach_the_report_with_a_flagged_one_and_a_reorder
     assert bool(failed) == (flagged == "quarantined")
     cohort = read_cohort(Run(config, resumed, BUDGET, {}))
     run = Run(config, resumed, BUDGET, {})
-    with DosageStore.open(final_store(run)) as store:
+    with final_store(run) as store:
         signed = store.read_codes(0, store.n_variants, cohort.store_columns).astype(np.float64) - 127.0
     with np.load(config.run_directory / "score" / "predictions.npz") as scores:
         for arm_index, arm in enumerate(ARMS):

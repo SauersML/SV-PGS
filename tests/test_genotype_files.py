@@ -1,6 +1,7 @@
-"""``sv-pgs import``: the same genotypes give the same store from every kind of file, and new people get the records of the store that a model was fitted on."""
+"""``sv-pgs import``: the same genotypes give the same store from every kind of file."""
 from __future__ import annotations
 
+import json
 import struct
 import zlib
 from pathlib import Path
@@ -9,10 +10,10 @@ import numpy as np
 import pytest
 
 from sv_pgs import genotype_files
-from sv_pgs.artifact import sites_digest
 from sv_pgs.config import InputError, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore
-from sv_pgs.genotype_files import SITES_FILE, import_genotypes
+from sv_pgs.finished import IDENTITY_FILE
+from sv_pgs.genotype_files import import_genotypes
 
 PEOPLE = [f"P{person}" for person in range(37)]
 SITES = [("chr1", 100, "a", "A", "G"), ("chr1", 100, "b", "A", "T"), ("chr1", 900, "sv", "N", "<DEL>"), ("chr2", 50, "c", "CT", "C"), ("chr22", 7, "d", "G", "C")]
@@ -68,8 +69,8 @@ def _bgen(path: Path, sites: list, values: np.ndarray, people: list[str]) -> Pat
     return path
 
 
-def _import(files: list[Path], store: Path, svs: Path | None = None, like: Path | None = None, threads: int = 1) -> tuple[np.ndarray, DosageStore]:
-    import_genotypes(files, store, svs, like, threads, 1 << 30)
+def _import(files: list[Path], store: Path, svs: Path | None = None, threads: int = 1) -> tuple[np.ndarray, DosageStore]:
+    import_genotypes(files, store, svs, threads, 1 << 30)
     opened = DosageStore.open(store)
     return np.array(opened.read_codes(0, opened.n_variants)), opened
 
@@ -95,27 +96,13 @@ def test_several_files_are_put_together_by_variant_for_the_people_they_share(tmp
     first = _vcf(tmp_path / "small.vcf", SITES[:2] + SITES[3:], values[[0, 1, 3, 4]], PEOPLE)
     second = _plink(tmp_path / "svs.bed", SITES[2:3], values[2:3, ::-1][:, :30], other)
     alone, _store = _import([_vcf(tmp_path / "all.vcf", SITES, values, PEOPLE)], tmp_path / "alone")
-    found, store = _import([first, second], tmp_path / "both", threads=2)
+    (tmp_path / "svs.tsv").write_text(f"id\ttype\tlength\nsv\tDEL\t{LENGTH}\n")
+    found, store = _import([first, second], tmp_path / "both", tmp_path / "svs.tsv", threads=2)
     assert store.half_samples()[0].names == tuple(PEOPLE[7:]) and store.variant_table.position.tolist() == [100, 100, 900, 50, 7]
     whole = [0, 2, 4]  # in the others somebody's call is missing, and the mean is of other people
     np.testing.assert_array_equal(found[whole], alone[whole][:, 7:])
     with pytest.raises(InputError, match="nobody is in all of the files"):
-        import_genotypes([first, _plink(tmp_path / "strangers.bed", SITES[2:3], values[2:3], [f"Q{person}" for person in range(37)])], tmp_path / "none", None, None, 1, 1 << 30)
-
-
-def test_new_people_get_the_records_of_the_store_that_was_fitted(tmp_path: Path) -> None:
-    """The new file has the records in another order, one with REF and ALT the other way round, one of its own, and lacks one."""
-    values = _genotypes()
-    trained, own = _import([_vcf(tmp_path / "all.vcf", SITES, values, PEOPLE)], tmp_path / "store")
-    new = np.random.default_rng(4).binomial(2, 0.5, (5, 6)).astype(float)
-    sites = [SITES[4], ("chr1", 100, "x", "G", "A"), ("chr1", 555, "y", "A", "C"), SITES[1], SITES[2]]
-    found, store = _import([_vcf(tmp_path / "new.vcf", sites, new, [f"N{person}" for person in range(6)])], tmp_path / "new", like=tmp_path / "store")
-    expected = np.stack([2 - new[1], new[3], new[4], np.full(6, trained[3].mean() / CODES_PER_DOSAGE), new[0]]) * CODES_PER_DOSAGE
-    np.testing.assert_array_equal(found, np.rint(expected))
-    assert sites_digest(tmp_path / "new") == sites_digest(tmp_path / "store")
-    assert (tmp_path / "new" / SITES_FILE).read_bytes() == (tmp_path / "store" / SITES_FILE).read_bytes()
-    with pytest.raises(InputError, match="same genome build"):
-        _import([_vcf(tmp_path / "far.vcf", [("chr3", 1, "z", "A", "C")], new[:1], [f"N{person}" for person in range(6)])], tmp_path / "far", like=tmp_path / "store")
+        import_genotypes([first, _plink(tmp_path / "strangers.bed", SITES[2:3], values[2:3], [f"Q{person}" for person in range(37)])], tmp_path / "none", None, 1, 1 << 30)
 
 
 def test_a_stopped_import_goes_on_and_ends_with_the_same_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -139,3 +126,50 @@ def test_a_stopped_import_goes_on_and_ends_with_the_same_bytes(tmp_path: Path, m
     assert len(pieces) == 4  # one before the stop, the stop, and the two others
     files = {path.relative_to(tmp_path / "at_once") for path in (tmp_path / "at_once").rglob("*") if path.is_file()}
     assert files and all((tmp_path / "at_once" / path).read_bytes() == (tmp_path / "stopped" / path).read_bytes() for path in files)
+
+
+def _of_build(path: Path, *contigs: str) -> Path:
+    """A VCF with one record on the first of these ``contigs``, each a name or name,length=N, and with all of them in its header."""
+    path.parent.mkdir(exist_ok=True)
+    people = [f"P{person}" for person in range(5)]
+    path.write_text(
+        "##fileformat=VCFv4.2\n" + "".join(f"##contig=<ID={contig}>\n" for contig in contigs) + "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"\">\n"
+        + "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *people]) + "\n"
+        + "\t".join([contigs[0].partition(",")[0], "1000", ".", "A", "C", ".", ".", ".", "GT", *["0/1", "0/0", "0/1", "1/1", "0/0"]]) + "\n"
+    )
+    return path
+
+
+def test_any_chromosome_s_length_tells_the_build(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    def said(name: str, *files: Path) -> tuple[set[str], bool]:
+        """The build in the store, and whether the import told how to state it."""
+        import_genotypes(files, tmp_path / name, None, 1, 1 << 30)
+        return {chromosome["genome_build"] for chromosome in json.loads((tmp_path / name / IDENTITY_FILE).read_text()).values()}, "--build GRCh38" in capsys.readouterr().err
+
+    newer, older = _of_build(tmp_path / "newer/chr21.vcf", "chr21,length=46709983"), _of_build(tmp_path / "older/chr21.vcf", "21,length=48129895")
+    silent = _of_build(tmp_path / "silent/chr22.vcf", "chr22")
+    assert said("of_newer", newer) == ({"GRCh38"}, False) and said("of_older", older) == ({"GRCh37"}, False)
+    assert said("of_silent", silent) == ({"not stated"}, True)
+    # One file that says it speaks for those that don't, and a header of two builds says nothing.
+    assert said("of_two", newer, silent) == ({"GRCh38"}, False)
+    assert said("of_mixed", _of_build(tmp_path / "mixed.vcf", "chr21,length=46709983", "22,length=51304566")) == ({"not stated"}, True)
+
+    with pytest.raises(InputError, match=r"newer/chr21.vcf says GRCh38, .*older/chr21.vcf says GRCh37"):
+        import_genotypes([newer, older], tmp_path / "both", None, 1, 1 << 30)
+    assert not (tmp_path / "both").exists()
+
+
+def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path) -> None:
+    people = [f"P{person}" for person in range(5)]
+    values = np.random.default_rng(4).integers(0, 3, (len(SITES[:2]), len(people))).astype(float)
+    plink = _plink(tmp_path / "some.bed", SITES[:2], values, people)
+
+    def said(name: str, build: str | None) -> set[str]:
+        import_genotypes([plink], tmp_path / name, None, 1, 1 << 30, build)
+        return {chromosome["genome_build"] for chromosome in json.loads((tmp_path / name / IDENTITY_FILE).read_text()).values()}
+
+    assert said("silent", None) == {"not stated"}
+    assert said("told", "GRCh38") == {"GRCh38"}
+    vcf = _of_build(tmp_path / "other.vcf", "chr1,length=249250621")
+    with pytest.raises(InputError, match="other.vcf says GRCh37, --build says GRCh38"):
+        import_genotypes([vcf], tmp_path / "both", None, 1, 1 << 30, "GRCh38")

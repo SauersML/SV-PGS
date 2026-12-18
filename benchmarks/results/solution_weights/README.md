@@ -1,7 +1,7 @@
 # Should a fit weigh its solutions by more than their bound?
 
 <!-- version -->
-*Made with 66a5776c (2026-12-17). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 77d4d209 (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 *The third round's rule and forecast were written before any of its fits.*

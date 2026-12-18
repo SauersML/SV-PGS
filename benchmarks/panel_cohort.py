@@ -39,6 +39,7 @@ from benchmarks.contest import SV_NAMES
 from benchmarks.panel_people import CLASSES, SVS
 from benchmarks.prior_study.cohort import EFFECTIVE_POPULATION_SIZE, GROUPS, SUPERPOPS, draw_people
 from benchmarks.prior_study.traits import study_table
+from benchmarks.run_commit import made_up_alleles, overlap_group_first
 
 HERITABILITY = 0.1
 """Of the measured trait and of each disease's liability unless others are asked for, for about an eighth of the genome."""
@@ -257,7 +258,6 @@ def store_table(records: dict[str, np.ndarray], sums: np.ndarray, squares: np.nd
     from sv_pgs.config import VariantClass
     from sv_pgs.copy_number import allele_count_decode
     from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable
-    from sv_pgs.store_converter import overlap_group_first
 
     kinds = {
         "snv": VariantClass.SNV, "deletion": VariantClass.DELETION, "insertion": VariantClass.INSERTION, "str_vntr_repeat": VariantClass.STR_VNTR_REPEAT,
@@ -379,7 +379,8 @@ def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, d
                 yield here.codes(block)
             say(f"written: chromosome {here.number}")
 
-    write_dosage_store(out / "store", people, store_table(records, sums, squares), again(), codec="zstd")
+    variants = store_table(records, sums, squares)
+    write_dosage_store(out / "store", people, variants, made_up_alleles(variants), again(), genome_build="made-up", codec="zstd")
     say("store written, and its sums are those of the first making")
     return summary
 
@@ -432,7 +433,8 @@ def extend(parts: list[Path], out: Path, around: Path, wanted: int) -> None:
                 yield here.codes(block)
             del here  # before the next one is made: each takes gigabytes
 
-    write_dosage_store(out / "store", people, store_table(records, sums, squares), again(), codec="zstd")
+    variants = store_table(records, sums, squares)
+    write_dosage_store(out / "store", people, variants, made_up_alleles(variants), again(), genome_build="made-up", codec="zstd")
     say(f"made: {wanted:,} records, {old.size:,} of them with the first cohort's dosages")
 
 

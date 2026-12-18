@@ -30,7 +30,7 @@ from all_of_us.config import WorkspaceConfig
 from all_of_us.mirror import push
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
-from sv_pgs.finished import RECORD
+from sv_pgs.finished import AWAY, RECORD, away
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import BUDGET, _Recorder, _bindings, make_workspace
 
@@ -86,7 +86,7 @@ STOPS = [
     ("store", "_convert_chromosome", 1, True),
     ("phenotypes", "prepare_sample_table", 1, True),
     ("cohort", "development_calibration", 0, False),
-    ("measurement", "bindings.group_measurement_model", 1, False),
+    ("measurement", "_group_code_moments", 1, True),
     ("direct_sv", "_direct_chromosome", 1, True),
     ("fit", "bindings.fit", 1, True),
     ("score", "bindings.predict", 1, True),
@@ -182,7 +182,11 @@ def test_a_step_stopped_part_way_and_started_again_makes_an_uninterrupted_run_s_
     # On a new disk, the steps before it are there only where it read them.
     through_step = [name for name in STEP_NAMES[: STEP_NAMES.index(step) + 1] if (run / name).exists()]
     assert step in through_step and (mirrored or len(through_step) == STEP_NAMES.index(step) + 1)
-    _assert_same(_outputs(run, through_step), {name: value for name, value in whole.outputs.items() if name.split("/")[0] in through_step})
+    # Of a store that the step reads by chromosome, codes that nobody has asked for yet can still be on the mirror.
+    coming = {f"{name}/{file}" for name in through_step for file in away(run / name) if not (run / name / file).exists()}
+    assert not coming or mirrored and step in ("measurement", "direct_sv")
+    found = {name: value for name, value in _outputs(run, through_step).items() if not name.endswith(AWAY)}
+    _assert_same(found, {name: value for name, value in whole.outputs.items() if name.split("/")[0] in through_step and name not in coming})
 
 
 @pytest.mark.parametrize("step,where,payload", [("score", "bindings.predict", "predictions.npz"), ("effects", "variant_effects", "*.tsv.gz")])

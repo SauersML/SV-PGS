@@ -56,7 +56,7 @@ from all_of_us.held_out_comparison import partial_r2s, residualized, weighted_su
 from all_of_us.mirror import mirrors
 from all_of_us.output_tables import cases_text, values_shown
 from all_of_us.people import read_cohort
-from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS
+from all_of_us.small_counts import MINIMUM_REPORTED_PARTICIPANTS
 from all_of_us.run import Run, STEP_NAMES, read_config
 from benchmarks import methods
 from sv_pgs.compute_budget import detect_compute_budget
@@ -384,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
             write_baselines(BASELINES[method] + suffix, regions, cohort, from_scores(args.out / f"{method}{suffix}_held_out.npz", cohort, regions))
         return 0
     measurement = run.bindings.load_measurement_model(final_measurement_model(run))
-    with DosageStore.open(final_store(run)) as store:
+    with final_store(run) as store:
         table = store.variant_table
         for arm in args.arms:
             suffix = "" if arm == "snv_indel" else f"_{arm}"

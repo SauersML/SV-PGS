@@ -89,6 +89,30 @@ def test_a_change_to_what_a_step_makes_of_one_key_moves_only_the_runs_that_set_i
     assert after[1] == before[1] and after[0][step] != before[0][step] and after[0][untouched] == before[0][untouched]
 
 
+def test_a_list_of_people_to_leave_out_moves_the_report_s_key_and_the_export_s_alone(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    """It can come after everything else is finished: named, written and changed, it moves no key of a step that the report reads."""
+    path, config = tmp_path / "people.txt", _config(monkeypatch, "diseases and traits", left_out_people=str(tmp_path / "people.txt"))
+    seen = [_keys(_config(monkeypatch, "diseases and traits")), _keys(config)]
+    for text in ("1000001\n", "1000001\n1000002\n"):
+        path.write_text(text)
+        seen.append(_keys(config))
+    assert {name for name in STEP_NAMES if len({keys[name] for keys in seen}) > 1} == {"report", "export"}
+    assert len({keys["report"] for keys in seen}) == len(seen)
+
+
+def test_a_list_added_to_a_finished_run_makes_the_report_again_and_no_other_result(fitting, tmp_path: Path) -> None:  # noqa: F811
+    synthetic, client = fitting
+    recorder, results = _Recorder(), []
+    path = tmp_path / "people.txt"
+    path.write_text("1000001\n")
+    for changes in ({}, {"left_out_people": str(path)}):
+        config = WorkspaceConfig.from_mapping({**synthetic.raw, **changes})
+        run_pipeline(config, _bindings(recorder, client), BUDGET)
+        results.append({name: (config.run_directory / name / COMPLETE_FILE).read_bytes() for name in STEP_NAMES})
+        results[-1]["fits"] = len(recorder.fit_calls)
+    assert {name for name in results[0] if results[0][name] != results[1][name]} == _set_aside(config) == {"report", "export"} and results[0]["fits"] > 0
+
+
 def test_a_raised_version_makes_the_step_and_those_that_read_it_again(fitting, monkeypatch: pytest.MonkeyPatch) -> None:  # noqa: F811
     """On a finished run: the steps before the raised one stand untouched; it and the steps that read it are made again,
     their earlier outputs set aside, and the next run finds them finished. A store is never converted over a finished

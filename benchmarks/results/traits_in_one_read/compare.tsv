@@ -1,0 +1,16 @@
+first	second	measure	per
+joined, at most 256 chains	apart	seconds_a_fit	
+joined, at most 256 chains	apart	learning_a_fit	
+joined, at most 256 chains	apart	sampling_a_fit	
+joined, at most 64 chains	apart	seconds_a_fit	
+joined, at most 64 chains	apart	learning_a_fit	
+joined, at most 64 chains	apart	sampling_a_fit	
+joined, all chains	apart	seconds_a_fit	
+joined, all chains	apart	learning_a_fit	
+joined, all chains	apart	sampling_a_fit	
+apart, nothing shared but the genotypes	apart	seconds_a_fit	
+apart, nothing shared but the genotypes	apart	learning_a_fit	
+apart, nothing shared but the genotypes	apart	sampling_a_fit	
+apart, reverse order	apart	seconds_a_fit	
+apart, reverse order	apart	learning_a_fit	
+apart, reverse order	apart	sampling_a_fit	

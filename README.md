@@ -1,125 +1,79 @@
 # SV-PGS
 
-A polygenic score predicts a trait from a person's genome. SV-PGS learns one from people whose genotypes and trait are
-known, and it puts all kinds of variants into one Bayesian model: SNVs, short indels, structural variants, tandem repeats and
-copy numbers. From the data it learns how large the effects of each kind tend to be, and how they depend on a variant's
-length, its frequency and any other column you give it.
+A polygenic score predicts a trait from a person's genome. SV-PGS learns one from people whose genotypes and trait are known. It puts all kinds of variants into one Bayesian
+model, SNVs and short indels as well as structural variants and copy numbers, and learns from the data how large the effects of each kind tend to be.
 
-- It fits quantitative and yes/no traits, and adjusts for covariates.
-- One run can fit several traits, or the folds of one.
-- No variant is dropped for being rare unless you ask for a floor.
+**Worth it** if you have structural variants for the same people, called or imputed, and thousands of people. In simulations an SV adds its full effect to a score once the number of
+people times the share of the trait's variance that it explains is about 30: with 100,000 people, an SV that explains 0.03% ([when SVs help](docs/when_svs_help.md)).
 
-In simulations a structural variant raises the accuracy once it is strong enough to be found:
-[when they help, and by how much](docs/when_svs_help.md). How SV-PGS compares with other methods, also where it loses, is in the
-[benchmarks](benchmarks/README.md#results).
+**Not worth it** if your SVs act no more often and no more strongly than other variants: then not even the best possible score gains from them. For traits in which very many variants have a small effect,
+LDpred2 explained 0.014 more of the variance in our [comparison](benchmarks/results/yardstick/README.md), which was made with an earlier version.
+
+**Not finished:** yes/no traits with few cases, where ridge regression finds more today, and every statement of how sure a score or an effect is. Both are being repaired. How long a fit of 100,000 people
+with millions of variants takes hasn't been measured yet.
 
 ## Install
 
-You need Linux and Python 3.12 or later. The package reads the machine's memory and processors from `/proc`, so it does not run
-on macOS or Windows.
+On Linux with Python 3.12 or later. For an NVIDIA card, put `sv-pgs[gpu] @ ` before the address.
 
 ```bash
-git clone https://github.com/SauersML/SV-PGS
-cd SV-PGS
-uv sync                # on the processors
-uv sync --extra gpu    # or with an NVIDIA graphics card
+python3 -m venv sv && source sv/bin/activate
+pip install "git+https://github.com/SauersML/SV-PGS"
 ```
-
-A graphics card needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. There is nothing to choose:
-the same commands use every card they find. A fit's first lines say which part runs on the cards and which on the processors, and
-how much memory both need and have. Part of every fit runs on the processors, also with a card. For now that is all of it for a
-measured trait: only yes/no traits use the cards. With several cards, each holds a part of the genotypes, and the traits are
-fitted one after the other.
-
-To use only some of the cards, name them, as in `CUDA_VISIBLE_DEVICES=0`; with nothing after the `=`, the work runs on the
-processors. If a card can't be used, the log says why and what the work runs on instead; if you named it, the command ends. Whether
-a card makes a whole fit faster or cheaper has not been measured yet.
 
 ## Try it
 
-This simulates 2,000 people with 500 variants, learns a score from four fifths of them and predicts the rest:
+The first line writes made-up data: 2,000 people whose height is known, and 200 new ones. The others learn a score from the first and give it to the new ones:
 
 ```bash
-uv run python examples/simulate.py                         # writes store, cohort.npz and people.npz
-uv run sv-pgs memory store cohort.npz                      # what the next line runs on, and its memory
-uv run sv-pgs fit   store cohort.npz model
-uv run sv-pgs score model store people.npz scores.npz
+sv-pgs example demo
+sv-pgs import demo/genotypes.vcf.gz demo/store
+sv-pgs fit demo/store demo/people.tsv demo/result --traits height --covariates age,sex
+sv-pgs import demo/new_genotypes.vcf.gz demo/new_store
+sv-pgs score demo/result demo/new_store demo/new_people.tsv demo/new_scores.tsv
 ```
 
-How good is the prediction? This prints the share of the trait's variance that it explains in the people it has not seen:
+On four processors that took about three minutes, nearly all of it because a machine compiles the fit's loops the first time. The same `fit` once more took five seconds. `fit` ends with what it found:
 
-```bash
-uv run python -c '
-import numpy as np
-cohort, scores = np.load("cohort.npz"), np.load("scores.npz")
-trait = cohort["targets"][scores["sample_indices"], 0]
-print(np.corrcoef(trait, scores["linear_predictor"][:, 0])[0, 1] ** 2)'
+```
+height, in 405 people held out from a first model, which learned from 1,595 others: share of the variance explained
+  age, sex alone: 0.464 (95% range 0.391 to 0.533)
+  with the genetic score: 0.663 (95% range 0.606 to 0.714)
+Of what age, sex leave, the genetic score explains: 0.364 (95% range 0.289 to 0.438)
+The final model learned from everybody. It should be a little better than that, but nobody is left to measure it.
+
+height, share of the genetic variance by type of variant (experimental, an estimate without a range):
+  deletion: 29.7% from 57 variants, 9.5% of all
+  snv: 70.3% from 543 variants, 90.5% of all
 ```
 
-On four processor cores all of it took two minutes, nearly all for the fit, and printed 0.47. In this simulation genotypes and
-age can explain 0.52 at most; the rest is chance.
+In these data the truth is known: genes make half of what age and sex leave of height, so no score could explain more than 0.5, and the deletions make 40% of that half. The
+fit found 29.7%: [such shares usually come out too small](docs/files.md#variant_typestsv-what-each-type-of-variant-contributes). If a fit did not settle, it says so, and [this is what it means](docs/files.md#when-a-fit-did-not-settle).
 
-`fit` and `score` never overwrite their output. From Python, `sv_pgs.artifact.load_model` and `predict` do what `score` does.
+**What it means.** `fit` learns twice. A first model learns without one in five people and then predicts their height: the first lines say how well, and that is how good the score is for people like
+yours. The model itself then learns from everybody. **In a study on these same people** use `held_out_scores.tsv`, the first model's scores for the people it didn't see: the final model has seen
+everybody, so its scores for them look too good.
 
-Before you use your own data, read [what the files hold](docs/formats.md). Three things matter most:
+For people of other ancestries a score can be much worse: in simulations one from 10,000 Europeans explained 0.290 of a trait in admixed Africans, and one from as many people of five groups 0.565
+([what drives accuracy](docs/what_drives_accuracy.md)).
 
-- Imputed genotypes must be posterior mean dosages, with a `quality` column that says how well each record is imputed.
-- Relatives of the test people must be left out of training. The fit does not look for them.
-- Where `converged` is false, the fit did not settle, and the warning says why. A measured trait is learned from two starts far from
-  each other: they gave different scores, or what they learned still moved. For a yes/no trait the search for its prior stopped early.
-  The scores can then be far from the best ones. Before you use them, compare them with the trait in people who weren't in the fit.
+`demo/result` holds these numbers and the models, and `demo/new_scores.tsv` has a line for each new person. The tables open in any spreadsheet. [Every column is explained here](docs/files.md).
 
-## Where things are
+## Your own files
 
-| | |
-|---|---|
-| [`docs/model.md`](docs/model.md) | the model and the equations the code solves |
-| [`docs/formats.md`](docs/formats.md) | input and output files |
-| [`docs/when_svs_help.md`](docs/when_svs_help.md) | when structural variants improve a score, and by how much |
-| [`docs/what_drives_accuracy.md`](docs/what_drives_accuracy.md) | when a score is good, and what costs accuracy |
-| `sv_pgs/` | the library |
-| `all_of_us/` | the biobank pipeline: a module per step, and those that make its phenotypes, choose its people and compare its scores; the library imports nothing of it |
-| [`launcher/workspace/`](launcher/workspace/README.md) | that pipeline as Google Batch jobs, under one cost limit |
-| [`benchmarks/`](benchmarks/README.md) | comparisons with other methods, timings, and the analysis plans written in advance |
-| [ASHG 2026 poster](https://github.com/SauersML/SV-PGS/tree/poster-ashg2026/docs/poster/ashg2026) | its scripts and figures, at a tag |
+- **Genotypes:** VCF, BCF, PLINK 1 (`.bed`) or BGEN; several files at once if you have one for each chromosome. Imputed genotypes must be dosages, not best guesses.
+- **SVs** in a VCF are recognised by themselves. For PLINK and BGEN, `--svs` takes a table with the columns `id`, `type` and `length`, and `--build GRCh38` says that the positions are of that genome build, for which a fit knows what each variant does to genes.
+- **People:** a table with a column `id`, the traits and the covariates, and `NA` where a value isn't known. A yes/no trait is 1 or 0. Always give age, sex and the first principal components of the genotypes (`plink2 --pca` makes them) as covariates.
+- **Relatives:** give them the same value in a column `family`, so that they are held out together. Otherwise the score looks better than it is.
+- **New people:** a store and a table of their own, as in the example, with the covariates written as in the fit's table. `score` finds the variants by position and alleles, and says how much of the score
+  their files carry at least.
+- **To pass a model on:** the full one holds rare variants, so first make a version without them, `sv-pgs share demo/result demo/store demo/people.tsv demo/shared --carriers N`. It keeps the variants that at least `N` of the people in
+  the fit carry, and says what the others cost. The rules of your data say how large `N` must be: where counts up to 20 may not be shown, it is 21.
 
-A fit goes through the library in this order:
+`sv-pgs fit ... --check` says who would be used and how much memory it needs, and stops. A run that was stopped goes on when you give the same command again. [More on running it](docs/running.md).
 
-| Step | Modules |
-|---|---|
-| Check the request, open the genotypes | `fit_model`, `dosage_store` |
-| Read every genotype twice for each variant's mean, spread, copies and product with the traits | `store_block_source` |
-| Lay out each trait's fit, and what its prior can depend on | `stage2_wiring`, `annotation_design` |
-| A measured trait: sample its effects and learn the law they follow | `learned_fit`, `trait_data`, `law_learning`, `posterior_chains` |
-| A yes/no trait: learn its prior and solve for the effects under it | `scale_mixture`, `prior_search`, `full_data_fit`, `mean_field`, `dual_solve`, `binary_likelihood` |
-| Save the model, score people | `artifact`, `fast_scoring` |
+## More
 
-`compute_budget` and `memory_broker` decide what of the machine a fit may use.
-
-## The biobank pipeline
-
-`all-of-us workspace-run --config run_config.json` goes from VCF or BCF batches of imputed or called genotypes to held-out accuracy. It was
-written for the All of Us Researcher Workbench and expects that programme's phenotype tables, ancestry predictions
-and sample crosswalk. It converts the genotypes to a store, builds phenotypes and family-aware folds, can add people with
-long-read calls and directly called structural variants, fits every trait with and without structural variants, and
-compares the two on held-out people. A rerun goes on after the last finished step. With `--through direct_sv` it stops before
-the first fit, and the same command without it goes on from there. Within the fit a rerun keeps the linkage
-disequilibrium and every finished group of traits; the traits that were being fitted start again.
-
-- The steps, in order: `_STEPS` in [`all_of_us/pipeline.py`](all_of_us/pipeline.py), and a module of [`all_of_us/`](all_of_us) for each.
-- Its input files, the public files it needs, and every key of the config: [`docs/biobank.md`](docs/biobank.md)
-- A config to start from: [`launcher/workspace/run_config.template.json`](launcher/workspace/run_config.template.json)
-- The other commands: `uv run sv-pgs --help` and `uv run all-of-us --help`
-
-## Tests
-
-```bash
-uv run pytest -m "not slow"
-```
-
-CI runs these on the processors for every push to `main` and every pull request. Tests that need a graphics card are skipped
-where there is none. On a machine with one, `uv run pytest -m cuda` runs all of them, and fails if the card can't be used.
-
-## License
+[The model](docs/model.md) · [what drives accuracy](docs/what_drives_accuracy.md) · [comparisons and timings](benchmarks/README.md) · [the All of Us pipeline](docs/biobank.md) · [working on the code](docs/developing.md)
 
 AGPL-3.0-or-later

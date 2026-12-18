@@ -1,0 +1,10 @@
+# Nobody has run these steps again yet.
+data = "made up"
+cores = 16
+memory_gb = 16
+
+[[step]]  # measured traits
+run = "python benchmarks/correctness.py fits $OUT --methods exact=HEAD true_prior=HEAD package=HEAD --settings none_ld_1_causal_h0.05 none_ld_1_causal_h0.2 none_ld_0.05_causal_h0.05 none_ld_0.05_causal_h0.2 strong_ld_1_causal_h0.05 strong_ld_1_causal_h0.2 strong_ld_0.05_causal_h0.05 strong_ld_0.05_causal_h0.2 --at-once 8"
+
+[[step]]  # yes/no traits
+run = "python benchmarks/correctness.py fits $OUT --methods true_prior=HEAD package=HEAD --settings strong_ld_1_causal_h0.2_cases_0.3 strong_ld_1_causal_h0.2_cases_0.05 strong_ld_0.05_causal_h0.2_cases_0.3 strong_ld_0.05_causal_h0.2_cases_0.05 --at-once 8"

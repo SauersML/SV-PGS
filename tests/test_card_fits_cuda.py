@@ -21,9 +21,8 @@ from sv_pgs.side_by_side import side_by_side
 from sv_pgs.stage2_wiring import stage2_source
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.trait_data import Trait, moment_starts, moments_on_log_odds
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, detected_cards
 from tests.stores import SAMPLES, TRAINING, WORKSPACE_BYTES, trait_store, training_statistics
-from tests.test_sweep_models_cuda import _cuda_budget
 
 pytestmark = pytest.mark.cuda
 
@@ -68,7 +67,7 @@ class Made:
         ]
         self.on = {
             "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, self.statistics, cpu_budget(), WORKSPACE_BYTES)),
-            "cards": stage2_source(codes, self.statistics, _cuda_budget(cards), WORKSPACE_BYTES),
+            "cards": stage2_source(codes, self.statistics, detected_cards(cards), WORKSPACE_BYTES),
         }
         *frequencies, other = np.random.default_rng(4).choice([-0.5, 0.5], (4, self.count))
         self.columns, self.base = [effect_law.OwnColumns(own, other[:, None]) for own in frequencies], np.zeros(self.count)
@@ -86,7 +85,7 @@ class Made:
 
     def learnt(self, trait: int, source: Any) -> dict[str, np.ndarray]:
         """The trait's fit as ``learned_fit`` has it, in few rounds; a yes/no trait's effects are averaged where they were learned."""
-        learned = law_learning.learn(self.trait(trait, source), self.columns[trait], self.base, seed=3, rounds=12, share=2, again=0)
+        learned = law_learning.learn(self.trait(trait, source), self.columns[trait], self.base, seed=3, rounds=12, share=2)
         found = {"numbers": np.stack([own["numbers"] for own in learned.laws]), "means": learned.means}
         if self.labels[trait] is None:
             return found | self._sampled(learned.chains)
@@ -119,7 +118,7 @@ def _same(one: dict[str, np.ndarray], other: dict[str, np.ndarray]) -> None:
 def test_a_trait_is_beside_others_the_trait_it_is_alone_and_they_are_read_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int, yes_no: bool) -> None:
     reads, once = [], CardSampler.read
     monkeypatch.setattr(CardSampler, "read", lambda sampler, *asked, **more: (reads.append(sampler), once(sampler, *asked, **more))[1])
-    with memory_scope(_cuda_budget(cards)):
+    with memory_scope(detected_cards(cards)):
         made = Made(tmp_path / "store", cards, yes_no)
         together = made.beside(range(3), made.learnt)
         count = len(reads)
@@ -132,7 +131,7 @@ def test_a_trait_is_beside_others_the_trait_it_is_alone_and_they_are_read_togeth
 def test_the_posterior_under_a_given_law_is_the_processors_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int) -> None:
     """By root mean square, no further from it than twice what lies between the processors' own and that with other random numbers."""
     monkeypatch.setattr(posterior_chains, "READS", 128)
-    with memory_scope(_cuda_budget(cards)):
+    with memory_scope(detected_cards(cards)):
         made = Made(tmp_path / "store", cards)
         host, card = (made.beside(range(3), made.given, on) for on in ("host", "cards"))
         again = made.beside(range(3), partial(made.given, seed=4), "host")
@@ -149,7 +148,7 @@ def test_the_posterior_under_a_given_law_is_the_processors_own(tmp_path: Path, m
 @pytest.mark.parametrize(("trait", "yes_no"), [(0, False), (2, False), (0, True)])
 def test_the_slopes_on_a_card_are_the_processors_own(tmp_path: Path, trait: int, yes_no: bool) -> None:
     """On average over many reads under the same laws, and by the whole genome: the two have other pieces."""
-    with memory_scope(_cuda_budget(1)):
+    with memory_scope(detected_cards(1)):
         made, reads, found = Made(tmp_path / "store", 1, yes_no), 200, {}
         for on, source in made.on.items():
             starts = made.starts(trait, source)
@@ -173,7 +172,7 @@ def test_the_slopes_on_a_card_are_the_processors_own(tmp_path: Path, trait: int,
 @YES_NO
 def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int, yes_no: bool) -> None:
     """While it learns and while it samples, also where the others there are a read behind. What it brings along changes nothing for them."""
-    with memory_scope(_cuda_budget(cards)):
+    with memory_scope(detected_cards(cards)):
         made = Made(tmp_path / "store", cards, yes_no)
         first = made.starts(1, made.on["cards"])
         first.hold_at(made.numbers(1))

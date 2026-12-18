@@ -3,6 +3,7 @@
     python -m benchmarks.yes_no_judge cohort SOURCE LAWS COHORT             the traits, on the people and records of a contest cohort; with --reference two others
     python -m benchmarks.yes_no_judge judge COHORT OUT [TRAIT ...]          the ceiling and the ridge, a json file for each trait; several jobs may share the list
     python -m benchmarks.yes_no_judge table COHORT OUT [NAME:UNIT=PLACE ...] both beside the scores of other methods, all judged alike
+    python -m benchmarks.yes_no_judge compare OUT NEW[,NEW] OLD             two methods of that table, paired by trait
 
 **The traits** (``TRAITS``) are fixed here, before any fit. LAWS holds the laws of evolved traits (``evolved_traits law_cohort``): how often a variant acts and how large its effect is, by its type and
 frequency. Each trait has effects and noise of its own, on a liability of variance 1. COHORT has the format of ``law_test``, so whatever runs there runs here.
@@ -12,11 +13,22 @@ information, a record at z looks like z / sqrt(i) once the liabilities are fille
 record's new value is proposed from an approximation that depends on the other records alone, and accepted by the likelihood of all people, so the approximation costs time and no accuracy: for a common
 record a parabola from products of records, for a rare one the likelihood of its own carriers. Effects also move between linked records.
 
-**The ridge** is logistic, with one prior variance per dosage of Laplace's highest evidence, as ``methods.logistic_ridge``. The products are those at the covariates' chances first and
-then at the best solution's."""
+**The ridge** is logistic, with one prior variance per dosage of Laplace's highest evidence, as ``methods.logistic_ridge``, which uses it.
+
+**Whether the package's fit learns yes/no traits by samples** and no longer by its search is decided on these forty. The rule was written before the search had a score on any of them, by people who had seen the samples' on
+twenty. At 01:20 (UTC-6) on 18 December 2026 it was changed, when at least 15 of the search's 40 fits had finished, by people who had read none of their accuracies: until then ``averages.learn_law`` stood for the samples. Its yes/no chains
+(``averages.yes_no``) shift linked records wrongly, by more than a tenth for nearly every record of the two traits it was measured on, and the package's own don't. So the package's fit decides now, with the same limits, and the
+rows of ``learn_law`` are shown and decide nothing.
+
+- The fit by samples is one whose chains accept their steps by the likelihood of all people. Without that it can run away to laws far too wide.
+- The samples go in if at 20, 5 and 1 % cases each their mean r2 isn't below the search's by more than one standard error of the paired difference, if over these thirty traits together their mean slope isn't further from 1, and if
+  every fit gave a score and its learned law expects at most three times its trait's true variance. If they fall short at 1 % alone, that isn't decided by this rule but by the size and the cause. At .1 % the difference is shown and decides nothing.
+- A search that doesn't finish has r2 0 and is named.
+- With ten traits a share a true loss of one standard error passes about every second time, so each difference is given with its error."""
 from __future__ import annotations
 
 import argparse
+import csv
 import json
 import resource
 import time
@@ -27,6 +39,7 @@ from pathlib import Path
 import numba
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import minimize_scalar
 from scipy.special import log_ndtr
 from scipy.stats import norm
 
@@ -413,8 +426,8 @@ def length(log_odds: np.ndarray, moved: np.ndarray, values: np.ndarray, slope: f
 
 
 def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowest: float, highest: float) -> tuple[np.ndarray, float, np.ndarray]:
-    """The effects per dosage on the log odds, their prior variance, and the constant with the covariates' effects. The variance is that of the highest evidence between ``lowest`` and ``highest``. Its logarithm is
-    looked for in whole steps first, and with the products at that solution in quarters."""
+    """The effects per dosage on the log odds, their prior variance, and the constant with the covariates' effects. The variance is that of the highest evidence between ``lowest`` and ``highest``:
+    Laplace's, over the covariates' effects too, with the weights of the people at each variance's own solution."""
     design, count = np.column_stack([np.ones(values.size), covariates]), len(dosages)
 
     def chances(log_odds: np.ndarray) -> np.ndarray:
@@ -428,51 +441,59 @@ def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowes
         slopes += step
         if np.abs(step).max() < 1e-10:
             break
-    best, log_odds = (-np.inf, np.zeros(count), 0.0, slopes, None), design @ slopes
-    for turn in range(2):
-        chance = chances(log_odds)
-        weight = chance * (1 - chance)
+
+    def products_at(log_odds: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """The covariates' factor and axes in the weights at these log odds, the records' means and products with the axes, and what the covariates leave of their products."""
+        weight = chances(log_odds) * (1 - chances(log_odds))
         root = np.linalg.cholesky((design * weight[:, None]).T @ design)
         axes = np.linalg.solve(root, design.T)
         products, middles, beside = weighted(dosages, weight, axes)
-        products = products.astype(np.float64) - beside.T.astype(np.float64) @ beside  # what the covariates leave of them
-        middle = np.log(best[2]) if turn else 0.0
-        best, effects, free, lower = (-np.inf, *best[1:]), best[1].copy(), best[3].copy(), 0
-        for variance in np.exp(middle + np.arange(-0.75, 1.0, 0.25) if turn else np.arange(np.log(lowest), np.log(highest) + 1e-9)):
-            system = products.copy().T  # as it is symmetric; this order is factored in place
-            system[np.diag_indices(count)] += 1.0 / variance
-            factor = cho_factor(system, lower=True, overwrite_a=True, check_finite=False)
-            log_odds, last = design @ free + (effects.astype(np.float32) @ dosages).astype(np.float64), None
-            for _step in range(200):
-                left = values - chances(log_odds)
-                constant, slope, rest = axes @ left, (dosages @ left.astype(np.float32)).astype(np.float64) - effects / variance, design.T @ left
-                step = cho_solve(factor, slope - middles * left.sum() - beside.T @ constant, check_finite=False)
-                # The products are those about the records' means, which the constant takes.
-                along = np.linalg.solve(root.T, constant - beside @ step)
-                along[0] -= middles @ step
-                gain = float(step @ slope + along @ rest)
-                if gain < 1e-5:
-                    break
-                # The bend is the one at the start, and with few cases it grows with the effects: so each way leaves out the last one, and is gone to its highest point.
-                if last is not None:
-                    more = max(0.0, (gain - float(step @ last[2] + along @ last[3])) / last[4])
-                    step, along = step + more * last[0], along + more * last[1]
-                last = step, along, slope, rest, gain
-                moved = design @ along + (step.astype(np.float32) @ dosages).astype(np.float64)
-                far = length(log_odds, moved, values, float(effects @ step) / variance, float(step @ step) / variance)
-                effects, free, log_odds = effects + far * step, free + far * along, log_odds + far * moved
-            else:
-                raise ValueError("the ridge's steps don't settle")
-            height = float(values @ log_odds - np.logaddexp(0, log_odds).sum() - 0.5 * effects @ effects / variance - 0.5 * count * np.log(variance) - np.log(np.diag(factor[0])).sum())
-            del system, factor  # each as large as the products
-            lower = 0 if height > best[0] else lower + 1
-            if lower == 0:
-                best = height, effects.copy(), float(variance), free.copy(), log_odds
-            elif lower == 2:
+        products = products.astype(np.float64)
+        products -= beside.T.astype(np.float64) @ beside
+        return root, axes, middles, beside, products
+
+    def factor_of(products: np.ndarray, variance: float) -> tuple[np.ndarray, bool]:
+        system = products.copy().T  # as it is symmetric; this order is factored in place
+        system[np.diag_indices(count)] += 1.0 / variance
+        return cho_factor(system, lower=True, overwrite_a=True, check_finite=False)
+
+    table, solved = products_at(design @ slopes), {}
+
+    def evidence(log_variance: float) -> float:
+        nonlocal table
+        variance, nearest = np.exp(log_variance), min(solved, key=lambda known: abs(known - log_variance), default=None)
+        effects, free = (np.zeros(count), slopes) if nearest is None else solved[nearest]
+        (root, axes, middles, beside, products), last = table, None
+        factor, log_odds = factor_of(products, variance), design @ free + (effects.astype(np.float32) @ dosages).astype(np.float64)
+        for _step in range(200):
+            left = values - chances(log_odds)
+            constant, slope, rest = axes @ left, (dosages @ left.astype(np.float32)).astype(np.float64) - effects / variance, design.T @ left
+            step = cho_solve(factor, slope - middles * left.sum() - beside.T @ constant, check_finite=False)
+            # The products are those about the records' means, which the constant takes.
+            along = np.linalg.solve(root.T, constant - beside @ step)
+            along[0] -= middles @ step
+            gain = float(step @ slope + along @ rest)
+            if gain < 1e-5:
                 break
-        log_odds = best[4]
-        del products
-    return best[1], best[2], best[3]
+            # The bend is that of another solution, and with few cases it grows with the effects: so each way leaves out the last one, and is gone to its highest point.
+            if last is not None:
+                more = max(0.0, (gain - float(step @ last[2] + along @ last[3])) / last[4])
+                step, along = step + more * last[0], along + more * last[1]
+            last = step, along, slope, rest, gain
+            moved = design @ along + (step.astype(np.float32) @ dosages).astype(np.float64)
+            far = length(log_odds, moved, values, float(effects @ step) / variance, float(step @ step) / variance)
+            effects, free, log_odds = effects + far * step, free + far * along, log_odds + far * moved
+        else:
+            raise ValueError("the ridge's steps don't settle")
+        solved[log_variance] = effects, free
+        del factor, products  # each as large as the next ones
+        table = None
+        table = products_at(log_odds)
+        volume = np.log(np.diag(table[0])).sum() + np.log(np.diag(factor_of(table[-1], variance)[0])).sum() + 0.5 * count * log_variance
+        return float(volume + 0.5 * effects @ effects / variance + np.logaddexp(0, log_odds).sum() - values @ log_odds)
+
+    best = minimize_scalar(evidence, bounds=(np.log(lowest), np.log(highest)), method="bounded", options={"xatol": 0.05}).x
+    return solved[best][0], float(np.exp(best)), solved[best][1]
 
 
 # ---------------------------------------------------------------- the judge
@@ -530,9 +551,11 @@ def error_of(truth: np.ndarray, one: np.ndarray, other: np.ndarray, groups: int 
     return float(np.sqrt((values.size - 1) * values.var()))
 
 
-def table(folder: Path, out: Path, others: list[str]) -> None:
-    """``traits.tsv``: a row for each trait and score. ``shares.tsv``: for each share of cases the mean r2 of each score, and its difference from the ceiling with a standard error over the traits."""
-    people, kept, ways = np.load(folder / "people.npz"), np.load(folder / "traits.npz"), [other.split("=", 1) for other in others]
+def table(folder: Path, out: Path, others: list[str], laws: list[str]) -> None:
+    """``traits.tsv``: a row for each trait and score; a method without a score for a trait has r2 0 there and no slope, and ``expects`` is the variance that a learned law expects over the trait's true one.
+    ``shares.tsv``: for each share of cases the mean r2 of each score, and its difference from the ceiling with a standard error over the traits."""
+    people, kept, ways, laws = np.load(folder / "people.npz"), np.load(folder / "traits.npz"), [other.split("=", 1) for other in others], dict(law.split("=", 1) for law in laws)
+    left = np.load(folder / "spreads.npz")["left"]
     outside = ~people["training"]
     covariates, held = people["covariates"][outside], np.take(np.load(folder / "codes.npy", mmap_mode="r"), np.flatnonzero(outside), axis=1).astype(np.float32) / CODES_PER_ALLELE
     rows = []
@@ -548,14 +571,20 @@ def table(folder: Path, out: Path, others: list[str]) -> None:
         scores = {"ceiling": (best, "liability", found["best_in_interval"]), "logistic ridge": (score_beyond(covariates, effects["ridge"] @ held), "log odds", None)}
         for label, place in ways:
             way, unit, *mean = label.split(":")
-            if (path := Path(place.format(trait=name))).exists():
-                stored = np.load(path)
-                score = score_beyond(covariates, stored[mean[0] if mean else "genetic_mean"])
-                scores[way] = score, unit, contest.in_interval(sizes[unit], score, stored["genetic_variance"]) if "genetic_variance" in stored and not mean else None
+            if not (path := Path(place.format(trait=name))).exists():
+                print("NO SCORE", way, name)
+                scores[way] = np.zeros(truth.size), unit, None
+                continue
+            stored = np.load(path)
+            score = score_beyond(covariates, stored[mean[0] if mean else "genetic_mean"])
+            scores[way] = score, unit, contest.in_interval(sizes[unit], score, stored["genetic_variance"]) if "genetic_variance" in stored and not mean else None
         for way, (score, unit, inside) in scores.items():
-            own = judged(truth, covariates, score)
+            own, expects = judged(truth, covariates, score), ""
+            if way in laws and (path := Path(laws[way].format(trait=name))).exists():
+                slope = float(kept[f"slope_{name}"])
+                expects = float(law_test.Law(path, float(kept[name][people["training"]].mean()), slope).expected @ left) / slope**2 / float(truth.var())
             rows.append({"trait": name, "kind": kind, "cases": share, "heritability": heritability, "score": way, "r2": own["r2"], "less_than_ceiling": found["best_r2"] - own["r2"], "error": error_of(truth, best, score),
-                         "slope": judged(sizes[unit], covariates, score)["slope"], "in_interval": "" if inside is None else inside})
+                         "slope": judged(sizes[unit], covariates, score)["slope"] if score.any() else "", "in_interval": "" if inside is None else inside, "expects": expects})
     with (out / "traits.tsv").open("w") as handle:
         print(*rows[0], sep="\t", file=handle)
         for row in rows:
@@ -568,8 +597,29 @@ def table(folder: Path, out: Path, others: list[str]) -> None:
                 if own:
                     gaps, inside = np.array([row["less_than_ceiling"] for row in own]), [row["in_interval"] for row in own if row["in_interval"] != ""]
                     print("all" if share is None else share, way, len(own), f"{np.mean([row['r2'] for row in own]):.4f}", f"{gaps.mean():.4f}", f"{gaps.std(ddof=1) / np.sqrt(gaps.size):.4f}" if gaps.size > 1 else "",
-                          sum(row["less_than_ceiling"] > 0.005 + row["error"] for row in own), f"{np.mean([row['slope'] for row in own]):.3f}", f"{np.mean(inside):.3f}" if inside else "", sep="\t", file=handle)
+                          sum(row["less_than_ceiling"] > 0.005 + row["error"] for row in own), f"{np.mean([row['slope'] for row in own if row['slope'] != '']):.3f}", f"{np.mean(inside):.3f}" if inside else "", sep="\t", file=handle)
     print((out / "shares.tsv").read_text())
+
+
+def compare(out: Path, new: list[str], old: str) -> None:
+    """``compare.tsv``: for each share of cases, and for the thirty traits above .1 % together, the mean r2 of both, their difference with its standard error over the traits, and the mean slopes. Of several
+    ``new`` ones a trait counts with their mean. ``expects`` is the most that a learned law expects, over the true variance."""
+    with (out / "traits.tsv").open() as handle:
+        rows = {(row["score"], row["trait"]): row for row in csv.DictReader(handle, delimiter="\t")}
+
+    def mean(names: list[str], ways: list[str], field: str) -> np.ndarray:
+        """Of the ways that have it, for each trait."""
+        found = [[float(rows[way, name][field]) for way in ways if rows[way, name][field]] for name in names]
+        return np.array([np.mean(values) for values in found if values])
+
+    with (out / "compare.tsv").open("w") as handle:
+        print("cases", "traits", "new", "old", "difference", "error", "new_slope", "old_slope", "new_expects", sep="\t", file=handle)
+        for share in (*SHARES, None):
+            names = [name for name, (_kind, own, _heritability) in TRAITS.items() if (own > SHARES[-1] if share is None else own == share)]
+            gaps = mean(names, new, "r2") - mean(names, [old], "r2")
+            print("above .001" if share is None else share, len(names), f"{mean(names, new, 'r2').mean():.4f}", f"{mean(names, [old], 'r2').mean():.4f}", f"{gaps.mean():.4f}", f"{gaps.std(ddof=1) / np.sqrt(gaps.size):.4f}",
+                  f"{mean(names, new, 'slope').mean():.3f}", f"{mean(names, [old], 'slope').mean():.3f}", f"{max((float(rows[way, name]['expects']) for way in new for name in names if rows[way, name]['expects']), default=np.nan):.3g}", sep="\t", file=handle)
+    print((out / "compare.tsv").read_text())
 
 
 def main() -> None:
@@ -589,13 +639,20 @@ def main() -> None:
     show.add_argument("folder", type=Path)
     show.add_argument("out", type=Path)
     show.add_argument("others", nargs="*", help="NAME:UNIT=PLACE of other methods' scores of the people outside, PLACE with {trait} in it and UNIT one of liability, log odds and trait; NAME:UNIT:MEAN=PLACE where the scores stand under MEAN and not under genetic_mean")
+    show.add_argument("--laws", nargs="+", default=[], help="NAME=PLACE of the laws that a method in the table has learned")
+    pair = commands.add_parser("compare")
+    pair.add_argument("out", type=Path)
+    pair.add_argument("new", help="a method of the table, or several with commas")
+    pair.add_argument("old")
     given = parser.parse_args()
     if given.command == "cohort":
         cohort(given.source, given.laws, given.out, given.reference)
     elif given.command == "judge":
         judge(given.folder, given.out, given.traits, given.workers, given.link)
+    elif given.command == "table":
+        table(given.folder, given.out, given.others, given.laws)
     else:
-        table(given.folder, given.out, given.others)
+        compare(given.out, given.new.split(","), given.old)
 
 
 if __name__ == "__main__":

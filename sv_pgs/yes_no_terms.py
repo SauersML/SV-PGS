@@ -25,10 +25,12 @@ import numpy as np
 from scipy.special import expit
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, logistic_expectations, normal_expectation, training_prevalence
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import covariate_whitener
-from sv_pgs.exponentials import WIDEST, exponential, growth, logarithm
+from sv_pgs.shared_crosses import steps_of
+from sv_pgs.lanes import smaller
+from sv_pgs.exponentials import WIDEST, growth, logarithm
 from sv_pgs.piece_sweeps import _exponentials, _largest
 
 # A node of .2 standard errors: over 48 laws and 10 records with few cases the likelihood as a parabola across it was off by at most .005 nats.
@@ -54,15 +56,32 @@ _FLATTEST, _RAREST = 1e-3, 1e-6
 """The least c, per standard error, and the least q. Below them K is what it is at them to single precision."""
 
 
+POWERS = 5
+"""The powers of a chance p that a record's curve is made of: its fourth derivative takes four, and a rule of three chances that stand for all of its carriers' takes 5."""
+
+
 class Reference(NamedTuple):
-    """The log odds that a trait's likelihood is written about, by person: the ``predictor``, the ``chance`` there, the ``weights``, the likelihood's slope ``pull``, and F with F F' = (C'WC)^+.
-    People who don't count have weights of 0."""
+    """The log odds that a trait's likelihood is written about, by person: the ``predictor``, and as means over log odds that spread normally about it the ``powers`` [``POWERS``, people] of the
+    chance p from the first on, the ``weights`` p (1 - p) and the likelihood's slope ``pull``; and F with F F' = (C'WC)^+. People who don't count have zeros."""
 
     predictor: F64Array
-    chance: F64Array
+    powers: F64Array
     weights: F64Array
     pull: F64Array
     factor: F64Array
+
+    @property
+    def chance(self) -> F64Array:
+        return self.powers[0]
+
+    def in_steps(self, covariates: F64Array) -> Reference:
+        """The same likelihood with each person's weight at the nearest step (``steps_of``), as the tables of chains have it. Its slope stays, so it is at the same place, and its parabola is another by half
+        a step a person at most, or by less than one for those below one. Tables, reads and residuals that go by one set of weights belong to one density."""
+        shares, step = steps_of(self.weights)
+        weights = shares * step
+        if np.array_equal(weights, self.weights):
+            return self  # to the bit what a stopped fit had
+        return self._replace(weights=weights, factor=np.asarray(covariate_whitener(np, np.sqrt(weights)[:, None] * covariates), dtype=np.float64))
 
     def residuals(self, covariates: F64Array, predictors: F64Array) -> F64Array:
         """W^1/2 (z - eta - C g) of chains with these ``predictors`` eta [chains, people], g the covariates' best coefficients beside them. Those of an eta of 0 are what is left without any effect."""
@@ -76,31 +95,43 @@ class Reference(NamedTuple):
         return self.predictor + np.divide(left, self.weights, out=np.zeros_like(left), where=self.weights > 0.0)
 
 
-def about(labels: F64Array, covariates: F64Array, score: F64Array, training: BoolArray) -> Reference:
+def _powers(odds: F64Array) -> F64Array:
+    chance = expit(odds)
+    return np.stack([chance**power for power in range(1, POWERS + 1)])
+
+
+def about(labels: F64Array, covariates: F64Array, score: F64Array, training: BoolArray, variance: float = 0.0) -> Reference:
     """The ``score`` with the best coefficients of the ``covariates`` beside it, the intercept among them, under the likelihood of ``binary_likelihood``: its weak prior keeps them finite where the covariates
-    separate the cases."""
+    separate the cases.
+
+    ``variance``: how far chains still move a person's log odds from the score, one number for everybody. The likelihood is the mean over so wide a normal: at the score itself the chances would be too far from
+    a half, the weights too large and all effects too small. Each person's own variance would be wrong for the carriers of a rare allele with a strong effect: how far that moves them is in its own curve."""
     own, columns = labels[training], covariates[training]
     prevalence, weak = training_prevalence(own), 1.0 / (own.size * LOGISTIC_VARIANCE)
     level, signs = np.log(prevalence) - np.log1p(-prevalence), 2.0 * own - 1.0
 
-    def height(predictor: F64Array) -> float:
-        return -float(np.logaddexp(0.0, -signs * predictor).sum() + 0.5 * weak * np.square(predictor - level).sum())
+    moved = np.full(own.size, variance)
+
+    def at(predictor: F64Array) -> tuple[F64Array, F64Array, float]:
+        """The chance of the label that a person doesn't have, its slope, and the log likelihood."""
+        away, spread, lost = logistic_expectations(-signs * predictor, moved)
+        return away, spread, -float(lost.sum() + 0.5 * weak * np.square(predictor - level).sum())
 
     predictor = score[training] - score[training].mean() + level
+    away, spread, here = at(predictor)
     while True:
-        away = expit(-signs * predictor)  # the chance of the label that a person doesn't have
-        weights, pull = away * (1.0 - away) + weak, signs * away - weak * (predictor - level)
+        weights, pull = spread + weak, signs * away - weak * (predictor - level)
         factor = np.asarray(covariate_whitener(np, np.sqrt(weights)[:, None] * columns), dtype=np.float64)
         along = factor.T @ (columns.T @ pull)
         if along @ along <= np.finfo(np.float64).eps * own.size:  # twice what a whole step gains, in nats
             break
-        step, here = columns @ (factor @ along), height(predictor)
-        while height(predictor + step) < here * (1.0 + np.finfo(np.float64).eps * own.size):
+        step = columns @ (factor @ along)
+        while (there := at(predictor + step))[2] < here * (1.0 + np.finfo(np.float64).eps * own.size):
             step *= 0.5
-        predictor = predictor + step
-    found = np.zeros((len(Reference._fields) - 1, labels.size))
-    found[:, training] = predictor, np.where(own > 0.0, 1.0 - away, away), weights, pull
-    return Reference(*found, factor)
+        predictor, (away, spread, here) = predictor + step, there
+    powers, found = np.zeros((POWERS, labels.size)), np.zeros((len(Reference._fields) - 2, labels.size))
+    powers[:, training], found[:, training] = normal_expectation(_powers, predictor, moved), (predictor, weights, pull)
+    return Reference(found[0], powers, *found[1:], factor)
 
 
 class Terms(NamedTuple):
@@ -151,10 +182,10 @@ class Asked(NamedTuple):
 
     @classmethod
     def about(cls, reference: Reference, covariates: F64Array) -> Asked:
-        weights, spread = reference.weights, reference.chance * (1.0 - reference.chance)
-        # The fourth derivative of log(1 + e^x) is p (1 - p) (1 - 6 p (1 - p)).
-        curved = np.column_stack([weights, weights * (1.0 - 2.0 * reference.chance), weights * (1.0 - 6.0 * spread)])
-        linear = np.column_stack([curved, reference.pull, weights[:, None] * covariates])
+        first, second, third, fourth, _fifth = reference.powers
+        # The third and fourth derivative of log(1 + e^x), w (1 - 2 p) and w (1 - 6 w) with w = p - p^2: p - 3 p^2 + 2 p^3 and p - 7 p^2 + 12 p^3 - 6 p^4.
+        curved = np.column_stack([reference.weights, first - 3.0 * second + 2.0 * third, first - 7.0 * second + 12.0 * third - 6.0 * fourth])
+        linear = np.column_stack([curved, reference.pull, reference.weights[:, None] * covariates])
         return cls(linear, linear.sum(axis=0), curved, reference.factor)
 
 
@@ -231,38 +262,9 @@ def _scale(bend, share, square):
 
 @compiled(nogil=True, error_model="numpy", fastmath={"contract"})
 def _lost_over(along, share):
-    """``_lost`` over its ``_scale`` in single precision, where c times the way from the reference is ``along``."""
-    within = WIDEST if along > WIDEST else along
+    """``_lost`` over its ``_scale`` in single precision, for one effect or eight, where c times the way from the reference is ``along``."""
+    within = smaller(along, WIDEST)
     return (logarithm(share * growth(within)) + (along - within)) - share * along
-
-
-@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
-def _heights(far, shift, pull, bend, share, square, heights):
-    """The log likelihood of an effect at each of the points ``far``, but for what is the same at all: ``_lost`` in single precision."""
-    scale = _scale(bend, share, square)
-    for p in range(far.shape[0]):
-        heights[p] = far[p] * pull - scale * _lost_over(bend * (far[p] + shift), share)
-
-
-_TRADED = 16
-"""The log likelihoods of a trade, six for each of its two effects, filled up to whole lanes."""
-
-
-@compiled(nogil=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _traded(curve_j, curve_i, shift_j, shift_i, link_j, link_i, far_j, far_i, new_j, new_i, along, share, times):
-    """What two linked effects' log likelihood gains where they go from ``far_j`` and ``far_i`` to ``new_j`` and ``new_i``, each in its own unit: one first and then the other, the mean of the two orders. The ``shift`` of
-    each is without the other, which adds its effect times the ``link`` of the one it shifts. ``along``, ``share`` and ``times`` [``_TRADED``] are filled here."""
-    along[:], share[:], times[:] = np.float32(0.0), np.float32(0.5), np.float32(0.0)
-    of = 0
-    for curve, shift, link, far, new, beside, besides in ((curve_j, shift_j, link_j, far_j, new_j, far_i, new_i), (curve_i, shift_i, link_i, far_i, new_i, far_j, new_j)):
-        held, now, half = shift + link * beside, shift + link * besides, np.float32(0.5) * _scale(curve[1], curve[2], curve[3])
-        for at, sign in ((shift + far, 1.0), (shift + new, -1.0), (now, 1.0), (now + new, -1.0), (held, -1.0), (held + far, 1.0)):
-            along[of], share[of], times[of] = curve[1] * at, curve[2], np.float32(sign) * half
-            of += 1
-    found = np.float32(0.0)
-    for p in range(_TRADED):
-        found += times[p] * _lost_over(along[p], share[p])
-    return (new_j - far_j) * curve_j[0] + (new_i - far_i) * curve_i[0] + np.float64(found)
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -319,19 +321,3 @@ def _wide_masses(far, apart, half, log_weight, variance, rates, stretches, mass,
             for m in range(wide.shape[0]):
                 found += chances[m] * (rates[number, wide[m]] + 0.5 * stretches[number, wide[m]] * (far[p] * far[p] / variance[wide[m]] - 1.0))
             slopes[number, half - p] = slopes[number, half + p] = np.float32(found / total)
-
-
-@compiled(nogil=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def _law_at(far, node, law, chances):
-    """The log density of a record's ``law`` (``visits.Likelihoods``) at an effect under one ``node``, or, below 0, under all wide ones together. None of them: -inf. ``chances`` [nodes] is filled here."""
-    half = 0.5 * far * far
-    if node >= 0:
-        return law[2, node] - half / law[1, node]
-    for m in range(chances.shape[0]):
-        chances[m] = np.float32(law[2, m] - half / law[1, m] if law[1, m] > NARROW else -np.inf)
-    top, total = _largest(chances), np.float32(0.0)
-    if top == -np.inf:
-        return -np.inf
-    for m in range(chances.shape[0]):
-        total += exponential(chances[m] - top)
-    return np.float64(top) + np.log(np.float64(total))

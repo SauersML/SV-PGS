@@ -32,7 +32,24 @@ for trait in $FIT_FIRST; do fit_first+=(--fit-first "$trait"); done
 refit=()
 [ "$REFIT" != 1 ] || refit=(--refit)
 mark() { mkdir -p "$MARKERS" && : > "$MARKERS/$(date -u +%Y%m%dT%H%M%SZ)_task_${tag}$1"; }
-trap 'mark "terminated"; exit 75' TERM
+# Google gives a machine that it takes away about 30 seconds. The fits are then saved where they next can be (USR2), and what they have finished and
+# saved is sent as often as there is time: at once what is there, and again for the save that comes meanwhile. It may not be enough, so nothing
+# depends on it: without it the machine costs what was done since the last save.
+NOTICE_SECONDS=25
+driver=""
+notice() {
+  local until=$((SECONDS + NOTICE_SECONDS))
+  trap '' TERM
+  mark "terminated"
+  if [ -n "$driver" ]; then
+    kill -USR2 "$driver" 2>/dev/null
+    stop_pushing "$pusher"; stop "$progressor"
+    while (( SECONDS < until )); do PUSH_LIMIT=$((until - SECONDS)) push --ending; sleep 1; done
+    kill -KILL "$driver" 2>/dev/null
+  fi
+  exit 75
+}
+trap notice TERM
 mark started
 # The environment runs from this task's own copy of the source: the editable build writes sv_pgs.egg-info into it, and 22 tasks writing
 # that on the bucket's mount failed with "Stale file handle".
@@ -133,10 +150,17 @@ run=(--config "$OPS/run_config.json" --mirror "$MIRROR" ${fit_arm[@]+"${fit_arm[
 PUSH_SECONDS=3600
 push() {
   local seconds="${PUSH_LIMIT:-$PUSH_SECONDS}"
-  flock -w "$seconds" "$RUN/push.lock" timeout -k 60 "$seconds" "$RUN/venv/bin/all-of-us" push "${run[@]}"
+  flock -w "$seconds" "$RUN/push.lock" timeout -k 60 "$seconds" "$RUN/venv/bin/all-of-us" push "${run[@]}" "$@"
 }
 # A loop's sleep goes first: killed alone, the subshell left it running, and the task ended only when the sleep did.
 stop() { pkill -x -P "$1" sleep 2>/dev/null; kill "$1" 2>/dev/null; }
+# And the pusher's push under way, which could keep the lock, and every push after it, for an hour.
+stop_pushing() {
+  local sending
+  sending=$(pgrep -x -P "$1" flock)
+  stop "$1"
+  [ -z "$sending" ] || pkill -x -P "$sending" timeout
+}
 # After a failed push the pusher waits twice as long as before, up to PUSH_BACKOFF_CAP, and marks the 1st, 2nd, 4th, 8th ... failure in a
 # row. A run whose pushes keep failing has its progress on this disk only, where a preemption loses it, at a GPU VM's price: after
 # PUSH_GIVE_UP_FAILURES in a row over PUSH_GIVE_UP_SECONDS the pusher marks "push-stuck" and signals the task (USR1), which stops the
@@ -164,7 +188,6 @@ push_loop() {
   done
 }
 stuck=""
-driver=""
 # A driver told to stop (TERM) that has not ended in DRIVER_GRACE seconds is killed; the watch ends with the driver.
 DRIVER_GRACE=300
 halt() {

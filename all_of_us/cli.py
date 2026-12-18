@@ -3,14 +3,18 @@
 from __future__ import annotations
 
 import argparse
+from pathlib import Path
+import signal
 import sys
 
 from all_of_us import mirror
+from all_of_us.across_runs import RunsApart, main_number
 from all_of_us.config import ARMS, workspace_bindings
 from all_of_us.pipeline import PART, memory_report, run_pipeline
 from all_of_us.run import STEP_NAMES, read_config
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.fit_journal import save_soon
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -76,6 +80,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--fit-arm", action="append", choices=ARMS, default=None,
         help="The arms whose restart units are copied (repeatable; every arm's when omitted), so that no job touches those of an arm that another fits.",
     )
+    push_parser.add_argument("--ending", action="store_true", help="The machine goes in seconds: while a fit is under way, copy only what it has finished and saved.")
+
+    main_parser = subparsers.add_parser(
+        "main-number",
+        help=(
+            "The gain over all traits of several finished runs together, such as a round's, which has one run for each trait: the same tables that one run "
+            "of all these traits has. No fit is started, and nothing is written to the bucket."
+        ),
+    )
+    main_parser.add_argument("runs", nargs="+", metavar="RUN", help="A run's folder, gs://<ops bucket>/svpgs/<run>, which holds its run_config.json.")
+    main_parser.add_argument("--out", required=True, type=Path, help="The folder that the tables are written to.")
+    main_parser.add_argument(
+        "--left-out-people", type=Path, default=None,
+        help="Where the list that the runs' config names as left_out_people lies on this machine, if it is elsewhere.",
+    )
     return parser
 
 
@@ -84,6 +103,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     if args.command == "workspace-run":
         if args.base and args.mirror is None:
             raise SystemExit("workspace-run --base needs --mirror, which names the runs this one is based on.")
+        signal.signal(signal.SIGUSR2, lambda _number, _frame: save_soon())  # the machine is about to be taken away (launcher/workspace/run_step.sh)
         remote, bases = (None, []) if args.mirror is None else mirror.mirrors(args.mirror, args.base or ())
         summaries = run_pipeline(
             read_config(args.config, remote), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,
@@ -93,12 +113,25 @@ def _main_impl(argv: list[str] | None = None) -> int:
             print(f"{step}\tcomplete")
         return 0 if (args.through or STEP_NAMES[-1]) in {name.rpartition("/")[2] for name in summaries} else PART
 
+    if args.command == "main-number":
+        try:
+            made = main_number(args.runs, args.out, args.left_out_people)
+        except RunsApart as error:
+            raise SystemExit(f"main-number: {error}") from None
+        row = made["main_number"]
+        if row["relative_gain"]:
+            print(f"relative gain {row['relative_gain']} ({row['relative_ci_low']} to {row['relative_ci_high']}) on fold {row['fold']}")
+        if row["own_gains"]:
+            print(f"with a gain of their own: {row['own_gains']}")
+        print(f"{row['counted']}\n{made['main_number_people']}\n{args.out}: {', '.join(made['files'])}")
+        return 0
+
     if args.command == "memory":
         print(memory_report(read_config(args.config), workspace_bindings(), detect_compute_budget()))
         return 0
 
     remote, bases = mirror.mirrors(args.mirror, args.base or ())
-    mirror.push(read_config(args.config, remote).run_directory, remote, bases=bases, arms=args.fit_arm)
+    mirror.push(read_config(args.config, remote).run_directory, remote, bases=bases, arms=args.fit_arm, ending=args.ending)
     return 0
 
 

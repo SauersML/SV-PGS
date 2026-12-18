@@ -8,6 +8,7 @@ from __future__ import annotations
 import ctypes
 import datetime
 import json
+import math
 import os
 import shlex
 import shutil
@@ -18,7 +19,7 @@ from pathlib import Path
 
 import pytest
 
-from launcher.workspace import budget_guard
+from launcher.workspace import budget_guard, submit
 from launcher.workspace.cloud import Contended
 from launcher.workspace import round as planner
 from tests.test_round import BUCKET, LAUNCHER, _bucket, _ledger, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
@@ -33,15 +34,21 @@ def _job(state: str, exits=(), hours: float = 0.0, machine: str = "a2-highgpu-2g
     """A job's record as gcloud batch jobs describe gives it, and its one task's exits as gcloud batch tasks list does. It
     became RUNNING a minute ago, so a running job's spend is its ``hours`` whenever the test runs."""
     began = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ")
+    created, ends = datetime.datetime.fromisoformat(CREATED), exits or (0,)
     record = {
         "createTime": CREATED, "status": {
             "state": state, "runDuration": f"{hours * 3600:.0f}s",
             "statusEvents": [{"eventTime": began, "description": "Job state is set from SCHEDULED to RUNNING"}],
         },
-        "allocationPolicy": {"instances": [{"policy": {"machineType": machine, "provisioningModel": "SPOT"}}]}, "taskGroups": [{"taskCount": "1"}],
+        "allocationPolicy": {"instances": [{"policy": {"machineType": machine, "provisioningModel": "SPOT"}}]},
+        "taskGroups": [{"taskCount": "1", "taskSpec": {"maxRunDuration": "28800s", "maxRetryCount": 1}}],
     }
-    tasks = [{"status": {"statusEvents": [{"taskExecution": {"exitCode": code}} for code in exits]}}]
-    return record, tasks
+    events = []
+    for attempt, code in enumerate(ends):
+        for done, shown, execution in ((attempt, "ASSIGNED", {}), (attempt + 1, "FAILED" if code else "SUCCEEDED", {"taskExecution": {"exitCode": code}})):
+            at = created + datetime.timedelta(hours=hours * done / len(ends))
+            events.append({"eventTime": at.strftime("%Y-%m-%dT%H:%M:%SZ"), "taskState": shown, **execution})
+    return record, [{"status": {"state": state, "statusEvents": events}}]
 
 
 def _set(fake: Path, name: str, state: str, exits=(), hours: float = 0.0) -> None:
@@ -139,31 +146,77 @@ def test_a_preempted_fit_is_resubmitted_on_a_free_slot_and_a_driver_error_never(
 
 
 def test_a_time_cap_is_resubmitted_only_after_progress_and_the_spend_cap_stops_submissions(tmp_path, cloud) -> None:  # noqa: F811
-    plan, fake = _round(tmp_path, spend_cap_usd=50)
+    plan, fake = _round(tmp_path, spend_cap_usd=100)
     gcloud = planner.Gcloud(BUCKET, True)
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    assert follower.cap == 50
+    assert follower.cap == 100
     # The attempt reached its cap after the mirror last changed: stuck, not resubmitted.
-    restart = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/run/restart/snv_indel/eb/k"
+    restart = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/run/restart/snv_indel/model0/stage0"
     restart.mkdir(parents=True)
-    (restart / "model0.npz").write_text("start")
-    os.utime(restart / "model0.npz", (1_000_000_000, 1_000_000_000))
+    (restart / "_COMPLETE.json").write_text("{}")
+    os.utime(restart / "_COMPLETE.json", (1_000_000_000, 1_000_000_000))
+    (restart / "half_sent.npy").write_text("a file whose unit has no record is nothing to go on from")
     _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50005], hours=8)
     _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED", hours=1)
     follower.forget()
     follower.resubmit()
     assert not _submitted(fake) and "stuck" in follower.ended["svpgs-aou-r7-l-train-1"][1]
-    # The same, with an EB start written during the attempt: resubmitted (9 h at $4.41 is $40 of the $50 cap).
+    # The same, with a unit written during the attempt: resubmitted, with the one attempt ($40) that fits beside the $40 spent.
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    os.utime(restart / "model0.npz", None)
+    os.utime(restart / "_COMPLETE.json", None)
     follower.forget()
     follower.resubmit()
-    assert [entry["BUDGET_SLOT"] for entry in _submitted(fake)] == ["train-3"]
-    # Another 8 h: $75 spent, over the cap, so the next failure is not resubmitted.
+    assert [(entry["BUDGET_SLOT"], entry["MAX_RETRIES"]) for entry in _submitted(fake)] == [("train-3", "0")]
+    # Another 8 h: $75 spent, and no attempt fits into the rest, so the next failure is not resubmitted.
     _set(fake, "svpgs-aou-r7-l-train-3", "FAILED", [50001], hours=8)
     follower.forget()
     follower.resubmit()
     assert len(_submitted(fake)) == 1 and follower.ended["svpgs-aou-r7-l-train-1"] == ("FAILED", "spend cap")
+
+
+def test_the_round_s_cap_is_gone_over_by_nothing(tmp_path, cloud) -> None:  # noqa: F811
+    """What is spent, the most that the running job can cost and the most of the next one: a cap of exactly that lets it start, one a cent lower makes
+    it wait, and one that holds both of its attempts gives it both."""
+    plan, fake = _round(tmp_path)
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001], hours=2)
+    _set(fake, "svpgs-aou-r7-l-train-2", "RUNNING", hours=3)
+    planned = plan.jobs[0]
+    one, both = budget_guard.most_usd(planned["rate"], 8, 0), planned["most_usd"]
+
+    def sent(cap: float) -> tuple:
+        follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
+        follower.cap = cap
+        follower.resubmit()
+        return [entry["MAX_RETRIES"] for entry in _submitted(fake)], [name for name, _why in follower.waiting], follower.ended
+
+    over, going = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r").costs()
+    assert over == [pytest.approx(2 * 4.40802)] and going == [pytest.approx(2 * 9 * 4.40802)]
+    assert sent(math.fsum([*over, *going, one]) - 0.01) == ([], ["svpgs-aou-r7-l-train-3"], {})
+    assert sent(math.fsum([*over, *going, one])) == (["0"], [], {})
+    shutil.rmtree(fake / "gcs" / BUCKET / "svpgs/_rounds/r7/follow/chains")
+    assert sent(math.fsum([*over, *going, both])) == (["0", "1"], [], {})
+
+
+def test_a_job_that_the_cap_has_no_room_for_waits_and_then_goes_on(tmp_path, cloud) -> None:  # noqa: F811
+    plan, fake = _round(tmp_path, spend_cap_usd=120)
+    follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r", log=tmp_path / "follow.log")
+
+    def looked() -> list:
+        follower.forget()
+        follower.resubmit()
+        return [name for name, _why in planner.follow(follower)]
+
+    _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50001], hours=1)
+    _set(fake, "svpgs-aou-r7-l-train-2", "RUNNING", hours=1)
+    assert looked() == ["svpgs-aou-r7-l-train-3"] == looked() and not _submitted(fake) and not follower.ended
+    # The other one ended after 2 of its 18 hours: what it did not need is free, for both attempts.
+    _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED", hours=2)
+    assert looked() == [] and [(entry["BUDGET_SLOT"], entry["MAX_RETRIES"]) for entry in _submitted(fake)] == [("train-3", "1")]
+    # Nothing goes on any more and no attempt fits: the end, and what is missing.
+    _set(fake, "svpgs-aou-r7-l-train-3", "FAILED", [50001, 50001], hours=16)
+    assert looked() == [] and len(_submitted(fake)) == 1 and follower.ended["svpgs-aou-r7-l-train-1"] == ("FAILED", "spend cap")
+    missing = 19 * 4.40802 + budget_guard.most_usd(plan.jobs[0]["rate"], 8, 0) - 120
+    assert f"${missing:.2f} are missing" in json.loads((tmp_path / "follow.log").read_text().splitlines()[-1])["why"]
 
 
 def test_max_resubmissions_and_a_deleted_job_end_a_chain(tmp_path, cloud) -> None:  # noqa: F811
@@ -190,6 +243,53 @@ def test_max_resubmissions_and_a_deleted_job_end_a_chain(tmp_path, cloud) -> Non
     follower.forget()
     follower.resubmit()
     assert follower.ended["svpgs-aou-r7-l-train-1"] == ("FAILED", "deleted") and len(_submitted(fake)) == 1
+
+
+def test_lost_machines_end_nothing_as_long_as_each_saved_something(tmp_path, cloud) -> None:  # noqa: F811
+    plan, fake = _round(tmp_path, max_resubmissions=1, spend_cap_usd=1000)
+    follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
+    _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED")
+    restart = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/run/restart/snv_indel/model0/underway/0"
+
+    def lost(number: int, code: int, saved: bool) -> int:
+        """The arm's job ``number`` loses its machine; how many jobs have been submitted after it."""
+        if saved:
+            (restart / f"course{number}").mkdir(parents=True)
+            (restart / f"course{number}" / "_COMPLETE.json").write_text("{}")
+        for path in restart.glob("*/_COMPLETE.json"):
+            os.utime(path, None if saved else (1_000_000_000, 1_000_000_000))
+        _set(fake, f"svpgs-aou-r7-l-train-{number}", "FAILED", [code], hours=1)
+        follower.forget()
+        follower.resubmit()
+        return len(_submitted(fake))
+
+    # Preempted, answering no more or at its time cap: each is followed by another job, far more often than max_resubmissions.
+    assert [lost(number, code, saved=True) for number, code in ((1, 50001), (3, 50004), (4, 50004), (5, 50005), (6, 50001), (7, 50001))] == [1, 2, 3, 4, 5, 6]
+    # Two in a row without anything new: one more job, then the end.
+    assert lost(8, 50001, saved=False) == 7 and lost(9, 50001, saved=False) == 7
+    assert "2 jobs in a row saved nothing new" in follower.ended["svpgs-aou-r7-l-train-1"][1]
+
+
+def test_a_store_s_job_is_followed_too_and_the_next_converts_what_is_left(tmp_path, cloud, monkeypatch) -> None:  # noqa: F811
+    _plan, fake = _round(tmp_path)
+    monkeypatch.setenv("SVPGS_FOLLOW_STATE", str(tmp_path / "state"))
+    job = {name: default or "" for name, (_form, default, _meaning) in submit.JOB.items()}
+    job.update(RUN_ID="base", BUDGET_SLOT="store-1", THROUGH="store", MACHINE_TYPE="c3d-highmem-30", RUN_DISK_GB="1000", PROVISIONING_MODEL="SPOT",
+               MAX_RUN_HOURS="4", MAX_RETRIES="1", TASK_COUNT="3")
+    job.update(SPEND_ROUND="svpgs-base-store-1", SPEND_CAP_USD="40.00")
+    file = submit.record(job)
+    run = fake / "gcs" / BUCKET / "svpgs/base"
+    (run / "run/store/chromosomes").mkdir(parents=True)
+    (run / "run_config.json").write_text(json.dumps({"chromosomes": ["chr20", "chr21", "chr22"]}))
+    (run / "run/store/chromosomes/chr21.json").write_text("{}")
+    follower = planner.Follower(planner.submitted(json.loads(file.read_text())), planner.Gcloud(BUCKET, True), cloud, "p", "r")
+    _set(fake, "svpgs-base-store-1", "FAILED", [50001, 50001], hours=1)
+    follower.forget()
+    follower.resubmit()
+    (sent,) = _submitted(fake)
+    assert (sent["BUDGET_SLOT"], sent["THROUGH"], sent["STORE_SHARDS"], sent["TASK_COUNT"]) == ("train-3", "store", "0 2", "2")
+    # Together they can cost what the first alone could have.
+    assert follower.cap == 40.0
 
 
 def test_the_follower_ends_with_the_round_and_stops_on_stop(tmp_path, cloud) -> None:  # noqa: F811
@@ -280,34 +380,44 @@ def test_a_refused_submission_leaves_the_chain_as_it_was_and_spend_counts_each_t
     follower.forget()
     follower.resubmit()
     assert [job["reason"] for job in json.loads(chain.read_text())["jobs"]] == ["planned", "preempted"]
-    # A fan-out of 22 tasks ran 2 hours: 44 VM-hours.
-    record, _tasks = _job("SUCCEEDED", hours=2, machine="n2d-standard-8")
-    record["taskGroups"] = [{"taskCount": 22}]
+
+    def spent() -> float:
+        follower.records.clear()
+        over, going = follower.costs()
+        assert not going
+        return math.fsum(over)
+
+    # A fan-out of 22 tasks ran 2 hours: 44 VM-hours. Where Batch doesn't list them all, it counts at the most it could cost.
+    record, tasks = _job("SUCCEEDED", hours=2, machine="n2d-standard-8")
+    spec = record["taskGroups"][0]["taskSpec"]
+    record["taskGroups"] = [{"taskCount": 22, "taskSpec": spec}]
     (fake / "jobs" / "svpgs-aou-r7-l-train-1").write_text(json.dumps(record))
     _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED")
-    follower.records.clear()
-    many = follower.spent()
-    (fake / "jobs" / "svpgs-aou-r7-l-train-1").write_text(json.dumps(dict(record, taskGroups=[{"taskCount": 1}])))
-    follower.records.clear()
-    one = follower.spent()
-    assert one > 0 and many == pytest.approx(22 * one)
+    _set(fake, "svpgs-aou-r7-l-train-3", "SUCCEEDED")
+    listed = fake / "jobs" / "svpgs-aou-r7-l-train-1.tasks"
+    listed.write_text(json.dumps(tasks))
+    unlisted = spent()
+    listed.write_text(json.dumps(tasks * 22))
+    many = spent()
+    (fake / "jobs" / "svpgs-aou-r7-l-train-1").write_text(json.dumps(dict(record, taskGroups=[{"taskCount": 1, "taskSpec": spec}])))
+    listed.write_text(json.dumps(tasks))
+    one = spent()
+    assert one > 0 and many == pytest.approx(22 * one) and unlisted == pytest.approx(22 * 9 * one)
     # One that Batch no longer shows counts at the most it could cost, and at what it cost once the ledger knows that.
     (fake / "jobs" / "svpgs-aou-r7-l-train-1").unlink()
     _ledger(fake, [("svpgs-aou-r7-l-train-1", 160, 7200)])
-    follower.records.clear()
-    gone = follower.spent()
+    gone = spent()
     path = fake / "gcs" / BUCKET / "svpgs" / budget_guard.LEDGER
     ledger = json.loads(path.read_text())
     ledger["jobs"]["svpgs-aou-r7-l-train-1"]["cost_usd"] = 40
     path.write_text(json.dumps(ledger))
-    assert gone - follower.spent() == pytest.approx(120)
+    assert gone - spent() == pytest.approx(120)
     _ledger(fake)
     # A job whose price or hours cannot be read is not counted as free: the pass fails, and nothing is submitted in it.
     for unread in (dict(record, allocationPolicy={}), {key: value for key, value in dict(record, status={"state": "RUNNING"}).items() if key != "createTime"}):
         (fake / "jobs" / "svpgs-aou-r7-l-train-1").write_text(json.dumps(unread))
-        follower.records.clear()
         with pytest.raises(budget_guard.BudgetError):
-            follower.spent()
+            spent()
 
 
 FAKE_ROUND = """import os, signal, sys, time

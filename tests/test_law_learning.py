@@ -4,6 +4,7 @@ from __future__ import annotations
 import weakref
 from copy import copy
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
@@ -12,9 +13,10 @@ import pytest
 from sv_pgs import effect_law, law_learning, piece_chains, store_block_source
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.law_learning import CHAINS, GROWS, NUMBERS, PASSES, RUN, STARTS, Learned, Starts, growing, learn
+from sv_pgs.law_learning import CHAINS, FIRST, GROWS, NUMBERS, PASSES, RUN, STARTS, Learned, Starts, growing, learn
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.piece_chains import chains_bytes
+from sv_pgs.progress import spelled
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.trait_data import MomentStart, Trait
@@ -67,8 +69,8 @@ class Made:
         moment = MomentStart(heritability=0.5, genetic_variance=0.5, noise=1.0 if yes_no else 0.5, mean_variance=0.5 / sum(OWN.values()), resolution=0.1)
         return Trait.of(gaussian, self.statistics, moment, np.flatnonzero(~self.foreign), labels, outside)
 
-    def learnt(self, yes_no: bool, again: int = 0, seat: Any = None, **options: int) -> Learned:
-        return learn(self.trait(yes_no, seat), self.columns, self.base, seed=3, rounds=8, share=2, again=again, **options)
+    def learnt(self, yes_no: bool, seat: Any = None, rounds: int = 8, **options: int) -> Learned:
+        return learn(self.trait(yes_no, seat), self.columns, self.base, seed=3, rounds=rounds, share=2, later=4, **options)
 
 
 @pytest.mark.parametrize("yes_no", [False, True])
@@ -106,23 +108,23 @@ def test_a_measured_and_a_yes_no_trait_drawn_as_one_set_have_the_laws_that_each_
                 np.testing.assert_array_equal(law[name], same[name], err_msg=name)
 
 
-@pytest.mark.parametrize(("yes_no", "settles_after"), [(False, 1), (False, 3), (True, 2), (True, 9)])
-def test_a_trait_that_has_not_settled_gets_as_many_rounds_again_and_only_these_count(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool, settles_after: int,
-) -> None:
-    judged, reads, given = law_learning.verdict, list[int](), 2
+@pytest.mark.parametrize("yes_no", [False, True])
+@pytest.mark.parametrize("first", [FIRST, 1])
+def test_a_trait_that_has_not_settled_keeps_the_law_of_its_rounds_and_says_so(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool, first: int) -> None:
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    judged, reads = law_learning.verdict, list[int]()
 
     def told(names: Any, explained: Any, laws: Any) -> Any:
         reads.append(int(explained.reads.sum()))
         assert all(law["near"] <= reads[-1] for law in laws)
-        return judged(names, explained, laws)._replace(settled=len(reads) >= settles_after)
+        return judged(names, explained, laws)._replace(settled=False)
 
     monkeypatch.setattr(law_learning, "verdict", told)
-    found, stages = Made(tmp_path / "store", "").learnt(yes_no, again=given), min(settles_after, given + 1)
-    # The first eight rounds count from the fifth on. The trait's own verdict is asked for once more at the end.
-    assert reads == [4, 8, 16][:stages] + ([4, 8, 16][stages - 1 : stages] if settles_after <= given else [])
-    assert [law["rounds"] for law in found.laws] == [8 * 2 ** (stages - 1)] * len(STARTS)
-    assert [len(law["drops"]) for law in found.laws] == [8 * 2 ** (stages - 1) - 1] * len(STARTS) and np.isfinite(found.means).all()
+    found = Made(tmp_path / "store", "").learnt(yes_no, first=first)
+    # It is asked once, after its last round, and the last half of the rounds with all pieces counts: of eight, or of four after eight with one piece.
+    rounds, counted = (8, 4) if first == FIRST else (12, 2)
+    assert reads == [counted] and not found.verdict.settled
+    assert [law["rounds"] for law in found.laws] == [rounds] * len(STARTS) and np.isfinite(found.means).all()
 
 
 @pytest.mark.parametrize("count", [1, 95, 191, 192, 977, 1535, 1536, 9766, 40_000])
@@ -135,6 +137,28 @@ def test_a_law_is_learned_from_more_and_more_of_the_genome_and_at_last_from_all_
         assert runs[0, 0] >= 0 and runs[-1, -1] < count and np.all(np.diff(runs, axis=1) == 1)
         # Evenly: no gap between two runs is longer than another by more than what the whole numbers make of it.
         assert np.all(np.diff(part) > 0) and np.ptp(np.diff(runs[:, 0])) <= 1
+
+
+def test_the_time_left_leaves_out_what_only_the_first_read_and_the_first_step_take(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """On a new machine both compile their loops, which takes minutes."""
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    now, told, read, take = [0.0], list[str](), Starts.read, effect_law.Update.take
+
+    def reading(starts: Starts, stretches: Any = None, keep: bool = False) -> None:
+        now[0] += len(stretches) if now[0] else 1000.0
+        read(starts, stretches, keep)
+
+    def taking(update: effect_law.Update, moved: Any, slopes: Any) -> float:
+        now[0] += 0.0 if update.by_round else 500.0
+        return take(update, moved, slopes)
+
+    monkeypatch.setattr(law_learning, "time", SimpleNamespace(perf_counter=lambda: now[0]))
+    monkeypatch.setattr(law_learning, "tell", told.append)
+    monkeypatch.setattr(Starts, "read", reading)
+    monkeypatch.setattr(effect_law.Update, "take", taking)
+    count = len(Made(tmp_path / "store", "").learnt(False).chains.stretches)
+    # A second a piece. The first of eight rounds moves all of them, each of the seven others half of them.
+    assert told[0].startswith("learning how large effects are: round 1 of 8, ") and f"about {spelled(3.5 * count)} left" in told[0]
 
 
 @pytest.mark.parametrize("yes_no", [False, True])
@@ -168,15 +192,14 @@ def test_a_law_goes_on_from_a_part_with_all_pieces_and_only_these_say_what_it_is
 @pytest.mark.parametrize("order", [("quick", "slow"), ("slow", "quick")])
 def test_two_traits_on_different_parts_of_the_genome_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]) -> None:
     monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
-    judged, one_set, apart, beside = law_learning.verdict, piece_chains._OneSet, list[bool](), dict[str, Learned]()
-    monkeypatch.setattr(law_learning, "verdict", lambda *given: judged(*given)._replace(settled=False))
+    one_set, apart, beside = piece_chains._OneSet, list[bool](), dict[str, Learned]()
     made = {"quick": Made(tmp_path / "store", "")}
     made["slow"] = copy(made["quick"])
     made["slow"].target = made["quick"].target[::-1].copy()
 
     def learnt(name: str, seat: Any = None) -> Learned:
         """One goes on from the first piece to all after eight rounds, the other after sixteen."""
-        return made[name].learnt(False, again=int(name == "slow"), seat=seat, first=1)
+        return made[name].learnt(False, seat, rounds=16 if name == "slow" else 8, first=1)
 
     def fit(name: str, seat: Any) -> None:
         beside[name] = learnt(name, seat)
@@ -234,8 +257,30 @@ def test_the_slopes_of_a_piece_are_those_of_the_trait_s_own_records(tmp_path: Pa
         mine = rows[~made.foreign[rows]]
         own = (sums[:, len(SUMS) :, ~made.foreign[rows]] / (PASSES * CHAINS // 2)).reshape(len(STARTS), 2, NUMBERS, mine.size)
         for start, found in enumerate(own):
-            found[:, 0] -= starts.moving.laws[start].acting[mine]
+            found[:, 0] -= starts.laws[start].acting[mine]
             np.testing.assert_array_equal(starts._slopes[piece][start], effect_law.slopes_of(found, made.columns[mine], parts))
+
+
+def test_a_law_says_the_same_of_some_records_as_of_them_among_all() -> None:
+    """To the bit: the chains have it piece by piece, and what comes after them at all records."""
+    generator, records = np.random.default_rng(9), 5_003
+    columns, base = effect_law.OwnColumns(generator.standard_normal(records), generator.standard_normal((records, 11))), generator.standard_normal(records)
+    numbers = np.concatenate([effect_law.start("few", 1e-3, 0), generator.normal(0.0, 0.3, 24)])
+    whole = effect_law.nodes_of(numbers, columns, base)
+    for rows in (np.arange(1), np.arange(17, 1_041), np.sort(generator.choice(records, 999, replace=False))):
+        own = effect_law.nodes_of(numbers, columns.at(rows), base[rows])
+        np.testing.assert_array_equal(own.acting, whole.acting[rows])
+        np.testing.assert_array_equal(own.log_scale, whole.log_scale[rows])
+
+
+def test_a_round_works_out_its_laws_only_for_the_piece_that_moves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    made, asked, nodes_of = Made(tmp_path / "store", "among the others"), [], effect_law.nodes_of
+    starts = Starts(made.trait(), made.columns, made.base, len(STARTS), CHAINS, PASSES, 3)
+    monkeypatch.setattr(effect_law, "nodes_of", lambda numbers, columns, base: asked.append(len(base)) or nodes_of(numbers, columns, base))
+    starts.hold_at([effect_law.start(name, 0.5 / sum(OWN.values()), 1) for name in STARTS])
+    starts.read([0])
+    assert 0 < max(asked) <= np.diff(starts.trait.pieces.bounds).max() < made.foreign.size
 
 
 def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_their_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -255,7 +300,7 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
     made.source.kept().clear()
     alone.weighed = [None] * len(STARTS)
     alone.read(np.repeat(starts.noise, CHAINS))
-    assert own.tables is not sampling._tables and set(sampling._by_trait) == {own} and own not in alone._by_trait
+    assert set(sampling._by_trait) == {own} and all(its is not own and its.tables is not own.tables for its in alone._by_trait)
     np.testing.assert_array_equal(sampling.effect, alone.effect)
     np.testing.assert_array_equal(sampling.residuals(), alone.residuals())
 
@@ -269,9 +314,9 @@ def test_the_chains_that_learned_a_law_are_gone_before_others_go_on_from_there(t
         starts.read()
         first, effect = weakref.ref(starts.moving), starts.moving.effect.copy()
 
-        def beginning(*arguments: Any) -> Any:
+        def beginning(*arguments: Any, **options: Any) -> Any:
             held.append((first(), [lease.nbytes for lease in broker.leases if lease.purpose == "the chains of effects"]))
-            return make(*arguments)
+            return make(*arguments, **options)
 
         monkeypatch.setattr(Starts, "_chains", beginning)
         copies = 2
@@ -284,5 +329,5 @@ def test_the_chains_that_learned_a_law_are_gone_before_others_go_on_from_there(t
     people, records, nodes = SAMPLES, made.foreign.size, 1 + effect_law.SPREAD.size
     assert now == {
         "the chains of effects": [chains_bytes(copies * len(STARTS) * CHAINS, records, people, nodes)],
-        "the laws that are learned": [law_learning.laws_bytes(len(STARTS), records, learning=False)],
+        "the laws that are learned": [],
     }

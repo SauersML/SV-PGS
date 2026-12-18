@@ -2,13 +2,15 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import numpy as np
+import pytest
 from scipy.optimize import minimize_scalar
 from scipy.special import expit
 
 from benchmarks import law_test
-from benchmarks.averages import learn_law, yes_no
+from benchmarks.averages import law_by_size, learn_law, yes_no
 from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 
@@ -74,14 +76,31 @@ def _cohort(folder, people):
     return codes.astype(float), values, np.stack([np.ones(people), first.astype(float)])
 
 
-def compared(folder, people=1200, sweeps=60_000):
+def _one_by_one(products, law, pool):
+    return learn_law.means_of(products, [law], 1500, 5, pool)
+
+
+def _side_by_side(products, law, pool):
+    """``law_by_size``'s way: four chains of one draw, whose likelihood is read again twice about all their means."""
+    count, stretches, of_draw = len(products.gram), len(products.stretches), [products]
+    laws, reads, effects, explained = law_by_size.Laws(4, products), law_by_size.Reads([0] * 4, 1, count), np.zeros((4, count)), np.zeros((4, stretches))
+    laws.put(range(4), range(stretches), law, slice(0, count))
+    for part, rounds in enumerate((50, 100, 400)):
+        of_draw = reads.again(of_draw, effects) if part else of_draw
+        for turn in range(rounds):
+            _slopes, means = law_by_size.swept(of_draw * 4, [of_draw[0].per_deviation()] * 4, laws, effects, explained, 0, 10, 1_000_000 * (1000 * part + turn), pool)
+            reads.add(of_draw, means, effects, explained)
+    return reads.total[0] / reads.rounds
+
+
+def compared(folder, people=1200, sweeps=60_000, way=_one_by_one):
     """The effects' means on the log odds per standard error, from the products and from the people, and the latter's two halves."""
     codes, values, design = _cohort(folder, people)
     gram, count = np.load(folder / "gram.npy"), len(codes)
     law = np.full(count, 0.5), np.full(count, -9.0), 0.7, np.full(count, -12.0)
     with ThreadPoolExecutor(1) as pool:
         products = yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), gram, 1, pool)
-        found = learn_law.means_of(products, [law], 1500, 5, pool) / products.noise(np.zeros(1))
+        found = way(products, law, pool) / products.noise(np.zeros(1))
     own = np.exp(np.column_stack([law[3], law[1][:, None] + law[2] * effect_law.SPREAD]) + products.per_deviation()[:, None]) / np.square(products.weight * products.noise(np.zeros(1)))[:, None]
     log_weight = np.log(np.concatenate([[0.5], 0.5 * effect_law.SHARES])) - 0.5 * np.log(own)
     error = 1.0 / (products.weight * np.sqrt(np.diag(gram).astype(float) * products.noise(np.zeros(1))))
@@ -89,8 +108,9 @@ def compared(folder, people=1200, sweeps=60_000):
     return found / error, halves.mean(axis=0) / error, halves / error
 
 
-def test_the_means_are_those_of_a_chain_over_the_people(tmp_path):
-    found, exact, halves = compared(tmp_path)
+@pytest.mark.parametrize("way", [_one_by_one, _side_by_side])
+def test_the_means_are_those_of_a_chain_over_the_people(tmp_path, way):
+    found, exact, halves = compared(tmp_path, way=way)
     assert np.abs(halves[0] - halves[1]).max() < 0.1
     np.testing.assert_allclose(found, exact, atol=0.12)
 
@@ -168,7 +188,7 @@ def test_a_likelihood_is_flat_beside_covariates_where_all_carriers_are_cases_or_
     scale = yes_no.units(information) / 127.0
 
     def gained(score):
-        chance = yes_no.chances(values, covariates, score)[0]
+        chance = yes_no.chances(values, covariates, score)[0][:, 1]
         return float(np.log(np.where(values > 0.0, chance, 1.0 - chance)).sum())
 
     for record, odds in ((0, (-2.0, 1.0, 5.0, 20.0, 900.0)), (1, (-900.0, -20.0, -5.0, -1.0, 1.0)), (2, (-1.0, -0.3, 0.3, 1.0))):
@@ -179,6 +199,31 @@ def test_a_likelihood_is_flat_beside_covariates_where_all_carriers_are_cases_or_
     assert 6.0 < counted[0] < 11.0
     assert 3.0 <= counted[1] < 5.0
     assert counted[2] * scale[2] > 1000.0
+
+
+def small(folder, seed, share, variance, people=90, count=200):
+    """New people's scores from ``people`` with ``share`` cases and ``count`` records that all act, with a ``variance`` of the log odds between people: from the products and from a chain over the people."""
+    rng = np.random.default_rng([9, seed])
+    codes = rng.binomial(2, rng.uniform(0.1, 0.5, (count, 1)), (count, people + 400)).astype(float)
+    odds = rng.standard_normal(count) @ ((codes - codes.mean(axis=1, keepdims=True)) / codes.std(axis=1, keepdims=True)) * np.sqrt(variance / count)
+    risk, own = odds + rng.logistic(size=odds.size), codes[:, :people]
+    values = (risk > np.quantile(risk, 1.0 - share))[:people].astype(float)
+    folder.mkdir()
+    with ThreadPoolExecutor(1) as pool:
+        products = _read(folder, own, values, np.zeros((people, 0)), pool)
+        noise = products.noise(np.zeros(1))
+        middle = np.full(count, np.log(variance / count * noise**2))
+        found = learn_law.means_of(products, [(np.full(count, 1.0 - 1e-12), middle, 1e-3, middle - 16.0)], 1500, 5, pool) / noise
+    each, error = variance / count / (own * 127.0).var(axis=1), 1.0 / np.sqrt(noise * people * (own * 127.0).var(axis=1))
+    exact = _by_people((own - own.mean(axis=1, keepdims=True)) * 127.0, values, np.ones((1, people)), each[:, None], np.zeros((count, 1)), np.append(np.minimum(error, np.sqrt(each)), 0.3), np.zeros((0, 2), dtype=np.int64), 30_000, seed)
+    return found @ codes[:, people:], exact.mean(axis=0) @ codes[:, people:], exact @ codes[:, people:]
+
+
+def test_a_common_traits_scores_are_as_large_as_a_chain_over_the_people_makes_them(tmp_path):
+    """One person in five a case and a variance of 3 of the log odds: about the chains' mean alone the scores come out a tenth too small."""
+    found, exact, _halves = (np.concatenate([part - part.mean() for part in parts]) for parts in zip(*[(ours, theirs, halves[0]) for ours, theirs, halves in (small(tmp_path / str(seed), seed, 0.2, 3.0) for seed in range(3))]))
+    assert np.corrcoef(found, exact)[0, 1] > 0.99
+    assert abs(found @ exact / (found @ found) - 1.0) < 0.03
 
 
 def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path):
@@ -198,6 +243,36 @@ def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path)
         odds = learn_law.means_of(products, [law], 60, 3, pool) / products.noise(np.zeros(1)) * 127.0
     assert np.isfinite(odds).all()
     assert np.abs(odds).max() < 20.0
+
+
+def test_a_law_that_has_run_away_ends_with_its_reason():
+    variance, weight = np.array([[1e-3, 1.0], [1e-3, np.inf], [np.nan, 1.0]]), np.full((3, 2), 0.5)
+    with pytest.raises(ValueError, match="2 of 3 records an effect of no finite variance"):
+        yes_no.laid(np.full(3, 1000.0), np.full(3, 200.0), 20.0, variance, weight, np.zeros(2))
+
+
+def test_a_distance_that_is_not_a_number_is_looked_up_nowhere():
+    """Its place would lie past the end of the table, where a program can die without a word."""
+    assert np.isnan(yes_no.lost.py_func(np.zeros(2 * yes_no.HALF + 1, np.float32), np.nan))
+
+
+def test_what_is_not_a_number_ends_the_fit_and_names_its_round_and_record(tmp_path):
+    rng, people = np.random.default_rng(10), 2000
+    codes, values = (rng.random((20, people)) < 0.2).astype(float), (rng.random(people) < 0.2).astype(float)
+    law = np.full(20, 0.1), np.full(20, np.log(1e-3)), 1.0, np.full(20, np.log(1e-5))
+    with ThreadPoolExecutor(1) as pool:
+        products = _read(tmp_path, codes, values, rng.standard_normal((people, 1)), pool)
+        broken = products.bend.copy()
+        broken[7] = np.nan
+        products = replace(products, bend=broken)
+        for where, fit in (
+            ("round 1 of 4", lambda: learn_law.learn(products, np.zeros((20, 1)), np.zeros(20), "few", 4, 8, pool, 3)),
+            ("round 1 of 1 before the first law", lambda: learn_law.means_of(products, [law], 10, 3, pool)),
+            ("law 1 of 1, round 1 of 5", lambda: learn_law.means_of(products, [law], 5, 3, pool)),
+        ):
+            with pytest.raises(ValueError, match=r"in 1 records, the first of them \[7\]") as raised:
+                fit()
+            assert raised.value.__notes__ == [where]
 
 
 def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_they_do_not_act():

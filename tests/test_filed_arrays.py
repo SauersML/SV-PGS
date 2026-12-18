@@ -4,7 +4,6 @@ from __future__ import annotations
 import contextlib
 import errno
 import os
-import sys
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -35,7 +34,8 @@ def _mixed() -> np.ndarray:
     return codes
 
 
-def test_genotypes_in_a_file_are_those_in_memory(tmp_path: Path) -> None:
+def test_genotypes_in_a_file_are_those_in_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(shared_codes, "_AT_ONCE", 1_000)  # so several threads write each array
     codes = _mixed()
     filed, memory = _filled(codes, Disk(tmp_path, 2)), _filled(codes, None)
     for mine, theirs in zip(filed.arrays, memory.arrays, strict=True):
@@ -60,7 +60,7 @@ def test_a_read_brings_every_byte_and_one_that_fails_is_an_error_at_the_next(tmp
     monkeypatch.setattr(shared_codes, "_AT_ONCE", 1_000)
     disk, read = Disk(tmp_path, 1), []
     held = Filed(np.uint16, disk)
-    held.extend(5_000)
+    held.has(held.room(5_000))
     monkeypatch.setattr(held, "read", lambda start, count: read.append((start, count)))
     disk.ahead([(held, 100, 1_350)])
     disk._pool.submit(int).result()  # the only thread has done what came before
@@ -71,6 +71,11 @@ def test_a_read_brings_every_byte_and_one_that_fails_is_an_error_at_the_next(tmp
 
     monkeypatch.setattr(held, "read", broken)
     disk.ahead([(held, 0, 10)])
+    disk._pool.submit(int).result()
+    with pytest.raises(OSError, match="a sector is gone"):
+        disk.ahead([])
+    monkeypatch.setattr(held, "settle", lambda: broken(0, 0))
+    disk.settle([held])
     disk._pool.submit(int).result()
     with pytest.raises(OSError, match="a sector is gone"):
         disk.ahead([])
@@ -95,11 +100,10 @@ def test_of_two_threads_that_see_a_read_finished_one_takes_it(tmp_path: Path) ->
     assert not disk._asked
 
 
-@pytest.mark.skipif(sys.platform != "linux", reason="the disk gives the room at once on Linux alone")
 def test_a_full_disk_is_refused_where_the_array_grows(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     def full(*_arguments: int) -> None:
         raise OSError(errno.ENOSPC, "no space left")
 
-    monkeypatch.setattr(os, "posix_fallocate", full)
+    monkeypatch.setattr(os, "pwrite", full)
     with pytest.raises(TooLittleMemory, match=r"is full: the genotypes need 0\.0 GB more there"):
-        Filed(np.int8, Disk(tmp_path, 1)).extend(10)
+        Filed(np.int8, Disk(tmp_path, 1)).has(np.zeros(10, dtype=np.int8))

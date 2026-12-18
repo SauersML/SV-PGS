@@ -11,7 +11,9 @@ other records do to the people who carry this one is a shift B of b along the re
 unlinked records, for perfect copies, and wherever K is a parabola, which it is for common records and for a measured trait.
 
 The chances are those of the covariates alone, or of given effects with them: a strong effect takes cases for its few carriers, which leaves everybody else with a lower chance and so with less to say. The
-likelihood is then written about those effects, b and B less theirs. A part of the law that is narrow beside the record's standard error is taken in closed form, from the likelihood's slope and curvature
+likelihood is then written about those effects, b and B less theirs. They are the chains' means, and at any time a person's log odds lie elsewhere: in a common trait whose effects are many and small by more
+than one, where the mean chance and the mean p(1 - p) are not those at the mean. So all sums over people are averages over a normal ``spread`` about the mean, of one variance for the whole trait. With each
+person's own a strong rare effect would count twice, in its carriers' and as its own. A part of the law that is narrow beside the record's standard error is taken in closed form, from the likelihood's slope and curvature
 at zero; it is where many small effects are. For the wider parts the effects are drawn from a grid of ``points``.
 
 Distances of an effect are in the record's own unit (``units``): its standard error, or one log odd per allele where that is less. A likelihood changes its shape within one or the other, and where hardly
@@ -49,6 +51,9 @@ GAP, INSIDE = EVEN * GROW, round(1.0 / GROW)
 PLACES = np.concatenate([GAP * np.arange(INSIDE), EVEN * np.exp(GROW * np.arange(np.ceil(np.log(TOP / EVEN) / GROW) + 1.0))])
 """The knots from zero to one side."""
 HALF, END, BEFORE = PLACES.size - 1, float(PLACES[-1]), float(PLACES[-2])
+NORMAL = np.arange(-9.0, 10.0) / 2.0
+MASS = np.exp(-0.5 * NORMAL**2) / np.exp(-0.5 * NORMAL**2).sum()
+"""Places of a normal density half a deviation apart, and its share at each: averages over it are right to 1e-5."""
 
 
 def units(information: np.ndarray) -> np.ndarray:
@@ -74,23 +79,24 @@ def points(near: float, reach: float) -> tuple[np.ndarray, np.ndarray]:
     return np.array(far), np.array([apart(value) for value in far])
 
 
-def chances(values: np.ndarray, covariates: np.ndarray, score: np.ndarray | float = 0.0) -> tuple[np.ndarray, np.ndarray]:
-    """Each person's chance to be a case from the covariates beside a given ``score`` of log odds, by maximum likelihood; and the covariates with a constant, orthonormal in the weights p(1 - p)."""
+def chances(values: np.ndarray, covariates: np.ndarray, score: np.ndarray | float = 0.0, spread: float = 0.0) -> tuple[np.ndarray, np.ndarray]:
+    """The powers 0 to 5 of each person's chance p to be a case [people, 6], from the covariates beside a given ``score`` of log odds, by maximum likelihood; and the covariates with a constant, orthonormal in
+    the weights p(1 - p). All are averages over log odds that lie about the score with the variance ``spread``."""
     design = np.column_stack([np.ones(len(covariates)), covariates])
-    share, score = values.mean(), score - np.mean(score)
+    share, score, places = values.mean(), score - np.mean(score), np.sqrt(spread) * NORMAL
     slopes = np.zeros(design.shape[1])
     slopes[0] = np.log(share / (1.0 - share))
 
     def loss(slopes: np.ndarray) -> float:
         reach = score + design @ slopes
-        return float(np.logaddexp(0.0, reach).sum() - values @ reach)
+        return float((np.logaddexp(0.0, reach[:, None] + places) @ MASS).sum() - values @ reach)
 
     for _step in range(100):
-        chance = 1.0 / (1.0 + np.exp(-score - design @ slopes))
-        root = np.linalg.cholesky((design * (chance * (1.0 - chance))[:, None]).T @ design)
-        half = np.linalg.solve(root, design.T @ (values - chance))
+        chance = 1.0 / (1.0 + np.exp(-(score + design @ slopes)[:, None] - places))
+        root = np.linalg.cholesky((design * ((chance * (1.0 - chance)) @ MASS)[:, None]).T @ design)
+        half = np.linalg.solve(root, design.T @ (values - chance @ MASS))
         if half @ half < 1e-16 * len(values):
-            return chance, np.linalg.solve(root, design.T).T
+            return np.column_stack([np.ones(len(values)), *(chance**power @ MASS for power in range(1, 6))]), np.linalg.solve(root, design.T).T
         step, now = np.linalg.solve(root.T, half), loss(slopes)
         while loss(slopes + step) > now + 1e-10 * now:
             step *= 0.5
@@ -214,7 +220,9 @@ def bends(counts, information):
 
 @compiled(nogil=True, error_model="numpy")
 def lost(bend, far):
-    """K at the distance ``far``; beyond the last knot it goes on straight."""
+    """K at the distance ``far``; beyond the last knot it goes on straight. What isn't a number has no place in the table."""
+    if np.isnan(far):
+        return far
     way, size = 1 if far > 0.0 else -1, min(abs(far), END)
     at = size / GAP if size < EVEN else INSIDE + np.log(size / EVEN) / GROW
     knot = min(int(at), HALF - 1)
@@ -279,6 +287,8 @@ def parts_of(chance: np.ndarray, middle: np.ndarray, width: float, small: np.nda
 def laid(omega: np.ndarray, scale: np.ndarray, near: float, variance: np.ndarray, weight: np.ndarray, along: np.ndarray) -> tuple:
     """A law of such parts as ``sampled`` takes it, for records with the information ``omega`` and ``scale`` units to an effect of 1, whose likelihoods have no peak beyond ``near``."""
     size = variance * np.square(scale)[:, None]
+    if not np.isfinite(size).all():
+        raise ValueError(f"the law gives {np.count_nonzero(~np.isfinite(size).all(axis=1))} of {len(size)} records an effect of no finite variance")
     far, apart = points(near, max(near, LAST * float(np.sqrt(size.max()))))
     return far, omega, scale, 1.0 - weight[:, 0], along, *on_points(far, apart, size, weight, along), size, np.log(np.maximum(weight, 1e-300)) - 0.5 * np.log(size)
 
@@ -319,7 +329,8 @@ def on_points(far, apart, variance, weight, along):
 def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale, chance, along, mass, parts, rest, variance, log_weight, effect, sweeps, burn, seed):
     """``learn_law.sampled`` with each record's own likelihood from ``bend`` and its law from ``laid``; ``scores`` are the products over the noise at the effects that ``bend`` is about. An
     effect further out than ``most`` units counts as being there, for its own likelihood, for the other records and for its mean: beyond, a record's own likelihood can't tell, and the law alone would send it anywhere.
-    A trade between two effects there counts the law's density at the limit and not all its weight beyond, which cancels between copies under one law."""
+    A trade between two effects there counts the law's density at the limit and not all its weight beyond, which cancels between copies under one law.
+    At the first record where something isn't a number it stops, before that spreads to the others, and gives this record's mean as none."""
     np.random.seed(seed)
     count, size, grid = omega.shape[0], variance.shape[1], far.shape[0]
     field, height, ends, mean, slopes, kept = np.empty(count, np.float32), np.empty((2, grid)), np.empty(2, np.int64), np.zeros(count), np.zeros((2, 4, count)), sweeps - burn
@@ -406,6 +417,9 @@ def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale,
                         new = (min(far[k], most[j]) if side == 0 else -min(far[k], most[j])) / scale[j]
                         reach -= height[side, k] * mass[j, k]
                         k += 1
+            if not np.isfinite(total + new):
+                mean[j] = np.nan
+                return slopes, field, mean
             step, row = np.float32((new - effect[j]) / noise), gram[j]
             effect[j] = new
             for i in range(count):
@@ -426,6 +440,9 @@ def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale,
                 for m in range(size):
                     total += np.exp(log_weight[r, m] - 0.5 * value * value / variance[r, m] - top)
                 change += way * (top + np.log(total))
+            if np.isnan(change):
+                mean[j] = np.nan
+                return slopes, field, mean
             if np.log(np.random.random()) < change:
                 step_j, step_k = np.float32((new_j - effect[j]) / noise), np.float32((new_k - effect[k]) / noise)
                 effect[j], effect[k] = new_j, new_k
@@ -442,27 +459,30 @@ class YesNo(Products):
     own: np.ndarray
     """The products with the trait less the chances; ``scores`` has what the effects that the chances are at explain of them beside it."""
     weight: np.ndarray
+    open: float
+    """The people's mean p(1 - p) at these chances."""
     bend: np.ndarray
     strongest: np.ndarray
     """How many units from zero a record's own best effect may be."""
     most: np.ndarray
     """How many units from zero a record's effect counts at most."""
-    again: Callable[[np.ndarray], YesNo]
+    again: Callable[[np.ndarray, float], YesNo]
     """``read`` about other effects."""
 
     @classmethod
-    def read(cls, folder: Path, trait: Trait, gram: np.ndarray, take: int, pool: ThreadPoolExecutor, odds: np.ndarray | None = None) -> YesNo:
-        """With one read of the genotypes, and one before it for the chances at the effects ``odds``, on the log odds per code."""
+    def read(cls, folder: Path, trait: Trait, gram: np.ndarray, take: int, pool: ThreadPoolExecutor, odds: np.ndarray | None = None, spread: float = 0.0) -> YesNo:
+        """With one read of the genotypes, and one before it for the chances at the effects ``odds``, on the log odds per code, and the ``spread`` about them."""
         training, codes = np.flatnonzero(trait.training), np.load(folder / "codes.npy", mmap_mode="r")
         values = trait.values[training]
         covariates, rows = np.load(folder / "people.npz")["covariates"][training], list(pieces(len(gram), 256))
-        chance, design = chances(values, covariates)
-        noise = float((chance * (1.0 - chance)).mean())
+        powers, design = chances(values, covariates)
+        noise = float((powers[:, 1] - powers[:, 2]).mean())
         if odds is not None:
-            chance, design = chances(values, covariates, sum(pool.map(lambda here: together(np.asarray(codes[here]), odds[here]), pieces(len(gram), 4096)))[training])
+            powers, design = chances(values, covariates, sum(pool.map(lambda here: together(np.asarray(codes[here]), odds[here]), pieces(len(gram), 4096)))[training], spread)
+        weights = powers[:, 1] - powers[:, 2]
         # People outside the fit have zeros, so that the codes are read where they lie.
         told = np.zeros((codes.shape[1], 7 + design.shape[1]))
-        told[training] = np.column_stack([chance[:, None] ** np.arange(6), values - chance, design * (chance * (1.0 - chance))[:, None]])
+        told[training] = np.column_stack([powers, values - powers[:, 1], design * weights[:, None]])
 
         def one(rows: slice) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             sums, code = counted(np.asarray(codes[rows]), told), np.arange(256.0)
@@ -481,7 +501,7 @@ class YesNo(Products):
         scale, given = units(information), np.zeros(len(gram)) if odds is None else np.abs(odds)
         pull = np.where(there, scores, 0.0) / scale
         strongest, most = summits(bend, pull) + given * scale, flat_from(bend, pull) + (given + PAST / CODES_PER_ALLELE) * scale
-        return cls(**vars(Products.of(gram, own + explained, noise * training.size, training.size, take)), own=own, weight=weight, bend=bend, strongest=strongest, most=most, again=partial(cls.read, folder, trait, gram, take, pool))
+        return cls(**vars(Products.of(gram, own + explained, noise * training.size, training.size, take)), own=own, weight=weight, open=float(weights.mean()), bend=bend, strongest=strongest, most=most, again=partial(cls.read, folder, trait, gram, take, pool))
 
     def noise(self, explained: np.ndarray) -> float:
         return self.square / self.people
@@ -520,6 +540,8 @@ class YesNo(Products):
     def per_code(self, effect: np.ndarray) -> np.ndarray:
         return effect / self.weight
 
-    def about(self, means: np.ndarray, effect: np.ndarray) -> tuple[YesNo, np.ndarray]:
-        found = self.again(means / self.noise(means))
+    def about(self, means: np.ndarray, effect: np.ndarray, square: float) -> tuple[YesNo, np.ndarray]:
+        own, noise = means * self.weight, self.noise(means)
+        beyond = square - float(own @ (self.gram @ own.astype(np.float32)))
+        found = self.again(means / noise, max(beyond, 0.0) / (noise * self.open * self.people))
         return found, effect / self.weight * found.weight

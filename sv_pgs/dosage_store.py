@@ -9,7 +9,7 @@ Layout ("svpgs-store v1"), each line ending in a slash an array or a column of i
     stats/half{h}/{chrom}/{column}/      exact integer sums over the half's samples, for each record
 
 ``code = (DS_milli * 127 + 500) // 1000`` in [0, 254], so 0, 1 and 2 are exact, the error is at most 1/254, and DS up to
-0.003 is stored as 0 (``store_converter.encoding_flattened`` counts records that lose all of it). No record has a missing value.
+0.003 is stored as 0 (``all_of_us.store_converter.encoding_flattened`` counts records that lose all of it). No record has a missing value.
 A record's value is ``code / codes_per_unit + value_origin``: 127 and 0 for an ALT count; for a copy number
 floor(254 / its maximum) and minus its modal copy number, so every integer copy number is exact (``copy_number``).
 
@@ -18,6 +18,7 @@ Readers get codes and columns from here; how their bytes lie in the files is ``c
 from __future__ import annotations
 
 import hashlib
+import itertools
 import json
 import os
 import resource
@@ -25,8 +26,9 @@ import threading
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Sequence, cast
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, cast
 
 import numpy as np
 
@@ -44,6 +46,7 @@ from sv_pgs.code_arrays import (
 )
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
+from sv_pgs.finished import IDENTITY_FILE, chromosome_identity, tree_digest
 from sv_pgs.memory_broker import HOST, begin, broker_for, current_broker
 
 MANIFEST_FILE = "MANIFEST.json"
@@ -88,6 +91,10 @@ def sample_directory(root: Path, half_index: int) -> Path:
 
 def statistic_column_directory(root: Path, half_index: int, chromosome: str, column: str) -> Path:
     return root / "stats" / f"half{half_index}" / chromosome / column
+
+
+CHROMOSOMES = {**{f"chr{number}": number for number in range(1, 23)}, "chrX": 23}
+"""The chromosomes that a store can have, and their numbers: people have 22 pairs of autosomes, and X comes after them, as PLINK counts."""
 
 
 def chromosome_number(chromosome: str) -> int:
@@ -418,10 +425,11 @@ class DosageStore:
     """An svpgs-store v1 opened for reading.
 
     The variant axis concatenates the chromosomes in manifest order and the sample axis the
-    selected halves (all halves unless ``half_indices`` names a subset).
+    selected halves (all halves unless ``half_indices`` names a subset). The files of codes, nearly all of a store, may come
+    later: one that isn't there when it is first read is asked for with ``bring`` (``CodeArray``).
     """
 
-    def __init__(self, root: Path, half_indices: Sequence[int] | None = None) -> None:
+    def __init__(self, root: Path, half_indices: Sequence[int] | None = None, bring: Callable[[Path], None] | None = None) -> None:
         self.root = Path(root)
         manifest = read_manifest(self.root)
         self.chromosomes: tuple[str, ...] = tuple(manifest["chromosomes"])
@@ -437,7 +445,7 @@ class DosageStore:
         self.half_sample_starts = np.concatenate([[0], np.cumsum(half_counts)]).astype(np.int64)
         self._arrays: list[list[CodeArray]] = []
         for half, sample_count in zip(selected, half_counts):
-            arrays = [CodeArray(dosage_array_directory(self.root, half, chromosome)) for chromosome in self.chromosomes]
+            arrays = [CodeArray(dosage_array_directory(self.root, half, chromosome), bring) for chromosome in self.chromosomes]
             for array, record_count in zip(arrays, self.record_counts):
                 if (array.layout.row_count, array.layout.sample_count) != (record_count, sample_count):
                     raise ValueError(f"{array.directory} does not match the manifest's {record_count} x {sample_count}.")
@@ -451,12 +459,17 @@ class DosageStore:
         self._pool = ThreadPoolExecutor(max_workers=self.reader_threads, thread_name_prefix="dosage-store")
 
     @classmethod
-    def open(cls, path: str | Path, half_indices: Sequence[int] | None = None) -> DosageStore:
-        return cls(Path(path), half_indices)
+    def open(cls, path: str | Path, half_indices: Sequence[int] | None = None, bring: Callable[[Path], None] | None = None) -> DosageStore:
+        return cls(Path(path), half_indices, bring)
 
     @property
     def n_variants(self) -> int:
         return int(self.chromosome_starts[-1])
+
+    @cached_property
+    def digest(self) -> str:
+        """The SHA-256 of the whole store (``tree_digest``), whose files stay as they are while it is open, so every byte is read once."""
+        return tree_digest(self.root)
 
     def half_samples(self) -> tuple[HalfSamples, ...]:
         """Each selected half's sample manifest, in store column order.
@@ -727,22 +740,34 @@ def write_dosage_store(
     path: str | Path,
     n_samples: int,
     variant_table: VariantTable,
+    alleles: Iterable[tuple[str, str]],
     code_blocks: Iterable[U8Array],
     *,
+    genome_build: str,
     codec: Codec,
     shard_rows: int | None = None,
     inner_rows: int = DEFAULT_INNER_CHUNK_ROWS,
 ) -> None:
     """Write a one-half store from code blocks [rows, n_samples] in store order, each a new array (``write_half_codes``). Their
-    code sums must equal the table's ``sum_code`` and ``sum_code2``."""
+    code sums must equal the table's ``sum_code`` and ``sum_code2``. The records' ``alleles``, REF and ALT, tell with the
+    ``genome_build`` which of them another store shares; their lengths are the table's."""
     root = Path(path)
     table = variant_table
     ranges = chromosome_row_ranges(table)
-    feed = _RowFeed(code_blocks)
+    feed, named, identities = _RowFeed(code_blocks), iter(alleles), {}
     written_sums = np.zeros(table.variant_count, dtype=np.uint64)
     written_squares = np.zeros(table.variant_count, dtype=np.uint64)
     for chromosome, chromosome_start, chromosome_stop in ranges:
         rows = slice(chromosome_start, chromosome_stop)
+        own = list(itertools.islice(named, chromosome_stop - chromosome_start))
+        if [(len(ref), len(alt)) for ref, alt in own] != list(zip(table.ref_length[rows].tolist(), table.alt_length[rows].tolist())):
+            raise ValueError(f"the alleles of {chromosome} do not have the variant table's lengths.")
+        identities[chromosome] = chromosome_identity(
+            genome_build=genome_build, chromosome=chromosome, positions=table.position[rows], refs=[ref for ref, _alt in own], alts=[alt for _ref, alt in own],
+            identifiers=table.variant_ids(np.arange(chromosome_start, chromosome_stop)), ends=table.position[rows] + table.ref_length[rows] - 1, sv_types=[None] * len(own),
+            sv_lengths=table.annotations["sv_length"][rows] if "sv_length" in table.annotations else np.full(len(own), np.nan),
+            codes_per_unit=table.codes_per_unit[rows], value_origin=table.value_origin[rows],
+        )
         write_variant_columns(root, chromosome, table, rows)
         sums, squares = write_half_codes(
             root,
@@ -756,10 +781,11 @@ def write_dosage_store(
             inner_rows=inner_rows,
         )
         written_sums[rows], written_squares[rows] = sums.astype(np.uint64), squares.astype(np.uint64)
-    if not feed.exhausted():
-        raise ValueError("code_blocks hold more rows than the variant table.")
+    if not feed.exhausted() or next(named, None) is not None:
+        raise ValueError("code_blocks or alleles hold more rows than the variant table.")
     if not (np.array_equal(written_sums, table.sum_code) and np.array_equal(written_squares, table.sum_code2)):
         raise ValueError("the variant table's sum_code/sum_code2 disagree with the code blocks.")
+    (root / IDENTITY_FILE).write_text(json.dumps(identities))
     write_manifest(
         root,
         chromosomes=[chromosome for chromosome, _, _ in ranges],
@@ -815,9 +841,9 @@ class StoreRowReader:
         bounds = np.unique([0, *cuts.tolist(), rows.shape[0]]).tolist()
         return [begin(self._pool, self._read, rows[first:last], out[first:last], shift) for first, last in zip(bounds[:-1], bounds[1:])]
 
-    def read(self, rows: I64Array) -> U8Array:
-        """The codes of ``rows`` in a new array."""
-        codes = np.empty((rows.shape[0], self._width), dtype=np.uint8)
+    def read(self, rows: I64Array, out: U8Array | None = None) -> U8Array:
+        """The codes of ``rows`` in a new array, or in the first rows of ``out``, whose memory needn't be found and cleared again."""
+        codes = np.empty((rows.shape[0], self._width), dtype=np.uint8) if out is None else out[: rows.shape[0]]
         finish(self.start(rows, codes))
         return codes
 

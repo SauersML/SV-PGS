@@ -10,7 +10,7 @@ from scipy.special import expit
 from benchmarks.averages import learn_on_genotypes
 from sv_pgs.effect_law import TRAIT
 from sv_pgs.law_learning import learn
-from sv_pgs.settled import LOSS, NATS, Explained, OnLogOdds, Verdict, _apart, verdict
+from sv_pgs.settled import CHANGE, ERRORS, LOSS, NATS, Explained, OnLogOdds, Verdict, _apart, verdict
 from tests.stores import SAMPLES
 from tests.test_learn_on_genotypes import cohort  # noqa: F401
 
@@ -72,13 +72,32 @@ def test_what_a_start_moved_is_what_new_people_lose_though_both_starts_agree(sha
     for seed in range(12):
         trait = Known(seed, 0.5)
         told = trait.judged(shares[0], shares[0], later=shares[1])
-        found.append((told.moved, np.mean(np.square(trait.new(shares[0]) - trait.new(shares[1]))) / np.mean(shares), told.moved_error))
-        assert told.settled or ["was still moving" in reason for reason in told.reasons] == [True] * len(told.reasons)
-        assert told.apart - 3.0 * told.error <= LOSS and (told.moved - 3.0 * told.moved_error > LOSS) == (not told.settled)
-    moved, lost, error = np.array(found).T
-    print("moved", moved.round(4), "lost", lost.round(4), "error", error.round(4))
+        found.append((told.moved, np.mean(np.square(trait.new(shares[0]) - trait.new(shares[1]))) / np.mean(shares), told.moved_error, told.change, told.change_error))
+        assert told.settled or ["was still changing" in reason for reason in told.reasons] == [True]
+        assert told.apart - 3.0 * told.error <= LOSS and (told.change - 3.0 * told.change_error > CHANGE) == (not told.settled)
+    moved, lost, error, change, change_error = np.array(found).T
+    print("moved", moved.round(4), "lost", lost.round(4), "error", error.round(4), "the average's", change.round(4), "error", change_error.round(4))
     # The start that moved most of two is named, so by chance a little more than what is lost.
     assert abs(moved.mean() - lost.mean()) < 0.2 * lost.mean() + 3.0 * np.sqrt(np.mean(error**2) / len(found))
+    assert abs(change.mean() - lost.mean()) < 0.1 * lost.mean() + 3.0 * np.sqrt(np.mean(change_error**2) / len(found))
+
+
+def test_a_start_that_is_stuck_is_seen_though_nothing_moves() -> None:
+    told = Known(1, 0.5).judged(0.8, 0.05, told=2.0 * NATS)
+    print(told)
+    assert told.change - ERRORS * told.change_error <= CHANGE and not told.settled and len(told.reasons) == 1 and "stuck" in told.reasons[0] and "few and wide" in told.reasons[0]
+
+
+def test_two_starts_that_go_towards_each_other_leave_their_average_where_it_is() -> None:
+    """Each start has the other's law in the second half: both moved a lot, and the score that is handed out didn't."""
+    trait = Known(3, 0.5)
+    explained = Explained(trait.target, 2, CHAINS)
+    for half, shares in enumerate(((0.8, 0.05), (0.05, 0.8))):
+        for read in zip(*(trait.chains(share)[half::2] for share in shares)):
+            explained.add(np.concatenate(read), half)
+    told = verdict(("few", "wide"), explained, laws())
+    print(told)
+    assert told.moved - ERRORS * told.moved_error > LOSS and told.change < 0.2 * told.moved and told.settled and told.alike > 0.9
 
 
 class YesNo:
@@ -153,6 +172,9 @@ def test_starts_of_the_same_law_are_apart_by_chance_alone_and_the_error_says_how
     moved = np.array([told.moved / told.moved_error for told in found])
     print("from half to half: mean", moved.mean().round(2), "spread", moved.std().round(2), "largest", moved.max().round(2))
     assert abs(moved.mean()) < 1.0 and moved.std() < 1.6  # the larger of two starts' is .56 of a normal error above 0
+    change = np.array([told.change / told.change_error for told in found])
+    print("the average's from half to half: mean", change.mean().round(2), "spread", change.std().round(2), "largest", change.max().round(2))
+    assert abs(change.mean()) < 0.4 and 0.6 < change.std() < 1.6
     # Each of a verdict's three comparisons goes beyond three such errors in one case of 134 (Student's law, nine degrees of freedom): 2.7 are expected here at most, and more than 8 in one run of 500.
     alarms = [told for told in found if told.reasons or told.remark]
     print("false alarms:", [(told.apart, told.error, told.moved, told.moved_error) for told in alarms])
@@ -160,13 +182,15 @@ def test_starts_of_the_same_law_are_apart_by_chance_alone_and_the_error_says_how
 
 
 @pytest.mark.parametrize("away", [1.0, 1.5])
-def test_a_law_that_no_round_has_seen_has_not_settled(away: float) -> None:
-    explained, two = Explained(np.arange(5.0), 2, CHAINS), laws()
-    for half in range(2):
-        explained.add(np.tile(np.arange(5.0), (2 * CHAINS, 1)), half)
-    two[1]["away"] = away
-    told = verdict(("few", "wide"), explained, two)
-    assert told.settled == (away <= 1.0) and ["start wide" in reason and "1.5 steps" in reason for reason in told.reasons] == [True] * (away > 1.0)
+def test_a_law_that_is_still_on_its_way_is_told_and_a_yes_no_trait_has_not_settled(away: float) -> None:
+    labels, everybody = np.array([0.0, 1.0, 0.0, 1.0, 1.0]), np.ones(5, dtype=bool)
+    for explained in (Explained(np.arange(5.0), 2, CHAINS), OnLogOdds(labels, np.ones((5, 1)), everybody, 2, CHAINS)):
+        two = laws()
+        for half in range(2):
+            explained.add(np.tile(np.arange(5.0), (2 * CHAINS, 1)), half)
+        two[1]["away"] = away
+        told, open_still = verdict(("few", "wide"), explained, two), explained.by_start and away > 1.0
+        assert told.away == away and told.settled == (not open_still) and ["start wide" in reason and "1.5 steps" in reason for reason in told.reasons] == [True] * open_still
 
 
 def test_laws_that_the_trait_allows_alike_have_settled_with_a_remark() -> None:
@@ -214,16 +238,16 @@ def of_the_learner(folder: Path, trait: str, values: np.ndarray | None, rounds: 
 
         def work(engine: learn_on_genotypes.Engine) -> None:
             _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
-            told.append(learn(engine.trait, columns, base, seed=seed, rounds=rounds, share=share, again=0).verdict)
+            told.append(learn(engine.trait, columns, base, seed=seed, rounds=rounds, share=share).verdict)
 
         learn_on_genotypes.on_genotypes(problem, seed, work, None if values is None else values[None])
     print(told[0])
     return told[0]
 
 
-def test_a_law_stopped_on_its_way_has_not_settled(cohort: Path) -> None:  # noqa: F811
+def test_the_numbers_of_a_law_stopped_on_its_way_say_so(cohort: Path) -> None:  # noqa: F811
     told = of_the_learner(cohort, "made_up", None, 10, 1, 3)
-    assert not told.settled and any("was still moving" in reason or "hands out" in reason for reason in told.reasons)
+    assert told.away > 1.0 or told.moved - ERRORS * told.moved_error > LOSS
 
 
 @pytest.mark.parametrize("trait", ["made_up", "ill"])

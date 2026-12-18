@@ -13,7 +13,7 @@ The prior is the same for every start."""
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.special import log_ndtr
@@ -73,6 +73,10 @@ class Nodes:
     stretches: np.ndarray
     """[4, nodes]: how a node's log weight and log variance change with each number of ``TRAIT``."""
 
+    def at(self, records: np.ndarray | slice) -> Nodes:
+        """The law of these records alone."""
+        return replace(self, acting=self.acting[records], log_scale=self.log_scale[records])
+
 
 @dataclass(frozen=True, eq=False)
 class OwnColumns:
@@ -86,12 +90,17 @@ class OwnColumns:
     def shape(self) -> tuple[int, int]:
         return len(self.others), 1 + self.others.shape[1]
 
+    def at(self, records: np.ndarray | slice) -> OwnColumns:
+        """Those of these records alone."""
+        return OwnColumns(self.frequency[records], self.others[records])
+
     def __getitem__(self, rows: np.ndarray | slice) -> np.ndarray:
         """Those of some records side by side."""
         return np.column_stack([self.frequency[rows], self.others[rows]])
 
     def __matmul__(self, numbers: np.ndarray) -> np.ndarray:
-        return self.frequency * numbers[0] + self.others @ numbers[1:]
+        """Record by record, so that one has the same last digits whichever others are asked for with it."""
+        return self.frequency * numbers[0] + np.einsum("ij,j->i", self.others, numbers[1:])
 
 
 def nodes_of(numbers: np.ndarray, columns: np.ndarray | OwnColumns, base: np.ndarray) -> Nodes:
@@ -119,10 +128,28 @@ def borders_of(records: int, pieces: int) -> np.ndarray:
     return np.linspace(0, records, max(1, min(pieces, records // FEWEST)) + 1).astype(int)
 
 
+@compiled(nogil=True)
+def _add_slopes(parts, columns, borders, found):
+    """found[half, piece] += the slopes in the law's own numbers and, behind them, in those of the ``columns`` for the chance to act and for the scale."""
+    own, width = parts.shape[1], columns.shape[1]
+    for half in range(parts.shape[0]):
+        for piece in range(borders.shape[0] - 1):
+            total = found[half, piece]
+            for record in range(borders[piece], borders[piece + 1]):
+                acting, scale = parts[half, 0, record], parts[half, 1, record] + parts[half, 3, record]
+                for number in range(own):
+                    total[number] += parts[half, number, record]
+                for column in range(width):
+                    total[own + column] += acting * columns[record, column]
+                    total[own + width + column] += scale * columns[record, column]
+
+
 def slopes_of(parts: np.ndarray, columns: np.ndarray, pieces: int) -> np.ndarray:
     """[halves, pieces, numbers] from a sampler's slopes of one region's records, [halves, 4, records] in the order of ``TRAIT``."""
-    whole = np.concatenate([parts.transpose(0, 2, 1), parts[:, 0, :, None] * columns, (parts[:, 1] + parts[:, 3])[:, :, None] * columns], axis=2)
-    return np.add.reduceat(whole, borders_of(len(columns), pieces)[:-1], axis=1)
+    borders = borders_of(len(columns), pieces)
+    found = np.zeros((len(parts), borders.size - 1, len(TRAIT) + 2 * columns.shape[1]))
+    _add_slopes(parts, columns, borders, found)
+    return found
 
 
 def information(slopes: list[np.ndarray]) -> np.ndarray:
@@ -311,17 +338,13 @@ class Update:
         self.turn += 1
         return gain
 
-    def go_on(self, rounds: int) -> None:
-        """There will be so many ``rounds`` in all, and those from now on are the second half."""
-        self.rounds, self.late = rounds, []
-
     def found(self) -> dict:
-        """The numbers' mean, draws of them and each column's chance to matter, from the quadratic averaged over rounds of the second half: the trait's log evidence without any prior is
-        -1/2 x'Mx + b'x at the numbers x, with M the ``matrix`` and b ``linear``. A quadratic holds only near the place where its slopes were taken, so a round counts only if the evidence at the
-        end wouldn't tell its place from the last one; ``near`` is how many do. ``linear_error`` is the covariance of b's sampling error, and ``chance`` what it does to each number, over the
+        """The mean of the ``numbers`` that the rounds of the second half ran with, draws of them around it and each column's chance to matter. How far they scatter is from a quadratic averaged over these
+        rounds: the trait's log evidence without any prior is -1/2 x'Mx + b'x at the numbers x, with M the ``matrix`` and b ``linear``. A quadratic holds only near the place where its slopes were taken, so a
+        round counts for it only if the evidence at the end wouldn't tell its place from the last one; ``near`` is how many do. For the same reason its own best place isn't handed out: where the trait
+        says little about a number and the rounds still have a slope, that place is hundreds of steps from any law that a round has tried. ``linear_error`` is the covariance of b's sampling error, and ``chance`` what it does to each number, over the
         number's standard deviation, which leaves it out. ``moved``: how far the numbers' mean over the last
-        quarter of the rounds is from that over the quarter before, in standard errors. ``away``: the farthest that one of the numbers' means lies from the last round's place. Beyond one step no
-        round has seen the law that is handed out, and the rounds aren't at their end. ``prior`` [3, columns]: ``factors`` of the same posterior where nothing has been seen, so what an interval as wide
+        quarter of the rounds is from that over the quarter before, in standard errors. ``away``: how far the quadratic's own best place is from the last round's, by the number that is farthest. Beyond one step the rounds aren't at their end. ``prior`` [3, columns]: ``factors`` of the same posterior where nothing has been seen, so what an interval as wide
         as its own says is that the trait was silent. ``by_round`` [rounds, numbers]: the law that each round ran with."""
         where, slopes, matrices, errors, counts = (np.stack(values) for values in zip(*self.late))
         apart, size = where - where[-1], where.shape[1]
@@ -330,11 +353,12 @@ class Update:
         linear = slopes[near].mean(axis=0) + whole @ where[near].mean(axis=0)
         # The sweeps over the widths for the posterior at the end, chosen by hand: end them by their own error.
         found, unseen = (posterior(*seen, self.centre, 2000, self.seed, self.spread) for seen in ((whole, linear), (np.zeros_like(whole), np.zeros_like(linear))))
+        numbers = np.mean(self.by_round[-len(where) :], axis=0)
         half = len(where) // 2
         moved = (where[half:].mean(axis=0) - where[:half].mean(axis=0)) / found.draws.std(axis=0)
         error, around = errors[near].mean(axis=0) * len(self.last) / counts[near].sum(), np.cov(found.draws.T)
         chance = np.sqrt(np.maximum(np.diag(around @ error @ around), 0.0) / np.diag(around))
-        return {"numbers": found.mean, "by_round": np.array(self.by_round), "draws": found.draws, "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist(),
+        return {"numbers": numbers, "by_round": np.array(self.by_round), "draws": found.draws + (numbers - found.mean), "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist(),
                 "prior": factors({"draws": unseen.draws, "matters": unseen.matters}), "near": int(near.sum()), "away": round(float(np.abs(found.mean - where[-1]).max()), 2), "drops": self.drops}
 
 
@@ -343,7 +367,7 @@ class SavedLaw:
     """What a fit keeps of its learned law, by start. ``numbers`` [starts, numbers] are ``TRAIT`` and then what each of the ``columns``, by name, adds to the log odds of acting and to the log
     variance; ``matters`` [starts, columns] is each column's chance to matter, and ``factors`` [starts, columns, 3] what it does to the log of the expected variance per unit, with the ends of its
     95 % interval. ``prior`` [columns, 3] is the same under the prior alone, for every start: a factor whose interval is as wide wasn't learned from the trait, and a middle other than 0 is from outside. ``by_round`` [starts, rounds, numbers] are the
-    laws that the rounds ran with, from the start's own to the last, one step at most from each other: where the ``numbers`` come from, and where they went if the fit hasn't settled. The
+    laws that the rounds ran with, from the start's own to the last, one step at most from each other: the ``numbers`` are the mean of the second half of the last ones, and here is where they went if the fit hasn't settled. The
     frequency's are what comes on top of the slope of ``FREQUENCY_SLOPE``. All hold for columns less these ``means`` over these ``spreads``, and for scales less this ``level`` (``annotation_design.LawColumns``)."""
 
     starts: np.ndarray

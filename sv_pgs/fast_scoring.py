@@ -77,7 +77,8 @@ class ScoringModel:
     ``genetic_variance`` beyond the covariates' own (``binary_likelihood.shared_genetic_variance``; 0 for a quantitative model). Given the effects the covariates'
     coefficients have the covariance S S', S = ``covariate_spread``: a covariate that hardly varies has a coefficient so uncertain that the rounding of S S' would
     be more than a person's whole variance. ``draw_spread``: the effects have moved since the draws' law was fitted (``related_traits``), and a draw's distance from the draws' own mean, times this,
-    is its distance from the effects; None where they are those of the law."""
+    is its distance from the effects; None where they are those of the law. In a model carried over to other people's records (``other_records``), ``constant`` is what those it lacks are
+    expected to add to everybody's score, the mean one's and each draw's, and ``missing_variance`` how much the score would vary with what isn't known of them."""
 
     store_rows: I64Array
     signed_means: F64Array
@@ -91,6 +92,8 @@ class ScoringModel:
     covariate_draws: F64Array
     covariate_spread: F64Array
     draw_spread: float | None = None
+    constant: F64Array | None = None
+    missing_variance: float = 0.0
 
     def __post_init__(self) -> None:
         rows = np.asarray(self.store_rows)
@@ -120,10 +123,19 @@ class ScoringModel:
             raise ValueError("covariate_spread must be finite [covariates, directions].")
         if self.draw_spread is not None and not 0.0 <= self.draw_spread < math.inf:
             raise ValueError("draw_spread must be finite and non-negative.")
+        if self.constant is not None and (self.constant.shape != (1 + draw_count,) or not np.all(np.isfinite(self.constant))):
+            raise ValueError("constant must be finite, one for the mean score and one for each draw's.")
+        if not 0.0 <= self.missing_variance < math.inf:
+            raise ValueError("missing_variance must be finite and non-negative.")
 
     @property
     def draw_count(self) -> int:
         return int(self.posterior_draws.shape[1])
+
+    def of_covariates(self, covariates: F64Array) -> F64Array:
+        """What the ``covariates`` [people, covariates] and the intercept say about each person. It is added up for everybody in the same way, so that people with the same covariates get the same
+        number: a matrix product may round it by where in the matrix somebody stands."""
+        return self.alpha[0] + (covariates * self.alpha[1:]).sum(axis=1)
 
 
 def _parts(start: int, stop: int, count: int) -> list[tuple[int, int]]:
@@ -135,7 +147,7 @@ def _parts(start: int, stop: int, count: int) -> list[tuple[int, int]]:
 @dataclass(frozen=True)
 class ScoringPlan:
     """The models to score and the union of their store rows. ``positions[m]`` are model m's rows' places in
-    ``store_rows`` and ``mean_offsets[m]`` its mean score's offset, -sum_j mu_j beta_j / sigma_j."""
+    ``store_rows`` and ``mean_offsets[m]`` its mean score's offset, -sum_j mu_j beta_j / sigma_j and its ``constant``."""
 
     models: tuple[ScoringModel, ...]
     store_rows: I64Array
@@ -158,8 +170,21 @@ class ScoringPlan:
             store_rows=store_rows,
             positions=tuple(np.searchsorted(store_rows, model.store_rows).astype(np.int64) for model in models),
             # Summed by NumPy: a BLAS dot product of this length is split over the threads and rounds with their number.
-            mean_offsets=np.array([-np.sum(model.signed_means * (model.coefficients / model.signed_scales)) for model in models]),
+            mean_offsets=np.array([
+                (0.0 if model.constant is None else model.constant[0]) - np.sum(model.signed_means * (model.coefficients / model.signed_scales)) for model in models
+            ]),
         )
+
+    def constants(self, batch: Sequence[int], variances: bool) -> F64Array:
+        """What each draw's score of the batch begins with, by its columns; 0 for the mean scores, whose own is in ``mean_offsets``."""
+        parts = []
+        for index in batch:
+            own = np.zeros(1 + self.draw_count(index, variances))
+            constant = self.models[index].constant
+            if constant is not None:
+                own[1:] = constant[1 : own.size]
+            parts.append(own)
+        return np.concatenate(parts)
 
     def block_weights(self, batch: Sequence[int], variances: bool, start: int, stop: int, offsets: F64Array, pool: ThreadPoolExecutor, workers: int) -> F64Array:
         """The weights [the batch's columns, rows] of plan rows start..stop-1 (each model's mean column, then its draws),
@@ -382,7 +407,7 @@ def score_genetic(
                 leases.enter_context(broker.reserve(HOST, _batch_bytes(plan, batch, samples, block_rows, variances), "a scoring batch"))
                 for device_id, tile in zip(budget.device_ids, tiles):
                     leases.enter_context(broker.reserve(device_pool(device_id), _device_bytes(columns, samples, block_rows, tile), "a scoring batch's device plan"))
-                sums, offsets = np.zeros((columns, samples)), np.zeros(columns)
+                sums, offsets = np.zeros((columns, samples)), plan.constants(batch, variances)
                 log(
                     f"  fast scoring: {len(batch)} of {len(plan.models)} models ({columns} weight columns) x {samples} samples over "
                     f"{rows.size} store rows in blocks of <= {block_rows} on {budget.describe()}"
@@ -430,5 +455,5 @@ def score_linear_predictor(
     for model_index, model in enumerate(models):
         if model.alpha.shape[0] != covariate_matrix.shape[1] + 1:
             raise ValueError("each model's alpha must hold the intercept and one entry per covariate.")
-        linear_predictor[:, model_index] += model.alpha[0] + covariate_matrix @ model.alpha[1:]
+        linear_predictor[:, model_index] += model.of_covariates(covariate_matrix)
     return linear_predictor

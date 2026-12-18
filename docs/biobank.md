@@ -64,9 +64,20 @@ records, with research IDs as sample names, or null.
 
 All are for GRCh38, with `chr` before the chromosome's number.
 
+What each variant does to genes needs no file and no key in the config. The fit reads it from `sv_pgs/known_genes.npz`, a table for GRCh38 that comes
+with the package, so the machine needs no way to the internet. It is made from
+
+| What | File | Version | Terms | SHA-256 |
+|---|---|---|---|---|
+| genes | [gencode.v49.basic.annotation.gtf.gz](https://ftp.ebi.ac.uk/pub/databases/gencode/Gencode_human/release_49/gencode.v49.basic.annotation.gtf.gz) | GENCODE 49, September 2025 | open access | `5ad879da17040b5b032e694b1a766413bcc262d0a6a78bed3e81294320ab7c88` |
+| how well each gene tolerates a loss | [gnomad.v4.1.constraint_metrics.tsv](https://storage.googleapis.com/gcp-public-data--gnomad/release/4.1/constraint/gnomad.v4.1.constraint_metrics.tsv) | gnomAD 4.1, April 2024 | gnomAD's primary data are CC0; its terms don't name this table | `68d8abdb7fc48f570869b02dfaa74b9fecaece7fcc5f301ddca40ec1ce12da00` |
+| promoters and enhancers | [GRCh38-cCREs.bed](https://downloads.wenglab.org/V3/GRCh38-cCREs.bed) | ENCODE candidate regulatory elements, registry 3 | free to use and publish without restrictions | `d53dd192912eee5ac8f37ab39daf0dde3e81d8b95d2d9b4d54edceb971872ebc` |
+
+With these files in the folder `TABLES`, under the names that they have there, `python -m sv_pgs.known_genes TABLES OUT` makes the same table again.
+
 ## Diseases and measured traits
 
-`diseases` and `traits` name definitions in [`all_of_us/phenotypes.py`](../all_of_us/phenotypes.py): which codes, drugs and
+`diseases` and `traits` name definitions in [`all_of_us/trait_definitions.py`](../all_of_us/trait_definitions.py): which codes, drugs and
 readings make a case, a control or a value. They are read from tables in the OMOP common data model.
 
 A disease that isn't there is an entry of its own in `diseases`:
@@ -93,6 +104,7 @@ too; 0 keeps it out of the panel's joint test.
 | `fit_memory_gb` | `{"host": GB, "card": GB}`, what a fit may take of the machine's memory, and what it plans with of each graphics card's. `all-of-us memory --config run_config.json` says what the fits need, once the steps before the fit are finished. No fit starts without it. It changes no model, only how many are fitted at once, so a run can go on on a machine with more or less memory: finished models stay |
 | `codec` | `zstd` or `raw`, how the store keeps its genotypes |
 | `panel` | null, or a test planned in advance: `{"primary_fold", "weights"}` with a weight for every disease and trait |
+| `left_out_people` | null (the default), or the path of a list of research IDs, one a line or in a table's column `research_id`. The report's main number, the gain over all traits, leaves these people out, and the number for everybody stands beside it. Without a list there is no main number, and the report says so. Only the report reads the list, so it can be named when everything else is finished: a second start makes only the report and the export again. No ID and no count of them is written anywhere. With a run for each trait, `all-of-us main-number` gives the number over all of them ([the launcher's README](../launcher/workspace/README.md)) |
 | `export` | the report files that may leave the workspace, by name |
 
 The other keys with a default are described in `WorkspaceConfig` in [`all_of_us/config.py`](../all_of_us/config.py).

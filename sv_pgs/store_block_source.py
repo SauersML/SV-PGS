@@ -291,21 +291,23 @@ processors this pass took 10.5 s at 512, 5.3 s at 2,048 and 3.4 s at 8,192."""
 
 PROBES = 32
 """The random columns for the sizes. A sum over all records of ||G e_j||^2 comes out with a relative standard error of at most
-sqrt(2 / PROBES), and with r equal eigenvalues of G of sqrt(2 / (PROBES r)). Only the start of the empirical Bayes reads it."""
+sqrt(2 / PROBES), and with r equal eigenvalues of G of sqrt(2 / (PROBES r)). More records don't make r large: G can have one eigenvalue far above
+the others, and with one column the sums over 262,144 records came out between .13 and 3.1 times those of 32. Only a fit's start reads them."""
 
 _EXACT, _ESTIMATE = float(np.finfo(np.float64).eps) / 2.0, float(np.finfo(np.float32).eps)
 """The relative errors a card's products are allowed: of the scores and copies, and of the sizes. The processors' are exact in both."""
 
 
-@compiled(nogil=True)
-def _product(codes, first, second, counted):
-    """The sum over the people who are ``counted`` of the products of two records' signed codes."""
+@compiled(parallel=True, nogil=True)
+def _products(codes, records, others, counted, sums):
+    """``sums`` [pairs]: over the people who are ``counted``, the products of the signed codes of each of the ``records`` and of the one beside it in ``others``."""
     people = counted.shape[0]
-    mine, other = stretch(codes, first, 0, people, np.empty(people, np.int8)), stretch(codes, second, 0, people, np.empty(people, np.int8))
-    total = np.int64(0)
-    for i in range(people):
-        total += np.int64(np.int32(mine[i]) * np.int32(other[i])) * np.int64(counted[i])
-    return total
+    for pair in numba.prange(records.shape[0]):
+        mine, other = stretch(codes, records[pair], 0, people, np.empty(people, np.int8)), stretch(codes, others[pair], 0, people, np.empty(people, np.int8))
+        total = np.int64(0)
+        for i in range(people):
+            total += np.int64(np.int32(mine[i]) * np.int32(other[i])) * np.int64(counted[i])
+        sums[pair] = total
 
 
 def _borders(groups: NDArray[np.int64], width: int) -> NDArray[np.int64]:
@@ -338,19 +340,22 @@ def _copies(
     in size to within their rounding, ``tolerance``, can be, so only those are compared."""
     count = int(np.count_nonzero(counted))
     representative, sign = np.arange(active.shape[0], dtype=np.int64), np.ones(active.shape[0], dtype=np.float32)
-    size = np.abs(projection)
+    size, group = np.abs(projection), np.empty(active.shape[0], dtype=np.int64)
     order = np.argsort(size, kind="stable")
-    apart = np.diff(size[order]) > tolerance[order[1:]] + tolerance[order[:-1]]
-    for run in np.split(order, np.flatnonzero(apart) + 1):
-        firsts: list[int] = []
-        for record in np.sort(run).tolist() if run.shape[0] > 1 else ():
-            for first in firsts:
-                product = count * int(_product(codes.arrays, active[record], active[first], counted)) - int(sums[record]) * int(sums[first])
-                if product * product == int(variances[record]) * int(variances[first]):
-                    representative[record], sign[record] = first, 1.0 if product > 0 else -1.0
-                    break
-            else:
-                firsts.append(record)
+    group[order[1:]] = np.cumsum(np.diff(size[order]) > tolerance[order[1:]] + tolerance[order[:-1]])
+    group[order[:1]] = 0
+    left = np.argsort(group, kind="stable")
+    while left.size:
+        # What is left of every group is held against its first record, which is a copy of none before it.
+        starts = np.flatnonzero(np.diff(group[left], prepend=-1))
+        first = np.repeat(left[starts], np.diff(starts, append=left.size))
+        left, first = left[left != first], first[left != first]
+        together = np.empty(left.size, dtype=np.int64)
+        launch(_products, codes.arrays, active[left], active[first], counted, together)
+        between = count * together.astype(object) - sums[left].astype(object) * sums[first].astype(object)
+        same = np.equal(between * between, variances[left].astype(object) * variances[first].astype(object)).astype(bool)
+        representative[left[same]], sign[left[same]] = first[same], np.where(between[same] > 0, 1.0, -1.0)
+        left = left[~same]
     return representative, sign
 
 

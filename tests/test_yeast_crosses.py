@@ -1,11 +1,13 @@
 """``benchmarks.yeast_crosses``: how the crosses' files are read, and what its ridge regression gives and promises."""
 import gzip
+import io
 import zipfile
+from pathlib import Path
 
 import numpy as np
 import pytest
 
-pytest.importorskip("pandas")
+pd = pytest.importorskip("pandas")
 from benchmarks import methods, yeast_crosses
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
@@ -56,3 +58,17 @@ def test_ridge_is_the_contests_and_reaches_what_it_promises(tmp_path):
     known = effects @ (codes[:, ~training] / CODES_PER_DOSAGE - means[:, None])
     assert score == pytest.approx(known - known.mean(), abs=1e-3 * known.std())
     assert np.mean([row["expected"] for row in promised]) == pytest.approx(np.mean(reached), abs=0.02) and np.mean(reached) > 0.05
+
+
+def test_tables_of_some_traits_count_those_alone(tmp_path: Path) -> None:
+    fits = [{"scored": "strains", "scenario": trait, "method": method, "r2": 0.3, "slope": 1.0, "seconds": 5.0} for trait, method in (("a", "ridge"), ("b", "ridge"), ("b", "svpgs"))]
+    shares = [{"cohort": "strains", "trait": "a", "cross": "A", "ridge": 0.9, "svpgs": np.nan, "authors": 0.2}]
+    shares += [{"cohort": "strains", "trait": "b", "cross": cross, "ridge": 0.3, "svpgs": 0.3 + gain, "authors": 0.2} for cross, gain in (("A", 0.01), ("B", 0.03))]
+    expected = [{"cohort": cohort, "trait": trait, "heritability": 0.5, "expected": 0.3} for cohort in ("strains", "crosses_0") for trait in ("a", "b")]
+    predicted = [{"quantity": f"{split}: SV-PGS less ridge, share explained", "expected": 0.015, "low": 0.0, "high": 0.03} for split in ("strains", "crosses")]
+    for name, rows in (("fits", fits), ("crosses", shares), ("expected", expected), ("predicted", predicted)):
+        pd.DataFrame(rows).to_csv(tmp_path / f"{name}.tsv", sep="\t", index=False)
+    summary = pd.read_csv(io.StringIO(yeast_crosses.tables(tmp_path)["summary.tsv"]), sep="\t").set_index("quantity")
+    assert summary.loc["strains: SV-PGS less ridge, share explained", "value"] == pytest.approx(0.02)
+    assert summary.loc["strains: traits for which SV-PGS explains more than ridge, of 1", "value"] == 1
+    assert np.isnan(summary.loc["crosses: SV-PGS less ridge, share explained", "value"])

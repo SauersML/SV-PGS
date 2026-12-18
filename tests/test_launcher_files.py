@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import json
 import re
+import subprocess
 from pathlib import Path
 
 from all_of_us.config import WorkspaceConfig
-from all_of_us.phenotypes import DISEASE_DEFINITIONS
+from all_of_us.trait_definitions import DISEASE_DEFINITIONS
 
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher" / "workspace"
@@ -34,6 +35,20 @@ def test_the_launcher_templates_parse_and_name_the_preregistered_panel() -> None
     # after it are not part of it.
     assert config.diseases == tuple(definition.canonical_name for definition in DISEASE_DEFINITIONS[:15])
     assert DISEASE_DEFINITIONS[15].canonical_name == "alzheimers_disease"
+
+
+def test_a_config_from_before_the_list_of_people_to_leave_out_is_staged_with_a_word_about_it(tmp_path: Path) -> None:
+    """stage.sh's check of a filled config, which any other missing key fails."""
+    check = re.search(r"^python3 - .*?^PY$", (LAUNCHER / "stage.sh").read_text(), re.MULTILINE | re.DOTALL)
+    assert check is not None
+    raw = json.loads(_filled((LAUNCHER / "run_config.template.json").read_text()))
+    found = []
+    for name, dropped in (("older", "left_out_people"), ("short", "seed")):
+        config = tmp_path / f"{name}.json"
+        config.write_text(json.dumps({key: value for key, value in raw.items() if key != dropped}))
+        found.append(subprocess.run(["bash", "-c", f"config={config}; here={LAUNCHER}\n{check.group()}"], capture_output=True, text=True, timeout=60))
+    assert found[0].returncode == 0 and "no left_out_people" in found[0].stderr
+    assert found[1].returncode != 0 and "lacks the template's keys ['seed']" in found[1].stderr
 
 
 def test_the_launcher_sends_nothing_outside_the_workspace() -> None:

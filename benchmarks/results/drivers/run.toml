@@ -1,0 +1,24 @@
+# Nobody has run these steps again yet.
+# The first 256 of the 1,024 points. The posteriors stay in $OUT/run, and variant_effects is made from them.
+data = "made up"
+cores = 16
+memory_gb = 64
+
+[[step]]  # measured traits
+with = ["msprime==1.4.5"]
+run = """
+python -m benchmarks.run drivers --settings $(python -c 'from benchmarks.drivers import setting; print(*(p for p in range(256) if not setting(p)["cases"]))') --workers 4 --threads 4 --keep --out $OUT/run
+"""
+
+[[step]]  # yes/no traits
+with = ["msprime==1.4.5"]
+run = """
+python -m benchmarks.run drivers --settings $(python -c 'from benchmarks.drivers import setting; print(*(p for p in range(256) if setting(p)["cases"]))') --workers 4 --threads 4 --keep --out $OUT/run
+"""
+
+[[step]]
+with = ["msprime==1.4.5"]
+run = """
+python -m benchmarks.drivers_map fits $OUT $OUT/run
+python -m benchmarks.variant_effects $OUT/run --out $OUT/variant_effects --workers 8
+"""

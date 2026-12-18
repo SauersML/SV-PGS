@@ -20,7 +20,7 @@ from typing import NamedTuple
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 RESULTS = REPOSITORY / "benchmarks" / "results"
-PAGES = ("README.md", "docs/what_drives_accuracy.md", "docs/when_svs_help.md", "docs/model.md", "docs/formats.md", "docs/biobank.md",
+PAGES = ("README.md", "docs/what_drives_accuracy.md", "docs/when_svs_help.md", "docs/model.md", "docs/files.md", "docs/running.md", "docs/formats.md", "docs/biobank.md",
          "benchmarks/README.md", "benchmarks/CONTEST.md", "benchmarks/prior_study/README.md")
 """The pages that quote numbers. A result's own page is part of its folder and has its row in the first table."""
 
@@ -30,8 +30,9 @@ ACCURACY = ("docs/what_drives_accuracy.md", "docs/when_svs_help.md")
 
 class Fault(NamedTuple):
     first: str
-    """The commit that brought it."""
+    """The commit that brought it, or several with a space between them if it came on more than one way."""
     repaired: str
+    """Empty while it isn't repaired."""
     what: str
     told_by: str
     """What a result's page says if the fault can have reached it."""
@@ -44,6 +45,9 @@ FAULTS = (
     Fault("e2464d1d", "190c860a", "the yes/no sampler went on past the end of an effect's likelihood", r"averages[./]yes_no|yes/no.*sampl|sampl.*yes/no"),
     Fault("d5dec3e5", "86eab340", "the penalty weights were judged by another evidence, so compare these fits only with each other", "penalty weight|evidence"),
     Fault("2c1194be", "9657e357", "structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357", r"(?:correctness|rare_disease|harmless)\.py|one of \[`correctness`\]"),
+    Fault("07be93f8", "", "yes/no fits on processors have wrong tables for people with weights of their own, not repaired yet, so those numbers don't count", "yes/no|disease|with .{0,20}cases"),
+    Fault("42cd095f 8974abaf", "967ab1c5", "fits on processors took the tables of the wrong pieces, so their numbers don't count", r"\bfits?\b"),
+    Fault("bff366a7", "92fcca73", "fits with more than about 16,000 records began from a wrong guess of the genetic variance", r"\b(?:1[6-9]|[2-9]\d|\d{3}),\d{3} records|million"),
 )
 SAMPLED = "d0c49a9b"
 """From this commit on, 17 December 2026, a measured trait's effects are sampled. A fit from before it says nothing about how the package does now."""
@@ -58,6 +62,10 @@ COMMAND_AT = re.compile(r"`[^`\n]*\bpython3? -m benchmarks[^`\n]*` at `?[0-9a-f]
 """A command within a sentence, with its commit."""
 MEASURED = re.compile(r"r2|r\^2|AUC|±|standard error|interval|seconds|minutes|hours|\bGB\b|faster|slower|percent|%|times (?:as|the|more|less)|better by|worse by")
 LINK = re.compile(r"\]\((?:[^)]*/)?results/(\w+)")
+PAGE = re.compile(r"\]\(((?:\.\./)?docs/\w+\.md)")
+"""A page of the documentation, whose own numbers this index follows further."""
+FIT = re.compile(r"\bsv-pgs fit\b")
+"""In a section's own commands: its numbers are what they print."""
 DATA = (
     ("yeast", "public yeast crosses or strains"), ("evolve", "made up"), ("MAGE", "public 1000 Genomes genotypes and MAGE expression"),
     ("1000 Genomes", "traits made up on public 1000 Genomes haplotypes"), ("prior_study", "traits made up on public 1000 Genomes haplotypes"),
@@ -83,7 +91,7 @@ class History:
             for parent in parents:
                 self.children[parent].append(commit)
         self.files = set(git("ls-files").splitlines())
-        self.faults = [(fault, self.since(fault.first) - self.since(fault.repaired)) for fault in FAULTS]
+        self.faults = [(fault, set().union(*map(self.since, fault.first.split())) - (self.since(fault.repaired) if fault.repaired else set())) for fault in FAULTS]
         self.sampled = self.since(SAMPLED)
 
     def full(self, commit: str) -> str | None:
@@ -176,6 +184,13 @@ def without_departed(page: str, answered: str) -> str:
     return re.sub(rf"`(?:{'|'.join(names)})` at [0-9a-f]{{8,40}}\b", "", page) if names else page
 
 
+def of_rows_elsewhere(name: str, page: str) -> set[str]:
+    """The versions a page names if rows that its numbers come from have left the folder and stand at an older commit. That commit, and those in tags, say where something stands."""
+    if not re.search(rf"git show [0-9a-f]{{8,40}}:benchmarks/results/{name}/\w+\.tsv", page):
+        return set()
+    return {word[:8] for word in COMMIT.findall(re.sub(r"git show [0-9a-f]{8,40}:|experiment/[\w/]+", "", page))}
+
+
 def read_result(folder: Path, history: History) -> Result:
     page = VERSION.sub("", (folder / "README.md").read_text(encoding="utf-8"))
     page = without_departed(page, (REPOSITORY / "benchmarks" / "ANSWERED.md").read_text(encoding="utf-8"))
@@ -183,7 +198,7 @@ def read_result(folder: Path, history: History) -> Result:
     recipe = tomllib.loads((folder / "run.toml").read_text(encoding="utf-8")) if (folder / "run.toml").exists() else {}
     scripts, problems = scripts_of(folder.name, page, recipe.get("step", ()), history)
     fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if re.fullmatch("[0-9a-f]{8,40}", word)}
-    known = {commit: history.full(commit) for commit in fitted or {word[:8] for word in COMMIT.findall(page)}}
+    known = {commit: history.full(commit) for commit in (fitted | of_rows_elsewhere(folder.name, page) if fitted else {word[:8] for word in COMMIT.findall(page)})}
     age = {commit: number for number, commit in enumerate(history.day)}
     commits = sorted(known, key=lambda commit: (age.get(known[commit] or "", len(age)), commit))
     if not commits:
@@ -244,6 +259,9 @@ class Quote(NamedTuple):
     numbers: int
     """Paragraphs, list entries and tables with a measured number."""
     sources: list[str]
+    """Results."""
+    elsewhere: list[str]
+    """Other pages, or the section's own commands."""
     without: list[str]
     """The first words of each that names no result, neither itself nor its section or page."""
 
@@ -256,15 +274,17 @@ def blocks(section: str) -> Iterator[str]:
 
 def quotes_of(page: str, text: str) -> Iterator[Quote]:
     text = re.sub(r"<!-- results -->.*?<!-- /results -->", "", text, flags=re.DOTALL)
-    text = SEVERAL_LINES.sub("", VERSION.sub("", text))
+    text = SEVERAL_LINES.sub(lambda code: "<!-- its own commands -->" if FIT.search(code[0]) else "", VERSION.sub("", text))
     whole = re.search(r"Every fit behind this page is in .*?" + LINK.pattern, text)
     for section in re.split(r"\n(?=#{1,4} )", text):
         head = section.splitlines()[0].lstrip("# ") if section.startswith("#") else ""
         near = LINK.findall(section) + ([whole[1]] if whole else [])
         numbered = [block for block in blocks(section) if re.search(r"\d", re.sub(r"`[^`]*`", "", block)) and MEASURED.search(block)]
-        without = [] if near else [" ".join(re.sub(r"[|*`<>#]", " ", block).split()[:9]) for block in numbered]
+        elsewhere = [f"[{Path(target).name}]({target if target.startswith('../') else '../' + target})" for target in dict.fromkeys(PAGE.findall(section))]
+        elsewhere += ["its own commands"] if "<!-- its own commands -->" in section else []
+        without = [] if near or elsewhere else [" ".join(re.sub(r"[|*`<>#]", " ", block).split()[:9]) for block in numbered]
         if numbered:
-            yield Quote(page, head, len(numbered), list(dict.fromkeys(near)), without)
+            yield Quote(page, head, len(numbered), list(dict.fromkeys(near)), elsewhere, without)
 
 
 def table(columns: Sequence[str], rows: Iterable[Sequence[str]]) -> str:
@@ -281,7 +301,7 @@ def index(results: Sequence[Result], quotes: Sequence[Quote]) -> str:
 
     def standing(quote: Quote) -> str:
         parts = [f"{name}: {len(problems[name])} open" if problems.get(name) else name if name in problems else f"{name}: no such folder" for name in quote.sources]
-        return "; ".join([*parts, *(f"no source: “{words} …”" for words in quote.without)])
+        return "; ".join([*parts, *quote.elsewhere, *(f"no source: “{words} …”" for words in quote.without)])
 
     return f"""# Where the numbers come from
 

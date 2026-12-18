@@ -204,16 +204,16 @@ def main() -> None:
             stream.synchronize()
             row("load", 1, time.perf_counter() - started)
 
-            def sweep() -> tuple[float, str]:
+            def sweep(kept: WideSweeps) -> tuple[float, str]:
                 started = time.perf_counter()
                 left, totals = kept.sweep(source, np.ones(traits))[:2]
                 return time.perf_counter() - started, f"{float((totals[:, 0] + 0.5 * (left + totals[:, 1])).sum()):.4f}"
 
             for repeat in range(1, given.sweeps + 1):
-                row("sweep", repeat, *sweep())
+                row("sweep", repeat, *sweep(kept))
             spent: dict[str, float] = defaultdict(float)
             before = clocked(cupy, spent)
-            seconds, objective = sweep()
+            seconds, objective = sweep(kept)
             for place, attribute, value in before:
                 setattr(place, attribute, value)
             row("sweep, waited for", 1, seconds, objective)
@@ -230,7 +230,7 @@ def main() -> None:
         products, arrays = "tile", "shared"
         asked = [(own, own.covariates(covariates), weights[trait % most], 1.0, host.random(given.records), rng.standard_normal((people, given.columns))) for trait in range(traits)]
 
-        def step() -> float:
+        def step(asked: list[tuple]) -> float:
             started = time.perf_counter()
             made = card_back_and_there(source, asked).answers()
             stream.synchronize()
@@ -239,10 +239,10 @@ def main() -> None:
             return seconds
 
         for repeat in range(1, 4):
-            row("curvature step", repeat, step())
+            row("curvature step", repeat, step(asked))
         spent = defaultdict(float)
         before = clocked(cupy, spent)
-        seconds = step()
+        seconds = step(asked)
         for place, attribute, value in before:
             setattr(place, attribute, value)
         row("curvature step, waited for", 1, seconds)

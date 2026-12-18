@@ -11,7 +11,6 @@ from sv_pgs import posterior_chains
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.covariates import shared_covariates
 from sv_pgs.dual_solve import PassCount, covariate_whitener
-from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.posterior_chains import Posterior, _Beginning, _Sampling
 from sv_pgs.side_by_side import side_by_side
 from tests.test_piece_chains import Tiled, adjusting, chains_over
@@ -34,16 +33,16 @@ def two_traits(seed: int) -> list[SimpleNamespace]:
     middle, scale, covariates = codes.mean(axis=1), codes.std(axis=1), np.column_stack([np.ones(people), side + rng.normal(0.0, 0.3, people)])
     records, training = (codes.T - middle) / scale, np.column_stack([rng.random(people) < np.where(way * side > 0, 0.9, 0.45) for way in (1, -1)])
     outcomes = records @ np.array([[0.25, 0.0], [0.0, 0.0], [0.0, -0.2], [0.0, 0.0], [0.15, 0.2], [0.0, 0.0]]) + 0.5 * side[:, None] + rng.standard_normal((people, 2))
-    adjusted, pieces, traits = shared_covariates(covariates, np.ones((2, 2), dtype=bool), training), Pieces([np.arange(3), np.arange(3, 6)]), []
+    adjusted, traits = shared_covariates(covariates, np.ones((2, 2), dtype=bool), training), []
     for (own, _coefficients), mask, outcome in zip(adjusted, training.T.astype(np.float64), outcomes.T, strict=True):
         basis = own.own * mask[:, None] @ covariate_whitener(np, own.own * mask[:, None])
         design, target = (values - basis @ (basis.T @ values) for values in (records * mask[:, None], outcome * mask))
         problem = dict(
-            tiles=[CodeBlockTile(codes[at], middle[at], scale[at], np, 1 << 24) for at in (slice(3), slice(3, 6))], bounds=[(0, 3), (3, 6)], group=np.arange(6), sign=np.ones(6),
-            classes=np.zeros(6, dtype=np.int64), covariates=covariates, masks=mask[None], residuals=target[None], grid=WIDTHS[None, None], log_density=CHANCES[None, None],
+            tiles=[CodeBlockTile(codes[at], middle[at], scale[at], np, 1 << 24) for at in (slice(3), slice(3, 6))], bounds=[(0, 3), (3, 6)],
+            member_blocks=[np.arange(3), np.arange(3, 6)], group=np.arange(6), sign=np.ones(6), classes=np.zeros(6, dtype=np.int64), covariates=covariates, masks=mask[None], residuals=target[None], grid=WIDTHS[None, None], log_density=CHANCES[None, None],
             log_scale=np.zeros((6, 1)), squares=np.sum(design**2, axis=0)[:, None],
         )
-        traits.append(SimpleNamespace(problem=problem, own=own, part=adjusting(problem, own, pieces, CHAINS), design=design, target=target, degrees=int(mask.sum()) - 2, scored=records[:40]))
+        traits.append(SimpleNamespace(problem=problem, own=own, model=adjusting(problem, own), design=design, target=target, degrees=int(mask.sum()) - 2, scored=records[:40]))
     return traits
 
 
@@ -69,8 +68,8 @@ def exact(trait: SimpleNamespace) -> dict[str, np.ndarray]:
     return {"mean": mean, "variance": np.diagonal(covariance), "scores": np.einsum("ij,jk,ik->i", trait.scored, covariance, trait.scored), "noise": share @ noises}
 
 
-def sampled(traits: list[SimpleNamespace], reads: int, seed: int) -> list[Posterior]:
-    """Each trait's, all in the same reads."""
+def sampled(traits: list[SimpleNamespace], reads: int, seed: int, paired: int) -> list[Posterior]:
+    """Each trait's, all in the same reads. The one of number ``paired`` has its chains in pairs."""
     found: dict[int, Posterior] = {}
 
     def run(number: int, seat) -> None:
@@ -81,7 +80,7 @@ def sampled(traits: list[SimpleNamespace], reads: int, seed: int) -> list[Poster
 
         def begun() -> _Beginning:
             return _Beginning(
-                chains=lambda: chains_over(trait.problem, [trait.part], [0], {0: trait.own}, source=seat, sets=sets, passes=2, seed=seed),
+                chains=lambda: chains_over(trait.problem, {0: (trait.model, CHAINS)}, source=seat, sets=sets, passes=2, seed=seed, paired=number == paired),
                 noise=np.ones(CHAINS), priors=[size_prior] * CHAINS, expected=np.ones((1, 6)),
             )
 
@@ -102,9 +101,10 @@ def away(trait: SimpleNamespace, found: Posterior) -> dict[str, float]:
     }
 
 
-def test_two_traits_sampled_in_the_same_reads_have_their_exact_posteriors() -> None:
-    """Each in its own people, with its noise and the overall size of its effects drawn."""
+@pytest.mark.parametrize("paired", [0, 1])
+def test_two_traits_sampled_in_the_same_reads_have_their_exact_posteriors(paired: int) -> None:
+    """Each in its own people, with its noise and the overall size of its effects drawn, one with chains in pairs and the other with single ones."""
     traits = two_traits(1)
-    for number, (trait, found) in enumerate(zip(traits, sampled(traits, 3_000, 5), strict=True)):
+    for number, (trait, found) in enumerate(zip(traits, sampled(traits, 3_000, 5, paired), strict=True)):
         off = away(trait, found)
         assert off["mean"] < 0.06 and off["variance"] < 0.1 and off["scores"] < 0.15 and off["noise"] < 0.01, (number, off)

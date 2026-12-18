@@ -2,10 +2,22 @@ from __future__ import annotations
 
 import subprocess
 import sys
+from pathlib import Path
 
 import pytest
 
-from sv_pgs import cli
+from sv_pgs import cli, results
+
+FIT = ["fit", "store", "people.tsv", "result", "--traits", "height"]
+
+
+@pytest.fixture
+def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    """A folder that looks like a store, in the working directory."""
+    (tmp_path / "store" / "variants").mkdir(parents=True)
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(cli, "detect_compute_budget", lambda command: None)
+    return tmp_path / "store"
 
 
 def test_main_reports_keyboard_interrupt_without_traceback(monkeypatch, capsys):
@@ -14,7 +26,7 @@ def test_main_reports_keyboard_interrupt_without_traceback(monkeypatch, capsys):
 
     monkeypatch.setattr(cli, "_main_impl", raise_interrupt)
 
-    assert cli.main(["version"]) == 130
+    assert cli.main(["--version"]) == 130
 
     captured = capsys.readouterr()
     assert captured.out == ""
@@ -24,7 +36,7 @@ def test_main_reports_keyboard_interrupt_without_traceback(monkeypatch, capsys):
 
 _LOST_CARD = """
 import sys
-from sv_pgs import cli
+from sv_pgs import cli, results
 
 class CUDARuntimeError(RuntimeError):
     pass  # CuPy's, by name
@@ -39,29 +51,39 @@ def fail(*_arguments):
     print("a finished trait")
     raise CUDARuntimeError("cudaErrorECCUncorrectable")
 
-cli.detect_compute_budget, cli.write_model = lambda command: None, fail
-sys.exit(cli.main(["fit", "store", "cohort.npz", "model"]))
+cli.detect_compute_budget, results.fit_people = lambda command: None, fail
+sys.exit(cli.main(["fit", "store", "people.tsv", "result", "--traits", "height"]))
 """
 
 
-def test_a_failed_card_ends_with_one_sentence_and_nothing_after_it():
+def test_a_failed_card_ends_with_one_sentence_and_nothing_after_it(store):
     ended = subprocess.run([sys.executable, "-c", _LOST_CARD], capture_output=True, text=True, check=False)
     assert ended.returncode == 1 and ended.stdout == "a finished trait\n"
     assert "the graphics card failed. Run the same command again" in ended.stderr.splitlines()[-1]
     assert "cudaErrorECCUncorrectable" in ended.stderr and "could not be freed" not in ended.stderr
 
 
-def test_too_little_memory_ends_with_one_sentence(monkeypatch, capsys):
+def test_a_trait_without_a_fit_is_named_and_ends_the_command_with_its_own_status(store, monkeypatch, capsys):
+    monkeypatch.setattr(results, "fit_people", lambda *_arguments: {"height": "no start"})
+    assert cli.main(FIT) == cli.FAILED_FITS != 0
+    assert capsys.readouterr().err.splitlines()[-1] == "sv-pgs fit: height FAILED, it has no scores: no start"
+
+
+def test_what_is_not_a_store_is_said_to_be_none(store, capsys):
+    assert cli.main(["fit", "people.tsv", *FIT[2:]]) == 1
+    assert "people.tsv is not a store. `sv-pgs import FILE STORE` makes one" in capsys.readouterr().err
+
+
+def test_too_little_memory_ends_with_one_sentence(store, monkeypatch, capsys):
     def fail(*_arguments):
         raise MemoryError("needs 9 GB")
 
-    monkeypatch.setattr(cli, "detect_compute_budget", lambda command: None)
-    monkeypatch.setattr(cli, "write_model", fail)
-    assert cli.main(["fit", "store", "cohort.npz", "model"]) == 1
+    monkeypatch.setattr(results, "fit_people", fail)
+    assert cli.main(FIT) == 1
     assert "needs 9 GB" in capsys.readouterr().err.splitlines()[-1]
-    monkeypatch.setattr(cli, "write_model", lambda *_arguments: 1 // 0)
+    monkeypatch.setattr(results, "fit_people", lambda *_arguments: 1 // 0)
     with pytest.raises(ZeroDivisionError):
-        cli.main(["fit", "store", "cohort.npz", "model"])
+        cli.main(FIT)
 
 
 def test_a_run_reads_the_bases_it_is_given_and_those_its_mirror_names_and_says_whether_it_is_finished(monkeypatch, tmp_path):

@@ -1,4 +1,4 @@
-"""The cells of the held-out people that a table reads, the other methods' scores beside the arms', and the traits combined."""
+"""The cells of the held-out people that a table reads, and the other methods' scores beside the arms'."""
 
 from __future__ import annotations
 
@@ -8,14 +8,12 @@ from pathlib import Path
 from typing import Mapping, Sequence
 
 import numpy as np
-from scipy import stats
 
 from all_of_us import held_out_comparison
 from all_of_us.config import ARMS
-from all_of_us.held_out_comparison import Measured, covariance, weighted_sum, with_interval
-from all_of_us.output_tables import HETEROGENEITY, META_ANALYSIS, Rows, TRAIT_COVARIANCE, cases_text, number_text
+from all_of_us.output_tables import cases_text
 from all_of_us.people import Cohort
-from all_of_us.phenotypes import reportable_count, reportable_partition
+from all_of_us.small_counts import reportable_count, reportable_partition
 from all_of_us.run import Run
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.artifact import cohort_digest
@@ -149,57 +147,6 @@ def stacked_scores(
                 )
             stacked[f"{baseline}+{part}"] = result
     return stacked
-
-
-def _combined(key: Sequence[str], entries: Mapping[str, Measured]) -> tuple[Rows, Rows, Measured | None]:
-    """The rows of META_ANALYSIS and of TRAIT_COVARIANCE for the traits' ``entries`` of one (candidate, baseline, cell, level), and
-    their fixed effect, None where it has none."""
-    names, differences = list(entries), list(entries.values())
-    between = covariance(differences)
-    result = held_out_comparison.meta_analysis(np.array([difference.estimate for difference in differences]), between)
-    meta = [
-        META_ANALYSIS.row(
-            *key, model, ";".join(names), *with_interval(effect.estimate, effect.standard_error), effect.z_score, 2.0 * stats.norm.sf(abs(effect.z_score)),
-            result.heterogeneity_q, result.heterogeneity_p, result.i_squared, tau_squared, result.positive,
-        )
-        for model, effect, tau_squared in (("fixed", result.fixed, ""), ("random", result.random, result.tau_squared))
-    ]
-    pairs = [
-        TRAIT_COVARIANCE.row(*key, names[first], names[second], between[first, second])
-        for first in range(len(names)) for second in range(first, len(names))
-    ]
-    if not np.isfinite(result.fixed.estimate):
-        return meta, pairs, None
-    precision = np.linalg.pinv(between, hermitian=True).sum(axis=1)
-    return meta, pairs, weighted_sum(differences, precision / precision.sum())
-
-
-def across_traits(tested: Sequence[tuple[tuple[str, ...], str, Measured]]) -> dict[str, Rows]:
-    """The rows of META_ANALYSIS, TRAIT_COVARIANCE and HETEROGENEITY by file name, from the ``tested`` differences in partial r^2: each
-    one's (candidate, baseline, cell, level), its trait, and itself. Every error is the sum of what each family adds to it
-    (``Measured``), so the correlation of two traits on the same people is in it, and that of two groups with relatives in both."""
-    tables: dict[str, Rows] = {table.name: [] for table in (META_ANALYSIS, TRAIT_COVARIANCE, HETEROGENEITY)}
-    by_comparison: dict[tuple[str, ...], dict[str, Measured]] = {}
-    by_level: dict[tuple[str, ...], dict[str, Measured]] = {}
-    for key, trait, difference in tested:
-        by_comparison.setdefault(key, {})[trait] = difference
-        by_level.setdefault((trait, *key[:-1]), {})[key[-1]] = difference
-    for key, entries in by_comparison.items():
-        if len(entries) > 1:
-            meta, pairs, fixed = _combined(key, entries)
-            tables[META_ANALYSIS.name] += meta
-            tables[TRAIT_COVARIANCE.name] += pairs
-            if fixed is not None:
-                by_level.setdefault(("combined", *key[:-1]), {})[key[-1]] = fixed
-    # A grouping's levels against each other, for each trait and for the traits' fixed effect; the cell "all" has one level.
-    for key, entries in by_level.items():
-        if len(entries) > 1:
-            estimates = [one.estimate for one in entries.values()]
-            found = held_out_comparison.meta_analysis(np.array(estimates), covariance(list(entries.values())))
-            tables[HETEROGENEITY.name].append(HETEROGENEITY.row(
-                *key, ";".join(entries), ";".join(map(number_text, estimates)), found.heterogeneity_q, len(entries) - 1, found.heterogeneity_p,
-            ))
-    return tables
 
 
 def _training_digest(cohort: Cohort, model: int) -> str:

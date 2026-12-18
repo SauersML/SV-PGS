@@ -3,11 +3,14 @@ is cut short or of another key is not. All on the synthetic workspace, its mirro
 from __future__ import annotations
 
 import dataclasses
+import gc
 import json
 from pathlib import Path
 import shutil
+import tempfile
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from all_of_us import pipeline
@@ -15,7 +18,7 @@ from all_of_us.bucket import DownloadFailed
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.mirror import PushIncomplete, fetch_restart, fetch_units, push
 from all_of_us.pipeline import run_pipeline
-from all_of_us.run import BASES, CARRIED, COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, STEP_NAMES
+from all_of_us.run import BASES, CARRIED, COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, STEP_NAMES, remove_own
 from sv_pgs.finished import RECORD, Unit, facts
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import BUDGET, _Recorder, _bindings, make_workspace
@@ -291,3 +294,21 @@ def test_a_stopped_fit_s_restart_units_come_only_for_the_arm_that_goes_on(tmp_pa
     fetch_restart(mirror, tmp_path / "second", ARMS[1])
     assert [path.name for path in (tmp_path / "second" / "restart").iterdir()] == [ARMS[1]]
     assert (tmp_path / "second" / "restart" / ARMS[1] / "model0" / "stage0" / RECORD).is_file()
+
+
+@pytest.mark.skipif(not Path("/proc/self/maps").exists(), reason="Linux says which files a process maps")
+def test_no_ended_call_still_maps_a_file_of_a_folder_that_is_removed(tmp_path: Path) -> None:
+    """On a network disk such a file stays, and the fit's scratch could not be removed. A cycle stands for the one that a compiled loop's first call leaves."""
+    work = tmp_path / "fit" / "work"
+    work.mkdir(parents=True)
+    gc.disable()
+    try:
+        with tempfile.TemporaryFile(dir=work) as file:
+            held: list[object] = [np.memmap(file, dtype=np.float64, mode="w+", shape=(1024,))]
+        held.append(held)
+        del held
+        assert str(work) in Path("/proc/self/maps").read_text()
+        remove_own(work, tmp_path / "fit")
+        assert str(work) not in Path("/proc/self/maps").read_text() and not work.exists()
+    finally:
+        gc.enable()
