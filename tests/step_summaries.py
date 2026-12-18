@@ -4,8 +4,8 @@ from __future__ import annotations
 
 from typing import Any
 
-VARIANTS = {"small": {"in_the_store": 30, "in_the_fit": 20}, "structural": {"in_the_store": 3, "in_the_fit": 2}}
-"""The fit step's counts of variants."""
+VARIANTS = {"small": {"in_the_fit": 20, "in_the_store": 30}, "structural": {"in_the_fit": 2, "in_the_store": 3}}
+"""The fit step's counts of variants, in the order in which a run reads them: a saved summary has its keys sorted."""
 FLOORS = ((0.01, 0.3), (0.0001, 0.1))
 """The run config's ``fit_floors``."""
 
