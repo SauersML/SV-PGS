@@ -6,7 +6,7 @@
 variance is in deletions, does a structural variant (SV, 50 bp or more) do more than a small one, do a few variants carry most of it? And are the
 intervals right? Until they are, whatever the package reports about this is experimental.
 
-**Answer.** Not known yet.
+**Answer.** The first isn't known yet, and to the second the answer is no: on 59 simulated traits with 10,000 people in training, the fit's 90% intervals held the genetic variance in 85% and the deletions' share of it in 34%. The report therefore gives estimates without intervals. Measured traits are drawn by a sampler since then, and that isn't in these numbers.
 
 ## The definitions
 
@@ -24,8 +24,8 @@ given beside them, and so are SNVs and short indels together: the data often can
 | **3. How many variants hold half, and 80%** | the fewest variants whose $b_j^2\mathrm{Var}(x_j)$ add up to that part of the type's sum | this genome |
 | Effective number of variants | $3\,(\sum v_j)^2/\sum v_j^2$ over the type's $v_j=b_j^2\mathrm{Var}(x_j)$: as many variants with normal effects are as concentrated (O'Connor et al. 2019) | this genome |
 | Share of variants with an effect above .01, .03 and .1 | the share with $\lvert b_j\rvert$ above it | this genome |
-| **4. Slope with frequency** | of the log of the mean $b_j^2$ on the log of $2p(1-p)$, over bins of frequency | the source |
-| Slope with length | of the same on the log10 of the length, SVs only | the source |
+| **4. Slope with frequency** | the power $s$ at which $b_j^2/(2p(1-p))^s$ has no trend along $\log 2p(1-p)$, over bins of frequency | the source |
+| Slope with length | the same along the log10 of the length, SVs only | the source |
 
 **Variance shared through LD.** If a deletion and an SNV are often inherited together and both raise the trait, part of the variance belongs to neither
 alone. Half of it is counted for each. So the shares always add up to exactly 1. A share can be below 0 if a type's effects mostly work against
@@ -37,6 +37,11 @@ finds this is right about the genome and wrong about the kind. So the interval o
 variants were hit.
 
 **Copy numbers** have no allele. They count in 1 and 3, not in 2 and 4.
+
+**Why the slopes are taken like this.** Until 17 December they were lines through the logs of the bins' mean squares. In a draw where nothing acts in one of the bins, that log has no lower end.
+With the true law given, such intervals held the slope with frequency in 3 of 13 traits for the small variants. The new slope needs no log of a mean. With effects known exactly, 1,000 records and 3% of
+them acting, its intervals held the true power in 87 to 91% of 120 made-up traits, the old ones in 62 to 67%. With about 50 acting among 10,000 records it's 77 to 88%, so there it is still too sure.
+What it does on fits isn't known yet.
 
 **Yes/no traits.** The fit's effects are log odds. All ratios, shares, counts and slopes are the same on both scales as long as effects are small. Only the fixed sizes
 need the liability: one unit of log odds is $K(1-K)/\varphi(\Phi^{-1}(1-K))$ of it, with $K$ the share of cases in the population.
@@ -187,6 +192,25 @@ the true prior given there is nothing to average, and that half isn't repeated.
 
 - **I expect** the average to help, but not enough: the genetic variance held in 55% of the traits, the deletions' share in 65%, and the truth above the interval at least twice as often as below it.
 - **What follows:** the rule above goes by these fits, because this is what the package gives now. The first ones show what the average changed.
+
+**Result: no, neither version comes near the bar, and the average over priors didn't help the deletions.** ([`evolved.tsv`](evolved.tsv); the average at d74448e6; 90% intervals, standard errors in brackets.)
+
+| Held in | Learned prior, before | Learned prior, averaged | True prior |
+|---|---|---|---|
+| Genetic variance | 64% (7) | 85% (5) | 86% (4) |
+| Single letters' part of it | 58% (7) | 78% (4) | 73% (4) |
+| Short indels' part | 62% (6) | 68% (5) | 74% (4) |
+| Deletions' part | 29% (6) | 31% (7) | 78% (7) |
+| Deletions' share | 34% (8) | 34% (7) | 75% (8) |
+| Traits | 59 of 72 | 59 of 72 | 64 of 72 |
+
+- The average did more for the total than I expected (55%) and nothing for the deletions' share, where I had expected 65%. The truth lies above the deletions' interval in 63% of the traits and below it in 6%.
+- So the shortfall doesn't show as uncertainty, and the report keeps saying in words that its variances are usually too small. It shows no intervals.
+- With the true prior the deletions do far better, so most of their gap comes from the learned prior. No type reaches 87% there either.
+- **What's missing:** both runs were stopped after 100 minutes. In both, the learned fits of regions 1, 4, 9 and 19 are missing, and the trait with many effects in region 8, because some of them took too long. Those are the
+  hard ones, so the full numbers may be worse.
+- Only traits in which a deletion acts count for the deletions. Even a posterior that is right on average needn't hold 90% of such a selection.
+- A measured trait's effects are drawn by a sampler since then. These numbers are the last ones for the old way.
 
 ## What it can't show
 

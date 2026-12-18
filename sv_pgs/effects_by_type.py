@@ -20,6 +20,7 @@ from dataclasses import dataclass
 import numpy as np
 from numpy.typing import NDArray
 from scipy import sparse, stats
+from scipy.optimize import brentq
 from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
@@ -183,19 +184,17 @@ class Tally:
         return 3.0 * np.divide(held.sum(axis=1) ** 2, squares, out=np.full(self.draws, np.nan), where=squares > 0)
 
     def slope(self, what: str, group: list[int]) -> F64Array:
-        """In each draw, the slope of the log mean squared effect over the bins of ``what``, each weighted by its records: on the log of
-        the mean 2p(1 - p), or on the mean log10 length. NaN with fewer than two bins."""
+        """In each draw, how fast the log of the squared effect changes (``without_trend``) along the bins of ``what``: along the log of the
+        mean 2p(1 - p), or along the mean log10 length. NaN with fewer than two bins."""
         levels = sorted({level for name, kind, level in self.layout.keys if name == what and kind in group})
         rows = [[row for row, (name, kind, here) in enumerate(self.layout.keys) if (name, here) == (what, level) and kind in group] for level in levels]
         if len(levels) < 2:
             return np.full(self.draws, np.nan)
         square, weight, place = (np.array([table[row].sum(axis=0) for row in rows]) for table in (self.sums, self.weights, self.places))
         with np.errstate(divide="ignore", invalid="ignore"):
-            y = np.log(square / weight)
             x = place / weight if what == "length" else np.log(place / weight)
-            share = weight / weight.sum(axis=0)
-            x = x - (share * x).sum(axis=0)
-            return (share * x * y).sum(axis=0) / (share * x * x).sum(axis=0)
+        x = x - (weight * x).sum(axis=0) / weight.sum(axis=0)
+        return np.array([without_trend(square[:, draw], x[:, draw]) for draw in range(self.draws)])
 
     def ratio(self, group: list[int]) -> F64Array:
         """In each draw, the mean squared effect per allele of the types ``group`` over that of their partners."""
@@ -212,6 +211,26 @@ def covariances(values: F64Array) -> F64Array:
     """The covariances [types, types, draws] over the people of the genetic ``values`` [types, people, draws] that each type gives them."""
     centred = values - values.mean(axis=1, keepdims=True)
     return np.einsum("ipd,jpd->ijd", centred, centred, optimize=True) / values.shape[1]
+
+
+def without_trend(square: F64Array, x: F64Array) -> float:
+    """The slope s at which the sums of squares ``square`` e^(-s x), spread along ``x`` as the records are, have no trend left: their mean x is the
+    records' own, which is 0. For squares of the form a e^(s x) times the luck of each record this is the maximum of a gamma likelihood in log a and
+    s. A bin in which nothing acts adds nothing, where the logarithm of its mean would be without bound. Infinite if everything lies on one side."""
+    above, below = (np.flatnonzero((square > 0) & side) for side in (x > 0, x < 0))
+    if not above.size or not below.size:
+        return float(np.inf * (int(above.size > 0) - int(below.size > 0)))
+
+    sides = [(np.log(square[side]) + np.log(np.abs(x[side])), x[side]) for side in (above, below)]
+
+    def lead(slope: float) -> float:
+        """The log of the side above over the side below. It falls in ``slope``, at least as fast as the two sides are apart."""
+        tilted = [logs - slope * place for logs, place in sides]
+        up, down = (side.max() + np.log(np.exp(side - side.max()).sum()) for side in tilted)
+        return float(up - down)
+
+    far = 2.0 * lead(0.0) / (x[above].min() - x[below].max())
+    return float(brentq(lead, min(far, 0.0), max(far, 0.0)))
 
 
 def quantities(tally: Tally, covariance: F64Array, size: float = 1.0) -> dict[tuple[str, str], F64Array]:
