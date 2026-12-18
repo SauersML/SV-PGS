@@ -20,7 +20,7 @@ import numpy as np
 from sv_pgs.band_solve import RANK
 from sv_pgs.dosage_store import VariantTable
 from sv_pgs.effect_law import SPREAD
-from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
+from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, state_bytes, turn_bytes
 from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
@@ -207,7 +207,8 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     sampled = chains_bytes(learning.sampling, records, people, nodes) + laws_bytes(starts, records, learning=False) + beside
     # While a piece is drawn each trait can have a table of its own people's correlations.
     drawn = np.dtype(np.int16).itemsize * min(PIECE, records) ** 2 if size.tables else 0
-    traits = learning.traits * (fit_bytes(records, people, 0, 1) + max(learned, sampled) + drawn)
+    # No prior is searched, so a model is its state alone. Each fit has a thread of its own, which works by pieces as the others do.
+    traits = learning.traits * (state_bytes(people, records, 0) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(own) + explained_bytes(records, size.covariates))
