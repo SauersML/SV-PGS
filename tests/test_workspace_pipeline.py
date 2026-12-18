@@ -606,8 +606,7 @@ def test_queries_that_cost_more_than_they_may_are_not_run(workspace, tmp_path, m
     assert [(bool(job.dry_run), job.maximum_bytes_billed) for _sql, job in client.asked] == [(True, None)] * 3 + [(False, left << 40) for left in (3, 2, 1)]
 
 
-@pytest.mark.parametrize("new_disk", [False, True])
-def test_a_start_after_one_trait_failed_makes_no_finished_table_again(workspace, tmp_path, monkeypatch, new_disk: bool) -> None:
+def test_a_start_after_one_trait_failed_makes_no_finished_table_again(workspace, tmp_path, monkeypatch) -> None:
     """The failed trait leaves the config, which gives the step another key. The tables that were finished come from the disk or, on a
     new one, from the mirror; the step then holds, byte for byte, what one start without the trait makes, and nothing is kept."""
     synthetic, client = workspace
@@ -632,18 +631,21 @@ def test_a_start_after_one_trait_failed_makes_no_finished_table_again(workspace,
     assert sorted(asked) == ["atrial_fibrillation", "ldl_cholesterol", "total_bilirubin"]
     push(first, mirror)
     asked.clear()
-    second = tmp_path / "second" if new_disk else first
-    made = start(second, ["total_bilirubin"], mirror)
-    assert asked == []
-    push(second, mirror)
-    kept = f"{RESTART_DIRECTORY}/{TABLES}"
-    assert not list((second / kept).iterdir()) and not mirror.objects(f"{kept}/")
+    shutil.copytree(tmp_path / "mirror", tmp_path / "mirror of the new disk")
+    made, kept = [], f"{RESTART_DIRECTORY}/{TABLES}"
+    for second, its_mirror in ((first, mirror), (tmp_path / "new disk", DirectoryRemote(tmp_path / "mirror of the new disk"))):
+        made.append(start(second, ["total_bilirubin"], its_mirror))
+        assert asked == [], second.name
+        push(second, its_mirror)
+        assert not list((second / kept).iterdir()) and not its_mirror.objects(f"{kept}/"), second.name
 
     whole = start(tmp_path / "whole", ["total_bilirubin"])
     assert sorted(asked) == ["atrial_fibrillation", "total_bilirubin"]
     held = {path.name for path in whole.iterdir()}
-    assert held == {path.name for path in made.iterdir()} and len(held) == 8
-    assert all((made / name).read_bytes() == (whole / name).read_bytes() for name in held - {COMPLETE_FILE})
+    assert len(held) == 8
+    for folder in made:
+        assert held == {path.name for path in folder.iterdir()}, folder
+        assert all((folder / name).read_bytes() == (whole / name).read_bytes() for name in held - {COMPLETE_FILE}), folder
     # Each table as it is made, by itself, with nothing kept in between.
     for definition in (disease_named("atrial_fibrillation"), trait_named("total_bilirubin")):
         prepare_sample_table(definition, tmp_path / "alone" / f"{definition.canonical_name}.tsv", client)
