@@ -53,7 +53,7 @@ def build_parser() -> argparse.ArgumentParser:
     fits.add_argument("result", type=Path, metavar="RESULT", help="the new folder for the result")
     fits.add_argument("--traits", required=True, type=_names, metavar="A,B", help="the columns to predict: numbers, or 0 and 1 for no and yes")
     fits.add_argument("--covariates", default=[], type=_names, metavar="X,Y", help="the columns to adjust for, such as age, sex and principal components")
-    fits.add_argument("--hold-out", default="0.2", metavar="SHARE", help="the share of people held out to measure the score, or a column that marks them with 1 (default: 0.2; 0 uses everybody)")
+    fits.add_argument("--hold-out", default="0.2", metavar="SHARE", help="the share of people held out from a first fit, which measures the score, or a column that marks them with 1. The model itself then learns from everybody (default: 0.2; with 0 nothing is measured, in half the time)")
     fits.add_argument("--check", action="store_true", help="only read the files, say who would be used and how much memory the fit needs, and stop")
 
     scores = commands.add_parser("score", help="Score people with a fitted result.", description="Score the people of a table. Where the table has the trait too, the accuracy among those who didn't train the model is measured.")

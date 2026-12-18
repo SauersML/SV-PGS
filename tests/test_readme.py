@@ -7,10 +7,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from sv_pgs.example import GENETIC, NEW_PEOPLE, PEOPLE
-from sv_pgs.results import ACCURACY, ACCURACY_COLUMNS, SCORE_COLUMNS, SCORES, SUMMARY, TYPES
+from sv_pgs.results import ACCURACY, ACCURACY_COLUMNS, PEOPLE as ROLES, SCORE_COLUMNS, SCORES, SUMMARY, TYPES
 from sv_pgs.tables import read_table
 
 README = Path(__file__).parents[1] / "README.md"
@@ -40,8 +41,12 @@ def test_the_readme_s_commands_go_from_files_to_scores(tmp_path: Path) -> None:
     held_out, everybody = read_table(result / SCORES), read_table(tmp_path / "demo" / "scores.tsv")
     assert tuple(held_out) == tuple(everybody) == SCORE_COLUMNS and len(everybody["id"]) == PEOPLE
     of_all = dict(zip(everybody["id"], zip(map(float, everybody["score"]), everybody["used_as"])))
-    assert {of_all[name][1] for name in held_out["id"]} == {"held out"}
-    assert [of_all[name][0] for name in held_out["id"]] == pytest.approx([float(score) for score in held_out["score"]], rel=1e-4, abs=1e-4)
+    # Whom the first model didn't see has trained the model that is handed out: their scores are others, though four fifths of what both learned from is the same.
+    roles = read_table(result / ROLES)
+    assert {name for name, role in zip(roles["id"], roles["height"]) if role == "held out first"} == set(held_out["id"])
+    assert set(held_out["used_as"]) == {"held out"} and set(everybody["used_as"]) == {"training"}
+    first, final = [float(score) for score in held_out["score"]], [of_all[name][0] for name in held_out["id"]]
+    assert first != pytest.approx(final, rel=1e-4, abs=1e-4) and np.corrcoef(first, final)[0, 1] > 0.8
     assert {"all", "deletion", "snv"} <= set(read_table(result / TYPES)["type"])
 
     # New people, as in "Your own files".
