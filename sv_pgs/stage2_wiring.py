@@ -28,6 +28,7 @@ import threading
 import time
 import uuid
 from collections import Counter
+from collections.abc import Callable, Hashable
 from dataclasses import dataclass
 from functools import cache, partial
 from pathlib import Path
@@ -47,13 +48,15 @@ from sv_pgs.saved_fit import FittedPeople, ModelFit, prior_schema_digest
 from sv_pgs.saved_values import read, write
 from sv_pgs.side_by_side import DualTileSource, StreamedDualSource, side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
+from sv_pgs.card_sampler import drawn_at_once
 from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import (
-    OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, kept_bytes, learned_bytes, learned_within, modes_bytes, once_bytes, peak_bytes, placed, places_within, require, require_learned,
+    OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, kept_bytes, learned_bytes, learned_on_card_bytes, learned_within, modes_bytes, once_bytes, peak_bytes, placed,
+    places_within, require, require_learned,
     search_bytes, set_bytes, table_size, unasked_bytes,
 )
 from sv_pgs.host_kernels import one_processor_free
@@ -230,12 +233,16 @@ def card_memory(size: FitSize, free: int, pieces: int | None = None) -> Memory:
     """A card with ``free`` bytes, less what the models share there (``_on_card``). The genotypes give way: what has no room is sent again for every read.
     TooLittleMemory where one model has none."""
     shared, turn, model = _on_card(size, pieces)
-    if free < shared + turn + model:
+    _require_card(size, shared + turn + model, free)
+    return Memory(free - shared, DEVICE_PIECE_BYTES, model, model, turn)
+
+
+def _require_card(size: FitSize, needed: int, free: int, cards: int = 1) -> None:
+    if needed > free:
         raise TooLittleMemory(
-            f"{size.people:,} people and {size.records:,} records need {(shared + turn + model) / GB:.1f} GB of the graphics card's memory, and {free / GB:.1f} GB "
+            f"{size.people:,} people and {size.records:,} records need {needed / GB:.1f} GB of {'the' if cards == 1 else 'each'} graphics card's memory, and {free / GB:.1f} GB "
             "are free. With CUDA_VISIBLE_DEVICES= the work runs on the processors"
         )
-    return Memory(free - shared, DEVICE_PIECE_BYTES, model, model, turn)
 
 
 def fit_places(memories: Sequence[Memory], fits: int, orders: int) -> tuple[int, int, int, int]:
@@ -374,14 +381,15 @@ def request_size(
 
 
 class Needed(NamedTuple):
-    """What decides the memory of ``models`` fits of one type: their ``size`` (``request_size``), the machine's ``budget``, and the ``orders`` whose solutions a search keeps (``kept_orders``), or what
-    ``learning`` their laws from samples takes, which runs on the processors alone."""
+    """What decides the memory of ``models`` fits of one type: their ``size`` (``request_size``), the ``budget`` that they are fitted on, and the ``orders`` whose
+    solutions a search keeps (``kept_orders``), or what ``learning`` their laws from samples takes; and ``why`` it is the cards or the processors that do that (``measured_on``)."""
 
     size: FitSize
     models: int
     orders: int
     budget: ComputeBudget
     learning: Learning | None
+    why: str = ""
 
 
 def request_needs(
@@ -391,44 +399,93 @@ def request_needs(
 ) -> dict[TraitType, Needed]:
     """What the ``asked`` models of each type take, the measured ones first; nothing for a type of which no record can be fitted. Where their genotypes lie is settled here for the packing too, anew each time
     that a fit begins or goes on: in memory, or in a file in ``restart`` (``placed``). The fits are taken up again from there, where only one that has begun may ``keep`` something."""
+    def learning_of(people: Sequence[BoolArray]) -> Learning:
+        """With the traits of the group that has the most, and the sets of people of the one that has the most beside everybody. ``people``: of each group whom each trait has [trait][person]."""
+        return _learning(store, max(map(len, people)), max(len({own.tobytes() for own in traits if not own.all()}) for traits in people))
+
     found = {}
     for kind in (TraitType.QUANTITATIVE, TraitType.BINARY):
-        left = [group for group in groups if trait_types[int(group[0])] == kind and np.any(asked[group])]
-        size = request_size(store, store_columns, covariate_columns, training, held, left, log_reliability, _device(budget, kind), restart, store_key, keep=keep) if left else None
+        of_kind = [group for group in groups if trait_types[int(group[0])] == kind]
+        left = [group for group in of_kind if np.any(asked[group])]
+        size = request_size(store, store_columns, covariate_columns, training, held, left, log_reliability, budget, restart, store_key, keep=keep) if left else None
         if size is not None:
-            size, learning = size._replace(filed=filed, models=len(trait_types)), None
+            size, learning, on, why = size._replace(filed=filed, models=len(trait_types)), None, budget, ""
             if kind == TraitType.QUANTITATIVE:
-                # A trait that some of the group's people lack has tables of its own.
-                learning = _learning(store, own=int(any(not training[np.ix_(~held[:, group].any(axis=1), group)].all() for group in left)))
+                whole = [training[np.ix_(~held[:, group].any(axis=1), group)].T for group in of_kind]
+                most, records = max(traits.shape[1] for traits in whole), int(np.count_nonzero(np.isfinite(log_reliability)))
+                largest = size._replace(people=most, chromosomes=(records,), genotypes=most * records // 4, sets=max(map(len, whole)))
+                on, why = measured_on(budget, largest, learning_of(whole), min(map(len, whole)), min(traits.shape[1] for traits in whole))
+                size = size._replace(tables=not on.device_ids)
+                learning = learning_of([training[np.ix_(~held[:, group].any(axis=1), group[asked[group]])].T for group in left])
 
-            def needed(size: FitSize, learning: Learning | None = learning) -> int:
-                return least_bytes(size, orders, budget, learning) + (0 if learning is None else kept_bytes(size, learning))
+            def needed(size: FitSize, on: ComputeBudget = on, learning: Learning | None = learning) -> int:
+                return least_bytes(size, orders, on, learning) + (0 if learning is None else kept_bytes(size, learning.of(1), on.device_kind == "cuda"))
 
             if not on_memory(restart):  # else a file would take the same memory
                 size = placed(size, needed, budget.host_bytes, _room(restart))
-            found[kind] = Needed(size, int(sum(np.count_nonzero(asked[group]) for group in left)), orders, budget, learning)
+            found[kind] = Needed(size, int(sum(np.count_nonzero(asked[group]) for group in left)), orders, on, learning, why)
     return found
 
 
-def _device(budget: ComputeBudget, trait_type: TraitType) -> ComputeBudget:
-    """What models of this type are fitted on: a law is learned from samples on the processors, also beside a card."""
-    if trait_type == TraitType.BINARY:
-        return budget
-    return dataclasses.replace(budget, device_kind="cpu", device_ids=(), device_names=(), device_bytes=())
+class Amount(NamedTuple):
+    """How much there is to fit, and how many ``processors`` would do it."""
+
+    traits: int
+    people: int
+    records: int
+    processors: int
+
+
+# Measured once so far: 252 s on an NVIDIA A40, and 188 and 378 s on 16 processors of an EPYC 7763. That a card gains where there is more of each is calculated and not measured: another trait costs
+# a read there hardly anything. benchmarks.many_traits measures it at other sizes.
+CARD_PAYS = Amount(traits=15, people=30_000, records=100_000, processors=16)
+"""A graphics card was at least as fast at fitting measured traits with so many of each, against so many processors."""
+
+
+def measured_on(budget: ComputeBudget, size: FitSize, learning: Learning, traits: int, people: int) -> tuple[ComputeBudget, str]:
+    """The part of the ``budget`` that all measured traits of a request are fitted on, and why, by their sizes alone: the cards from ``CARD_PAYS`` on, where every card is large enough for its share of
+    the genotypes beside as many traits at once, and the processors else. A trait's chains are others on a card, so a request goes the same way whenever it is begun on this kind of machine: its sizes are
+    those of all its measured traits, whatever is done already or left to another fit, and a card's is its whole memory and not what is free. ``size`` and ``learning`` are those of the largest groups,
+    ``traits`` and ``people`` the fewest that a group has. TooLittleMemory where it is the cards and one of them is too full."""
+    if not budget.device_sizes:
+        return budget, ""
+    pays, cards = CARD_PAYS, len(budget.device_sizes)
+    needed = size.genotypes // cards + learned_on_card_bytes(size, learning.of(pays.traits), cards)
+    compared = f"{pays.traits} measured trait{'' if pays.traits == 1 else 's'} of {pays.people:,} people and {pays.records:,} variants"
+    if traits < pays.traits or people < pays.people or size.records < pays.records or budget.cpu_threads > pays.processors:
+        why = f"None of it runs on a graphics card: one was measured to be as fast only from {compared} on, and against no more than {pays.processors} processors"
+    elif needed > min(budget.device_sizes):
+        why = f"None of it runs on a graphics card: the genotypes and {pays.traits} traits at once take {needed / GB:.1f} GB of its memory, and it has {min(budget.device_sizes) / GB:.1f} GB"
+    elif budget.full:
+        raise TooLittleMemory(
+            f"a fit of this size belongs on the graphics cards: {budget.full}. Once there is room, the same command goes on. With CUDA_VISIBLE_DEVICES= the work runs on the processors, "
+            "where measured traits come out with other random numbers"
+        )
+    else:
+        return budget, f"From {compared} on a graphics card was at least as fast as {pays.processors} processors"
+    return _processors_of(budget), why
+
+
+def _processors_of(budget: ComputeBudget) -> ComputeBudget:
+    return dataclasses.replace(budget, device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), device_sizes=())
 
 
 def least_bytes(size: FitSize, orders: int, budget: ComputeBudget, learning: Learning | None) -> int:
     """The host's bytes for one fit at a time."""
-    return peak_bytes(size, orders, on_card=budget.device_kind == "cuda") if learning is None else learned_bytes(size, learning.of(1))
+    on_card = budget.device_kind == "cuda"
+    return peak_bytes(size, orders, on_card=on_card) if learning is None else learned_bytes(size, learning.of(1), on_card)
 
 
 def require_memory(size: FitSize, orders: int, budget: ComputeBudget, learning: Learning | None = None) -> None:
-    """TooLittleMemory where the machine or its only card doesn't hold one fit at a time (``Needed``)."""
+    """TooLittleMemory where the machine or one of its cards doesn't hold one fit at a time (``Needed``). What a search takes on each of several cards isn't counted."""
+    cards = len(budget.device_ids)
     if learning is not None:
-        require_learned(size, learning, budget.host_bytes)
+        require_learned(size, learning, budget.host_bytes, on_card=cards > 0)
+        if cards:
+            _require_card(size, learned_on_card_bytes(size, learning.of(1), cards), budget.working_bytes, cards)
         return
     require(size, orders, budget.host_bytes, on_card=budget.device_kind == "cuda")
-    if len(budget.device_ids) == 1:
+    if cards == 1:
         card_memory(size, budget.working_bytes)
 
 
@@ -439,29 +496,37 @@ def require_room(size: FitSize, restart: Path) -> None:
         raise TooLittleMemory(f"memory has no room for the genotypes beside a trait. They take {size.genotypes / GB:.1f} GB on the disk of {restart}, and {room / GB:.1f} GB are free there")
 
 
-def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, learning: Learning | None = None) -> list[str]:
-    """What the person who runs ``models`` fits of ``size`` can know before they begin: how large they are, which part runs where, and the memory they take
+def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, learning: Learning | None = None, why: str = "") -> list[str]:
+    """What the person who runs ``models`` fits of ``size`` can know before they begin: how large they are, which part runs where and ``why``, and the memory they take
     and find, by the counts that ``require_memory`` asks."""
-    cards, processors = 0 if learning is not None else len(budget.device_ids), f"{budget.cpu_threads} processor{'' if budget.cpu_threads == 1 else 's'}"
+    cards, processors = len(budget.device_ids), f"{budget.cpu_threads} processor{'' if budget.cpu_threads == 1 else 's'}"
     needed, free = f"{least_bytes(size, orders, budget, learning) / GB:.1f} GB", f"{budget.host_bytes / GB:.1f} GB"
     if size.filed:
         on_a_disk = least_bytes(size._replace(filed=0), orders, budget, learning)
         needed = f"{needed}; {on_a_disk / GB:.1f} GB with the result's folder on a disk, for here that lies in memory"
-    where, more = f"all of it runs on {processors}{', none of it on a graphics card' if len(budget.device_ids) > cards else ''}", "What is free beyond that goes to more traits side by side, which is faster."
-    if cards == 1:
-        where = f"on the graphics card: the products with the genotypes and the effects' updates. On {processors}: the rest, such as learning how large effects tend to be"
-        needed, free = f"{needed}, and {sum(_on_card(size)) / GB:.1f} GB of the graphics card's memory", f"{free}, and {budget.working_bytes / GB:.1f} GB on the card"
-    elif cards:
-        where = (
-            f"on {cards} graphics cards, a part of the genotypes on each: the products with them. On {processors}: the rest, such as the effects' updates and "
-            "learning how large effects tend to be"
-        )
-        free, more = f"{free}, and at least {budget.working_bytes / GB:.1f} GB on each card", "On several cards nothing runs side by side."
+    where, more = f"all of it runs on {processors}", "What is free beyond that goes to more traits side by side, which is faster."
+    if cards:
+        there, here = "the products with the genotypes and the effects' updates", "learning how large effects tend to be"
+        on_each = sum(_on_card(size)) if learning is None else learned_on_card_bytes(size, learning.of(1), cards)
+        if cards == 1:
+            place = "on the graphics card"
+            needed, free = f"{needed}, and {on_each / GB:.1f} GB of the graphics card's memory", f"{free}, and {budget.working_bytes / GB:.1f} GB on the card"
+        else:
+            place, free = f"on {cards} graphics cards, a part of the people on each", f"{free}, and at least {budget.working_bytes / GB:.1f} GB on each card"
+            if learning is None:
+                place, there, here = f"on {cards} graphics cards, a part of the genotypes on each", "the products with them", f"the effects' updates and {here}"
+                more = "On several cards nothing runs side by side."
+            else:
+                needed = f"{needed}, and {on_each / GB:.1f} GB of each graphics card's memory"
+        where = f"{place}: {there}. On {processors}: the rest, such as {here}"
+    if learning is not None:
+        at_once = learned_within(size, budget.host_bytes, learning, cards, budget.working_bytes).traits
+        more = f"That is room for all {models} at once." if at_once == models > 1 else f"That is room for up to {at_once} at once. {more}" if models > 1 else ""
     return [
         f"{size.people:,} people, {size.records:,} records, {models} {'yes/no' if learning is None else 'measured'} trait{'' if models == 1 else 's'}; genotypes {size.genotypes / GB:.1f} GB in {'memory' if size.on_memory else "a file, for memory has no room for them beside a trait; that takes about a tenth longer"}",
-        where,
+        f"{where}. {why}" if why else where,
         f"one trait after the other, however many: {needed}",
-        f"free here: {free}. {more}",
+        f"free here: {free}. {more}".rstrip(),
     ]
 
 
@@ -787,22 +852,25 @@ def _fit_group(
     # model has likelihood weight zero in it. Scoring still reads the original full store.
     mask = training[:, genetic].astype(np.float64)
     source = stage2_source(codes, statistics, budget, share)
-    # The devices' resident codes filled now: the fit's first pass is then a device pass.
-    _fill_resident(source)
-    seats, room, orders_beside, turns = 1, share, 1, 1
+    seats, room, orders_beside, turns, cards = 1, share, 1, 1, len(budget.device_ids)
+    if binary or cards <= 1:  # several cards share the people of a learned law, and the source shares its blocks: they would only be sent for nothing
+        # The devices' resident codes filled now: the fit's first pass is then a device pass.
+        _fill_resident(source)
     orders = MODE_ORDERS if mode_orders is None else mode_orders
     kept_solutions = kept_orders(orders)
     free = budget.host_bytes if broker is None else broker.countable()
     learning = None
     if not binary:
         of_people = {people for (people, _covariates), columns in kinds.items() if not set(columns).isdisjoint(missing)}
-        learning = learned_within(size, free, _learning(store, len(missing), len(of_people - {np.ones(training.shape[0], dtype=bool).tobytes()})))
+        learning = _learning(store, len(missing), len(of_people - {np.ones(training.shape[0], dtype=bool).tobytes()}))
+        learning = learned_within(size, free, learning, cards, budget.working_bytes)
         seats = learning.traits
-        least = learned_bytes(size, learning)
-        log(
-            f"stage2 wiring: these fits take up to {least / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free, {seats} at a time; "
-            f"with {(least + kept_bytes(size, learning)) / GB:.1f} GB no tables are made twice"
-        )
+        least = learned_bytes(size, learning, cards > 0)
+        if cards:
+            more = f"on each card up to {learned_on_card_bytes(size, learning, cards) / GB:.1f} GB of {budget.working_bytes / GB:.1f}, beside the genotypes"
+        else:
+            more = f"with {(least + kept_bytes(size, learning)) / GB:.1f} GB no tables are made twice"
+        log(f"stage2 wiring: these fits take up to {least / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free, {seats} at a time; {more}")
     elif budget.device_kind == "cpu":
         memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]
         seats, room, orders_beside, _turns = fit_places(memories, len(missing), orders)
@@ -819,8 +887,8 @@ def _fit_group(
         if broker is None:
             return True
         if learning is None:
-            return peak_bytes(size, kept_solutions, models, orders_beside, on_card=budget.device_kind == "cuda") <= broker.countable()
-        return learned_bytes(size, learning.of(models)) + kept_bytes(size, learning.of(models)) <= broker.countable()
+            return peak_bytes(size, kept_solutions, models, orders_beside, on_card=cards > 0) <= broker.countable()
+        return learned_bytes(size, learning.of(models), cards > 0) + kept_bytes(size, learning.of(models), cards > 0) <= broker.countable()
 
     def fitted(column: int, source: DualTileSource) -> ModelFit:
         """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
@@ -955,6 +1023,10 @@ def _fit_group(
     for column in set(range(count)) - set(lacking):
         results[genetic[column]] = read(kept[genetic[column]].place)
 
+    def reads_with(column: int) -> tuple[bytes, int]:
+        """The same for all whose laws one sampler on the cards can learn (``card_fits``)."""
+        return covariate_columns[genetic[column]].tobytes(), drawn_at_once(member_rows.shape[0], int(np.count_nonzero(training[:, genetic[column]])))
+
     took: list[float] = []
 
     def fit_one(column: int, seat: DualTileSource) -> None:
@@ -965,7 +1037,8 @@ def _fit_group(
             # What a fit that ran out of memory held can be in cycles.
             gc.collect()
             # What a fit has saved is for these columns of its covariates and no others.
-            made_for = facts({"basis": adjusted[model].own}) | ({"arithmetic": _arithmetic()} if binary else {})
+            # On the cards a measured trait has other chains than on the processors, so one that was stopped begins again when it changes from one to the other.
+            made_for = facts({"basis": adjusted[model].own}) | ({"arithmetic": _arithmetic()} if binary else {"on": budget.device_kind} if cards else {})
             named = contextlib.nullcontext() if names is None else about(names[model])
             with named, keeping(journal, {**kept[model].facts, **made_for}) if kept else contextlib.nullcontext():
                 return fitted(column, seat)
@@ -998,10 +1071,20 @@ def _fit_group(
             tell(f"fit: {len(took)} of {len(missing)} traits done; at this pace the rest takes about {spelled(sum(took) / len(took) * left / seats)} more")
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
-    side_by_side(source, missing, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)
+    for batch in [missing] if learning is None or not cards else _batches(missing, seats, reads_with):
+        side_by_side(source, batch, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)
     log(f"stage2 wiring: {statistics.ties.group_count:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
         f"{count} models on {len(kinds)} sets of people and covariates")
     return results
+
+
+def _batches(columns: Sequence[int], seats: int, reads_with: Callable[[int], Hashable]) -> list[list[int]]:
+    """``columns`` in batches of at most ``seats`` that share their reads on the cards. A batch begins once the one before has ended: what a sampler lays out there is large, and who came later would
+    need it a second time."""
+    alike: dict[Hashable, list[int]] = {}
+    for column in columns:
+        alike.setdefault(reads_with(column), []).append(column)
+    return [own[first : first + seats] for own in alike.values() for first in range(0, len(own), seats)]
 
 
 def _keep(unit: Unit, fit: ModelFit) -> ModelFit:
@@ -1138,7 +1221,7 @@ def fit_models(
             group_targets = np.where(training[np.ix_(rows, group)], targets[np.ix_(rows, group)], 0.0)
             # One ledger per group's fit: its host leases and every device allocation.
             try:
-                with memory_scope(own_budget := _device(budget, trait_types[lead])):
+                with memory_scope(own_budget := needed[trait_types[lead]].budget if trait_types[lead] in needed else _processors_of(budget)):
                     group_fits = _fit_group(
                         store,
                         np.asarray(store_columns[rows], dtype=np.int64),

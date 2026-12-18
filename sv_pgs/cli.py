@@ -130,8 +130,8 @@ def _resolve_version_info() -> tuple[str, str]:
     return pkg_ver, git_sha
 
 
-def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
-    """Do what is asked. Returns the traits without a fit, each with the reason. ``command``: this process does nothing else (``detect_compute_budget``)."""
+def _do(args: argparse.Namespace) -> dict[str, str]:
+    """Do what is asked. Returns the traits without a fit, each with the reason."""
     if args.command == "example":
         from sv_pgs.example import write_example
 
@@ -145,7 +145,7 @@ def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
         return {}
     if args.command != "import" and not (args.store / "variants").is_dir():
         raise InputError(f"{args.store} is not a store. `sv-pgs import FILE STORE` makes one from a VCF, BCF, PLINK or BGEN file")
-    budget = detect_compute_budget(command)
+    budget = detect_compute_budget()
     if args.command == "import":
         import_genotypes(args.files, args.store, args.svs, budget.cpu_threads, budget.host_bytes, args.build)
         return {}
@@ -174,7 +174,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     try:
         # The screen shows what is told. What is only logged has no file until a result has one of its own.
         with kept_in(Path(os.devnull)):
-            failed = _do(args, argv is None)
+            failed = _do(args)
     except (InputError, OSError, MemoryError) as error:
         full = isinstance(error, OSError) and error.errno in (ENOSPC, EDQUOT)
         sys.stderr.write(f"sv-pgs {args.command}: {error}\n" + "The disk is full. Make room and run the same command again; it goes on from there.\n" * full)

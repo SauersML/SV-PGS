@@ -36,11 +36,17 @@ is followed by how long the others will take at that pace.
 
 ## Graphics cards
 
-There is nothing to choose: the commands use every NVIDIA card they find, if the package was installed with its extra `gpu`. A card
-needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. `--check` and the fit's first lines say which part runs on the cards and which on the
-processors. Part of every fit runs on the processors, also with a card. **For now that is all of it for a measured trait: only yes/no traits use the cards.** With
-several cards, each holds a part of the genotypes, and the traits are fitted one after the other. Whether a card makes a whole fit faster or cheaper has not been
-measured yet.
+The commands find NVIDIA cards by themselves, if the package was installed with its extra `gpu`. A card needs only NVIDIA's driver, best version 575 or later; CUDA comes
+with the install. `--check` and the fit's first lines say which part runs on the cards and which on the processors. Part of every fit runs on the processors, also with a card.
+
+- **Yes/no traits** use every card there is: side by side on one card, and one after the other on several, which each hold a part of the genotypes.
+- **Measured traits** use the cards from 15 traits, 30,000 people and 100,000 variants on, if the program may use no more than 16 processors and every card is large enough for its share of the
+  genotypes and for 15 traits at once. Everything else is fitted on the processors, because a card wasn't measured to be as fast there. The same traits on the same kind of machine with as many
+  processors always go the same way, and `--check` and the fit's first lines say which it is and why. So give a fit that was stopped as many processors as it began with: otherwise the traits still to
+  do can go the other way. If other programs have taken some of a card's memory, fewer traits learn at once; if there is no room for one, the
+  fit says so and ends.
+
+In the one comparison so far, 15 measured traits of 30,000 people and 100,000 variants took 252 s on one card (NVIDIA A40), and 188 and 378 s in two runs on 16 processors. The scores were as good.
 
 To use only some of the cards, name them, as in `CUDA_VISIBLE_DEVICES=0`; with nothing after the `=`, the work runs on the processors. If a card can't be used, the
 log says why and what the work runs on instead; if you named it, the command ends.

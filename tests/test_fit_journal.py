@@ -478,7 +478,7 @@ def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_m
 
     def run(folder: str, at_once: int) -> tuple[Any, ...]:
         begun.clear()
-        monkeypatch.setattr(stage2_wiring, "learned_within", lambda _size, _limit, learning: learning.of(min(at_once, learning.traits)))
+        monkeypatch.setattr(stage2_wiring, "learned_within", lambda _size, _limit, learning, *_cards: learning.of(min(at_once, learning.traits)))
         fitted = fit(trait_request(
             store, covariate, trait, training[:, 0], tmp_path / folder, targets=np.where(training, targets, 0.0), training=training, covariate_columns=np.ones((3, 1), dtype=bool),
             model_names=("one/fold0", "two/fold0", "three/fold0"), trait_types=(TraitType.QUANTITATIVE,) * 3,

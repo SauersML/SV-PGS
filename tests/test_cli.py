@@ -16,7 +16,7 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A folder that looks like a store, in the working directory."""
     (tmp_path / "store" / "variants").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "detect_compute_budget", lambda command: None)
+    monkeypatch.setattr(cli, "detect_compute_budget", lambda: None)
     return tmp_path / "store"
 
 

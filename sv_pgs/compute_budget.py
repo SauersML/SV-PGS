@@ -15,7 +15,6 @@ import importlib.util
 import os
 import re
 import resource
-import sys
 import tempfile
 from dataclasses import dataclass
 from functools import cache
@@ -99,6 +98,10 @@ class ComputeBudget:
     device_bytes: tuple[int, ...]
     host_bytes: int
     cpu_threads: int
+    device_sizes: tuple[int, ...] = ()
+    """The whole memory of each card that CuPy can compute on, whatever of it is free, also of one that is too full to be used: what depends on it is the same at every start."""
+    full: str = ""
+    """Which of those cards are too full to be used, and how to go on without them."""
 
     @property
     def working_bytes(self) -> int:
@@ -210,9 +213,8 @@ def exposed_device_count() -> int:
     return sum(re.fullmatch(r"nvidia\d+", path.name) is not None for path in Path("/dev").glob("nvidia*"))
 
 
-def detect_compute_budget(command: bool = False) -> ComputeBudget:
-    """This process's budget as it stands: every CUDA device CuPy can compute on that has room for a fit, else the host's processors. Where only the first has
-    none, a process that is nothing but a ``command``, which has done nothing yet, begins again and sees the others alone."""
+def detect_compute_budget() -> ComputeBudget:
+    """This process's budget as it stands: every CUDA device CuPy can compute on that has room for a fit, if the first has, else the host's processors."""
     from sv_pgs.memory_broker import DEVICE_PIECE_BYTES  # it imports this module
 
     cupy = _try_import_cupy()
@@ -220,24 +222,23 @@ def detect_compute_budget(command: bool = False) -> ComputeBudget:
     exposed = max(exposed_device_count(), listed)
     in_the_way = [] if listed == exposed else [_cupy()[1] if cupy is None else "CUDA does not list the others"]
     cards: list[tuple[int, str, int]] = []
+    sizes, full = [], []
     for device_id in range(listed):
         with _cupy_device_context(cupy, device_id):
             cupy.get_default_memory_pool().free_all_blocks()
-            free_bytes, _total_bytes = cupy.cuda.runtime.memGetInfo()
+            free_bytes, whole_bytes = cupy.cuda.runtime.memGetInfo()
             properties = cupy.cuda.runtime.getDeviceProperties(device_id)
+        sizes.append(int(whole_bytes))
         # A fit's jobs and its reads get half the card each, and no piece of a sum over the records is made smaller to fit.
         if free_bytes < 2 * DEVICE_PIECE_BYTES:
-            in_the_way.append(f"card {device_id} has {free_bytes / 1e6:.0f} MB of its memory free, and a fit needs {2 * DEVICE_PIECE_BYTES / 1e6:.0f} MB")
+            full.append(f"card {device_id} has {free_bytes / 1e6:.0f} MB of its memory free, and a fit needs {2 * DEVICE_PIECE_BYTES / 1e6:.0f} MB")
         else:
             cards.append((device_id, properties["name"].decode("utf-8"), int(free_bytes)))
+    in_the_way += full
     asked_for = "CUDA_VISIBLE_DEVICES" in os.environ
+    others = ",".join(str(card[0]) for card in cards)
     if cards and cards[0][0] != 0:
         # What a fit keeps on one card is on CuPy's current one, the first. Among cards asked for, CuPy's numbers are not the user's.
-        others = ",".join(str(card[0]) for card in cards)
-        if command and not asked_for:
-            tell(f"{'; '.join(in_the_way)}. The command begins again without it, with CUDA_VISIBLE_DEVICES={others}")
-            os.environ["CUDA_VISIBLE_DEVICES"] = others
-            os.execv(sys.executable, [sys.executable, *sys.orig_argv[1:]])
         in_the_way.append(f"a fit cannot do without the first of its cards{'' if asked_for else f': CUDA_VISIBLE_DEVICES={others} leaves it out'}")
         cards = []
     if in_the_way:
@@ -252,6 +253,8 @@ def detect_compute_budget(command: bool = False) -> ComputeBudget:
         device_bytes=tuple(card[2] for card in cards),
         host_bytes=usable_host_bytes(),
         cpu_threads=len(os.sched_getaffinity(0)),
+        device_sizes=tuple(sizes),
+        full="; ".join(full) + (f". With CUDA_VISIBLE_DEVICES={others} the fit runs on the others" if full and others else ""),
     )
     tell("this machine: " + budget.describe())
     return budget
