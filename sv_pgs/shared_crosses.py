@@ -164,7 +164,7 @@ def _weigh(tile, shares, first, chosen, into):
     from an offset of each person's own, on average over people to what they were, and with either sign alike. Single precision leaves less than a thousandth of a unit in a number below 2^14, and no line is
     nearer than half a 127th to where its rounding changes: so whole genotypes are exact."""
     if into.itemsize == tile.itemsize:
-        for i in range(tile.shape[0]):
+        for i in range(tile.shape[0]):  # numba copies a slice as such one by one
             for k in range(WIDE):
                 into[i, k] = tile[i, k]
         return
