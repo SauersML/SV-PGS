@@ -28,7 +28,7 @@ from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.fit_journal import Apart, Gone, arrived, once, pause
-from sv_pgs.memory_broker import HOST, current_broker, to_host
+from sv_pgs.memory_broker import HOST, current_broker, each, to_host
 from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.progress import log
@@ -319,7 +319,7 @@ class _Rounds:
         """The laws after the rounds so far."""
         if not self._found:
             with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-                self._found = list(pool.map(effect_law.Update.found, self._updates))
+                self._found = each(pool, effect_law.Update.found, self._updates)
         return self._found
 
     def _settled(self) -> bool:
@@ -347,7 +347,7 @@ class _Rounds:
         starts.read(moved, keep=keep)
         if self._explained is not None and keep:
             self._explained.add(starts.explained())
-        gains = list(pool.map(lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces)))
+        gains = each(pool, lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
             farthest, odds = [None] * len(updates), ""
             if starts.trait.labels is not None:  # a chain that runs away shows here

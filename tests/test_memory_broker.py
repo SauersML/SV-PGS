@@ -8,6 +8,8 @@ from __future__ import annotations
 import os
 import subprocess
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from pathlib import Path
 
@@ -15,7 +17,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import memory_broker
-from sv_pgs.memory_broker import HOST, MemoryBroker, broker_for, current_broker, grantable, memory_scope
+from sv_pgs.memory_broker import HOST, MemoryBroker, broker_for, current_broker, each, grantable, memory_scope
 from tests.budgets import cpu_budget
 
 
@@ -389,6 +391,18 @@ def test_a_budget_the_fit_hardly_runs_in_kills_nothing_and_changes_no_fit(tmp_pa
     It never dies, and no other fit comes out."""
     ended = _capped_fit(tmp_path, 1 << 22)
     assert "fitted-and-scored" in ended or "trait-failed" in ended or "memory-error" in ended
+
+
+def test_work_over_a_pool_whose_thread_has_no_room_is_a_memory_error(monkeypatch):
+    with ThreadPoolExecutor(2) as pool:
+        assert each(pool, pow, [2, 3], [3, 2]) == [8, 9]
+
+    def refused(_thread) -> None:
+        raise RuntimeError("can't start new thread")
+
+    monkeypatch.setattr(threading.Thread, "start", refused)
+    with ThreadPoolExecutor(2) as pool, pytest.raises(MemoryError, match="thread"):
+        each(pool, pow, [2, 3], [3, 2])
 
 
 def test_a_bounded_pools_allocations_under_its_bound_never_read_its_meter():
