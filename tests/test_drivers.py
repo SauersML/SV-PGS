@@ -124,6 +124,12 @@ def test_a_failed_fit_leaves_its_cells_empty_and_its_reason():
     assert {name: value for name, read in drivers_map.OUTCOMES.items() if (value := read(told)) is not None} == {"settles": 0.0, "seconds": pytest.approx(np.log(1800))}
 
 
+def test_a_trait_that_ridge_has_no_number_for_has_no_lead_over_it():
+    told = {"best": ".4", "best_apart": ".001", "best_expected": ".4", "expected": ".3", "ridge_expected": ""}
+    assert drivers_map.OUTCOMES["lead over ridge"](told) is None
+    assert drivers_map.OUTCOMES["lead over ridge"](told | {"ridge_expected": ".2"}) == pytest.approx(0.25)
+
+
 def test_a_setting_s_name_says_which_study_it_is():
     names = drivers.settings("3-6 heritability=lower real")
     assert sorted(names) == [f"{point} heritability=lower real" for point in range(3, 7)]
