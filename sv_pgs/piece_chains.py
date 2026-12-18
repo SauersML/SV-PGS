@@ -20,6 +20,7 @@ from typing import Any, NamedTuple
 import numba
 import numpy as np
 
+from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
 from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.host_kernels import launch
@@ -36,12 +37,22 @@ LAYOUTS = 2
 """The chains that sample take turns between so many ways to cut the records into pieces (``PieceChains``), as those on a card do (``card_sampler.two_layouts``)."""
 
 
-def _beside(table: np.ndarray, load: np.ndarray, left: np.ndarray) -> np.ndarray:
-    """A piece's ``table`` without what the covariates explain of each correlation, by the members' ``load`` and what is ``left`` of them (``_loads``), rounded as a card
-    keeps it. A member of which nothing is left is linked to nobody."""
-    load, per_left = load.astype(np.float64), np.where(left > _UNIT, 1.0 / np.sqrt(left), 0.0)
-    found = (table * _UNIT - load @ load.T) * per_left[:, None] * per_left
-    return np.rint(np.clip(found, -1.0, 1.0) / _UNIT).astype(np.int16)
+@compiled(parallel=True, nogil=True)
+def _add_up(found, sets, members, sums):
+    """What each chain has ``found`` [chains, quantities, members of the piece] comes to that of its set, of ``sets``, in ``sums`` [sets, quantities, members]."""
+    for quantity in numba.prange(found.shape[1]):
+        for chain in range(found.shape[0]):
+            for j in range(members.shape[0]):
+                sums[sets[chain], quantity, members[j]] += found[chain, quantity, j]
+
+
+def _keys(streams: np.ndarray, number: int) -> np.ndarray:
+    """A seed for each chain at the piece ``number``, out of its stream for this read: what SplitMix64 gives at that place (Steele, Lea and Flood 2014), in whole numbers of 64 bits. The three odd
+    numbers and the shifts by 30, 27 and 31 bits are that generator's own: 0x9e3779b97f4a7c15, 0xbf58476d1ce4e5b9 and 0x94d049bb133111eb. A seed is the upper 32 bits."""
+    mixed = streams + np.uint64((number + 1) * 0x9E3779B97F4A7C15 % 2**64)
+    mixed = (mixed ^ (mixed >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
+    mixed = (mixed ^ (mixed >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
+    return ((mixed ^ (mixed >> np.uint64(31))) >> np.uint64(32)).astype(np.int64)
 
 
 def _loads(genotypes: _Genotypes, directions: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
@@ -157,13 +168,13 @@ class _Weighed:
         if broker is not None:
             broker.reserve(HOST, explained_bytes(members, self.lanes), "what covariates explain of each record, and its partners beside them").release_with(self)
         self.load, self.left = np.zeros((members, self.lanes), dtype=np.float32), np.empty(members)
-        self.links: dict[int, tuple[np.ndarray, np.ndarray, np.ndarray]] = {}
+        self.links: dict[int, tuple[np.ndarray, np.ndarray]] = {}
 
     def at(self, number: int, here: slice, genotypes: _Genotypes, table: np.ndarray) -> None:
         """The loads and partners of the members of the piece ``number``, whose correlations are the ``table``, are there afterwards."""
         if number not in self.links:
             load, self.left[here] = _loads(genotypes, self._directions, self.weights)
-            self.load[here, : load.shape[1]], self.links[number] = load, links([_beside(table, load, self.left[here])])
+            self.load[here, : load.shape[1]], self.links[number] = load, links(table, load, self.left[here])
 
 
 class _Layout(NamedTuple):
@@ -213,11 +224,11 @@ def _drawn(
     width, first = here.stop - here.start, fits[0]
     tables, loads = np.empty((len(common.tables), width, width), dtype=np.int16), np.zeros((len(common.weighed), width, int(common.lanes.max())), dtype=np.float32)
     for source, into in zip(common.tables, tables):
-        into[:] = source.table(number)
+        source.lay(number, into)
     for own, among, load in zip(common.weighed, common.among.tolist(), loads):
         own.at(number, here, genotypes, tables[among])
         load[:, : own.lanes] = own.load[here]
-    linked, _ends, partners = zip(*(own.links[number] for own in common.weighed))
+    linked, partners = zip(*(own.links[number] for own in common.weighed))
     laws, members, first_class = [law for fit in fits for law in fit.laws.values()], first._pieces.members[here], np.zeros(width, dtype=np.uint8)
     for fit in fits:
         for trait, told in fit._told.items():
@@ -230,13 +241,11 @@ def _drawn(
     )
     effect, squares = np.concatenate([fit.effect.take(members, axis=1) for fit in fits]), np.stack([values[members] for fit in fits for values in fit._squares])[common.owner]
     steps, found = effect.astype(np.float64), np.empty((len(effect), len(SUMS) + first._numbers, members.size))
-    keys = np.array(
-        [np.random.SeedSequence([fit._seed, trait, chain, fit.reads, number]).generate_state(1)[0] for fit in fits for trait, chain in fit._names.tolist()], dtype=np.int64,
-    )
+    keys = np.concatenate([_keys(fit._streams, number) for fit in fits])
     signs, left, ends = first._sign[members], np.stack([own.left[here] for own in common.weighed]), np.cumsum([0, *map(len, linked)])
     for chains, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect):
         launch(
-            draw, chains, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.concatenate(partners), laws_here, likelihoods, common.owner,
+            draw, chains, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.stack(partners), laws_here, likelihoods, common.owner,
             common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, effect, steps, found,
         )
         del likelihoods
@@ -508,6 +517,7 @@ class PieceChains:
             self._midway, self._under_way = (np.array(self._moved), *self._under_way), None
         if np.any(np.asarray(noise)[np.isin(self._names[:, 0], list(self._about))] != 1.0):
             raise ValueError("a yes/no trait's noise is in its weights")
+        self._streams = np.array([np.random.SeedSequence([self._seed, trait, chain, self.reads]).generate_state(1, np.uint64)[0] for trait, chain in self._names.tolist()], dtype=np.uint64)
         self._pieces, self._by_trait = self._layouts[self.reads % len(self._layouts) if pieces is None else 0]
         self._weigh_anew()
         self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0
@@ -592,8 +602,7 @@ class PieceChains:
         """The ``effect`` [chains, members] that the draws of a piece left, and their sums, ``found`` [chains, ``SUMS`` and then the law's numbers, members]."""
         self.effect[:, members], self._moved = effect, number + 1
         if self._gather is None:
-            for one, into in zip(found, self._sets):
-                self.sums[into][:, members] += one
+            launch(_add_up, found, self._sets, members, self.sums)
             self.visits[members] += self._passes
         else:
             of_sets = np.zeros((self._each.size, *found.shape[1:]))

@@ -16,8 +16,17 @@ from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _MovedTables, _Tables, entering, genotypes_among, genotypes_at, half_bytes
-from sv_pgs.shared_crosses import WHOLE, cross_bytes, crosses
+from sv_pgs.piece_sweeps import (
+    Pieces,
+    PieceSweeps,
+    _MovedTables,
+    _Tables,
+    entering,
+    genotypes_among,
+    genotypes_at,
+    half_bytes,
+)
+from sv_pgs.shared_crosses import WHOLE, crosses
 from tests.sweep_problem import sweep_problem
 from tests.test_sweep_models import host_reference
 
@@ -164,9 +173,8 @@ def test_no_sweep_makes_a_model_worse_and_the_end_is_a_fixed_point_whatever_the_
 def test_a_source_has_one_set_of_tables_in_one_lease(monkeypatch: pytest.MonkeyPatch) -> None:
     problem, source, made_of, calls = made(14), Source(), piece_sweeps.crosses, []
     monkeypatch.setattr(piece_sweeps, "crosses", lambda *arguments: (calls.append(1), made_of(*arguments))[1])
-    people = problem["tiles"][0].host_codes.samples
-    needed, broker = sum(cross_bytes(width, people) for width in (50, 34, 50, 4, 50, 50, 8)), MemoryBroker({HOST: 10**6})
-    assert needed <= piece_sweeps.table_bytes(246, people)
+    needed, broker = sum(half_bytes(width) for width in (50, 34, 50, 4, 50, 50, 8)), MemoryBroker({HOST: 10**6})
+    assert needed <= piece_sweeps.table_bytes(246)
     monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
     for _again in range(3):
         swept(sweeps_of(problem, [part_of(problem, 0, shuffled(problem, 1))], source), problem, (0,))
@@ -176,7 +184,7 @@ def test_a_source_has_one_set_of_tables_in_one_lease(monkeypatch: pytest.MonkeyP
     assert broker.held(HOST) == 0
     broker.capacities[HOST] = needed - 1
     calls.clear()
-    with pytest.raises(MemoryError, match="products within pieces"):
+    with pytest.raises(MemoryError, match="everybody's tables"):
         swept(sweeps_of(problem, [part_of(problem, 0, Pieces(problem["member_blocks"]))]), problem, (0,))
     assert not calls  # the room for all pieces is asked for before the first is made
 
@@ -367,7 +375,7 @@ def test_moved_pieces_have_their_tables_from_those_they_lie_in(monkeypatch: pyte
         roomy, _source = tables_of(shares)
         for piece in range(3):
             np.testing.assert_array_equal(roomy.table(piece), first[piece])
-        assert broker.held(HOST) <= piece_sweeps.own_table_bytes(150, 2) + (piece_sweeps.table_bytes(150, codes.samples, 2) if piece_sweeps.all_or_nothing(shares) else 0)
+        assert broker.held(HOST) <= piece_sweeps.table_bytes(150, 2) + (piece_sweeps.products_bytes(150, codes.samples, 2) if piece_sweeps.all_or_nothing(shares) else 0)
         monkeypatch.undo()
         monkeypatch.setattr(piece_sweeps, "PIECE", _PIECE)
 
@@ -378,7 +386,7 @@ def test_the_table_has_every_record_s_correlation() -> None:
     table = piece_sweeps.correlations(crosses(tile.host_codes))
     np.testing.assert_allclose(table * piece_sweeps._UNIT, expected, atol=0.5 * piece_sweeps._UNIT + 1e-7)
     half, whole = piece_sweeps._folded(table), np.empty_like(table)
-    piece_sweeps._unfold(half, whole)
+    piece_sweeps._lay(half, np.arange(70), whole, 0)
     np.testing.assert_array_equal(whole, table)
     assert half.nbytes + sum(own.nbytes for own in piece_sweeps.alone(crosses(tile.host_codes))) == half_bytes(70)
     workers = numba.get_num_threads()
@@ -392,8 +400,14 @@ def test_the_table_has_every_record_s_correlation() -> None:
 def test_copies_have_the_table_of_the_record_they_are_copies_of() -> None:
     table = np.random.default_rng(3).integers(-32767, 32768, (90, 90)).astype(np.int16)
     record = np.random.default_rng(4).integers(0, 90, 150)
-    np.testing.assert_array_equal(piece_sweeps._taken(table, record, record[:40]), table[np.ix_(record, record[:40])])
-    assert piece_sweeps._taken(table, np.arange(20, 90), np.arange(9)).base is table
+    table = np.tril(table) + np.tril(table, -1).T
+    found = np.zeros((200, 200), dtype=np.int16)
+    piece_sweeps._lay(piece_sweeps._folded(table), record, found, 50)
+    np.testing.assert_array_equal(found[50:, 50:], table[np.ix_(record, record)])
+    assert not found[:50].any() and not found[:, :50].any()
+    piece_sweeps._lay_between(table[:, :60], record[:130], record[:70] % 60, found)
+    np.testing.assert_array_equal(found[:130, 130:], table[np.ix_(record[:130], record[:70] % 60)])
+    np.testing.assert_array_equal(found[130:, :130], found[:130, 130:].T)
 
 
 def test_people_count_in_a_table_by_their_weights() -> None:

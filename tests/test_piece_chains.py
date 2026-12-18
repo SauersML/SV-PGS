@@ -274,7 +274,7 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
         assert len(set(chains._by_trait)) == len(traits) and len({id(own.tables) for own in chains._by_trait}) == len({trait == 2 for trait in traits})
         for trait, own in zip(sorted(traits), chains._by_trait, strict=True):
             np.testing.assert_allclose(own.left, beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
-            (linked, _ends, (partners,)), = own.links.values()
+            (linked, partners), = own.links.values()
             assert linked.nbytes + partners.nbytes + own.load.nbytes + own.left.nbytes <= explained_bytes(4, own.lanes)
             pairs = {(int(j), int(i)) for j in linked for i in named(partners[j])}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
