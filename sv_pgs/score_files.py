@@ -4,8 +4,14 @@ The file is one of the PGS Catalog, as it is downloaded, or a table with the sam
 The Catalog has each score twice, on the build of its study and with harmonized places, hm_chr and hm_pos, on the build that #HmPOS_build names. Those are taken that are on the store's build. Places are
 never moved from one build to another here.
 
-A variant is found by its place and both alleles, as a model's records are in another store (``other_records``): the effect of one that the store counts by its other allele changes its sign. One that the
-file names without its other allele, whose effect isn't a number for each copy, or that isn't there adds nothing, and ``PublishedScore.said`` tells how many these are."""
+A variant is found by its place and both alleles, as a model's records are in another store (``other_records``): the effect of one that the store counts by its other allele changes its sign. Many files
+name the effect allele alone. Then the store tells the other one of an SNV, if it has only one there that has the effect allele, on either strand. What the Catalog itself infers is a list of all known
+alleles, or nothing where a study named the other strand.
+
+Whether an SNV with the alleles A and T or C and G is named by the other strand doesn't show. The others tell how many are, a share p of those that are there. The effect of such a variant is what the file
+says with the chance 1 - p, and its opposite with p. So it counts for what is to be expected of it, 1 - 2p of its weight.
+
+What isn't there, has no place, or isn't an effect of each copy adds nothing, and ``PublishedScore.said`` tells how many these are."""
 from __future__ import annotations
 
 import csv
@@ -23,7 +29,8 @@ import numpy as np
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.config import InputError
 from sv_pgs.finished import NOT_STATED
-from sv_pgs.other_records import Allele, chromosomes, matched, shortest
+from sv_pgs.genotype_files import chromosome_of
+from sv_pgs.other_records import COMPLEMENT, MIRRORED, Allele, chromosomes, shortest, ways
 from sv_pgs.tables import MISSING
 
 _BUILDS = {"grch38": "GRCh38", "hg38": "GRCh38", "grch37": "GRCh37", "hg19": "GRCh37"}
@@ -33,8 +40,8 @@ _PLACES = (("hmpos_build", "hm_chr", "hm_pos"), ("genome_build", "chr_name", "ch
 _NOT_STATED = frozenset({"", "nr", "na"})
 """What stands in place of a build where the Catalog has none."""
 _NEEDED = ("effect_allele", "effect_weight")
-_OTHER = ("other_allele", "reference_allele", "hm_inferotherallele")
-"""The columns with the other allele: today's, the first format's, and what the Catalog infers where the study didn't say."""
+_OTHER, _INFERRED = ("other_allele", "reference_allele"), "hm_inferotherallele"
+"""The columns with the other allele, today's and the first format's, and the one with the alleles that the Catalog infers where the study didn't say, with a / between them."""
 _NOT_PER_COPY = ("is_interaction", "is_haplotype", "is_diplotype", "is_dominant", "is_recessive")
 """Columns that say of a line that its weight isn't that of each copy of an allele."""
 _RESULTS = frozenset({"beta", "odds_ratio", "or", "standard_error", "se", "p_value", "p", "pval"})
@@ -62,14 +69,27 @@ class PublishedScore:
     without_other: int
     carried: float
     """The part of all lines' squared weights that these records have."""
+    without_place: int = 0
+    other_strand: float = 0.0
+    """The share of its SNVs that names the other strand, of those that show it."""
+    either_strand: int = 0
+    """How many of the ``rows`` don't show it while others do, so that they count for less."""
 
     def said(self) -> list[str]:
         """What a person should know about it."""
         lines = [f"{self.name}: {self.rows.size:,} of its {self.listed:,} variants are in the store, with {math.floor(100.0 * self.carried)}% of the sum of its squared weights"]
         if self.not_per_copy:
             lines.append(f"{self.name}: {self.not_per_copy:,} lines are left out, because their weights aren't those of each copy of an allele")
+        if self.without_place:
+            lines.append(f"{self.name}: {self.without_place:,} lines are left out, because they have no place on chromosomes 1 to 22, or no sequence for their effect allele")
         if self.without_other:
-            lines.append(f"{self.name}: {self.without_other:,} lines are left out, because they don't name the variant's other allele")
+            lines.append(f"{self.name}: {self.without_other:,} lines are left out, because they don't name the variant's other allele, and the store doesn't tell it")
+        if self.either_strand:
+            counts = 1.0 - 2.0 * self.other_strand
+            lines.append(
+                f"{self.name}: {100.0 * self.other_strand:.1f}% of its variants name the other strand. For the {self.either_strand:,} with A and T or C and G that doesn't show, so they count for "
+                f"{100.0 * abs(counts):.0f}% of their weight" + (", turned round" if counts < 0.0 else "")
+            )
         if self.carried < _HALF:
             lines.append(f"{self.name}: most of the score isn't in the store, so it says less here than it could. Imputing the genotypes first, on a public panel, brings most small variants back")
         return lines
@@ -122,6 +142,25 @@ def _where(path: Path, facts: dict[str, str], columns: dict[str, int], build: st
     raise InputError(f"{path} {says}, and the genotypes are on {build}: {where}{own}")
 
 
+def _beside(effect: str, there: list[tuple[str, str]]) -> str:
+    """The other allele of the only SNV ``there`` that has the ``effect`` allele, named by the same strand as this, or "" if there is none or several."""
+    for named, back in ((effect, str), (effect.translate(COMPLEMENT), lambda allele: allele.translate(COMPLEMENT))):
+        if found := {alt if named == ref else ref for ref, alt in there if named in (ref, alt)}:
+            return back(found.pop()) if len(found) == 1 else ""
+    return ""
+
+
+def _snvs(sites: Path, wanted: set[tuple[int, int]]) -> dict[tuple[int, int], list[tuple[str, str]]]:
+    """The alleles of the store's SNVs at the ``wanted`` places, each a chromosome and a position."""
+    found = dict[tuple[int, int], list[tuple[str, str]]]()
+    for name, alleles in chromosomes(sites):
+        chromosome = chromosome_of(name)
+        for position, ref, alt, facts in alleles:
+            if facts is None and len(ref) == len(alt) == 1 and chromosome is not None and (chromosome, position) in wanted:
+                found.setdefault((chromosome, position), []).append((ref, alt))
+    return found
+
+
 def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
     """The score in the file at ``path`` for the store with these ``sites`` (``genotype_files.SITES_FILE``), whose positions are on this ``build``."""
     try:
@@ -133,7 +172,8 @@ def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
         chromosome_at, position_at = _where(path, facts, columns, build)
         others, flags = [columns[name] for name in _OTHER if name in columns], [columns[name] for name in _NOT_PER_COPY if name in columns]
         placed: list[tuple[int, Allele, float]] = []
-        weights, not_per_copy, without_other = list[float](), 0, 0
+        alone: list[tuple[int, int, str, float]] = []
+        weights, not_per_copy, without_place, without_other = list[float](), 0, 0, 0
         for number, line in lines:
             if len(line) != len(columns):
                 raise InputError(f"{path}, line {number}: {len(line)} values, but there are {len(columns)} columns")
@@ -148,30 +188,48 @@ def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
                 not_per_copy += 1
                 continue
             effect = line[columns["effect_allele"]].strip().upper()
-            other = next((own for at in others if (own := line[at].strip().upper()).lower() not in MISSING), "")
-            if not other.isalpha():  # none, or several that it could be, such as A/T
-                without_other += 1
+            chromosome, position = chromosome_of(line[chromosome_at].strip()), line[position_at].strip()
+            if chromosome is None or not position.isdecimal() or not effect.isalpha():
+                without_place += 1
                 continue
-            chromosome, position = line[chromosome_at].strip().lower().removeprefix("chr"), line[position_at].strip()
-            if chromosome.isdecimal() and position.isdecimal() and effect.isalpha():
-                placed.append((int(chromosome), Allele(*shortest(int(position), other, effect), None), weight))
+            stated = next((own for at in others if (own := line[at].strip().upper()).lower() not in MISSING), "")
+            inferred = [one for one in line[columns[_INFERRED]].strip().upper().split("/") if one.lower() not in MISSING] if _INFERRED in columns and not stated else []
+            if not stated and all(len(one) == 1 for one in (effect, *inferred)):
+                alone.append((chromosome, int(position), effect, weight))
+                continue
+            other = stated or (inferred[0] if len(inferred) == 1 else "")
+            if other.isalpha():
+                placed.append((chromosome, Allele(*shortest(int(position), other, effect), None), weight))
+            else:
+                without_other += 1
     except (OSError, EOFError, UnicodeDecodeError, csv.Error) as error:
         raise InputError(f"{path} can't be read as the file of a score: {error}") from error
     if not weights:
         raise InputError(f"{path} has no variants")
     if facts.get("weight_type", "").lower() in _RATIOS and min(weights) > 0.0:
         raise InputError(f"{path} says that its weights are ratios ({facts['weight_type']}). A score adds up their logarithms: give a file that has those")
+    snvs = _snvs(sites, {(chromosome, position) for chromosome, position, _effect, _weight in alone}) if alone else {}
+    for chromosome, position, effect, weight in alone:
+        if other := _beside(effect, snvs.get((chromosome, position), [])):
+            placed.append((chromosome, Allele(position, other, effect, None), weight))
+        else:
+            without_other += 1
     placed.sort(key=lambda one: one[0])
-    found, same_build = matched(((str(chromosome), [allele for _chromosome, allele, _weight in own]) for chromosome, own in itertools.groupby(placed, lambda one: one[0])), chromosomes(sites))
-    there = np.flatnonzero(found.row >= 0)
-    if not there.size or not same_build:
+    found = ways(((str(chromosome), [allele for _chromosome, allele, _weight in own]) for chromosome, own in itertools.groupby(placed, lambda one: one[0])), chromosomes(sites))
+    certain = found.found().row >= 0
+    # Where no SNV is turned round, one with A and T or C and G that is may be named by the other strand, and nothing says how likely that is.
+    either = (found.row >= 0) & (found.kind == MIRRORED) & ~certain & ~(found.turned & found.in_order)
+    counts = np.where(certain, 1.0, np.where(either, 1.0 - 2.0 * found.other_strand, 0.0))
+    there = np.flatnonzero(counts)
+    if not there.size or not found.one_build:
         raise InputError(f"{path} has {len(weights):,} variants, and {there.size:,} of them are in {sites.parent}. They are found by chromosome, position and both alleles: are its places really on {build}?")
     there = there[np.argsort(found.row[there])]
-    effects = np.array([weight for _chromosome, _allele, weight in placed])[there]
+    effects = (counts * [weight for _chromosome, _allele, weight in placed])[there]
     whole = float(np.square(weights).sum())
     with open(path, "rb") as handle:
         digest = hashlib.file_digest(handle, "sha256").hexdigest()
     return PublishedScore(
         name=facts.get("pgs_id") or path.name.split(".")[0], digest=digest, rows=found.row[there], effects=np.where(found.turned[there], -effects, effects), listed=len(weights),
         not_per_copy=not_per_copy, without_other=without_other, carried=float(np.square(effects).sum()) / whole if whole else 0.0,
+        without_place=without_place, other_strand=found.other_strand, either_strand=int(np.count_nonzero(either[there])),
     )
