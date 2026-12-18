@@ -16,7 +16,9 @@ size k has the chance w_k N_k / M and the variance V / N_k (``prior_study.known_
 - relatives of the disease in the same people: another disease with 5 % cases, or a measured trait;
 - a published study of the same disease in other people, whose effects correlate with ours by ``ACROSS``;
 - people's ages and their relatives' diseases, which only add information to the own cases (``own_information``).
-"""
+
+**How to use a published study** (``ways``). Its finished score can be added to the finished own one with the best two weights; the own fit can learn what the published effects leave,
+b = w published + d, with one law for d or with one for each size of the published effect; or both studies' data give the exact posterior. The first needs no new fit, the last the other study's z."""
 from __future__ import annotations
 
 import argparse
@@ -88,6 +90,51 @@ def own_information(share: float) -> dict[str, float]:
     return {"ages": float(weight.sum() * (weight @ np.square(steep)) / np.square(weight @ steep)), "relatives": 1.0 + float(relatives)}
 
 
+def _mean(z: np.ndarray, information: np.ndarray, relation: np.ndarray, chance: np.ndarray, size: np.ndarray) -> np.ndarray:
+    """The posterior mean of the first trait's effects from all traits' ``z`` [records, traits]."""
+    root = np.sqrt(information)
+    seen = np.eye(root.size) + size[:, None, None] * (root[:, None] * relation * root)
+    scales = np.linalg.inv(seen)
+    weight = np.log(np.maximum(chance, 1e-300)) - 0.5 * np.linalg.slogdet(seen)[1] - 0.5 * np.einsum("ne,kef,nf->nk", z, scales, z)
+    weight = np.exp(weight - weight.max(axis=1, keepdims=True))
+    return np.einsum("nk,nf,kfe,e,k->n", weight / weight.sum(axis=1, keepdims=True), z, scales, relation[0] * root, size, optimize=True)
+
+
+def _law_of(values: np.ndarray, places: np.ndarray, rounds: int = 200) -> np.ndarray:
+    """The shares of normal laws with the variances ``places`` under which ``values`` are likeliest."""
+    height = np.exp(-0.5 * np.square(values)[:, None] / places) / np.sqrt(places)
+    shares = np.full(places.size, 1.0 / places.size)
+    for _round in range(rounds):
+        shares = np.mean(height * shares / (height @ shares)[:, None], axis=0)
+    return shares
+
+
+def ways(kind: str, own: float, published: float, genomes: int = 4, classes: int = 8) -> dict[str, float]:
+    """r2 of each way to use a published study of the disease beside the ``own`` information."""
+    rng, (chance, size), count = np.random.default_rng([SEED, 1]), sizes(kind), genomes * INDEPENDENT_PIECES
+    deviation = np.sqrt(EXPLAINED * size[rng.choice(size.size, count, p=chance)])
+    ours = deviation * rng.standard_normal(count)
+    theirs = ACROSS * ours + np.sqrt(1.0 - ACROSS**2) * deviation * rng.standard_normal(count)
+    z = np.column_stack([np.sqrt(own) * ours, np.sqrt(published) * theirs]) + rng.standard_normal((count, 2))
+    one, both, informed = np.full((1, 1), EXPLAINED), EXPLAINED * np.array([[1.0, ACROSS], [ACROSS, 1.0]]), np.array([own, published])
+    alone, told = _mean(z[:, :1], informed[:1], one, chance, size), _mean(z[:, 1:], informed[1:], one, chance, size)
+
+    def beyond(groups: int) -> np.ndarray:
+        weight = (told @ ours) / (told @ told)  # one number, taken as known here
+        left, score = ours - weight * told, weight * told
+        for rows in np.array_split(np.argsort(np.abs(told)), groups):
+            places = np.mean(np.square(left[rows])) * np.geomspace(1e-4, 1e4, 30)
+            score[rows] += _mean((z[rows, 0] - np.sqrt(own) * weight * told[rows])[:, None], informed[:1], np.ones((1, 1)), _law_of(left[rows], places), places)
+        return score
+
+    pair = np.column_stack([alone, told])
+    scores = {
+        "own alone": alone, "published alone": told, "both finished scores, best weights": pair @ np.linalg.solve(pair.T @ pair, pair.T @ ours), "own fit beyond the published": beyond(1),
+        "the same, a law for each size of the published effect": beyond(classes), "both studies' data": _mean(z, informed, both, chance, size),
+    }
+    return {way: float((score @ ours) ** 2 / (score @ score) / (ours @ ours)) for way, score in scores.items()}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     parser.add_argument("--people", type=int, default=100_000)
@@ -124,6 +171,9 @@ def main() -> None:
             }
             for source, r2 in rows.items():
                 print(f"{kind}\t{cases}\t{source}\t{r2:.4f}", flush=True)
+        for cases in (100, 1_000, 5_000, 20_000):
+            for way, r2 in ways(kind, cases * (1.0 - cases / people), 10_000 * 10 / 11).items():
+                print(f"{kind}\t{cases}\tWAY {way}\t{r2:.4f}", flush=True)
 
 
 if __name__ == "__main__":

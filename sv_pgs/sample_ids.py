@@ -51,3 +51,9 @@ class SequencingId(_NamespacedId):
     """A DRAGEN sequencing sample name: the imputed half's VCF columns."""
 
     __slots__ = ()
+
+
+class SampleName(_NamespacedId):
+    """A person's name in the files of any other cohort."""
+
+    __slots__ = ()

@@ -146,7 +146,7 @@ class StoreGenotypeBlockSource:
     def _coming(self, looks_at: Callable[[int], NDArray[np.int64] | None]) -> Iterator[int]:
         """The blocks in their order. Before one is worked on, those after it are on their way until they have as many columns as the widest block has: so a narrow
         one between two wide ones doesn't leave the disk too little time."""
-        asked, widest = 0, int(np.diff(self._offsets).max())
+        asked, widest = 0, int(np.diff(self._offsets).max(initial=0))
         for block_index, stop in enumerate(self._offsets[1:].tolist()):
             while asked < len(self._positions) and (asked <= block_index or self._offsets[asked] < stop + widest):
                 columns = looks_at(asked)
