@@ -99,6 +99,8 @@ class ComputeBudget:
     device_bytes: tuple[int, ...]
     host_bytes: int
     cpu_threads: int
+    measured_on_cards: bool = False
+    """Measured traits are fitted on the cards too. Else they are on the processors, also beside a card."""
 
     @property
     def working_bytes(self) -> int:

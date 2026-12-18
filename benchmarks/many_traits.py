@@ -26,6 +26,7 @@ import re
 import shutil
 import sys
 from collections.abc import Mapping, Sequence
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -103,7 +104,7 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
     from sv_pgs import fit_model
     from sv_pgs.fit_model import fit
 
-    people, labels, budget = np.load(work / "people.npz"), np.load(work / "many.npz")["labels"][:, first : first + count], detect_compute_budget()
+    people, labels, budget = np.load(work / "people.npz"), np.load(work / "many.npz")["labels"][:, first : first + count], replace(detect_compute_budget(), measured_on_cards=True)
     training, covariates, store = people["training"], people["covariates"], DosageStore.open(work / "store")
     counted = np.column_stack([who_counts(people, trait, shares, one_ancestry) for trait in range(first, first + count)])
     names, chosen = tuple(map(str, people["covariate_names"])), np.ones((count, covariates.shape[1]), dtype=bool)

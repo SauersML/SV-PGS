@@ -7,6 +7,10 @@ from pathlib import Path
 import pytest
 
 from sv_pgs import cli, results
+from sv_pgs.compute_budget import ComputeBudget
+from sv_pgs.config import TraitType
+from sv_pgs.stage2_wiring import fitted_on
+from tests.budgets import cpu_budget, cuda_budget
 
 FIT = ["fit", "store", "people.tsv", "result", "--traits", "height"]
 
@@ -67,6 +71,18 @@ def test_a_trait_without_a_fit_is_named_and_ends_the_command_with_its_own_status
     monkeypatch.setattr(results, "fit_people", lambda *_arguments: {"height": "no start"})
     assert cli.main(FIT) == cli.FAILED_FITS != 0
     assert capsys.readouterr().err.splitlines()[-1] == "sv-pgs fit: height FAILED, it has no scores: no start"
+
+
+def test_measured_traits_go_to_the_cards_only_where_these_are_asked_for_and_there(store, monkeypatch, capsys):
+    asked = []
+    monkeypatch.setattr(results, "fit_people", lambda *arguments: asked.append(next(one for one in arguments if isinstance(one, ComputeBudget))) or {})
+    monkeypatch.setattr(cli, "detect_compute_budget", lambda command: cuda_budget(1 << 34))
+    assert cli.main(FIT) == cli.main([*FIT, "--cards"]) == 0
+    assert [fitted_on(budget, TraitType.QUANTITATIVE).device_ids for budget in asked] == [(), (0,)]
+    assert [fitted_on(budget, TraitType.BINARY).device_ids for budget in asked] == [(0,), (0,)]
+    monkeypatch.setattr(cli, "detect_compute_budget", lambda command: cpu_budget())
+    assert cli.main([*FIT, "--cards"]) == 1 and len(asked) == 2
+    assert "none can be used here. Without --cards the fit runs on the processors" in capsys.readouterr().err
 
 
 def test_what_is_not_a_store_is_said_to_be_none(store, capsys):

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import dataclasses
 import json
 import logging
 import os
@@ -63,6 +64,7 @@ def build_parser() -> argparse.ArgumentParser:
         help="a published score to build on, of one of the traits or of a related one: a file of the PGS Catalog, for genotypes on GRCh38 the one that ends with _hmPOS_GRCh38.txt.gz; once for each score. "
         "The fit learns how much it counts for each trait. Nobody in PEOPLE may have been in the study behind it, or the accuracy comes out too high",
     )
+    fits.add_argument("--cards", action="store_true", help="fit measured traits on this machine's graphics cards, and not on the processors; it does nothing for yes/no traits, and for 15 measured ones it was no faster than 16 processors so far")
     fits.add_argument("--check", action="store_true", help="only read the files, say who would be used and how much memory the fit needs, and stop")
 
     scores = commands.add_parser("score", help="Score people with a fitted result.", description="Score the people of a table. Where the table has the trait too, the accuracy among those who didn't train the model is measured.")
@@ -159,6 +161,10 @@ def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
         return score_people(args.result, args.store, args.people, args.output, budget, args.new)
     if not args.traits:
         raise InputError("--traits names no column")
+    if args.cards:
+        if not budget.device_ids:
+            raise InputError("--cards asks for a graphics card, and none can be used here. Without --cards the fit runs on the processors")
+        budget = dataclasses.replace(budget, measured_on_cards=True)
     asked = args.store, args.people, args.result, args.traits, args.covariates, args.hold_out, args.prevalence, budget, args.published_score
     if args.check:
         check_fit(*asked)

@@ -20,5 +20,5 @@ def detected_cards(device_count: int):
     budget = detect_compute_budget()
     return replace(
         budget, device_ids=budget.device_ids[:device_count], device_names=budget.device_names[:device_count],
-        device_bytes=budget.device_bytes[:device_count],
+        device_bytes=budget.device_bytes[:device_count], measured_on_cards=True,
     )
