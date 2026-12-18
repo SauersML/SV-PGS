@@ -1,14 +1,15 @@
 # Results
 
-Each folder is one experiment. Everything in it can be made again from a clean checkout with the command in its README, on
+Each folder is one experiment. Everything in it can be made again from a clean checkout with the commands in its `run.toml` or its README, on
 simulated or public data. Fits that failed and predictions that were wrong are in the tables too.
 
 A finished experiment's own script stays in main only if a second experiment imports it. Otherwise it leaves, and the folder's
-`README.md` names the commit that holds it, before the command.
+`run.toml` or `README.md` names the commit that holds it.
 
 | File | What it holds |
 |---|---|
 | `README.md` | The question as its title. A paragraph that begins with `**Answer.**`, one to three sentences with the uncertainty; without it the overview says "Not known yet". Then what was compared, what the result does not show, and the command, with the time, cores and memory it takes. |
+| `run.toml` | How to make it again, in steps. A step's `commit` is the checkout it runs in, `with` lists packages beside the locked ones, and `run` holds its command lines. With `each`, `run` is repeated for every combination of the values, each put in for its name in braces; `"0-17"` means 0 to 17. `$DATA` is a folder for public files and cohorts that other experiments can use too, `$OUT` one for this experiment. |
 | `fits.tsv` | One row for each fit and group of people it was scored in. Nothing is averaged. |
 | `compare.tsv` | Which methods are compared: `first` less `second`, in `measure`, a column of `fits.tsv`. If `per` names another one, the difference is also given per unit of it. |
 | `summary.tsv` | Made from the files above. Never edit it. |

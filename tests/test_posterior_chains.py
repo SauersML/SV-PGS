@@ -1,0 +1,111 @@
+"""The sampler of measured traits (``posterior_chains``), whole, against posteriors that are small enough to be summed over all widths of the effects, overall sizes and noise variances."""
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import numpy as np
+import pytest
+from scipy.special import logsumexp
+
+from sv_pgs import posterior_chains
+from sv_pgs.code_products import CodeBlockTile
+from sv_pgs.dual_solve import PassCount, covariate_whitener
+from sv_pgs.piece_sweeps import Pieces
+from sv_pgs.posterior_chains import Posterior, _Beginning, _Sampling
+from sv_pgs.shared_covariates import shared_covariates
+from sv_pgs.side_by_side import side_by_side
+from tests.test_piece_chains import Tiled, adjusting, chains_over
+
+CHAINS, STATES = 16, 250
+WIDTHS, CHANCES = np.log([1e-3, 0.1]), np.log([0.7, 0.3])
+
+
+def size_prior(place: float) -> float:
+    """Of the log size less the log noise."""
+    return -0.5 * ((place + 1.0) / 1.2) ** 2
+
+
+def two_traits(seed: int) -> list[SimpleNamespace]:
+    """Six records in two blocks, near copies of each other within each, in 300 people. Each trait is measured in about 200 of them, mostly those on one side of a covariate that the records follow."""
+    rng, people = np.random.default_rng(seed), 300
+    side = np.where(rng.random(people) < 0.5, -1, 1)
+    first = rng.integers(-60, 61, (2, people))
+    codes = np.stack([np.where(rng.random(people) < 0.85, way * first[block], rng.integers(-60, 61, people)) + 20 * side for block in range(2) for way in (1, 1, -1)]).astype(np.int8)
+    middle, scale, covariates = codes.mean(axis=1), codes.std(axis=1), np.column_stack([np.ones(people), side + rng.normal(0.0, 0.3, people)])
+    records, training = (codes.T - middle) / scale, np.column_stack([rng.random(people) < np.where(way * side > 0, 0.9, 0.45) for way in (1, -1)])
+    outcomes = records @ np.array([[0.25, 0.0], [0.0, 0.0], [0.0, -0.2], [0.0, 0.0], [0.15, 0.2], [0.0, 0.0]]) + 0.5 * side[:, None] + rng.standard_normal((people, 2))
+    adjusted, pieces, traits = shared_covariates(covariates, np.ones((2, 2), dtype=bool), training), Pieces([np.arange(3), np.arange(3, 6)]), []
+    for (own, _coefficients), mask, outcome in zip(adjusted, training.T.astype(np.float64), outcomes.T, strict=True):
+        basis = own.own * mask[:, None] @ covariate_whitener(np, own.own * mask[:, None])
+        design, target = (values - basis @ (basis.T @ values) for values in (records * mask[:, None], outcome * mask))
+        problem = dict(
+            tiles=[CodeBlockTile(codes[at], middle[at], scale[at], np, 1 << 24) for at in (slice(3), slice(3, 6))], bounds=[(0, 3), (3, 6)], group=np.arange(6), sign=np.ones(6),
+            classes=np.zeros(6, dtype=np.int64), covariates=covariates, masks=mask[None], residuals=target[None], grid=WIDTHS[None, None], log_density=CHANCES[None, None],
+            log_scale=np.zeros((6, 1)), squares=np.sum(design**2, axis=0)[:, None],
+        )
+        traits.append(SimpleNamespace(problem=problem, own=own, part=adjusting(problem, own, pieces, CHAINS), design=design, target=target, degrees=int(mask.sum()) - 2, scored=records[:40]))
+    return traits
+
+
+def exact(trait: SimpleNamespace) -> dict[str, np.ndarray]:
+    """The effects' mean and variance, the variance of people's scores and the mean noise variance."""
+    gram, products, whole, nodes = trait.design.T @ trait.design, trait.design.T @ trait.target, trait.target @ trait.target, np.indices((2,) * 6).reshape(6, -1).T
+    logs, parts = np.linspace(-1.0, 1.0, 41), []
+    noise = np.exp(logs)[:, None]
+    for size in np.linspace(-9.0, 6.0, 61):
+        log_variance = WIDTHS[nodes] + size
+        inverse = np.linalg.inv(gram / noise[:, :, None, None] + np.exp(-log_variance)[:, :, None] * np.eye(6))
+        means = inverse @ products / noise[:, :, None]
+        log_weight = CHANCES[nodes].sum(axis=1) - 0.5 * log_variance.sum(axis=1) + 0.5 * np.linalg.slogdet(inverse)[1] + 0.5 * means @ products / noise
+        log_weight += (size_prior(size - logs) - 0.5 * trait.degrees * logs)[:, None] - 0.5 * whole / noise
+        top = logsumexp(log_weight)
+        weight = np.exp(log_weight - top)
+        together = np.einsum("nc,ncij->ij", weight, inverse) + np.einsum("nc,nci,ncj->ij", weight, means, means)
+        parts.append((top, np.einsum("nc,nci->i", weight, means), together, float(weight.sum(axis=1) @ noise[:, 0])))
+    tops, means, togethers, noises = map(np.array, zip(*parts))
+    share = np.exp(tops - logsumexp(tops))
+    mean = share @ means
+    covariance = np.tensordot(share, togethers, axes=1) - np.outer(mean, mean)
+    return {"mean": mean, "variance": np.diagonal(covariance), "scores": np.einsum("ij,jk,ik->i", trait.scored, covariance, trait.scored), "noise": share @ noises}
+
+
+def sampled(traits: list[SimpleNamespace], reads: int, seed: int) -> list[Posterior]:
+    """Each trait's, all in the same reads."""
+    found: dict[int, Posterior] = {}
+
+    def run(number: int, seat) -> None:
+        trait, sets = traits[number], np.arange(CHAINS) * 2 // CHAINS
+        main = SimpleNamespace(
+            gaussian=SimpleNamespace(count=PassCount()), residual_dimension=[trait.degrees], projected_targets=[trait.target], sites=[None], noise=[1.0],
+            _image=lambda values, _model: trait.design @ values,
+        )
+
+        def begun() -> _Beginning:
+            return _Beginning(
+                chains=lambda: chains_over(trait.problem, [trait.part], [0], {0: trait.own}, source=seat, sets=sets, passes=2, seed=seed),
+                noise=np.ones(CHAINS), priors=[size_prior] * CHAINS, expected=np.ones((1, 6)),
+            )
+
+        found[number] = _Sampling(main, 0, np.empty((6, CHAINS * STATES), dtype=np.float32), seed, 50).posterior(begun)
+
+    with pytest.MonkeyPatch.context() as patched:
+        patched.setattr(posterior_chains, "READS", reads)
+        side_by_side(Tiled(traits[0].problem), range(len(traits)), len(traits), run)
+    return [found[number] for number in range(len(traits))]
+
+
+def away(trait: SimpleNamespace, found: Posterior) -> dict[str, float]:
+    """How far the sampler is from the exact posterior at most: a mean in its posterior deviations, the others as a share."""
+    wanted, scores = exact(trait), trait.scored @ found.draws
+    return {
+        "mean": float(np.max(np.abs(found.mean - wanted["mean"]) / np.sqrt(wanted["variance"]))), "variance": float(np.max(np.abs(found.variance / wanted["variance"] - 1.0))),
+        "scores": float(np.max(np.abs(scores.var(axis=1) / wanted["scores"] - 1.0))), "noise": abs(found.noise / float(wanted["noise"]) - 1.0),
+    }
+
+
+def test_two_traits_sampled_in_the_same_reads_have_their_exact_posteriors() -> None:
+    """Each in its own people, with its noise and the overall size of its effects drawn."""
+    traits = two_traits(1)
+    for number, (trait, found) in enumerate(zip(traits, sampled(traits, 3_000, 5), strict=True)):
+        off = away(trait, found)
+        assert off["mean"] < 0.06 and off["variance"] < 0.1 and off["scores"] < 0.15 and off["noise"] < 0.01, (number, off)

@@ -59,7 +59,7 @@ from sv_pgs.dosage_store import (
     write_half_codes,
     write_variant_columns,
 )
-from sv_pgs.feature_identity import chromosome_identity
+from sv_pgs.finished import chromosome_identity
 from sv_pgs.store_converter import NO_LOCUS, gene_overlap, unbreakable_group_first
 from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.variant_typing import is_sequence_allele

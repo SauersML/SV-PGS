@@ -485,8 +485,8 @@ def strength(knobs: Knobs) -> float:
     return knobs["people"] * knobs["heritability"] * factor / knobs["records"]
 
 
-FITS = ("setting", "engine", "seed", "trait", *KNOBS, *MORE, "strength", *RIVALS, *(f"{name}_slope" for name in RIVALS), "best_possible", "exact_under_learned", "r2", "slope", "silent", "converged", "open_gain", "best_other", "seconds", *profile_log.ROW, "peak_gb", "cores", "python", "processor", "note")
-SUMMARY = ("setting", "engine", "studies", "no_end", "strength", *RIVALS, "best_possible", "exact_under_learned", "svpgs", "rival", "loss", "se", "lost", "change", "change_se", "slope", "silent", "failed", "converged", "median_seconds")
+FITS = ("setting", "engine", "seed", "trait", *KNOBS, *MORE, "strength", *RIVALS, *(f"{name}_slope" for name in RIVALS), "best_possible", "r2", "slope", "silent", "converged", "open_gain", "best_other", "seconds", *profile_log.ROW, "peak_gb", "cores", "python", "processor", "note")
+SUMMARY = ("setting", "engine", "studies", "no_end", "strength", *RIVALS, "best_possible", "svpgs", "rival", "loss", "se", "lost", "change", "change_se", "slope", "silent", "failed", "converged", "median_seconds")
 
 
 def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
@@ -496,7 +496,7 @@ def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
         for trait, fit in enumerate(fits):
             others = {other: study[other][trait] for other in RIVALS if other in study}
             yield shared | {other: score["r2"] for other, score in others.items()} | {f"{other}_slope": score["slope"] for other, score in others.items()} | {
-                "engine": name, "trait": trait, "best_possible": study["best"] and study["best"][trait]["r2"], "exact_under_learned": fit.get("exact_under_learned", {}).get("r2"), **{column: fit.get(column) for column in ("r2", "slope", "converged", "open_gain", "best_other", "seconds", "peak_gb")}, **fit.get("log", {}), "silent": "yes" if silent(fit) else "no",
+                "engine": name, "trait": trait, "best_possible": study["best"] and study["best"][trait]["r2"], **{column: fit.get(column) for column in ("r2", "slope", "converged", "open_gain", "best_other", "seconds", "peak_gb")}, **fit.get("log", {}), "silent": "yes" if silent(fit) else "no",
                 "note": "; ".join(filter(None, [fit.get("why"), *(fit["refusals"] if fit.get("converged") == "failed" else []), *(f"{other} gives no score" for other in others if "why" in others[other])])),
             } | ({} if scored(fit) else {"r2": None, "slope": None, "silent": None})
 
@@ -524,7 +524,7 @@ def tables(folder: Path) -> dict[str, str]:
             lost = [other - score for other, score in zip(means[rival_name], own.values())]
             change = [own[seed] - first[seed] for seed in own if seed in first] if own is not first else []
             slopes = [float(row["slope"]) for row in rows if row["slope"]]
-            line |= {method: fmean(values) for method, values in means.items()} | {column: fmean(float(row[column]) for row in rows) for column in ("best_possible", "exact_under_learned") if all(row[column] for row in rows)} | {
+            line |= {method: fmean(values) for method, values in means.items()} | ({"best_possible": fmean(float(row["best_possible"]) for row in rows)} if all(row["best_possible"] for row in rows) else {}) | {
                 "svpgs": fmean(own.values()), "rival": rival_name, "loss": fmean(lost), "se": error_of(lost), "lost": sum(value > 0 for value in lost), "change": fmean(change) if change else None, "change_se": error_of(change),
                 "slope": median(slopes) if slopes else None, "silent": fmean(row["silent"] == "yes" for row in rows), "failed": fmean(row["converged"] == "failed" for row in rows),
                 "converged": fmean(row["converged"] == "yes" for row in rows), "median_seconds": median(float(row["seconds"]) for row in rows),

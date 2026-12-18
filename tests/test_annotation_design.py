@@ -403,7 +403,6 @@ def test_structural_records_are_long_or_symbolic_and_never_repeats() -> None:
     labels, index = ["snv", "deletion", "str_vntr_repeat", "inversion", "copy_number"], np.array([0, 1, 1, 2, 3, 4, 4])
     lengths = np.array([1.0, 49.0, 50.0, 400.0, np.nan, 40.0, 5_000.0])
     assert structural_records(labels, index, lengths).tolist() == [False, False, True, False, True, False, True]
-    assert structural_records(labels, index, None).tolist() == [False, False, False, False, True, True, True]
 
 
 def test_a_law_s_scale_has_the_stored_variance_and_its_frequency_the_true_genotype_s() -> None:

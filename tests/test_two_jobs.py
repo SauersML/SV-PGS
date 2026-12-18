@@ -16,8 +16,8 @@ from all_of_us.mirror import push
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, FINISHERS, STEP_NAMES
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.finished import Unit
 from sv_pgs.fit_model import request_problem
-from sv_pgs.units import Unit
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import (  # noqa: F401 - before_the_fit and fitting are fixtures
     BUDGET,

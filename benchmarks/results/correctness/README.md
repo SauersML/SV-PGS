@@ -18,7 +18,7 @@ traits with 30% and 5% cases. 100 draws of people, effects and trait in each of 
 | `package` | SV-PGS as it is, with the prior it learns |
 | `corrected` | SV-PGS where the learning corrects its bound on the evidence for LD. It was predicted but never fitted: that correction was given up |
 | `best_variance` | closed form: the exact posterior at the variance and noise of the highest exact evidence. No fit that learns them from one trait can do better |
-| `true_variance`, `bound`, `corrected_bound` | closed forms that predict `true_prior`, `package` and `corrected`; since the chains draw their law's size and the noise, `averaged` predicts `true_prior` |
+| `true_variance`, `bound`, `corrected_bound` | closed forms that predict `true_prior`, `package` and `corrected`; since the chains draw their law's size and the noise, `averaged` predicts `true_prior` for measured traits |
 
 SV-PGS always fits over the samples here. Its own choice between that route and the one over the band goes by the clock, and the two can end at
 different solutions of the same model. So this says nothing about the band.
@@ -32,11 +32,44 @@ different solutions of the same model. So this says nothing about the band.
 | `learned_variance`, `noise` | the learned prior variance and noise over the true ones |
 | `chains` | for `exact`, how far its four chains' mean scores lie apart, over the posterior's standard deviation |
 
-**Answer.** No, it is too sure. Its 90% intervals for a person's score hold the truth in 66 to 85% of the people, depending on the setting (standard errors of
-up to 2.9 over 100 draws), where samples of the exact posterior hold 90 to 91%. The main reason is that it learns too small a prior variance, for structural
-variants above all; with the true prior it holds 84 to 98%.
+**Answer.** Nearly for measured traits, no for yes/no ones. Since a measured trait's effects are sampled, its 90% intervals for a person's score hold the truth in 81 to 89% of
+the people, depending on the setting, and in 86 to 89% where the law of the effects is given, as many as the exact average over what is still unknown then. The effects of
+structural variants are the weak point: 64 to 70% inside where every record has an effect. For yes/no traits, whose effects aren't sampled, it is too sure: 66 to 78% of the people.
 
-## What came out
+## Measured traits since they are sampled
+
+60 new draws (seeds 1000 to 1059) of each setting, in `sampled.tsv`. `searched` is the last commit that searched for the prior of the highest evidence (`1e5c91de`). `package` samples
+the effects and learns their law from the samples (`1d8f0355`); `true_prior` is the same with the law given, which leaves one size of all effects together and the noise to learn.
+`averaged` is the exact answer to that same question (`b4f54eb3`). Percent of the people inside their 90% interval, with the standard error over the draws, then percent of the structural
+variants' effects, then the r2 of the score with the true value. Only draws where all three fits have a score; `searched` has none for 6 of 480.
+
+| Setting | `searched` | `package` | `true_prior` | `averaged` | SV effects: `searched` | `package` | `true_prior` | r2: `searched` | `package` | `true_prior` | `package` less `searched` |
+|---|---|---|---|---|---|---|---|---|---|---|---|
+| no LD, all causal, .05 | 83 (1.5) | **81** (1.9) | 87 (.9) | 86 (1.1) | 65 | 64 | 87 | .094 | .091 | .140 | -.003 (.004) |
+| no LD, all causal, .2 | 83 (.7) | **88** (.6) | 89 (.5) | 89 (.5) | 72 | 70 | 89 | .322 | .306 | .361 | -.015 (.005) |
+| no LD, 1 in 20 causal, .05 | 84 (1.5) | **83** (1.8) | 86 (1.0) | | 96 | 95 | 91 | .268 | .237 | .303 | -.031 (.008) |
+| no LD, 1 in 20 causal, .2 | 88 (.9) | **89** (.7) | 89 (.7) | | 96 | 96 | 91 | .691 | .681 | .707 | -.009 (.004) |
+| strong LD, all causal, .05 | 90 (1.0) | **86** (1.3) | 87 (1.0) | 87 (1.1) | 64 | 67 | 88 | .380 | .391 | .408 | +.011 (.007) |
+| strong LD, all causal, .2 | 90 (1.0) | **89** (.5) | 89 (.5) | 89 (.5) | 53 | 68 | 89 | .636 | .677 | .692 | +.040 (.008) |
+| strong LD, 1 in 20 causal, .05 | 87 (1.2) | **85** (1.2) | 86 (1.0) | | 94 | 95 | 91 | .404 | .412 | .450 | +.008 (.006) |
+| strong LD, 1 in 20 causal, .2 | 83 (.8) | **88** (.7) | 89 (.6) | | 94 | 96 | 91 | .717 | .740 | .761 | +.023 (.004) |
+
+- **The sampler is right.** With the law given it holds what the exact average holds, within .7 points in all four settings that have one, and its r2 is never more than .005 away. We had
+  expected 90% there and got 86 or 87% at heritability .05. That isn't the sampler: one trait that weak says little about the size of its effects, and the exact average holds no more.
+  A right prior of that size promises 90% over traits whose size is drawn from it; these all have the same one. Whether the prior is right this doesn't show.
+- **The 64 draws of a fit aren't too alike.** Eight of them, from different starting states, hold 86, 89, 87 and 89% in these four settings, as many as all 64.
+- **Learning the law costs r2,** .015 to .067, more without LD than with it. Without LD the search before it did better in two settings, by .015 and .031; with strong LD it did worse, by .040 and .023 at heritability .2.
+- **Three laws of 480 ran away,** all with strong LD, every record causal and heritability .2: a variance 41, 2,700 and 10 billion times the true one. The last one's r2 is .52, where the true law
+  gives .77. All three count as converged.
+- **It ends, and sooner:** 448 of 480 fits converged, against 39 of 474, in 6 seconds at the median, against 17.
+
+The learning of the law has changed since then, so the columns of `package` are those of its commit. To run it again, in a checkout of each commit (`searched` is `package=1e5c91de` in its own); the script that looks at the draws is
+in the tag `experiment/correctness/3f6868fb`:
+
+    uv run python benchmarks/correctness.py fits OUT --methods package=1d8f0355 true_prior=1d8f0355 --draws 1000 1060 --at-once 8
+    uv run python benchmarks/correctness.py fits OUT --methods averaged=b4f54eb3 true_prior=b4f54eb3 --draws 1000 1060 --at-once 8 --settings none_ld_1_causal_h0.05 none_ld_1_causal_h0.2 strong_ld_1_causal_h0.05 strong_ld_1_causal_h0.2
+
+## What came out before that
 
 Percent of the true values inside their 90% intervals, with the standard error over the draws, at commit 39fd5627. `best_variance` and `predicted` (the
 closed form `bound`) exist only where every record has an effect.
