@@ -127,6 +127,15 @@ def limit(columns: np.ndarray, base: np.ndarray, unexplained: float) -> Callable
     return log_density
 
 
+def limited(products: Products, columns: np.ndarray | OwnColumns, base: np.ndarray, acting: float = ACTING) -> Prior:
+    """``effect_law``'s prior with the ``limit`` for the trait of these ``products``."""
+    there, whole = np.diag(products.gram) > 0.0, products.noise(np.zeros(1))
+    # A yes/no trait's effects are counted on 0 and 1: those on the log odds times the mean weight, which is its noise.
+    unexplained = whole if type(products) is Products else LOGISTIC_VARIANCE * whole**2
+    centre = Update("few", products.level(), columns.shape[1], len(products.stretches), 1, 11, acting).centre
+    return Prior(centre, others=(limit(columns[there], base[there], unexplained),))
+
+
 class LawChain:
     """The law's side of a chain."""
 
@@ -312,12 +321,7 @@ def main() -> None:
             began, trait = time.perf_counter(), Trait(given.cohort, name)
             people = int(trait.training.sum())
             products = Products.of(gram, scores[name], trait.variance * people, people, 1) if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, reading)
-            before = None
-            if given.limit:
-                there, whole = np.diag(gram) > 0.0, products.noise(np.zeros(1))
-                # A yes/no trait's effects are counted on 0 and 1: those on the log odds times the mean weight, which is its noise.
-                unexplained = whole if trait.cases is None else LOGISTIC_VARIANCE * whole**2
-                before = Prior(Update("few", products.level(), columns.shape[1], len(products.stretches), 1, 11, given.acting).centre, others=(limit(columns[there], base[there], unexplained),))
+            before = limited(products, columns, base, given.acting) if given.limit else None
             found = joint(products, columns, base, given.rounds, given.chains, pool, given.acting, before=before, one=np.load(given.one / f"{name}.few.npz")["numbers"] if given.one else None)
             each_one = np.stack([score_beyond(trait.covariates, one) for one in found["means"].astype(np.float32) @ held])
             drawn = np.stack([score_beyond(trait.covariates, one) for one in found["states"] @ held])

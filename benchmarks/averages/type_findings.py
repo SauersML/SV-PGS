@@ -11,7 +11,8 @@ A row of OUT.tsv is one quantity of one group of records: its truth, how many of
 themselves expect, before the effects are looked at; and of a learned one what it says where effects come from, over all draws of its numbers: ``frequency_power``, of a variant's variance in its effect's expected
 square per allele, and ``structural_factor``, by how much a structural variant's is larger than that of a small one alike in all else. ``--starts`` without a name learns nothing: the true law alone. ``type_coverage`` reads the rows.
 
-``--joint`` adds the chains of ``joint_law``, in which effects and law are drawn in turn, so that nothing is taken from a quadratic: ``joint`` with its rounds and chains.
+``--joint`` adds the chains of ``joint_law``, in which effects and law are drawn in turn, so that nothing is taken from a quadratic: ``joint`` with its rounds and chains, and
+``joint, limited`` where no law expects more variance than a trait can have.
 
 With the cohort's STORE a measured trait also goes through the package itself: ``package`` are the draws that its fit keeps for reports and intervals. The fit samples under the middle of each start's law,
 with an overall size drawn beside. The same two laws then run in the chains here, the first under the one start's and the second under the other's: ``package's middle`` holds them where the fit does, without
@@ -212,12 +213,14 @@ def main() -> None:
                 chosen = learned["draws"][np.linspace(0, len(learned["draws"]) - 1, 2 * given.laws).astype(int)]
                 write(start, rounds, share, learned["seconds"], [[each(numbers, columns, base) for numbers in chosen[copy::2]] for copy in range(2)], numbers=learned["draws"])
             if given.joint is not None:
-                began, (rounds, count) = time.perf_counter(), given.joint
-                found = joint_law.joint(products if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, reading), columns, base, rounds, count, pool)
-                states, numbers = (values.reshape(count, -1, values.shape[1])[np.argsort(np.arange(count) % 2, kind="stable")] for values in (found["states"], found["draws"]))  # one start's, then the other's
-                some = numbers[:, np.linspace(0, numbers.shape[1] - 1, joint_law.STATES).astype(int)]
-                write("joint", rounds, count, time.perf_counter() - began, [[each(own, columns, base) for own in half.reshape(-1, half.shape[2])] for half in np.split(some, 2)],
-                      states.reshape(-1, len(gram)), found["draws"])
+                (rounds, count), its = given.joint, products if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, reading)
+                for way, before in (("joint", None), ("joint, limited", joint_law.limited(its, columns, base))):
+                    began, found = time.perf_counter(), joint_law.joint(its, columns, base, rounds, count, pool, before=before)
+                    # One start's chains, then the other's.
+                    states, numbers = (values.reshape(count, -1, values.shape[1])[np.argsort(np.arange(count) % 2, kind="stable")] for values in (found["states"], found["draws"]))
+                    some = numbers[:, np.linspace(0, numbers.shape[1] - 1, joint_law.STATES).astype(int)]
+                    write(way, rounds, count, time.perf_counter() - began, [[each(own, columns, base) for own in half.reshape(-1, half.shape[2])] for half in np.split(some, 2)],
+                          states.reshape(-1, len(gram)), found["draws"])
             if given.store is not None and trait.cases is None:
                 try:
                     learned, whole, scale, kept, seconds = in_package(given.cohort, given.store, name, 11)
