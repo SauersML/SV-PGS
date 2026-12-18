@@ -32,11 +32,13 @@ from typing import NamedTuple
 import numpy as np
 import pandas as pd
 
-from benchmarks import drivers, panel_people
-from benchmarks.prior_study.arms import provenance
+from benchmarks import best_score, drivers, panel_people
+from benchmarks.drivers_map import APART
+from benchmarks.machine import provenance
 from benchmarks.prior_study.ceiling import linked
 from benchmarks.prior_study.cohort import SUPERPOPS
 from benchmarks.simulate import CODES_PER_ALLELE, principal_components
+from benchmarks.studies import Study, judged
 
 SEED = 20261217
 FREQUENCIES = {"0.5 to 1%": (0.005, 0.01), "1 to 5%": (0.01, 0.05), "over 5%": (0.05, 0.5)}
@@ -106,7 +108,7 @@ def places(folder: Path) -> pd.DataFrame:
     return table
 
 
-def simulate(panel: panel_people.Panel, svs: pd.DataFrame, number: int) -> tuple[list[drivers.Study], np.ndarray]:
+def simulate(panel: panel_people.Panel, svs: pd.DataFrame, number: int) -> tuple[list[Study], np.ndarray]:
     """A study: for each of ``traits`` the people with that trait and the prior its effects came from, and which records are SVs. Each acting variant's
     effect is a normal draw over the spread of its genotype, and all of a kind are then scaled so that they explain their part exactly. The people,
     their genotypes and all but the traits are the same arrays in each."""
@@ -155,13 +157,13 @@ def simulate(panel: panel_people.Panel, svs: pd.DataFrame, number: int) -> tuple
             effects, genetic = effects + np.sqrt(part) * large_effects, genetic + np.sqrt(part) * large_values
         causal = np.where(structural, min(count / large.size, 0.999), ACTING / small.size)
         variance = np.where(structural, part / max(count, 1), SMALL / ACTING) / spread
-        found.append(drivers.Study(
+        found.append(Study(
             codes, genotypes, records, covariates, TRAINING, (genetic + noise)[:, None], genetic[:, None], None, causal, variance, spread, NOISE, effects[None],
         ))
     return found, structural
 
 
-def correlations(study: drivers.Study, row: int, others: np.ndarray, people: slice) -> np.ndarray:
+def correlations(study: Study, row: int, others: np.ndarray, people: slice) -> np.ndarray:
     """The correlation of record ``row`` with each of the ``others`` in these people; 0 with one that doesn't vary there."""
     values = study.genotypes[np.append(others, row)][:, people].astype(np.float64)
     values -= values.mean(axis=1, keepdims=True)
@@ -169,7 +171,7 @@ def correlations(study: drivers.Study, row: int, others: np.ndarray, people: sli
     return np.divide(values[:-1] @ values[-1], lengths[:-1] * lengths[-1], out=np.zeros(others.size), where=lengths[:-1] * lengths[-1] > 0)
 
 
-def together_r2(study: drivers.Study, row: int, others: np.ndarray) -> float:
+def together_r2(study: Study, row: int, others: np.ndarray) -> float:
     """How well all ``others`` together tell record ``row``: the r2 of a regression learned in the training people, in those held out."""
     values = study.genotypes[np.append(others, row)].astype(np.float64)
     values -= values[:, :TRAINING].mean(axis=1, keepdims=True)
@@ -178,7 +180,7 @@ def together_r2(study: drivers.Study, row: int, others: np.ndarray) -> float:
     return float(1 - np.mean(left**2) / np.mean(values[-1, TRAINING:] ** 2)) if values[-1, TRAINING:].any() else 0.0
 
 
-def pieces(study: drivers.Study, common: np.ndarray) -> float:
+def pieces(study: Study, common: np.ndarray) -> float:
     """How many independent records the ``common`` ones amount to: their number squared over the sum of r2 over all pairs, less what chance adds."""
     values = study.genotypes[common][:, :TRAINING].astype(np.float32)
     values -= values.mean(axis=1, keepdims=True)
@@ -222,7 +224,7 @@ def truth(number: int, folder: Path, svs: pd.DataFrame) -> tuple[pd.DataFrame, p
     return pd.DataFrame(listed), pd.concat(acting), pd.concat(links)
 
 
-def best_scores(studies: Sequence[drivers.Study], structural: np.ndarray, threads: int) -> dict[str, list[dict]]:
+def best_scores(studies: Sequence[Study], structural: np.ndarray, threads: int) -> dict[str, list[dict]]:
     """The exact posterior's score of each trait, with the SVs and without them. Without them their part of the trait is noise."""
     first = studies[0]
     dosages = first.codes.astype(np.float32) / CODES_PER_ALLELE
@@ -239,18 +241,18 @@ def best_scores(studies: Sequence[drivers.Study], structural: np.ndarray, thread
         study, (kept, own, part, near) = studies[place], given[name]
         noise = study.noise + (0.0 if name == "best" else float(np.sum((study.causal * study.variance * study.spread)[structural])))
         total = np.zeros(kept.size)
-        for _effects in drivers.walk(own, basis, study.traits[:TRAINING, 0], part, noise, study.causal[kept], study.variance[kept], near, times * drivers.BURN, times * drivers.SWEEPS, seed, total):
+        for _effects in best_score.walk(own, basis, study.traits[:TRAINING, 0], part, noise, study.causal[kept], study.variance[kept], near, times * best_score.BURN, times * best_score.SWEEPS, seed, total):
             pass
-        return (total / (times * drivers.SWEEPS)).astype(np.float32) @ dosages[kept, -drivers.TEST:]
+        return (total / (times * best_score.SWEEPS)).astype(np.float32) @ dosages[kept, study.held]
 
     def one(job: tuple[str, int]) -> dict:
         (name, place), started = job, time.perf_counter()
         for times in SAMPLED:
-            scores = [chain(name, place, times, seed) for seed in range(drivers.CHAINS)]
-            apart = float(np.ptp([drivers.judged(studies[place], 0, score)["r2"] for score in scores]))
-            if apart <= drivers.APART:
+            scores = [chain(name, place, times, seed) for seed in range(best_score.CHAINS)]
+            apart = float(np.ptp([judged(studies[place], 0, score)["r2"] for score in scores]))
+            if apart <= APART:
                 break
-        return drivers.judged(studies[place], 0, np.mean(scores, axis=0)) | {"apart": apart, "sweeps": times * drivers.SWEEPS, "seconds": time.perf_counter() - started}
+        return judged(studies[place], 0, np.mean(scores, axis=0)) | {"apart": apart, "sweeps": times * best_score.SWEEPS, "seconds": time.perf_counter() - started}
 
     jobs = list(product(given, range(len(studies))))
     with ThreadPoolExecutor(threads) as pool:
@@ -388,7 +390,7 @@ def main() -> None:
             table.to_csv(arguments.out / name, sep="\t", index=False, float_format="%.5g")
         return
     svs, numbers = pd.read_csv(arguments.places, sep="\t"), range(*arguments.studies)
-    drivers.TEST, drivers.MEMORY = HELD_OUT, MEMORY
+    drivers.MEMORY = MEMORY
     if arguments.step == "truth":
         with ProcessPoolExecutor(arguments.threads) as pool:
             tables = zip(*pool.map(partial(truth, folder=arguments.source, svs=svs), numbers))

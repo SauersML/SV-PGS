@@ -12,8 +12,7 @@ information, a record at z looks like z / sqrt(i) once the liabilities are fille
 record's new value is proposed from an approximation that depends on the other records alone, and accepted by the likelihood of all people, so the approximation costs time and no accuracy: for a common
 record a parabola from products of records, for a rare one the likelihood of its own carriers. Effects also move between linked records.
 
-**The ridge** is logistic, with one prior variance per dosage of Laplace's highest evidence, as ``methods.logistic_ridge``. The products are those at the covariates' chances first and
-then at the best solution's."""
+**The ridge** is logistic, with one prior variance per dosage of Laplace's highest evidence, as ``methods.logistic_ridge``, which uses it."""
 from __future__ import annotations
 
 import argparse
@@ -27,6 +26,7 @@ from pathlib import Path
 import numba
 import numpy as np
 from scipy.linalg import cho_factor, cho_solve
+from scipy.optimize import minimize_scalar
 from scipy.special import log_ndtr
 from scipy.stats import norm
 
@@ -413,8 +413,8 @@ def length(log_odds: np.ndarray, moved: np.ndarray, values: np.ndarray, slope: f
 
 
 def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowest: float, highest: float) -> tuple[np.ndarray, float, np.ndarray]:
-    """The effects per dosage on the log odds, their prior variance, and the constant with the covariates' effects. The variance is that of the highest evidence between ``lowest`` and ``highest``. Its logarithm is
-    looked for in whole steps first, and with the products at that solution in quarters."""
+    """The effects per dosage on the log odds, their prior variance, and the constant with the covariates' effects. The variance is that of the highest evidence between ``lowest`` and ``highest``:
+    Laplace's, over the covariates' effects too, with the weights of the people at each variance's own solution."""
     design, count = np.column_stack([np.ones(values.size), covariates]), len(dosages)
 
     def chances(log_odds: np.ndarray) -> np.ndarray:
@@ -428,51 +428,59 @@ def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowes
         slopes += step
         if np.abs(step).max() < 1e-10:
             break
-    best, log_odds = (-np.inf, np.zeros(count), 0.0, slopes, None), design @ slopes
-    for turn in range(2):
-        chance = chances(log_odds)
-        weight = chance * (1 - chance)
+
+    def products_at(log_odds: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+        """The covariates' factor and axes in the weights at these log odds, the records' means and products with the axes, and what the covariates leave of their products."""
+        weight = chances(log_odds) * (1 - chances(log_odds))
         root = np.linalg.cholesky((design * weight[:, None]).T @ design)
         axes = np.linalg.solve(root, design.T)
         products, middles, beside = weighted(dosages, weight, axes)
-        products = products.astype(np.float64) - beside.T.astype(np.float64) @ beside  # what the covariates leave of them
-        middle = np.log(best[2]) if turn else 0.0
-        best, effects, free, lower = (-np.inf, *best[1:]), best[1].copy(), best[3].copy(), 0
-        for variance in np.exp(middle + np.arange(-0.75, 1.0, 0.25) if turn else np.arange(np.log(lowest), np.log(highest) + 1e-9)):
-            system = products.copy().T  # as it is symmetric; this order is factored in place
-            system[np.diag_indices(count)] += 1.0 / variance
-            factor = cho_factor(system, lower=True, overwrite_a=True, check_finite=False)
-            log_odds, last = design @ free + (effects.astype(np.float32) @ dosages).astype(np.float64), None
-            for _step in range(200):
-                left = values - chances(log_odds)
-                constant, slope, rest = axes @ left, (dosages @ left.astype(np.float32)).astype(np.float64) - effects / variance, design.T @ left
-                step = cho_solve(factor, slope - middles * left.sum() - beside.T @ constant, check_finite=False)
-                # The products are those about the records' means, which the constant takes.
-                along = np.linalg.solve(root.T, constant - beside @ step)
-                along[0] -= middles @ step
-                gain = float(step @ slope + along @ rest)
-                if gain < 1e-5:
-                    break
-                # The bend is the one at the start, and with few cases it grows with the effects: so each way leaves out the last one, and is gone to its highest point.
-                if last is not None:
-                    more = max(0.0, (gain - float(step @ last[2] + along @ last[3])) / last[4])
-                    step, along = step + more * last[0], along + more * last[1]
-                last = step, along, slope, rest, gain
-                moved = design @ along + (step.astype(np.float32) @ dosages).astype(np.float64)
-                far = length(log_odds, moved, values, float(effects @ step) / variance, float(step @ step) / variance)
-                effects, free, log_odds = effects + far * step, free + far * along, log_odds + far * moved
-            else:
-                raise ValueError("the ridge's steps don't settle")
-            height = float(values @ log_odds - np.logaddexp(0, log_odds).sum() - 0.5 * effects @ effects / variance - 0.5 * count * np.log(variance) - np.log(np.diag(factor[0])).sum())
-            del system, factor  # each as large as the products
-            lower = 0 if height > best[0] else lower + 1
-            if lower == 0:
-                best = height, effects.copy(), float(variance), free.copy(), log_odds
-            elif lower == 2:
+        products = products.astype(np.float64)
+        products -= beside.T.astype(np.float64) @ beside
+        return root, axes, middles, beside, products
+
+    def factor_of(products: np.ndarray, variance: float) -> tuple[np.ndarray, bool]:
+        system = products.copy().T  # as it is symmetric; this order is factored in place
+        system[np.diag_indices(count)] += 1.0 / variance
+        return cho_factor(system, lower=True, overwrite_a=True, check_finite=False)
+
+    table, solved = products_at(design @ slopes), {}
+
+    def evidence(log_variance: float) -> float:
+        nonlocal table
+        variance, nearest = np.exp(log_variance), min(solved, key=lambda known: abs(known - log_variance), default=None)
+        effects, free = (np.zeros(count), slopes) if nearest is None else solved[nearest]
+        (root, axes, middles, beside, products), last = table, None
+        factor, log_odds = factor_of(products, variance), design @ free + (effects.astype(np.float32) @ dosages).astype(np.float64)
+        for _step in range(200):
+            left = values - chances(log_odds)
+            constant, slope, rest = axes @ left, (dosages @ left.astype(np.float32)).astype(np.float64) - effects / variance, design.T @ left
+            step = cho_solve(factor, slope - middles * left.sum() - beside.T @ constant, check_finite=False)
+            # The products are those about the records' means, which the constant takes.
+            along = np.linalg.solve(root.T, constant - beside @ step)
+            along[0] -= middles @ step
+            gain = float(step @ slope + along @ rest)
+            if gain < 1e-5:
                 break
-        log_odds = best[4]
-        del products
-    return best[1], best[2], best[3]
+            # The bend is that of another solution, and with few cases it grows with the effects: so each way leaves out the last one, and is gone to its highest point.
+            if last is not None:
+                more = max(0.0, (gain - float(step @ last[2] + along @ last[3])) / last[4])
+                step, along = step + more * last[0], along + more * last[1]
+            last = step, along, slope, rest, gain
+            moved = design @ along + (step.astype(np.float32) @ dosages).astype(np.float64)
+            far = length(log_odds, moved, values, float(effects @ step) / variance, float(step @ step) / variance)
+            effects, free, log_odds = effects + far * step, free + far * along, log_odds + far * moved
+        else:
+            raise ValueError("the ridge's steps don't settle")
+        solved[log_variance] = effects, free
+        del factor, products  # each as large as the next ones
+        table = None
+        table = products_at(log_odds)
+        volume = np.log(np.diag(table[0])).sum() + np.log(np.diag(factor_of(table[-1], variance)[0])).sum() + 0.5 * count * log_variance
+        return float(volume + 0.5 * effects @ effects / variance + np.logaddexp(0, log_odds).sum() - values @ log_odds)
+
+    best = minimize_scalar(evidence, bounds=(np.log(lowest), np.log(highest)), method="bounded", options={"xatol": 0.05}).x
+    return solved[best][0], float(np.exp(best)), solved[best][1]
 
 
 # ---------------------------------------------------------------- the judge

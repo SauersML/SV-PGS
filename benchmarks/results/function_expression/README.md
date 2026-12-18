@@ -14,7 +14,7 @@ from the gene say already? It has to hold for genes that the description was not
 The annotations come from the public tables that `sv-pgs annotate --help` lists. None was made from expression or from trait associations.
 
 **Genes.** As in `gene_sharing_expression`: those with a MANE Select transcript that are expressed enough to be in MAGE's filtered set. The quarter that
-`expression.py` sets aside and the fifty genes of the final comparison in `CONTEST.md` stay out.
+`CONTEST.md` sets aside and the fifty genes of its final comparison stay out.
 
 **Answer.** Not shown. SVs that change a gene's coding sequence have ten times the mean square effect on its expression that other SVs at the same distance have
 (95% interval 3.8 to 16.9), but on genes left out the annotations together don't predict reliably better than type, length, frequency and distance.

@@ -2,6 +2,7 @@
 
     python -m benchmarks.panel_cohort PARTS OUT [--training 100000] [--test 10000] [--records 1000000] [--traits 100]
         [--shares 0.002 0.01 0.03 0.1 0.3] [--heritabilities 0.1]
+    python -m benchmarks.panel_cohort PARTS OUT --around COHORT --records 5000000
 
 PARTS holds the donors' haplotypes of the public 1000 Genomes panel, one file a chromosome (``panel_parts``). A person is a
 mosaic of them, as in ``prior_study.cohort``: five groups, two of them admixed. OUT gets ``store``, the dosages as a fit reads
@@ -17,11 +18,15 @@ r2 between dosage and genotype in the first people.
 ``quantitative`` is a measured trait, ``trait000`` and on are yes/no traits: the shares of cases take turns fastest, then the numbers
 of causal records CAUSAL, then the heritabilities, of which the measured trait has the first. Causal records
 are drawn as in ``simulate``, SVs more often and with larger effects. Everything is a function of the arguments.
+
+``--around`` adds further records of the same chromosomes to a COHORT that is made: its people, records, dosages and traits stay as they are,
+so fits of the two differ in the number of records alone. The larger of two such cohorts holds the smaller one.
 """
 from __future__ import annotations
 
 import argparse
 import json
+import shutil
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -34,6 +39,7 @@ from benchmarks.contest import SV_NAMES
 from benchmarks.panel_people import CLASSES, SVS
 from benchmarks.prior_study.cohort import EFFECTIVE_POPULATION_SIZE, GROUPS, SUPERPOPS, draw_people
 from benchmarks.prior_study.traits import study_table
+from benchmarks.run_commit import overlap_group_first
 
 HERITABILITY = 0.1
 """Of the measured trait and of each disease's liability unless others are asked for, for about an eighth of the genome."""
@@ -163,8 +169,11 @@ def agreement(codes, truth):
 class Chromosome:
     """One chromosome's chosen records, its donors' alleles in truth and in the panel, and the people's mosaics."""
 
-    def __init__(self, path: Path, number: int, rows: np.ndarray, proportions: np.ndarray, generations: np.ndarray, seed: int) -> None:
+    def __init__(self, path: Path, number: int, rows: np.ndarray, proportions: np.ndarray, generations: np.ndarray, seed: int, added: np.ndarray | None = None) -> None:
+        """``added`` marks the rows that a larger cohort has beside the first one's. They take their random numbers last, so the first one's
+        people and dosages stay."""
         part = np.load(path)
+        added = np.zeros(rows.size, dtype=bool) if added is None else added
         rng = np.random.default_rng([seed, number])
         self.number, self.ancestry = number, part["ancestry"]
         self.true = np.unpackbits(part["haplotypes"][rows], axis=1, count=self.ancestry.size)
@@ -176,9 +185,14 @@ class Chromosome:
         self.kind = np.array([CLASSES.index(name) for name in names])
         # The panel's own errors: a wrong donor's allele is a random one of the donor's population.
         self.seen = self.true.copy()
-        for record in np.flatnonzero(PANEL_R2[self.kind] < 1):
-            wrong = np.flatnonzero(rng.random(self.ancestry.size) >= np.sqrt(PANEL_R2[self.kind[record]]))
-            self.seen[record, wrong] = rng.random(wrong.size) < by_place[record, self.ancestry[wrong]]
+
+        def err(records: np.ndarray) -> None:
+            for record in records:
+                wrong = np.flatnonzero(rng.random(self.ancestry.size) >= np.sqrt(PANEL_R2[self.kind[record]]))
+                self.seen[record, wrong] = rng.random(wrong.size) < by_place[record, self.ancestry[wrong]]
+
+        unsure = PANEL_R2[self.kind] < 1
+        err(np.flatnonzero(unsure & ~added))
         self.place = (fields["cm"] - fields["cm"][0]) / 100.0
         self.records = {
             "chromosome": np.full(rows.size, number), "position": fields["pos"], "centimorgans": fields["cm"], "kind": self.kind, "ref_length": fields["ref_len"], "alt_length": fields["alt_len"],
@@ -191,6 +205,7 @@ class Chromosome:
         self.paths = mosaics(int(rng.integers(2**31)), float(self.place[-1]), proportions, generations, columns, np.array([home.size for home in homes]), UNSURE_CENTIMORGANS / 100.0, MOST_SEGMENTS)
         if self.paths[4].max() > MOST_SEGMENTS:
             raise SystemExit(f"chromosome {number}: a haplotype has more than {MOST_SEGMENTS} segments")
+        err(np.flatnonzero(unsure & added))
 
     def blocks(self) -> Iterator[slice]:
         return (slice(start, min(start + BLOCK, self.place.size)) for start in range(0, self.place.size, BLOCK))
@@ -219,11 +234,30 @@ def chosen_records(parts: list[Path], wanted: int, seed: int) -> list[np.ndarray
     return [np.flatnonzero(rows) for rows in np.split(kept, np.cumsum([rows.size for rows in structural])[:-1])]
 
 
+def further_records(parts: list[Path], first: list[np.ndarray], wanted: int, seed: int) -> list[np.ndarray]:
+    """The rows of each chromosome in a cohort of ``wanted`` records around the ``first`` ones: a uniform draw of the others between a
+    chromosome's first and last, where its people are known. A larger draw holds every smaller one."""
+    sizes = [np.load(part)["cls"].size for part in parts]
+    starts = np.cumsum([0, *sizes])
+    own = np.concatenate([start + rows for start, rows in zip(starts, first)])
+    between = np.setdiff1d(np.concatenate([np.arange(start + rows[0], start + rows[-1]) for start, rows in zip(starts, first)]), own)
+    if not own.size <= wanted <= own.size + between.size:
+        raise SystemExit(f"the cohort has {own.size:,} records and the panel {between.size:,} more; {wanted:,} are wanted")
+    kept = np.sort(np.append(own, np.random.default_rng([seed, 6]).permutation(between)[: wanted - own.size]))
+    return [rows - start for start, rows in zip(starts, np.split(kept, np.searchsorted(kept, starts[1:-1])))]
+
+
+def people_of(parts: list[Path], people: int, seed: int) -> tuple[dict[str, np.ndarray], np.ndarray, np.ndarray]:
+    """The people's table, their shares of the five ancestries and how long ago these met."""
+    founders = np.load(parts[0])["founders"]
+    weights = np.array([founders[SUPERPOPS.index(place)] for place, _mean, _generations in GROUPS.values()])
+    return draw_people(people, weights / weights.sum(), 0.0, np.random.default_rng([seed, 2]))
+
+
 def store_table(records: dict[str, np.ndarray], sums: np.ndarray, squares: np.ndarray):
     from sv_pgs.config import VariantClass
     from sv_pgs.copy_number import allele_count_decode
     from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable
-    from sv_pgs.store_converter import overlap_group_first
 
     kinds = {
         "snv": VariantClass.SNV, "deletion": VariantClass.DELETION, "insertion": VariantClass.INSERTION, "str_vntr_repeat": VariantClass.STR_VNTR_REPEAT,
@@ -251,12 +285,11 @@ def store_table(records: dict[str, np.ndarray], sums: np.ndarray, squares: np.nd
 def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, diseases: int, shares: list[float], heritabilities: list[float], seed: int) -> dict:
     from sv_pgs.code_arrays import code_sums
     from sv_pgs.dosage_store import write_dosage_store
+    from sv_pgs.example import made_up_alleles
 
     begun, people = time.time(), training + test
     say = lambda *words: print(f"[{time.time() - begun:6.0f} s]", *words, flush=True)
-    founders = np.load(parts[0])["founders"]
-    weights = np.array([founders[SUPERPOPS.index(place)] for place, _mean, _generations in GROUPS.values()])
-    table, proportions, generations = draw_people(people, weights / weights.sum(), 0.0, np.random.default_rng([seed, 2]))
+    table, proportions, generations = people_of(parts, people, seed)
     rows = chosen_records(parts, wanted, seed)
     chromosome = lambda index: Chromosome(parts[index], int(parts[index].stem.removeprefix("chr")), rows[index], proportions, generations, seed)
 
@@ -347,9 +380,64 @@ def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, d
                 yield here.codes(block)
             say(f"written: chromosome {here.number}")
 
-    write_dosage_store(out / "store", people, store_table(records, sums, squares), again(), codec="zstd")
+    variants = store_table(records, sums, squares)
+    write_dosage_store(out / "store", people, variants, made_up_alleles(variants), again(), genome_build="made-up", codec="zstd")
     say("store written, and its sums are those of the first making")
     return summary
+
+
+def extend(parts: list[Path], out: Path, around: Path, wanted: int) -> None:
+    """The cohort ``around`` with further records of its chromosomes, ``wanted`` in all."""
+    from sv_pgs.code_arrays import code_sums
+    from sv_pgs.dosage_store import DosageStore, write_dosage_store
+    from sv_pgs.example import made_up_alleles
+
+    begun, summary = time.time(), json.loads((around / "cohort" / "summary.json").read_text())
+    say = lambda *words: print(f"[{time.time() - begun:6.0f} s]", *words, flush=True)
+    parts = [part for part in parts if part.stem in summary["chromosomes"]]
+    people, seed = summary["training"] + summary["test"], summary["seed"]
+    _table, proportions, generations = people_of(parts, people, seed)
+    first = chosen_records(parts, summary["records"], seed)
+    rows = further_records(parts, first, wanted, seed)
+    added = [~np.isin(own, before) for own, before in zip(rows, first)]
+    chromosome = lambda index: Chromosome(parts[index], int(parts[index].stem.removeprefix("chr")), rows[index], proportions, generations, seed, added[index])
+
+    nobody, nothing, tables, sums, squares, quality = np.zeros(0, dtype=np.int64), np.zeros((people, 1)), [], [], [], []
+    for index in range(len(parts)):
+        here = chromosome(index)
+        tables.append(here.records)
+        for block in here.blocks():
+            codes = here.codes(block)
+            for made, found in zip((sums, squares), code_sums(codes), strict=True):
+                made.append(found)
+            quality.append(agreement(codes, here.add(block, nobody, nobody, np.zeros(0), nothing)))
+        say(f"chromosome {here.number}: {here.place.size:,} records, {np.count_nonzero(added[index]):,} of them further ones")
+        del here
+    records, old = {name: np.concatenate([part[name] for part in tables]) for name in tables[0]} | {"quality": np.concatenate(quality)}, np.flatnonzero(~np.concatenate(added))
+    sums, squares = np.concatenate(sums), np.concatenate(squares)
+    with DosageStore.open(around / "store") as store:
+        same = np.array_equal(store.variant_table.sum_code, sums[old]) and np.array_equal(store.variant_table.sum_code2, squares[old])
+    if not same:
+        raise SystemExit(f"the records of {around} don't have its dosages here: other files of the panel, or another version of this program")
+
+    before, folder, effect = np.load(around / "cohort" / "records.npz"), out / "cohort", np.zeros(wanted)
+    effect[old] = before["effect"]
+    folder.mkdir(parents=True)
+    np.savez(folder / "records.npz", class_names=np.array(CLASSES), effect=effect, **records)
+    for name in ("people.npz", "traits.npz"):
+        shutil.copyfile(around / "cohort" / name, folder / name)
+    (folder / "summary.json").write_text(json.dumps({**{name: summary[name] for name in ("training", "test", "heritability", "causal", "seed", "chromosomes", "traits")}, "records": wanted, "of_the_first_cohort": old.size}, indent=1))
+
+    def again() -> Iterator[np.ndarray]:
+        for index in range(len(parts)):
+            here = chromosome(index)
+            for block in here.blocks():
+                yield here.codes(block)
+            del here  # before the next one is made: each takes gigabytes
+
+    variants = store_table(records, sums, squares)
+    write_dosage_store(out / "store", people, variants, made_up_alleles(variants), again(), genome_build="made-up", codec="zstd")
+    say(f"made: {wanted:,} records, {old.size:,} of them with the first cohort's dosages")
 
 
 def main() -> None:
@@ -363,8 +451,12 @@ def main() -> None:
     parser.add_argument("--shares", type=float, nargs="+", default=SHARES)
     parser.add_argument("--heritabilities", type=float, nargs="+", default=[HERITABILITY])
     parser.add_argument("--seed", type=int, default=20261217)
+    parser.add_argument("--around", type=Path, help="a cohort of this program that gets further records, up to --records; its other arguments are kept")
     given = parser.parse_args()
     parts = sorted(given.parts.glob("chr[0-9]*[0-9].npz"), key=lambda path: int(path.stem.removeprefix("chr")))
+    if given.around:
+        extend(parts, given.out, given.around, given.records)
+        return
     build(parts, given.out, given.training, given.test, given.records, given.traits, given.shares, given.heritabilities, given.seed)
 
 

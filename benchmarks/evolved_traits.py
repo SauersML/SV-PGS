@@ -47,7 +47,7 @@ from scipy.stats import norm
 
 from benchmarks import judge, profile_log
 from benchmarks.evolve import GROUPS, LENGTH, SAMPLE, SEED, STRENGTHS, TRAITS
-from benchmarks.machine import peak_gb
+from benchmarks.machine import peak_gb, provenance
 from benchmarks.prior_study.ceiling import _change, _weigh, linked
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
@@ -499,7 +499,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", scoring.posterior_draws.prior_variance * np.square(found.unit))):
         per_record[name][found.store_rows] = values
     report = {} if effects is None else {"report": None if found_nothing(model.certificate)[0] else reported(people, effects, scoring), "settled": bool(model.certificate["prior_settled"][0])}
-    return {"effects": per_record, "law": law_of(model), **report, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
+    return {"effects": per_record, "law": learned_law(model), **report, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
             "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None,
             "untried_weights": str(model.certificate["untried_weights"][0]) if "untried_weights" in model.certificate else None,
             "noise": float(np.asarray(model.noise_variance).ravel()[0]),
@@ -508,7 +508,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
             "bound": next((tuple(map(float, found)) for found in reversed(re.findall(r"; ELBO (\S+) at the main one, (\S+) at the highest, penalty (\S+)", told))), None)}
 
 
-def law_of(model: Any) -> dict[str, object] | None:
+def learned_law(model: Any) -> dict[str, object] | None:
     """What a fit's row says of the law that it learned, by start: the first four numbers, each column's chance to matter, the rounds, and what the fit's verdict says of the starts (``settled.Verdict``). None where no law was learned."""
     law = model.hyperparameters[0]
     if not len(getattr(law, "starts", ())):
@@ -673,7 +673,6 @@ def finished(files: Sequence[Path], plan: str, region: str) -> set[tuple[str, st
 
 
 def fit(arguments: argparse.Namespace) -> None:
-    from benchmarks.prior_study.arms import provenance
 
     job = PLANS[arguments.plan] | {"name": arguments.plan, "fit_seed": arguments.fit_seed} | ({"traits": arguments.traits} if arguments.traits else {}) | ({"methods": arguments.methods} if arguments.methods else {})
     if arguments.region:

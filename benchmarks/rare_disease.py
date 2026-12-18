@@ -35,7 +35,7 @@ from scipy.stats import norm
 
 from benchmarks import compare_commits, judge, simulate
 from benchmarks.contest import put
-from benchmarks.drivers import BURN, LONGER, SWEEPS, probit_mean
+from benchmarks.best_score import BURN, LONGER, SWEEPS, probit_mean
 from benchmarks.machine import processor
 from benchmarks.prior_study import arms
 from benchmarks.prior_study import traits as study

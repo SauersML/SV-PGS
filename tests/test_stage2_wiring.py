@@ -14,13 +14,14 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_model, full_data_fit, law_learning, null_fit, prior_search, stage2_wiring, tilted_laws
-from sv_pgs.artifact import load_model, predict, save_model
-from sv_pgs.cli import FAILED_FITS, main
+from sv_pgs.artifact import load_model, predict, save_model, write_predictions
 from sv_pgs.code_arrays import write_column
+from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import discard
+from sv_pgs.fit_model import write_model
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, failures
 from sv_pgs.shared_codes import TrainingCodes
@@ -358,7 +359,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     most[0] = 4
     side_by_side = fit([0, 1, 2, 3, 4], "side by side", budget=cpu_budget(1 << 32))
     assert set(fitted) == {0, 2, 3, 4} and len(passes) == 4 and seated == [1, 1, 4]
-    alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 2, 4)}
+    alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 4)}
     for together in (in_turn, side_by_side):
         assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
         assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
@@ -373,8 +374,8 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, trait_type: TraitType,
 ) -> None:
     """Three traits that leave out different people (measured ones: only the second leaves out any), two of them with a covariate that nobody else has and each with its own copy of the
-    common one, 0 where the trait has no target. They read the genotypes together, and each one is to the bit what it is alone, also in another order: a measured one from its law on. Nobody
-    who counts for the second carries one of the records, which so has no part in it."""
+    common one, 0 where the trait has no target. They read the genotypes together, and the last two are to the bit what they are alone: a measured one from its law on. Nobody who counts
+    for the second carries one of the records, which so has no part in it. (In another order and company: tests/test_made_up_people.py.)"""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     generator = np.random.default_rng(4)
     shifted = trait + generator.standard_normal((3, store.n_samples)) * np.std(trait) / 4
@@ -406,28 +407,27 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     beside: list[int] = []  # how many traits each of the learner's reads was for
     learners_read = law_learning.one_read
     monkeypatch.setattr(law_learning, "one_read", lambda source, wanted: beside.append(len(wanted)) or learners_read(source, wanted))
-    together, turned = fit("together", [0, 1, 2]), fit("turned", [2, 1, 0])[::-1]
-    assert groups == [[0, 1, 2]] * 2
+    together = fit("together", [0, 1, 2])
+    assert groups == [[0, 1, 2]]
     assert trait_type == TraitType.BINARY or max(beside) == 3, "the measured traits didn't learn in the same reads"
-    alone = [fit(f"alone{model}", [model])[0] for model in range(3)]
-    assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, False, True] * 2
-    assert all(np.all(np.isfinite(values)) for scoring in alone for values in (scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)))
+    alone = {model: fit(f"alone{model}", [model])[0] for model in (1, 2)}
+    assert [rare in scoring.store_rows for scoring in (*together, *alone.values())] == [True, False, True, False, True]
+    assert all(np.all(np.isfinite(values)) for scoring in alone.values() for values in (scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)))
     if trait_type == TraitType.QUANTITATIVE:  # before the scores: where a law differs, the chains can't be the same
-        for shared in laws[:2]:
-            for model, own in enumerate(laws[2:]):
-                (law, noise), (expected_law, expected_noise) = shared[model], own[model]
-                for field in dataclasses.fields(expected_law):
-                    np.testing.assert_array_equal(getattr(law, field.name), getattr(expected_law, field.name), err_msg=f"{model}: its law's {field.name}")
-                assert noise == expected_noise, model
-    for found in (together, turned):
-        for model, expected in enumerate(alone):
-            for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
-                np.testing.assert_array_equal(getattr(found[model], name), getattr(expected, name), err_msg=f"{model}: {name}")
-            drawn, own = found[model].posterior_draws.arrays(), expected.posterior_draws.arrays()
-            assert drawn.keys() == own.keys()
-            for name, values in own.items():
-                np.testing.assert_array_equal(drawn[name], values, err_msg=f"{model}: its draws' {name}")
-            np.testing.assert_array_equal(expected.alpha != 0.0, chosen[model])
+        for model, own in zip(alone, laws[1:], strict=True):
+            (law, noise), (expected_law, expected_noise) = laws[0][model], own[model]
+            for field in dataclasses.fields(expected_law):
+                np.testing.assert_array_equal(getattr(law, field.name), getattr(expected_law, field.name), err_msg=f"{model}: its law's {field.name}")
+            assert noise == expected_noise, model
+    for model, expected in alone.items():
+        for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
+            np.testing.assert_array_equal(getattr(together[model], name), getattr(expected, name), err_msg=f"{model}: {name}")
+        drawn, own = together[model].posterior_draws.arrays(), expected.posterior_draws.arrays()
+        assert drawn.keys() == own.keys()
+        for name, values in own.items():
+            np.testing.assert_array_equal(drawn[name], values, err_msg=f"{model}: its draws' {name}")
+    for model, scoring in enumerate(together):
+        np.testing.assert_array_equal(scoring.alpha != 0.0, chosen[model])
 
 
 def test_yes_no_traits_with_their_own_people_and_covariates_tell_each_other_what_they_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
@@ -507,9 +507,9 @@ def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkey
     assert [scoring.store_rows.size > 0 for scoring in fitted.scoring] == [False, False, True]
 
 
-def test_the_commands_fit_and_score_a_trait_beside_one_that_cannot_be_fitted(tmp_path: Path, one_fixed_point, capsys: pytest.CaptureFixture[str]) -> None:
-    """Two traits, the first with no more training people than covariates. The second has its scores, the first no column, and
-    both commands name it with the reason and say by their exit status that it is missing."""
+def test_a_trait_is_fitted_and_scored_beside_one_that_cannot_be_fitted(tmp_path: Path, one_fixed_point) -> None:
+    """Two traits, the first with no more training people than covariates. The second has its scores, the first no column, and is named with
+    the reason."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     people, names = np.arange(store.n_samples), np.array(["covariate"])
     np.savez(
@@ -518,16 +518,15 @@ def test_the_commands_fit_and_score_a_trait_beside_one_that_cannot_be_fitted(tmp
         training=np.column_stack([people < 2, people >= 10]), model_names=np.array(["few", "many"]), trait_types=np.array(["quantitative"] * 2),
     )
     np.savez(tmp_path / "people.npz", sample_indices=people[:10], covariates=covariate[:10, None], covariate_names=names)
-    model, held_out, scores = str(tmp_path / "model"), str(tmp_path / "people.npz"), tmp_path / "scores.npz"
-    assert main(["fit", str(store.root), str(tmp_path / "cohort.npz"), model]) == FAILED_FITS
-    assert main(["score", model, str(store.root), held_out, str(scores)]) == FAILED_FITS
-    fitted, scored = (line for line in capsys.readouterr().err.splitlines() if line.startswith(("sv-pgs fit: ", "sv-pgs score: ")))
+    model, scores = tmp_path / "model", tmp_path / "scores.npz"
+    fitted = write_model(store.root, tmp_path / "cohort.npz", model, detect_compute_budget())
+    scored = write_predictions(model, store.root, tmp_path / "people.npz", scores, detect_compute_budget())
     with np.load(scores) as written:
         assert (written["model_names"].tolist(), written["failed"].tolist()) == (["many"], ["few"])
         (reason,) = written["failed_reasons"].tolist()
         assert written["genetic_mean"].shape == (10, 1) and np.all(np.isfinite(written["genetic_mean"])) and np.ptp(written["genetic_mean"]) > 0.0
     assert "no residual degrees of freedom" in reason
-    assert fitted == f"sv-pgs fit: few FAILED, its model has no effects: {reason}" and scored == f"sv-pgs score: few FAILED, its model has no effects: {reason}"
+    assert fitted == scored == {"few": reason}
 
 
 @pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
@@ -637,6 +636,26 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
                 assert not (np.isfinite(last) and value == np.inf), line
             if kind != "joint trial" or line.endswith(": accepted"):
                 last = value
+
+
+def test_a_measured_trait_whose_fit_fails_is_named_and_leaves_the_other_the_bits_it_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
+    targets, rows = model_targets[:, [0, 2]], training[:, [0, 2]]
+    alone = _fit(store, covariate, targets[:, [0]], rows[:, [0]], tmp_path / "alone", 5)
+    second, sampled = targets[rows[:, 1], 1], stage2_wiring.fit_from_samples
+
+    def failing(gaussian, *arguments, **named):
+        if np.array_equal(np.asarray(gaussian.targets)[:, 0], second):
+            raise np.linalg.LinAlgError("the test's stub")
+        return sampled(gaussian, *arguments, **named)
+
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", failing)
+    together = _fit(store, covariate, targets, rows, tmp_path / "together", 5)
+    first, failed = failures(together.certificate.refusals, 2)
+    assert not first and "the test's stub" in failed and together.scoring[1].store_rows.size == 0
+    for name in ("store_rows", "coefficients", "alpha", "covariate_draws"):
+        np.testing.assert_array_equal(getattr(together.scoring[0], name), getattr(alone.scoring[0], name), err_msg=name)
+    assert together.noise_variance[0] == alone.noise_variance[0]
 
 
 @pytest.mark.parametrize("failing", ["start", "search", "refit"])

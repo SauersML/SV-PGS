@@ -52,8 +52,8 @@ def cohort(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], trait: str) -> None:
     learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(tmp_path), trait, "--rounds", "25/2", "--truth"])
     found = [json.loads(line.split(maxsplit=3)[3]) for line in capsys.readouterr().out.splitlines() if line.startswith("LEARNED")]
-    assert len(found) == 2 and all((tmp_path / f"{trait}.{name}.npz").exists() for name in ("few", "wide"))
-    for name, own in zip(("few", "wide"), found):
+    assert len(found) == 2 and all((tmp_path / f"{trait}.{name}.npz").exists() for name in ("few", "many"))
+    for name, own in zip(("few", "many"), found):
         by_round = np.load(tmp_path / f"{trait}.{name}.npz")["by_round"]
         assert len(by_round) == own["rounds"] and np.allclose(by_round[own["way"][1]["round"] + 1, :4], own["way"][1]["numbers"], atol=0.01), own
         assert own["with the true law"]["r2"] > (0.5 if trait == "made_up" else 0.3), own
@@ -68,9 +68,21 @@ def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_
     outside = ~people["training"]
     genetic = beyond(people["covariates"][outside], np.load(cohort / "traits.npz")["genetic_made_up"][outside])
     # Both starts' chains are in the means under the true law, and each start's r2 is that of its own.
-    for name, r2, bar in (("few", found[0]["r2"], 1e-3), ("wide", found[1]["r2"], 1e-3), ("true", found[0]["with the true law"]["r2"], 0.03)):
+    for name, r2, bar in (("few", found[0]["r2"], 1e-3), ("many", found[1]["r2"], 1e-3), ("true", found[0]["with the true law"]["r2"], 0.03)):
         score = beyond(people["covariates"][outside], np.load(tmp_path / "means" / f"{trait}.{name}.npz")["mean"] @ codes[:, outside])
         assert abs(np.corrcoef(score, genetic)[0, 1] ** 2 - r2) < bar, name
+
+
+@pytest.mark.parametrize("trait", ["made_up", "ill"])
+def test_a_law_learned_after_another_is_the_one_learned_alone(cohort: Path, tmp_path: Path, trait: str) -> None:
+    def learned(out: Path, *first: str) -> None:
+        learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(out), trait, "--rounds", "8/2", "--again", "0", "--burn", "1", "--kept", "1", "--first", *first])
+
+    learned(tmp_path / "both", "1", "96")
+    learned(tmp_path / "alone", "96")
+    for name in ("few", "many"):
+        for file, what in ((f"{trait}.{name}.npz", "by_round"), (f"means/{trait}.{name}.npz", "mean")):
+            np.testing.assert_array_equal(np.load(tmp_path / "both" / "first-96" / file)[what], np.load(tmp_path / "alone" / file)[what])
 
 
 def test_an_error_on_the_way_is_not_taken_for_a_trait_without_a_fit(cohort: Path) -> None:

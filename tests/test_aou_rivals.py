@@ -5,10 +5,10 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from all_of_us.held_out import partial_r2
 from benchmarks import methods
 from benchmarks.bench_real import aou_rivals
 from sv_pgs.config import TraitType
+from tests.oracles import partial_r2
 from tests.stores import SAMPLES, trait_store
 
 

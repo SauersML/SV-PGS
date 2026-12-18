@@ -29,6 +29,7 @@ from typing import Any
 
 import numpy as np
 
+from sv_pgs.config import InputError
 from sv_pgs.progress import GB, log, timing
 
 GCS_MOUNTS = "SVPGS_GCS_MOUNTS"
@@ -372,8 +373,10 @@ def chromosome_identity(*, genome_build, chromosome, positions, refs, alts, iden
 def layout_digest(root, manifest) -> str:
     root = Path(root)
     identity = root / IDENTITY_FILE
+    if not identity.exists():
+        raise InputError(f"{root} doesn't record its alleles, so nobody can tell which records another store shares with it. Write the store again: `sv-pgs import` and `write_dosage_store` record them.")
     layout = {"format": FEATURES_FORMAT, "chromosomes": manifest["chromosomes"], "counts": manifest["record_counts"],
-              "feature_identity": file_digest(identity) if identity.exists() else None, "columns": {}}
+              "feature_identity": file_digest(identity), "columns": {}}
     # Bind the actual stored decoder and row ordering as well as the source alleles.
     for chrom in manifest["chromosomes"]:
         for name in ("pos", "ref_len", "alt_len", "variant_class", "codes_per_unit", "value_origin", "group_first", "id_bytes", "id_offsets"):
@@ -381,15 +384,3 @@ def layout_digest(root, manifest) -> str:
             for path in sorted(p for p in directory.rglob("*") if p.is_file()):
                 layout["columns"][path.relative_to(root).as_posix()] = file_digest(path)
     return hashlib.sha256(json.dumps(layout, sort_keys=True).encode()).hexdigest()
-
-
-def portable(root, manifest) -> bool:
-    path = Path(root) / IDENTITY_FILE
-    if not path.exists():
-        return False
-    entries = json.loads(path.read_text())
-    return (set(entries) == set(manifest["chromosomes"]) and all(
-        entry.get("format") == FEATURES_FORMAT and entry.get("genome_build") not in (None, "", "unspecified")
-        and entry.get("chromosome") == chrom and entry.get("records") == count
-        for chrom, count in zip(manifest["chromosomes"], manifest["record_counts"])
-        for entry in [entries[chrom]]))

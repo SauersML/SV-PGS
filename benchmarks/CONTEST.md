@@ -18,7 +18,7 @@ In people no method has seen, how much of the reachable accuracy does each metho
 | `lasso` | bigstatsr's penalized regression | individuals | none |
 | `ridge` | ridge regression, one prior variance per allele (VanRaden's GBLUP) | individuals | none |
 | `gblup` | the same, one prior variance per standard deviation (GCTA's GBLUP) | individuals | 1% |
-| `logistic_ridge` | the prior of `ridge` for the log odds of a yes/no trait, its variance by Laplace's approximation of the likelihood (with more people than records to a quarter of its logarithm); only for yes/no traits, and only in the part on few cases | individuals | none |
+| `logistic_ridge` | the prior of `ridge` for the log odds of a yes/no trait, its variance by Laplace's approximation of the restricted likelihood; only for yes/no traits, and only in the part on few cases | individuals | none |
 | `sbayesrc`, `sbayesrc_plain` | SBayesRC with and without annotations | summary statistics | 1% |
 | `megaprs`, `megaprs_annotated` | MegaPRS, BayesR prior | summary statistics | 0.5% |
 | `ldpred2` | LDpred2-auto | summary statistics | 1% |
@@ -38,7 +38,7 @@ Not run, and therefore not beaten: BOLT-LMM, REGENIE, Quickdraws, SBayesR of GCT
 
 ## Measured outcomes
 
-The simulated traits come from the family of SV-PGS's own prior, so the contest has a second part in which nothing is simulated (`expression.py`): the expression of each gene of chromosome 22 in the 730 people of MAGE, from the records within 1 Mb of its transcription start.
+The simulated traits come from the family of SV-PGS's own prior, so the contest has a second part in which nothing is simulated: the expression of each gene of chromosome 22 in the 730 people of MAGE, from the records within 1 Mb of its transcription start.
 
 - A gene is held out in one fifth of the people, about 146, and trained on the rest. Genes take the five fifths in turn.
 - Fifty genes are compared: in each fifth, the ten whose Ensembl ids come first. All 419 would take weeks of computing. They were named before any score was looked at; four of them had been fitted before to find errors and times.
@@ -46,6 +46,8 @@ The simulated traits come from the family of SV-PGS's own prior, so the contest 
 - The genetic value is unknown. The main measure is `r2`, the outcome's. The main comparison is the paired difference from SV-PGS, averaged over the genes tested on the same fifth of the people, with a 95% t interval over the five fifths. The fifths share training people, so this interval is still somewhat too narrow.
 - MAGE computed its factors and its normal scores on everybody, the people held out included. That is the same for every method.
 - Genes that may belong to the set kept for a last confirmation are left out.
+- **Which gene is which.** Set aside are those where the SHA-256 of `bench-real/confirm/GENE`, read as a hexadecimal number, is divisible by 4. GENE is MAGE's `gene_id` with its version, such as `ENSG00000093010.15`. The others on chromosome 22 in MAGE's `inverse_normal_TMM.filtered.TSS.MAGE.v1.0.bed.gz` are the 419. Sorted by `start`, they take the fifths 0 to 4 in turn. In each fifth, sorted by their ids, numbers 1 to 10 are the first fifty and 11 to 20 the final ones, which have not been compared yet.
+- **The scripts** that fetch the expression and make the cohorts have left the main branch. At 4416905699a0c930ff318b1f2cb095aa044da3e6 the commands are `python -m benchmarks.bench_real.fetch_mage MAGE` and `python -m benchmarks.expression --help`; then `python -m benchmarks.contest fit` and `table` with `--traits 'expression_s*'`, as for every other cohort.
 - It says how methods do with few people and few causal records, and nothing about large cohorts.
 
 ## Seeds

@@ -434,9 +434,12 @@ class Growing:
             self._memory.resize(size * dtype.itemsize)
             self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
         else:
-            held, self._memory = self.array, mmap.mmap(-1, size * dtype.itemsize, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+            held, self._memory = self.array, self._mapped(size * dtype.itemsize)
             self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
             self.array[: held.size] = held
+
+    def _mapped(self, size: int) -> mmap.mmap:
+        return mmap.mmap(-1, size, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
 
 
 class Filed(Growing):
@@ -450,11 +453,12 @@ class Filed(Growing):
         return super().takes(count) if self._disk.is_memory else 0
 
     def extend(self, count: int) -> None:
-        dtype, before = self.array.dtype, self.array.size
         if count:
-            self._disk.make_room(self._file.fileno(), before * dtype.itemsize, count * dtype.itemsize)
-            self._memory = mmap.mmap(self._file.fileno(), (before + count) * dtype.itemsize)
-            self.array = np.frombuffer(self._memory, dtype=dtype, count=before + count)
+            self._disk.make_room(self._file.fileno(), self.array.nbytes, count * self.array.itemsize)
+        super().extend(count)
+
+    def _mapped(self, size: int) -> mmap.mmap:
+        return mmap.mmap(self._file.fileno(), size)
 
     def read(self, start: int, count: int) -> None:
         """``count`` bytes from ``start`` on are in the system's memory afterwards, where ``array`` finds them."""
@@ -722,13 +726,14 @@ def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I6
 
 def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array) -> Held:
     """What the codes of all ``candidates`` take once they are held, judged by some of their groups: evenly spread, as many as a chunk has
-    records, or all where there are no more."""
+    records, or all where there are no more. ``candidates`` and ``columns`` themselves stay as well."""
     groups = -(-candidates.shape[0] // GROUP)
     chosen = np.unique(np.linspace(0, groups - 1, min(groups, DEFAULT_INNER_CHUNK_ROWS)).astype(np.int64))
     sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in chosen])
     codes = SharedCodes(sample.shape[0], columns.shape[0])
     _fill(codes, store, sample, columns)
-    return Held(*(part * candidates.shape[0] // sample.shape[0] for part in codes.held))
+    codes_bytes, places = (part * candidates.shape[0] // sample.shape[0] for part in codes.held)
+    return Held(codes_bytes, places + candidates.nbytes + columns.nbytes)
 
 
 class TrainingCodes(SharedCodes):

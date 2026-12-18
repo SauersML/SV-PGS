@@ -4,6 +4,22 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from all_of_us.store_converter import (
+    NO_LOCUS,
+    ExpectedSites,
+    assemble_half,
+    background_milli,
+    core_spans,
+    decode_batch,
+    decode_called_batch,
+    encoding_flattened,
+    gene_overlap,
+    no_call_fill,
+    refalt_digest,
+    tr_loci,
+    write_store_manifest,
+)
+from all_of_us.store_converter import _gated_dosage_milli, _plain_slacks, _popped_slacks, _remove_background
 from sv_pgs.code_arrays import MISSING_CODE, CodeArray, open_column
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
@@ -18,11 +34,6 @@ from sv_pgs.dosage_store import (
     write_manifest,
     write_variant_columns,
 )
-from sv_pgs.store_converter import (
-    NO_LOCUS, ExpectedSites, assemble_half, background_milli, core_spans, decode_batch, decode_called_batch,
-    encoding_flattened, gene_overlap, no_call_fill, refalt_digest, tr_loci, write_store_manifest,
-)
-from sv_pgs.store_converter import _gated_dosage_milli, _plain_slacks, _popped_slacks, _remove_background
 from tests.oracles import without_background
 
 

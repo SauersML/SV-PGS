@@ -27,13 +27,14 @@ from all_of_us.config import WorkspaceBindings, WorkspaceConfig
 from all_of_us.phenotypes import MEASUREMENT_EXCLUSION_REASONS, diagnosis_codes_sql, measurement_sql
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
+from all_of_us.store_converter import refalt_digest
 from sv_pgs import artifact, fit_model
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, VariantTable
+from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic, score_linear_predictor
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
-from sv_pgs.store_converter import refalt_digest
 from tests.budgets import cpu_budget
 from tests.oracles import fit_at_exponent, normal_law
 
@@ -553,8 +554,6 @@ def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: s
     """The synthetic fitter with production artifacts and prediction, so a dry run crosses the actual saved-model
     boundary. The certificate can miss convergence or refuse a model; the scorer's numerical parameters stay finite.
     Neither a failed nor an uncertified fit is simulated by corrupting an array that the artifact cannot load."""
-    from sv_pgs.scale_mixture import MixtureHyperparameters
-
     def fit(request: FitRequest):
         fitted = recorder.fit(request)
         if flagged == "uncertified":
@@ -564,7 +563,7 @@ def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: s
         return artifact.FittedModel(
             model_names=fitted.model_names, covariate_names=fitted.covariate_names, covariate_columns=request.covariate_columns,
             scoring=fitted.scoring, noise_variance=fitted.noise_variance, certificate=fitted.certificate, refusals=fitted.refusals,
-            hyperparameters=tuple(MixtureHyperparameters(np.zeros(1), np.zeros(1)) for _ in fitted.scoring), fit_counts={},
+            hyperparameters=tuple(SavedLaw.none() for _ in fitted.scoring), fit_counts={},
             provenance=fitted.provenance,
         )
 
