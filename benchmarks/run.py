@@ -17,10 +17,7 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import os
-import subprocess
 import sys
-import tempfile
 import time
 import traceback
 from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
@@ -96,14 +93,8 @@ def fitted(study: Study, method: str, keep: Path | None, threads: int, limit: in
 
 
 def here(experiment: str, setting: str, seed: int, methods: Sequence[str], data: str | None, out: str | None, threads: int, limit: int) -> None:
-    """Prints the study's ``facts`` as a line of JSON, and then a line for each method. ``out``: where posteriors are kept."""
-    lines = os.fdopen(os.dup(1), "w")
-    os.dup2(2, 1)  # whatever a method prints goes to the errors, and only lines to the lines
-
-    def tell(line: Mapping[str, object]) -> None:
-        print(json.dumps(line), file=lines, flush=True)
-
-    study = module(experiment).study(setting, seed, data and Path(data))
+    """Tells the study's ``facts``, and then a line for each method. ``out``: where posteriors are kept."""
+    tell, study = side_by_side.telling(), module(experiment).study(setting, seed, data and Path(data))
     tell(facts(study))
     for method in methods:
         tell({"method": method} | fitted(study, method, out and kept(Path(out), setting, seed, method), threads, limit))
@@ -139,26 +130,20 @@ def fit(arguments: argparse.Namespace, studies: Iterable[tuple[int, str]], add: 
             return
         # The best score runs again where another one is missing: that one is judged by what it expects.
         methods = [method for method in METHODS if method in missing or method == "best" and method in arguments.methods]
-        told = json.dumps({
-            "experiment": arguments.experiment, "setting": setting, "seed": seed, "methods": methods, "data": arguments.data and str(arguments.data.resolve()),
-            "out": str(arguments.out.resolve()) if arguments.keep else None, "threads": arguments.threads, "limit": arguments.limit,
+        task = json.dumps({
+            "experiment": arguments.experiment, "setting": setting, "seed": seed, "methods": methods, "data": arguments.data and str(arguments.data),
+            "out": str(arguments.out) if arguments.keep else None, "threads": arguments.threads, "limit": arguments.limit,
         })
-        with workers.place() as place, tempfile.TemporaryFile("w+") as errors:
-            began, about = time.perf_counter(), {}
-            with subprocess.Popen([sys.executable, "-m", "benchmarks.run", "--here", told], stdout=subprocess.PIPE, stderr=errors, cwd=summarize.REPOSITORY, **place) as program:
-                for text in program.stdout:
-                    if not text.endswith("\n"):
-                        break  # its program ended in the middle of the line
-                    line = json.loads(text)
-                    if "method" not in line:
-                        about = line
-                    elif line["method"] in missing:
-                        missing.remove(line["method"])
-                        add({"setting": setting, "seed": seed} | about | line)
-            errors.seek(0)
-            last = errors.read().splitlines()[-4:]
-        for method in missing:
-            add({"setting": setting, "seed": seed} | about | {"method": method, "why": f"its program ended with status {program.returncode}", "where": last, "seconds": time.perf_counter() - began})
+        began, about = time.perf_counter(), {"setting": setting, "seed": seed}
+        for line in workers.told("run", "--here", task):
+            if "status" in line:
+                for method in missing:
+                    add(about | {"method": method, "why": f"its program ended with status {line['status']}", "where": line["last"], "seconds": time.perf_counter() - began})
+            elif "method" not in line:
+                about |= line
+            elif line["method"] in missing:
+                missing.remove(line["method"])
+                add(about | line)
 
     workers.each(one, studies)
 

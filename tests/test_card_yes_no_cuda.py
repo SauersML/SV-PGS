@@ -59,19 +59,19 @@ def test_the_masses_of_points_are_those_of_the_processors(acting: bool) -> None:
 
 def test_the_terms_of_records_are_those_of_the_processors() -> None:
     """Common alleles and one of twelve carriers, dosages, copies and negated records, for a disease of one person in 25 and one of three in ten that all twelve have, about effects that some
-    records have on average over three chains. Each disease has two laws, and those beside them stay as they are."""
+    records have on average over three chains, and as means over what chains still move the log odds, with a variance of .5 and of 2. Each disease has two laws, and those beside them stay as they are."""
     (codes, group, sign, means, scales, covariates, *_measured), rng = _problem(600, 3), np.random.default_rng(9)
     tile, design = CodeBlockTile(codes, means, scales, np, 1 << 24), sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]
     effects = np.where(rng.random((group.size, 2)) < 0.02, rng.normal(0.0, 0.2, (group.size, 2)), 0.0)
-    everybody, scores, references, curves, exact = [], [], [], [], []
-    for cases, own in zip((0.04, 0.3), effects.T, strict=True):
+    variances, everybody, scores, references, curves, exact = (0.5, 2.0), [], [], [], [], []
+    for cases, own, variance in zip((0.04, 0.3), effects.T, variances, strict=True):
         odds = np.log(cases / (1.0 - cases)) + 0.6 * covariates[1] + own @ design
         labels = (rng.random(PEOPLE) < 1.0 / (1.0 + np.exp(-odds))).astype(np.float64)
         if cases == 0.3:
             labels[codes[-1] != np.bincount(codes[-1] + 127).argmax() - 127] = 1.0
         everybody.append(labels)
         scores.append(own @ design)
-        references.append(about(labels, covariates.T, scores[-1], np.ones(PEOPLE, dtype=bool)))
+        references.append(about(labels, covariates.T, scores[-1], np.ones(PEOPLE, dtype=bool), variance))
         terms, curve = terms_of(tile.host_codes, Asked.about(references[-1], covariates.T)).of(group, sign), np.empty((len(CURVE), group.size))
         in_units(np.stack([terms.pull, terms.bend, terms.share]), curve)
         exact.append(terms.square)
@@ -83,6 +83,7 @@ def test_the_terms_of_records_are_those_of_the_processors() -> None:
     adjusting = Covariates(cupy, single(covariates))
     _other, layout = two_layouts(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, group, sign, adjusting, 1, 2)
     odds = LogOdds(cupy, [adjusting] * 2, np.stack(everybody))
+    odds.variance[:] = variances
     odds.write_about(single(np.stack(scores)))
     people = People(cupy, [adjusting] * 2, odds.weights, cupy.zeros((1, PADDED), dtype=np.float32), np.zeros(1, dtype=np.int64))
     weighed = squares(cupy, layout, people)

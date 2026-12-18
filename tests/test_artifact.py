@@ -15,7 +15,7 @@ import pytest
 from sv_pgs import artifact
 from sv_pgs.artifact import (
     MODEL_FORMAT, FittedModel, Provenance, cohort_digest, code_digest, load_model, model_part, model_subset,
-    offset_digest, predict, predict_models, save_model, sites_digest, store_digest, with_fit, write_predictions,
+    offset_digest, predict, predict_models, save_model, sites_digest, with_fit, write_predictions,
 )
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.code_arrays import open_column, write_column
@@ -25,7 +25,7 @@ from sv_pgs.draw_laws import range_of
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.finished import named_digest
+from sv_pgs.finished import named_digest, tree_digest
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.model_acceptance import FINITE_TERMS
 from tests.budgets import cpu_budget
@@ -84,7 +84,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
         refusals=("model 1: the test refuses it",),
         provenance=Provenance(
             code_digest=code_digest(),
-            store_digest=store_digest(store_root),
+            store_digest=tree_digest(store_root),
             sites_digest=sites_digest(store_root),
             cohort_digest=cohort_digest(["b", "a"]),
             offset_digest=offset_digest(np.log(generator.uniform(size=_VARIANTS))),

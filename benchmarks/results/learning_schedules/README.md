@@ -28,6 +28,30 @@ A mean difference has a chance error of about .0005 from the chains that judge i
   to report how many records act needs more rounds than a score does.
 - **The time falls less than the passes here.** With an eighth of 67 stretches there are only eight or nine to move at once, on 16 processors. At a million records there are ten times as many. We haven't timed that.
 
+## When has a learner arrived?
+
+**Answer, for one measured trait:** by its scores. Whether a start still moves is asked of the scores that its reads give, not of how many standard errors the law's numbers went. From 65 rounds on that rule passed no law that the one before it
+stopped rightly. It missed a bar that we had fixed, and stays all the same, for the reason below.
+
+**Compared.** Laws stopped after 17 to 260 rounds of an eighth, each against its own fit after 520 rounds, eight seeds of one trait in the small made-up cohort of the tests (400 people in the fit, 100 outside). Both rules judge the same laws.
+Fixed before the run: the rule by scores goes if (1) it passes a law that loses more than .002 of r2, or (2) the fits it stops have an r2 more than .001 lower on average, or .005 in one.
+
+| Rounds | Laws that lose more than .002 | Passed by scores, those among them | Passed by the numbers, those among them |
+|---|---|---|---|
+| 17 | 5 of 8 | 3, 1 | 0, 0 |
+| 32 | 4 of 8 | 6, 3 | 6, 3 |
+| **65** | **0 of 8** | **5, 0** | **6, 0** |
+| 130 | 1 of 8 | 5, 0 | 6, 1 |
+| 260 | 1 of 8 | 6, 1 | 6, 1 |
+
+- **Bar 1 is missed.** The rule by scores passed laws that lose more than .002: up to .0073 at 17 rounds and .0055 at 32.
+- **Bar 2 is met.** Where a fit stops at the first yes from 65 rounds on, r2 is .0001 lower on average and .0012 at most.
+- **Why the rule stays:** the rule before it misses bar 1 as well, from 65 rounds on the new one is never worse, and no fit stops at 17. The bar should have asked only about the numbers of rounds at which a fit can stop.
+- A single loss of .002 to .003 isn't clearly one: the same comparison also gives gains of up to .0036, which can only be chance. The one passed law at 260 rounds loses .0027.
+
+Since then the package has stopped going on after 65 rounds, so the rule decides what a fit says of itself and no longer when it ends, and for a measured trait it asks about the average over the starts with a limit of .01. This table doesn't test that limit.
+**Yes/no traits aren't answered here:** the fits we had made for them had wrong correlations between rare records, and don't count.
+
 ## What this doesn't show
 
 - Averages over traits: there is one draw of each, and each learned law comes from one chain.

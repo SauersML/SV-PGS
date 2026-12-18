@@ -58,6 +58,11 @@ def build_parser() -> argparse.ArgumentParser:
         "--prevalence", action="append", default=[], metavar="TRAIT=SHARE",
         help="how common a yes/no trait is in the population, such as 0.1 for one in ten; once for each trait. Only the table of what each type of variant contributes needs it; a finished result takes it too, without a new fit",
     )
+    fits.add_argument(
+        "--published-score", action="append", default=[], type=Path, metavar="FILE",
+        help="a published score to build on, of one of the traits or of a related one: a file of the PGS Catalog, for genotypes on GRCh38 the one that ends with _hmPOS_GRCh38.txt.gz; once for each score. "
+        "The fit learns how much it counts for each trait. Nobody in PEOPLE may have been in the study behind it, or the accuracy comes out too high",
+    )
     fits.add_argument("--check", action="store_true", help="only read the files, say who would be used and how much memory the fit needs, and stop")
 
     scores = commands.add_parser("score", help="Score people with a fitted result.", description="Score the people of a table. Where the table has the trait too, the accuracy among those who didn't train the model is measured.")
@@ -138,7 +143,7 @@ def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
         tell(f"{args.store} has its annotations; {args.store / GENES_FILE} lists the genes that each record changes")
         return {}
     if args.command != "import" and not (args.store / "variants").is_dir():
-        raise InputError(f"{args.store} is not a store; `sv-pgs import FILE {args.store}` makes one from a VCF, BCF, PLINK or BGEN file")
+        raise InputError(f"{args.store} is not a store. `sv-pgs import FILE STORE` makes one from a VCF, BCF, PLINK or BGEN file")
     budget = detect_compute_budget(command)
     if args.command == "import":
         import_genotypes(args.files, args.store, args.svs, budget.cpu_threads, budget.host_bytes, args.build)
@@ -153,7 +158,7 @@ def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
         return score_people(args.result, args.store, args.people, args.output, budget)
     if not args.traits:
         raise InputError("--traits names no column")
-    asked = args.store, args.people, args.result, args.traits, args.covariates, args.hold_out, args.prevalence, budget
+    asked = args.store, args.people, args.result, args.traits, args.covariates, args.hold_out, args.prevalence, budget, args.published_score
     if args.check:
         check_fit(*asked)
         return {}

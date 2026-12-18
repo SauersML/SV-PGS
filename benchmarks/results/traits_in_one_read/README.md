@@ -1,5 +1,9 @@
 # What does it save to fit several traits in the same reads of the genotypes?
 
+<!-- version -->
+*Made with 73a17071 (2026-12-17), the newest of 2 versions here.*
+<!-- /version -->
+
 **Answer.** With 100,000 people and 100,000 records, drawing the chains of 5 or 8 measured traits together takes .80 and .87 of the time of the same fits side by side with chains of their own, with 32 traits .94, and with 2 nothing that
 could be told from chance (73a17071, one or two runs each). The learning of the effects' law gains at every number of traits, the sampling after it hardly or not at all. Every trait has the same result to the last bit either way.
 

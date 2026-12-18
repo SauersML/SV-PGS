@@ -1,4 +1,4 @@
-"""The README's example, exactly as it is printed there, from made-up files to scores that open in a spreadsheet; then new people, and a version of the model to give away, as the page says."""
+"""The README's example, exactly as it is printed there, from made-up files to scores of new people that open in a spreadsheet; then a version of the model to give away, as the page says."""
 from __future__ import annotations
 
 import re
@@ -30,7 +30,7 @@ def test_the_readme_s_commands_go_from_files_to_scores(tmp_path: Path) -> None:
     commands = re.search(r"## Try it.*?```bash\n(.*?)```", README.read_text(), re.DOTALL)
     assert commands is not None
     lines = commands[1].splitlines()
-    assert [shlex.split(line)[1] for line in lines] == ["example", "import", "fit", "score"]
+    assert [shlex.split(line)[1] for line in lines] == ["example", "import", "fit", "import", "score"]
     said = [_run(line, tmp_path) for line in lines]
     result = tmp_path / "demo" / "result"
     assert (result / SUMMARY).read_text() in said[2]
@@ -38,6 +38,7 @@ def test_the_readme_s_commands_go_from_files_to_scores(tmp_path: Path) -> None:
     accuracy = read_table(result / ACCURACY)
     assert tuple(accuracy) == ACCURACY_COLUMNS and accuracy["from"] == ["score", "covariates", "both"]
     assert 0.6 * GENETIC < float(accuracy["value"][0]) < 1.1 * GENETIC  # what is there to be found, but for chance
+    _run("sv-pgs score demo/result demo/store demo/people.tsv demo/scores.tsv", tmp_path)
     held_out, everybody = read_table(result / SCORES), read_table(tmp_path / "demo" / "scores.tsv")
     assert tuple(held_out) == tuple(everybody) == SCORE_COLUMNS and len(everybody["id"]) == PEOPLE
     of_all = dict(zip(everybody["id"], zip(map(float, everybody["score"]), everybody["used_as"])))
@@ -49,15 +50,12 @@ def test_the_readme_s_commands_go_from_files_to_scores(tmp_path: Path) -> None:
     assert first != pytest.approx(final, rel=1e-4, abs=1e-4) and np.corrcoef(first, final)[0, 1] > 0.8
     assert {"all", "deletion", "snv"} <= set(read_table(result / TYPES)["type"])
 
-    # New people, as in "Your own files".
-    _run("sv-pgs import demo/new_genotypes.vcf.gz demo/new_store", tmp_path)
-    _run("sv-pgs score demo/result demo/new_store demo/new_people.tsv demo/new_scores.tsv", tmp_path)
     new = read_table(tmp_path / "demo" / "new_scores.tsv")
     assert len(new["id"]) == NEW_PEOPLE and set(new["used_as"]) == {"new"} and all(new["prediction"])
 
     # So many carriers that some of the made-up variants, all common ones, stay behind.
     said = _run("sv-pgs share demo/result demo/store demo/people.tsv demo/shared --carriers 400", tmp_path)
-    assert (tmp_path / "demo" / "shared" / SUMMARY).read_text() in said and "with all variants" in said
+    assert (tmp_path / "demo" / "shared" / SUMMARY).read_text() in said and " with them\n" in said
     _run("sv-pgs score demo/shared demo/new_store demo/new_people.tsv demo/by_shared.tsv", tmp_path)
     less = read_table(tmp_path / "demo" / "by_shared.tsv")
     assert less["id"] == new["id"] and less["score"] != new["score"]

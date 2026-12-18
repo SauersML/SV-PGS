@@ -13,7 +13,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.finished import RECORD
 from sv_pgs.fit_journal import Journal
 from sv_pgs.store_block_source import STATISTICS, load_statistics, save_statistics
-from tests.stores import trait_request, trait_store, training_statistics
+from tests.stores import genotypes_written, trait_request, trait_store, training_statistics
 
 
 def test_stage_0_s_statistics_come_back_as_they_were_saved_and_nothing_is_pickled(tmp_path: Path) -> None:
@@ -68,6 +68,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
         points = original_call(self, hyperparameters)
         calls.append(len(calls))
         if len(calls) == 8:
+            genotypes_written()
             raise RuntimeError("preempted mid-EB")
         return points
 
@@ -75,7 +76,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     with monkeypatch.context() as patched, pytest.raises(RuntimeError, match="preempted mid-EB"):
         patched.setattr(Journal, "_is_time", lambda _journal: True)  # it is stopped after seconds, and a save comes every few minutes
         fit(tmp_path / "first", "work")
-    assert there(tmp_path / "first")[:2] == ["model0/stage0", "model0/stage0-0"]  # the group's and the trait's own
+    assert there(tmp_path / "first")[:4] == ["model0/genotypes", "model0/size_of_genotypes", "model0/stage0", "model0/stage0-0"]  # the group's three and the trait's own
     assert any(unit.startswith("model0/underway/0/course") for unit in there(tmp_path / "first"))
     remote = DirectoryRemote(tmp_path / "mirror")
     push(tmp_path / "first", remote)
@@ -90,7 +91,7 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     np.testing.assert_array_equal(resumed.scoring[0].coefficients, reference.scoring[0].coefficients)
     np.testing.assert_array_equal(resumed.noise_variance, reference.noise_variance)
     assert resumed.refusals == reference.refusals
-    # Its model is kept, and the group's Stage 0 is gone.
+    # Its model is kept, and the group's genotypes and Stage 0 are gone.
     assert there(tmp_path / "second") == ["models/0"]
 
     monkeypatch.setattr(stage2_wiring, "_fit_group", lambda *args: pytest.fail("fitted a finished model again"))

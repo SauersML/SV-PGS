@@ -30,8 +30,9 @@ ACCURACY = ("docs/what_drives_accuracy.md", "docs/when_svs_help.md")
 
 class Fault(NamedTuple):
     first: str
-    """The commit that brought it."""
+    """The commit that brought it, or several with a space between them if it came on more than one way."""
     repaired: str
+    """Empty while it isn't repaired."""
     what: str
     told_by: str
     """What a result's page says if the fault can have reached it."""
@@ -41,9 +42,12 @@ FAULTS = (
     Fault("8e8ae72e", "b08edabc", "the learned law of a measured trait ran away, so its r2, intervals and laws don't count", "measured|quantitative"),
     Fault("5ab2e913", "7bc9897f", "a measured trait's learned law had too much variance where covariates explain a record", "measured|quantitative"),
     Fault("5ab2e913", "20647f7d", "a law learned outside the package took its scale from everybody, not from the people of the fit", "learn_law|learn_on_genotypes|law_by_size"),
-    Fault("e2464d1d", "190c860a", "the yes/no sampler went on past the end of an effect's likelihood", r"averages[./]yes_no|yes/no.*sampl|sampl.*yes/no"),
+    Fault("e2464d1d", "", "the benchmarks' own yes/no chain shifts linked records wrongly, not repaired yet, so what was learned with it doesn't count", r"averages[./]yes_no|yes/no.*sampl|sampl.*yes/no"),
     Fault("d5dec3e5", "86eab340", "the penalty weights were judged by another evidence, so compare these fits only with each other", "penalty weight|evidence"),
     Fault("2c1194be", "9657e357", "structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357", r"(?:correctness|rare_disease|harmless)\.py|one of \[`correctness`\]"),
+    Fault("8397cc59", "", "a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count", "yes/no|disease|with .{0,20}cases"),
+    Fault("42cd095f 8974abaf", "967ab1c5", "fits on processors took the tables of the wrong pieces, so their numbers don't count", r"\bfits?\b"),
+    Fault("bff366a7", "92fcca73", "fits with more than about 16,000 records began from a wrong guess of the genetic variance", r"\b(?:1[6-9]|[2-9]\d|\d{3}),\d{3} records|million"),
 )
 SAMPLED = "d0c49a9b"
 """From this commit on, 17 December 2026, a measured trait's effects are sampled. A fit from before it says nothing about how the package does now."""
@@ -87,7 +91,7 @@ class History:
             for parent in parents:
                 self.children[parent].append(commit)
         self.files = set(git("ls-files").splitlines())
-        self.faults = [(fault, self.since(fault.first) - self.since(fault.repaired)) for fault in FAULTS]
+        self.faults = [(fault, set().union(*map(self.since, fault.first.split())) - (self.since(fault.repaired) if fault.repaired else set())) for fault in FAULTS]
         self.sampled = self.since(SAMPLED)
 
     def full(self, commit: str) -> str | None:
@@ -180,6 +184,13 @@ def without_departed(page: str, answered: str) -> str:
     return re.sub(rf"`(?:{'|'.join(names)})` at [0-9a-f]{{8,40}}\b", "", page) if names else page
 
 
+def of_rows_elsewhere(name: str, page: str) -> set[str]:
+    """The versions a page names if rows that its numbers come from have left the folder and stand at an older commit. That commit, and those in tags, say where something stands."""
+    if not re.search(rf"git show [0-9a-f]{{8,40}}:benchmarks/results/{name}/\w+\.tsv", page):
+        return set()
+    return {word[:8] for word in COMMIT.findall(re.sub(r"git show [0-9a-f]{8,40}:|experiment/[\w/]+", "", page))}
+
+
 def read_result(folder: Path, history: History) -> Result:
     page = VERSION.sub("", (folder / "README.md").read_text(encoding="utf-8"))
     page = without_departed(page, (REPOSITORY / "benchmarks" / "ANSWERED.md").read_text(encoding="utf-8"))
@@ -187,7 +198,7 @@ def read_result(folder: Path, history: History) -> Result:
     recipe = tomllib.loads((folder / "run.toml").read_text(encoding="utf-8")) if (folder / "run.toml").exists() else {}
     scripts, problems = scripts_of(folder.name, page, recipe.get("step", ()), history)
     fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if re.fullmatch("[0-9a-f]{8,40}", word)}
-    known = {commit: history.full(commit) for commit in fitted or {word[:8] for word in COMMIT.findall(page)}}
+    known = {commit: history.full(commit) for commit in (fitted | of_rows_elsewhere(folder.name, page) if fitted else {word[:8] for word in COMMIT.findall(page)})}
     age = {commit: number for number, commit in enumerate(history.day)}
     commits = sorted(known, key=lambda commit: (age.get(known[commit] or "", len(age)), commit))
     if not commits:

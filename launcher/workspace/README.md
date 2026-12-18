@@ -56,8 +56,44 @@ with the other settings of a fit job. It installs no GPU packages and asks for n
 GPUs' price. `fit_memory_gb` still needs a `card`, which such a fit doesn't use, though a change of it makes the fit again. Both of a run's
 arms belong on the same type of machine.
 
-A fit's genotypes lie on the run disk, up to a quarter of a byte for each person and record, and are read from there at every pass. What of
-them fits into the memory that is left stays there by itself. A fit whose disk has no room for them stops before it begins.
+A fit holds its genotypes in memory, up to a quarter of a byte for each person and record, and writes them to the run disk once, beside its
+work. A fit that is taken up again reads them from there and not the store. One whose disk has no room for them goes on without that copy.
+
+## On Spot machines
+
+A Spot machine costs about a quarter of the normal price on C3D, and Google may take it away at any moment. A run loses little by that.
+
+**What to type.** The command of a fit, with `PROVISIONING_MODEL=SPOT` and the most that you want to pay, and then the follower:
+
+    MACHINE_TYPE=c3d-highmem-60 GPU_TYPE= RUN_DISK_TYPE=pd-balanced RUN_DISK_GB=2000 PROVISIONING_MODEL=SPOT SPEND_CAP_USD=40 python3 launcher/workspace/submit.py fit
+    launcher/workspace/follow.sh start FILE
+
+`submit.py` names `FILE` at its end. Without the follower Batch replaces a lost machine once (`MAX_RETRIES`), and after that the same `submit.py` command goes on
+where the run was. A round's own follower does the same for all of its jobs.
+
+**What happens when a machine goes.** The next one starts with an empty disk and fetches what it needs from the run's mirror: the finished steps, the finished
+models, and the last save of each model that was being fitted. A fit saves every five minutes, and what is saved is sent within about a minute. So a lost machine costs
+the work since its last save, ten minutes at most by calculation, and the time until the next one is at work. That time isn't measured at full size yet. A machine that is told
+in time uses its last 25 seconds to save and send once more, but nothing depends on that.
+
+The result stays the same. In a test with 2,000 made-up people and one measured trait, `sv-pgs import`, `fit` and `score` were killed ten times in all and went on, also with another number of
+processors: every result file was the same byte for byte, except `summary.txt`, which also differs between two undisturbed runs.
+
+**How many lost machines a fit of 10 hours stands.** As many as the money allows, as long as each job saves something new. Only `max_resubmissions` jobs in a row that save nothing end it.
+Calculated from the list prices in `spend.py`, with a run disk of 2,000 GB:
+
+| | c3d-highmem-30 | c3d-highmem-60 |
+| --- | --- | --- |
+| 10 hours without a loss, Spot | $7.40 | $12.00 |
+| the same at the normal price | $21.10 | $39.50 |
+| each lost machine, if it costs 10 minutes | $.12 | $.20 |
+| each lost machine, if it costs 30 minutes | $.37 | $.60 |
+
+Twenty lost machines at 30 minutes each would turn 10 hours into 20, and $12 into $24 on c3d-highmem-60. That is still less than the normal price.
+
+**Keep the same `MACHINE_TYPE` until a fit of yes/no traits has finished.** On another type of processor such a fit stops at its start and says so. All C3D machines have
+[the same processor](https://docs.cloud.google.com/compute/docs/cpu-platforms), so a new C3D machine always fits. A fit of measured traits also continues on another processor. Going on from a machine with
+GPUs to one without, or back, isn't tested. A machine with less free memory than `fit_memory_gb` is refused before the fit begins.
 
 ## One disease first
 
@@ -99,7 +135,7 @@ and a check marked FAIL stops it before it does. `--offline` does not read the b
 
 | Key | Meaning | Default |
 | --- | --- | --- |
-| `spend_cap_usd` | the round's cost in dollars at which `--follow` stops submitting jobs | required |
+| `spend_cap_usd` | the most in dollars that all of the round's jobs can cost together | required |
 | `traits` | each trait's name, its code in the runs' names, and the run whose steps before the fit it takes; a trait may set a job shape of its own | required |
 | `arms` | `snv_indel` (without SVs), `with_sv` | both |
 | `canaries` | the arms, as `TRAIT:ARM`, that try the round's job shape first; every other arm then takes two GPUs | none |
@@ -155,14 +191,27 @@ download from the mirror or a push that failed, and not at all after the time ca
 out of memory among them, is never tried again. The mirror holds a fit's Stage 0, its finished models and what the models under way go on
 from (`sv_pgs/fit_journal.py`). A machine that is told it will be taken away uses its last seconds to save and send what it can.
 A single job, such as the store's, is looked after in the same way once `follow.sh start` has been given the file that `submit.py`
-names at its end. No further job starts once they have cost together what the first alone could have; the last one may still go over that.
+names at its end. It and the jobs that go on from it can cost together what the first alone could have (`SPEND_CAP_USD` sets another amount).
 
-**What it can cost at most.** `spend_cap_usd` is checked before each further job and counts every attempt so far. Jobs that already run
-then run on, so a round can end above it by what they still cost, each at most its hours times its attempts. The cap of the whole study is
-the hard one: `budget_guard.py` starts no job whose highest cost doesn't fit into what is left of it.
+**What it can cost at most.** A round never costs more than `spend_cap_usd` for its machines and their disks, at the list prices in
+`spend.py`. A job starts only if everything spent so far, the most that each running job can still cost, and the most this one can cost fit
+into it together. Every attempt counts, a lost machine's too. Where only fewer attempts fit, the job gets those. Where not even one does, it
+waits until a running job has ended and its real cost is known, and only `--follow` starts it then. If nothing runs any more and it still
+doesn't fit, `--follow` ends it and says how many dollars are missing: raise `spend_cap_usd` in `ROUND.json` and start `follow.sh` again. The plan
+says in one line whether the cap is enough for all jobs side by side. The cap of the whole study holds in the same way above all rounds
+(`budget_guard.py`).
 
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.
+
+**The number for all traits.** Each run's report has its own trait alone. Once the runs are finished, this puts them together:
+
+    all-of-us main-number gs://<ops bucket>/svpgs/<run> gs://<ops bucket>/svpgs/<run> ... --out FOLDER
+
+It starts no fit and writes nothing to the bucket. The tables in `FOLDER` are the ones that a single run of all these traits would
+have (`across_traits.tsv`, `trait_covariance.tsv`, `heterogeneity.tsv`). The first row's `relative_gain` is the main number, and its `own_gains` names the traits whose own gain is seen. A trait
+whose run isn't finished is named there and counted among those left out. Runs that don't belong together are refused with the
+reason. If the config's `left_out_people` is a path that this machine doesn't have, `--left-out-people` says where the list lies here.
 
 **The form before.** Up to commit `d12f664a6dd2` each arm had a run of its own, and `submit.sh` submitted the jobs. A run that has begun
 is finished with the commit it was begun with. The `samples` and `store` of such a run serve a new one as its base.

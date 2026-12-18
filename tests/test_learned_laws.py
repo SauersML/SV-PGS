@@ -44,7 +44,7 @@ def test_a_learned_law_is_summed_over_the_traits_own_records(monkeypatch):
     found = SimpleNamespace(laws=[{"numbers": numbers, "matrix": np.eye(6), "linear": numbers, "linear_error": np.eye(6)}], chains=SimpleNamespace(trait=SimpleNamespace(own=np.array([True, True, False]))))
     monkeypatch.setattr(drivers.law_learning, "learn", lambda *_given, **_options: found)
     with drivers.laws_at_records() as seen:
-        assert drivers.law_learning.learn(None, None, np.array([[0.0], [1.0], [7.0]]), np.log([1.0, 0.5, 9.0]), seed=1) is found
+        assert drivers.law_learning.learn(None, np.array([[0.0], [1.0], [7.0]]), np.log([1.0, 0.5, 9.0]), seed=1) is found
     law, = seen
     assert law["numbers"] == law["linear"] == [numbers.tolist()]
     first, second = 0.5 * 2 + 0.5 * 0.1, 2.5 * (0.75 * 2 + 0.25 * 0.1)

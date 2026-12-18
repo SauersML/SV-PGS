@@ -1,4 +1,4 @@
 machine	disk	memory	cache	instructions	what
 processors	1.9	51	320	80	16 processors of an EPYC 7702: a quarter of its 204 GB/s, 20 GB/s a processor from the shared cache, two instructions of 32 bytes at 2.5 GHz; the disk is a network disk as measured
-v100	1.9	900	900	880	NVIDIA V100, by its data sheet; 7.0e12 operations a second in double precision
-a100	1.9	1500	1500	2400	NVIDIA A100, by its data sheet; 9.7e12 multiply-adds a second in double precision, counted as four an instruction
+v100	1.9	900	900	880	NVIDIA V100, by its data sheet; 7.0e12 multiply-adds a second in single precision, counted as eight an instruction
+a100	1.9	1500	1500	1210	NVIDIA A100, by its data sheet; 9.7e12 multiply-adds a second in single precision, counted as eight an instruction

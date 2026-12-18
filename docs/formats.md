@@ -32,7 +32,11 @@ records without genotypes, in it. Such a store names its people as the files do.
 The annotation `quality` is special: it states how well the record is imputed, as the squared correlation r² of its dosage
 with the true genotype (Beagle's DR2, GLIMPSE2's INFO). Without it every record counts as measured exactly.
 
-## What each variant does: `sv-pgs annotate`
+## What each variant does
+
+A fit adds the columns `gene_change`, `coding_share`, `gene_tolerance`, `log_tss_distance`, `promoters` and `enhancers` below by itself where the store's files are of
+genome build GRCh38, from a table that comes with the package (`sv_pgs.known_genes`). They are in memory only, and one that the store has already stays. The store keeps no bases,
+so one replaced base of a coding sequence is a `coding base` there, whether or not it changes the protein.
 
 ```
 sv-pgs annotate store tables
@@ -48,7 +52,7 @@ those that it changes, an insertion by the two bases that it comes between, and 
 
 | | |
 |---|---|
-| `gene_change` | what happens to a gene, the last that applies: `outside exons`, `untranslated`, `synonymous`, `amino acids`, `part doubled`, `copy added`, `copy lost` |
+| `gene_change` | what happens to a gene, the last that applies: `outside exons`, `untranslated`, `synonymous`, `coding base`, `amino acids`, `part doubled`, `copy added`, `copy lost` |
 | `coding_share` | log(1 + the share of a gene's coding sequence that is removed, doubled, changed or no longer read, summed over genes) |
 | `gene_tolerance` | how well the gene tolerates losing a copy (gnomAD's LOEUF; low means badly): the least tolerant gene changed, or else the gene with the nearest start |
 | `log_tss_distance` | log(1 + bases to the nearest start of a protein-coding gene), 0 for an SV that contains one |
@@ -115,14 +119,19 @@ model scores that store and no other.
   Those of a measured trait, whose effects are sampled, held 80 to 89% in the same kind of data.
 - `genetic_low`, `genetic_high`: the ends of the score's 90% range, straight from the same 64 draws, so it can be lopsided. It is a range for the person's genetic value, as far as the store's
   variants carry it, and not for the trait, which varies much more. It holds the truth a little more often than the score plus or minus 1.64 standard deviations (measured traits: .5 to 1.1 points).
+  The 90% is an average over traits, not a promise for each. A trait with little to find in a small study gets less even where the law of its effects is known, because how much there is to find
+  is not: with 1,000 people, 600 records and a heritability of .05 the range then holds about 85%, with one of .5 about 90%.
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
 A model whose fit failed has no column, and nothing stands in for it: `failed` names it and `failed_reasons` says why. The other
 models are scored as usual. Where every fit failed, nothing is written.
 
-`converged` says, per model, whether its fit settled. A measured trait learns the law of its effects twice, from starts far from each other: it has settled where
-both give the same scores or the trait can't tell the two laws apart, and their numbers have stopped moving. The certificate's `law_apart` is the r2 lost between the two starts, with its standard error
+`converged` says, per model, whether its fit settled. A trait learns the law of its effects twice, from starts far from each other, and its score is the average. A measured trait has settled where
+that score no longer changes: the certificate's `law_change` is the r2 it lost between its last two passes over the genome and the two before, with its standard error `law_change_error`, and
+`law_alike` the correlation of the two scores. More than .01, by three errors, is not settled; another seed changes r2 by about as much. Nor has it settled where one start is stuck so far from the
+other that the average loses more than that. A yes/no trait has settled where both starts give the same scores
+or the trait can't tell the two laws apart, and neither still moves. The certificate's `law_apart` is the r2 lost between the two starts, with its standard error
 `law_apart_error`, `law_evidence` the nats by which the trait tells their laws apart, `law_chance` the r2 lost to chance in the chains, and `law_drift` how many standard errors the numbers still moved.
 Where it has not settled, the scores are those of the laws it had, with their variances.
 

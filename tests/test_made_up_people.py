@@ -1,11 +1,12 @@
 """What the package promises, on made-up people whose effects are known: the whole way, from the files of a cohort to the scores of people who weren't in it.
 
-One fit of six traits of the same 1,000 people, a quarter of them held out:
+One fit of seven traits of the same 1,000 people, a quarter of them held out:
 - three measured traits in which every variant acts a little. Under normal effects the best possible score is a formula (``_exact``), and the package, which has to
   learn the law of the effects, is compared with it
-- ``missing``, one more of these that a third of the people have no value of
+- ``missing``, one more of these that a third of the people have no value of, with a covariate that no other trait has. Nobody who has a value carries the variant ``RARE``
 - ``strong``, a measured trait that five unlinked deletions make
-- ``disease``, a yes/no trait that they make, which three people in ten have
+- ``luck``, a measured trait that no variant makes
+- ``disease``, a yes/no trait that the five deletions make too, which three people in ten have
 """
 from __future__ import annotations
 
@@ -25,6 +26,7 @@ from sv_pgs.code_arrays import code_sums
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, encode_dosage_milli, write_dosage_store
+from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.fit_model import write_model
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
@@ -32,8 +34,10 @@ from tests.stage0_support import mosaic_codes
 PEOPLE, LEARN = 1000, 750
 LINKED, DELETIONS = 240, 20
 ACTING = LINKED + np.array([2, 6, 9, 13, 17])
+RARE = LINKED + DELETIONS
 SMALL = ("height", "weight", "glucose", "missing")
-TRAITS = (*SMALL, "strong", "disease")
+MEASURED = (*SMALL, "strong", "luck")
+TRAITS = (*MEASURED, "disease")
 NINE_IN_TEN = 1.6449  # standard deviations of a normal law to each side
 
 # ``sv-pgs fit`` in a process that is killed as soon as its fits have been saved so many times; it saves whenever it may.
@@ -60,21 +64,21 @@ write_model(store, cohort, model, cpu_budget())
 
 @dataclass(frozen=True)
 class People:
-    """The files, what made the traits, and the fit of all six traits."""
+    """The files, what made the traits, and the fit of all of them."""
 
     folder: Path
     columns: np.ndarray  # everybody's variants, in standard deviations of those who are learned from
     effects: dict[str, np.ndarray]  # of a standard deviation
     values: dict[str, np.ndarray]
     learned: dict[str, np.ndarray]  # whom each trait is learned from
-    age: np.ndarray
+    covariates: np.ndarray  # everybody's age, and the clinic at which ``missing`` was measured
 
     def cohort(self, name: str, traits: tuple[str, ...]) -> Path:
         """The file that asks for these traits."""
         training = np.column_stack([self.learned[trait] for trait in traits])
         np.savez(
-            self.folder / name, research_ids=np.array([f"person{person}" for person in range(PEOPLE)]), store_columns=np.arange(PEOPLE), covariates=self.age[:, None],
-            covariate_names=np.array(["age"]), covariate_columns=np.ones((len(traits), 1), dtype=bool), training=training, model_names=np.array(traits),
+            self.folder / name, research_ids=np.array([f"person{person}" for person in range(PEOPLE)]), store_columns=np.arange(PEOPLE), covariates=self.covariates,
+            covariate_names=np.array(["age", "clinic"]), covariate_columns=np.array([[True, trait == "missing"] for trait in traits]), training=training, model_names=np.array(traits),
             targets=np.where(training, np.column_stack([self.values[trait] for trait in traits]), np.nan),
             trait_types=np.array([(TraitType.BINARY if trait == "disease" else TraitType.QUANTITATIVE).value for trait in traits]),
         )
@@ -91,7 +95,7 @@ class People:
     @cached_property
     def predicted(self) -> Prediction:
         """The people held out, as the model sees them."""
-        return predict(self.together, DosageStore.open(self.folder / "store"), np.arange(LEARN, PEOPLE), self.age[LEARN:, None], cpu_budget())
+        return predict(self.together, DosageStore.open(self.folder / "store"), np.arange(LEARN, PEOPLE), self.covariates[LEARN:], cpu_budget())
 
     def genetic(self, trait: str) -> np.ndarray:
         """The true genetic values of the people held out."""
@@ -108,7 +112,8 @@ class People:
 def people(tmp_path_factory: pytest.TempPathFactory) -> People:
     folder, generator = tmp_path_factory.mktemp("people"), np.random.default_rng(20)
     unlinked = encode_dosage_milli(1000 * generator.binomial(2, generator.uniform(0.1, 0.5, DELETIONS)[:, None], (DELETIONS, PEOPLE)))
-    codes = np.concatenate([mosaic_codes(generator, PEOPLE, LINKED, founders=40), unlinked])
+    rare = encode_dosage_milli(1000 * (np.arange(PEOPLE) % 100 == 50)[None])  # ten people, one copy each
+    codes = np.concatenate([mosaic_codes(generator, PEOPLE, LINKED, founders=40), unlinked, rare])
     records, deletion = codes.shape[0], np.arange(codes.shape[0]) >= LINKED
     length = np.where(deletion, generator.integers(50, 5000, records), 1)
     names, (codes_per_unit, value_origin), (sum_code, sum_code2) = [f"variant{record}".encode() for record in range(records)], allele_count_decode(records), code_sums(codes)
@@ -124,22 +129,24 @@ def people(tmp_path_factory: pytest.TempPathFactory) -> People:
     dosages = codes.T.astype(np.float64)
     spread = dosages[:LEARN].std(axis=0)
     columns = (dosages - dosages[:LEARN].mean(axis=0)) / np.where(spread > 0.0, spread, np.inf)
-    age, learned = generator.standard_normal(PEOPLE), np.arange(PEOPLE) < LEARN
+    age, clinic, learned = generator.standard_normal(PEOPLE), generator.random(PEOPLE) < 0.4, np.arange(PEOPLE) < LEARN
     effects = {trait: generator.standard_normal(records) for trait in SMALL}
-    effects["strong"] = np.zeros(records)
+    effects["strong"], effects["luck"] = np.zeros((2, records))
     effects["strong"][ACTING] = [0.4, -0.35, 0.3, -0.3, 0.25]
     # Half of a trait of many small effects is genetic.
-    effects = {trait: own if trait == "strong" else own * np.sqrt(0.5) / (columns @ own).std() for trait, own in effects.items()}
+    effects = {trait: own * np.sqrt(0.5) / (columns @ own).std() if trait in SMALL else own for trait, own in effects.items()}
     values = {trait: columns @ own + 0.3 * age + np.sqrt(0.5) * generator.standard_normal(PEOPLE) for trait, own in effects.items()}
+    values["missing"] += 0.5 * clinic
     effects["disease"], liability = effects["strong"], columns @ effects["strong"] + 0.3 * age + np.sqrt(0.5) * generator.standard_normal(PEOPLE)
     values["disease"] = (liability > np.quantile(liability, 0.7)).astype(np.float64)
-    return People(folder, columns, effects, values, {trait: learned & (generator.random(PEOPLE) > (trait == "missing") / 3) for trait in TRAITS}, age)
+    learned_from = {trait: learned for trait in TRAITS} | {"missing": learned & (generator.random(PEOPLE) > 1.0 / 3.0) & (columns[:, RARE] <= 0.0)}
+    return People(folder, columns, effects, values, learned_from, np.column_stack([age, clinic]))
 
 
 def _exact(people: People, trait: str) -> np.ndarray:
     """Each variant's exact posterior mean effect for one who knows that all effects are normal, how large they are and how much is noise."""
     learned, variance = people.learned[trait], np.mean(np.square(people.effects[trait]))
-    covariates = np.linalg.qr(np.column_stack([np.ones(PEOPLE), people.age])[learned])[0]
+    covariates = np.linalg.qr(np.column_stack([np.ones(PEOPLE), people.covariates[:, : 1 + (trait == "missing")]])[learned])[0]
     columns = people.columns[learned] - covariates @ (covariates.T @ people.columns[learned])
     return columns.T @ np.linalg.solve(columns @ columns.T + 0.5 / variance * np.eye(columns.shape[0]), people.values[trait][learned])
 
@@ -179,6 +186,26 @@ def test_the_deletions_that_make_a_trait_are_found_with_their_effects(people: Pe
     assert np.sum(np.square(means[silent])) < 0.02 * np.sum(np.square(true))
 
 
+def test_a_trait_that_no_variant_makes_gets_next_to_no_score(people: People) -> None:
+    score = people.predicted.genetic.means[:, TRAITS.index("luck")]
+    assert np.mean(np.square(score)) < 0.02 * np.var(people.values["luck"][LEARN:])
+
+
+@pytest.mark.parametrize("trait", ["height", "missing"])
+def test_the_covariates_of_every_draw_are_what_its_effects_leave_to_them(people: People, trait: str) -> None:
+    """The model's mean and each of its draws: least squares of the trait less the genetic values on a constant and the trait's own covariates."""
+    scoring, learned = people.together.scoring[TRAITS.index(trait)], people.learned[trait]
+    codes = DosageStore.open(people.folder / "store").read_codes(0, people.columns.shape[1])[scoring.store_rows][:, learned].astype(np.float64) - SIGNED_CODE_OFFSET
+    columns = (codes - scoring.signed_means[:, None]) / scoring.signed_scales[:, None]
+    effects = np.column_stack([scoring.coefficients, scoring.posterior_draws.tile(0, scoring.store_rows.size)])
+    own = 1 + (trait == "missing")
+    covariates = np.column_stack([np.ones(PEOPLE), people.covariates[:, :own]])[learned]
+    expected = np.linalg.lstsq(covariates, people.values[trait][learned, None] - columns.T @ effects, rcond=None)[0]
+    found = np.column_stack([scoring.alpha, scoring.covariate_draws])
+    np.testing.assert_allclose(found[: 1 + own], expected, rtol=1e-6, atol=1e-8)
+    assert not found[1 + own :].any()
+
+
 def test_a_diseases_chances_are_as_high_as_its_cases_are_many_and_tell_people_apart(people: People) -> None:
     chance, cases = people.predicted.predictive_mean[:, TRAITS.index("disease")], people.values["disease"][LEARN:]
     assert abs(chance.mean() - cases.mean()) < 3.0 * np.sqrt(np.mean(chance * (1.0 - chance)) / cases.size)
@@ -189,7 +216,7 @@ def test_a_diseases_chances_are_as_high_as_its_cases_are_many_and_tell_people_ap
 
 
 def test_nine_people_in_ten_lie_inside_the_ranges_they_are_given(people: People) -> None:
-    measured = [TRAITS.index(trait) for trait in (*SMALL, "strong")]
+    measured = [TRAITS.index(trait) for trait in MEASURED]
     genetic = np.column_stack([people.genetic(TRAITS[trait]) for trait in measured])
     values = np.column_stack([people.values[TRAITS[trait]][LEARN:] for trait in measured])
     predicted = people.predicted
@@ -201,16 +228,16 @@ def test_nine_people_in_ten_lie_inside_the_ranges_they_are_given(people: People)
     assert 0.86 < of_values.mean() < 0.94, of_values.mean(axis=0)
 
 
-def test_a_trait_beside_others_and_one_whose_fit_is_killed_twice_are_to_the_last_bit_the_trait_alone(people: People) -> None:
-    """``missing`` and the disease by themselves: beside the other four, in a process of their own that ends in the middle, and undisturbed."""
-    pair = ("missing", "disease")
-    alone = people.fitted("alone", pair)
+def test_a_trait_beside_others_is_to_the_last_bit_the_one_whose_own_fit_is_killed_twice_and_goes_on(people: People) -> None:
+    """``missing`` and the disease by themselves, in processes that end in the middle, against the undisturbed fit of all traits. Were they apart, the pair's undisturbed fit would tell whether the
+    traits beside them or the stops did it."""
+    pair, folder, again = ("disease", "missing"), people.folder, people.folder / "killed"
+    cohort = people.cohort("pair.npz", pair)
+    for saves in (10, 40):
+        ended = subprocess.run([sys.executable, "-c", _KILLED, folder / "store", cohort, again, str(saves)], cwd=Path(__file__).parents[1], capture_output=True, text=True)
+        assert ended.returncode == -signal.SIGKILL and not again.exists(), ended.stderr[-2000:]
+    assert write_model(folder / "store", cohort, again, cpu_budget()) == {}
+    alone = load_model(again)
+    assert [RARE in alone.scoring[place].store_rows for place in range(2)] == [True, False]
     for trait in pair:
         _same_to_the_last_bit(people.together, alone, trait)
-    folder, again = people.folder, people.folder / "killed"
-    for saves in (10, 40):
-        ended = subprocess.run([sys.executable, "-c", _KILLED, folder / "store", folder / "alone.npz", again, str(saves)], cwd=Path(__file__).parents[1], capture_output=True, text=True)
-        assert ended.returncode == -signal.SIGKILL and not again.exists(), ended.stderr[-2000:]
-    assert write_model(folder / "store", folder / "alone.npz", again, cpu_budget()) == {}
-    for trait in pair:
-        _same_to_the_last_bit(load_model(again), alone, trait)

@@ -1,5 +1,9 @@
 # Where does benefit from structural variants get lost between the raw calls and the score?
 
+<!-- version -->
+*Made with 1ff43f65 (2026-12-17), the newest of 8 versions here.*
+<!-- /version -->
+
 **Answer.** With 100,000 people two places are worth most among those with a gain, and which one depends on the trait. Where structural variants (SVs) hold a tenth of the genetic variance, 0.1 in r2 is all they can bring. A
 measured trait gains most, up to .008, if rare variants that hit the same gene share an effect; at 20% cases that is .005. A trait with fewer cases gains most if related traits are learned together: .003 at 20 and 5% cases and
 .004 at 1%, if they share a quarter of their effects, and under half of that if they share a tenth. Main has a first step of it. SVs that were called in only some of the people cost a measured trait .004. A law of the effects that is
@@ -86,8 +90,9 @@ These are larger, because the traits had less to learn from. All but the last we
 
 It isn't on this scale, because nothing in r2 is lost when a report is wrong.
 
-- **Too little for SVs.** In 20 made-up measured traits with 10,000 people the report gave SVs .69 (.15) of their true genetic variance; with the true law it was .91 (.10). Deletions had .67, insertions .74 and duplications .88. That was at b08edabc,
-  before the learning step of 591f4350, and 14 of 22 fits hadn't settled.
+- **Too little for SVs where a trait says little.** In 37 made-up measured traits with 10,000 people the report gave SVs .83 (.05) of their true genetic variance, and deletions .74 (.08); under the true law it was .97 (.07) and .88 (.10). What
+  they lack goes to small variants, mostly in weak traits. With 100,000 people no loss is seen in nine traits: 1.05 (.06), and 1.00 (.07) for deletions, under the true law 1.00 (.05) and .95 (.08). A loss of a tenth could still hide there
+  ([`ranges_by_type`](../ranges_by_type)).
 - **Too sure.** Before measured traits were sampled, the 90% intervals held the deletions' share of the genetic variance in 34% of 59 traits ([`variant_effects`](../variant_effects)). The report gives no intervals until they hold.
 
 ## What no treatment brings back

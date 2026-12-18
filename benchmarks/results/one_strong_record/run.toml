@@ -1,0 +1,7 @@
+# Nobody has run these steps again yet.
+data = "made up"
+cores = 4
+memory_gb = 8
+
+[[step]]
+run = "python -m benchmarks.one_strong_record $OUT/fits.tsv --method now --workers 4"

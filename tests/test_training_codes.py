@@ -2,7 +2,10 @@
 its own, on the host and on a device."""
 from __future__ import annotations
 
+import threading
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import numpy as np
 import pytest
@@ -10,10 +13,11 @@ import pytest
 from sv_pgs import shared_codes
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.shared_codes import TrainingCodes
+from sv_pgs.finished import Unit
+from sv_pgs.shared_codes import GROUP, Held, TrainingCodes
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cuda_budget
-from tests.stores import TRAINING, trait_request, trait_store, training_statistics, write_store
+from tests.stores import TRAINING, genotypes_written, trait_request, trait_store, training_statistics, write_store
 from tests.test_dosage_store import _two_half_dosage
 from tests.test_store_block_source import BLOCK_ROWS, WORKSPACE_BYTES, _bits, _budget
 
@@ -37,14 +41,17 @@ def _source(codes: TrainingCodes, device_kind: str) -> StoreGenotypeBlockSource:
 
 @pytest.mark.parametrize("run", [3, 64])
 def test_the_codes_are_the_store_s_and_each_is_read_once(store: DosageStore, monkeypatch: pytest.MonkeyPatch, run: int) -> None:
-    """For gapped records and people, in one piece and in several."""
+    """For gapped records and people, in one piece and in several. Each piece is on its way before the one ahead of it is packed."""
     monkeypatch.setattr(shared_codes, "DEFAULT_INNER_CHUNK_ROWS", run)
     candidates, people = np.flatnonzero(np.arange(store.n_variants) % 7 != 3), np.arange(1, store.n_samples, 3)
     asked: list[np.ndarray] = []
-    read = shared_codes.StoreRowReader.read
-    monkeypatch.setattr(shared_codes.StoreRowReader, "read", lambda reader, rows, out: asked.append(rows) or read(reader, rows, out))
+    packed: list[int] = []
+    begin, put = shared_codes.StoreRowReader.start, TrainingCodes.put
+    monkeypatch.setattr(shared_codes.StoreRowReader, "start", lambda reader, rows, out: asked.append(rows) or begin(reader, rows, out))
+    monkeypatch.setattr(TrainingCodes, "put", lambda codes, start, tile, columns: packed.append(sum(map(len, asked)) - start - len(tile)) or put(codes, start, tile, columns))
     codes = TrainingCodes(store, candidates, people)
     np.testing.assert_array_equal(np.concatenate(asked), candidates)
+    assert packed == [len(following) for following in asked[1:]]
     expected = store.read_codes(0, store.n_variants)[candidates][:, people].astype(np.int64) - 127
     np.testing.assert_array_equal(codes.signed(np.arange(candidates.size)), expected)
     np.testing.assert_array_equal(codes.positions(candidates[[2, 5, 6]]), [2, 5, 6])
@@ -60,8 +67,64 @@ def test_ambiguous_or_invalid_people_and_records_are_refused(store: DosageStore,
             TrainingCodes(store, np.asarray(candidates, dtype=np.int64), np.asarray(people, dtype=np.int64))
 
 
+def test_the_genotypes_come_back_from_the_copy_beside_the_fit(store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows, people, unit = np.flatnonzero(np.arange(store.n_variants) % 5 != 2), np.arange(1, store.n_samples, 2), Unit(tmp_path / "genotypes", {"of": "these"})
+    codes = TrainingCodes(store, rows, people, unit)
+    genotypes_written()
+    monkeypatch.setattr(DosageStore, "read_codes", lambda *_arguments, **_keywords: pytest.fail("read the store again"))
+    found = shared_codes.held_bytes(store, rows, people, unit)
+    assert 0 < sum(found) - sum(codes.held) < 4096  # the heads of the files
+    again = TrainingCodes(store, rows, people, unit)
+    assert again.held == codes.held
+    for mine, theirs in zip((*again.arrays, again.sums, again.squares, again.fractions), (*codes.arrays, codes.sums, codes.squares, codes.fractions), strict=True):
+        np.testing.assert_array_equal(mine, theirs)
+
+
+def test_the_size_is_judged_once(store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also for a fit that was stopped before its genotypes were written. For other people it is judged anew."""
+    rows, people, unit = np.arange(1, store.n_variants), np.arange(1, store.n_samples, 2), Unit(tmp_path / "genotypes", {"of": "these"})
+    judged = shared_codes.held_bytes(store, rows, people, unit)
+    assert judged == shared_codes.held_bytes(store, rows, people) and [path.name for path in tmp_path.iterdir()] == ["store"]  # who only asks writes nothing
+    assert shared_codes.held_bytes(store, rows, people, unit, keep=True) == judged and unit.record() is None
+    monkeypatch.setattr(DosageStore, "read_codes", lambda *_arguments, **_keywords: pytest.fail("read the store again"))
+    assert shared_codes.held_bytes(store, rows, people, unit) == judged
+    with pytest.raises(pytest.fail.Exception):
+        shared_codes.held_bytes(store, rows, people, Unit(unit.place, {"of": "others"}))
+
+
+def test_a_judged_size_is_hardly_ever_too_low_and_never_much_too_high(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where groups of records differ as they do between regions of a genome. Where all are alike, or are looked at, it is the size itself."""
+    rng, columns = np.random.default_rng(5), np.arange(10)
+    monkeypatch.setattr(shared_codes, "SharedCodes", lambda _records, _people: SimpleNamespace())
+
+    def judged(sizes: np.ndarray) -> float:
+        """Over the truth. ``sizes``: the bytes of a record's codes in each group."""
+        monkeypatch.setattr(shared_codes, "_fill", lambda codes, _store, records, _columns: setattr(codes, "held", Held(int(sizes[records // GROUP].sum()), 3 * records.size)))
+        records = np.arange(sizes.size * GROUP)
+        found = shared_codes.held_bytes(cast(DosageStore, None), records, columns)
+        assert found.places == 3 * records.size + records.nbytes + columns.nbytes
+        return found.codes / (GROUP * sizes.sum())
+
+    assert judged(np.full(2_000, 5_000)) == 1.0 == judged(rng.integers(2_000, 9_000, 60))
+    over = np.array([judged(rng.gamma(20.0, 250.0, 2_000).astype(np.int64)) for _genome in range(300)])
+    # One in a hundred is expected; seven or more of 300 would come up in 3 of 100 such tests.
+    assert np.count_nonzero(over < 1.0) < 7 and over.max() < 1.25 and 1.03 < over.mean() < 1.12
+
+
+def test_a_fit_goes_on_without_a_copy(store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where the disk has no room for it, and where the fit ends before it is written. Nothing of it stays."""
+    unit, stopped = Unit(tmp_path / "genotypes", {"of": "these"}), threading.Event()
+    stopped.set()
+    shared_codes._keep(unit, {"codes": np.zeros(3, np.uint8)}, stopped)
+    monkeypatch.setattr(shared_codes, "free_bytes", lambda _folder: 5)
+    codes = TrainingCodes(store, np.arange(4), np.arange(store.n_samples), unit)
+    genotypes_written()
+    assert unit.record() is None and not list(tmp_path.glob("*genotypes*"))
+    np.testing.assert_array_equal(codes.signed(np.arange(4)).astype(np.int64) + 127, store.read_codes(0, 4))
+
+
 def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Also one taken up again after Stage 0, which is the fit it would have been."""
+    """And one taken up again after Stage 0 doesn't read it at all. It is the fit it would have been, and leaves no genotypes behind."""
     from sv_pgs import dosage_store, fit_model, stage2_wiring
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
@@ -93,11 +156,18 @@ def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, mo
         return fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / f"{name} work", seed=5, restart_dir=tmp_path / name))
 
     whole = fit("whole")
-    monkeypatch.setattr(stage2_wiring, "fit_from_samples", lambda *arguments, **keywords: (_ for _ in ()).throw(InterruptedError))
+
+    def interrupted(*_arguments, **_keywords):
+        genotypes_written()
+        raise InterruptedError
+
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", interrupted)
     with pytest.raises(InterruptedError):
         fit("stopped")
     monkeypatch.setattr(stage2_wiring, "fit_from_samples", engine)
+    there = len(reads)
     again = fit("stopped")
+    assert len(reads) == there and [path.name for path in (tmp_path / "stopped").iterdir()] == ["models"]  # the finished ones, for a later run
     assert reads.count("before") >= 3 and "fit" not in reads
     np.testing.assert_array_equal(again.scoring[0].coefficients, whole.scoring[0].coefficients)
     np.testing.assert_array_equal(again.scoring[0].alpha, whole.scoring[0].alpha)
