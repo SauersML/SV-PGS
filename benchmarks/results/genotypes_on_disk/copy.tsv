@@ -1,0 +1,49 @@
+copied_by	way	time	seconds
+one thread	before	1	11.23
+one thread	before	2	9.57
+one thread	before	3	9.42
+one thread	before	4	11.94
+one thread	before	5	10.39
+one thread	before	6	10.07
+one thread	before	7	9.97
+one thread	before	8	9.69
+one thread	longer pieces	1	7.67
+one thread	longer pieces	2	7.73
+one thread	longer pieces	3	8.66
+one thread	longer pieces	4	8.76
+one thread	longer pieces	5	8.19
+one thread	longer pieces	6	7.78
+one thread	longer pieces	7	6.99
+one thread	longer pieces	8	6.65
+one thread	longer pieces, and a copy	1	9.00
+one thread	longer pieces, and a copy	2	9.92
+one thread	longer pieces, and a copy	3	9.22
+one thread	longer pieces, and a copy	4	9.70
+one thread	longer pieces, and a copy	5	8.74
+one thread	longer pieces, and a copy	6	9.30
+one thread	longer pieces, and a copy	7	7.58
+one thread	longer pieces, and a copy	8	7.52
+several threads	before	1	10.36
+several threads	before	2	10.23
+several threads	before	3	10.05
+several threads	before	4	10.63
+several threads	before	5	10.38
+several threads	before	6	9.41
+several threads	before	7	9.26
+several threads	before	8	9.61
+several threads	longer pieces	1	7.84
+several threads	longer pieces	2	7.35
+several threads	longer pieces	3	7.38
+several threads	longer pieces	4	7.48
+several threads	longer pieces	5	6.64
+several threads	longer pieces	6	6.71
+several threads	longer pieces	7	6.64
+several threads	longer pieces	8	6.89
+several threads	longer pieces, and a copy	1	7.89
+several threads	longer pieces, and a copy	2	7.71
+several threads	longer pieces, and a copy	3	7.84
+several threads	longer pieces, and a copy	4	7.83
+several threads	longer pieces, and a copy	5	7.11
+several threads	longer pieces, and a copy	6	6.85
+several threads	longer pieces, and a copy	7	7.07
+several threads	longer pieces, and a copy	8	7.13
