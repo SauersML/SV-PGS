@@ -12,9 +12,9 @@ from sv_pgs.artifact import load_model, save_model
 from sv_pgs.config import InputError
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_files import SITES_FILE
-from sv_pgs.results import ACCURACY, FIRST_MODEL, MODEL, PEOPLE, SUMMARY, score_people
+from sv_pgs.results import ACCURACY, COLUMNS, FIRST_MODEL, MODEL, PEOPLE, SUMMARY, score_people
 from sv_pgs.share import carriers_of, share_model
-from sv_pgs.tables import read_table
+from sv_pgs.tables import Reading, read_table
 from tests.budgets import cpu_budget
 from tests.test_other_records import PEOPLE as COUNT
 from tests.test_other_records import Record, _fitted
@@ -40,6 +40,7 @@ def _result(tmp_path: Path) -> tuple[list[Record], Path, Path, Path]:
     save_model(result / FIRST_MODEL, model)
     shutil.copyfile(store / SITES_FILE, result / SITES_FILE)
     (result / SUMMARY).write_text("finished\n")
+    Reading({}, frozenset()).write(result / COLUMNS, dict(zip(model.model_names, model.trait_types)), model.covariate_names)
     rng, traits = np.random.default_rng(7), "\t".join(model.model_names)
     used = ["training" if person < TRAINED else "held out first" for person in range(COUNT)]
     (result / PEOPLE).write_text(f"id\t{traits}\n" + "".join(f"P{person}\t{role}\t{role}\n" for person, role in enumerate(used)))

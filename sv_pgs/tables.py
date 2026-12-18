@@ -77,6 +77,41 @@ def _numbers(values: Sequence[str]) -> F64Array | None:
         return None
 
 
+READING_COLUMNS = ("column", "used_as", "value", "read_as")
+
+
+@dataclass(frozen=True)
+class Reading:
+    """How a fit read its table of people. Another table is read alike: a word that the fit doesn't know would else count as the group that the others are compared with, and a trait that is 1 for
+    everybody could be yes or no."""
+
+    groups: dict[str, list[str]]
+    """The words of each covariate that is a group, first the one that the others are compared with."""
+    one_is_no: frozenset[str]
+    """The yes/no traits that are 1 for no and 2 for yes, PLINK's way."""
+
+    def write(self, path: Path, traits: Mapping[str, TraitType], covariates: Sequence[str]) -> None:
+        """A table with a line for each value of a yes/no trait or a group, and one for a column of numbers."""
+        rows: list[tuple[str, str, str, str]] = []
+        for trait, kind in traits.items():
+            no, yes = ("1", "2") if trait in self.one_is_no else ("0", "1")
+            rows += [(trait, "trait", no, "no"), (trait, "trait", yes, "yes")] if kind == TraitType.BINARY else [(trait, "trait", "NA", "number")]
+        for name in covariates:
+            words = self.groups.get(name)
+            rows += [(name, "covariate", word, "group" if place else "group that the others are compared with") for place, word in enumerate(words)] if words else [(name, "covariate", "NA", "number")]
+        write_table(path, READING_COLUMNS, rows)
+
+    @classmethod
+    def read(cls, path: Path) -> Reading:
+        table, groups, one_is_no = read_table(path), dict[str, list[str]](), set[str]()
+        for column, used_as, value, read_as in zip(*(table[name] for name in READING_COLUMNS)):
+            if used_as == "covariate" and value:
+                groups.setdefault(column, []).append(value)
+            elif (value, read_as) == ("1", "no"):
+                one_is_no.add(column)
+        return cls(groups, frozenset(one_is_no))
+
+
 @dataclass(frozen=True)
 class People:
     """The people of a table whose genotypes are there too."""
@@ -115,11 +150,18 @@ class People:
         """A column as numbers, NaN where one is missing; None where one is no number. PLINK writes -9 where a value is missing: where nobody else is below 0, that isn't taken for a value."""
         values = self.column(name)
         numbers = _numbers(values)
+        if numbers is not None and (infinite := np.count_nonzero(np.isinf(numbers))):
+            raise InputError(f"{self.path}: {name} is infinite for {infinite:,} people. Write NA where a value isn't known")
         if numbers is not None and "-9" in values and not (numbers[numbers != -9.0] < 0.0).any():
             raise InputError(
                 f"{self.path}: {name} is -9 for {values.count('-9'):,} people and never below 0 for anybody else. That is how PLINK writes a missing value. Write NA instead, or -9.0 if it was measured"
             )
         return numbers
+
+    def one_is_no(self, name: str) -> bool:
+        """Whether a trait is written PLINK's way, 1 for no and 2 for yes."""
+        numbers = _numbers(self.column(name))
+        return numbers is not None and set(numbers[np.isfinite(numbers)].tolist()) == {1.0, 2.0}
 
     def trait(self, name: str) -> tuple[F64Array, TraitType]:
         """The trait, NaN where it isn't known, and its kind: yes/no where nothing but 0 and 1 stands there, PLINK's 1 and 2, or words such as yes and no."""
@@ -133,16 +175,41 @@ class People:
         if numbers is None:
             odd = next(value for value in values if value and _numbers([value]) is None)
             raise InputError(f"{self.path}: {name} has the value {odd!r}. A trait is a number, or 1 for yes and 0 for no; write NA where it isn't known")
-        known = numbers[np.isfinite(numbers)]
-        if set(known.tolist()) == {1.0, 2.0}:
+        if self.one_is_no(name):
             tell(f"{name} is 1 or 2 for everybody, PLINK's way to write no and yes, and is taken as that")
             return numbers - 1.0, TraitType.BINARY
-        return numbers, TraitType.BINARY if set(known.tolist()) <= {0.0, 1.0} else TraitType.QUANTITATIVE
+        known = set(numbers[np.isfinite(numbers)].tolist())
+        if known == {0.0, 1.0, 2.0} and "0" in values:
+            raise InputError(
+                f"{self.path}: {name} is 0, 1 or 2 for everybody. PLINK writes 1 for no, 2 for yes and 0 where it isn't known: if that is meant, write NA instead of 0. If it is a number that was "
+                "measured, write 0.0 instead of 0"
+            )
+        return numbers, TraitType.BINARY if known <= {0.0, 1.0} else TraitType.QUANTITATIVE
 
-    def covariates(self, names: Sequence[str]) -> tuple[list[str], F64Array]:
-        """The covariates as numbers [people, covariates], NaN where one is missing, and their names. A column of words, such as a sex or a centre, becomes a column
+    def trait_as_fitted(self, name: str, kind: TraitType, one_is_no: bool) -> F64Array:
+        """A trait that a model has, NaN where it isn't known. ``one_is_no``: how the fit's table wrote it. A table where it is 1 for everybody doesn't say by itself whether that means yes."""
+        values = self.column(name)
+        if kind == TraitType.BINARY and {value.lower() for value in values if value} <= YES_NO.keys():
+            return np.array([YES_NO[value.lower()] if value else np.nan for value in values])
+        numbers = self._measured(name)
+        if numbers is None:
+            odd = next(value for value in values if value and _numbers([value]) is None)
+            raise InputError(f"{self.path}: {name} has the value {odd!r}, and the model has it as {'a yes/no trait' if kind == TraitType.BINARY else 'a number'}. Write NA where it isn't known")
+        known = set(numbers[np.isfinite(numbers)].tolist())
+        if kind != TraitType.BINARY or (known <= {0.0, 1.0} and not one_is_no):
+            return numbers
+        if known <= {1.0, 2.0} and (one_is_no or 2.0 in known):
+            return numbers - 1.0
+        raise InputError(
+            f"{self.path}: {name} has values such as {', '.join(f'{value:g}' for value in sorted(known)[:3])}, and the table of the fit had {'1 for no and 2 for yes' if one_is_no else '0 for no and 1 for yes'}. "
+            "Write it the same way, and NA where it isn't known"
+        )
+
+    def covariates(self, names: Sequence[str]) -> tuple[list[str], F64Array, dict[str, list[str]]]:
+        """The covariates' names, the covariates as numbers [people, covariates], NaN where one is missing, and ``Reading.groups``. A column of words, such as a sex or a centre, becomes a column
         ``name=word`` for each word but the most frequent, 1 for who has it and 0 for the others."""
         made: dict[str, F64Array] = {}
+        groups: dict[str, list[str]] = {}
         for name in names:
             if (numbers := self._measured(name)) is not None:
                 made[name] = numbers
@@ -157,20 +224,28 @@ class People:
                 )
             if 2 * list(times.values()).count(1) > times.total():
                 raise InputError(f"{self.path}: in the covariate {name} most people have a text that nobody else has, such as {levels[-1]!r}. A covariate is a number, or a group that several people share")
+            groups[name] = levels
             made |= {f"{name}={level}": self._is(name, level) for level in levels[1:]}
             tell(f"the covariate {name} has the groups {', '.join(levels)}; the others are compared with {levels[0]}")
-        return list(made), np.column_stack(list(made.values())) if made else np.zeros((len(self.names), 0))
+        return list(made), np.column_stack(list(made.values())) if made else np.zeros((len(self.names), 0)), groups
 
     def _is(self, name: str, level: str) -> F64Array:
         return np.array([float(value == level) if value else np.nan for value in self.column(name)])
 
-    def as_fitted(self, names: Sequence[str]) -> F64Array:
-        """The covariates that a model has under these ``names`` (``covariates``), for these people."""
+    def as_fitted(self, names: Sequence[str], groups: Mapping[str, Sequence[str]]) -> F64Array:
+        """The covariates that a model has under these ``names``, with the ``groups`` that its fit found (``covariates``), for these people."""
+        made = {f"{name}={word}": (name, word) for name, words in groups.items() for word in words[1:]}
+        for name in dict.fromkeys(made[column][0] for column in names if column in made):
+            others = Counter(value for value in self.column(name) if value and value not in groups[name])
+            for word, count in others.most_common(1):
+                raise InputError(
+                    f"{self.path}: the covariate {name} is {word!r} for {count:,} people, and the fit knows only {', '.join(groups[name])}. Write the same groups the same way. Write NA for people of "
+                    "another group: they get a score, but no prediction"
+                )
         columns = []
         for name in names:
-            source, group, level = name.partition("=")
-            if name not in self.table and group:
-                columns.append(self._is(source, level))
+            if name in made:
+                columns.append(self._is(*made[name]))
                 continue
             numbers = self._measured(name)
             if numbers is None:
