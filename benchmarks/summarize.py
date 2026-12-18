@@ -34,6 +34,7 @@ OWN_TABLES = {
     "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map",
     "few_cases": "benchmarks.few_cases", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
     "gene_sharing_yes_no": "benchmarks.prior_study.gene_gain", "hunt": "benchmarks.hunt", "learned_laws": "benchmarks.learned_laws",
+    "limits": "benchmarks.limits",
     "one_strong_record": "benchmarks.one_strong_record", "own_class": "benchmarks.prior_study.own_class_tables",
     "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
     "sv_gain_all_records": "benchmarks.prior_study.sv_gain",
