@@ -51,6 +51,7 @@ from scipy import stats
 from all_of_us.config import ARMS, workspace_bindings
 from all_of_us.direct_sv import final_measurement_model, final_store
 from all_of_us.fit import arm_log_reliability, fit_filtered
+from all_of_us.genes import with_genes
 from all_of_us.held_out import write_baseline_scores
 from all_of_us.held_out_comparison import partial_r2s, residualized, weighted_sum
 from all_of_us.mirror import mirrors
@@ -62,7 +63,6 @@ from benchmarks import methods
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.known_genes import add_gene_columns
 
 BASELINES = {"ldpred2": "ldpred2_auto", "lassosum2": "lassosum2", "ct": "ct"}
 """The methods, and each one's name in the report."""
@@ -385,8 +385,7 @@ def main(argv: list[str] | None = None) -> int:
             write_baselines(BASELINES[method] + suffix, regions, cohort, from_scores(args.out / f"{method}{suffix}_held_out.npz", cohort, regions))
         return 0
     measurement = run.bindings.load_measurement_model(final_measurement_model(run))
-    with final_store(run) as store:
-        add_gene_columns(store)  # the fit's limits differ for variants that break a gene
+    with with_genes(run, final_store(run)) as store:  # the fit's limits differ for variants that break a gene
         table = store.variant_table
         for arm in args.arms:
             suffix = "" if arm == "snv_indel" else f"_{arm}"

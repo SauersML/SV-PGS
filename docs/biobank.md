@@ -32,7 +32,7 @@ at its first step.
 a chromosome have the same records in the same order, and all files of a batch the same people.
 
 **Plain imputation output** (`strata_directory` and `bubble_split` null) needs FORMAT/DS and exactly one of INFO/INFO, INFO/DR2 and
-INFO/R2, the imputation's own r².
+INFO/R2, the imputation's own r². Write each record's ID as CHROM:POS:REF:ALT or `.`: the fit then knows what a single changed letter does to a protein.
 
 **Popped batches**, a graph panel's variants split into atomic alleles, have FORMAT GT:DS:GP and, on each record, INFO/ID (the
 allele's name) and INFO/INFO. GP has three values with sum 1, and DS = GP₁ + 2 GP₂, both to the third decimal. SVs also have
