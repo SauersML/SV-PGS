@@ -43,8 +43,9 @@ if TYPE_CHECKING:
 
 # How long the sampler runs, chosen by hand: end it by its own Monte Carlo error, once that is small against the weights' posterior spread (the seed only names
 # its random numbers).
-SWEEPS, BURN, SEED = 4000, 400, 20261217
-"""The sampler's sweeps over the weights, and those before them that don't count."""
+SWEEPS, BURN, SEED = 16_000, 400, 20261217
+"""The sampler's sweeps over the weights, and those before them that don't count. With a quarter of the sweeps the gain of a rare trait with a weak relative hung on the random numbers by up to .003 of r2;
+with these by about half of that, in under a second for twenty traits."""
 NOBODY = 0.9
 """How likely it is beforehand that no trait of a group has a relative. Chosen on simulated groups of 20 traits: at .5 the traits of one group in thirty lost more than .002 of r2 to relatives that they
 don't have, and those with one gained no more. Learn it from the groups of a cohort."""
