@@ -7,8 +7,8 @@ draw. The page as it stood before the trial is at 4d134c08.*
 
 ## What is compared
 
-60 traits of the same people, whose effects are drawn independently. In each trait .3 to 3% of the ordinary records have an effect, evenly in the logarithm. A class of 11, 44 or
-176 structural variants (SVs), the same for all 60, lies among 10,000 records. In three worlds:
+60 traits of the same people, whose effects are drawn independently. In each trait .18 to 5.6% of the ordinary records have an effect, evenly in the logarithm, so traits
+differ in it as much as 44 real ones do (Zeng et al. 2021). A class of 11, 44 or 176 structural variants (SVs), the same for all 60, lies among 10,000 records. In three worlds:
 
 - `same`: in every trait the class differs. Where 1% of the other records have an effect, a tenth of the class has one, with 10 times the variance.
 - `half`: so in every second trait. In the others the class is like all other records.
@@ -48,10 +48,10 @@ What `best` gains over `together`, and which part of it comes back:
 
 | World, heritability | SVs | `best`, in r2 | `given` | `of_1` | `of_5` | `of_15` | `of_60` | `all_15` | `all_60` |
 |---|---|---|---|---|---|---|---|---|---|
-| `same`, .005 | 176 | .09 (.05 to .13) | .8 | .3 | .5 | .65 (.4 to .85) | .7 | .75 (.5 to .95) | .85 |
-| `same`, .005 | 44 | .04 (.02 to .07) | .6 | .1 | .25 | .4 (.15 to .65) | .5 | .55 (.25 to .8) | .7 |
-| `same`, .005 | 11 | .025 (.01 to .04) | .3 | 0 | .05 | .1 (-.1 to .3) | .2 | .35 (.1 to .6) | .5 |
-| `none`, .005 | all | .02 (.01 to .035) | 0 | 0 | 0 | 0 (-.05 to .05) | 0 | .3 (.1 to .5) | .5 |
+| `same`, .005 | 176 | .09 (.05 to .13) | .8 | .3 | .5 | .65 (.4 to .85) | .7 | .7 (.45 to .9) | .8 |
+| `same`, .005 | 44 | .04 (.02 to .07) | .6 | .1 | .25 | .4 (.15 to .65) | .5 | .5 (.2 to .75) | .6 |
+| `same`, .005 | 11 | .025 (.01 to .04) | .3 | 0 | .05 | .1 (-.1 to .3) | .2 | .25 (0 to .5) | .4 |
+| `none`, .005 | all | .02 (.01 to .035) | 0 | 0 | 0 | 0 (-.05 to .05) | 0 | .2 (0 to .4) | .3 |
 | `same`, .05 | 176 | .055 (.04 to .07) | .97 | .9 | .95 | .96 (.9 to 1) | .97 | .97 (.9 to 1) | .98 |
 
 - **`half`** at .005 with 176 SVs: the traits that differ get .5 (.25 to .7) of `best`'s gain with `of_15`, and `odd_15` is within .005 of it, so rule 3 fails. The others lose .001 (0 to .003).
@@ -83,6 +83,9 @@ One draw, 60 traits at .005 with 176 SVs, in `same`, under the first version's p
 
 - What traits gain that share their acting variants. Here only the prior is common, so `../shared_effects` is another question.
 - What a package gets there with a learned density or with many annotations at a time. This is one class, and the form of the prior is right except in `half`.
+- Traits whose classes differ by unequal distances. In `same` every trait has exactly the same one, which is the kindest case for traits that learn together. `half` is the other
+  end. Nothing between them is measured.
+- Traits that are odd in their share of acting records. `odd_15` lets a trait be odd in the class's distance only.
 - Correlated noise between traits, as of traits measured in the same blood sample. Here it is independent.
 - Yes/no traits.
 

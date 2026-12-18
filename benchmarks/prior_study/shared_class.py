@@ -46,8 +46,9 @@ WORLDS = {"same": ("apart",), "half": ("apart", "alike"), "none": ("alike",)}
 """What the class is in the traits in turn: it differs in every trait, in every second one, or in none."""
 DISTANCE = {"apart": np.log([11.0, 10.0]), "alike": np.zeros(2)}
 """``apart``: where 1% of the other records have an effect, a tenth of the class has one, with ten times the variance."""
-SHARES = 0.003, 0.03
-"""Between these lies the share of a trait's other records with an effect, evenly in its logarithm."""
+SHARES = 0.0018, 0.056
+"""Between these lies the share of a trait's other records with an effect, evenly in its logarithm. The log odds then have a standard deviation of .99,
+as between 44 real traits once the estimates' own errors are taken out (Zeng et al. 2021, Nat Commun 12:1164, supplementary tables 1 and 2)."""
 CENTRE, ODDS_SPREAD, SIZE_SPREAD = float(np.log(CAUSAL / (1.0 - CAUSAL))), float(PRIOR_SPREAD[0]), float(PRIOR_SPREAD[1])
 """A trait's own prior: the log odds of an effect are normal around ``CENTRE``, the log variance of one around ``LEVEL``."""
 LEVEL = 10.0
