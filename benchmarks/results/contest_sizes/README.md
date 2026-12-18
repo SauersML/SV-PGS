@@ -4,15 +4,45 @@
 *Made with 6424fcc7 (2026-12-18), the newest of 7 versions here.*
 <!-- /version -->
 
-*The answer is about `0c139f4c`, from before a measured trait's effects were sampled, so nothing here says how the package does now. The fits of `6424fcc7` are still coming in.*
-
-**Answer.** Not by the bar set here. The one version fitted, `0c139f4c`, misses it at 10,000 and at 30,000 people; at 100,000 only one seed of six is complete, too few for a verdict. It is
-surely behind ridge regression where many variants act: by 0.019 in r2 for a measured trait with 10,000 people and by 0.037 with 30,000. Over all ten kinds of trait at heritability 0.05 it is
-surely ahead of every single tool that ran, but not of the tool that is best on each trait. At heritability 0.008 it is not surely ahead of logistic ridge regression. Its scores are too small in most kinds.
+**Answer.** Not everywhere. For measured traits (`6424fcc7`) it is surely ahead of the best other tool that ran where few variants act, from 30,000 people on: by 0.011 in r2 with 30,000 and 0.025 with 99,999 (MegaPRS lacks two of 12 seeds and five of 6 there).
+Where every variant acts, ridge regression is still ahead: by 0.011 with 10,000 people, 0.003 with 30,000 and 0.001 with 99,999, and by 0.029 with 10,000 people at a sixth of the signal. The bar set here is missed at that weaker signal;
+elsewhere other tools' fits are missing, so it has no full verdict, but with 10,000 and 30,000 people being surely behind ridge regression fails it already. For yes/no traits only an older version, `0c139f4c`, was fitted, and it missed the bar.
 
 *Design, bar and expectation were written before a trait was drawn.*
 
-## What was found
+## Measured traits, `6424fcc7`
+
+All 84 fits ended, each found a law that settled, and none is empty. Mean `r2` over 12 seeds, 6 with 99,999 people, and paired differences with 95% intervals, one by one.
+
+| People, heritability | Acting variants | SV-PGS | Ridge | LDpred2 | Elastic net | Less the tool named beforehand | Less the best run per trait, picked afterwards | Slope |
+|---|---|---|---|---|---|---|---|---|
+| 10,000, 0.05 | all | 0.421 | 0.431 | 0.361 | 0.424 | ridge -0.0110 (-0.0148 to -0.0072) | -0.0111 (-0.0149 to -0.0073) | 1.03 |
+| 10,000, 0.05 | few | 0.727 | 0.367 | 0.732 | 0.694 | LDpred2 -0.0050 (-0.0226 to +0.0126) | -0.0135 (-0.0304 to +0.0034) | 1.00 |
+| 10,000, 0.008 | all | 0.139 | 0.168 | 0.129 | 0.143 | ridge -0.0293 (-0.0413 to -0.0172) | -0.0303 (-0.0416 to -0.0190) | 1.38 |
+| 10,000, 0.008 | few | 0.301 | 0.137 | 0.272 | 0.209 | MegaPRS +0.0622 (-0.0217 to +0.1462) | -0.0031 (-0.0394 to +0.0333) | 1.44 |
+| 30,000, 0.05 | all | 0.609 | 0.612 | 0.542 | 0.608 | ridge -0.0031 (-0.0045 to -0.0017) | -0.0034 (-0.0047 to -0.0021) | 1.00 |
+| 30,000, 0.05 | few | 0.896 | 0.531 | 0.880 | 0.848 | LDpred2 +0.0163 (+0.0044 to +0.0283) | +0.0112 (+0.0026 to +0.0198) | 1.02 |
+| 99,999, 0.05 | all | 0.768 | 0.767* | 0.717 | 0.767 | ridge -0.0012 (-0.0022 to -0.0001) | -0.0016 (-0.0024 to -0.0007) | 1.01 |
+| 99,999, 0.05 | few | 0.969 | 0.752* | 0.938 | 0.938 | LDpred2 +0.0316 (+0.0189 to +0.0443) | +0.0248 (+0.0164 to +0.0332) | 0.97 |
+
+\* Ridge regression has five of the six seeds there, so its mean can't be set beside the others; the difference is over those five.
+
+- **Behind ridge regression where every variant acts.** All alleles have effects of the same variance there, which is what ridge regression assumes, and SV-PGS has to learn it. The loss is sure with 10,000 people at both heritabilities and with 30,000,
+  also when all tools and kinds are taken together. With 99,999 it is sure only for this one comparison: -0.0012 (-0.0034 to +0.0011) taken together. Why it is this large with 10,000 people isn't known yet.
+- **Worse than the version before in one place.** At heritability 0.008 with every variant acting, `r2` is 0.139 against 0.160 for `0c139f4c`: -0.021 (-0.042 to -0.001), higher on 2 of 12 seeds. With every variant acting at heritability 0.05 it is higher by 0.031
+  (0.022 to 0.040) with 30,000 people and by 0.086 (0.063 to 0.109) with 99,999.
+- **Size of the scores:** the slope is right at heritability 0.05. At 0.008 it is 1.38 and 1.44 against the outcome, 1.22 and 1.11 against the true genetic value: too small.
+- **Against what was expected beforehand:** at most 0.005 behind ridge regression holds with 30,000 and 99,999 people and not with 10,000. Level with LDpred2 where few act with 10,000 people holds; ahead of it with 30,000 holds for this one comparison, not with all taken
+  together. The slopes are as expected.
+- **Time and memory,** medians on the same types of processor, every variant acting and few: 51 and 57 seconds with 10,000 people, 59 and 33 with 30,000, 30 and 30 with 99,999; 0.5, 0.7 and 1.4 GB. BayesR takes 390 and 343 with 10,000. LDpred2 is faster with 10,000 and 30,000 people
+  (13 to 19 seconds) and about as fast with 99,999 (29 and 21), the elastic net with 10,000 and 30,000 people (7 to 16) and slower with 99,999 (67 and 52).
+- **Fits of other tools still missing:** 10,000 people: GBLUP 10 of 12 seeds; 30,000 people: GBLUP 10 of 12, MegaPRS 10 of 12 seeds; 99,999 people: GBLUP 1 of 6, gVAMP 5 of 6, MegaPRS 1 of 6, ridge 5 of 6 seeds. BayesR and the lasso have run with 10,000 people only.
+
+`measured_summary.tsv`, `measured_gaps.tsv` and `measured_bar.tsv` hold every number, over the two measured kinds alone.
+
+## All ten kinds of trait, `0c139f4c`
+
+*This version is from before a measured trait's effects were sampled, and its yes/no fits don't show how the package treats such traits today.*
 
 SV-PGS is `0c139f4c` throughout. Differences are its `r2` less the other's, averaged over ten kinds of trait, with the 95% interval of the paired difference over the seeds.
 
@@ -33,7 +63,7 @@ SV-PGS is `0c139f4c` throughout. Differences are its `r2` less the other's, aver
 **Fits read:** 2,112 with 10,000 people (nine methods, all complete), 796 with 30,000 and 328 with 99,999 (seven methods), the last two as of 09:40 on 17 December 2026.
 
 **Missing:** GBLUP everywhere; BayesR and the lasso with 30,000 and 99,999 people; MegaPRS on two seeds with 30,000 and on five with 99,999, one of which lacks other tools too; heritability 0.008 with 30,000
-and 99,999 people; a column for a later version of SV-PGS. The table of single fits follows with these.
+and 99,999 people; a column for a later version of SV-PGS on yes/no traits. The table of single fits follows with these.
 
 ## Design
 
@@ -85,7 +115,7 @@ Two more rows stand beside the tools in `gaps.tsv`. The bar uses neither.
 
 **`6424fcc7`, written on 18 December 2026 at 01:22 (US Central), before its first fit.** It fits the measured traits of all four settings, each on the type of processor the other tools had for that seed.
 **Changed on 18 December 2026 at 09:52,** before any fit it concerns and before any `r2` of this version was read here: nine seeds (338 and 339 with 10,000 people, 332 and 333 with 30,000, all but 334 with 99,999)
-had their other fits on an EPYC 7702, which our computer hardly offers any more. This version fits them on an EPYC 7763 or whatever is free. Their `r2` and slopes count, their seconds are compared with nobody's.
+had their other fits on an EPYC 7702, which our computer hardly offers any more. This version was to fit them on whatever is free, without comparing their seconds. They got an EPYC 7702 after all, so every fit had the same type of processor as the other tools' and all seconds count.
 One more fit, seed 334 with 30,000 people and few acting variants, stopped because the shared disk was full; that says nothing about the method, so it is made again and doesn't count as failed.
 The bar is judged for `6424fcc7` as below, but over the two measured kinds alone, at every setting on which all tools and this version have ended. Yes/no traits wait for a version that samples them too.
 Expected in `r2`: with many acting variants at most 0.005 behind ridge regression at every setting, where `0c139f4c` was up to 0.037 behind; with few acting variants level with LDpred2 at 10,000 people and ahead
