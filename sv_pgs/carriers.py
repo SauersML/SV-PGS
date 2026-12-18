@@ -83,10 +83,10 @@ _APART = 0.3
 
 @compiled(nogil=True)
 def cells_of(code, without, scale, odds, beside, slopes, room, seat, cells):
-    """The carriers in a row ``code`` of codes, those that aren't the code ``without`` the allele, by genotype and log odds: ``cells`` [``KEPT``, ``ROOM``], how many there are, and the carriers' sums of w g^2 and w (1 - 2 p) g^3.
+    """The carriers in a row ``code`` of codes, those that aren't the code ``without`` the allele, by genotype and log odds: ``cells`` [``KEPT``, ``ROOM``], and how many there are.
     A code is worth ``scale``. ``odds`` are the people's log odds, not a number for those who don't count, and g is a person's row of ``beside`` [people, covariates] times the ``slopes``. ``room`` [``ROOM``,
     ``KEPT``] has zeros, before and after, and ``seat`` [``ROOM``] is filled here."""
-    count, square, cube = 0, 0.0, 0.0
+    count = 0
     for i in range(code.shape[0]):
         risen = np.int64(code[i]) - without
         if risen == 0 or not odds[i] == odds[i]:
@@ -94,8 +94,6 @@ def cells_of(code, without, scale, odds, beside, slopes, room, seat, cells):
         along, chance = 0.0, min(max(1.0 / (1.0 + np.exp(-np.float64(odds[i]))), RAREST), 1.0 - RAREST)
         for column in range(slopes.shape[0]):
             along += np.float64(beside[i, column]) * slopes[column]
-        weighed = chance * (1.0 - chance) * along * along
-        square, cube = square + weighed, cube + weighed * (1.0 - 2.0 * chance) * along
         part = min((abs(risen) - 1) * _PARTS // np.int64(2 * CODES_PER_DOSAGE), _PARTS - 1)
         at = part * _SPAN + min(max(np.int64(np.floor(odds[i] / _WIDTH)) + _SPAN // 2, 0), _SPAN - 1)
         if room[at, 0] == 0.0:
@@ -111,7 +109,7 @@ def cells_of(code, without, scale, odds, beside, slopes, room, seat, cells):
         for number in range(1, len(KEPT)):
             cells[number, cell] = room[at, number] / room[at, 0]
         room[at] = 0.0
-    return count, square, cube
+    return count
 
 
 @compiled(nogil=True, error_model="numpy", fastmath=_FAST)
@@ -314,18 +312,20 @@ def _begun(cells, usual, curved, level):
 @compiled(nogil=True, error_model="numpy")
 def curve_of(pull, cells, square, cube, own):
     """``own`` (``yes_no_terms.Terms``) of a record with these ``cells`` of carriers and this ``pull``, all in standard errors, and how far the curve is from K, the root of the mean square. ``square`` and ``cube`` are the
-    sums of w g^2 and w (1 - 2 p) g^3 over everybody else."""
-    weight = usual = quick = rises = falls = 0.0
-    curved, lean = square, -cube
+    sums of w g^2 and w (1 - 2 p) g^3 over everybody. What the cells don't have of them is the others' and the scatter of g within a cell, by up to the third derivative the same thing."""
+    weight = usual = quick = rises = falls = curved = lean = 0.0
     for cell in range(cells.shape[1]):
         people, x, g, chance = np.float64(cells[0, cell]), np.abs(np.float64(cells[1, cell])), np.abs(np.float64(cells[2, cell])), np.float64(cells[3, cell])
         inside = people * chance * (1.0 - chance) * x * x
         weight, usual, quick = weight + inside, usual + inside * x, max(quick, g)
         rises, falls = rises + people * x * (1.0 - chance), falls + people * x * chance
-        beside = np.float64(cells[1, cell]) - np.float64(cells[2, cell])
-        part = people * chance * (1.0 - chance) * beside * beside
-        curved, lean = curved + part, lean + part * (1.0 - 2.0 * chance) * beside
+        along, share = np.float64(cells[2, cell]), people * chance * (1.0 - chance)
+        square, cube = square - share * along * along, cube - share * (1.0 - 2.0 * chance) * along**3
+        beside = np.float64(cells[1, cell]) - along
+        curved, lean = curved + share * beside * beside, lean + share * (1.0 - 2.0 * chance) * beside**3
     usual, sign = usual / weight, 1.0 if cells[1, 0] > 0.0 else -1.0
+    square = max(square, 0.0)
+    curved, lean = curved + square, lean - cube
     turn = -cube / square if square > 0.0 else 0.0
     quick, below, above = max(quick, abs(turn)), falls, rises
     if sign < 0.0:

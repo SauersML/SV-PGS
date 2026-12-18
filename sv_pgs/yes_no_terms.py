@@ -253,8 +253,8 @@ def _by_carriers(code, without, unit, mean, pull, slopes, odds, beside, ones, th
             for third in range(wide):
                 cube += threes[first, second, third] * along[first] * along[second] * along[third]
     room, seat, cells = np.zeros((ROOM, len(KEPT))), np.empty(ROOM, np.int64), np.empty((len(KEPT), ROOM), np.float32)
-    count, of_square, of_cube = cells_of(code, without, 1.0 / unit, odds, beside, along, room, seat, cells)
-    curve_of(pull, cells[:, :count].copy(), max(square - of_square, 0.0), cube - of_cube, own)
+    count = cells_of(code, without, 1.0 / unit, odds, beside, along, room, seat, cells)
+    curve_of(pull, cells[:, :count].copy(), square, cube, own)
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy", fastmath={"contract", "reassoc", "nsz"})
