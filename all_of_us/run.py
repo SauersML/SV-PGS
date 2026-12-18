@@ -18,7 +18,7 @@ from all_of_us.config import ARMS, WorkspaceBindings, WorkspaceConfig
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.content_identity import file_digest, record_restored, require_whole_vcf
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.phase_timer import GB, timing
+from sv_pgs.progress import GB, timing
 from sv_pgs.units import sync
 
 LOGGER = logging.getLogger(__name__)

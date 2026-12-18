@@ -66,10 +66,9 @@ from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, frequency_annotation, most_columns, most_law_columns, smooth_shift_record, structural_records,
 )
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
-from sv_pgs.phase_timer import GB, timing
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.product_statistics import compute_product_statistics
-from sv_pgs.progress import log, spelled
+from sv_pgs.progress import GB, log, spelled, timing
 from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
 )

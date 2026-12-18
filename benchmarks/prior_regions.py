@@ -50,7 +50,7 @@ from benchmarks.prior_study.arms import (
     learning_watched,
     replaced,
 )
-from sv_pgs import full_data_fit, phase_timer, stage2_wiring
+from sv_pgs import full_data_fit, progress, stage2_wiring
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
@@ -332,16 +332,18 @@ def begun_open() -> Iterator[None]:
 def seconds_kept() -> Iterator[dict[str, list[float]]]:
     """Each phase's seconds, in their order, from the lines the package logs, and under ``solves`` those of each search inside its solves."""
     seconds: dict[str, list[float]] = {}
-    said = phase_timer.log
+    said = progress.log
 
     def kept(line: str) -> None:
         said(line)
+        if not line.startswith("timing: "):
+            return
         _word, phase, value, _unit, *extra = line.split()
         seconds.setdefault(phase, []).append(float(value))
         if phase == "eb":
             seconds.setdefault("solves", []).append(float(dict(part.split("=") for part in extra)["solve"]))
 
-    with replaced(phase_timer, required=False, log=kept):
+    with replaced(progress, required=False, log=kept):
         yield seconds
 
 

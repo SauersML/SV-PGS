@@ -39,7 +39,6 @@ from sv_pgs.fit_journal import recorded
 from sv_pgs.host_kernels import row_kernel
 from sv_pgs.looked_up_records import LookedUpRecords
 from sv_pgs.memory_broker import grantable, piece_rows
-from sv_pgs.phase_timer import part
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import (
     _EPSILON, _LOST_BELOW, MixtureHyperparameters, ScaleMixturePrior, _density_and_scale, _log_sum_exp,

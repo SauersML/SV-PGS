@@ -22,14 +22,13 @@ from scipy.linalg import solve_triangular
 from sv_pgs._typing import F64Array
 from sv_pgs.fit_journal import once, pause, recorded
 from sv_pgs.line_integrals import _data_value
-from sv_pgs.phase_timer import part
 from sv_pgs.prior_curvature import CavityCurvature, CurvatureCorrection, NoResponse, _anchored, curvature_correction
 from sv_pgs.prior_evidence import (
     _Evidence, _certified_evidence, _coarse_targets, _corrected, _correction_slopes, _evidence, _first_radius,
     _gain_beyond, _maximize_evidence, _penalized, _prior_digest, _repeated, _restricted_prior, _smoothing_bounds,
     _split_null, _trust_region_step,
 )
-from sv_pgs.progress import log
+from sv_pgs.progress import log, part
 from sv_pgs.scale_mixture import (
     _EPSILON, _HALF_PRECISION, MixtureHyperparameters, ScaleMixturePrior, _log_sum_exp, _penalty_matrix, _penalty_value,
     log_normal_hyperparameters, log_scale,

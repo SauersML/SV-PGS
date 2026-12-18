@@ -34,8 +34,7 @@ from typing import Any, ClassVar
 import numpy as np
 
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.phase_timer import GB, timing
-from sv_pgs.progress import log
+from sv_pgs.progress import GB, log, timing
 from sv_pgs.saved_values import Laid, Memory, decode, encode, laid, read
 from sv_pgs.shared_arrays import shared
 from sv_pgs.units import Unit, discard, empty
