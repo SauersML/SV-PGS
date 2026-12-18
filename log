@@ -1,0 +1,22 @@
+Fri Dec 18 09:00:16 UTC 2026
+0.001 act; plain; draw 1: bell 0.0000
+0.001 act; 0 for all but the top 0.01; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; 0 for all but the top 0.03; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; 0 for all but the top 0.1; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; 0 for all but the top 0.3; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; 0 for all but the top 0.5; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; yes/no, 0.005 yes; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; yes/no, 0.01 yes; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; yes/no, 0.03 yes; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; yes/no, 0.1 yes; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; yes/no, 0.3 yes; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; below the limit of detection in 0.3; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; below the limit of detection in 0.7; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; log-normal, sd of the log 0.25; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; log-normal, sd of the log 0.5; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+0.001 act; log-normal, sd of the log 1; draw 1: bell 0.0000, own 0.0000, +nan %; from 40, 200, 1000, 5000 copies on: 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000, 0.0000 0.0000
+seconds 87
+  LAWS /= LAWS.sum(axis=0)
+/home/runner/work/_temp/tmp/big_own.py:17: RuntimeWarning: invalid value encountered in divide
+  LAWS /= LAWS.sum(axis=0)
+Fri Dec 18 09:01:43 UTC 2026
