@@ -9,8 +9,8 @@ from sv_pgs._typing import F64Array
 from sv_pgs.progress import tell
 from sv_pgs.tables import write_packed, write_table
 
+# Sizes of the made-up data, which nothing else reads: a trait can be learned from them, and the files stay small.
 PEOPLE, NEW_PEOPLE, RECORDS = 2_000, 200, 600
-"""The size of the example: people to learn from, people to predict, and variants."""
 DELETIONS, THEIR_SHARE = 0.1, 0.4
 """The share of the variants that are deletions, and the share of the genetic variance that they hold."""
 CAUSAL, GENETIC, IMPUTED_R2 = 0.2, 0.5, 0.8
@@ -39,29 +39,26 @@ def _write_vcf(path: Path, names: list[str], genotypes: F64Array, sites: list[tu
 
 
 def write_example(folder: Path) -> None:
-    """Write ``genotypes.vcf.gz`` and ``people.tsv``, and the same for new people, into the new directory ``folder``."""
+    """Write ``genotypes.vcf.gz`` and ``people.tsv``, and the same for new people, into the new directory ``folder``.
+
+    All values are made up, and no fit reads them from here: ALT alleles are on 0.05 to half of the chromosomes; people are 30 to 80 years old and 175 cm tall, women 13 less, everybody 0.05 less for
+    each year after 55, with a spread of 7; the variants lie 20,000 bases apart from base 20,000,000 on, and a deletion takes 50 to 10,000."""
     folder.mkdir(parents=True)
     rng, everybody = np.random.default_rng(1), PEOPLE + NEW_PEOPLE
     deletion = rng.random(RECORDS) < DELETIONS
-    # All variants are common ones: 5% to half of the chromosomes carry them.
     frequency = rng.uniform(0.05, 0.5, RECORDS)
     # A deletion's dosage is what an imputation knows of it; the trait goes by the true genotype.
-    known = np.where(deletion, IMPUTED_R2, 1.0)[:, None]
-    # 1e-9: the beta distribution has no parameter 0; what is known exactly is drawn below.
-    shares = rng.beta(*(np.maximum(part, 1e-9) for part in _beta(frequency[:, None], known)), (RECORDS, 2 * everybody))
+    shares = rng.beta(*_beta(frequency[:, None], IMPUTED_R2), (RECORDS, 2 * everybody))
     shares = np.where(deletion[:, None], shares, rng.random((RECORDS, 2 * everybody)) < frequency[:, None])
     carried = rng.random(shares.shape) < shares
     dosages, genotypes = (values[:, :everybody].astype(np.float64) + values[:, everybody:] for values in (shares, carried))
     effects = np.where(rng.random(RECORDS) < CAUSAL, rng.normal(size=RECORDS), 0.0)
     genetic = sum(np.sqrt(share) * _standard(effects[chosen] @ genotypes[chosen]) for chosen, share in ((deletion, THEIR_SHARE), (~deletion, 1.0 - THEIR_SHARE)))
-    # Adults of 30 to 79 years.
     age, female = rng.integers(30, 80, everybody), rng.random(everybody) < 0.5
-    # In cm: men of 55 years are 175 on average, women 13 less, everybody half a millimetre less with each year, and 7 is the spread of what age and sex leave.
     height = 175.0 - 13.0 * female - 0.05 * (age - 55) + 7.0 * (np.sqrt(GENETIC) * _standard(genetic) + np.sqrt(1.0 - GENETIC) * rng.normal(size=everybody))
     sites = []
     for record in range(RECORDS):
         first = record < RECORDS // 2
-        # A variant every 20,000 bases, from 20,000,000 on, on two chromosomes. A structural variant has at least 50 bases.
         place, length = 20_000_000 + 20_000 * (record if first else record - RECORDS // 2), int(rng.integers(50, 10_000)) if deletion[record] else 0
         ref, alt = rng.choice(list("ACGT"), 2, replace=False).tolist()
         sites.append(("chr1" if first else "chr22", place, f"{'del' if length else 'snv'}{record + 1}", ref, "<DEL>" if length else alt, length))
@@ -80,10 +77,9 @@ def write_example(folder: Path) -> None:
     tell(f"genotypes.vcf.gz and people.tsv are for a fit; new_genotypes.vcf.gz and new_people.tsv are {NEW_PEOPLE} others, whose height isn't known")
 
 
-def _beta(frequency: F64Array, r2: F64Array) -> tuple[F64Array, F64Array]:
+def _beta(frequency: F64Array, r2: float) -> tuple[F64Array, F64Array]:
     """The beta distribution of the chance that a chromosome carries an allele, with this mean, and this share of the genotype's variance."""
-    # 1e-9: at an r2 of 1 the distribution would have an infinite size.
-    size = 1.0 / np.minimum(r2, 1.0 - 1e-9) - 1.0
+    size = 1.0 / r2 - 1.0
     return frequency * size, (1.0 - frequency) * size
 
 

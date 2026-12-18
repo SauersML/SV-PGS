@@ -14,13 +14,14 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_model, full_data_fit, law_learning, null_fit, prior_search, stage2_wiring, tilted_laws
-from sv_pgs.artifact import load_model, predict, save_model
-from sv_pgs.cli import FAILED_FITS, main
+from sv_pgs.artifact import load_model, predict, save_model, write_predictions
 from sv_pgs.code_arrays import write_column
+from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import discard
+from sv_pgs.fit_model import write_model
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, failures
 from sv_pgs.shared_codes import TrainingCodes
@@ -507,9 +508,9 @@ def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkey
     assert [scoring.store_rows.size > 0 for scoring in fitted.scoring] == [False, False, True]
 
 
-def test_the_commands_fit_and_score_a_trait_beside_one_that_cannot_be_fitted(tmp_path: Path, one_fixed_point, capsys: pytest.CaptureFixture[str]) -> None:
-    """Two traits, the first with no more training people than covariates. The second has its scores, the first no column, and
-    both commands name it with the reason and say by their exit status that it is missing."""
+def test_a_trait_is_fitted_and_scored_beside_one_that_cannot_be_fitted(tmp_path: Path, one_fixed_point) -> None:
+    """Two traits, the first with no more training people than covariates. The second has its scores, the first no column, and is named with
+    the reason."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     people, names = np.arange(store.n_samples), np.array(["covariate"])
     np.savez(
@@ -518,16 +519,15 @@ def test_the_commands_fit_and_score_a_trait_beside_one_that_cannot_be_fitted(tmp
         training=np.column_stack([people < 2, people >= 10]), model_names=np.array(["few", "many"]), trait_types=np.array(["quantitative"] * 2),
     )
     np.savez(tmp_path / "people.npz", sample_indices=people[:10], covariates=covariate[:10, None], covariate_names=names)
-    model, held_out, scores = str(tmp_path / "model"), str(tmp_path / "people.npz"), tmp_path / "scores.npz"
-    assert main(["fit", str(store.root), str(tmp_path / "cohort.npz"), model]) == FAILED_FITS
-    assert main(["score", model, str(store.root), held_out, str(scores)]) == FAILED_FITS
-    fitted, scored = (line for line in capsys.readouterr().err.splitlines() if line.startswith(("sv-pgs fit: ", "sv-pgs score: ")))
+    model, scores = tmp_path / "model", tmp_path / "scores.npz"
+    fitted = write_model(store.root, tmp_path / "cohort.npz", model, detect_compute_budget())
+    scored = write_predictions(model, store.root, tmp_path / "people.npz", scores, detect_compute_budget())
     with np.load(scores) as written:
         assert (written["model_names"].tolist(), written["failed"].tolist()) == (["many"], ["few"])
         (reason,) = written["failed_reasons"].tolist()
         assert written["genetic_mean"].shape == (10, 1) and np.all(np.isfinite(written["genetic_mean"])) and np.ptp(written["genetic_mean"]) > 0.0
     assert "no residual degrees of freedom" in reason
-    assert fitted == f"sv-pgs fit: few FAILED, its model has no effects: {reason}" and scored == f"sv-pgs score: few FAILED, its model has no effects: {reason}"
+    assert fitted == scored == {"few": reason}
 
 
 @pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])

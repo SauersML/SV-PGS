@@ -401,7 +401,7 @@ REPORT_PEOPLE = 5_000
 STATUS = "experimental, no interval"
 """What every row says of itself until intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives neither
 an interval nor a ``verdict``."""
-LOW = "usually too small in simulated traits, and the part of SVs the most (docs/formats.md)"
+LOW = "usually too small in simulated traits, and the part of SVs the most (docs/files.md)"
 # What the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it.
 FARTHEST = 100.0
 """A ratio whose interval's ends are more than this many times apart is given no number."""
