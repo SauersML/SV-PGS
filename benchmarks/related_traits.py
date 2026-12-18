@@ -26,7 +26,7 @@ import numpy as np
 from scipy.special import expit
 
 from benchmarks.compare_commits import git
-from benchmarks.contest import processor
+from benchmarks.machine import processor
 from benchmarks.prior_study.known_ways import added_associations, of_the_sum, positive
 from benchmarks.prior_study.related_diseases import correlations
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate

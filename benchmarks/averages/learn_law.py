@@ -431,7 +431,7 @@ def schedule(asked: str) -> tuple[int, int]:
 
 def main() -> None:
     from benchmarks.averages.yes_no import YesNo
-    from benchmarks.contest import processor
+    from benchmarks.machine import processor
 
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cohort", type=Path)

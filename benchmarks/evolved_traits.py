@@ -47,6 +47,7 @@ from scipy.stats import norm
 
 from benchmarks import profile_log
 from benchmarks.evolve import GROUPS, LENGTH, SAMPLE, SEED, STRENGTHS, TRAITS
+from benchmarks.machine import peak_gb
 from benchmarks.prior_study.ceiling import _change, _weigh, linked
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
@@ -348,13 +349,6 @@ class Design:
             if binary:
                 linear = self.basis @ (self.basis.T @ liability + width * rng.standard_normal(self.basis.shape[1])) + beta.astype(np.float32) @ self.dosages
         return mean / SWEEPS, square / SWEEPS
-
-
-def peak_gb(start: bool = False) -> float:
-    """This process's peak memory since the last call with ``start``."""
-    if start:
-        Path("/proc/self/clear_refs").write_text("5")
-    return int(re.search(r"VmHWM:\s+(\d+)", Path("/proc/self/status").read_text())[1]) / 1e6
 
 
 @contextlib.contextmanager

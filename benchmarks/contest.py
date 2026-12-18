@@ -39,6 +39,7 @@ from scipy.stats import norm
 from scipy.stats import t as student
 
 from benchmarks import compare_commits, methods, profile_log
+from benchmarks.machine import processor
 from benchmarks.prior_study.traits import CONTEST, FEW_CASES, OPEN_SEEDS
 
 SV_NAMES = {"deletion": "sv_deletion", "duplication": "sv_duplication", "inversion": "sv_inversion", "insertion_mei": "sv_insertion", "insertion": "sv_other_insertion"}
@@ -189,12 +190,6 @@ def finished(cohort: Path, result: Path) -> dict:
         return run
     with compare_commits.said(f"trait {result.parent.name} of {cohort.name}, {result.stem}"):
         return {key: value for key, value in run.items() if key not in MEASURES[:4]} | measures(cohort, result)
-
-
-def processor() -> str:
-    cpuinfo = Path("/proc/cpuinfo")
-    lines = cpuinfo.read_text().splitlines() if cpuinfo.exists() else []
-    return next((line.partition(":")[2].strip() for line in lines if line.startswith("model name")), platform.processor())
 
 
 def put(path: Path, write: Callable[[Path], object]) -> None:

@@ -39,7 +39,8 @@ import pandas as pd
 from scipy.stats import t as student
 
 from benchmarks import compare_commits, contest, methods
-from benchmarks.contest import processor, records_of, write_cohort
+from benchmarks.contest import records_of, write_cohort
+from benchmarks.machine import processor
 from benchmarks.fetch import File, fetched
 from benchmarks.prior_study.cohort import annotate
 from benchmarks.prior_study.traits import study_table
