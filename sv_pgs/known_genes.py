@@ -1,12 +1,13 @@
 """What each record of a store does to genes and regulatory elements, from a table that comes with the package.
 
 A fit adds these columns by itself to a store of the human genome, build GRCh38 (``add_gene_columns``). Nobody has to fetch a file or know a command, and a machine
-without a way to the internet does it too. They are the part of ``function_annotations`` that needs no sequence: the coding sequence of each protein-coding gene's MANE
-Select transcript, how well the gene tolerates losing a copy, and ENCODE's promoter-like and enhancer-like elements. ``sv-pgs annotate`` writes more, and what a store has
-already stays.
+without a way to the internet does it too. They are the part of ``function_annotations`` that needs no conservation: the coding sequence of each protein-coding gene's MANE
+Select transcript with its bases, how well the gene tolerates losing a copy, and ENCODE's promoter-like and enhancer-like elements. ``sv-pgs annotate`` writes more, and what
+a store has already stays.
 
-A store keeps no bases of its alleles, only their lengths and the record's class and length. For an SV that is enough: what it takes away, doubles, turns or puts in is a
-stretch of the genome. Of a small variant it says where it is and whether it shifts the reading, but not what one replaced base does to the protein.
+Of its alleles a store's table has only the lengths, and the record's class and length. For an SV that is enough: what it takes away, doubles, turns or puts in is a
+stretch of the genome. So it is for a small variant that shifts the reading. What one replaced base does to the protein takes the base, which ``sv-pgs import`` writes into a column of
+its own (``variant_typing.REPLACED_BASE``). In a store without it, it stays open (``gene_changes.CODING_BASE``).
 
 ``python -m sv_pgs.known_genes TABLES OUT`` makes the table from the public files that ``sv-pgs annotate --help`` names.
 """
@@ -24,25 +25,60 @@ from pathlib import Path
 
 import numpy as np
 
-from sv_pgs._typing import F64Array, I64Array, NDArray
+from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
 from sv_pgs.finished import NOT_STATED, stated_build
 from sv_pgs.function_annotations import ENDS_ONLY, LEGENDS, SV_KINDS, TABLES, Reference, around, changed_spans, touched
 from sv_pgs.gene_changes import GeneChange, Transcript, Variant, gene_table
 from sv_pgs.progress import log, tell
-from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
+from sv_pgs.variant_typing import BASES, COMMUNITY_SV_MINIMUM_LENGTH, REPLACED_BASE
 
 FILE = Path(__file__).with_name("known_genes.npz")
 BUILD = "GRCh38"
-SOURCES = ("genes", "tolerance", "elements")
+SOURCES = ("genes", "tolerance", "elements", "sequence")
 """The public tables (``function_annotations.TABLES``) that the package's is made from."""
 # Human autosomes, chr1 to chr22, and chrX: a store has no others.
 CHROMOSOMES = (*(f"chr{number}" for number in range(1, 23)), "chrX")
 _COPY_NUMBER, _SNV = (VARIANT_CLASSES.index(kind) for kind in (VariantClass.COPY_NUMBER, VariantClass.SNV))
 
 
+
 # ---- The table
+
+
+def coding_parts(genes: Sequence[Transcript]) -> I64Array:
+    """The stretches of a chromosome that any of the ``genes`` codes with, [parts, 2] in ascending order; none meets another."""
+    parts = np.concatenate([np.zeros((0, 2), dtype=np.int64), *(gene.coding for gene in genes)])
+    parts = parts[np.argsort(parts[:, 0], kind="stable")]
+    reach = np.maximum.accumulate(parts[:, 1])
+    begins = np.flatnonzero(np.append(True, parts[1:, 0] > reach[:-1])[: len(parts)])
+    return np.column_stack([parts[begins, 0], np.maximum.reduceat(parts[:, 1], begins)]) if begins.size else parts
+
+
+class CodingBases:
+    """The forward strand's bases in ``parts`` of a chromosome, by their places from 0, as ``gene_changes`` asks for them. Four stand in a byte, the first in its lowest bits."""
+
+    def __init__(self, parts: I64Array, packed: U8Array) -> None:
+        self.parts, self.packed = parts, packed
+        self._before = np.cumsum(np.append(0, parts[:, 1] - parts[:, 0]))
+
+    @classmethod
+    def of(cls, parts: I64Array, sequence: str) -> CodingBases:
+        letters = np.frombuffer("".join(sequence[start:stop] for start, stop in parts.tolist()).encode(), dtype=np.uint8)
+        number = np.full(256, len(BASES), dtype=np.uint8)
+        number[list(BASES.encode())] = np.arange(len(BASES))
+        codes = np.append(number[letters], np.zeros(-letters.size % 4, dtype=np.uint8))
+        if codes.max(initial=0) >= len(BASES):
+            raise ValueError(f"the coding sequence has other letters than {BASES}: {sorted({chr(letter) for letter in letters[codes[:letters.size] >= len(BASES)]})}")
+        return cls(parts, (codes.reshape(-1, 4) << np.arange(0, 8, 2, dtype=np.uint8)).sum(axis=1, dtype=np.uint8))
+
+    def __getitem__(self, place: int) -> str:
+        part = int(np.searchsorted(self.parts[:, 0], place, side="right")) - 1
+        if part < 0 or place >= self.parts[part, 1]:
+            raise IndexError(f"no gene codes with the base {place}")
+        at = int(self._before[part]) + place - int(self.parts[part, 0])
+        return BASES[self.packed[at >> 2] >> 2 * (at & 3) & 3]
 
 
 @dataclasses.dataclass(frozen=True)
@@ -52,6 +88,7 @@ class KnownGenes:
     genes: list[Transcript]
     tolerance: Mapping[str, float]
     elements: Mapping[str, tuple[I64Array, I64Array]]
+    bases: CodingBases
 
 
 def _packed(bounds: NDArray) -> NDArray:
@@ -78,6 +115,7 @@ def _arrays(reference: Reference) -> dict[str, NDArray]:
         "exon_count": np.array([len(gene.exons) for gene in genes], dtype=np.int16), "coding_count": np.array([len(gene.coding) for gene in genes], dtype=np.int16),
         "exons": _packed(exons), "coding_exon": np.diff(of_exon, prepend=0).astype(np.int16), "coding_lacks": (coding - exons[of_exon]).T.astype(np.int32),
         **{name: _packed(np.column_stack(bounds)) for name, bounds in reference.elements.items()},
+        "bases": CodingBases.of(coding_parts(genes), reference.sequence).packed,
     }
 
 
@@ -88,8 +126,11 @@ def write_known_genes(folder: Path, out: Path, chromosomes: Sequence[str] = CHRO
         found = list(pool.map(_arrays, references))
     sources = {}
     for name in SOURCES:
-        with references[0].path(name).open("rb") as handle:
-            sources[name] = TABLES[name]._asdict() | {"sha256": hashlib.file_digest(handle, "sha256").hexdigest()}
+        digests = []
+        for path in dict.fromkeys(reference.path(name) for reference in references):  # the sequence has a file for each chromosome
+            with path.open("rb") as handle:
+                digests.append(hashlib.file_digest(handle, "sha256").hexdigest())
+        sources[name] = TABLES[name]._asdict() | {"sha256": digests if len(digests) > 1 else digests[0]}
     with out.open("wb") as handle:
         np.savez_compressed(handle, build=np.array(BUILD), sources=np.array(json.dumps(sources)), **{f"{chrom}.{name}": values for chrom, arrays in zip(chromosomes, found) for name, values in arrays.items()})
 
@@ -101,10 +142,10 @@ def read_known_genes(path: Path, chrom: str) -> KnownGenes:
     exons = _unpacked(own["exons"])
     coding = exons[np.cumsum(own["coding_exon"], dtype=np.int64)] + own["coding_lacks"].T
     exons, coding = (np.split(parts, np.cumsum(own[count], dtype=np.int64)[:-1]) for parts, count in ((exons, "exon_count"), (coding, "coding_count")))
+    genes = [Transcript(name, bool(ahead), *parts) for name, ahead, *parts in zip(names, own["forward"], exons, coding)]
     return KnownGenes(
-        [Transcript(name, bool(ahead), *parts) for name, ahead, *parts in zip(names, own["forward"], exons, coding)],
-        {name: float(value) for name, value in zip(names, own["tolerance"]) if np.isfinite(value)},
-        {name: tuple(_unpacked(own[name]).T) for name in ("promoters", "enhancers")},
+        genes, {name: float(value) for name, value in zip(names, own["tolerance"]) if np.isfinite(value)},
+        {name: tuple(_unpacked(own[name]).T) for name in ("promoters", "enhancers")}, CodingBases(coding_parts(genes), own["bases"]),
     )
 
 
@@ -145,14 +186,20 @@ def changed_bases(table: VariantTable, rows: slice, lengths: F64Array) -> tuple[
 def gene_columns(table: VariantTable, rows: slice, lengths: F64Array, known: KnownGenes) -> tuple[dict[str, NDArray], list[GeneChange]]:
     """The columns of one chromosome's records, at ``rows`` of the table, and which genes they change."""
     first, stop, kind, gained = changed_bases(table, rows, lengths)
-    coding = np.concatenate([np.zeros((0, 2), dtype=np.int64), *(gene.coding for gene in known.genes)])
+    coding = known.bases.parts
     # A small variant counts where it meets a coding exon or one of the two bases of a splice site beside it.
     chosen = np.flatnonzero((kind != "") | (touched(coding[:, 0] - 2, coding[:, 1] + 2, first, stop) > 0))
+    # Two letters that no base has stand for bases that aren't known, so that nothing looks unchanged.
     variants = [
-        Variant(left, right, what) if what else Variant(left, right, "", "N" * (right - left), "M" * new)  # two letters that no base has, so that nothing looks unchanged
+        Variant(left, right, what) if what else Variant(left, right, "", "N" * (right - left), "M" * new)
         for left, right, what, new in zip(first[chosen].tolist(), stop[chosen].tolist(), kind[chosen].tolist(), gained[chosen].tolist())
     ]
-    changes = [dataclasses.replace(line, variant=int(chosen[line.variant])) for line in gene_table(known.genes, variants, None)]
+    pairs = np.asarray(table.annotations.get(REPLACED_BASE, np.zeros(table.variant_count, dtype=np.uint8))[rows][chosen], dtype=np.int64) - 1
+    for at in np.flatnonzero((pairs >= 0) & (touched(*coding.T, first[chosen], stop[chosen]) > 0)).tolist():
+        ref, alt = (BASES[number] for number in divmod(int(pairs[at]), len(BASES)))
+        if ref == known.bases[variants[at].first]:  # else the file's reference is another
+            variants[at] = dataclasses.replace(variants[at], ref=ref, alt=alt)
+    changes = [dataclasses.replace(line, variant=int(chosen[line.variant])) for line in gene_table(known.genes, variants, known.bases)]
     return around(first.size, changed_spans(first, stop, kind == "INV"), changes, known), changes
 
 
