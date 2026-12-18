@@ -126,16 +126,27 @@ A run of one trait on one chromosome needs only these lines changed in the fille
 
     "chromosomes": ["chr19"], "diseases": [], "traits": ["ldl_cholesterol"]
 
+`REFERENCE_ROOT` in the template is a folder in one of the buckets that the jobs see (`mounts` in `submit.py`). Put the three public downloads there that
+`docs/biobank.md` names, the genetic map's zip unzipped. `export` is empty in the template: name the tables that you want to take out.
+
 Such a run can have a cap of its own, at most $50, beside the study's. You type it once, and give each of the run's jobs `OWN_CAP=1`:
 
     python3 launcher/workspace/budget_guard.py cap --run <run>
-    OWN_CAP=1 RUN_ID=<run> ... python3 launcher/workspace/submit.py store
+    OWN_CAP=1 RUN_ID=<run> BUDGET_SLOT=prepare THROUGH=direct_sv MACHINE_TYPE=c3d-highmem-60 RUN_DISK_GB=2000 PROVISIONING_MODEL=SPOT MAX_RUN_HOURS=8 python3 launcher/workspace/submit.py store
+    OWN_CAP=1 RUN_ID=<run> BUDGET_SLOT=fit THROUGH=export MACHINE_TYPE=c3d-highmem-60 GPU_TYPE= RUN_DISK_GB=2000 PROVISIONING_MODEL=SPOT MAX_RUN_HOURS=8 python3 launcher/workspace/submit.py fit
+
+Each of the two can cost at most $21.62: two attempts of 8 hours and an hour's start each, calculated from the list prices in `spend.py`. So both have room
+under $50. **How long they really take at a biobank's size isn't measured.** An attempt that reaches its 8 hours ends the job. The same command with another
+`BUDGET_SLOT` then goes on from what is finished, and the ended job counts at what it cost. `"fit_memory_gb": {"host": 240, "card": 1}` is half of this
+machine's memory, chosen by hand; such a fit doesn't use the `card`.
 
 No job starts that could take the run's jobs over that cap together, and the study's needs no room for them, nor does it have to exist. The
 cap is for machines and their disks. **Storage and database queries come on top**, because nothing is kept back for them as in the study's.
 The queries have a limit of their own, `QUERY_CAP_USD` ($10 if you name none). This says in dollars what they cost, runs none and is free:
 
     uv run all-of-us queries --config my_run_config.json
+
+It asks as you, not as the job's service account, so it doesn't show whether that account may run queries too.
 
 **Do this before you submit a job**, or you pay for a machine that then stops at the limit. If the queries cost more, the run stops before the first
 one and nothing is charged. With row-level security BigQuery doesn't say what they cost. Then they run, each with its share of the limit, and one
