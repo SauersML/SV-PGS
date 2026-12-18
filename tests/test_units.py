@@ -1,6 +1,8 @@
 """A unit (``sv_pgs.finished``) is whole or not there wherever the process that makes it stops, and is never taken for one of other facts."""
 from __future__ import annotations
 
+import errno
+
 import itertools
 import json
 import os
@@ -11,7 +13,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import finished
-from sv_pgs.finished import RECORD, Unit, clean, facts
+from sv_pgs.finished import RECORD, Unit, clean, facts, remove_tree
 
 
 def _make(unit: Unit, content: str) -> None:
@@ -132,3 +134,21 @@ def test_a_unit_of_other_facts_is_not_the_one_asked_for_and_says_which_changed(t
     fewer = {name: value for name, value in parts.items() if name != "store"}
     assert Unit(unit.place, facts({**fewer, "version": 2})).changed() == "changed: store, version"
     assert Unit(unit.place, facts(parts)).record() == json.loads((unit.place / RECORD).read_text())
+
+
+def test_a_directory_that_cannot_be_removed_is_named_and_the_rest_of_it_goes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:
+    unit = tmp_path / "unit"
+    (unit / "ld").mkdir(parents=True)
+    (unit / "ld" / "gram.f32").write_bytes(b"gram")
+    (unit / "statistics.npz").write_bytes(b"statistics")
+    rmdir = os.rmdir
+
+    def nfs_rmdir(path, **keywords):
+        if Path(path).name == "ld":
+            raise OSError(errno.ENOTEMPTY, os.strerror(errno.ENOTEMPTY))
+        rmdir(path, **keywords)
+
+    monkeypatch.setattr(os, "rmdir", nfs_rmdir)
+    remove_tree(unit)
+    assert f"still there: {unit / 'ld'}" in capsys.readouterr().err
+    assert [path.name for path in unit.rglob("*")] == ["ld"]

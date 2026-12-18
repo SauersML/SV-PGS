@@ -15,6 +15,7 @@ from all_of_us.effects import (
     JACKKNIFE_BLOCKS, VariantEffects, effect_summaries, frequency_alpha, frequency_dependence,
     genetic_variance_decomposition, jackknife_ratio, length_bins, locus_variance, read_locus_panel,
 )
+from all_of_us.effects import fewest_carriers
 from all_of_us.output_tables import check_exportable
 from all_of_us.pipeline import run_pipeline
 from sv_pgs.dosage_store import chromosome_number
@@ -100,6 +101,26 @@ def test_locus_variance_sums_a_window_s_records_by_class_and_leaves_out_those_wi
         read_locus_panel(panel)
 
 
+def test_the_fewest_carriers_of_a_copy_number_are_the_samples_off_its_modal_copy_number() -> None:
+    samples = 1000
+    # ALT counts: 30 heterozygotes, and an allele everyone but 10 heterozygotes is homozygous for.
+    common, near_fixed = np.repeat([1, 0], [30, 970]), np.repeat([1, 2], [10, 990])
+    # Copy numbers with mode 2: a duplication 4 people carry, a homozygous deletion 50 carry, and one person at 254 copies.
+    duplication, deletion, outlier = np.repeat([3, 2], [4, 996]), np.repeat([0, 2], [50, 950]), np.repeat([254, 2], [1, 999])
+    units = np.array([127, 127, 84, 127, 1])
+    codes, table = _two_counts_and_three_copy_numbers([common, near_fixed, duplication, deletion, outlier], units)
+    fewest = samples * fewest_carriers(table, np.arange(5), samples)
+    # Half the allele copies' carriers are the fewest for an ALT count; the duplication's 4 carriers stand 84 codes off
+    # a mode of 168, the furthest its codes reach; the deletion's and the outlier's stand as far as theirs do.
+    np.testing.assert_allclose(fewest, [15.0, 5.0, 4 * (84 / 168) ** 2, 50.0, 1.0], rtol=1e-12)
+    carriers = np.array([30, 10, 4, 50, 1])
+    assert np.all(fewest <= carriers * (1.0 + 1e-12))
+    # Read as an allele frequency, the duplication's mean code is a common variant's.
+    assert codes[2].mean() / 254 > 0.6
+    # The records asked for, in their order.
+    np.testing.assert_array_equal(fewest_carriers(table, np.array([3, 0]), samples), fewest[[3, 0]] / samples)
+
+
 def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
     generator = np.random.default_rng(12)
     values = generator.gamma(2.0, size=103)
@@ -120,6 +141,14 @@ def test_the_jackknife_ratio_deletes_each_contiguous_block_in_turn() -> None:
     alone = np.zeros(103, dtype=bool)
     alone[:3] = True
     assert np.isnan(jackknife_ratio(values, alone, reference, 10)[1])
+
+
+def test_the_frequency_total_is_hidden_where_few_records_are_no_copy_number() -> None:
+    lengths = np.r_[np.ones(300), np.linspace(60.0, 400.0, 10), np.full(30, 5000.0)]
+    lines = _summaries(["snv"] * 300 + ["deletion"] * 10 + ["copy_number"] * 30, lengths)
+    enrichment, alpha = ({row[2]: row[3] for row in lines[name]} for name in ("posterior_enrichment.tsv", "frequency_alpha.tsv"))
+    assert enrichment == {"snv": 300, "deletion": "1-20 (suppressed)", "copy_number": "suppressed", "all_structural": 40}
+    assert alpha == {"snv": 300, "deletion": "1-20 (suppressed)", "all_structural": "1-20 (suppressed)"}
 
 
 def test_effect_summaries_give_the_posterior_by_class_and_length_and_hide_what_would_count_few_records(tmp_path: Path) -> None:

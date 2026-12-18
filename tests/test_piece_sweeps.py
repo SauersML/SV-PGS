@@ -355,6 +355,19 @@ def test_people_count_in_a_table_by_their_weights() -> None:
     np.testing.assert_array_equal(table, table.T)
 
 
+def test_a_record_that_does_not_vary_has_no_correlation_whatever_its_value() -> None:
+    """Its sums are exact, so what is left of its variance is rounding, and that is no correlation of one unit."""
+    generator, samples = np.random.default_rng(14), 2_500
+    codes = generator.integers(-127, 128, (6, samples)).astype(np.int8)
+    codes[1], codes[3], codes[4] = 37, 0, -127
+    codes[5] = codes[0]
+    table = piece_sweeps.correlations(crosses(CodeBlockTile(codes, codes.mean(axis=1), np.ones(6), np, 1 << 24).host_codes))
+    assert table[0, 5] == table[0, 0] == round(1.0 / piece_sweeps._UNIT)
+    np.fill_diagonal(table, 0)
+    constant = np.array([1, 3, 4])
+    assert not table[constant].any() and not table[:, constant].any()
+
+
 def test_exponentials_are_right_to_the_last_digits() -> None:
     values = np.concatenate([-np.geomspace(1e-300, 700.0, 5_001), [0.0, 0.3, -5_000.0, -np.inf, np.nan]])
     found = values.copy()

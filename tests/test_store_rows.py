@@ -1,13 +1,19 @@
 """Scattered rows of a dosage store read at once are each row's own codes, and each chunk is read once."""
 from __future__ import annotations
 
+import gc
+
 import threading
+import weakref
 from pathlib import Path
 
 import numpy as np
 import pytest
 
 from sv_pgs.dosage_store import DosageStore, StoreRowReader, finish, row_chunks
+from sv_pgs.memory_broker import HOST, MemoryBroker, memory_scope
+from sv_pgs.training_codes import TrainingCodes
+from tests.budgets import cpu_budget
 from tests.stores import write_store
 
 _COUNTS = {"chr21": 1500, "chr22": 900}
@@ -68,3 +74,25 @@ def test_a_failed_read_is_raised_after_every_read_is_done(store_and_codes) -> No
     with pytest.raises(OSError, match="disk"):
         finish(StoreRowReader(store).start(rows, out))
     np.testing.assert_array_equal(out[2:], codes[rows[2:]])
+
+
+@pytest.mark.parametrize("charged", [StoreRowReader, lambda store: TrainingCodes(store, np.arange(3), np.arange(5))])
+def test_a_charge_does_not_keep_the_cache_of_its_holder(store_and_codes, charged) -> None:
+    """The ledger holds a cache by its holder's eviction method, as it does a block source's codes on a device, and the source has the
+    fit's packed codes. When the ledger goes, so do all."""
+    store, _codes = store_and_codes
+
+    class Holder:
+        def __init__(self, ledger: MemoryBroker) -> None:
+            self.charged = charged(store)
+            assert ledger.admit(HOST, 1, "a cache", self.drop) is not None
+
+        def drop(self) -> None:
+            pass
+
+    budget = cpu_budget(1 << 30)
+    with memory_scope(budget) as broker:
+        holder = weakref.ref(Holder(broker))
+    del broker
+    gc.collect()
+    assert holder() is None

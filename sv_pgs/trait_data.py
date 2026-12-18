@@ -5,17 +5,17 @@ the processors or on cards (``card_fits``)."""
 from __future__ import annotations
 
 from collections.abc import Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from functools import cached_property
 from typing import Any
 
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, training_prevalence
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, joined, shares
 from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.piece_sweeps import Pieces
-from sv_pgs.scale_mixture import MomentStart
 from sv_pgs.store_block_source import GenotypeSufficientStatistics, TieGroups
 
 _RECORD_ARRAYS = ("squares", "left", "own", "the pieces' members", "their turns")
@@ -126,6 +126,97 @@ class Trait:
     def _scores(self, effects: F64Array) -> Any:
         """Everybody's [people, 1], where the genotypes are."""
         return genotypes_times(self.gaussian.source, self.ties.sums(self.ties.sign, np.asarray(effects, dtype=np.float64)[:, None]))
+
+
+@dataclass(frozen=True)
+class MomentStart:
+    """Where EB starts on a trait: its phenotypic variance split into genetic and noise parts.
+
+    ``heritability`` is the share of y's residual variance (after the covariates) the start gives the genotypes,
+    ``genetic_variance`` and ``noise`` its two parts per sample, and ``mean_variance`` the start's mean of e^t, so
+    that every E[beta_j^2] starts at mean_variance u_j (``scale_mixture.initial_hyperparameters``); ``resolution`` is the moment
+    estimate's standard error under no signal.
+    """
+
+    heritability: float
+    genetic_variance: float
+    noise: float
+    mean_variance: float
+    resolution: float
+
+
+def moment_start(
+    *, target_square: float, residual_dimension: float, score_square: float, gram_trace: float, weighted_diagonal: float, weighted_square: float, gram_square: float
+) -> MomentStart:
+    """The EB start from Haseman-Elston moments: the genetic variance can never exceed the phenotypic.
+
+    With y (after the covariates, in r = n - k dimensions) = X beta + e, beta_j independent with variance c u_j and
+    e ~ N(0, sigma^2 I), and G = X'X, the two moments are exact for a fixed design:
+        E[y'y]       = sigma^2 r      + c sum_j u_j G_jj           (``target_square``, ``weighted_diagonal``)
+        E[||X'y||^2] = sigma^2 tr G   + c sum_j u_j ||G e_j||^2    (``score_square``, ``gram_trace``, ``weighted_square``).
+    The first is held exactly, V_y = y'y / r = sigma^2 + c sum_j u_j G_jj / r, so the split always satisfies the
+    variance bound; the second then gives the heritability h^2 = c sum_j u_j G_jj / y'y. Under no signal ||X'y||^2
+    has variance 2 sigma^4 ||G||_F^2 (``gram_square``), which makes h^2's standard error the resolution s: the start
+    stays inside [s, 1 - s], at one resolution from either end the data cannot tell apart from it. Where the moments
+    cannot place h^2 at all (s >= 1/2, or no curvature between the two moments), it is 1/2: the minimax point of the
+    feasible interval [0, 1], the start whose largest distance to any heritability the data allow is least.
+    """
+    total = target_square / residual_dimension
+    denominator = target_square * weighted_square / weighted_diagonal - total * gram_trace
+    if denominator > 0.0:
+        resolution = float(np.sqrt(2.0 * gram_square) * total / denominator)
+        estimate = (score_square - total * gram_trace) / denominator
+    else:
+        resolution, estimate = np.inf, 0.5
+    heritability = 0.5 if resolution >= 0.5 else float(np.clip(estimate, resolution, 1.0 - resolution))
+    return MomentStart(
+        heritability=heritability,
+        genetic_variance=heritability * total,
+        noise=(1.0 - heritability) * total,
+        mean_variance=heritability * target_square / weighted_diagonal,
+        resolution=resolution,
+    )
+
+
+def moment_starts(statistics: GenotypeSufficientStatistics, offsets: F64Array, rows: I64Array | None = None) -> list[MomentStart]:
+    """Each target's EB start (``moment_start``) from Stage 0's statistics, with u_j = e^(o_j), o the ``offsets``, the
+    start's relative prior variances. With G = X'PX: y'Py, ||X'Py||^2, tr G and sum_j u_j G_jj are exact, sum_j u_j ||G e_j||^2 and
+    ||G||_F^2 come from Stage 0's estimates of the columns' sizes.
+
+    ``rows``: how many of Stage 0's rows count for each target, all where None. Of a share s of the rows, taken at random, a Gram
+    entry G_jk is s G_jk on average, and its square s^2 G_jk^2 + s (1 - s) G_jj G_kk / n."""
+    # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
+    ties = statistics.ties
+    weights = np.zeros(ties.group_count)
+    np.add.at(weights, ties.group, np.exp(offsets))
+    score_square = np.sum(np.square(statistics.score), axis=0)
+    diagonal = statistics.diagonal * statistics.sample_count
+    gram_trace, weighted_diagonal = float(diagonal.sum()), float(weights @ diagonal)
+    gram_square, weighted_square = float(statistics.square_columns.sum()), float(weights @ statistics.square_columns)
+    spread = diagonal * gram_trace / statistics.sample_count
+
+    def start(target: int, count: int) -> MomentStart:
+        share = count / statistics.sample_count
+        return moment_start(
+            target_square=float(statistics.target_square[target]), residual_dimension=float(count - statistics.covariate_rank), score_square=float(score_square[target]),
+            gram_trace=share * gram_trace, weighted_diagonal=share * weighted_diagonal,
+            weighted_square=share * share * weighted_square + share * (1.0 - share) * float(weights @ spread),
+            gram_square=share * share * gram_square + share * (1.0 - share) * float(spread.sum()),
+        )
+
+    counts = np.full(statistics.score.shape[1], statistics.sample_count) if rows is None else rows
+    return [start(target, int(count)) for target, count in enumerate(counts)]
+
+
+def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentStart:
+    """A yes/no trait's start from the ``moment`` of its sites' response: a share h^2 of the variance of zeros and ones is, to first
+    order in the effects, a genetic variance of h^2 / (p (1 - p)) on the log odds, p the training prevalence.
+
+    It starts at pi^2 / 3 at most, the logistic law's own variance, which makes the heritability of the liability one half. With few cases
+    the moments can't tell h^2 and give one half of it, which would be a genetic variance of 1 / (2 p)."""
+    prevalence = training_prevalence(sites.labels[sites.training])
+    genetic = min(moment.heritability / (prevalence * (1.0 - prevalence)), LOGISTIC_VARIANCE)
+    return replace(moment, genetic_variance=genetic, noise=1.0, mean_variance=moment.mean_variance * genetic / moment.genetic_variance)
 
 
 def _beyond(projector: DualModels, values: Any) -> F64Array:

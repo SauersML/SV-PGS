@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import contextlib
 import threading
+import time
 
 import numpy as np
 import pytest
@@ -55,6 +56,28 @@ def test_what_the_fits_ask_for_runs_together_and_each_has_its_own_answer() -> No
             np.testing.assert_allclose(together[job], alone[job], rtol=1e-12, atol=1e-12)
 
 
+def test_nobody_waits_for_long_for_a_fit_that_works_apart() -> None:
+    """Fit 0 leaves the work on its prior only when the others are done. In step it is waited for: every read is then for all three."""
+    source, answers, others = _Counted(), {}, threading.Semaphore(0)
+
+    def run(job: int, source) -> None:
+        values = np.ones((30, 1))
+        if job == 0:
+            with source.apart():
+                assert others.acquire(timeout=60) and others.acquire(timeout=60)
+                with source.in_step():
+                    answers[job] = _times(source, values)
+            return
+        for _step in range(5):
+            values = _transposed_times(source, _times(source, values)) / 40.0
+        answers[job] = values
+        others.release()
+
+    side_by_side(source, range(3), 3, run)
+    assert sum(source.reads) == 21 and max(source.reads) == 2
+    np.testing.assert_allclose(answers[1], answers[2], rtol=1e-12, atol=1e-12)
+
+
 def test_one_fit_at_a_time_has_its_turn_while_the_others_go_on() -> None:
     source, alone, together, within = _Counted(), {}, {}, []
 
@@ -105,6 +128,30 @@ def test_as_many_have_their_turn_at_once_as_the_memory_has_room_for() -> None:
         side_by_side(_Counted(), range(6), 6, fit)
         assert broker.held(HOST) == 0 and broker.peak(HOST) == 900
     assert max(most) == 3 and sorted(refused) == list(range(6))
+
+
+def test_who_is_refused_the_turn_it_stood_in_line_for_stands_there_no_longer() -> None:
+    """The second fit waits while the first has its turn, and once it is alone there is still no such room. Its next request is one that the others wait for."""
+    began, stood, left = threading.Event(), [], []
+
+    def fit(job: int, seat) -> None:
+        line = seat.meeting._in_line
+        if job == 0:
+            with seat.turn(300):
+                began.set()
+                until = time.monotonic() + 60.0
+                while not line and time.monotonic() < until:
+                    time.sleep(0.001)
+                stood.append(len(line))
+            return
+        assert began.wait(60.0)
+        with pytest.raises(MemoryError), seat.turn(1_001):
+            raise AssertionError("there is no such room")
+        left.append(len(line))
+
+    with memory_scope(cpu_budget(1_000)):
+        side_by_side(_Counted(), range(2), 2, fit)
+    assert stood == [1] and left == [0]
 
 
 def _with_room_for(most: int, begun: list[int], beside: list[int], ended: dict[int, int]):

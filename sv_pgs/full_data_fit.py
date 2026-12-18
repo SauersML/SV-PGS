@@ -47,7 +47,7 @@ from sv_pgs.config import TraitType
 from sv_pgs.band_solve import RANK, InverseForm, inverse_form, mean_field_curvature, strong_records
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, shared_genetic_variance, training_prevalence
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, shared_genetic_variance
 from sv_pgs.covariates import covariance_root
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares, whitened_regressions
@@ -67,14 +67,14 @@ from sv_pgs.settled import Verdict
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit, group_sites, member_moments
-from sv_pgs.trait_data import genotypes_times, members_by_block
+from sv_pgs.trait_data import MomentStart, genotypes_times, members_by_block, moment_starts, moments_on_log_odds
 from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
 from sv_pgs.prior_search import Course, FixedPoint, HyperStep, OuterFit, fit_hyperparameters, fit_place, fit_shift
 from sv_pgs.scale_mixture import (
-    AnnotationGroup, MixtureHyperparameters, MomentStart, OwnPlaces, PriorRecords, ScaleMixturePrior, _log_sum_exp, _penalty_value,
-    class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters, kind_log_density, log_scale, moment_start,
+    AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, _log_sum_exp, _penalty_value,
+    class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters, kind_log_density, log_scale,
     prior_over, prior_records, prior_second_moment, without_annotations,
 )
 from sv_pgs.store_block_source import GenotypeSufficientStatistics, TieGroups
@@ -102,47 +102,6 @@ def stage0_lattice(
     single_precision = (statistics.sample_count if rows is None else rows) * statistics.diagonal / noise
     single_shift = statistics.score[:, target_index] / noise
     return derived_lattice(single_precision[ties.group], ties.sign * single_shift[ties.group], log_variance_offset, tolerance, highest)
-
-
-def moment_starts(statistics: GenotypeSufficientStatistics, offsets: F64Array, rows: I64Array | None = None) -> list[MomentStart]:
-    """Each target's EB start (``scale_mixture.moment_start``) from Stage 0's statistics, with u_j = e^(o_j), o the ``offsets``, the
-    start's relative prior variances. With G = X'PX: y'Py, ||X'Py||^2, tr G and sum_j u_j G_jj are exact, sum_j u_j ||G e_j||^2 and
-    ||G||_F^2 come from Stage 0's estimates of the columns' sizes.
-
-    ``rows``: how many of Stage 0's rows count for each target, all where None. Of a share s of the rows, taken at random, a Gram
-    entry G_jk is s G_jk on average, and its square s^2 G_jk^2 + s (1 - s) G_jj G_kk / n."""
-    # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
-    ties = statistics.ties
-    weights = np.zeros(ties.group_count)
-    np.add.at(weights, ties.group, np.exp(offsets))
-    score_square = np.sum(np.square(statistics.score), axis=0)
-    diagonal = statistics.diagonal * statistics.sample_count
-    gram_trace, weighted_diagonal = float(diagonal.sum()), float(weights @ diagonal)
-    gram_square, weighted_square = float(statistics.square_columns.sum()), float(weights @ statistics.square_columns)
-    spread = diagonal * gram_trace / statistics.sample_count
-
-    def start(target: int, count: int) -> MomentStart:
-        share = count / statistics.sample_count
-        return moment_start(
-            target_square=float(statistics.target_square[target]), residual_dimension=float(count - statistics.covariate_rank), score_square=float(score_square[target]),
-            gram_trace=share * gram_trace, weighted_diagonal=share * weighted_diagonal,
-            weighted_square=share * share * weighted_square + share * (1.0 - share) * float(weights @ spread),
-            gram_square=share * share * gram_square + share * (1.0 - share) * float(spread.sum()),
-        )
-
-    counts = np.full(statistics.score.shape[1], statistics.sample_count) if rows is None else rows
-    return [start(target, int(count)) for target, count in enumerate(counts)]
-
-
-def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentStart:
-    """A yes/no trait's start from the ``moment`` of its sites' response: a share h^2 of the variance of zeros and ones is, to first
-    order in the effects, a genetic variance of h^2 / (p (1 - p)) on the log odds, p the training prevalence.
-
-    It starts at pi^2 / 3 at most, the logistic law's own variance, which makes the heritability of the liability one half. With few cases
-    the moments can't tell h^2 and give one half of it, which would be a genetic variance of 1 / (2 p)."""
-    prevalence = training_prevalence(sites.labels[sites.training])
-    genetic = min(moment.heritability / (prevalence * (1.0 - prevalence)), LOGISTIC_VARIANCE)
-    return replace(moment, genetic_variance=genetic, noise=1.0, mean_variance=moment.mean_variance * genetic / moment.genetic_variance)
 
 
 @dataclass(frozen=True)

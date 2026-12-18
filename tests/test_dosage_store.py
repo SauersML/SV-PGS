@@ -9,7 +9,7 @@ import time
 import numpy as np
 import pytest
 
-from sv_pgs.code_arrays import MAXIMUM_CODE, CodeArray, CodeShardWriter, create_code_array, open_column, write_column
+from sv_pgs.code_arrays import MAXIMUM_CODE, CodeArray, CodeShardWriter, code_sums, create_code_array, open_column, write_column
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
@@ -173,6 +173,17 @@ def test_code_array_metadata_is_zarr_v3_sharded(two_half_store: tuple[Path, list
     written = -(-(150 - SHARD_ROWS) // INNER_ROWS)
     assert index[0, 0] == 0 and np.all(index[1:written, 0] == np.cumsum(index[: written - 1, 1]))
     assert np.all(index[written:] == np.uint64(2**64 - 1))
+
+
+def test_code_sums_are_exact_past_the_samples_a_32_bit_sum_holds() -> None:
+    codes = np.random.default_rng(3).integers(0, 255, size=(3, 150_001), dtype=np.uint8)
+    codes[1] = 254
+    wide = codes.astype(np.int64)
+    for view in (codes, codes[:, ::2], codes[:, :0]):
+        sums, squares = code_sums(view)
+        expected = wide[:, ::2] if view.shape[1] == 75_001 else wide[:, : view.shape[1]]
+        np.testing.assert_array_equal(sums, expected.sum(axis=1))
+        np.testing.assert_array_equal(squares, (expected**2).sum(axis=1))
 
 
 @pytest.mark.parametrize("codec", ["raw", "zstd"])

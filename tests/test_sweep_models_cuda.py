@@ -88,11 +88,12 @@ def _store_oracles(tmp_path: Path, budget):
     """test_full_data_fit's two-trait oracle over one store and Stage 0, built on the host and on ``budget``'s CUDA
     devices (``stage2_wiring.stage2_source``: streamed on one, sharded over two), all on Stage 0's people, as in a fit."""
     from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-    from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts, stage0_lattice
+    from sv_pgs.full_data_fit import _FullDataMeanField, stage0_lattice
     from sv_pgs.scale_mixture import initial_hyperparameters, scale_mixture_prior
     from sv_pgs.shared_codes import TrainingCodes
     from sv_pgs.stage2_wiring import stage2_source
     from sv_pgs.store_block_source import StoreGenotypeBlockSource
+    from sv_pgs.trait_data import moment_starts
     from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, covariate_residual_variance, trait_store, training_statistics
 
     store, covariate, targets, genetic = trait_store(tmp_path / "store", 7)

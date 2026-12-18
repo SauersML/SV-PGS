@@ -181,3 +181,8 @@ def test_what_a_trait_taught_its_law_is_told_by_column() -> None:
     assert LEARNED["ratio_to_small"] == "SV" and OF_REPEATS["ratio_to_small"] == "repeat"
     np.testing.assert_allclose(taught(dataclasses.replace(law, columns=np.array(["frequency", "repeat", "SV length", "repeat"])))["repeat"], (0.1, 0.2))
     assert taught(SavedLaw.none()) == {} == taught(None)
+
+
+def test_a_lopsided_share_is_estimated_by_its_mean_and_a_ratio_by_its_median() -> None:
+    lopsided = np.array([0.0] * 9 + [1.0])
+    assert np.isclose(finding("share", lopsided).estimate, 0.1) and finding("ratio_to_small", lopsided).estimate == 0.0
