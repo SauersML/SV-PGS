@@ -12,7 +12,7 @@ import pytest
 from scipy.stats import norm
 
 from benchmarks.averages import learn_on_genotypes
-from benchmarks.compare_commits import beyond
+from benchmarks.judge import beyond
 from sv_pgs import effect_law, law_learning
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.law_learning import PASSES, Starts, averaged, learn, one_read

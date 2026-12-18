@@ -45,7 +45,7 @@ import numpy as np
 from scipy.special import ndtr, ndtri
 from scipy.stats import norm
 
-from benchmarks import profile_log
+from benchmarks import judge, profile_log
 from benchmarks.evolve import GROUPS, LENGTH, SAMPLE, SEED, STRENGTHS, TRAITS
 from benchmarks.machine import peak_gb
 from benchmarks.prior_study.ceiling import _change, _weigh, linked
@@ -478,9 +478,7 @@ def judged(people: People, name: str, effects: np.ndarray, binary: bool) -> dict
 
     def against(value: np.ndarray, score: np.ndarray) -> tuple[float, float]:
         value, score = value - value.mean(), score - score.mean()
-        if not np.any(np.abs(score) > 1e-12) or not np.any(value):
-            return 0.0, float("nan")
-        return float((value @ score) * abs(value @ score) / ((value @ value) * (score @ score))), float(value @ score / (score @ score))
+        return judge.accuracy(value, score * np.any(np.abs(score) > 1e-12))
 
     for place, label in enumerate(GROUPS):
         mine = group == place
