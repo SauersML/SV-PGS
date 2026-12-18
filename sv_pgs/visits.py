@@ -412,15 +412,6 @@ def _inner(a, at, b, to, count):
 
 
 @compiled(nogil=True)
-def _close(table, load, lanes, first, close):
-    """``close`` [members of a block, ``BLOCK``]: the correlations beside the covariates of the members from ``first`` on with each other."""
-    for r in range(close.shape[0]):
-        close[r] = np.float32(0.0)
-        for q in range(close.shape[0]):
-            close[r, q] = np.float32(table[first + r, first + q]) * np.float32(_UNIT) - _inner(load, (first + r) * load.shape[1], load, (first + q) * load.shape[1], lanes)
-
-
-@compiled(nogil=True)
 def _border(members, block):
     """Where a ``block`` begins. The first one has what is left over: so from any other one's border to the last member all are whole registers, half a ``STRETCH`` or more of them."""
     return max(members - (-(-members // BLOCK) - block) * BLOCK, 0)
@@ -430,6 +421,33 @@ def _border(members, block):
 def _end_of_block(members, member):
     """The border behind the block that a ``member`` is in."""
     return members - (members - 1 - member) // BLOCK * BLOCK
+
+
+@compiled(nogil=True, fastmath={"contract"})
+def _close(table, load, lanes):
+    """[members, ``BLOCK``]: each member's correlations beside the covariates with those of its own block, 0 behind the last of them. A row's four registers take all covariates before they are stored: places 0, 1, 2 and 3."""
+    members = table.shape[0]
+    close, across = np.zeros((members, BLOCK), dtype=np.float32), np.empty((lanes, BLOCK), dtype=np.float32)
+    for block in range(-(-members // BLOCK)):
+        first, end = _border(members, block), _border(members, block + 1)
+        across[:] = np.float32(0.0)
+        for r in range(end - first):
+            for c in range(lanes):
+                across[c, r] = load[first + r, c]
+        for j in range(first, end):
+            for q in range(end - first):
+                close[j, q] = np.float32(table[j, first + q]) * np.float32(_UNIT)
+            row = close[j]
+            a, b, c, d = read(row, 0), read(row, LANES), read(row, 2 * LANES), read(row, 3 * LANES)
+            for of in range(lanes):
+                by, at = every(load[j, of]), of * BLOCK
+                a, b = a - by * read(across, at), b - by * read(across, at + LANES)
+                c, d = c - by * read(across, at + 2 * LANES), d - by * read(across, at + 3 * LANES)
+            write(row, 0, a)
+            write(row, LANES, b)
+            write(row, 2 * LANES, c)
+            write(row, 3 * LANES, d)
+    return close
 
 
 @compiled(nogil=True, fastmath={"contract"})
@@ -584,7 +602,7 @@ def _visit(first, close, terms, start, own, per, lots, counts, effect, node, mov
 
 
 @compiled(nogil=True, error_model="numpy")
-def _trade(table, load, linked, mates, partners, classes, prior, narrow, acts, chance, precise, unit, over, start, own, per, lots, effect, node, moved, steps, way):
+def _trade(table, load, linked, partners, classes, prior, narrow, acts, chance, precise, unit, over, start, own, per, lots, effect, node, moved, steps, way):
     """As many proposals as members have a partner, or one fewer, by chance: two linked ones trade their effects and nodes. Two that are the same always do, so where nobody else is linked an even number in
     every pass would leave the effect at the one that found it first. Each takes the same random numbers whatever comes of it, so the draws that follow don't hang on records without an
     effect. The last of the ``lots``, behind those of the members, is the chance. ``prior`` [classes, nodes]: a node's log weight less half its log variance, ``narrow`` 1 over its variance, both but for what is the member's own: its log ``chance`` [2, members] at rest and to act, and
@@ -606,7 +624,7 @@ def _trade(table, load, linked, mates, partners, classes, prior, narrow, acts, c
             any_awake |= awake[word] & partners[j, word]
         if any_awake == np.uint64(0):
             continue
-        i = _partner(partners[j], np.int64(lots[4, proposal] * np.float32(mates[j])))
+        i = _partner(partners[j], np.int64(lots[4, proposal] * np.float32(_partner_count(partners[j]))))
         if max(abs(effect[j]) * over[j], abs(effect[i]) * over[i]) < np.float32(1.0):
             continue
         held_j, held_i = np.float64(effect[j]), np.float64(effect[i])
@@ -649,7 +667,7 @@ def _slopes(rates, stretches, terms, least, seen, sums):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _passes(table, close, load, lanes, linked, mates, partners, laws, t, size, squares, noise, left, record, signs, products, k, before, passes, key, side, effect, sums):
+def _passes(table, load, lanes, linked, partners, laws, t, size, squares, noise, left, record, signs, products, k, before, passes, key, side, effect, sums):
     """The passes of a measured trait's chain over a piece (``draw``)."""
     members, count, numbers = record.shape[0], laws.counts[t], laws.rates.shape[1]
     of_law, nodes, room = laws.grid.shape[1], -(-count // LANES) * LANES, (members // LANES + 1) * LANES
@@ -683,6 +701,7 @@ def _passes(table, close, load, lanes, linked, mates, partners, laws, t, size, s
         over[j] = finest / unit[j]
     terms, least = np.empty((members, KINDS, nodes), dtype=np.float32), np.empty(members, dtype=np.float32)
     _lay_out(middle, classes, log_density, grid, acts, acting, resting, terms, least)
+    close = _close(table, load, lanes)
     moved, way, node = np.zeros(members, dtype=np.float32), np.zeros(lanes, dtype=np.float32), np.zeros(members, dtype=np.int64)
     tally, seen = np.zeros((members, len(SUMS)), dtype=np.float32), np.zeros((members if numbers else 0, 2, nodes), dtype=np.float32)
     weights, upto, here, sizes = np.empty(nodes, dtype=np.float32), np.empty(nodes, dtype=np.float32), np.zeros(BLOCK, dtype=np.float32), np.empty(BLOCK, dtype=np.float32)
@@ -702,7 +721,7 @@ def _passes(table, close, load, lanes, linked, mates, partners, laws, t, size, s
             for r in range(end - first):
                 steps[first + r] = taken[r]
                 _towards(way, load, first + r, taken[r] * np.float32(1.0 / _UNIT))
-        _trade(table, load, linked, mates, partners, classes, prior, narrow, acts, chance, precise, unit, over, start, own, per, lots, drawn, node, moved, steps, way)
+        _trade(table, load, linked, partners, classes, prior, narrow, acts, chance, precise, unit, over, start, own, per, lots, drawn, node, moved, steps, way)
     if numbers:
         _slopes(rates, stretches, terms, least, seen, sums[len(SUMS) :])
     for j in range(members):
@@ -999,14 +1018,6 @@ def draw(tasks, products, record, signs, tables, among, loads, lanes, left, link
     the sums of the ``passes``. ``loads`` with their ``lanes``, what is ``left`` (``_loads``) and who may trade (``links``) are by set of people's weights and covariates, and ``covered`` [traits] says
     which is a trait's. ``among`` [sets]: which of the ``tables`` [sets of weights, members, members] is that of its weights. ``own``: the likelihoods of the yes/no traits' records.
     Each chain takes the random numbers of its key, a measured trait's the normal ones times its side, 1 or -1 (``keys``, ``sides``)."""
-    blocks = -(-record.shape[0] // BLOCK)
-    close, choices = np.empty((lanes.shape[0], record.shape[0], BLOCK), dtype=np.float32), np.empty((lanes.shape[0], record.shape[0]), dtype=np.int64)
-    for one in numba.prange(lanes.shape[0] * blocks):
-        s, block = np.int64(one) // blocks, np.int64(one) % blocks
-        first, end = _border(record.shape[0], block), _border(record.shape[0], block + 1)
-        _close(tables[among[s]], loads[s], lanes[s], first, close[s, first:end])
-        for j in range(first, end):
-            choices[s, j] = _partner_count(partners[s, j])
     for one in numba.prange(tasks.shape[0]):
         k = tasks[one, 0]
         t = owner[k]
@@ -1021,7 +1032,7 @@ def draw(tasks, products, record, signs, tables, among, loads, lanes, left, link
         else:
             mine = effect[k]
             _passes(
-                table, close[covered[t]], load, lanes[covered[t]], able, choices[covered[t]], mates, laws, t, sizes[k], squares[k], noise[k], left[covered[t]], record, signs, products, k, before, passes, keys[k], sides[k],
+                table, load, lanes[covered[t]], able, mates, laws, t, sizes[k], squares[k], noise[k], left[covered[t]], record, signs, products, k, before, passes, keys[k], sides[k],
                 mine, found[k],
             )
             for j in range(mine.size):
