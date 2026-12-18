@@ -416,9 +416,10 @@ def _partner(own, number):
 def _trade(
     products, k, record, signs, table, load, linked, partners, classes, squares, log_scale, log_density, grid, acts, acting, resting, noise, root, effect, node, moved, way,
 ):
-    """As many proposals as members have a partner: two linked ones trade their effects and nodes. Each takes the same random numbers whatever comes of it, so the draws that follow don't hang on records without an
+    """As many proposals as members have a partner, or one fewer, by chance: two linked ones trade their effects and nodes. Two that are the same always do, so where nobody else is linked an even number in
+    every pass would leave the effect at the one that found it first. Each takes the same random numbers whatever comes of it, so the draws that follow don't hang on records without an
     effect."""
-    for _proposal in range(linked.shape[0]):
+    for _proposal in range(np.random.randint(2), linked.shape[0]):
         j = linked[np.random.randint(linked.shape[0])]
         i, uniform = _partner(partners[j], np.random.randint(_partner_count(partners[j]))), np.random.random()
         link = root[i] * root[j] * (table[j, i] * _UNIT - _along(load[j], load[i, : way.shape[0]]))
@@ -641,11 +642,12 @@ def _traded(own, other, less, shift_j, shift_i, link_j, link_i, far_j, far_i, ne
 
 @compiled(nogil=True, error_model="numpy")
 def _trade_own(products, table, load, linked, partners, of_member, law, close, root, less, effect, node, moved, way, row, state, places):
-    """``_trade`` for eight chains of a yes/no trait, which all propose the same two members, but each has its own effects there and decides for itself. The densities are those of the effects under their narrow nodes,
+    """``_trade`` for eight chains of a yes/no trait, which all propose the same two members, but each has its own effects there and decides for itself, also by chance whether it takes part in the ``first`` proposal. The densities are those of the effects under their narrow nodes,
     or under all wide ones together. Two effects stay where they are if both lie under narrow nodes, where a trade moves nothing that a visit doesn't, or if one's node is narrow for one of the two members and not
     for the other. The same goes for the way back."""
-    none = every(np.float32(0.0))
-    for _proposal in range(linked.shape[0]):
+    none, half = every(np.float32(0.0)), every(np.float32(0.5))
+    first = at_most(uniform(state), half)
+    for proposal in range(linked.shape[0]):
         write(places, 0, uniform(state))
         j = linked[np.int64(places[0] * np.float32(linked.shape[0]))]
         i, accepting = _partner(partners[j], np.int64(places[1] * np.float32(_partner_count(partners[j])))), logarithm(none - uniform(state))
@@ -669,6 +671,8 @@ def _trade_own(products, table, load, linked, partners, of_member, law, close, r
         change = change + _law_at(new_j, b, law[j], close[j], places) + _law_at(new_i, a, law[i], close[i], places)
         change = change - _law_at(far_j, a, law[j], close[j], places) - _law_at(far_i, b, law[i], close[i], places)
         taken = at_most(accepting, change) * free
+        if proposal == 0:
+            taken = taken * first
         if largest(taken) > 0.0:
             to_j, to_i = where(taken, none, to_j, held_j), where(taken, none, to_i, held_i)
             write(effect, LANES * j, to_j)
