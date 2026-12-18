@@ -26,9 +26,9 @@ from benchmarks import prior_regions
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.compare_commits import beyond, score_beyond
 from benchmarks.law_test import commit
-from sv_pgs import effect_law, law_learning, learned_fit, posterior_chains, stage2_wiring
+from sv_pgs import effect_law, law_learning, learned_fit, piece_chains, posterior_chains, stage2_wiring
 from sv_pgs.full_data_fit import FullDataFit, moment_starts
-from sv_pgs.piece_chains import SUMS, PieceChains
+from sv_pgs.piece_chains import SUMS, PieceChains, _drawn
 
 LEARNED = "learned"
 _PARTS = ("products", "draws", "residuals")
@@ -52,9 +52,12 @@ class Watched(PieceChains):
         super()._sweep_piece(number, here, genotypes)
         self.seconds["products"] += time.perf_counter() - began - (self.seconds["draws"] + self.seconds["residuals"] - others)
 
-    def _drawn(self, *arguments: Any) -> np.ndarray:
-        began, steps = time.perf_counter(), super()._drawn(*arguments)
-        self.seconds["draws"] += time.perf_counter() - began
+    @staticmethod
+    def drawn(fits: list[Any], *arguments: Any) -> np.ndarray:
+        """The package's ``_drawn``: one trait is fitted here, so one fit's chains move."""
+        (own,), began = fits, time.perf_counter()
+        steps = _drawn(fits, *arguments)
+        own.seconds["draws"] += time.perf_counter() - began
         return steps
 
     def _move_by(self, *arguments: Any) -> np.ndarray:
@@ -118,7 +121,7 @@ def main() -> None:
 
     with (
         prior_regions.Problem.open(given.folder, given.work, given.trait, given.people) as problem,
-        patch.multiple(posterior_chains, CHAINS=given.chains, READS=given.reads), patch.object(law_learning, "PieceChains", Watched),
+        patch.multiple(posterior_chains, CHAINS=given.chains, READS=given.reads), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn),
         patch.object(learned_fit, "sample_further", sampled), patch.object(stage2_wiring, "fit_from_samples", watched),
     ):
         fitted = problem.fitted(prior_regions.SEED)
