@@ -144,6 +144,7 @@ def as_drawn(draw: correctness.Draw) -> Given:
 def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
     """The other people's scores and their posterior standard deviations by the public fit, and what the fit says of itself."""
     from benchmarks import fitting
+    from benchmarks.run_commit import made_up_alleles
     from sv_pgs.artifact import load_model, save_model
     from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.config import VariantClass
@@ -164,7 +165,7 @@ def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
     budget = ComputeBudget(device_kind="cpu", device_ids=(), device_names=(), device_bytes=(), host_bytes=2 << 30, cpu_threads=given.threads)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as directory:
         folder = Path(directory)
-        write_dosage_store(folder / "store", trained, table, iter([codes]), codec="raw")
+        write_dosage_store(folder / "store", trained, table, made_up_alleles(table), iter([codes]), genome_build="made-up", codec="raw")
         (folder / "fit").mkdir()
         with DosageStore.open(folder / "store") as store:
             model = fit(fitting.request(store, given.covariates[:trained], given.traits[:trained], np.ones(trained, dtype=bool), budget=budget, work_dir=folder / "fit", seed=given.seed))

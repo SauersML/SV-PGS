@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from concurrent.futures import ProcessPoolExecutor
 import dataclasses
-from itertools import pairwise, repeat
+from itertools import pairwise
 import multiprocessing
 from pathlib import Path
 import shutil
@@ -42,6 +42,7 @@ from all_of_us.sites import (
     strata_complexity_legend,
 )
 from all_of_us.store import chromosome_facts, clear_chromosome, finish_store, record_chromosome
+from all_of_us.store_converter import NO_LOCUS, gene_overlap
 from all_of_us.sv_pairs import MINIMUM_PAIRING_Z, MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs._typing import BoolArray, I64Array, NDArray, U8Array
 from sv_pgs.code_arrays import open_column, write_column
@@ -60,7 +61,7 @@ from sv_pgs.dosage_store import (
     write_variant_columns,
 )
 from sv_pgs.finished import chromosome_identity
-from sv_pgs.store_converter import NO_LOCUS, gene_overlap, unbreakable_group_first
+from sv_pgs.genotype_files import unbreakable_group_first
 from sv_pgs.variant_typing import is_sequence_allele
 
 ROW_SOURCE = "row_source"
@@ -83,6 +84,8 @@ _CALL_SET_BYTES_PER_ENTRY = np.dtype(np.uint8).itemsize + np.dtype(np.bool_).ite
 """A call-set entry's bytes in a ``GatksvBlock``: its value, its no-call flag and its quality."""
 _MERGED_COPIES = 3
 """A merged code block's copies of one byte per entry: the imputed rows read, the direct rows read and the block."""
+_CHROMOSOME_THREADS = 8
+"""The threads of each chromosome under way."""
 
 
 def call_set_columns(halves: Sequence[HalfSamples], call_set_ids: Sequence[str], crosswalk: SampleCrosswalk) -> I64Array:
@@ -489,7 +492,7 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
     samples = read_samples(run)
     cohort = read_cohort(run)
     crosswalk = SampleCrosswalk.read(config.crosswalk, *config.crosswalk_columns)
-    source_root = run.file(imputed_store.as_posix())
+    source_root = run.output("store", codes=False) / "store"
     root = directory / "store"
     for subdirectory in ("chromosomes", "rows", "blocks"):
         (directory / subdirectory).mkdir(exist_ok=True)
@@ -504,20 +507,21 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
     pending = [chromosome for chromosome in config.chromosomes if not (directory / "chromosomes" / f"{chromosome}.json").is_file()]
     for chromosome in pending:
         clear_chromosome(root, chromosome, len(halves), directory)
-    # The chromosomes are independent: one process each, every one with its share of the host and the threads.
-    workers = max(1, min(run.budget.cpu_threads, len(pending)))
+    # The chromosomes are independent: a process each, with its share of the host and the threads. A few at a time, so that the first are whole
+    # long before the last begin: a machine that is taken away costs only those under way.
+    workers = max(1, min(run.budget.cpu_threads // _CHROMOSOME_THREADS, len(pending)))
     worker_budget = dataclasses.replace(
         run.budget, device_kind="cpu", device_ids=(), device_names=(), device_bytes=(),
         host_bytes=run.budget.host_bytes // workers, cpu_threads=max(1, run.budget.cpu_threads // workers),
     )
     merge = _Merge(config, worker_budget, directory, source_root, crosswalk, complexity_legend, fit_columns, column_groups, group_count)
-    tasks = repeat(merge), pending, [genes[chromosome] for chromosome in pending]
     if workers == 1:
-        for task in zip(*tasks):
-            _direct_chromosome_task(*task)
+        for chromosome in run.arriving("store", pending):
+            _direct_chromosome_task(merge, chromosome, genes[chromosome])
     else:
         with ProcessPoolExecutor(max_workers=workers, mp_context=multiprocessing.get_context("spawn")) as pool:
-            list(pool.map(_direct_chromosome_task, *tasks))
+            for made in [pool.submit(_direct_chromosome_task, merge, chromosome, genes[chromosome]) for chromosome in run.arriving("store", pending)]:
+                made.result()
     remove_own(directory / "blocks", directory)  # with those of a run stopped after it wrote a chromosome's record
     facts = chromosome_facts(directory, config.chromosomes)
     # A single pair can contradict its row, such as two events taken for one; most of many pairs do only where the rows'
@@ -595,9 +599,9 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
     }
 
 
-def final_store(run: Run) -> Path:
+def final_store(run: Run) -> DosageStore:
     """The store the fit, score and effects read: the direct_sv step's (the store step's when it adds no row)."""
-    return run.file(run.summary("direct_sv")["store"])
+    return run.open_store(run.summary("direct_sv")["store"])
 
 
 def final_measurement_model(run: Run) -> Path:

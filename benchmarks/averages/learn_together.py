@@ -1,12 +1,14 @@
 """What one more yes/no trait costs on processors when several are learned side by side, how many share a read of the genotypes, and where they wait for each other.
 
-    python -m benchmarks.averages.learn_together WORK [--traits 1 4 15] [--rounds 65/8] [--again 3]
+    python -m benchmarks.averages.learn_together WORK [--traits 1 4 15] [--rounds 65/8] [--first 96]
 
 WORK is a folder of ``many_traits cohort``. For each number of ``--traits`` so many of its yes/no traits, from the first on, are fitted as the package fits a measured one: each learns its law
 (``law_learning.learn``) and its chains go on for its posterior (``posterior_chains.sample_further``), all side by side (``side_by_side``). All of them have the same people and covariates.
 
 A row for each number. ``seconds`` are those of the clock, ``reading`` those with a read under way and ``between`` the others, when every trait is at work of its own or waits for one that is.
-``traits a read`` is a mean over the reads by their seconds, and ``busy`` how many processors were at work. READING divides the seconds of the reads, OWN what the traits did between their reads, added up
+``traits a read`` is a mean over the reads by their seconds, and ``busy`` how many processors were at work. A processor draws whole chains, and in a read each trait moves pieces of its own choice:
+``chains at a piece`` is how many move there on average, and ``share of a read`` how much of its pieces a trait in it moves, which says what it waits for the others' pieces. With a law that begins on
+``--first`` pieces of the genome the traits go on to all of it at different times; PARTS has each one's [pieces, rounds]. READING divides the seconds of the reads, OWN what the traits did between their reads, added up
 over the traits: beside each other they take turns at Python, so these can be more than the clock's. SAME says whether a trait has the same law to the bit whatever was beside it."""
 from __future__ import annotations
 
@@ -32,7 +34,7 @@ DRAWS = 128
 """The states of its posterior that a trait keeps."""
 READING = {
     "tables": (piece_sweeps._Tables, "table"), "what covariates explain": (piece_chains._Weighed, "at"), "the likelihood's terms": (piece_chains.PieceChains, "_tell"),
-    "products": (shared_rows.SharedRows, "back"), "draws": (piece_chains, "_drawn"), "residuals": (piece_sweeps.PieceSweeps, "_move_by"),
+    "products": (shared_rows.SharedRows, "back"), "draws": (piece_chains, "_drawn"), "residuals": (piece_chains._OneSet, "_move_by"),
 }
 OWN = {
     "the likelihood anew": (law_learning.Starts, "turn"), "laws at each record": (law_learning.Starts, "hold_at"), "steps of the laws": (law_learning, "each"),
@@ -51,49 +53,55 @@ def timed(parts: dict[str, tuple[Any, str]]) -> Iterator[None]:
 
 
 class Reads:
-    """When each read began and ended, for how many traits, and what the processors had done by then."""
+    """When each read began and ended, what the processors had done by then, for how many traits it was, how many pieces it moved, and how many of them each trait and each chain, added up."""
 
     def __init__(self) -> None:
-        self.spans: list[tuple[float, float, float, float, int]] = []
+        self.spans: list[tuple[float, ...]] = []
 
     def timed(self, one_read: Callable[..., list[Any]]) -> Callable[..., list[Any]]:
         def read(source: Any, asked: Any) -> list[Any]:
             began, worked = time.perf_counter(), time.process_time()
             with progress.part("the rest of a read"):
                 answers = one_read(source, asked)
-            self.spans.append((began, time.perf_counter(), worked, time.process_time(), sum(len(requests) for _work, requests in asked)))
+            ended, all_work = time.perf_counter(), time.process_time()
+            moved = [(chains.model_count, chains._of_read) for _work, requests in asked for chains, *_rest in requests]
+            self.spans.append((
+                began, ended, worked, all_work, len(moved), len(set().union(*(pieces for _chains, pieces in moved))), sum(len(pieces) for _chains, pieces in moved),
+                sum(chains * len(pieces) for chains, pieces in moved),
+            ))
             return answers
 
         return read
 
 
-def together(engine: Engine, columns: Any, base: np.ndarray, count: int, given: argparse.Namespace) -> tuple[dict[str, Any], dict[str, float], list[np.ndarray]]:
-    """So many traits side by side: the row, the seconds of all parts and each trait's laws."""
-    reads, laws, parts, rounds = Reads(), dict[int, np.ndarray](), list[dict[str, float]](), list[int]()
+def together(engine: Engine, columns: Any, base: np.ndarray, count: int, given: argparse.Namespace) -> tuple[dict[str, Any], dict[str, float], list[np.ndarray], list[Any]]:
+    """So many traits side by side: the row, the seconds of all parts, each trait's laws and what parts of the genome it learned them on."""
+    reads, laws, parts, took = Reads(), dict[int, np.ndarray](), list[dict[str, float]](), dict[int, list[tuple[int, int]]]()
 
     def fit(number: int, seat: Any) -> None:
         with progress.parts_apart() as own:
-            learned = law_learning.learn(engine.trait_of(number, seat), columns, base, seed=given.seed, rounds=given.rounds[0], share=given.rounds[1], again=given.again)
+            learned = law_learning.learn(engine.trait_of(number, seat), columns, base, seed=given.seed, rounds=given.rounds[0], share=given.rounds[1], first=given.first)
             numbers = np.stack([law["numbers"] for law in learned.laws])
             learned.chains.hold_at(numbers)
             posterior_chains.sample_further(learned.chains, np.zeros((engine.rows.size, DRAWS), dtype=np.float32), given.seed)
             laws[number] = numbers
             parts.append(own)
-            rounds.append(learned.laws[0]["rounds"])
+            took[number] = learned.laws[0]["parts"]
 
     began, worked = time.perf_counter(), time.process_time()
     with replaced((dual_solve, side_by_side), one_read=reads.timed(dual_solve.one_read)), timed(READING | OWN):
         side_by_side.side_by_side(engine.trait.gaussian.source, range(count), count, fit)
     seconds, work = time.perf_counter() - began, time.process_time() - worked
-    begun, ended, before, after, beside = np.array(reads.spans).T
+    begun, ended, before, after, beside, pieces, of_traits, of_chains = np.array(reads.spans).T
     lasted = ended - begun
     reading, gaps = lasted.sum(), begun[1:] - ended[:-1]
     row = {
-        "traits": count, "seconds": seconds, "seconds a trait": seconds / count, "rounds, fewest": min(rounds), "rounds, most": max(rounds), "reads": len(lasted), "traits a read": beside @ lasted / reading,
+        "traits": count, "seconds": seconds, "seconds a trait": seconds / count, "reads": len(lasted), "traits a read": beside @ lasted / reading,
+        "chains at a piece": of_chains.sum() / pieces.sum(), "share of a read": of_traits.sum() / (beside * pieces).sum(),
         "reading": reading, "between": seconds - reading, "longest between": gaps.max(), "busy while reading": (after - before).sum() / reading,
         "busy between": (work - (after - before).sum()) / (seconds - reading), "peak_gb": peak(),
     }
-    return row, {name: sum(own.get(name, 0.0) for own in parts) for name in (*READING, "the rest of a read", *OWN)}, [laws[number] for number in range(count)]
+    return row, {name: sum(own.get(name, 0.0) for own in parts) for name in (*READING, "the rest of a read", *OWN)}, [laws[number] for number in range(count)], [took[number] for number in range(count)]
 
 
 def main() -> None:
@@ -101,7 +109,7 @@ def main() -> None:
     parser.add_argument("work", type=Path)
     parser.add_argument("--traits", type=int, nargs="+", default=[1, 4, 15])
     parser.add_argument("--rounds", type=learn_law.schedule, default=(law_learning.ROUNDS, law_learning.SHARE), help="ROUNDS/SHARE")
-    parser.add_argument("--again", type=int, default=law_learning.AGAIN)
+    parser.add_argument("--first", type=int, default=law_learning.FIRST)
     parser.add_argument("--seed", type=int, default=11)
     given = parser.parse_args()
 
@@ -110,8 +118,9 @@ def main() -> None:
         print("READY", json.dumps({"commit": commit(), "people": engine.people, "records": int(engine.rows.size), "pieces": len(engine.stretches), "processors": len(os.sched_getaffinity(0))}), flush=True)
         seen: list[np.ndarray] = []
         for count in given.traits:
-            row, parts, laws = together(engine, columns, base, count, given)
+            row, parts, laws, took = together(engine, columns, base, count, given)
             print("TOGETHER", json.dumps({name: round(value, 2) for name, value in row.items()}), flush=True)
+            print("PARTS", json.dumps(took), flush=True)
             print("READING", json.dumps({name: round(parts[name], 1) for name in (*READING, "the rest of a read")}), flush=True)
             print("OWN", json.dumps({name: round(parts[name], 1) for name in OWN}), flush=True)
             print("SAME", json.dumps([bool(np.array_equal(one, other)) for one, other in zip(seen, laws)]), flush=True)

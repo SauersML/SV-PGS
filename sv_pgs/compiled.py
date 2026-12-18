@@ -33,7 +33,7 @@ from numba.core.dispatcher import Dispatcher
 from numba.core.serialize import dumps
 from numba.core.types import BaseNamedTuple
 
-from sv_pgs.progress import log
+from sv_pgs.progress import tell
 
 
 # Numba's workqueue layer, its fallback without TBB and OpenMP, crashes where two threads launch parallel kernels at once.
@@ -103,7 +103,7 @@ def _places(kinds: Iterable[Any]) -> Iterator[tuple[str, ...]]:
 
 @functools.cache
 def _say_that_it_compiles(folder: str) -> None:
-    log(f"compiling loops that aren't in {folder} yet. The first time on a machine this takes minutes; later runs find them there")
+    tell(f"compiling loops that aren't in {folder} yet. The first time on a machine this takes minutes; later runs find them there")
 
 
 class _VariantFiles(FunctionCache):

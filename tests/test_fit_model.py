@@ -7,6 +7,7 @@ from __future__ import annotations
 import dataclasses
 import errno
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -14,15 +15,15 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_model
-from sv_pgs.artifact import cohort_digest, load_model, offset_digest, predict, sites_digest, store_digest
-from sv_pgs.cli import FAILED_FITS, main
-from sv_pgs.config import TraitType
+from sv_pgs.artifact import cohort_digest, load_model, offset_digest, predict, sites_digest, write_predictions
+from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
+from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.finished import Unit
+from sv_pgs.finished import IDENTITY_FILE, Unit, tree_digest
+from sv_pgs.fit_model import write_model
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store
@@ -65,7 +66,7 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
 class _StubFit:
     scoring: list[ScoringModel]
     noise_variance: np.ndarray
-    hyperparameters: tuple[MixtureHyperparameters, ...]
+    hyperparameters: tuple[SavedLaw, ...]
     certificate: FitCertificate
     prior_digests: tuple[str, ...]
     people: tuple[None, ...]
@@ -120,9 +121,7 @@ class _StubDriver:
         result = _StubFit(
             scoring=scoring,
             noise_variance=np.array(noise),
-            hyperparameters=tuple(
-                MixtureHyperparameters(coefficients=generator.normal(size=7), log_smoothing=generator.normal(size=2)) for _ in scoring
-            ),
+            hyperparameters=tuple(dataclasses.replace(SavedLaw.none(), level=generator.normal(size=1)) for _ in scoring),
             certificate=_certificate(len(scoring), generator),
             prior_digests=tuple(f"prior-schema-of-model-{index}" for index in range(len(scoring))),
             people=(None,) * len(scoring),
@@ -182,7 +181,11 @@ def driver(monkeypatch: pytest.MonkeyPatch) -> _StubDriver:
     return stub
 
 
-def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+@pytest.mark.parametrize("alleles", [True, False])
+def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path: Path, store_root: Path, driver: _StubDriver, alleles: bool) -> None:
+    """Also from a store that doesn't record its alleles: a fit doesn't need them."""
+    if not alleles:
+        (store_root / IDENTITY_FILE).unlink()
     cohort = _cohort(np.random.default_rng(2))
     model = fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 5))
     fitted = driver.results[0].certificate
@@ -203,7 +206,7 @@ def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path:
             assert model.fit_counts[field.name] == value
         else:
             np.testing.assert_array_equal(model.certificate[field.name], value)
-    assert model.provenance.store_digest == store_digest(store_root)
+    assert model.provenance.store_digest == tree_digest(store_root)
     assert model.provenance.sites_digest == sites_digest(store_root)
     assert model.provenance.cohort_digest == cohort_digest(cohort.research_ids)
     assert model.provenance.offset_digest == offset_digest(None)
@@ -294,8 +297,9 @@ def test_fit_refuses_a_cohort_that_does_not_line_up(tmp_path: Path, store_root: 
 
 def test_the_seed_is_fixed_by_the_store_and_the_cohort(tmp_path: Path, store_root: Path) -> None:
     ids = [f"person{index}" for index in range(5)]
-    assert fit_model.cohort_seed(store_root, ids) == fit_model.cohort_seed(store_root, ids[::-1])
-    assert fit_model.cohort_seed(store_root, ids) != fit_model.cohort_seed(store_root, ids[1:])
+    with DosageStore.open(store_root) as store:
+        assert fit_model.cohort_seed(store, ids) == fit_model.cohort_seed(store, ids[::-1])
+        assert fit_model.cohort_seed(store, ids) != fit_model.cohort_seed(store, ids[1:])
 
 
 def _save_cohort(path: Path, cohort: _Cohort) -> None:
@@ -313,8 +317,8 @@ def _save_cohort(path: Path, cohort: _Cohort) -> None:
     )
 
 
-def test_a_trait_without_a_fit_is_named_failed_and_ends_the_command_with_its_own_status(
-    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], caplog,
+def test_a_trait_without_a_fit_is_named_failed(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     def failing(**arguments):
         fitted = driver(**arguments)
@@ -323,23 +327,21 @@ def test_a_trait_without_a_fit_is_named_failed_and_ends_the_command_with_its_own
     monkeypatch.setattr(fit_model, "fit_models", failing)
     cohort = _cohort(np.random.default_rng(5))
     _save_cohort(tmp_path / "cohort.npz", cohort)
-    assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == FAILED_FITS != 0
-    name = cohort.model_names[1]
-    assert capsys.readouterr().err.splitlines()[-1] == f"sv-pgs fit: {name} FAILED, its model has no effects: no start"
-    assert load_model(tmp_path / "model").failed == {name: "no start"}
-    assert any(record.getMessage().startswith(f"{name} FAILED: ") for record in caplog.records)
+    failed = {cohort.model_names[1]: "no start"}
+    assert write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", cpu_budget()) == failed == load_model(tmp_path / "model").failed
 
 
 def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
     cohort = _cohort(np.random.default_rng(5))
     _save_cohort(tmp_path / "cohort.npz", cohort)
-    assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == 0
+    assert write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", cpu_budget()) == {}
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
-    assert driver.calls[0]["seed"] == fit_model.cohort_seed(store_root, cohort.research_ids)
+    with DosageStore.open(store_root) as store:
+        assert driver.calls[0]["seed"] == fit_model.cohort_seed(store, cohort.research_ids)
     held_out = ~cohort.training[:, 0]
     np.savez(tmp_path / "people.npz", sample_indices=cohort.store_columns[held_out], covariates=cohort.covariates[held_out],
              covariate_names=np.array(cohort.covariate_names))
-    assert main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "scores.npz")]) == 0
+    assert write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget()) == {}
     model = load_model(tmp_path / "model")
     signed = DosageStore.open(store_root).read_codes(0, _VARIANTS).astype(np.float64) - CODES_PER_DOSAGE
     with np.load(tmp_path / "scores.npz") as scores:
@@ -355,7 +357,8 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
         # the draws' variance, agrees to its sums' rounding: eps per variant of the size the sum reaches.
         rounding = np.finfo(np.float64).eps * _VARIANTS * np.maximum(np.abs(expected.predictive_mean), 1.0)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=float(np.max(rounding)))
-    assert main(["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]) == 1
+    with pytest.raises(FileExistsError):
+        write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", cpu_budget())
     assert len(driver.calls) == 1
 
 
@@ -363,7 +366,7 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     tmp_path: Path, store_root: Path, driver: _StubDriver, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
 ) -> None:
     _save_cohort(tmp_path / "cohort.npz", _cohort(np.random.default_rng(5)))
-    command = ["fit", str(store_root), str(tmp_path / "cohort.npz"), str(tmp_path / "model")]
+    asked = store_root, tmp_path / "cohort.npz", tmp_path / "model", cpu_budget()
     completed = _StubDriver.__call__
 
     def stopped(self: _StubDriver, **arguments: Any) -> _StubFit:
@@ -372,18 +375,18 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
         raise RuntimeError("stopped")
 
     def resumed(self: _StubDriver, **arguments: Any) -> _StubFit:
-        assert arguments["restart"] is None and Unit(arguments["work_dir"] / "restart" / "models" / "0", arguments["identity"]).record() is not None
+        assert arguments["restart"] == arguments["work_dir"] / "restart" and Unit(arguments["restart"] / "models" / "0", arguments["identity"]).record() is not None
         return completed(self, **arguments)
 
     monkeypatch.setattr(_StubDriver, "__call__", stopped)
     with pytest.raises(RuntimeError, match="stopped"):
-        main(command)
+        write_model(*asked)
     assert not (tmp_path / "model").exists()
     told = capsys.readouterr().err
     assert f"the same command goes on from {tmp_path / '.model.work'}" in told
     assert all(f"trait {index + 1} of 2 is {name}, with " in told for index, name in enumerate(_cohort(np.random.default_rng(5)).model_names)) and " of them cases" in told
     monkeypatch.setattr(_StubDriver, "__call__", resumed)
-    assert main(command) == 0
+    assert write_model(*asked) == {}
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
 
 
@@ -405,13 +408,13 @@ def test_a_work_folder_that_cannot_be_removed_does_not_cost_the_finished_model(
 @pytest.mark.parametrize("change, message", [
     ({"weights": np.ones(_COHORT)}, "not expected ['weights']"), ({"trait_types": np.array(["ordinal"])}, "'binary' or 'quantitative'"),
 ])
-def test_the_fit_command_refuses_a_cohort_file_it_would_misread(
-    tmp_path: Path, store_root: Path, driver: _StubDriver, capsys, change: dict[str, Any], message: str
+def test_the_fit_refuses_a_cohort_file_it_would_misread(
+    tmp_path: Path, store_root: Path, driver: _StubDriver, change: dict[str, Any], message: str
 ) -> None:
     cohort = _cohort(np.random.default_rng(6))
     _save_cohort(tmp_path / "cohort.npz", cohort)
     with np.load(tmp_path / "cohort.npz") as arrays:
         np.savez(tmp_path / "changed.npz", **{**arrays, **change})
-    assert main(["fit", str(store_root), str(tmp_path / "changed.npz"), str(tmp_path / "model")]) == 1
-    assert message in capsys.readouterr().err
+    with pytest.raises(InputError, match=re.escape(message)):
+        write_model(store_root, tmp_path / "changed.npz", tmp_path / "model", cpu_budget())
     assert driver.calls == [] and sorted(path.name for path in tmp_path.iterdir()) == ["changed.npz", "cohort.npz", "store"]

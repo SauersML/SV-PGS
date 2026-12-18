@@ -56,7 +56,7 @@ def test_source_with_repeated_research_ids_is_rejected() -> None:
         source_columns_for_store_samples(HalfSamples("dragen_sample", ("D1",)), ["R1", "R1"], crosswalk)
 
 
-def test_crosswalk_reads_a_delimited_table(tmp_path: Path) -> None:
+def test_people_are_paired_with_their_sequencing_ids_from_a_table(tmp_path: Path) -> None:
     path = tmp_path / "crosswalk.tsv"
     path.write_text("person_id\tdragen_id\nR1\tD1\nR2\tD2\n", encoding="utf-8")
 

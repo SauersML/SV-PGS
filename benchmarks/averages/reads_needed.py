@@ -76,7 +76,8 @@ def pieces_of(gram: np.ndarray, borders: np.ndarray) -> list[Piece]:
         own = gram[first:stop, first:stop] / root[first:stop, None] / root[first:stop]
         table = np.rint(np.clip(own, -1.0, 1.0) / _UNIT).astype(np.int16)
         table[np.diag_indices(stop - first)] = round(1.0 / _UNIT)
-        found.append(Piece(first, stop, table, links([table])))
+        linked, partners = links(table, np.zeros((stop - first, 0)), np.ones(stop - first))
+        found.append(Piece(first, stop, table, (linked, np.array([0, linked.size]), partners[None])))
     return found
 
 

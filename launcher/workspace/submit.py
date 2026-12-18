@@ -58,7 +58,7 @@ JOB = {
     "RUN_DISK_TYPE": ("pd-balanced|pd-ssd|local-ssd", "pd-balanced", f"pd-balanced, pd-ssd, or local-ssd, whose RUN_DISK_GB is a multiple of {LOCAL_SSD_GB}"),
     "PROVISIONING_MODEL": ("SPOT|STANDARD", None, "SPOT or STANDARD; Batch has no fallback from one to the other"),
     "MAX_RUN_HOURS": ("[1-9][0-9]?", None, "each attempt's cap in whole hours, 1 to 99, which the job's reservation pays for in full"),
-    "MAX_RETRIES": ("[0-9]|10", "0", "0 to 10: how often a task whose VM went away is started again (RETRIED)"),
+    "MAX_RETRIES": ("|[0-9]|10", "", "0 to 10: how often Batch starts a task whose VM went away again (RETRIED); 1 on SPOT and else 0 when empty"),
     "BASE_RUN": (f"|{_RUN}", "", "another run of this bucket, whose finished steps before the fit serve this one; it is only read, and kept as long as this run is"),
     "STAGED_SOURCE": (r"|[a-z_][a-z0-9_-]*(/[a-z0-9][a-z0-9_-]*)*", "", "the directory under svpgs/ whose source/ and env.tar the job builds from, such as _rounds/r7; the run's own when empty"),
     "SHARED_RUNTIME": ("|1", "", "1 to take the environment that another job of the same uv.lock has published, and to publish it where none has"),
@@ -106,6 +106,7 @@ def unfit_disk(machine_type: str, disk_type: str, disk_gb: int) -> str:
 def settings_of(job: str, environment) -> dict:
     """The ``job``'s settings from ``environment``, each checked."""
     settings = {name: environment.get(name, default) for name, (_form, default, _meaning) in SETTINGS.items()}
+    settings["MAX_RETRIES"] = settings["MAX_RETRIES"] or ("1" if settings["PROVISIONING_MODEL"] == "SPOT" else "0")
     if settings["STORE_SHARDS"]:
         settings["TASK_COUNT"] = str(len(settings["STORE_SHARDS"].split()))
     for name, (form, _default, meaning) in SETTINGS.items():
@@ -296,6 +297,17 @@ def agreed(settings: dict, most_usd: float, config: dict) -> bool:
     return True
 
 
+def record(settings: dict, most_usd: float) -> Path:
+    """The submitted job in a file that round.py --follow takes in a round's place: its own settings, and the cost after which no further job
+    goes on from it, the most that it alone could have."""
+    name = f"svpgs-{settings['RUN_ID']}-{settings['BUDGET_SLOT']}"
+    path = Path(os.environ.get("SVPGS_FOLLOW_STATE") or Path.home() / ".svpgs-follow") / "jobs" / f"{name}.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    own = {key: settings[key] for key in JOB if key != "REFIT"}  # a job that goes on from this one sets nothing aside
+    path.write_text(json.dumps({"round": name, "spend_cap_usd": round(most_usd, 2), "max_resubmissions": 4, "job": own}, indent=2) + "\n", encoding="utf-8")
+    return path
+
+
 def main() -> None:
     if sys.argv[1:] not in (["store"], ["fit"]):
         sys.exit("usage: submit.py store|fit, with its settings in the environment:\n" + "\n".join(f"  {name:<20}{meaning}" for name, (_form, _default, meaning) in SETTINGS.items()))
@@ -318,6 +330,7 @@ def main() -> None:
             script.write_text(task_script(job, settings), encoding="utf-8")
             described.write_text(json.dumps(spec), encoding="utf-8")
             budget_guard.submit(f"svpgs-{settings['RUN_ID']}-{settings['BUDGET_SLOT']}", described, (str(script), f"gs://{settings['OPS_BUCKET']}/{launcher_of(settings)}/run_step.sh"))
+        print(f"To have it go on by itself when its machines are taken away: {HERE / 'follow.sh'} start {record(settings, budget_guard.most(spec))}")
     except (RoundError, budget_guard.BudgetError, budget_guard.GcloudError) as error:
         sys.exit(f"submit: {error}")
 

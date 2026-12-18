@@ -9,6 +9,7 @@ import time
 import numpy as np
 import pytest
 
+from benchmarks.run_commit import made_up_alleles
 from sv_pgs.code_arrays import MAXIMUM_CODE, CodeArray, CodeShardWriter, code_sums, create_code_array, open_column, write_column
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import (
@@ -127,6 +128,22 @@ def test_corrupted_shards_and_missing_codes_fail_loudly(tmp_path: Path) -> None:
     assert not list((tmp_path / "bad" / "c" / "0").iterdir())
 
 
+def test_a_file_of_codes_is_brought_when_it_is_first_read(tmp_path: Path) -> None:
+    """The store opens and tells its records without any of them. Many threads read at once, and each file is asked for once."""
+    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    with DosageStore.open(tmp_path / "store") as store:
+        expected, table = store.read_codes(0, store.n_variants), store.variant_table
+    away = {path: path.rename(tmp_path / f"away{number}") for number, path in enumerate(sorted((tmp_path / "store" / "dosage").glob("*/*/c/*/0")))}
+    asked: list[Path] = []
+    with DosageStore.open(tmp_path / "store", bring=lambda path: asked.append(path) or away[path].rename(path)) as store:
+        np.testing.assert_array_equal(store.variant_table.position, table.position)
+        assert not asked
+        np.testing.assert_array_equal(store.read_codes(0, 4), expected[:4])
+        assert 0 < len(asked) < len(away)
+        np.testing.assert_array_equal(store.read_codes(0, store.n_variants), expected)
+    assert sorted(asked) == sorted(away)
+
+
 @pytest.mark.parametrize("codec", ["raw", "zstd"])
 @pytest.mark.parametrize("kept_bytes", [0, 7, -1])
 def test_a_shard_cut_short_is_refused_by_name(tmp_path: Path, codec: str, kept_bytes: int) -> None:
@@ -215,7 +232,8 @@ def test_write_dosage_store_round_trips_table_and_codes(tmp_path: Path, codec: s
         id_offsets=np.concatenate([[0], np.cumsum([len(f"v{row}") for row in range(variant_count)])]).astype(np.int64),
     )
     blocks = [codes[start : start + 17] for start in range(0, variant_count, 17)]
-    write_dosage_store(tmp_path / "store", 29, table, blocks, codec=codec, shard_rows=32, inner_rows=8)
+    named = {"genome_build": "made-up", "codec": codec, "shard_rows": 32, "inner_rows": 8}
+    write_dosage_store(tmp_path / "store", 29, table, made_up_alleles(table), blocks, **named)
     with DosageStore.open(tmp_path / "store") as store:
         assert store.chromosomes == ("chr2", "chr5")
         assert np.array_equal(store.read_codes(0, variant_count), codes)
@@ -233,7 +251,9 @@ def test_write_dosage_store_round_trips_table_and_codes(tmp_path: Path, codec: s
     assert manifest["half_sample_counts"] == [29]
     bad = VariantTable(**{**{name: getattr(table, name) for name in VariantTable.__slots__}, "sum_code": table.sum_code + 1})
     with pytest.raises(ValueError, match="sum_code"):
-        write_dosage_store(tmp_path / "bad", 29, bad, blocks, codec=codec, shard_rows=32, inner_rows=8)
+        write_dosage_store(tmp_path / "bad", 29, bad, made_up_alleles(bad), blocks, **named)
+    with pytest.raises(ValueError, match="alleles of chr2"):
+        write_dosage_store(tmp_path / "longer", 29, table, ((ref + "A", alt) for ref, alt in made_up_alleles(table)), blocks, **named)
 
 
 def test_a_forked_child_compresses_with_its_own_threads(tmp_path: Path) -> None:

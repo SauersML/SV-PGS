@@ -19,6 +19,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from benchmarks.run_commit import made_up_alleles
 from sv_pgs.artifact import FittedModel, Prediction, load_model, predict
 from sv_pgs.code_arrays import code_sums
 from sv_pgs.config import TraitType, VariantClass
@@ -111,14 +112,15 @@ def people(tmp_path_factory: pytest.TempPathFactory) -> People:
     records, deletion = codes.shape[0], np.arange(codes.shape[0]) >= LINKED
     length = np.where(deletion, generator.integers(50, 5000, records), 1)
     names, (codes_per_unit, value_origin), (sum_code, sum_code2) = [f"variant{record}".encode() for record in range(records)], allele_count_decode(records), code_sums(codes)
-    write_dosage_store(folder / "store", PEOPLE, VariantTable(
+    table = VariantTable(
         chromosome=np.full(records, 22, dtype=np.int8), position=20_000_000 + 10_000 * np.arange(records), genetic_position_cm=0.01 * np.arange(records),
         ref_length=np.where(deletion, length + 1, 1).astype(np.int32), alt_length=np.ones(records, dtype=np.int32),
         variant_class=np.where(deletion, VARIANT_CLASSES.index(VariantClass.DELETION), VARIANT_CLASSES.index(VariantClass.SNV)).astype(np.uint8),
         codes_per_unit=codes_per_unit, value_origin=value_origin, group_first=np.arange(records), sum_code=sum_code, sum_code2=sum_code2,
         annotations={"sv_length": length.astype(float), "quality": np.ones(records)}, annotation_legends={},
         id_bytes=np.frombuffer(b"".join(names), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, names)]),
-    ), [codes], codec="zstd")
+    )
+    write_dosage_store(folder / "store", PEOPLE, table, made_up_alleles(table), [codes], genome_build="made-up", codec="zstd")
     dosages = codes.T.astype(np.float64)
     spread = dosages[:LEARN].std(axis=0)
     columns = (dosages - dosages[:LEARN].mean(axis=0)) / np.where(spread > 0.0, spread, np.inf)

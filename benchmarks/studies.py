@@ -35,7 +35,7 @@ class Study:
     effects: np.ndarray
     """[traits, records]"""
     likely: dict[int, np.ndarray] = dataclasses.field(default_factory=dict)
-    """For each trait that ``best_score.references`` has been through: draws of the held-out people's genetic values from the exact posterior,
+    """For each trait that ``best_score.best`` has been through: draws of the held-out people's genetic values from the exact posterior,
     beyond the covariates [people, draws]."""
     annotated: np.ndarray | None = None
     """What the distance to a gene adds to the log of each record's ``variance``."""

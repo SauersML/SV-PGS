@@ -12,20 +12,20 @@ from __future__ import annotations
 
 import csv
 import gzip
-from collections.abc import Container, Iterator, Sequence
+from collections.abc import Container, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from functools import cached_property
 from itertools import groupby
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, Protocol
 
 import numpy as np
 
-from sv_pgs._typing import F64Array, I64Array, NDArray
+from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.code_arrays import write_column
 from sv_pgs.config import InputError, VariantClass
 from sv_pgs.dosage_store import DosageStore, variant_column_directory
-from sv_pgs.gene_changes import OTHER_PROTEIN, SAME_PROTEIN, GeneChange, Transcript, Variant, gene_table, transcripts
+from sv_pgs.gene_changes import CODING_BASE, OTHER_PROTEIN, SAME_PROTEIN, GeneChange, Transcript, Variant, gene_table, transcripts
 from sv_pgs.tables import write_packed
 from sv_pgs.variant_typing import (
     COMMUNITY_SV_MINIMUM_LENGTH,
@@ -62,13 +62,13 @@ CONSTRAINED = 2.27
 """The phyloP score from which a base counts as conserved among mammals: a false discovery rate of 5% (Sullivan et al. 2023)."""
 PROMOTER, ENHANCERS = "PLS", ("pELS", "dELS")
 """ENCODE's names for promoter-like elements and for enhancer-like ones near a gene's start and far from any."""
-GENE_CHANGES = ("outside exons", "untranslated", SAME_PROTEIN, OTHER_PROTEIN, "part doubled", "copy added", "copy lost")
+GENE_CHANGES = ("outside exons", "untranslated", SAME_PROTEIN, CODING_BASE, OTHER_PROTEIN, "part doubled", "copy added", "copy lost")
 """The levels of ``gene_change``. A variant that does several things has the last of them."""
-_KINDS = {
+SV_KINDS = {
     VariantClass.DELETION: "DEL", VariantClass.DUPLICATION: "DUP", VariantClass.COPY_NUMBER: "DUP", VariantClass.INSERTION: "INS",
     VariantClass.INSERTION_MEI: "INS", VariantClass.INVERSION: "INV",
 }
-_ENDS_ONLY = "ends"
+ENDS_ONLY = "ends"
 """The kind of an SV of which only the place is known, such as a breakend."""
 
 
@@ -76,11 +76,11 @@ def variant_of(position: int, ref: str, alt: str, svtype: str | None = None, svl
     """The reference bases that a record of a VCF changes, from its POS, REF, ALT, SVTYPE, SVLEN and END. Alleles whose lengths
     differ by less than the 50 bases of an SV stay a small variant, read base by base."""
     if alt_is_symbolic_or_breakend(alt):
-        kind = _KINDS.get(variant_class_and_length(pos=position, ref=ref, alt=alt, svtype=svtype, svlen=svlen, info_end=end)[0], _ENDS_ONLY)
-        if kind in ("INS", _ENDS_ONLY):
+        kind = SV_KINDS.get(variant_class_and_length(pos=position, ref=ref, alt=alt, svtype=svtype, svlen=svlen, info_end=end)[0], ENDS_ONLY)
+        if kind in ("INS", ENDS_ONLY):
             return Variant(position, position, kind)
         stated = end if end is not None and end > position else position + int(abs(svlen or 0.0))
-        return Variant(position, stated, kind if stated > position else _ENDS_ONLY)
+        return Variant(position, stated, kind if stated > position else ENDS_ONLY)
     before, lost, gained = trimmed_allele_cores(ref, alt)
     first = position - 1 + before
     if svtype == "INV" and lost >= COMMUNITY_SV_MINIMUM_LENGTH:
@@ -173,18 +173,15 @@ def touched(starts: I64Array, ends: I64Array, first: I64Array, stop: I64Array) -
     return np.searchsorted(np.sort(starts), stop, side="left") - np.searchsorted(np.sort(ends), first, side="right")
 
 
-def changed_spans(variants: Sequence[Variant]) -> tuple[I64Array, I64Array, I64Array]:
-    """(variant, first, stop) of the reference bases that describe each variant: one line each, two for an inversion."""
-    lines = []
-    for number, variant in enumerate(variants):
-        if variant.kind == "INV":
-            lines += [(number, end - 1, end + 1) for end in (variant.first, variant.stop)]
-        elif variant.stop > variant.first:
-            lines.append((number, variant.first, variant.stop))
-        else:
-            lines.append((number, max(variant.first - 1, 0), variant.first + 1))
-    # Numbers of a line: variant, first and stop.
-    return tuple(np.array(lines, dtype=np.int64).reshape(-1, 3).T)
+def changed_spans(first: I64Array, stop: I64Array, turned: BoolArray) -> tuple[I64Array, I64Array, I64Array]:
+    """(variant, first, stop) of the reference bases that describe each variant, in its order: those that it changes, the two beside it where it only puts new ones
+    in, and for an inversion (``turned``) a line for the two bases at each of its ends."""
+    beside = turned | (stop == first)
+    lines = np.concatenate([np.arange(first.size), np.flatnonzero(turned)])
+    left = np.concatenate([np.where(beside, np.maximum(first - 1, 0), first), stop[turned] - 1])
+    right = np.concatenate([np.where(beside, first + 1, stop), stop[turned] + 1])
+    order = np.argsort(lines, kind="stable")
+    return lines[order], left[order], right[order]
 
 
 def _level(change: GeneChange) -> int:
@@ -193,30 +190,32 @@ def _level(change: GeneChange) -> int:
     return GENE_CHANGES.index(change.change if change.change in GENE_CHANGES else "part doubled" if change.change.startswith("duplication") else OTHER_PROTEIN)
 
 
-def annotate(variants: Sequence[Variant], reference: Reference) -> tuple[dict[str, NDArray], list[GeneChange]]:
-    """The annotations of one chromosome's ``variants`` and the lines of its gene table. Variants called on another build of the
-    genome are refused: their reference bases aren't those of hg38."""
-    count, genes, bases = len(variants), reference.genes, set("ACGT")
-    for variant in variants:
-        if variant.stop > len(reference.sequence):
-            raise InputError(f"the variant at {reference.chrom}:{variant.first + 1} ends behind hg38's {reference.chrom}")
-        there = "" if variant.kind else reference.sequence[variant.first : variant.stop]
-        if any(one != other and {one, other} <= bases for one, other in zip(variant.ref, there)):
-            raise InputError(f"{reference.chrom}:{variant.first + 1} has the reference bases {variant.ref}, but hg38 has {there} there")
-    number, first, stop = changed_spans(variants)
+class Surroundings(Protocol):
+    """The genes and regulatory elements of a chromosome: a ``Reference``'s, or those that come with the package (``known_genes``)."""
+
+    @property
+    def genes(self) -> list[Transcript]: ...
+    @property
+    def tolerance(self) -> Mapping[str, float]: ...
+    @property
+    def elements(self) -> Mapping[str, tuple[I64Array, I64Array]]: ...
+
+
+def around(count: int, spans: tuple[I64Array, I64Array, I64Array], changes: Sequence[GeneChange], near: Surroundings) -> dict[str, NDArray]:
+    """What ``count`` variants, described by the bases of ``changed_spans``, do to genes and regulatory elements; ``changes`` is their ``gene_table``."""
+    (number, first, stop), genes = spans, near.genes
 
     def summed(values: NDArray) -> F64Array:
         return np.bincount(number, weights=values, minlength=count)
 
-    table = gene_table(genes, variants, reference.sequence)
     changed, share, tolerance = np.zeros(count, dtype=np.int32), np.zeros(count), np.full(count, np.nan)
     exons = np.concatenate([gene.exons for gene in genes]) if genes else np.zeros((0, 2), dtype=np.int64)
     changed[summed(covered(*exons.T, first, stop)) > 0] = GENE_CHANGES.index("untranslated")
     coded = np.zeros(count, dtype=bool)
-    for line in table:
+    for line in changes:
         changed[line.variant] = max(changed[line.variant], _level(line))
         share[line.variant] += line.share
-        tolerance[line.variant] = np.fmin(tolerance[line.variant], reference.tolerance.get(line.gene.partition(".")[0], np.nan))
+        tolerance[line.variant] = np.fmin(tolerance[line.variant], near.tolerance.get(line.gene.partition(".")[0], np.nan))
         coded[line.variant] = True
 
     distance = np.full(count, np.nan)
@@ -229,19 +228,38 @@ def annotate(variants: Sequence[Variant], reference: Reference) -> tuple[dict[st
         order = np.lexsort((gap, number))
         chosen = order[np.unique(number[order], return_index=True)[1]]  # the nearer end of an inversion
         distance[number[chosen]] = np.log1p(gap[chosen])
-        near = np.array([reference.tolerance.get(gene.gene.partition(".")[0], np.nan) for gene in genes])[nearest[chosen]]
-        tolerance = np.where(coded, tolerance, near)
+        nearby = np.array([near.tolerance.get(gene.gene.partition(".")[0], np.nan) for gene in genes])[nearest[chosen]]
+        tolerance = np.where(coded, tolerance, nearby)
+    return {
+        "gene_change": changed, "coding_share": np.log1p(share), "gene_tolerance": tolerance, "log_tss_distance": distance,
+        **{name: np.log1p(summed(touched(*bounds, first, stop))) for name, bounds in near.elements.items()},
+    }
 
+
+def annotate(variants: Sequence[Variant], reference: Reference) -> tuple[dict[str, NDArray], list[GeneChange]]:
+    """The annotations of one chromosome's ``variants`` and the lines of its gene table. Variants called on another build of the
+    genome are refused: their reference bases aren't those of hg38."""
+    count, bases = len(variants), set("ACGT")
+    for variant in variants:
+        if variant.stop > len(reference.sequence):
+            raise InputError(f"the variant at {reference.chrom}:{variant.first + 1} ends behind hg38's {reference.chrom}")
+        there = "" if variant.kind else reference.sequence[variant.first : variant.stop]
+        if any(one != other and {one, other} <= bases for one, other in zip(variant.ref, there)):
+            raise InputError(f"{reference.chrom}:{variant.first + 1} has the reference bases {variant.ref}, but hg38 has {there} there")
+    ends = (np.array([getattr(variant, name) for variant in variants], dtype=np.int64) for name in ("first", "stop"))
+    number, first, stop = spans = changed_spans(*ends, np.array([variant.kind == "INV" for variant in variants], dtype=bool))
+
+    def summed(values: NDArray) -> F64Array:
+        return np.bincount(number, weights=values, minlength=count)
+
+    table = gene_table(reference.genes, variants, reference.sequence)
     scores = reference.conservation()
     edges = np.column_stack([first, stop]).ravel()
     highest = np.full(count, np.nan, dtype=np.float64)
     np.fmax.at(highest, number, np.fmax.reduceat(scores, edges)[::2])
     conserved = summed(np.add.reduceat(scores >= CONSTRAINED, edges, dtype=np.int64)[::2])
-    elements = {name: np.log1p(summed(touched(*bounds, first, stop))) for name, bounds in reference.elements.items()}
-    return {
-        "gene_change": changed, "coding_share": np.log1p(share), "gene_tolerance": tolerance, "log_tss_distance": distance,
-        "conservation": highest, "conserved_bases": np.log1p(conserved), **elements,
-        "duplicated_share": summed(covered(*reference.duplications, first, stop)) / summed(stop - first),
+    return around(count, spans, table, reference) | {
+        "conservation": highest, "conserved_bases": np.log1p(conserved), "duplicated_share": summed(covered(*reference.duplications, first, stop)) / summed(stop - first),
     }, table
 
 

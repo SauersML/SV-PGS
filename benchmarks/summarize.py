@@ -28,19 +28,22 @@ COMPARE = ("first", "second", "measure", "per")
 PREDICTED = (*CELL, "measure", "what", "predicted", "commit")
 SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted", "median_seconds", "converged", "left_out", "why", "commits")
 REPEATED = ", repeated"
+UNSETTLED = "no", "failed"
 OWN_TABLES = {
     "ancestry": "benchmarks.ancestry", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest",
     "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map",
-    "expression": "benchmarks.expression_gain", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
+    "few_cases": "benchmarks.few_cases", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
     "gene_sharing_yes_no": "benchmarks.prior_study.gene_gain", "hunt": "benchmarks.hunt", "learned_laws": "benchmarks.learned_laws",
+    "limits": "benchmarks.limits",
     "one_strong_record": "benchmarks.one_strong_record", "own_class": "benchmarks.prior_study.own_class_tables",
     "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
-    "sv_gain_all_records": "benchmarks.prior_study.sv_gain", "sv_grid": "benchmarks.sv_grid",
-    "wrong_priors": "benchmarks.wrong_priors",
+    "sv_gain_all_records": "benchmarks.prior_study.sv_gain", "sv_losses": "benchmarks.sv_losses",
     "yardstick": "benchmarks.yardstick", "yeast_crosses": "benchmarks.yeast_crosses", "yeast_strains": "benchmarks.yeast_strains",
 }
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
+FINISHED = {"expression", "sv_grid"}
+"""Folders whose tables were made by a script that has left. They stay as they are, and the page names the commit that has the script."""
 EUROPEANS = "Trained on Europeans, 10% of the SVs causal, scored in "
 GAIN_CASES = {
     "1% of the SVs causal": ("sv_10", "0.05", "all", "10000", "all"),
@@ -108,7 +111,7 @@ def value_of(row: Row | None, measure: str, converged: bool) -> float | str:
         return "not run"
     if not row[measure]:
         return row["note"] or "not measured"
-    return "not converged" if converged and row["converged"] == "no" else float(row[measure])
+    return "not converged" if converged and row["converged"] in UNSETTLED else float(row[measure])
 
 
 def read_fits(folder: Path, own_columns: Iterable[str] = ()) -> dict[tuple[str, ...], dict[str, dict[str, Row]]]:
@@ -118,8 +121,8 @@ def read_fits(folder: Path, own_columns: Iterable[str] = ()) -> dict[tuple[str, 
         for row in read_table(folder / name, (*FITS, *own_columns)):
             method = row["method"] + (f", {row['variants']}" if row["variants"] not in ("all", "") else "") + suffix
             seeds = found.setdefault(tuple(row[column] for column in CELL), {}).setdefault(method, {})
-            if row["seed"] in seeds or row["converged"] not in ("yes", "no", ""):
-                raise ValueError(f"{folder.name}/{name}: a fit stands there twice, or its `converged` isn't yes, no or empty: {row}")
+            if row["seed"] in seeds or row["converged"] not in ("yes", *UNSETTLED, ""):
+                raise ValueError(f"{folder.name}/{name}: a fit stands there twice, or its `converged` isn't yes, no, failed or empty: {row}")
             seeds[row["seed"]] = row
     return found
 
@@ -142,7 +145,7 @@ def summary_rows(folder: Path) -> Iterator[dict[str, object]]:
         for converged in (False, True):
             for first, second, measure, per in questions:
                 sides = [methods[name] for name in (first, second) if name]
-                if converged and not any(row["converged"] == "no" for side in sides for row in side.values()):
+                if converged and not any(row["converged"] in UNSETTLED for side in sides for row in side.values()):
                     continue
                 numbers, weights, reasons, commits, counted = [], [], Counter(), {}, []
                 tried = sides[:1] if first == second + REPEATED else sides
@@ -215,7 +218,7 @@ def made_files(repository: Path, *names: str) -> dict[Path, str]:
     folders = sorted(path.parent for path in (repository / "benchmarks" / "results").glob("*/README.md"))
     if unknown := set(names) - {folder.name for folder in folders}:
         raise ValueError(f"no folder with a README.md in benchmarks/results: {', '.join(sorted(unknown))}")
-    chosen = [folder for folder in folders if not names or folder.name in names]
+    chosen = [folder for folder in folders if folder.name not in FINISHED and (not names or folder.name in names)]
     made = {}
     for folder in chosen:
         own = import_module(OWN_TABLES[folder.name]).tables(folder) if folder.name in OWN_TABLES else {}

@@ -147,7 +147,7 @@ def main() -> None:
     with ProcessPoolExecutor(cores, mp_context=multiprocessing.get_context("spawn")) as others, ThreadPoolExecutor(cores) as pool:
         records, training, listed = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "people.npz")["training"], np.load(given.cohort / "traits.npz").files
         gram, scores = np.load(given.cohort / "gram.npy"), np.load(given.cohort / "scores.npz")
-        design, columns, base = columns_of(records, spread_of(gram, int(training.sum())))
+        design, columns, base = columns_of(records, spread_of(gram, int(training.sum())), int(training.sum()))
         held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
         print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
         if given.saved and len(given.kinds) > 1:

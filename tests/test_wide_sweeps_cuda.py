@@ -17,8 +17,9 @@ from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.tie_members import MemberSplit
 from sv_pgs.wide_sweeps import WideSweeps, card_back_and_there, card_columns, card_spreads, card_squares
+from tests.budgets import detected_cards
 from tests.stores import TRAINING
-from tests.test_sweep_models_cuda import _cuda_budget, _store_oracles
+from tests.test_sweep_models_cuda import _store_oracles
 
 pytestmark = pytest.mark.cuda
 
@@ -27,7 +28,7 @@ pytestmark = pytest.mark.cuda
 def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
     monkeypatch.setattr(full_data_fit, "PanelSweeps", None)  # nothing goes in panels on the card
     monkeypatch.setattr(wide_sweeps, "PEOPLE_A_BLOCK", TRAINING // beside)
-    budget = _cuda_budget(1)
+    budget = detected_cards(1)
     with memory_scope(budget):
         oracle_of, starts = _store_oracles(tmp_path, budget)
         device = oracle_of("cuda")
@@ -50,7 +51,7 @@ def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, mon
 
 def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_path: Path) -> None:
     """At any weights, for two traits at once that adjust for other covariates, from the sweeps' own genotypes on the card in single precision."""
-    budget, rng = _cuda_budget(1), np.random.default_rng(4)
+    budget, rng = detected_cards(1), np.random.default_rng(4)
     with memory_scope(budget):
         oracle_of, _starts = _store_oracles(tmp_path, budget)
         host, device = oracle_of("host").gaussian, oracle_of("cuda")
@@ -80,7 +81,7 @@ def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_pat
 
 def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: Path) -> None:
     """Of two traits, beside two requests without a solution: a record's negative precision undoes what the data say of it, or the columns aren't finite."""
-    budget = _cuda_budget(1)
+    budget = detected_cards(1)
     with memory_scope(budget):
         oracle_of, starts = _store_oracles(tmp_path, budget)
         host, device = oracle_of("host"), oracle_of("cuda")
@@ -129,7 +130,7 @@ def test_the_card_s_products_over_the_people_are_the_dense_ones(tmp_path: Path) 
     """Two requests in one pass, of different widths, covariates and metrics, one without strong records."""
     import cupy
 
-    budget, rng = _cuda_budget(1), np.random.default_rng(5)
+    budget, rng = detected_cards(1), np.random.default_rng(5)
     with memory_scope(budget):
         oracle_of, _starts = _store_oracles(tmp_path, budget)
         host, device = oracle_of("host").gaussian, oracle_of("cuda")
@@ -157,7 +158,7 @@ def test_the_card_s_products_over_the_people_are_the_dense_ones(tmp_path: Path) 
 
 
 def test_a_model_s_sweeps_are_the_same_whoever_joins_or_leaves(tmp_path: Path) -> None:
-    budget = _cuda_budget(1)
+    budget = detected_cards(1)
     with memory_scope(budget):
         oracle_of, starts = _store_oracles(tmp_path, budget)
         alone, one, other = (oracle_of("cuda") for _oracle in range(3))
@@ -178,7 +179,7 @@ def test_a_model_s_sweeps_are_the_same_whoever_joins_or_leaves(tmp_path: Path) -
 
 
 def test_sweeps_are_the_same_with_genotypes_that_the_ledger_sends_away(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    budget = _cuda_budget(1)
+    budget = detected_cards(1)
     with memory_scope(budget) as broker:
         oracle_of, starts = _store_oracles(tmp_path, budget)
         oracle, requests = oracle_of("cuda"), {0: starts[0], 1: starts[1]}
@@ -205,7 +206,7 @@ def test_sweeps_are_the_same_with_genotypes_that_the_ledger_sends_away(tmp_path:
 @pytest.mark.parametrize("fault", ["products", "laws", "residual"])
 def test_a_wrong_card_is_noticed(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fault: str) -> None:
     """A percent more in the products with the genotypes, in the laws' variances or in one person's residual ends the work with what is wrong."""
-    budget = _cuda_budget(1)
+    budget = detected_cards(1)
     with memory_scope(budget):
         oracle_of, starts = _store_oracles(tmp_path, budget)
         oracle, requests = oracle_of("cuda"), {0: starts[0], 1: starts[1]}

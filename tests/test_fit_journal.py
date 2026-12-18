@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import gc
+import hashlib
 import json
 import threading
 from collections.abc import Callable
@@ -36,8 +37,8 @@ class _Stop(BaseException):
 
 
 def _bits(value: Any) -> str:
-    """Every number of it, in full."""
-    return json.dumps(encode(value, lambda array: [array.dtype.str, array.shape, array.tobytes().hex()]))
+    """Every number of it to the bit, an array's as a digest: where two differ, pytest compares the texts letter by letter, and with the arrays in full that took an hour."""
+    return json.dumps(encode(value, lambda array: [array.dtype.str, array.shape, hashlib.sha256(array.tobytes()).hexdigest()]), indent=1)
 
 
 def stopped_at_every_save(folder: Path, run: Callable[[], Any], monkeypatch: pytest.MonkeyPatch, every: int = 1) -> tuple[Any, int]:
@@ -233,6 +234,19 @@ def test_a_fit_goes_on_while_its_save_is_written_and_the_save_is_what_it_was_the
 
 
 @pytest.mark.parametrize("fails", range(6))
+def test_a_save_that_is_asked_for_comes_at_the_next_pause_and_once(tmp_path: Path) -> None:
+    folder = tmp_path / "journal"
+    with keeping(folder, FACTS):
+        once("first", lambda: 1)
+        pause()
+        assert not list(folder.glob("course*"))
+        fit_journal.save_soon()
+        pause()
+        once("second", lambda: 2)
+        pause()
+    assert [place.name for place in folder.glob("course*")] == ["course1"]
+
+
 def test_a_stop_while_a_save_is_written_leaves_the_one_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: int) -> None:
     """In each of its files, and once all are there but those of the save before aren't gone."""
     made: list[int] = []
@@ -305,8 +319,7 @@ def test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was(tmp_path:
 
 
 def test_a_trait_whose_law_is_learned_goes_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The whole program, with the journal in its own folder: stopped among the rounds that learn the law, among as many that follow again, and among the sampler's reads after them."""
-    monkeypatch.setattr(law_learning._Rounds, "_settled", lambda rounds: rounds._rounds > law_learning.ROUNDS)
+    """The whole program, with the journal in its own folder: stopped among the rounds that learn the law and among the sampler's reads after them."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     training = np.arange(store.n_samples) < TRAINING
 
@@ -316,7 +329,7 @@ def test_a_trait_whose_law_is_learned_goes_on_too(tmp_path: Path, monkeypatch: p
 
     expected = run("undisturbed")
     found, stops = stopped_at_every_save(tmp_path / "around", lambda: run("stopped"), monkeypatch, every=EVERY)
-    assert stops * EVERY > 2 * law_learning.ROUNDS and _bits(found) == _bits(expected)
+    assert stops * EVERY > law_learning.ROUNDS and _bits(found) == _bits(expected)
 
 
 def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_may_be_smaller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

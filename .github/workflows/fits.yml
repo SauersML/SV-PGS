@@ -83,7 +83,7 @@ jobs:
 
       - name: Run the tests that take seconds, on the source and on what this check itself uses
         if: ${{ !cancelled() && steps.smallest.outcome == 'success' }}
-        run: uv run pytest -q -rf --durations=15 tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_compiled.py tests/test_correctness.py
+        run: uv run pytest -q -rf --durations=15 tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_compiled.py tests/test_correctness.py tests/test_averages.py::test_rounds_of_an_eighth_come_to_a_strong_trait_s_law
 
       # After a red run too, or the next one compiles them again.
       - uses: actions/cache/save@v4

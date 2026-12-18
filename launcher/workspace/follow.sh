@@ -6,7 +6,8 @@
 # waits until it has exited. Never launched by an agent on its own: starting a follower is starting the round's
 # submissions, the user's decision.
 #
-#   follow.sh start ROUND.json [MINUTES]   start the round's follower, every MINUTES (10 by default), unless one runs
+#   follow.sh start ROUND.json [MINUTES]   start the round's follower, every MINUTES (10 by default), unless one runs; a single job's file,
+#                                          which submit.py names once it has submitted the job, is followed in the same way
 #   follow.sh stop ROUND                   stop it (TERM: it ends its pass and exits) and wait for it
 #   follow.sh status                       each recorded round: its follower's pid or "not running", its log's last lines
 #   follow.sh ensure                       start each recorded round's follower that is not running
