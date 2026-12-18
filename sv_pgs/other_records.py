@@ -41,6 +41,7 @@ from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 from sv_pgs.genotype_files import CODES
+from sv_pgs.neighbours import Neighbours
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, structural_variant_class_from_token
 
 ABSENT, SAME, TURNED, OTHER_STRAND, OTHER_STRAND_TURNED = range(5)
@@ -298,9 +299,9 @@ def _unlisted(found: Found, frequency: F64Array, nobody: BoolArray, people: int)
     return chance
 
 
-def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[ScoringModel, F64Array]:
-    """A trait's model on the other store's records, and the part of its score's variance that each of its own records takes away at most, 0 for one that is there: a missing record counts as
-    if no other said anything about it, but linked ones that are there carry much of it."""
+def moved(scoring: ScoringModel, found: Found, unlisted: F64Array, neighbours: Neighbours) -> tuple[ScoringModel, F64Array]:
+    """A trait's model on the other store's records, and the part of its score's variance that each of its own records takes away at most, 0 for one that is there. The ``neighbours`` of a missing record
+    that are there take over its effect as far as they tell it (``neighbours``); of the rest it counts as if no other said anything about it."""
     rows, means, scales = scoring.store_rows, scoring.signed_means, scoring.signed_scales
     row = found.row[rows]
     there, lacking = np.flatnonzero(row >= 0), np.flatnonzero(row < 0)
@@ -309,21 +310,34 @@ def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[Scor
     sign, law = np.where(turned, -1.0, 1.0), scoring.posterior_draws.subset(there)
     own = sign * means[there]
     chance, at_none = unlisted[rows[lacking]], (-SIGNED_CODE_OFFSET - means[lacking]) / scales[lacking]
+    present = np.zeros(found.row.size, dtype=bool)
+    present[rows[there]] = True
+    beside, weights, told = neighbours.tell(rows[lacking], present)
+    # Where nobody has the variant its genotype is known, and the neighbours have nothing to add.
+    weights, told = weights * (1.0 - chance)[:, None], told * (1.0 - chance)
+    place = np.zeros(found.row.size, dtype=np.int64)
+    place[rows[there]] = np.arange(there.size)
+    onto, (told_by, which) = place[beside], np.nonzero(weights)
+    coefficients, effects = scoring.coefficients[there], np.array(law.effects, dtype=np.float32)
+    np.add.at(coefficients, onto[told_by, which], weights[told_by, which] * scoring.coefficients[lacking[told_by]])
+    for part in np.array_split(np.arange(told_by.size), -(-told_by.size // _AT_ONCE)) if told_by.size else ():
+        own_part, its = told_by[part], which[part]
+        np.add.at(effects, onto[own_part, its], (weights[own_part, its, None] * scoring.posterior_draws.effects[lacking[own_part]]).astype(np.float32))
     expected = chance * at_none
     constant = np.zeros(1 + scoring.draw_count)
     constant[0] = scoring.coefficients[lacking] @ expected
     for part in np.array_split(np.arange(lacking.size), -(-lacking.size // _AT_ONCE)) if lacking.size else ():
         constant[1:] += np.asarray(scoring.posterior_draws.effects[lacking[part]], dtype=np.float64).T @ expected[part]
     unknown = np.zeros(rows.size)
-    unknown[lacking] = (1.0 - chance) * (1.0 + chance * at_none**2)
+    unknown[lacking] = (1.0 - chance) * (1.0 - told + chance * at_none**2)
     square = scoring.coefficients**2
     lost, whole = square * unknown, float(square.sum())
     return replace(
         scoring, store_rows=row[there], signed_means=np.where(each == 1.0, own, (own + SIGNED_CODE_OFFSET) / each - SIGNED_CODE_OFFSET), signed_scales=scales[there] / each,
-        coefficients=sign * scoring.coefficients[there], constant=constant, missing_variance=scoring.missing_variance + float(lost.sum()) + float(scoring.posterior_draws.variance @ unknown),
+        coefficients=sign * coefficients, constant=constant, missing_variance=scoring.missing_variance + float(lost.sum()) + float(scoring.posterior_draws.variance @ unknown),
         # For a yes/no trait it already holds how uncertain all effects are, and lacks how much the missing records differ between people.
         genetic_variance=scoring.genetic_variance + (float(lost.sum()) if scoring.trait_type == TraitType.BINARY else 0.0),
-        posterior_draws=replace(law, effects=law.effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive)),
+        posterior_draws=replace(law, effects=effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive)),
     ), lost / whole if whole else lost
 
 
@@ -339,8 +353,8 @@ def _turns(there: Ways, frequency: F64Array, store: DosageStore) -> F64Array:
     return chance
 
 
-def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Path) -> tuple[FittedModel, list[str]]:
-    """``model``, fitted on the store with these ``sites``, on the records of ``store``, whose own are ``other``; and what a person should know about it. The model as it is where both
+def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Path, neighbours: Neighbours | None) -> tuple[FittedModel, list[str]]:
+    """``model``, fitted on the store with these ``sites``, on the records of ``store``, whose own are ``other``; and what a person should know about it. The model's ``neighbours`` stand in for records that are missing, None where its fit kept none. The model as it is where both
     stores have the same records; ``artifact.predict`` then says whether they are the same alleles."""
     layout = sites_digest(store.root)
     if layout == model.provenance.sites_digest:
@@ -362,12 +376,12 @@ def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Pat
     nobody = np.zeros(found.row.size, dtype=bool)
     nobody[used] = sums[found.row[used]] == np.where(found.turned[used], MAXIMUM_CODE * store.n_samples, 0)
     unlisted = _unlisted(found, frequency, nobody, store.n_samples)
-    scorings, lost = zip(*(moved(scoring, found, unlisted) for scoring in model.scoring), strict=True)
+    scorings, lost = zip(*(moved(scoring, found, unlisted, neighbours or Neighbours.none()) for scoring in model.scoring), strict=True)
     provenance = replace(model.provenance, sites_digest=layout)
-    return replace(model, scoring=scorings, provenance=provenance), _said(model, there, found, unlisted, lost)
+    return replace(model, scoring=scorings, provenance=provenance), _said(model, there, found, unlisted, lost, neighbours)
 
 
-def _said(model: FittedModel, there: Ways, found: Found, unlisted: F64Array, lost: tuple[F64Array, ...]) -> list[str]:
+def _said(model: FittedModel, there: Ways, found: Found, unlisted: F64Array, lost: tuple[F64Array, ...], neighbours: Neighbours | None) -> list[str]:
     """How many of the records that a model reads are there, turned round and missing, and what that costs."""
     read = np.zeros(found.row.size, dtype=bool)
     for scoring in model.scoring:
@@ -383,6 +397,11 @@ def _said(model: FittedModel, there: Ways, found: Found, unlisted: F64Array, los
         lines.append(f"{uncertain:,} more are there, {np.count_nonzero(found.uncertain & read & structural):,} of them structural variants, but not which of their two alleles is counted, so they are taken as missing")
     if silent := round(float(unlisted.sum())):
         lines.append(f"about {silent:,} of the missing ones were probably left out because nobody here has them, and are counted like that")
+    if any(parts.any() for parts in lost):
+        if neighbours is None:
+            lines.append("This model was fitted before a fit kept which records tell a missing one. Fit again, and those beside it will carry most of what is missing")
+        elif stood_in := np.count_nonzero(neighbours.tell(np.flatnonzero(read & (found.row < 0)), used)[2]):
+            lines.append(f"for {stood_in:,} of the missing ones the records beside them carry part of the effect")
     for name, scoring, parts in zip(model.model_names, model.scoring, lost, strict=True):
         without = structural[scoring.store_rows] & (found.row[scoring.store_rows] < 0)
         carried = f"at least {math.floor(100.0 * (1.0 - parts.sum()))}%" if parts.any() else "all"

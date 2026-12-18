@@ -22,6 +22,7 @@ from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, StoreRowReader
 from sv_pgs.finished import remove_tree
 from sv_pgs.genotype_files import SITES_FILE
+from sv_pgs.neighbours import Neighbours
 from sv_pgs.other_records import Found, moved
 from sv_pgs.progress import tell
 from sv_pgs.results import ACCURACY, ACCURACY_COLUMNS, COLUMNS, FIRST_MODEL, HELD_OUT, HELD_OUT_FIRST, MODEL, PEOPLE, SUMMARY, TRAINING, people_of, scored, used_by
@@ -62,7 +63,7 @@ def _without_rare(model: FittedModel, enough: Sequence[I64Array], records: int) 
     for scoring, rows in zip(model.scoring, enough, strict=True):
         row = np.full(records, -1, dtype=np.int64)
         row[rows] = rows
-        own, lost = moved(scoring, Found(row, none.astype(bool), none.astype(np.int8), none.astype(bool), np.ones(records)), none)
+        own, lost = moved(scoring, Found(row, none.astype(bool), none.astype(np.int8), none.astype(bool), np.ones(records)), none, Neighbours.none())
         kept.append((replace(own, constant=None), 1.0 - float(lost.sum())))
     scorings, parts = zip(*kept, strict=True)
     return replace(model, scoring=scorings), list(parts)
