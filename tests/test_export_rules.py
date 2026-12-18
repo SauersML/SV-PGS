@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from all_of_us import output_tables, phenotypes
+from all_of_us import output_tables, small_counts
 from all_of_us.held_out import HeldOutCell, held_out_cells, partition_hidden
 from all_of_us.output_tables import check_exportable
 from all_of_us.pipeline import _export_step
@@ -66,10 +66,10 @@ def test_report_cells_hide_the_levels_from_which_a_small_count_would_follow() ->
 
 def test_a_grouping_hides_the_levels_the_all_cell_would_give_back() -> None:
     # A level of 15 is hidden, and the next smallest with it, so the total less the shown levels is 0 or at least 21.
-    assert phenotypes.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}
-    assert phenotypes.suppressed_levels({"eur": (1000,), "amr": (0,), "afr": (385,)}) == set()
+    assert small_counts.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}
+    assert small_counts.suppressed_levels({"eur": (1000,), "amr": (0,), "afr": (385,)}) == set()
     # A disease's cases are a partition of their own: 10 cases hide a level of 100 people.
-    assert phenotypes.suppressed_levels({"eur": (500, 200, 300), "afr": (100, 10, 90), "sas": (400, 150, 250)}) == {"afr", "sas"}
+    assert small_counts.suppressed_levels({"eur": (500, 200, 300), "afr": (100, 10, 90), "sas": (400, 150, 250)}) == {"afr", "sas"}
     observed = np.ones(1000, dtype=bool)
     ancestry = np.array(["eur"] * 600 + ["afr"] * 385 + ["amr"] * 15)
     cells = held_out_cells(observed, np.zeros(1000, dtype=np.int64), (0,), {"ancestry": ancestry})
@@ -156,7 +156,7 @@ def test_export_refuses_a_table_whose_counts_beside_another_s_give_back_one_to_t
     check_exportable(accuracy)
 
     def paired(*changed: tuple[object, ...]) -> Path:
-        return _counts_table(tmp_path / "partial_r2.tsv", [next((row for row in changed if row[:2] == cell[:2]), cell) for cell in _CELLS if cell[0] != "fold"])
+        return _counts_table(tmp_path / "comparison.tsv", [next((row for row in changed if row[:2] == cell[:2]), cell) for cell in _CELLS if cell[0] != "fold"])
 
     check_exportable(paired(), [accuracy])
     # All 128 mid people beside the 120 the metric is read on; 5 cases, and 3 controls, more than the other table's.
@@ -166,12 +166,11 @@ def test_export_refuses_a_table_whose_counts_beside_another_s_give_back_one_to_t
         with pytest.raises(ValueError, match="two counts shown for one cell"):
             check_exportable(table, [accuracy])
     # Tables whose rows name no cell count the all cell's people.
-    for name, more in (("genetic_variance.tsv", ()), ("compare.tsv", (400,))):
-        check_exportable(_counts_table(tmp_path / name, [(1389, *more)]), [accuracy])
-        table = _counts_table(tmp_path / name, [(1388, *more)])
-        check_exportable(table)
-        with pytest.raises(ValueError, match="two counts shown for one cell"):
-            check_exportable(table, [accuracy])
+    check_exportable(_counts_table(tmp_path / "genetic_variance.tsv", [(1389,)]), [accuracy])
+    table = _counts_table(tmp_path / "genetic_variance.tsv", [(1388,)])
+    check_exportable(table)
+    with pytest.raises(ValueError, match="two counts shown for one cell"):
+        check_exportable(table, [accuracy])
     # Two metrics of one table.
     with pytest.raises(ValueError, match="two counts shown for one cell"):
         check_exportable(_counts_table(tmp_path / "comparison.tsv", [*_CELLS, ("ancestry", "mid", 128, 40)]))
@@ -182,11 +181,11 @@ def test_export_refuses_a_table_that_shows_a_level_another_hides_for_a_small_one
     # 15 amr people: each table hides another level with them, and the two tables together leave the 15.
     whole, small, eur = ("all", "all", 1335, 400), ("ancestry", "amr", "1-20 (suppressed)", "suppressed"), ("ancestry", "eur", 1000, 300)
     accuracy = _counts_table(tmp_path / "accuracy.tsv", [whole, small, eur, ("ancestry", "mid", *hidden), ("ancestry", "sas", 200, 60)])
-    partial = _counts_table(tmp_path / "partial_r2.tsv", [whole, small, eur, ("ancestry", "mid", 120, 40), ("ancestry", "sas", *hidden)])
-    for table in (accuracy, partial):
+    compared = _counts_table(tmp_path / "comparison.tsv", [whole, small, eur, ("ancestry", "mid", 120, 40), ("ancestry", "sas", *hidden)])
+    for table in (accuracy, compared):
         check_exportable(table)
     with pytest.raises(ValueError, match="all cell less the ancestry levels"):
-        check_exportable(partial, [accuracy])
+        check_exportable(compared, [accuracy])
     # The panel's fold is not named: one of the folds shown, or the one hidden with a fold of 12.
     folds = [("all", "all", 1452, 400), ("fold", "0", 500, 150), ("fold", "1", 500, 150), ("fold", "2", *hidden), ("fold", "3", "1-20 (suppressed)", "suppressed")]
     accuracy = _counts_table(tmp_path / "accuracy.tsv", folds)
@@ -207,7 +206,7 @@ def test_export_refuses_a_level_one_arm_hides_where_that_arm_s_other_levels_give
     def accuracy(*names: str) -> Path:
         rows = [("t2d", arm, *row) for arm in names for row in [*arms[arm], ("ancestry", "eur", 1000, 330), ("ancestry", "sas", 200, 70)]]
         path = tmp_path / "accuracy.tsv"
-        path.write_text("\n".join("\t".join(map(str, row)) for row in [("trait", "arm", "cell", "level", "n", "cases"), *rows]) + "\n")
+        path.write_text("\n".join("\t".join(map(str, row)) for row in [("trait", "method", "cell", "level", "n", "cases"), *rows]) + "\n")
         return path
 
     check_exportable(accuracy("with_sv"))

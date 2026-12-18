@@ -6,8 +6,8 @@
     python -m benchmarks.contest rows --cohort COHORT COHORT.no_svs --out RESULTS --traits '*_s[0-4]' > fits.tsv
 
 ``prepare`` gives the simulated people, records and traits the form every method of ``benchmarks/methods.py`` reads, and
-``COHORT.small`` the same without structural variants and repeats, ``COHORT.no_svs`` without the structural variants only. ``benchmarks/expression.py`` does this with measured
-gene expression. ``fit`` keeps each method's scores, seconds and memory, and skips what it finds in RESULTS; a method
+``COHORT.small`` the same without structural variants and repeats, ``COHORT.no_svs`` without the structural variants only. ``CONTEST.md`` says how the cohorts of measured
+gene expression are made. ``fit`` keeps each method's scores, seconds and memory, and skips what it finds in RESULTS; a method
 that fails is recorded as such, and SV-PGS's whole log stays beside its result. ``table`` computes every measure from the scores, so that all fits have the same. It gives, over all scenarios of one heritability, each method's paired difference
 from the first and what structural variants and repeats add to it, with 95% intervals, and then every scenario.
 

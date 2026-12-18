@@ -1,0 +1,27 @@
+# Nobody has run these steps again yet.
+data = "public 1000 Genomes genotypes and MAGE expression"
+cores = 16
+
+[[step]]
+commit = "4416905699a0"
+with = ["msprime"]
+run = """
+python -m benchmarks.fetch $DATA/public
+python -m benchmarks.bench_real.fetch_mage $DATA/mage
+python -m benchmarks.expression --mage $DATA/mage --vcf $DATA/public/1kGP_high_coverage_Illumina.chr22.filtered.SNV_INDEL_SV_phased_panel.vcf.gz --ped $DATA/public/20130606_g1k_3202_samples_ped_population.txt --repeats $DATA/public/simpleRepeat.txt.gz --refseq $DATA/public/ncbiRefSeqCurated.txt.gz --chrom chr22 --out $DATA/expression
+python -m benchmarks.expression_tagging --svs $OUT/svs.tsv --cohorts $DATA/expression --mage $DATA/mage --vcf $DATA/public/1kGP_high_coverage_Illumina.chr22.filtered.SNV_INDEL_SV_phased_panel.vcf.gz --ped $DATA/public/20130606_g1k_3202_samples_ped_population.txt
+"""
+
+[[step]]  # two fits for each of 369 genes; it can be stopped and goes on where it was
+commit = "4416905699a0"
+with = ["msprime"]
+run = "python -m benchmarks.contest fit --cohort $(python -m benchmarks.expression_gain genes $DATA/expression) --methods svpgs --commit c04cf75f844b --traits 'expression_s*' --limit 2400 --workers 4 --out $OUT/fits"
+
+[[step]]
+commit = "4416905699a0"
+with = ["msprime"]
+run = """
+python -m benchmarks.expression_gain read $DATA/expression $OUT/fits --mage $DATA/mage --vcf $DATA/public/1kGP_high_coverage_Illumina.chr22.filtered.SNV_INDEL_SV_phased_panel.vcf.gz --ped $DATA/public/20130606_g1k_3202_samples_ped_population.txt
+python -m benchmarks.summarize expression
+cp benchmarks/results/expression/*.tsv $OUT
+"""

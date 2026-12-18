@@ -45,7 +45,7 @@ def _errors(source: str, options: list[str]) -> str:
 
 @pytest.mark.parametrize("card", CARDS, ids=CARDS.values())
 @pytest.mark.parametrize("file", CONSTANTS)
-def test_every_kernel_compiles(monkeypatch: pytest.MonkeyPatch, file: str, card: int) -> None:
+def test_every_kernel_of_a_card_compiles_without_a_card(monkeypatch: pytest.MonkeyPatch, file: str, card: int) -> None:
     _load_cuda_wheels()
     try:
         ctypes.CDLL("libnvrtc.so.12")

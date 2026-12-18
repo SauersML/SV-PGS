@@ -27,15 +27,15 @@ from pathlib import Path
 from typing import Any, BinaryIO, Iterator, Mapping, Sequence
 
 import numpy as np
+from scipy import stats
 
 from sv_pgs._typing import BoolArray, F64Array, NDArray
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore, read_manifest
-from sv_pgs.draw_laws import SampledDraws, range_of
+from sv_pgs.draw_laws import LEVEL, SampledDraws, range_of
 from sv_pgs.effect_law import SavedLaw
-from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.fast_scoring import (
     BatchReducer,
     GeneticScores,
@@ -44,7 +44,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.finished import layout_digest, named_digest, portable, tree_digest
+from sv_pgs.finished import IDENTITY_FILE, layout_digest, named_digest
 from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
 from sv_pgs.scale_mixture import MixtureHyperparameters
 
@@ -140,11 +140,6 @@ def code_digest() -> str:
         digest.update(path.relative_to(package).as_posix().encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
-
-
-def store_digest(store_root: str | Path) -> str:
-    """SHA-256 binding the complete store, including data and annotation shards."""
-    return tree_digest(store_root)
 
 
 def sites_digest(store_root: str | Path) -> str:
@@ -361,6 +356,8 @@ def save_model(path: str | Path, model: FittedModel) -> None:
     target = Path(path)
     if target.exists() and any(target.iterdir()):
         raise FileExistsError(f"{target} exists; a model is never overwritten.")
+    if any(scoring.constant is not None for scoring in model.scoring):
+        raise ValueError("a model carried over to other people's records is made from the saved one each time.")
     arrays: dict[str, np.ndarray] = {"noise_variance": model.noise_variance, "covariate_columns": np.asarray(model.covariate_columns)}
     for index, scoring in enumerate(model.scoring):
         for field_name in _SCORING_FIELDS:
@@ -380,6 +377,8 @@ def save_model(path: str | Path, model: FittedModel) -> None:
         "predictive_intercept_shifts": [scoring.predictive_intercept_shift for scoring in model.scoring],
         "genetic_variances": [scoring.genetic_variance for scoring in model.scoring],
         "draw_spreads": [scoring.draw_spread for scoring in model.scoring],
+        # Only a version to give away (``share``) lacks records that its scores would need.
+        **({"missing_variances": missing} if any(missing := [scoring.missing_variance for scoring in model.scoring]) else {}),
         "fit_counts": {name: int(count) for name, count in model.fit_counts.items()},
         "refusals": list(model.refusals),
         "provenance": asdict(model.provenance),
@@ -447,9 +446,11 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             predictive_intercept_shift=float(shift),
             genetic_variance=float(genetic),
             draw_spread=None if spread is None else float(spread),
+            missing_variance=float(missing),
         )
-        for index, (trait_type, shift, genetic, spread) in enumerate(zip(
-            metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["genetic_variances"], metadata["draw_spreads"], strict=True,
+        for index, (trait_type, shift, genetic, spread, missing) in enumerate(zip(
+            metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["genetic_variances"], metadata["draw_spreads"],
+            metadata.get("missing_variances", [0.0] * len(metadata["trait_types"])), strict=True,
         ))
     )
     return FittedModel(
@@ -519,20 +520,19 @@ def _checked_people(store: DosageStore, sample_indices: NDArray, covariates: NDA
 def _checked_store(models: Sequence[FittedModel], store: DosageStore) -> None:
     """Refuse a store whose records are not the training store's: the same variants, alleles, order and dosage units
     (``finished.layout_digest``). A store that does not record its alleles must be the training store itself."""
-    layout, whole = sites_digest(store.root), None
+    layout = sites_digest(store.root)
+    whole = None if (store.root / IDENTITY_FILE).exists() else store.digest
     for model in models:
         if layout != model.provenance.sites_digest:
             raise InputError(
                 f"{store.root} has a different variant layout than the store the model was fitted on: a model scores only a store "
                 "with the same variants, alleles, order and dosage units."
             )
-        if not portable(store.root, read_manifest(store.root)):
-            whole = whole or store_digest(store.root)
-            if whole != model.provenance.store_digest:
-                raise InputError(
-                    f"{store.root} does not record its alleles and genome build, so only the store the model was fitted on can be "
-                    "scored, and this is another."
-                )
+        if whole is not None and whole != model.provenance.store_digest:
+            raise InputError(
+                f"{store.root} does not record its alleles, so only the store the model was fitted on can be scored, and this is another. "
+                "Write both with `sv-pgs import` or `write_dosage_store`, which record them, and fit again."
+            )
 
 
 def _scores(
@@ -593,7 +593,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
         scoring = model.scoring[index]
         deviations += (scoring.covariate_draws - scoring.alpha[:, None]).T @ design.T
         variances[:, index] = np.einsum("ki,ki->i", deviations, deviations) / deviations.shape[0]
-        variances[:, index] += np.sum(np.square(design @ scoring.covariate_spread), axis=1)
+        variances[:, index] += np.sum(np.square(design @ scoring.covariate_spread), axis=1) + scoring.missing_variance
 
     genetic, linear_predictor = _scores([model], store, samples, values, budget, linear_variance)
     if not np.all(np.isfinite(variances)):
@@ -607,6 +607,10 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
     known = np.asarray(model.certificate["prior_settled"], dtype=bool) | np.asarray(model.certificate["sampled"], dtype=bool)
+    missing = np.array([scoring.missing_variance for scoring in model.scoring])
+    genetic.variances[:] += missing
+    # What the people's records lack is a sum over many of them, so nearly normal, and independent of the draws: it lengthens each side of a range as variances add up.
+    ends += np.array([-1.0, 1.0])[:, None, None] * (np.hypot(ends, stats.norm.ppf(0.5 * (1.0 + LEVEL)) * np.sqrt(missing)) - np.abs(ends))
     ends += genetic.means
     for unknown in (genetic.variances, *ends):
         unknown[:, ~known | found_nothing(model.certificate)] = np.nan
@@ -619,36 +623,8 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     )
 
 
-def write_effects(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
-    """``sv-pgs effects``: what the model says about each type of variant (``effects_by_type``), as a table, over the people of an NPZ file
-    holding ``sample_indices`` [n], their store columns, and, for effects of yes/no traits on the liability scale, the ``prevalence`` [models] of
-    each trait in the population, NaN for the others. Returns the models without a fit, which have no line, each with the reason. An
-    existing output is never overwritten."""
-    output = Path(output_path)
-    if output.exists():
-        raise FileExistsError(f"{output} exists; a report is never overwritten.")
-    model = load_model(model_path)
-    model.warn_endings()
-    # The file of the people to score will do: their covariates count for nothing here.
-    given = read_arrays(people_path, ("sample_indices",), ("prevalence", "covariates", "covariate_names"))
-    people, prevalence = np.unique(np.asarray(given["sample_indices"], dtype=np.int64)), given.get("prevalence")
-    if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
-        raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
-    by_name = {} if prevalence is None else dict(zip(model.model_names, np.asarray(prevalence, dtype=np.float64).tolist()))
-    (model,), failed = with_fit([model])
-    with DosageStore.open(store_path) as store:
-        _checked_store([model], store)
-        if people.size < 2 or people[0] < 0 or people[-1] >= store.n_samples:
-            raise InputError(f"{people_path}: sample_indices must be two or more columns of the store's {store.n_samples}.")
-        lines, = effect_report([model], store, people, by_name, budget.host_bytes // 2, budget.cpu_threads)
-    with _staging(output) as staging:
-        (staging / output.name).write_text("".join("\t".join(f"{cell:.6g}" if isinstance(cell, float) else str(cell) for cell in line) + "\n" for line in [REPORT, *lines]), encoding="utf-8")
-        os.rename(staging / output.name, output)
-    return failed
-
-
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
-    """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
+    """Score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
     any order; write an NPZ of ``model_names``, those with a fit, whether each model ``converged``, how many of its
     ``penalty_weights`` were ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the
@@ -677,7 +653,7 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
     if unsampled.any():
         LOGGER.warning(
             "genetic_variance is usually too small for %s. In simulations the score plus or minus 1.64 standard deviations held the true genetic value of 66 to 85%% "
-            "of the people, not of 90%% (docs/formats.md)", ", ".join(name for name, own in zip(model.model_names, unsampled) if own),
+            "of the people, not of 90%% (docs/files.md)", ", ".join(name for name, own in zip(model.model_names, unsampled) if own),
         )
     with _staging(output) as staging:
         with open(staging / output.name, "wb") as handle:

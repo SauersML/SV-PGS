@@ -29,7 +29,7 @@ from pathlib import Path
 
 import numpy as np
 
-from all_of_us import phenotypes
+from all_of_us import trait_definitions
 from benchmarks import bcf, made_up_records
 from benchmarks.compare_commits import family, resident_gb
 from benchmarks.fetch import download, fetch
@@ -37,6 +37,8 @@ from benchmarks.panel_cohort import Chromosome, agreement, chosen_records, dosag
 from benchmarks.panel_people import CLASSES, SVS
 from benchmarks.prior_study.cohort import GROUPS, SUPERPOPS, draw_people
 
+WORKSPACE = {"GOOGLE_PROJECT": "rehearsal", "WORKSPACE_CDR": made_up_records.DATASET}
+"""What a workspace's environment names, here made up."""
 TEMPLATE = Path(__file__).parents[1] / "launcher" / "workspace" / "run_config.template.json"
 MEGABASES = {"chr17": 83, "chr18": 80, "chr19": 59, "chr20": 64, "chr21": 47, "chr22": 51}
 GENOME = 3_088
@@ -88,7 +90,7 @@ def disease_table(names: list[str], level: float, rng: np.random.Generator) -> l
 def disease_entries(count: int, rng: np.random.Generator) -> list[str | dict[str, object]]:
     """The config's ``diseases``: ``count`` of those that the package defines or, beyond them, made-up ones of two codes each, every
     fourth of one sex only."""
-    known = [definition.canonical_name for definition in phenotypes.DISEASE_DEFINITIONS]
+    known = [definition.canonical_name for definition in trait_definitions.DISEASE_DEFINITIONS]
     chosen = [known[index] for index in np.sort(rng.permutation(len(known))[:count])]
     return [*chosen, *(
         {"name": f"made_up_disease_{number:02d}", "snomed_codes": [f"99900{number:04d}{turn}" for turn in range(2)], **({"sex": ("female", "male")[number // 4 % 2]} if number % 4 == 0 else {})}
@@ -230,7 +232,7 @@ def write_study(given: argparse.Namespace) -> None:
             table["sex"][second], table["age"][second] = table["sex"][first], table["age"][first]
 
     asked = disease_entries(given.diseases, rng)
-    definitions = {definition.canonical_name: definition for definition in map(phenotypes.disease_of, asked)}
+    definitions = {definition.canonical_name: definition for definition in map(trait_definitions.disease_of, asked)}
     traits = disease_table(list(definitions), min(1.0, STANDS_FOR / people * sum(MEGABASES[name] for name in given.chromosomes) / GENOME), rng)
     rows, genetic, causal, counts = chosen_records(parts, given.records, given.seed), np.zeros((people, len(traits))), [0] * len(traits), {}
     cut = np.concatenate([[0], np.cumsum([round(share * people) for share in HALVES.values()])])
@@ -343,19 +345,24 @@ def disk_gb(folder: Path) -> float:
     return total / 1e9
 
 
+def free_port() -> int:
+    with socket.socket() as probe:
+        probe.bind(("localhost", 0))
+        return probe.getsockname()[1]
+
+
+def database(study: Path) -> dict[str, str]:
+    """The environment of a command that asks the study's made-up BigQuery, which answers as long as this process lives."""
+    port, account = free_port(), study / "account.json"
+    made_up_records.credentials(account, port)
+    made_up_records.serve(study / "omop.duckdb", port)
+    return {"BIGQUERY_EMULATOR_HOST": f"http://localhost:{port}", "GOOGLE_APPLICATION_CREDENTIALS": str(account)}
+
+
 def watch(given: argparse.Namespace) -> int:
     """Run ``given.command`` and write what each of its steps took. Its exit status is the command's."""
     study = given.study.resolve()
-    environment, run = dict(os.environ), study / "run"
-    if given.database:
-        with socket.socket() as probe:
-            probe.bind(("localhost", 0))
-            port = probe.getsockname()[1]
-        account = Path(os.environ["TMPDIR"]) / "account.json"
-        made_up_records.credentials(account, port)
-        made_up_records.serve(study / "omop.duckdb", port)
-        environment |= {"BIGQUERY_EMULATOR_HOST": f"http://localhost:{port}", "GOOGLE_APPLICATION_CREDENTIALS": str(account)}
-    environment |= {"GOOGLE_PROJECT": "rehearsal", "WORKSPACE_CDR": made_up_records.DATASET}
+    environment, run = dict(os.environ) | WORKSPACE | (database(study) if given.database else {}), study / "run"
     table = study / "steps.tsv"
     attempt = 1 + max((int(row["attempt"]) for row in csv.DictReader(table.open(), delimiter="\t")), default=0) if table.exists() else 1
     peak, ended, last = [0.0], threading.Event(), "it wrote nothing"

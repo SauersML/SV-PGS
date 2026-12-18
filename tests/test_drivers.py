@@ -46,6 +46,13 @@ def test_one_knob_moves_and_the_rest_of_the_study_stays(haplotypes):
     np.testing.assert_allclose(np.ptp(study.genetic - (study.effects @ study.genotypes).T, axis=0), 0, atol=1e-9)
 
 
+def test_a_study_can_have_more_people_than_the_knob_goes_to(haplotypes):
+    people = int(drivers.KNOBS["people"][1]) + 1_000
+    study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": people, "cases": 0.01, "traits": 1}, 7)
+    assert study.training == people and study.codes.shape == (500, people + drivers.TEST) and study.risk.shape == (drivers.TEST, 1)
+    assert study.traits.sum() == pytest.approx(0.01 * (people + drivers.TEST), abs=1)
+
+
 def test_the_told_variance_is_the_posteriors_and_the_kept_draws_are_those_of_the_fit(haplotypes, tmp_path):
     study = drivers.simulate(drivers.setting(0) | {"records": 500, "people": 1_000, "sv_variance": 0.3}, 1)
     rows = np.flatnonzero(study.codes[:, :1_000].std(axis=1))
@@ -105,13 +112,25 @@ def test_the_measured_traits_sampler_is_the_ceilings():
 
 
 def test_a_failed_fit_leaves_its_cells_empty_and_its_reason():
-    study = {"point": 3, "seed": 3, "knobs": drivers.setting(3) | {"traits": 1}, "moved": [], "failed": {"package": {"why": "Stopped: at the limit", "seconds": 1800.0}}, "best": [{"r2": 0.4, "expected_r2": 0.42, "apart": 0.01}],
-             "ridge": [{"r2": 0.3, "expected_r2": 0.31}], "without_svs": [{"r2": 0.2, "expected_r2": 0.21, "converged": "yes"}], "commit": "c"}
+    line = {"setting": "3 traits=1", "seed": 0, "commit": "c"}
+    study, = drivers.gathered([
+        line | {"method": "best", "scores": [{"r2": 0.4, "expected_r2": 0.42, "apart": 0.01}]}, line | {"method": "ridge", "scores": [{"r2": 0.3, "expected_r2": 0.31}]},
+        line | {"method": "package", "why": "Stopped: at the limit", "seconds": 1800.0}, line | {"method": "without_svs", "scores": [{"r2": 0.2, "expected_r2": 0.21, "converged": "yes"}]},
+    ])
     row, = drivers_map.rows_of(study)
     assert row["note"] == "package: Stopped: at the limit" and row["converged_without_svs"] == "yes"
     assert [row[column] for column in drivers_map.EXPECTED.values()] == [0.42, 0.31, None, 0.21]
     told = {name: "" if row.get(name) is None else str(row[name]) for name in drivers_map.FITS}
     assert {name: value for name, read in drivers_map.OUTCOMES.items() if (value := read(told)) is not None} == {"settles": 0.0, "seconds": pytest.approx(np.log(1800))}
+
+
+def test_a_setting_s_name_says_which_study_it_is():
+    names = drivers.settings("3-6 heritability=lower real")
+    assert sorted(names) == [f"{point} heritability=lower real" for point in range(3, 7)]
+    sizes = [drivers.setting(int(name.split()[0])) for name in names]
+    assert [size["people"] * size["records"] for size in sizes] == sorted((size["people"] * size["records"] for size in sizes), reverse=True)
+    assert drivers.parts("3 heritability=lower real") == (3, {"heritability": pytest.approx(0.01 * 50**0.25)}, True)
+    assert drivers.parts("12 sv_variance=none people=2e3") == (12, {"sv_variance": None, "people": 2_000}, False)
 
 
 def test_a_limit_that_gets_lost_strikes_again(monkeypatch):

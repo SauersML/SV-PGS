@@ -2,18 +2,18 @@
 from __future__ import annotations
 
 import gzip
+import re
 from pathlib import Path
 
 import numpy as np
 import pandas as pd
 import pytest
 
-from sv_pgs import cli
 from sv_pgs.code_arrays import code_sums
-from sv_pgs.config import VariantClass
+from sv_pgs.config import InputError, VariantClass
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, encode_dosage_milli, write_dosage_store
-from sv_pgs.function_annotations import CONSTRAINED, GENE_CHANGES, TABLES, covered, touched
+from sv_pgs.function_annotations import CONSTRAINED, GENE_CHANGES, TABLES, annotate_store, covered, touched
 
 LENGTH = 20_000
 EXONS = np.array([[100, 210], [300, 420], [500, 640]])
@@ -122,7 +122,7 @@ def write_inputs(folder: Path, rows: list[tuple]) -> tuple[Path, Path]:
         group_first=np.arange(count), sum_code=sums[0], sum_code2=sums[1], annotations={"quality": np.ones(count)}, annotation_legends={},
         id_bytes=np.frombuffer(b"".join(ids), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, ids)]),
     )
-    write_dosage_store(folder / "store", 40, table, [codes], codec="zstd")
+    write_dosage_store(folder / "store", 40, table, [row[1:3] for row in rows], [codes], genome_build="GRCh38", codec="zstd")
     header = "##fileformat=VCFv4.2\n##contig=<ID=chr22>\n" + "".join(f'##INFO=<ID={name},Number=1,Type={kind},Description="">\n' for name, kind in (("SVTYPE", "String"), ("SVLEN", "Integer"), ("END", "Integer")))
     header += '##ALT=<ID=DEL,Description="">\n##ALT=<ID=DUP,Description="">\n##ALT=<ID=INV,Description="">\n##ALT=<ID=INS:ME:ALU,Description="">\n'
     lines = (f"chr22\t{position}\t.\t{ref}\t{alt}\t.\t.\t{info}\n" for position, ref, alt, info, *_ in rows)
@@ -133,8 +133,8 @@ def write_inputs(folder: Path, rows: list[tuple]) -> tuple[Path, Path]:
 def test_every_annotation_says_what_the_tables_say_about_the_changed_bases(made: dict, tmp_path: Path) -> None:
     rows = records(made["bases"])
     store, sites = write_inputs(tmp_path, rows)
-    arguments = ["annotate", str(store), str(sites), str(made["folder"]), str(tmp_path / "genes.tsv.gz")]
-    assert cli.main(arguments) == 0
+    arguments = store, sites, made["folder"], tmp_path / "genes.tsv.gz"
+    annotate_store(*arguments)
     with DosageStore.open(store) as opened:
         found, legends = {name: np.array(values) for name, values in opened.variant_table.annotations.items()}, opened.variant_table.annotation_legends
     assert legends["gene_change"] == GENE_CHANGES and np.all(found["quality"] == 1.0)
@@ -167,21 +167,21 @@ def test_every_annotation_says_what_the_tables_say_about_the_changed_bases(made:
     assert dict(lost) == {index: 2 if rows[index][6] == 2.0 else 1 for index, change in changed if change == "copy lost"}
     assert set(genes.loc[genes["working_copies"] == 1, "gene"]) == {"ENSG02.1"}
     # A second run gives the same, and keeps the lengths that the store has by then.
-    assert cli.main(arguments) == 0
+    annotate_store(*arguments)
     with DosageStore.open(store) as opened:
         for name, values in opened.variant_table.annotations.items():
             np.testing.assert_array_equal(values, found[name], err_msg=name)
 
 
-def test_what_does_not_fit_is_refused_with_its_reason(made: dict, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+def test_what_does_not_fit_is_refused_with_its_reason(made: dict, tmp_path: Path) -> None:
     rows = records(made["bases"])
     store, sites = write_inputs(tmp_path, rows)
-    arguments = ["annotate", str(store), str(sites), str(made["folder"]), str(tmp_path / "genes.tsv.gz")]
+    arguments = store, sites, made["folder"], tmp_path / "genes.tsv.gz"
     text = sites.read_text()
 
     def refused(reason: str) -> None:
-        assert cli.main(arguments) == 1
-        assert reason in capsys.readouterr().err
+        with pytest.raises(InputError, match=re.escape(reason)):
+            annotate_store(*arguments)
 
     lines = text.splitlines(keepends=True)
     sites.write_text("".join(lines[:-1]))

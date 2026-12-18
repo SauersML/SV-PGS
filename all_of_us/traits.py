@@ -9,15 +9,9 @@ from typing import TYPE_CHECKING, Any
 
 from all_of_us.config import WorkspaceConfig
 from all_of_us.mirror import fetch_restart
-from all_of_us.phenotypes import (
-    DISEASE_DEFINITIONS,
-    DiseaseDefinition,
-    MeasurementDefinition,
-    check_diagnosis_codes,
-    phenotype_fingerprint,
-    prepare_sample_table,
-    trait_named,
-)
+from all_of_us.phenotypes import prepare_sample_table
+from all_of_us.trait_definitions import DISEASE_DEFINITIONS, DiseaseDefinition, MeasurementDefinition, trait_named
+from all_of_us.trait_queries import check_diagnosis_codes, phenotype_fingerprint
 from all_of_us.run import RESTART_DIRECTORY, STEP_VERSIONS, TABLES, Run
 from sv_pgs.finished import Unit, clean, empty, facts
 

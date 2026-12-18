@@ -13,7 +13,7 @@ The prior is the same for every start."""
 from __future__ import annotations
 
 from collections.abc import Iterable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 import numpy as np
 from scipy.special import log_ndtr
@@ -73,6 +73,10 @@ class Nodes:
     stretches: np.ndarray
     """[4, nodes]: how a node's log weight and log variance change with each number of ``TRAIT``."""
 
+    def at(self, records: np.ndarray | slice) -> Nodes:
+        """The law of these records alone."""
+        return replace(self, acting=self.acting[records], log_scale=self.log_scale[records])
+
 
 @dataclass(frozen=True, eq=False)
 class OwnColumns:
@@ -86,12 +90,17 @@ class OwnColumns:
     def shape(self) -> tuple[int, int]:
         return len(self.others), 1 + self.others.shape[1]
 
+    def at(self, records: np.ndarray | slice) -> OwnColumns:
+        """Those of these records alone."""
+        return OwnColumns(self.frequency[records], self.others[records])
+
     def __getitem__(self, rows: np.ndarray | slice) -> np.ndarray:
         """Those of some records side by side."""
         return np.column_stack([self.frequency[rows], self.others[rows]])
 
     def __matmul__(self, numbers: np.ndarray) -> np.ndarray:
-        return self.frequency * numbers[0] + self.others @ numbers[1:]
+        """Record by record, so that one has the same last digits whichever others are asked for with it."""
+        return self.frequency * numbers[0] + np.einsum("ij,j->i", self.others, numbers[1:])
 
 
 def nodes_of(numbers: np.ndarray, columns: np.ndarray | OwnColumns, base: np.ndarray) -> Nodes:
@@ -310,10 +319,6 @@ class Update:
         self.numbers = self.numbers + step * min(1.0, 1.0 / np.abs(step).max())
         self.turn += 1
         return gain
-
-    def go_on(self, rounds: int) -> None:
-        """There will be so many ``rounds`` in all, and those from now on are the second half."""
-        self.rounds, self.late = rounds, []
 
     def found(self) -> dict:
         """The numbers' mean, draws of them and each column's chance to matter, from the quadratic averaged over rounds of the second half: the trait's log evidence without any prior is

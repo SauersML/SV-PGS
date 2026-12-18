@@ -1,0 +1,77 @@
+name: answers
+run-name: answers ${{ inputs.machine }}
+
+# Keeps one runner with a warm environment and warm kernels, and answers small questions about any commit on it, one after another: tests, small studies,
+# two commits compared. .github/scripts/answer.py says how a question and its answer look. It ends after 20 minutes without a question. For whole lists of
+# test files there is chosen-tests.yml.
+#
+# The repository is public, and so are questions and answers: they hold nothing but public code and made-up data.
+on:
+  workflow_dispatch:
+    inputs:
+      machine:
+        description: "1, or 2 for a second runner beside the first"
+        type: choice
+        options: ["1", "2"]
+        default: "1"
+
+concurrency:
+  group: answers-${{ inputs.machine }}
+
+permissions:
+  contents: write # answers are refs under refs/ask
+
+env:
+  UV_PYTHON: "3.12"
+  UV_PYTHON_PREFERENCE: only-managed  # as on the machines of the real runs, whose Python lacks what older systems lack
+  # The same processor for every kernel as in fits.yml, whose kernels this runner begins with.
+  NUMBA_CPU_NAME: x86-64-v3
+  NUMBA_CPU_FEATURES: ""
+
+jobs:
+  answer:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          persist-credentials: false
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@v3
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: kernels
+          key: kernels-newest
+          restore-keys: kernels-
+
+      - name: A user for the questions, without sudo and without a view of the token
+        run: |
+          mkdir -p kernels
+          sudo useradd --create-home question
+          sudo chmod o-rwx "$HOME"/*
+          sudo chmod o+x "$HOME" "$HOME/work" "$RUNNER_TEMP/.." "$RUNNER_TEMP"
+          sudo install "$(command -v uv)" /usr/local/bin/uv
+          sudo mv kernels /home/question/kernels
+          sudo chown -R question "$GITHUB_WORKSPACE" /home/question/kernels
+          cp .github/scripts/answer.py "$RUNNER_TEMP/"
+
+      - name: Answer
+        env:
+          TOKEN: ${{ github.token }}
+          QUESTIONS_AS: question
+          PATH_OF_QUESTIONS: /home/question/venv/bin:/usr/local/bin:/usr/bin:/bin
+          UV_PROJECT_ENVIRONMENT: /home/question/venv
+          UV_CACHE_DIR: /home/question/uv
+          UV_PYTHON_INSTALL_DIR: /home/question/python
+          NUMBA_CACHE_DIR: /home/question/kernels
+          OPENBLAS_NUM_THREADS: 1
+        # What the simulated studies need besides the locked packages is fetched once, because questions are offline for uv.
+        # The token goes in on standard input and is in nobody's environment.
+        run: |
+          export PATH="$PATH_OF_QUESTIONS"
+          sudo --preserve-env=UV_PYTHON,UV_PYTHON_PREFERENCE,UV_PROJECT_ENVIRONMENT,UV_CACHE_DIR,UV_PYTHON_INSTALL_DIR -H -u question env "PATH=$PATH" \
+            uv run -q --locked --with msprime==1.3.4 --with numpy==1.26.4 python -c "import msprime, numba, pytest"
+          exec env -u TOKEN /usr/bin/python3 -u "$RUNNER_TEMP/answer.py" <<< "$TOKEN"

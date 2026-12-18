@@ -15,13 +15,7 @@ import math
 import numpy as np
 from scipy.special import expit
 
-from all_of_us.held_out_comparison import (
-    PairedComparison,
-    _binary_inputs,
-    clustered_standard_error,
-    comparison_from_estimate,
-    logistic_recalibration_coefficients,
-)
+from all_of_us.held_out_comparison import _binary_inputs, logistic_recalibration_coefficients
 from sv_pgs._typing import F64Array, NDArray
 
 
@@ -59,25 +53,6 @@ def proper_scores(labels: NDArray, logits: NDArray) -> dict[str, F64Array]:
     labels, logits = _binary_inputs(labels, logits)
     return {"log_loss": np.logaddexp(0, logits) - labels * logits,
             "brier": (expit(logits) - labels) ** 2}
-
-
-def paired_frozen_gain(
-    labels: NDArray, baseline_logits: NDArray, candidate_logits: NDArray, clusters: NDArray | None = None, *, metric: str = "log_loss"
-) -> PairedComparison:
-    """The mean per-person reduction in ``metric`` (``proper_scores``) from the baseline's frozen probabilities to the
-    candidate's, positive favouring the candidate (for log loss, the gain in log likelihood), with a family-clustered
-    standard error conditional on the fitted models and their frozen calibrations."""
-    estimate, influence = frozen_gain_influence(labels, baseline_logits, candidate_logits, metric=metric)
-    return comparison_from_estimate(estimate, clustered_standard_error(influence, clusters, 1))
-
-
-def frozen_gain_influence(
-    labels: NDArray, baseline_logits: NDArray, candidate_logits: NDArray, *, metric: str = "log_loss"
-) -> tuple[float, F64Array]:
-    """``paired_frozen_gain``'s estimate, the mean per-person reduction in ``metric``, and its per-person influence:
-    each person's reduction, centred, over the people."""
-    difference = proper_scores(labels, baseline_logits)[metric] - proper_scores(labels, candidate_logits)[metric]
-    return float(difference.mean()), (difference - difference.mean()) / difference.size
 
 
 def calibration_mask(training, families, fraction, seed):
