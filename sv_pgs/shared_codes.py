@@ -415,27 +415,28 @@ def _parts_of(different, records, split, table, edges):
 
 @compiled(nogil=True)
 def _share(tile, members, slot, near, split, rows, table, edges, spot, found):
-    """The runs [members, piece] that each 32 ``members`` (-1 at the end: none) come to. One with too many rows is halved, and its halves the same."""
-    people, parts = near.shape[2], RUN // _FEWEST
+    """The runs that each 32 ``members`` (-1 at the end: none) come to, one behind another, and how many. One with too many rows is halved, and its halves the same."""
+    people, parts, made = near.shape[1], RUN // _FEWEST, 0
     nested, fits, different = np.empty((2 * parts, people), np.uint8), np.empty(parts, np.bool_), np.empty(min(people, _ROWS_OF_ALL), np.uint64)
     number, keys = np.full(1 << 2 * _BYTE, -1, np.int16), np.empty(_ROWS_OF_A_BLOCK, np.int64)
     for run in range(members.shape[0]):
         _copies_of(tile, members[run], nested)
         _nest(nested, number, keys, fits)
-        first, length, piece = 0, RUN, 0
+        first, length = 0, RUN
         while first < RUN and members[run, first] >= 0:
             many = 0
             if length == _FEWEST or fits[(RUN + first) // length]:
-                many = _different(nested, first, length, number, keys, near[run, piece], rows[run, piece], spot[run, piece], different)
+                many = _different(nested, first, length, number, keys, near[made], rows[made], spot[made], different)
             if many:
-                slot[run, piece] = -1
-                slot[run, piece, :length] = members[run, first : first + length]
-                _parts_of(different[:many], slot[run, piece], split[run, piece], table[run, piece], edges[run, piece])
-                found[run, piece] = many
-                first, piece = first + length, piece + 1
+                slot[made] = -1
+                slot[made, :length] = members[run, first : first + length]
+                _parts_of(different[:many], slot[made], split[made], table[made], edges[made])
+                found[made] = many
+                first, made = first + length, made + 1
                 length = first & -first  # the other half, or the next as long as the halves before together
             else:
                 length //= 2
+    return made
 
 
 # A mebibyte: long enough that a disk is busy with reading and not with being asked, short enough that many threads share a block; it changes the time alone.
@@ -784,15 +785,14 @@ class SharedCodes:
         members = np.full((-(-records.size // RUN), RUN), -1)
         members.reshape(-1)[: records.size] = records
         # The most there can be. Only what is written of it takes memory.
-        blocks, shape = self._begin.shape[1] - 1, (members.shape[0], RUN // _FEWEST)
+        blocks, runs = self._begin.shape[1] - 1, members.shape[0] * (RUN // _FEWEST)
         most = min(self.people, _ROWS_OF_A_BLOCK * blocks)
-        near, split = _room("near", np.uint8, *shape, self.people), _room("split", np.uint16, *shape, most, PARTS)
-        rows, table = _room("rows", np.uint16, *shape, most), _room("table", np.int8, *shape, PARTS * min(self.people, _COPIES**PART), PART)
-        slot, edges, spot = (np.empty((*shape, many), np.int64) for many in (RUN, PARTS + 1, blocks + 1))
-        found = np.zeros(shape, np.int64)
-        _share(tile, members, slot, near, split, rows, table, edges, spot, found)
-        made = np.nonzero(found)
-        slot, edges, spot, found = slot[made], edges[made], spot[made], found[made]
+        near, split = _room("near", np.uint8, runs, self.people), _room("split", np.uint16, runs, most, PARTS)
+        rows, table = _room("rows", np.uint16, runs, most), _room("table", np.int8, runs, PARTS * min(self.people, _COPIES**PART), PART)
+        slot, edges, spot = (np.empty((runs, many), np.int64) for many in (RUN, PARTS + 1, blocks + 1))
+        found = np.empty(runs, np.int64)
+        made = _share(tile, members, slot, near, split, rows, table, edges, spot, found)
+        slot, edges, spot, found = slot[:made], edges[:made], spot[:made], found[:made]
         there = slot >= 0
         slot[there] += start
         self._seat[slot[there]] = np.flatnonzero(there)
@@ -800,7 +800,7 @@ class SharedCodes:
         spot += (np.cumsum(many) - many)[:, None]
         yield from (slot, edges, spot, np.cumsum(found), np.cumsum(of_parts))
         for part, sizes in (near, np.full(found.size, self.people)), (split, found * PARTS), (rows, many), (table, of_parts * PART):
-            yield np.concatenate([part.reshape(-1)[:0], *(part[run, piece].reshape(-1)[:size] for run, piece, size in zip(*made, sizes))])
+            yield np.concatenate([part.reshape(-1)[:0], *(run.reshape(-1)[:size] for run, size in zip(part, sizes))])
 
     def _add(self, group: _Group, copying: int) -> None:
         """``group`` is the next one. At most ``copying`` pieces of each array are still being copied afterwards."""
