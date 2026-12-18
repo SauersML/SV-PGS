@@ -1,1 +1,1 @@
-{"name": "two_places_all-kind_all", "run": "50332017018", "time": 1797613859, "state": "started", "sha": "3972cb77405d6064160524e2044d28ae3b46a4c1", "minutes": 3, "waited": 265}
+{"name": "two_places_all-kind_all", "run": "50332017018", "time": 1797613860, "state": "answered", "sha": "3972cb77405d6064160524e2044d28ae3b46a4c1", "minutes": 3, "waited": 265, "machine": "4 x AMD EPYC 7763 64-Core Processor", "exit": 0, "seconds": 123, "prepared": 0, "out": 0, "free": 89376325632}
