@@ -204,10 +204,14 @@ class Starts:
         measured trait is the same about any."""
         began = time.perf_counter()
         if self.trait.labels is not None:
-            reference = self._about(np.mean([self.moving.predictors(start).mean(axis=0) for start in range(self.count)], axis=0))
-            for start in range(self.count):
-                self.moving.write_about(start, reference)
+            self.write_anew(self.moving)
         self.seconds += time.perf_counter() - began
+
+    def write_anew(self, moving: PieceChains) -> None:
+        """``turn`` for ``moving`` chains of a yes/no trait, these or their copies."""
+        reference = self._about(np.mean([moving.predictors(start).mean(axis=0) for start in range(self.count)], axis=0))
+        for start in range(self.count):
+            moving.write_about(start, reference)
 
     @property
     def laws(self) -> list[effect_law.Nodes]:
@@ -446,11 +450,14 @@ def _begun(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: 
 
 
 def under(trait: Trait, law: effect_law.Nodes, *, seed: int) -> Starts | CardStarts:
-    """The chains of a measured trait whose law is given: as many as learn one, after as many reads of all genotypes."""
+    """The chains of a trait whose law is given: as many as learn one, after as many reads of all genotypes. A yes/no trait's likelihood is written anew after the first read and at half of them."""
     nothing = effect_law.OwnColumns(np.zeros(law.acting.size), np.zeros((law.acting.size, 0)))  # no number of a law is asked for
     side = _begun(trait, nothing, law.log_scale, 1, len(STARTS) * CHAINS, PASSES, seed)
     side.hold([law])
-    for _read in range(ROUNDS // SHARE + 1):
+    reads = ROUNDS // SHARE + 1
+    for read in range(reads):
+        if read in (1, reads // 2):
+            side.turn()
         side.read()
     return side
 
