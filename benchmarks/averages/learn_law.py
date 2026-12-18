@@ -204,6 +204,18 @@ class Products:
         """The products for a likelihood written about the effects ``means``, given per code, and ``effect`` in their unit. A measured trait's is the same parabola about every place."""
         return self, effect
 
+    def of_code(self, effect: np.ndarray) -> np.ndarray:
+        """The products' unit from ``per_code``'s."""
+        return effect
+
+    def farthest(self) -> np.ndarray:
+        """How far from zero an effect counts at most, in the products' unit [records]."""
+        return np.full(len(self.gram), np.inf)
+
+    def rise(self, noise: float, before: np.ndarray, after: np.ndarray, image_before: np.ndarray, image_after: np.ndarray) -> float:
+        """How far the log likelihood of all effects rises from ``before`` to ``after``. ``image_before``, ``image_after``: the products of all records with them."""
+        return float((after - before) @ (self.scores - 0.5 * (image_before + image_after))) / noise
+
     def noise(self, explained: np.ndarray) -> float:
         """What the effects leave of the trait's variance, from what each stretch's explain of its square."""
         variance = self.square / self.people
