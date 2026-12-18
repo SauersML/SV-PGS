@@ -67,6 +67,7 @@ def write_table(path: Path, names: Sequence[str], rows: Iterable[Sequence[object
 @contextlib.contextmanager
 def write_packed(path: Path) -> Iterator[TextIO]:
     """A gzipped text at ``path``. It holds neither its name nor the time, so the same text gives the same bytes."""
+    # Level 4 of gzip's nine, chosen by hand: measure what the size and the time of an import's texts need.
     with open(path, "wb") as handle, gzip.GzipFile("", "wb", 4, handle, mtime=0) as packed, io.TextIOWrapper(packed, encoding="utf-8") as text:
         yield text
 
@@ -129,6 +130,7 @@ class People:
         if set(known.tolist()) == {1.0, 2.0}:
             tell(f"{name} is 1 or 2 for everybody, PLINK's way to write no and yes, and is taken as that")
             return numbers - 1.0, TraitType.BINARY
+        # PLINK's files write -9 for a missing value.
         if -9.0 in known and np.count_nonzero(known == -9.0) > 1 and known[known != -9.0].min(initial=np.inf) >= 0.0:
             raise InputError(f"{self.path}: {name} is -9 for {np.count_nonzero(known == -9.0):,} people and never below 0 for anybody else. That is how PLINK writes a missing value; write NA instead")
         return numbers, TraitType.BINARY if set(known.tolist()) <= {0.0, 1.0} else TraitType.QUANTITATIVE
@@ -183,6 +185,7 @@ class People:
             raise InputError(f"--hold-out {asked}: a share lies between 0 and 1, and somebody has to be left to learn from")
         family = next((name for name in self.table if name.lower() in ("family", "fid")), None)
         together = [name if family is None or self.table[family][row] in ("", "0") else f"family {self.table[family][row]}" for row, name in enumerate(self.names)]
+        # Eight bytes of the hash are 64 bits: a number below 2^64, spread evenly.
         return np.array([int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big") < share * 2.0**64 for name in together], dtype=bool)
 
 

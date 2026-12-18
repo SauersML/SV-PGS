@@ -32,7 +32,7 @@ from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from sv_pgs import effect_law, law_learning, learned_fit, piece_chains, posterior_chains, stage2_wiring
 from sv_pgs.full_data_fit import FullDataFit
-from sv_pgs.piece_chains import PieceChains, _drawn
+from sv_pgs.piece_chains import PieceChains, _drawn, _OneSet
 from sv_pgs.trait_data import moment_starts
 from sv_pgs.visits import SUMS
 
@@ -44,6 +44,21 @@ def peak() -> float:
     return round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9, 1)
 
 
+class WatchedSet(_OneSet):
+    """The package's set of the one fit whose chains move here."""
+
+    def _sweep_those(self, *arguments: Any) -> None:
+        seconds = self._fits[0].seconds
+        began, others = time.perf_counter(), seconds["draws"] + seconds["residuals"]
+        super()._sweep_those(*arguments)
+        seconds["products"] += time.perf_counter() - began - (seconds["draws"] + seconds["residuals"] - others)
+
+    def _move_by(self, *arguments: Any) -> np.ndarray:
+        began, curvature = time.perf_counter(), super()._move_by(*arguments)
+        self._fits[0].seconds["residuals"] += time.perf_counter() - began
+        return curvature
+
+
 class Watched(PieceChains):
     """The package's chains, with the seconds in each part of a read. ``means``: of the chains made last, every counted read's own means [2, members], one for each half of the chains."""
 
@@ -53,11 +68,6 @@ class Watched(PieceChains):
         super().__init__(*arguments, **options)
         self.seconds, self._summed, Watched.means = dict.fromkeys(_PARTS, 0.0), np.zeros(()), []
 
-    def _sweep_piece(self, number: int, here: slice, genotypes: Any) -> None:
-        began, others = time.perf_counter(), self.seconds["draws"] + self.seconds["residuals"]
-        super()._sweep_piece(number, here, genotypes)
-        self.seconds["products"] += time.perf_counter() - began - (self.seconds["draws"] + self.seconds["residuals"] - others)
-
     @staticmethod
     def drawn(fits: list[Any], *arguments: Any) -> tuple[np.ndarray, ...]:
         """The package's ``_drawn``: one trait is fitted here, so one fit's chains move."""
@@ -65,11 +75,6 @@ class Watched(PieceChains):
         found = _drawn(fits, *arguments)
         own.seconds["draws"] += time.perf_counter() - began
         return found
-
-    def _move_by(self, *arguments: Any) -> np.ndarray:
-        began, curvature = time.perf_counter(), super()._move_by(*arguments)
-        self.seconds["residuals"] += time.perf_counter() - began
-        return curvature
 
     def restart(self) -> None:
         super().restart()
@@ -133,7 +138,7 @@ def main() -> None:
 
     with (
         prior_regions.Problem.open(given.folder, given.work, given.trait, given.people) as problem,
-        patch.multiple(posterior_chains, CHAINS=given.chains, READS=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn),
+        patch.multiple(posterior_chains, CHAINS=given.chains, READS=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn), patch.object(piece_chains, "_OneSet", WatchedSet),
         patch.object(learned_fit, "sample_further", sampled), patch.object(stage2_wiring, "fit_from_samples", watched),
     ):
         fitted = problem.fitted(prior_regions.SEED)

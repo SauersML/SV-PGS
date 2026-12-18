@@ -247,7 +247,7 @@ def simulate(size: Size, seed: int, out: Path) -> dict:
         panels.append(codes[first + np.sort(rng.choice(common, size=min(common.size, 5_000 // size.chromosomes), replace=False))])
         tables.append({"chromosome": np.full(position.size, index + 1), "position": position, "centimorgans": centimorgans, "frequency": frequency, "effect": effect, **table})
         first += position.size
-        print(f"simulated chromosome {index + 1} of {size.chromosomes}", flush=True)
+        print(f"simulated chromosome {index + 1} of {size.chromosomes}", file=sys.stderr, flush=True)
     codes.flush()
     scale = np.sqrt(size.heritability) / genetic.std()
     components = principal_components(np.concatenate(panels), PRINCIPAL_COMPONENTS, rng)

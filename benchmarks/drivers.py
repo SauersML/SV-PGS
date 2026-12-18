@@ -28,23 +28,20 @@ import tempfile
 import time
 import traceback
 from collections.abc import Iterator, Mapping, Sequence
-from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
 
-import numba
 import numpy as np
-from scipy.special import ndtr, ndtri
+from scipy.special import ndtr
 from scipy.stats import qmc
 
-from benchmarks import judge, panel_people, profile_log, side_by_side
-from benchmarks.drivers_map import APART
+from benchmarks import panel_people, profile_log, side_by_side
+from benchmarks.best_score import references
 from benchmarks.machine import peak_gb
 from benchmarks.prior_study.arms import laws_learned, learned_with, provenance, replaced
-from benchmarks.prior_study.ceiling import conditional_terms, linked, sweep_once
-from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from benchmarks.run_commit import store as write_store
 from benchmarks.simulate import CLASS_SHARE, CODES_PER_ALLELE, CLASSES, chromosome, imputed, principal_components, records_of
+from benchmarks.studies import Study, judged, risks
 from sv_pgs import law_learning
 from sv_pgs.effect_law import Nodes, SavedLaw, nodes_of, second_moment
 from sv_pgs.learned_fit import GivenLaw
@@ -73,16 +70,11 @@ MEASURED, ALIKE = 0.4, 1 / 16
 """The share of the points whose traits are measured, not yes/no (their ``cases`` is 0), and of those whose SVs' effects are
 drawn exactly like every other record's (their ``sv_variance`` is None)."""
 TEST = 3_000
+"""The held-out people of every study."""
 SV_SHARE, SV_CAUSAL = 0.05, 0.1
 SVS = 4
 """The first class of ``simulate.CLASSES`` that is structural."""
 COMPONENTS = 5
-BURN, SWEEPS, CHAINS = 400, 1_600, 2
-LONGER = 1, 4, 16
-"""The sampler runs again with so many times the sweeps where the r2 of its chains still differ by more than ``APART``."""
-EVERY = 8
-"""Every so many sweeps (times ``LONGER``) the state of a chain is one draw of the truth."""
-RIDGE_DRAWS = 20
 MEMORY = 3_000_000_000
 TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_per_allele", "posterior_per_allele")
 """What ``by_side`` says of the SVs and of the others: their number; the sum of their squared effects, in units of the trait's variance per
@@ -107,39 +99,6 @@ def setting(point: int) -> dict[str, float | None]:
         "people": round(knobs["people"]), "records": round(knobs["records"]), "traits": [1, 2, 4][int(3 * at["traits"])],
         "cases": 0.0 if measured else knobs["cases"], "sv_variance": None if alike else knobs["sv_variance"],
     }
-
-
-@dataclasses.dataclass(frozen=True)
-class Study:
-    """The simulated people and traits. The first ``training`` people train and the last ``TEST`` are held out."""
-
-    codes: np.ndarray
-    """uint8 [records, people]: the observed dosage x 127."""
-    genotypes: np.ndarray
-    """uint8 [records, people]: the true count of ALT alleles."""
-    records: dict[str, np.ndarray]
-    covariates: np.ndarray
-    training: int
-    traits: np.ndarray
-    """[people, traits], 0 and 1 for a yes/no trait."""
-    genetic: np.ndarray
-    """[people, traits]: the true genetic values, of the liability for a yes/no trait."""
-    risk: np.ndarray | None
-    """[people, traits]: each person's true chance of being a case, given genotypes, age and sex; None for measured traits."""
-    causal: np.ndarray
-    variance: np.ndarray
-    """The prior the effects per ALT allele came from: each is zero, or with probability ``causal`` normal with ``variance``."""
-    spread: np.ndarray
-    """The variance of each record's true genotype."""
-    noise: float
-    """The variance of what the observed genotypes and the prior leave unexplained."""
-    effects: np.ndarray
-    """[traits, records]"""
-    likely: dict[int, np.ndarray] = dataclasses.field(default_factory=dict)
-    """For each trait that ``references`` has been through: draws of the held-out people's genetic values from the exact posterior,
-    beyond the covariates [people, draws]."""
-    annotated: np.ndarray | None = None
-    """What the distance to a gene adds to the log of each record's ``variance``."""
 
 
 def simulate(knobs: Mapping[str, float | None], seed: int, panel: panel_people.Panel | None = None) -> Study:
@@ -198,111 +157,6 @@ def simulate(knobs: Mapping[str, float | None], seed: int, panel: panel_people.P
     }
     return Study(codes[:, kept], genotypes[:, kept].astype(np.uint8), table, np.column_stack([age, sex, components])[kept], training, traits[kept], genetic[kept], risk, causal, variance, spread,
                  1 - knobs["heritability"] + float(np.sum(causal * variance * spread * (1 - records["quality"]))), effects, annotated=annotated)
-
-
-@numba.njit(cache=True, nogil=True)
-def _next(seed: int, *state) -> None:
-    np.random.seed(seed)
-    sweep_once(*state)
-
-
-def walk(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, noise: float | None, causal: np.ndarray, variance: np.ndarray, near: tuple, burn: int, sweeps: int, seed: int,
-         total: np.ndarray) -> Iterator[np.ndarray]:
-    """The effects after each of the ``sweeps`` (one array, changed in place), whose exact conditional means are added to ``total``.
-    Without ``noise``, ``outcome`` says whether covariates + ``design``' effects + N(0, 1) is above zero (Albert and Chib 1993).
-    ``design`` [records, people] is free of the covariates, whose orthonormal ``basis`` has flat effects."""
-    rng = np.random.default_rng(seed)
-    records, yes_no = gram.shape[0], noise is None
-    beta, present, linear = np.zeros(records), np.zeros(records), np.zeros(outcome.size)
-    conditional, offset, room = np.zeros(records), np.full(records, -np.inf), int(np.diff(near[0]).max())
-    conditional_terms(gram, 1.0 if yes_no else noise, causal, variance, conditional, offset)
-    here, there = np.empty(room), np.empty(room)
-    field = (design @ outcome.astype(np.float32)).astype(np.float64)
-    for sweep in range(burn + sweeps):
-        if yes_no:
-            chance = rng.random(outcome.size)
-            liability = linear + np.where(outcome > 0.5, -ndtri(chance * ndtr(linear)), ndtri(chance * ndtr(-linear)))
-            field = (design @ (liability - linear).astype(np.float32)).astype(np.float64)  # the design is free of the covariates' part
-        _next(int(rng.integers(2**31)), field, gram, 1.0 if yes_no else noise, offset, conditional, beta, *near, here, there, total, present, sweep >= burn)
-        if yes_no:
-            linear = basis @ (basis.T @ liability + rng.standard_normal(basis.shape[1])) + beta.astype(np.float32) @ design
-        if sweep >= burn:
-            yield beta
-
-
-def probit_mean(design: np.ndarray, basis: np.ndarray, outcome: np.ndarray, gram: np.ndarray, causal: np.ndarray, variance: np.ndarray, near: tuple, burn: int, sweeps: int, seed: int) -> np.ndarray:
-    """Each effect's posterior mean for a yes/no ``outcome`` (``walk``). ``variance`` and the result are on the scale where the noise
-    has variance 1."""
-    total = np.zeros(gram.shape[0])
-    for _effects in walk(design, basis, outcome, gram, None, causal, variance, near, burn, sweeps, seed, total):
-        pass
-    return total / sweeps
-
-
-def judged(study: Study, trait: int, score: np.ndarray) -> dict[str, float]:
-    """The held-out people's ``score`` against their true genetic value, both beyond the covariates. ``expected_r2`` is the mean over
-    all truths that the data leave possible (``Study.likely``): the same on average as ``r2``, with less luck in it."""
-    covariates = study.covariates[-TEST:]
-    found = dict(zip(("r2", "slope"), judge.accuracy_beyond(covariates, study.genetic[-TEST:, trait], score)))
-    if trait in study.likely:
-        score, truths = judge.beyond(covariates, np.asarray(score, dtype=np.float64)), study.likely[trait]
-        along, size = score @ truths, (score @ score) * np.einsum("ij,ij->j", truths, truths)
-        found["expected_r2"] = float(np.mean(np.divide(along * np.abs(along), size, out=np.zeros_like(size), where=size > 0)))
-    return found
-
-
-def risks(study: Study, trait: int, score: np.ndarray, predicted: np.ndarray) -> dict[str, float]:
-    """How good the held-out people's ``predicted`` risks are, against their true ones: with few cases the drawn ones say little.
-    ``excess_log_loss`` is above that of the true risks."""
-    from benchmarks.contest import against_the_risk
-    from benchmarks.methods import covariates_alone
-
-    training, true = study.training, study.risk[-TEST:, trait]
-    held = study.covariates[-TEST:]
-    alone = covariates_alone(study.covariates[:training], study.traits[:training, trait])
-    found = against_the_risk(true, held, {"genetic_mean": score, "predictive_mean": predicted}, alone[0] + held @ alone[1:])
-    return found | {"excess_log_loss": found["expected_log_loss"] + float(np.mean(true * np.log(true) + (1 - true) * np.log1p(-true)))}
-
-
-def references(study: Study, keep: Path | None = None) -> dict[str, list[dict[str, float]]]:
-    """The best possible score and ridge regression, for each trait. ``apart`` is how far the r2 of the sampler's two chains
-    are from each other after ``sweeps`` each. The best score's draws of the effects [draws, records] go to the file ``keep``."""
-    started, training = time.perf_counter(), study.training
-    dosages = study.codes.astype(np.float32) / 127
-    dosages -= dosages[:, :training].mean(axis=1, keepdims=True)
-    covariates = np.column_stack([np.ones(training), study.covariates[:training]])
-    basis = np.linalg.qr(covariates)[0].astype(np.float32)
-    ridge = fit_exact_gaussian(dosages[:, :training], covariates, study.traits[:training], RIDGE_DRAWS, SEED)
-    ridged, best, kept = time.perf_counter(), [], {"effects": study.effects.astype(np.float32)}
-    design = dosages[:, :training] - (dosages[:, :training] @ basis) @ basis.T
-    gram = design @ design.T
-    near = linked(gram)
-
-    def chain(trait: int, times: int, seed: int) -> tuple[np.ndarray, np.ndarray]:
-        """The effects' posterior mean, and draws of them [draws, records]."""
-        outcome, total = study.traits[:training, trait], np.zeros(gram.shape[0])
-        noise, scale = (None, study.noise) if np.unique(outcome).size == 2 else (study.noise, 1.0)
-        visited = walk(design, basis, outcome, gram, noise, study.causal, study.variance / scale, near, times * BURN, times * SWEEPS, seed, total)
-        draws = np.array([(np.sqrt(scale) * effects).astype(np.float32) for sweep, effects in enumerate(visited) if sweep % (times * EVERY) == 0])
-        return np.sqrt(scale) * total / (times * SWEEPS), draws
-
-    traits = range(study.traits.shape[1])
-    with ThreadPoolExecutor(CHAINS) as pool:
-        for trait in traits:
-            for times in LONGER:
-                chains = list(pool.map(partial(chain, trait, times), range(CHAINS)))
-                means = np.array([mean for mean, _draws in chains], dtype=np.float32)
-                apart = float(np.ptp([judged(study, trait, mean @ dosages[:, -TEST:])["r2"] for mean in means]))
-                if apart <= APART:
-                    break
-            kept[f"trait{trait}_effects"] = np.concatenate([draws for _mean, draws in chains])
-            study.likely[trait] = judge.beyond(study.covariates[-TEST:], (kept[f"trait{trait}_effects"] @ study.genotypes[:, -TEST:].astype(np.float32)).T.astype(np.float64))
-            best.append(judged(study, trait, means.mean(axis=0) @ dosages[:, -TEST:]) | {"apart": apart, "sweeps": times * SWEEPS})
-    if keep is not None:
-        np.savez_compressed(keep, **kept)
-    found = {"ridge": [judged(study, trait, ridge.effects[:, trait, 0] @ dosages[:, -TEST:]) for trait in traits], "best": best}
-    seconds = {"ridge": ridged - started, "best": time.perf_counter() - ridged}
-    return {method: [row | {"seconds": seconds[method] / len(traits)} for row in rows] for method, rows in found.items()}
 
 
 def by_side(study: Study, trait: int, scoring: object) -> dict[str, list[float]]:
@@ -369,17 +223,18 @@ def drawn_law(study: Study, flat: bool) -> GivenLaw:
 
 @contextlib.contextmanager
 def laws_at_records() -> Iterator[list[dict[str, list]]]:
-    """Of every law learned inside, by start: its ``numbers``; over the trait's own records the share that ``acts`` and the genetic variance ``expected``; and the part of that in the records that don't act, ``small``."""
+    """Of every law learned inside, by start: its ``numbers``; over the trait's own records the share that ``acts`` and the genetic variance ``expected``; and the part of that in the records that don't act, ``small``; and
+    the trait's own evidence about the numbers, -1/2 x'Mx + b'x with the ``matrix`` M and ``linear`` b, before any prior."""
     learn, seen = law_learning.learn, []
 
-    def learning(main: object, moment: object, columns: object, base: np.ndarray, *arguments: object, **options: object) -> object:
-        found = learn(main, moment, columns, base, *arguments, **options)
+    def learning(trait: object, columns: object, base: np.ndarray, *arguments: object, **options: object) -> object:
+        found = learn(trait, columns, base, *arguments, **options)
         own, rows = found.chains.trait.own, []
         for numbers in (law["numbers"] for law in found.laws):
             law = nodes_of(numbers, columns, base)
             whole, others = second_moment(law)[own].sum(), second_moment(dataclasses.replace(law, acting=np.zeros(own.size)))[own] @ (1 - law.acting[own])
             rows.append((numbers.tolist(), float(law.acting[own].mean()), float(whole), float(others / whole)))
-        seen.append(dict(zip(("numbers", "acts", "expected", "small"), map(list, zip(*rows)))))
+        seen.append(dict(zip(("numbers", "acts", "expected", "small"), map(list, zip(*rows)))) | {name: [law[name].tolist() for law in found.laws] for name in ("matrix", "linear", "linear_error")})
         return found
 
     with replaced(law_learning, required=False, learn=learning):
@@ -390,7 +245,7 @@ def told_law(law: object, seen: Sequence[Mapping[str, list]]) -> dict[str, list]
     """What each start of a fit learned of its law, ``effect_law.SavedLaw``'s fields and those of the one of ``laws_at_records`` with its numbers; None for a fit that learned none from samples."""
     if not isinstance(law, SavedLaw) or not law.starts.size:
         return None
-    fields = {name: getattr(law, name).tolist() for name in ("starts", "columns", "spreads", "numbers", "matters", "factors", "prior")}
+    fields = {name: getattr(law, name).tolist() for name in ("starts", "columns", "means", "spreads", "level", "numbers", "matters", "factors", "prior")}
     return fields | next(found for found in seen if found["numbers"] == fields["numbers"])
 
 
@@ -465,7 +320,7 @@ def at_most(seconds: int) -> Iterator[None]:
 
 
 METHODS = {
-    "reference": references,
+    "reference": lambda study, keep: references(study, SEED, keep),
     "package": lambda study, keep: {"package": package(study, False, keep)},
     "without_svs": lambda study, keep: {"without_svs": package(study, True, keep)},
 }

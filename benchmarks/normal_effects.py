@@ -1,6 +1,6 @@
 """The evidence of independent normal effects' variances, exact for a measured trait and by Laplace's method for a yes/no one, and how far to trust it.
 
-``one_number.py`` and ``several_numbers.py`` learn numbers of the prior from it. The model gives every record a normal effect. Where few records act
+``one_number.py`` learns a number of the prior from it. The model gives every record a normal effect. Where few records act
 its derivatives vary more between data sets than it states, and a number learned from it looks more certain than it is. ``power_of`` corrects that
 from one solve, without a model of how many records act.
 

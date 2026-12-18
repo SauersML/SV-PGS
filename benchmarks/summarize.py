@@ -29,7 +29,7 @@ PREDICTED = (*CELL, "measure", "what", "predicted", "commit")
 SUMMARY = (*CELL, "fits", "measure", "what", "seeds", "mean", "se", "predicted", "median_seconds", "converged", "left_out", "why", "commits")
 REPEATED = ", repeated"
 OWN_TABLES = {
-    "ancestry": "benchmarks.ancestry", "batched_factors": "benchmarks.batched_factors", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest",
+    "ancestry": "benchmarks.ancestry", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest",
     "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map",
     "expression": "benchmarks.expression_gain", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
     "gene_sharing_yes_no": "benchmarks.prior_study.gene_gain", "hunt": "benchmarks.hunt", "learned_laws": "benchmarks.learned_laws",

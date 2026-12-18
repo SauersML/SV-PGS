@@ -10,7 +10,7 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs import piece_chains, piece_sweeps, visits
+from sv_pgs import exponentials, piece_chains, piece_sweeps, visits
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.covariates import Adjusted, shared_covariates
 from sv_pgs.dual_solve import covariate_whitener
@@ -85,11 +85,17 @@ def adjusting(problem: dict, own: Adjusted, pieces: Pieces, count: int) -> Part:
     return chains_of(replace(part_of(given, 0, pieces), columns=(own.columns,)), count)
 
 
+def in_one_read(source: Source, problem: dict, wanted: list[tuple]) -> list[np.ndarray]:
+    """``wanted``: chains, their noise and the pieces that move, None for all. Returns the residuals of each."""
+    work = piece_chains.one_read(source, [(*own, None) for own in wanted])
+    for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
+        work.block(start, stop, tile, {}, {})
+    return work.answers()
+
+
 def read(chains: PieceChains, problem: dict, noise: np.ndarray, moving: list[int] | None = None) -> np.ndarray:
-    chains.begin(noise, moving)
-    for (start, _stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
-        chains.step(start, tile)
-    return chains.end()
+    residuals, = in_one_read(chains._source, problem, [(chains, noise, moving)])
+    return residuals
 
 
 @pytest.mark.parametrize("ancestry", [False, True])
@@ -252,7 +258,7 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
     for traits in ([0], [1], [2], [0, 1], [1, 0], [2, 1], [1, 2, 0]):
         chains = chains_over(problem, [parts[trait] for trait in traits], traits, adjusted, sets=range(len(traits)), passes=1, seed=1)
         read(chains, problem, np.ones(len(traits)))
-        assert len(chains._common.weighed) == len(traits) and len({id(own.tables) for own in chains._common.weighed}) == len({trait == 2 for trait in traits})
+        assert len(set(chains._by_trait)) == len(traits) and len({id(own.tables) for own in chains._by_trait}) == len({trait == 2 for trait in traits})
         for trait, own in zip(sorted(traits), chains._by_trait, strict=True):
             np.testing.assert_allclose(own.left, beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
             (linked, _ends, (partners,)), = own.links.values()
@@ -494,14 +500,6 @@ def test_a_trait_s_chains_have_the_same_bits_beside_one_with_more_covariates() -
     assert_same(run([0]), run([0, 1]), those=slice(0, 3))
 
 
-def in_one_read(source: Source, problem: dict, wanted: list[tuple]) -> None:
-    """``wanted``: chains, their noise and the pieces that move."""
-    work = piece_chains.one_read(source, [(*own, None) for own in wanted])
-    for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
-        work.block(start, stop, tile, {}, {})
-    work.answers()
-
-
 def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each_has_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     """Also where they don't move the same pieces, and where one has read by itself in between."""
     monkeypatch.setattr(piece_sweeps, "PIECE", 50)
@@ -647,8 +645,7 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
 
 def test_exponentials_are_right_to_the_last_digits_of_single_precision() -> None:
     values = np.concatenate([-np.geomspace(1e-30, 87.0, 5_001), [0.0, -5_000.0, -np.inf]]).astype(np.float32)
-    found = values.copy()
-    visits._exponentials(found, np.empty(values.size, dtype=np.float32))
+    found = np.array([exponentials.exponential(value) for value in values])
     np.testing.assert_allclose(found[:-2], np.exp(values[:-2].astype(np.float64)), rtol=3.0 * np.finfo(np.float32).eps)
     assert np.all((0.0 <= found[-2:]) & (found[-2:] < 1e-37))
 
@@ -663,8 +660,8 @@ def test_a_law_in_single_precision_is_the_law(omega: float, pull: float, log_sca
     _top, mean, variance = piece_sweeps._law(h, omega, scratch)
     terms = np.empty((1, len(visits._TERMS), 72), dtype=np.float32)
     visits._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], np.ones(67, dtype=np.bool_), np.zeros(1), np.zeros(1), 67, 1.0, terms, np.empty(1))
-    weights, powers = np.empty(72, dtype=np.float32), np.empty(72, dtype=np.float32)
-    _total, middle, spread = visits._weigh(np.float32(0.5 * pull * pull), *terms[0], weights, powers)
+    weights = np.empty(72, dtype=np.float32)
+    _total, middle, spread = visits._weigh(np.float32(0.5 * pull * pull), *terms[0], weights)
     np.testing.assert_allclose(weights[:67] / weights.sum(), scratch[3] / scratch[3].sum(), atol=1e-5 + 1e-7 * pull * pull)
     assert not weights[67:].any()
     # A digit of half the squared pull is one of the exponent.
@@ -680,7 +677,7 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(half: float) -> None:
     terms, least = np.empty((1, len(visits._TERMS), 64), dtype=np.float32), np.empty(1)
     visits._lay_out(np.zeros(1), np.zeros(1), np.zeros(1, dtype=np.uint8), np.log(density)[None], grid[None], np.ones(64, dtype=np.bool_), np.zeros(1), np.zeros(1), 64, 1.0, terms, least)
     weights, seen = np.empty(64, dtype=np.float32), np.zeros((2, 64), dtype=np.float32)
-    total, middle, _spread = visits._weigh(np.float32(half), *terms[0], weights, np.empty(64, dtype=np.float32))
+    total, middle, _spread = visits._weigh(np.float32(half), *terms[0], weights)
     np.testing.assert_allclose(weights / total, density, atol=1e-6)
     np.testing.assert_allclose(middle / visits._LEAST, density @ np.exp(grid), rtol=1e-5)
     visits._count_in(weights, np.float32(1.0 / total), np.float32(2.0 * half / total), seen)
@@ -733,9 +730,9 @@ def test_chains_go_on_within_a_read_after_any_of_its_blocks(moving: list[int] | 
     for stop in range(len(blocks)):
         stopped, other = chains(), chains()
         read(stopped, problem, noise)
-        stopped.begin(noise, moving)
-        for (start, _stop), tile in blocks[: stop + 1]:
-            stopped.step(start, tile)
+        work = piece_chains.one_read(stopped._source, [(stopped, noise, moving, None)])
+        for (start, end), tile in blocks[: stop + 1]:
+            work.block(start, end, tile, {}, {})
         other.go_on(**deepcopy(stopped.held()))
         found = after(other)
         assert found.keys() == expected.keys() and "midway" not in found
