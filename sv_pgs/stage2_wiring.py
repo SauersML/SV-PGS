@@ -9,8 +9,8 @@ has alone. The genotypes are those of everybody whom the group doesn't hold out,
 among them. So the sums of a model run over the same people and records whichever models are beside it, and it is the same to the bit alone. Each model has a
 fit of its own, with its lattice, hyperparameters, noise and certificate. They run side by side (``side_by_side``) and share every pass over the genotypes, and one that fails costs no other.
 
-A group's genotypes are read from the store once and stay in the run's folder for its whole fit, in memory as far as there is room (``TrainingCodes``). A group for
-which the host or that folder has no room has no fit, and says how much it needs. A binary model is fitted on its quadratic sites
+A group's genotypes are read from the store once and stay in memory for its whole fit (``TrainingCodes``). A group for
+which the host has no room has no fit, and says how much it needs. A binary model is fitted on its quadratic sites
 (``binary_likelihood``), and its reported noise variance is that problem's known unit noise, which its predictive never reads.
 
 Every fit sweeps the genotypes and is made once: one that misses its criterion returns its own state and says why. Where the records are
@@ -75,7 +75,7 @@ from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
 )
-from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, read_together
+from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, read_together
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -283,7 +283,7 @@ def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates:
     """What decides the memory of fits on ``candidates``, whose packed codes for so many ``people`` are the ``genotypes`` in ``folder``; ``sets`` says how many models each has (``_sets``)."""
     table = store.variant_table
     return FitSize(
-        people=people, covariates=covariates, genotypes=genotypes.codes, places=genotypes.places, on_memory=on_memory(folder), table=table_size(table),
+        people=people, covariates=covariates, genotypes=genotypes.codes, places=genotypes.places, on_memory=True, table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
         chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=budget.cpu_threads, sets=len(sets),
         traits=max(sets.values()), tables=not budget.device_ids,
@@ -367,7 +367,7 @@ def require_memory(size: FitSize, orders: int, budget: ComputeBudget, learning: 
 def require_room(size: FitSize, folder: Path) -> None:
     """TooLittleMemory where the disk of ``folder`` hasn't room for the genotypes, which a fit writes there before anything else."""
     free = free_bytes(folder)
-    if size.genotypes > free:
+    if size.genotypes > free and not size.on_memory:
         raise TooLittleMemory(f"the genotypes take {size.genotypes / GB:.1f} GB on the disk of {folder}, and {free / GB:.1f} GB are free there")
 
 
@@ -387,7 +387,7 @@ def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, lea
         )
         free, more = f"{free}, and at least {budget.working_bytes / GB:.1f} GB on each card", "On several cards nothing runs side by side."
     return [
-        f"{size.people:,} people, {size.records:,} records, {models} {'yes/no' if learning is None else 'measured'} trait{'' if models == 1 else 's'}; genotypes {size.genotypes / GB:.1f} GB in the run's folder",
+        f"{size.people:,} people, {size.records:,} records, {models} {'yes/no' if learning is None else 'measured'} trait{'' if models == 1 else 's'}; genotypes {size.genotypes / GB:.1f} GB in {'memory' if size.on_memory else "the run's folder"}",
         where,
         f"one trait after the other, however many: {needed}",
         f"free here: {free}. {more}",
@@ -525,7 +525,7 @@ class _LawRecords:
         """``members``: the store rows of the group's records."""
         rows = np.asarray(statistics.active_rows, dtype=np.int64)
         places = np.searchsorted(members, rows)
-        columns, scale = law.at(places, _dosage_variance(statistics, codes_per_unit))
+        columns, scale = law.at(places, _dosage_variance(statistics, codes_per_unit), statistics.sample_count)
         scale[places] += np.log(statistics.diagonal)[statistics.ties.group]
         return cls(statistics, places, columns, scale, named_digest({"rows": rows, "law": law.digest, "frequency": columns.frequency, "scale": scale}))
 
@@ -543,7 +543,7 @@ def _law_columns(store: DosageStore, group: GenotypeSufficientStatistics, log_re
     classes, class_index = np.unique(table.variant_class[rows], return_inverse=True)
     labels = [VARIANT_CLASSES[int(code)].value for code in classes]
     law = LawColumns.of(
-        _dosage_variance(group, table.codes_per_unit), log_reliability[rows], structural_records(labels, class_index, lengths), lengths, small_kinds(labels, class_index, lengths),
+        _dosage_variance(group, table.codes_per_unit), group.sample_count, log_reliability[rows], structural_records(labels, class_index, lengths), lengths, small_kinds(labels, class_index, lengths),
         annotations if annotated_prior else {}, table.annotation_legends,
     )
     log(f"stage2 wiring: the law of a trait's effects has {len(law.names)} columns: {', '.join(law.names)}")

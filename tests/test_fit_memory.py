@@ -76,6 +76,6 @@ def test_a_fit_says_beforehand_what_it_asks_for(tmp_path: Path) -> None:
         model_names=np.array(["a", "b", "c"]), trait_types=np.array(["quantitative"] * 3),
     )
     said = memory_report(cohort_request(store.root, tmp_path / "cohort.npz", tmp_path / "work", detect_compute_budget())).splitlines()
-    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 measured traits; genotypes 0\.0 GB in the run's folder", said[0])
+    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 measured traits; genotypes 0\.0 GB in memory", said[0])
     assert re.fullmatch(r"all of it runs on \d+ processors?(, none of it on a graphics card)?", said[1])
     assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])

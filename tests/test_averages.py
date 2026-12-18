@@ -96,7 +96,7 @@ def test_a_record_that_hardly_varies_in_the_fit_has_the_variance_per_allele_of_o
     _design, columns, base = learn_law.columns_of({"annotation_names": np.array([], dtype=str), "kind": np.zeros(inside.size, dtype=np.int64), "sv_length": np.ones(inside.size)}, spread, people)
     numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.0, 0.0, 0.0, -1.5, 0.0, 0.0])
     _chance, middle, _width, _small = products.priors(learn_law.each(numbers, columns, base))(0)
-    np.testing.assert_allclose(np.diff(middle[:4]), -2.0 * np.diff(np.log(np.maximum(inside[:4], 1.0 / people))), rtol=1e-5)
+    np.testing.assert_allclose(np.diff(middle[:4]), -2.0 * np.diff(np.log(np.maximum(inside[:4], (1.0 - 1.0 / people) / people))), rtol=1e-5)
     assert middle[4] < middle[:4].min()
 
 

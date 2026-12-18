@@ -18,7 +18,7 @@ def _history(children: dict[str, list[str]], files: dict[str, set[str]]) -> inde
     return history
 
 
-def test_whole_numbers_in_short() -> None:
+def test_runs_of_whole_numbers_are_told_by_their_ends() -> None:
     assert index.spread(["3", "0", "1", "2", "20", "", "x"]) == "0 to 3, 20"
     assert index.spread(str(2 * number) for number in range(9)) == "9 from 0 to 16"
 

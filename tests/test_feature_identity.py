@@ -4,10 +4,12 @@ import json
 import numpy as np
 import pytest
 
-from sv_pgs.artifact import predict, sites_digest
+from sv_pgs.artifact import predict
 from sv_pgs.config import InputError
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import IDENTITY_FILE, chromosome_identity
+from sv_pgs.genotype_files import SITES_FILE
+from sv_pgs.other_records import carried_over
 from tests.budgets import cpu_budget
 from tests.test_artifact import _model
 from tests.stores import write_store
@@ -45,8 +47,17 @@ def test_portable_layout_accepts_new_people_but_refuses_wrong_equal_length_allel
         predict(model, store, np.arange(4), np.zeros((4, 2)), cpu_budget())
 
 
-def test_a_store_without_alleles_is_refused_with_what_to_do(tmp_path):
-    write_store(tmp_path / 'store', [{'chr22': np.full((3, 4), 1000)}])
-    (tmp_path / 'store' / IDENTITY_FILE).unlink()
-    with pytest.raises(InputError, match='Write the store again'):
-        sites_digest(tmp_path / 'store')
+def test_a_model_of_a_store_without_alleles_scores_that_store_and_no_other(tmp_path):
+    rng, people = np.random.default_rng(45), (np.arange(4), np.zeros((4, 2)))
+    for name in ('train', 'new_people'):
+        write_store(tmp_path / name, [{'chr22': rng.integers(0, 2001, size=(30, 40))}])
+    (tmp_path / 'train' / IDENTITY_FILE).unlink()
+    model = _model(rng, tmp_path / 'train')
+    with DosageStore.open(tmp_path / 'train') as store:
+        assert np.isfinite(predict(model, store, *people, cpu_budget()).linear_predictor).all()
+        assert carried_over(model, tmp_path / 'train' / SITES_FILE, store, tmp_path / 'train' / SITES_FILE) == (model, [])
+    with DosageStore.open(tmp_path / 'new_people') as store, pytest.raises(InputError, match='fit again'):
+        carried_over(model, tmp_path / 'train' / SITES_FILE, store, tmp_path / 'new_people' / SITES_FILE)
+    (tmp_path / 'new_people' / IDENTITY_FILE).unlink()
+    with DosageStore.open(tmp_path / 'new_people') as store, pytest.raises(InputError, match='fit again'):
+        predict(model, store, *people, cpu_budget())

@@ -10,7 +10,7 @@ the same way. Two settings:
 
 - ``genome``: the cohort's records are a small part of a genome that has a heritability of ``WHOLE`` on the liability scale in 1,300 acting variants, and have their share of it, so as much to find as in
   real traits. The other parts are one normal number of each person, and so are their published scores, which explain ``KNOWN`` of the genetic value that they were made for: what
-  ``few_cases_sources`` calculates for a study with 10,000 cases.
+  ``results/few_cases_sources`` calculates for a study with 10,000 cases.
 - ``region``: all of the heritability, ``DENSE``, is in the cohort's records, where the people's own data have much to say too.
 
 The disease is fitted without a study, with the related one, with it and the size of its effects as a column of the law (``size_of``), and with the other one in the same way. ``r2`` is with the true genetic value of the people outside the fit, beyond the covariates, ``here`` that with the part of it
