@@ -166,7 +166,7 @@ def main() -> None:
             print(f"{columns}\t{name}\t{seconds:.3f}\t{seconds * million:.2f}\t{(from_disk() - before) / 1e9:.2f}", flush=True)
             if not np.array_equal(found.setdefault("first", result), result):
                 raise SystemExit(f"{name}: other bits than the first read")
-    print("# the same bits in every read", flush=True)
+    print(f"# the same bits in every read; {usable_host_bytes() / 1e9:.0f} GB of memory free after them", flush=True)
 
 
 if __name__ == "__main__":
