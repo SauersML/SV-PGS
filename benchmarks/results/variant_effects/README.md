@@ -1,7 +1,7 @@
 # How much does each type of variant matter, and does the fit know how sure it is?
 
 <!-- version -->
-*Made with d74448e6 (2026-12-17), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 372fbf2d (2026-12-17), the newest of 4 versions here.*
 <!-- /version -->
 
 *Written before the first fit for this question.*
@@ -133,7 +133,7 @@ effects moved too (means of five traits; on traits whose effects follow the anno
 shares, one overall variance is hardly enough either: it moves all types together, and a share is about the difference between them.
 
 **The prior doesn't know these types.** Its class of deletions holds those of one base and those of 5,000, and only a smooth curve over the length tells them apart. In the
-fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class`). So draws were tried in which SVs have a variance of
+fits that tried the weights of its classes, the classes stayed alike (`prior_sv_class` at 372fbf2d). So draws were tried in which SVs have a variance of
 their own that moves along ([`posterior_draws`](../posterior_draws), 144 fits). Their 90% intervals for the SVs' genetic variance held the truth in 75% of the fits with a certificate and
 in 71% of the others. With the fit's own law it was 31 and 29%, and with one variance for all types 49 and 33%. **So a variance of its own helps most and isn't enough, and the report
 has no intervals for now.** A type with few variants says little about its own variance, so its share will be shown under three widths of the prior on that variance: a

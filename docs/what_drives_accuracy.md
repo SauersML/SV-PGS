@@ -12,7 +12,7 @@ training. ± is one standard error over the simulated traits. A finding is *show
 zero on ten traits or more, *likely* if it does so on fewer, and otherwise *a hint*.
 
 All of it comes from simulated traits, most of them in one region of chromosome 22 that explains about 60 times as much
-of the trait as such a region does in reality. The order of the findings should carry over better than their sizes.
+of the trait as such a region does in reality ([ceilings](../benchmarks/results/ceilings)). The order of the findings should carry over better than their sizes.
 
 ## 1. It matters most whom the score was trained on
 
@@ -119,8 +119,7 @@ best. Four reasons are known so far, the largest first.
   whose effects don't depend on frequency the first costs a little; no such trait is among the 69 published ones. An
   earlier version changed r2 by -0.003 (95% interval -0.009 to 0.003) on 68 traits outside strong LD
   ([`prior_slope`](../benchmarks/results/prior_slope)). Trying every part before a fit may end goes into the package only if it also helps SVs and harms no other kind of trait
-  ([`prior_untried`](../benchmarks/results/prior_untried)). A prior for SVs alone is being tested too
-  ([`prior_sv_class`](../benchmarks/results/prior_sv_class)). With a few hundred cases, compare with ridge regression
+  ([`prior_untried`](../benchmarks/results/prior_untried)). With a few hundred cases, compare with ridge regression
   before you trust a score. [`error_profile`](../benchmarks/results/error_profile) will measure the same loss on more
   kinds of trait.
 - **Where:** [`ceilings`](../benchmarks/results/ceilings), [`prior_untried`](../benchmarks/results/prior_untried),
@@ -183,13 +182,14 @@ long. On two traits it ended higher in one and lower in the other, so it stays o
 - **A better starting density would repair the loss in strong LD.** It changes nothing. What was wrong is the size of
   the effects at the start.
 - **Trying every part of the prior would win back the loss in strong LD.** It seemed to, by 0.071. Of that 0.020 remain
-  when a fit has to keep the end of its search, and even those aren't certain.
+  when a fit has to keep the end of its search, and even those aren't certain ([prior_untried](../benchmarks/results/prior_untried)).
 - **More evidence for a prior would mean a better score.** A rewritten search ended up to 1.3 nats higher on six traits.
-  One of them was predicted clearly better, one clearly worse and four the same.
+  One of them was predicted clearly better, one clearly worse and four the same ([prior_loops](../benchmarks/results/prior_loops)).
 - **SVs would add more in other ancestries than in the one that trained,** because an SV's effect carries over better
   than its neighbours do. They add less: per unit of their share of the variance 0.18 in admixed Africans against 0.32
-  in Europeans. Half of the SV variance there lies in SVs that no European in training carries.
+  in Europeans. Half of the SV variance there lies in SVs that no European in training carries
+  ([sv_gain](../benchmarks/results/sv_gain)).
 - **Gibbs sweeps after the fit would harm no kind of trait.** See the fifth finding.
 - **On yes/no traits the prior would lose by what it says of each variant's frequency, length and annotations.** It
-  loses by the density of effect sizes. Without the rest r2 stays the same.
-- **SVs guessed from their neighbours would bring less than a tenth of the gain.** They bring 27% to 39% of it.
+  loses by the density of effect sizes. Without the rest r2 stays the same ([prior_parts](../benchmarks/results/prior_parts)).
+- **SVs guessed from their neighbours would bring less than a tenth of the gain.** They bring 27% to 39% of it ([ceilings](../benchmarks/results/ceilings)).
