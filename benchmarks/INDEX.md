@@ -6,9 +6,9 @@ row without a problem has all it takes to be made again, and nobody has checked 
 - **44 of 99 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
 - **16 have no answer, no fits and name no version.** 6 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
-- **62 of the 65 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
+- **59 of the 62 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
-- **35 of 80 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
+- **35 of 73 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
 
 ## Results
@@ -128,13 +128,10 @@ One row for each section with measured numbers: the results it links to, and how
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What drives accuracy | 2 | ceilings |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 1. It matters most whom the score was trained on | 1 | sv_gain |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 2. A variant counts once it is strong enough to be found | 3 | ceilings |
-| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 3. SVs help if their effects are larger than other variants', and then with every method | 4 | expression; sv_gain_all_records: 2 open; sv_gain; contest; ceilings; sv_copies; called_svs |
-| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 4. Inside the fit, the learned prior loses the most | 5 | medium_svs: 1 open; prior_slope; prior_untried; error_profile: 1 open; ceilings; prior_unlinked; prior_parts: 1 open |
-| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 5. The approximate posterior costs 0.02 in strong LD, and little elsewhere | 2 | mode_search: 3 open; prior_sweeps |
-| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 6. Where every variant has a small effect, the fit learns too little variance, and ridge regression wins | 2 | contest; binary |
-| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What made little or no difference | 1 | prior_starts; prior_sweeps; binary; prior_loops; sv_gain |
-| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What drives the time | 1 | speed_100k: 2 open; prior_range |
-| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What we had expected, wrongly | 2 | prior_untried; prior_loops; sv_gain; prior_parts: 1 open; ceilings |
+| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 3. SVs help if their effects are larger than other variants', and then with every method | 5 | sv_gain; contest; ceilings; called_svs; sv_gain_all_records: 2 open; expression |
+| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 4. In a small study, a measured trait loses most by what the fit has to learn | 3 | correctness: 5 open; learn_on_genotypes |
+| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 5. For yes/no traits the fit learns too little, and ridge regression can be better | 1 | binary; forty_cases; correctness: 5 open |
+| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What we had expected, wrongly | 1 | sv_gain; ceilings |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | The rule | 2 | sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | What was simulated | 2 | sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | Results | 8 | sv_pays; sv_gain |

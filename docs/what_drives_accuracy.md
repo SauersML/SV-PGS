@@ -1,7 +1,7 @@
 # What drives accuracy
 
 <!-- version -->
-*Most results behind this page were made before d0c49a9b (2026-12-17). Since then measured traits are fitted in another way, so where the page speaks of the fit it says how the package did, and not how it does now, unless it says so.*
+*8 of the 9 results behind this page were made before d0c49a9b (2026-12-17). Since then measured traits are fitted in another way, so the page says how the package did, and not how it does now.*
 <!-- /version -->
 
 What the experiments in [`benchmarks/results`](../benchmarks/README.md#results) say when they are put side by side. First
