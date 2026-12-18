@@ -9,6 +9,7 @@ every byte of it was dropped, with reading ahead and without. ``--natural`` drop
 from __future__ import annotations
 
 import argparse
+import ctypes
 import mmap
 import os
 import platform
@@ -90,15 +91,22 @@ def one_read(source: StoreGenotypeBlockSource, left: np.ndarray) -> tuple[float,
 
 
 def files(codes: SharedCodes) -> list[Filed]:
-    return [part for part in vars(codes).values() if isinstance(part, Filed)]
+    return [part for part in vars(codes).values() if isinstance(part, Filed) and part.array.size]
 
 
 def dropped(codes: SharedCodes) -> None:
-    """Nothing of the files is in memory afterwards."""
+    """Nothing of the files is in memory afterwards, by the system's own word for each page."""
+    system, left, pages = ctypes.CDLL(None, use_errno=True), 0, 0
     for part in files(codes):
         part._memory.flush()
         part._memory.madvise(mmap.MADV_DONTNEED)
         os.posix_fadvise(part._file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
+        there = np.empty(-(-part.array.nbytes // mmap.PAGESIZE), dtype=np.uint8)
+        if system.mincore(ctypes.c_void_p(part.array.ctypes.data), ctypes.c_size_t(part.array.nbytes), ctypes.c_void_p(there.ctypes.data)):
+            raise OSError(ctypes.get_errno(), "the system doesn't say which pages are in memory")
+        left, pages = left + np.count_nonzero(there & 1), pages + there.size
+    if left > 0.01 * pages:
+        raise SystemExit(f"{left / pages:.0%} of the files are still in memory, so nothing here would show the disk")
 
 
 def from_disk() -> int:

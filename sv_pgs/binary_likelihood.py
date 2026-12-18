@@ -214,6 +214,8 @@ class BernoulliSites(Apart):
     """One binary model's quadratic sites a_i + b_i eta - omega_i eta^2 / 2 (module docstring): ``intercept`` a,
     ``pull`` b and ``weights`` omega (n,), all 0 off the ``training`` rows, where ``labels`` are read nowhere."""
 
+    settled = True
+
     labels: F64Array
     training: BoolArray
     weights: F64Array

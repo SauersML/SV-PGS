@@ -27,6 +27,7 @@ from sv_pgs.piece_chains import SUMS, PieceChains, averaging_bytes, chains_of
 from sv_pgs.piece_sweeps import Part
 from sv_pgs.prior_average import expected_heritability, law_heritability, size_prior
 from sv_pgs.progress import log
+from sv_pgs.saved_values import Settled
 from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 
 CHAINS, PASSES, BURN, READS = 32, 10, 2, 8
@@ -40,6 +41,12 @@ def summing_bytes(laws: int, members: int) -> int:
     """The host's bytes that a model's sampling holds beside its chains: their halves' sums, one sum of their signs, and each effect's variance expected under each of the ``laws``. The draws lie in a
     file."""
     return averaging_bytes(_HALVES, members) + np.dtype(np.float64).itemsize * (1 + laws) * members
+
+
+def sampling_save_bytes(members: int, people: int) -> int:
+    """The copy of a sampling that is saved: its chains' effects and their residuals, within a read also as its pieces have left them, their halves' sums and one of their signs. The draws are not in it."""
+    single, double = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize
+    return CHAINS * (single * members + (single + double) * people) + double * (_HALVES * len(SUMS) + 1) * members
 
 
 def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
@@ -93,6 +100,8 @@ def rescaled(
 class Posterior(Apart):
     """A model's posterior: its effects' ``mean``, ``variance``, how often each was ``positive`` and its variance under the learned prior [members], ``draws`` of all of them together
     [members, K], the average ``noise`` variance, and the ``error`` of a sampled mean: how far its chains' halves lie apart, as a share of the score's variance (NaN: not sampled)."""
+
+    settled = True
 
     mean: F64Array
     variance: F64Array
@@ -152,8 +161,10 @@ class _Walk(NamedTuple):
 
 
 class _Sampling:
-    """The chains of ``model``, which leave their states in ``draws``; their first ``burn`` reads don't count. In a fit that was stopped between two reads they go on from there, to the bit
-    (``fit_journal``)."""
+    """The chains of ``model``, which leave their states in ``draws``; their first ``burn`` reads don't count. In a fit that was stopped between two reads, or within one, they go on from there, to the
+    bit (``fit_journal``)."""
+
+    journal_midway = True
 
     def __init__(self, main: Any, model: int, draws: F32Array, seed: int, burn: int) -> None:
         self._main, self._model, self._draws, self._burn = main, model, draws, burn
@@ -192,8 +203,6 @@ class _Sampling:
         keeping = {burn + READS * (number + 1) // states - 1: number for number in range(states)}
 
         def turn(read: int) -> None:
-            if read == burn:
-                moving.restart()
             moving.read(self._noise)
             main.gaussian.count.note(chains, "sampling")
             rescaled(moving, targets, whole, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
@@ -210,6 +219,8 @@ class _Sampling:
                 first = number * chains
                 draws[:, first : first + chains] = moving.states()[: draw_count - first].T
                 self._drawn = first + chains
+            if read == burn - 1:
+                moving.restart()  # here, not before the next read: a fit that goes on within that one has sums from it
 
         for read in range(burn + READS):
             self._go_on(moving, arrived())
@@ -235,7 +246,7 @@ class _Sampling:
     def journal_running(self) -> dict[str, Any] | None:
         return None if self._moving is None else {
             "chains": self._moving.held(), "random": self._random.bit_generator.state, "noise": self._noise, "noises": self._noises, "sizes": self._sizes, "above": self._above,
-            "draws": self._draws[:, : self._drawn],
+            "draws": self._draws[:, : self._drawn].view(Settled),
         }
 
 

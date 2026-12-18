@@ -96,7 +96,7 @@ def _resolve_version_info() -> tuple[str, str]:
 
 
 FAILED_FITS = 3
-"""``sv-pgs fit``'s exit status where the model is saved but some of its traits have no fit."""
+"""The exit status of a command that wrote its output, but without some traits, which have no fit."""
 
 
 def _main_impl(argv: list[str] | None = None) -> int:
@@ -108,6 +108,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0
 
     if args.command in ("fit", "memory", "score", "annotate", "effects"):
+        failed: dict[str, str] = {}
         try:
             if args.command == "annotate":
                 annotate_store(args.store, args.sites, args.tables, args.genes)
@@ -118,14 +119,11 @@ def _main_impl(argv: list[str] | None = None) -> int:
             elif args.command == "fit":
                 failed = write_model(args.store, args.cohort, args.model, detect_compute_budget(argv is None))
                 print("model\t" + str(args.model))
-                for name, reason in failed.items():
-                    sys.stderr.write(f"sv-pgs fit: {name} FAILED, its model has no effects: {reason}\n")
-                return FAILED_FITS if failed else 0
             elif args.command == "effects":
-                write_effects(args.model, args.store, args.people, args.output, detect_compute_budget(argv is None))
+                failed = write_effects(args.model, args.store, args.people, args.output, detect_compute_budget(argv is None))
                 print("effects\t" + str(args.output))
             else:
-                write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget(argv is None))
+                failed = write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget(argv is None))
                 print("predictions\t" + str(args.output))
         except (InputError, OSError, MemoryError) as error:
             sys.stderr.write(f"sv-pgs {args.command}: {error}\n")
@@ -142,7 +140,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
             sys.stdout.flush()
             sys.stderr.flush()
             os._exit(1)
-        return 0
+        for name, reason in failed.items():
+            sys.stderr.write(f"sv-pgs {args.command}: {name} FAILED, its model has no effects: {reason}\n")
+        return FAILED_FITS if failed else 0
 
     raise AssertionError(f"unhandled command {args.command!r}")
 

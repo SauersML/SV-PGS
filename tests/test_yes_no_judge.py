@@ -65,3 +65,17 @@ def test_the_ridge_is_that_of_the_other_methods():
     found, variance = yes_no_judge.ridge(dosages, covariates, values, 1e-4, 3.0)
     print(variance, np.corrcoef(found, effects)[0, 1], found @ effects / (effects @ effects))
     assert np.corrcoef(found, effects)[0, 1] > 0.999 and abs(found @ effects / (effects @ effects) - 1) < 0.05
+
+
+def test_the_ridge_settles_where_strong_records_make_the_few_cases():
+    """The bend at the solution is far above the one at the covariates' chances. At the solution every effect is the prior's variance times its record's slope, and the constant takes what is left."""
+    rng, people, count = np.random.default_rng(7), 4_000, 60
+    dosages = rng.binomial(2, rng.uniform(0.002, 0.02, (count, 1)), (count, people)).astype(np.float32)
+    values = (4.0 * rng.standard_normal(count) @ dosages + rng.logistic(size=people) > 10.0).astype(float)
+    found, variance = yes_no_judge.ridge(dosages, np.zeros((people, 0)), values, 0.02, 50.0)
+    score, constants = found @ dosages, np.linspace(-15.0, 5.0, 2_001)
+    constant = np.interp(0.0, [float((1 / (1 + np.exp(-(score + one)))).sum() - values.sum()) for one in constants], constants)
+    pull = dosages @ (values - 1 / (1 + np.exp(-(score + constant))))
+    print(values.sum(), variance, np.abs(found / variance - pull).max(), np.abs(pull).max())
+    assert variance > 0.5
+    np.testing.assert_allclose(found / variance, pull, atol=0.03)

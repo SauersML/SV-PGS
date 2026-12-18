@@ -4,6 +4,7 @@ from __future__ import annotations
 import gc
 import tracemalloc
 import weakref
+from copy import deepcopy
 from dataclasses import replace
 from types import SimpleNamespace
 
@@ -279,7 +280,7 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
     for traits in ([0], [1], [2], [0, 1], [1, 0], [2, 1], [1, 2, 0]):
         chains = chains_over(problem, [parts[trait] for trait in traits], traits, adjusted, sets=range(len(traits)), passes=1, seed=1)
         read(chains, problem, np.ones(len(traits)))
-        assert len(chains._weighed) == len(traits) and len({id(own.tables) for own in chains._weighed}) == len({trait == 2 for trait in traits})
+        assert len(chains._common.weighed) == len(traits) and len({id(own.tables) for own in chains._common.weighed}) == len({trait == 2 for trait in traits})
         for trait, own in zip(sorted(traits), chains._by_trait, strict=True):
             np.testing.assert_allclose(own.left, beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
             (linked, _ends, (partners,)), = own.links.values()
@@ -308,8 +309,8 @@ def test_what_people_s_weights_make_is_one_for_all_chains_on_a_source_for_as_lon
 
     source = Source()
     one, other = begun(source, 1), begun(source, 2)
-    held, = one._weighed
-    assert other._weighed == [held]
+    held, = one._common.weighed
+    assert other._common.weighed == [held]
     assert_same(other, begun(Source(), 2))
     there = weakref.ref(held)
     del held, one
@@ -756,3 +757,33 @@ def test_no_node_without_a_weight_is_drawn_from_what_rounding_leaves_over() -> N
         for at in reached / reached[-1]:
             for uniform in (np.nextafter(at, 0.0), min(at, 1.0), min(np.nextafter(at, 2.0), 1.0)):
                 assert weights[piece_chains._drawn_node(weights, uniform)] > tiny
+
+
+@pytest.mark.parametrize("moving", [None, [1]])
+def test_chains_go_on_within_a_read_after_any_of_its_blocks(moving: list[int] | None) -> None:
+    """Others take on what they hold after a block: the rest of that read and the next ones are the same to the bit."""
+    problem, count = linked_problem(3), 4
+    pieces, noise, blocks = Pieces(problem["member_blocks"]), np.repeat(problem["noise"], count), list(zip(problem["bounds"], problem["tiles"], strict=True))
+
+    def chains() -> PieceChains:
+        return chains_over(problem, [chains_of(part_of(problem, 0, pieces), count)], [0], sets=[0, 0, 1, 1], passes=3, seed=5)
+
+    def after(own: PieceChains) -> dict[str, np.ndarray]:
+        read(own, problem, noise, moving)
+        read(own, problem, noise)
+        return own.held()
+
+    whole = chains()
+    read(whole, problem, noise)
+    expected = after(whole)
+    for stop in range(len(blocks)):
+        stopped, other = chains(), chains()
+        read(stopped, problem, noise)
+        stopped.begin(noise, moving)
+        for (start, _stop), tile in blocks[: stop + 1]:
+            stopped.step(start, tile)
+        other.go_on(**deepcopy(stopped.held()))
+        found = after(other)
+        assert found.keys() == expected.keys() and "midway" not in found
+        for name, values in expected.items():
+            np.testing.assert_array_equal(found[name], values)

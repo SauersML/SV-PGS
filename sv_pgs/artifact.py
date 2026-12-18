@@ -75,10 +75,10 @@ class Provenance:
 
 
 def code_digest() -> str:
-    """SHA-256 over every ``sv_pgs`` source file, in path order, each prefixed by its path."""
+    """SHA-256 over every ``sv_pgs`` source file, the cards' kernels among them, in path order, each prefixed by its path."""
     package = Path(__file__).parent
     digest = hashlib.sha256()
-    for path in sorted(package.rglob("*.py")):
+    for path in sorted(path for path in package.rglob("*") if path.suffix in (".py", ".cu", ".h")):
         digest.update(path.relative_to(package).as_posix().encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
@@ -123,9 +123,10 @@ def problem_digest(
     seed: int,
 ) -> str:
     """SHA-256 of the fitting problem beyond the code and the store: each cohort row's (research ID, store column) in row order,
-    the covariate values, and every model's name, trait type, covariate columns, training mask and targets, the ones outside its
-    training set zeroed as ``fit_model.fit`` passes them."""
-    mask = np.asarray(training, dtype=bool)
+    the covariate values, and every model's name, trait type, covariate columns, training mask and targets. Outside its training set
+    a target only says whether the person is held out or has none, NaN: the genotypes of those without one count in the fit
+    (``stage2_wiring.model_groups``)."""
+    mask, values = np.asarray(training, dtype=bool), np.asarray(targets, dtype="<f8")
     return named_digest(
         {
             "binding": np.array([f"{research_id}\t{column}" for research_id, column in zip(research_ids, np.asarray(store_columns).tolist())]),
@@ -135,7 +136,8 @@ def problem_digest(
             "covariate_columns": np.asarray(covariate_columns, dtype=bool),
             "covariates": np.asarray(covariates, dtype="<f8"),
             "training": mask,
-            "targets": np.where(mask, np.asarray(targets, dtype="<f8"), 0.0),
+            "targets": np.where(mask, values, 0.0),
+            "held_out": np.isfinite(values) & ~mask,
             "draw_count": str(int(draw_count)),
             "seed": str(int(seed)),
         }
@@ -537,10 +539,11 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     )
 
 
-def write_effects(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
+def write_effects(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
     """``sv-pgs effects``: what the model says about each type of variant (``effects_by_type``), as a table, over the people of an NPZ file
     holding ``sample_indices`` [n], their store columns, and, for effects of yes/no traits on the liability scale, the ``prevalence`` [models] of
-    each trait in the population, NaN for the others. An existing output is never overwritten."""
+    each trait in the population, NaN for the others. Returns the models without a fit, which have no line, each with the reason. An
+    existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
         raise FileExistsError(f"{output} exists; a report is never overwritten.")
@@ -551,7 +554,7 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
     people, prevalence = np.unique(np.asarray(given["sample_indices"], dtype=np.int64)), given.get("prevalence")
     if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
         raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
-    names, model = model.model_names, _without_failed(model)
+    names, failed, model = model.model_names, model.failed, _without_failed(model)
     if prevalence is not None:
         prevalence = np.asarray(prevalence)[[names.index(name) for name in model.model_names]]
     with DosageStore.open(store_path) as store:
@@ -562,20 +565,22 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
     with _staging(output) as staging:
         (staging / output.name).write_text("".join("\t".join(f"{cell:.6g}" if isinstance(cell, float) else str(cell) for cell in line) + "\n" for line in [REPORT, *lines]), encoding="utf-8")
         os.rename(staging / output.name, output)
+    return failed
 
 
-def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> None:
+def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
     """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
-    any order; write an NPZ of ``model_names``, those whose fit did not fail, whether each model ``converged``, how many of its ``penalty_weights`` were
-    ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. An
-    existing output is never overwritten."""
+    any order; write an NPZ of ``model_names``, those with a fit, whether each model ``converged``, how many of its
+    ``penalty_weights`` were ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the
+    order given. The models without a fit have no column: the file names them (``failed``, ``failed_reasons``), and they are
+    returned, each with the reason. An existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
     model.warn_endings()
-    model = _without_failed(model)
+    failed, model = model.failed, _without_failed(model)
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(
@@ -600,6 +605,8 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
             np.savez(
                 handle,
                 model_names=np.array(model.model_names),
+                failed=np.array(list(failed), dtype=str),
+                failed_reasons=np.array(list(failed.values()), dtype=str),
                 converged=model.converged,
                 penalty_weights=model.certificate["penalty_weights"],
                 never_tried=model.certificate["never_tried"],
@@ -613,3 +620,4 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
             handle.flush()
             os.fsync(handle.fileno())
         os.rename(staging / output.name, output)
+    return failed

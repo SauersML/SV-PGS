@@ -106,7 +106,15 @@ What else the runs say:
 
 ## Chains side by side
 
-*Written before the first run; no result yet.*
+*Question, model, bar and guesses were written before the first run.*
+
+**So far** (thirty parts each; the tables follow when private effects have run in all three scenarios):
+
+- **Without private effects** nobody loses in `share_0`, and rare traits gain more than with `relatives`: at .1 / 1.1 % cases r2 is .236 / .240 in `share_50` (.114 / .136) and .039 / .064 in `share_25` (.030 / .058).
+  Points 4 and 5 are missed: the most frequent traits lose .018 in `share_50` and .013 in `share_25`, and in `share_25` the slopes at .1 and .18 % cases are .88 and .85. In `share_0` one slope, .943, is just outside
+  the limit of point 1. The standard error for point 3 isn't calculated yet.
+- **With private effects** in `share_50` every kind of trait is within .003 of the ceiling, which knows what is shared: .251 at .1 % cases (.253) and .410 at 20 % (.411), where the fit alone has .325. This scenario suits
+  them: half of the effects are private in truth, as the odds say, and what relatives share is equal in all. `share_0` and `share_25` are still to come.
 
 **Question.** `relatives` adds up effects that each trait has already shrunk by itself. How much more is there if nothing is finished first: all traits' chains run together, and at every record each trait
 is told what its relatives' effects are at that moment (`chains`, `benchmarks/prior_study/chains_together.py`)?
@@ -140,21 +148,47 @@ If the gain is there but short of the bar, the missing part is the relations, an
 **Why.** In `share_50` the chains reach .236 at .1 % cases, but the most frequent trait of each family (20 % cases) loses .018 against its own fit, with a standard error of .005, where the ceiling gains .087.
 It is the first in the order. Everything it has is expected in the nine others, what it has for itself as well; they don't show it, and it is pulled down.
 
-**Change.** What no relative explains of a trait is of two kinds, with even odds beforehand: effects that others may have too, and private ones. With `--private 0` everything is as before. The two arms are `chains` and `chains_private`.
+**Change.** What no relative explains of a trait is of two kinds, with even odds beforehand: effects that others may have too, and private ones. The two arms are `chains` (none private) and `chains_private`.
 
 **Bar,** on all thirty parts of `share_0`, `share_25` and `share_50`, compared part by part:
 
-1. In `share_50` the traits with 20 % cases gain at least .04 against their own fits, about half of what the ceiling gains, with slopes .95 to 1.05.
+1. In `share_50` the traits with 20 % cases gain at least .04 against their own fits, about half of what the ceiling gains, with slopes .95 to 1.05. *Met: +.085 (standard error .002), slope 1.00.*
 2. No other kind has less than without private effects by more than .005 or two standard errors, whichever is larger.
 3. In all three points 1 to 5 above hold.
 
-**Guess:** +.06 for the traits with 20 % cases, the others within .003.
+**Guess:** +.06 for the traits with 20 % cases, the others within .003. *Wrong for the others: they gain .015 to .017.*
 
 **Attempt 1, stopped before its run on these data.** In the small test (eight traits in two families, .7 shared) private effects made the two most frequent traits worse, r2 .222 against .232, although with
-known relations both versions give the exact result. Likely reason, not shown: a clear effect that sits in the inherited part can't become private, for in between it would have to be missing. Attempt 2 lets it
+known relations both versions give the exact result. I took the reason to be that a clear effect that sits in the inherited part can't become private, for in between it would have to be missing. Attempt 2 lets it
 change place in one step. Bar and guess stay.
 
+**That wasn't the main reason.** Attempt 2 brought the small test from .222 to .225 only. On twenty such data sets, for the two most frequent traits, private effects reach the ceiling when the relations are given (.263, ceiling .263, own fit .199), and with
+learned relations there is no difference between the versions (-.0015, standard error .0017), with seven times the sweeps neither. The relations come out too small there, .65 and .08 where 1 is true. Whether so little data doesn't show them, or the chains stick at small ones, isn't known: they haven't been started at the
+true relations yet. With the thirty parts of `share_50` together they are found: 91 relations with a middle of .98, where 90 with the value 1 are true.
+
 If 1 is missed, my explanation is wrong or incomplete, and private effects don't stay in just because they do no harm.
+
+### When the odds are wrong, and when only one trait has a clear signal
+
+*Written before the first run of these arms.*
+
+**Why.** Even odds are the truth in `share_50`. In `share_25` three quarters are private, in `share_0` everything. And in every scenario so far a family's second and third trait have a clear signal too.
+
+**Arms,** all with 200 + 200 sweeps, `chains_private` too (`share_50` above had 200 + 400), so they are compared with each other at the same cost of few sweeps:
+
+- `chains_learned`: each trait's private part is drawn, from how many of its effects the others' data speak against. Before the data every part is equally likely. All thirty parts of `share_0` and `share_25`, and ten of `share_50`.
+- `chains_one_clear`: the same with four traits a family, one with 20 % cases and three with .32 to .1 %, in `share_25`. There 25 % is shared and the three have r2 of .003 to .007 by themselves.
+- In all of them, for a hundred held-out people of each part: how often the true genetic value lies in the 90 % interval from forty draws.
+
+**Bar.**
+
+1. *Odds:* with learned ones no kind of trait has less than with even ones by more than .002 or two standard errors, whichever is larger, in `share_0` and `share_25`. The most frequent traits' private part is found within .1 of the truth, .75 in
+   `share_25` and .5 in `share_50`. In `share_0` nobody follows anybody, so it can't be known and doesn't matter. If this holds, the set odds go out.
+2. *One clear signal:* the three rare kinds gain more than two standard errors against their own fits, and the one with 20 % cases isn't below its own by more than the standard error.
+3. *Honest:* the 90 % intervals hold the truth for 88 to 92 % of the people, for every kind of trait in every arm.
+4. *Switched on* is the arm that passes 1, if in `share_0` and `share_25` no kind of trait is below its own fit by more than two standard errors.
+
+**Guesses:** even odds cost the traits with 20 % cases .003 in `share_25` and nothing in `share_0`; learned .70 to .80. In `share_25` .09 at .1 % cases with all ten kinds (ceiling .116) and .07 with one clear signal. Intervals .89 to .91.
 
 ## Guesses
 

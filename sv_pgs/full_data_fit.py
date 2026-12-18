@@ -502,6 +502,8 @@ class _PassBudget(Exception):
 class _Moments(Apart):
     """The arrays of one model's q and its residual. They are charged to the shared ledger for as long as they live."""
 
+    settled = True
+
     mean: F64Array
     variance: F64Array
     shift: F64Array
