@@ -1,4 +1,4 @@
-"""A small whole fit on CUDA devices gives the host's scores, for a quantitative and a binary trait."""
+"""Small whole fits on CUDA devices give the host's scores: a yes/no trait's within its tolerance, measured traits' but for chance."""
 from __future__ import annotations
 
 from dataclasses import replace
@@ -109,12 +109,12 @@ def test_traits_with_their_own_people_and_covariates_are_each_on_a_card_the_trai
 def test_a_fit_on_cuda_devices_gives_the_host_s_scores(tmp_path: Path, capsys: pytest.CaptureFixture[str], devices: int) -> None:
     """The host sweeps in pieces, one card in some pieces at once and two in panels: three ways to the same optimum, and each fit stops where its tolerance
     lets it."""
-    store, covariate, quantitative, genetic = trait_store(tmp_path / "store", 7)
+    store, covariate, _quantitative, genetic = trait_store(tmp_path / "store", 7)
     binary = np.random.default_rng(8).random(SAMPLES) < expit(0.3 * covariate + 2.0 * genetic)
-    problem = store, np.column_stack([np.ones(SAMPLES), covariate]), np.column_stack([quantitative, binary])
-    host = _scores(*problem, cpu_budget(), tmp_path / "host")
+    problem = store, np.column_stack([np.ones(SAMPLES), covariate]), binary[:, None].astype(np.float64)
+    host = _scores(*problem, cpu_budget(), tmp_path / "host", (TraitType.BINARY,))
     capsys.readouterr()
-    device = _scores(*problem, detected_cards(devices), tmp_path / "device")
+    device = _scores(*problem, detected_cards(devices), tmp_path / "device", (TraitType.BINARY,))
     log = capsys.readouterr().err
     assert f"run on CUDA devices {', '.join(map(str, range(devices)))}\n" in log
     # The codes fit in the devices' memory, so no pass after the first may read the store.
@@ -126,3 +126,23 @@ def test_a_fit_on_cuda_devices_gives_the_host_s_scores(tmp_path: Path, capsys: p
     # as far from each other. Panels and one card's way were 0.0086 deviations apart on one processor, and 0.023 of a variance.
     assert np.max(np.abs(device.means - host.means) / np.sqrt(host.variances)) < 2.0 * np.sqrt(2.0 * LEFT)
     np.testing.assert_allclose(device.variances, host.variances, rtol=4.0 * np.sqrt(LEFT))
+
+
+@pytest.mark.slow
+@pytest.mark.parametrize("devices", [1, pytest.param(2, marks=pytest.mark.cuda(2))])
+def test_measured_traits_that_learn_together_on_cuda_devices_have_the_host_s_scores_but_for_chance(tmp_path: Path, capsys: pytest.CaptureFixture[str], devices: int) -> None:
+    """Some people lack the second trait. The chains on a card are others than the host's. If one in four of the 256 states that count tells something new, a score's mean is an eighth of its posterior
+    deviation off by chance, on either side, and two of them .18 from each other."""
+    store, covariate, measured, genetic = trait_store(tmp_path / "store", 7)
+    generator = np.random.default_rng(9)
+    lacked = np.where(generator.random(SAMPLES) < 0.05, np.nan, 0.6 * genetic + 0.8 * generator.standard_normal(SAMPLES))
+    problem = store, np.column_stack([np.ones(SAMPLES), covariate]), np.column_stack([measured, lacked])
+    host = _scores(*problem, cpu_budget(), tmp_path / "host", (TraitType.QUANTITATIVE,) * 2)
+    capsys.readouterr()
+    device = _scores(*problem, detected_cards(devices), tmp_path / "device", (TraitType.QUANTITATIVE,) * 2)
+    assert "2 models to fit, 2 side by side" in capsys.readouterr().err
+    apart = (device.means - host.means) / np.sqrt(host.variances)
+    apart, wider = np.sqrt(np.mean(np.square(apart), axis=0)), device.variances.mean(axis=0) / host.variances.mean(axis=0)
+    with capsys.disabled():
+        print(f"\n{devices} device(s): scores {apart} posterior deviations from the host's, their variances {wider} of the host's")
+    assert np.all(apart < 0.25) and np.all(np.abs(wider - 1.0) < 0.25)
