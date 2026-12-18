@@ -164,8 +164,9 @@ known relations both versions give the exact result. I took the reason to be tha
 change place in one step. Bar and guess stay.
 
 **That wasn't the main reason.** Attempt 2 brought the small test from .222 to .225 only. On twenty such data sets, for the two most frequent traits, private effects reach the ceiling when the relations are given (.263, ceiling .263, own fit .199), and with
-learned relations there is no difference between the versions (-.0015, standard error .0017), with seven times the sweeps neither. The relations come out too small there, .65 and .08 where 1 is true. Whether so little data doesn't show them, or the chains stick at small ones, isn't known: they haven't been started at the
-true relations yet. With the thirty parts of `share_50` together they are found: 91 relations with a middle of .98, where 90 with the value 1 are true.
+learned relations there is no difference between the versions (-.0015, standard error .0017), with seven times the sweeps neither. The relations come out too small there, .65 and .08 where 1 is true.
+**So little data doesn't show them; the chains don't stick.** Started at the true relations instead of at none, they come back to the same ones on these twenty data sets: after 1,000 + 2,000 sweeps .68 from both starts for the second trait and .08 for the
+rarest, and r2 differs by .0014 (standard error .0014) at most with even odds and by .0011 (.0014) with learned ones. After 100 + 300 sweeps the rarest traits still have .011 (.005) less from the start at none, so a rare trait needs the longer run. With the thirty parts of `share_50` together they are found: 91 relations with a middle of .98, where 90 with the value 1 are true.
 
 If 1 is missed, my explanation is wrong or incomplete, and private effects don't stay in just because they do no harm.
 
