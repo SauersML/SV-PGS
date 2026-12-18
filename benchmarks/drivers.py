@@ -21,7 +21,6 @@ import dataclasses
 import gzip
 import io
 import json
-import os
 import signal
 import subprocess
 import sys
@@ -32,14 +31,13 @@ from collections.abc import Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from functools import partial
 from pathlib import Path
-from queue import Queue
 
 import numba
 import numpy as np
 from scipy.special import ndtr, ndtri
 from scipy.stats import qmc
 
-from benchmarks import judge, panel_people, profile_log
+from benchmarks import judge, panel_people, profile_log, side_by_side
 from benchmarks.drivers_map import APART
 from benchmarks.machine import peak_gb
 from benchmarks.prior_study.arms import laws_learned, learned_with, provenance, replaced
@@ -506,31 +504,23 @@ def main() -> None:
         for number in numbers:
             print(json.dumps(point(number, number + arguments.seed_from, dict(arguments.move), arguments.methods, arguments.limit, arguments.keep, panel)), flush=True)
         return
-    processors, free = sorted(os.sched_getaffinity(0)), Queue()
-    for worker in range(arguments.workers):
-        free.put(processors[worker * arguments.threads : (worker + 1) * arguments.threads])
-    about = provenance()
-    environment = os.environ | {name: str(arguments.threads) for name in ("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS")}
+    workers, about = side_by_side.Workers(arguments.workers, arguments.threads), provenance()
     once = ["--seed-from", str(arguments.seed_from), "--limit", str(arguments.limit), "--methods", *arguments.methods, *(["--keep", str(arguments.keep)] if arguments.keep else []), *(["--panel", str(arguments.panel)] if arguments.panel else []),
             *[f"--move={name}={'none' if value is None else value}" for name, value in arguments.move]]
 
     def one(number: int) -> None:
-        mine = free.get()
-        command = [sys.executable, "-m", "benchmarks.drivers", "--here", *once, "--points", str(number), str(number + 1)]
-        ended = subprocess.run(command, capture_output=True, text=True, env=environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
-        free.put(mine)
+        with workers.place() as place:
+            ended = subprocess.run([sys.executable, "-m", "benchmarks.drivers", "--here", *once, "--points", str(number), str(number + 1)], capture_output=True, **place)
         lines = ended.stdout.splitlines()
         row = json.loads(lines[-1]) if ended.returncode == 0 and lines else {"point": number, "seed": number + arguments.seed_from, "haplotypes": "real" if arguments.panel else "simulated", "knobs": setting(number) | dict(arguments.move), "moved": sorted(dict(arguments.move)), "failed": {"point": {"why": f"status {ended.returncode}", "where": ended.stderr.splitlines()[-4:]}}}
-        line = json.dumps(row | {"cores": arguments.threads} | about) + "\n"
+        row |= {"cores": arguments.threads} | about
         if arguments.out is None:
-            print(line, end="", flush=True)
+            print(json.dumps(row), flush=True)
             return
-        with arguments.out.open("a") as handle:
-            handle.write(line)
+        side_by_side.add(arguments.out, row)
         print(number, "failed:", row["failed"], *[f"{name} {[round(entry['r2'], 3) for entry in row[name]]}" for name in ("best", "ridge", "package", "without_svs") if name in row], flush=True)
 
-    with ThreadPoolExecutor(arguments.workers) as pool:
-        list(pool.map(one, sorted(numbers, key=lambda number: -setting(number)["people"] * setting(number)["records"])))
+    workers.each(one, sorted(numbers, key=lambda number: -setting(number)["people"] * setting(number)["records"]))
 
 
 if __name__ == "__main__":
