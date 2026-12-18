@@ -70,7 +70,7 @@ JOB = {
                   "of the same STAGED_SOURCE, keeps them and fits the others"),
     "SPEND_ROUND": ("|[a-z][a-z0-9-]*", "", "the name of the round whose jobs share SPEND_CAP_USD; the job's own when empty"),
     "SPEND_CAP_USD": (r"|[0-9]+(\.[0-9]+)?", "", "the most in dollars that they, or this job and those that go on from it, can cost together; what this job alone can when empty"),
-    "OWN_CAP": ("|1", "", "1 where the job counts against its run's own cap, at most $50 (budget_guard.py cap --run RUN_ID), and not against the study's"),
+    "OWN_CAP": ("|1", "", f"1 where the job counts against its run's own cap, at most ${budget_guard.OWN_CAP_USD} (budget_guard.py cap --run RUN_ID), and not against the study's"),
     "REFIT": ("|1", "", "1 where the job may set a finished fit aside and fit again: a person is asked"),
     "AFTER_SCRIPT": (r"|(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh", "", "a .sh file of the staged source, run once the run is finished, such as benchmarks/bench_real/aou_rivals.sh"),
 }

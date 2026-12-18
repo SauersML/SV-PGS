@@ -716,7 +716,7 @@ class Follower:
 
     def free_slot(self, run: str) -> str:
         """The first of train-3, train-4, ... (after SLOTS) that names no job of ``run`` in Batch or in
-        the study's ledger."""
+        the ledger."""
         reserved = self.reserved()
         return next(slot for slot in (f"train-{number}" for number in itertools.count(3))
                     if f"svpgs-{run}-{slot}" not in reserved and self.record(f"svpgs-{run}-{slot}") is None)
@@ -817,7 +817,7 @@ class Follower:
             if state == "DELETED":
                 # A follower that stopped, or could not read the ledger, after it recorded the job and before it was reserved.
                 if jobs[-1]["name"] not in self.reserved():
-                    self.say("never submitted", job=jobs[-1]["name"], why="the study's ledger never held it: the next pass tries again")
+                    self.say("never submitted", job=jobs[-1]["name"], why="its ledger never held it: the next pass tries again")
                     if self.cloud.execute:
                         self.write_chain(entry, jobs[:-1])
                     continue
