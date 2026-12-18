@@ -80,11 +80,15 @@ def _by_record(record, signs, steps, found):
 
 @compiled(nogil=True)
 def _along(steps, signs, loads, sizes, middles, chains, found):
-    """found [direction, chain] = how far the ``steps`` [chain, member] of the ``chains`` go along each of the directions that their covariates explain: the people's mean, then those of the ``loads``."""
+    """found [direction, chain] = how far the ``steps`` [chain, member] of the ``chains`` go along each of the directions that their covariates explain: the people's mean, then those of the ``loads``.
+    The step of a member that doesn't vary among the people, whose size is 0, is 0 afterwards: what it adds to each of them is what goes off with their mean, and only the rounding would reach the others."""
     own = np.empty(1 + loads.shape[1])
     for chain in chains:
         own[:] = 0.0
         for j in range(steps.shape[1]):
+            if sizes[j] == 0.0:
+                steps[chain, j] = 0.0
+                continue
             step = steps[chain, j] * signs[j]
             own[0] += step * middles[j]
             for c in range(loads.shape[1]):
@@ -237,7 +241,8 @@ class _Weighed:
             self.load[here, : load.shape[1]], self.links[number] = load, links(table, load, self.left[here])
 
     def along(self, here: slice, signs: np.ndarray, steps: np.ndarray, chains: np.ndarray, found: np.ndarray) -> None:
-        """How far the ``steps`` [chain, member] of the ``chains``, whose people count so, go along what the covariates explain, in ``found`` [direction, chain]."""
+        """How far the ``steps`` [chain, member] of the ``chains``, whose people count so, go along what the covariates explain, in ``found`` [direction, chain]. Those of members that don't vary among
+        these people are 0 afterwards."""
         _along(steps, signs, self.load[here], self._size[here], self._middle[here], chains, found)
 
     def clear(self, residuals: np.ndarray, chains: np.ndarray) -> None:
@@ -376,9 +381,9 @@ class _OneSet:
         members = fits[0]._pieces.members[here]
         signs, along = fits[0]._sign[members], np.zeros((directions, chains.size), dtype=np.float32)
         of_records = np.zeros((genotypes.codes.place.size, chains.size))
-        _by_record(genotypes.record, signs, steps, of_records)
         for place, own in enumerate(common.weighed):
             own.along(here, signs, steps, np.flatnonzero(common.covered[common.owner] == place), along)
+        _by_record(genotypes.record, signs, steps, of_records)
         after, helped = fits[0]._at_hand(then, genotypes.codes, start, tile), list[Future[_Ready | None]]()
 
         def beside() -> _Ready | None:
