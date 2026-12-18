@@ -73,7 +73,8 @@ def parts_of(scores: Sequence[PublishedScore], store: DosageStore, people: I64Ar
 
 def explained(count: int, covariates: F64Array, columns: BoolArray, targets: F64Array, training: BoolArray) -> F64Array:
     """The variance of each trait [models] that ``count`` scores explain beyond its other covariates among the people it is fitted on. They are the last of the ``covariates`` [people, 1 + k], the
-    intercept first, of which each model has its ``columns`` [models, k]. The trait's heritability counts it (``prior_average.size_prior``)."""
+    intercept first, of which each model has its ``columns`` [models, k]. A measured trait's heritability counts it (``Trait.known``). A yes/no trait's is that of its zeros and ones, not the one on the
+    log odds that its heritability would count."""
     found = np.empty(len(columns))
     for model, own in enumerate(columns):
         people = training[:, model]
