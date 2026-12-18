@@ -1,7 +1,7 @@
 # Does SV-PGS return nothing where ridge regression finds something?
 
 <!-- version -->
-*Made with d4a9190a (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with b85dbb88 (2026-12-17), the newest of 5 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 **Answer.** It did, and no version tested passed. On 8 traits `0c139f4c` gave nothing where ridge regression has a score. With three starts of the search all 8 got one (`9f6549b8`), with 95% of ridge regression's mean `r2`, but the traits beside them lost 0.019, two thirds of it at 0.1% cases.
