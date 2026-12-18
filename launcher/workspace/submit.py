@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import datetime
 import json
+import math
 import os
 from pathlib import Path
 import re
@@ -67,6 +68,8 @@ JOB = {
     "FIT_ARMS": (f"|({'|'.join(ARMS)})( ({'|'.join(ARMS)}))?", "", f"a fit job's arms, {' and/or '.join(ARMS)}; without it the job makes whatever the run still lacks"),
     "FIT_FIRST": (r"|[a-z0-9_]+( [a-z0-9_]+)*", "", "the diseases or traits, by their names in the run config, that a fit job fits before it ends; a later job without it, "
                   "of the same STAGED_SOURCE, keeps them and fits the others"),
+    "SPEND_ROUND": ("|[a-z][a-z0-9-]*", "", "the name of the round whose jobs share SPEND_CAP_USD; the job's own when empty"),
+    "SPEND_CAP_USD": (r"|[0-9]+(\.[0-9]+)?", "", "the most in dollars that they, or this job and those that go on from it, can cost together; what this job alone can when empty"),
     "REFIT": ("|1", "", "1 where the job may set a finished fit aside and fit again: a person is asked"),
     "AFTER_SCRIPT": (r"|(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh", "", "a .sh file of the staged source, run once the run is finished, such as benchmarks/bench_real/aou_rivals.sh"),
 }
@@ -297,14 +300,13 @@ def agreed(settings: dict, most_usd: float, config: dict) -> bool:
     return True
 
 
-def record(settings: dict, most_usd: float) -> Path:
-    """The submitted job in a file that round.py --follow takes in a round's place: its own settings, and the cost after which no further job
-    goes on from it, the most that it alone could have."""
+def record(settings: dict) -> Path:
+    """The submitted job in a file that round.py --follow takes in a round's place: its own settings, and what it and the jobs that go on from it can cost together."""
     name = f"svpgs-{settings['RUN_ID']}-{settings['BUDGET_SLOT']}"
     path = Path(os.environ.get("SVPGS_FOLLOW_STATE") or Path.home() / ".svpgs-follow") / "jobs" / f"{name}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
     own = {key: settings[key] for key in JOB if key != "REFIT"}  # a job that goes on from this one sets nothing aside
-    path.write_text(json.dumps({"round": name, "spend_cap_usd": round(most_usd, 2), "max_resubmissions": 4, "job": own}, indent=2) + "\n", encoding="utf-8")
+    path.write_text(json.dumps({"round": name, "spend_cap_usd": float(settings["SPEND_CAP_USD"]), "max_resubmissions": 4, "job": own}, indent=2) + "\n", encoding="utf-8")
     return path
 
 
@@ -325,12 +327,15 @@ def main() -> None:
         if job == "fit" and config and (bill := expected(settings, jobs, config)):
             print(bill)
         settings["REFIT"] = "1" if agreed(settings, budget_guard.most(spec), config) else ""
+        name = f"svpgs-{settings['RUN_ID']}-{settings['BUDGET_SLOT']}"
+        settings["SPEND_ROUND"] = settings["SPEND_ROUND"] or name
+        settings["SPEND_CAP_USD"] = settings["SPEND_CAP_USD"] or f"{math.ceil(100 * budget_guard.most(spec)) / 100:.2f}"
         with tempfile.TemporaryDirectory() as folder:
             script, described = Path(folder) / "run_step.sh", Path(folder) / "job.json"
             script.write_text(task_script(job, settings), encoding="utf-8")
             described.write_text(json.dumps(spec), encoding="utf-8")
-            budget_guard.submit(f"svpgs-{settings['RUN_ID']}-{settings['BUDGET_SLOT']}", described, (str(script), f"gs://{settings['OPS_BUCKET']}/{launcher_of(settings)}/run_step.sh"))
-        print(f"To have it go on by itself when its machines are taken away: {HERE / 'follow.sh'} start {record(settings, budget_guard.most(spec))}")
+            budget_guard.submit(name, described, (str(script), f"gs://{settings['OPS_BUCKET']}/{launcher_of(settings)}/run_step.sh"), settings["SPEND_ROUND"], float(settings["SPEND_CAP_USD"]))
+        print(f"To have it go on by itself when its machines are taken away: {HERE / 'follow.sh'} start {record(settings)}")
     except (RoundError, budget_guard.BudgetError, budget_guard.GcloudError) as error:
         sys.exit(f"submit: {error}")
 

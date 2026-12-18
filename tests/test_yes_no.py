@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+import pytest
 from scipy.optimize import minimize_scalar
 from scipy.special import expit
 
@@ -223,6 +224,12 @@ def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path)
         odds = learn_law.means_of(products, [law], 60, 3, pool) / products.noise(np.zeros(1)) * 127.0
     assert np.isfinite(odds).all()
     assert np.abs(odds).max() < 20.0
+
+
+def test_a_law_that_has_run_away_ends_with_its_reason():
+    variance, weight = np.array([[1e-3, 1.0], [1e-3, np.inf], [np.nan, 1.0]]), np.full((3, 2), 0.5)
+    with pytest.raises(ValueError, match="2 of 3 records an effect of no finite variance"):
+        yes_no.laid(np.full(3, 1000.0), np.full(3, 200.0), 20.0, variance, weight, np.zeros(2))
 
 
 def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_they_do_not_act():

@@ -88,7 +88,8 @@ def test_store_shards_on_their_own_disks_meet_in_the_mirror_and_make_the_store_o
 
 def test_codes_that_are_still_away_are_an_error_or_come_when_they_are_read_and_never_read_as_zeros(workspace) -> None:
     """A finished store on new disks. The first machine has to bring all of it to know which store it is; a later one knows that from the mirror, and each
-    chromosome's codes come when they are read. A reader that nobody told where they are gets an error that names the chromosome."""
+    chromosome's codes come when they are read. A reader that nobody told where they are gets an error that names the chromosome, and codes that
+    are not those the mirror's digests name are an error that names the file."""
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="store")
@@ -126,6 +127,17 @@ def test_codes_that_are_still_away_are_an_error_or_come_when_they_are_read_and_n
         np.testing.assert_array_equal(store.read_codes(0, store.n_variants), expected)
     assert later.output("store") == place and not (place / AWAY).exists() and tree_digest(place / "store") == digest
     later.close()
+
+    another = machine()
+    with another.open_store("store/store") as store:
+        name = next(name for name in away(place) if last in name)
+        changed = config.run_directory.with_name("mirror") / "store" / name
+        content = changed.read_bytes()
+        changed.write_bytes(content[:-1] + bytes([content[-1] ^ 1]))
+        with pytest.raises(RuntimeError, match=re.escape(name)):
+            store.read_codes(spans[last].start, spans[last].stop)
+        assert not (place / name).exists() and name in away(place)
+    another.close()
 
 
 def test_the_code_moments_split_over_threads_are_the_exact_moments_of_each_group_s_columns(fitting) -> None:

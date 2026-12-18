@@ -99,7 +99,7 @@ and a check marked FAIL stops it before it does. `--offline` does not read the b
 
 | Key | Meaning | Default |
 | --- | --- | --- |
-| `spend_cap_usd` | the round's cost in dollars at which `--follow` stops submitting jobs | required |
+| `spend_cap_usd` | the most in dollars that all of the round's jobs can cost together | required |
 | `traits` | each trait's name, its code in the runs' names, and the run whose steps before the fit it takes; a trait may set a job shape of its own | required |
 | `arms` | `snv_indel` (without SVs), `with_sv` | both |
 | `canaries` | the arms, as `TRAIT:ARM`, that try the round's job shape first; every other arm then takes two GPUs | none |
@@ -155,11 +155,15 @@ download from the mirror or a push that failed, and not at all after the time ca
 out of memory among them, is never tried again. The mirror holds a fit's Stage 0, its finished models and what the models under way go on
 from (`sv_pgs/fit_journal.py`). A machine that is told it will be taken away uses its last seconds to save and send what it can.
 A single job, such as the store's, is looked after in the same way once `follow.sh start` has been given the file that `submit.py`
-names at its end. No further job starts once they have cost together what the first alone could have; the last one may still go over that.
+names at its end. It and the jobs that go on from it can cost together what the first alone could have (`SPEND_CAP_USD` sets another amount).
 
-**What it can cost at most.** `spend_cap_usd` is checked before each further job and counts every attempt so far. Jobs that already run
-then run on, so a round can end above it by what they still cost, each at most its hours times its attempts. The cap of the whole study is
-the hard one: `budget_guard.py` starts no job whose highest cost doesn't fit into what is left of it.
+**What it can cost at most.** A round never costs more than `spend_cap_usd` for its machines and their disks, at the list prices in
+`spend.py`. A job starts only if everything spent so far, the most that each running job can still cost, and the most this one can cost fit
+into it together. Every attempt counts, a lost machine's too. Where only fewer attempts fit, the job gets those. Where not even one does, it
+waits until a running job has ended and its real cost is known, and only `--follow` starts it then. If nothing runs any more and it still
+doesn't fit, `--follow` ends it and says how many dollars are missing: raise `spend_cap_usd` in `ROUND.json` and start `follow.sh` again. The plan
+says in one line whether the cap is enough for all jobs side by side. The cap of the whole study holds in the same way above all rounds
+(`budget_guard.py`).
 
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.

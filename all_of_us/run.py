@@ -26,7 +26,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 2, "store": 3, "store of truth_calls": 2, "store of called_genotypes": 1, "phenotypes of diseases": 3, "phenotypes of traits": 9,
-    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 151, "score": 2, "report": 7, "effects": 8, "export": 2,
+    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 154, "score": 2, "report": 7, "effects": 8, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -258,7 +258,8 @@ class Arriving:
     def __init__(self, remote: Remote, place: Path, order: Sequence[str]) -> None:
         self._remote, self._place, self._order = remote, place, tuple(order)
         self._names: dict[str, list[str]] = {}
-        for name in away(place):
+        self._known = away(place)
+        for name in self._known:
             if (chromosome := _codes_of(name)) is not None and not (place / name).is_file():
                 self._names.setdefault(chromosome, []).append(name)
         self._coming: dict[str, Future[None]] = {}
@@ -287,6 +288,11 @@ class Arriving:
         digests = download([(self._remote, f"{step}/{name}", aside / name, held[f"{step}/{name}"]) for name in names if f"{step}/{name}" in held])
         if len(digests) < len(names) or None in digests or self._remote.read(f"{step}/{COMPLETE_FILE}") != (self._place / COMPLETE_FILE).read_bytes():
             raise DownloadFailed(f"{step} changed at {self._remote.url} after this run found it there; start the run again.")
+        # What this run saved was found by these digests: codes of any other content would go on from another store's fit.
+        for name, digest in zip(names, digests, strict=True):
+            if self._known[name] not in (None, digest):
+                raise RuntimeError(f"{step}/{name} at {self._remote.url} is not the file that this run's saves were made with: its SHA-256 is {digest}, "
+                                   f"and {step}{DIGESTS} there says {self._known[name]}. Nothing was read from it.")
         for name in names:
             (self._place / name).parent.mkdir(parents=True, exist_ok=True)
             os.replace(aside / name, self._place / name)
