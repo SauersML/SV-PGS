@@ -88,13 +88,13 @@ def git(*arguments: str) -> str:
 
 
 class History:
-    """What git knows without fetching a file: commits, which of them follow another one, and the names of their files."""
+    """What everybody's clone has: the commits of this history and of the tags, which of them follow another one, and the names of their files. Other branches don't count."""
 
     def __init__(self) -> None:
         self.children: dict[str, list[str]] = defaultdict(list)
         self.day: dict[str, str] = {}
         """Every commit's day, the newest commit first."""
-        for line in git("log", "--all", "--date-order", "--format=%H %cs %P").splitlines():
+        for line in git("log", "HEAD", "--tags", "--date-order", "--format=%H %cs %P").splitlines():
             commit, day, *parents = line.split()
             self.day[commit] = day
             for parent in parents:
