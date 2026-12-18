@@ -54,7 +54,7 @@ def test_a_learned_law_is_summed_over_the_traits_own_records(monkeypatch):
 def test_a_law_is_not_given_where_no_normal_law_drew_the_effects():
     for knobs in ({"cases": 0.1}, {"huge": 0.5}):
         with pytest.raises(SystemExit, match="measured trait"):
-            hunt.one(SMALL | knobs, 3, {"a": "."}, 1, 60, False, None, {"a": "true"})
+            hunt.one(SMALL | knobs, 3, {"a": "."}, 1, 60, None, {"a": "true"})
 
 
 def test_the_table_takes_every_difference_over_the_seeds(tmp_path, monkeypatch):
