@@ -146,6 +146,16 @@ def each(numbers: np.ndarray, columns: np.ndarray, base: np.ndarray) -> Law:
     return nodes.acting, numbers[1] + nodes.log_scale, float(np.exp(numbers[2])), numbers[3] + nodes.log_scale
 
 
+def cut(gram: np.ndarray, length: int, take: int = 1) -> tuple[list[np.ndarray], list[np.ndarray]]:
+    """One in ``take`` of the stretches of so many neighbouring records, and the linked pairs in each."""
+    diagonal, pairs = np.diag(gram).astype(np.float64), []
+    stretches = [np.arange(first, min(first + length, len(gram))) for first in range(0, len(gram), length)][take // 2 :: take]
+    for rows in stretches:
+        own = np.abs(gram[rows[0] : rows[-1] + 1, rows[0] : rows[-1] + 1])
+        pairs.append(np.argwhere(np.triu(own > LINK * np.sqrt(np.maximum(diagonal[rows, None] * diagonal[rows], 1.0)), 1)))
+    return stretches, pairs
+
+
 @dataclass(frozen=True)
 class Products:
     """A trait's products with the records and theirs with each other, beyond the covariates, in the store's codes."""
@@ -160,13 +170,7 @@ class Products:
 
     @classmethod
     def of(cls, gram: np.ndarray, scores: np.ndarray, square: float, people: int, take: int) -> Products:
-        diagonal, starts = np.diag(gram).astype(np.float64), range(0, len(gram), REGION)
-        stretches = [np.arange(first, min(first + REGION, len(gram))) for first in starts][take // 2 :: take]
-        pairs = []
-        for rows in stretches:
-            own = np.abs(gram[rows[0] : rows[-1] + 1, rows[0] : rows[-1] + 1])
-            pairs.append(np.argwhere(np.triu(own > LINK * np.sqrt(np.maximum(diagonal[rows, None] * diagonal[rows], 1.0)), 1)))
-        return cls(gram, scores.astype(np.float64), square, people, stretches, pairs)
+        return cls(gram, scores.astype(np.float64), square, people, *cut(gram, REGION, take))
 
     def level(self) -> float:
         """An effect's mean variance per standard deviation, from the products' squares alone."""
