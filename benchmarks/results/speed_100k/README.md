@@ -4,10 +4,14 @@
 *Made with 5ab2e913 (2026-12-17), the newest of 40 versions here.*
 <!-- /version -->
 
-**Answer.** One quantitative trait of 100,000 people with 100,000 records was fitted in 71 seconds on 16 cores of a busy machine. That fit converged and needed 3.2 GB of memory. It is the first timed here that
-learns the law of the effects from samples (5ab2e913). Reading the data took 11 of the seconds, learning the law 23 and sampling the posterior 30. The scores are better too: r2 with the genetic part is .512, where
-the last version that searched for its prior had .458 after 921 seconds (c5a4da47) and the fastest one .427 after 298 to 375 (17da1483), neither of them converged. This is one draw of one measured trait, and not
-every trait converges at this version. At 5ab2e913 a yes/no trait still searches for its prior.
+**Answer.** A whole fit of one quantitative trait of 100,000 people with 100,000 records takes 71 to 81 seconds on 16 cores of a busy machine where the law of its effects settles in the first 65 rounds, and about
+182 seconds where it doesn't, which is when a fit gives up after 520 rounds. It needs 3.2 GB of memory. Reading the data takes 11 to 13 of the seconds, sampling the posterior about 33, and 65 rounds of learning the
+law 23 to 29. Those are the versions that learn the law from samples (5ab2e913 and b08edabc).
+
+At b08edabc three of five traits settled: two strong ones, with r2 of the genetic part .001 below what the true law gives (.706 and .924), and one without any genetic part, whose score is next to nothing. A
+weak trait and the trait of all earlier fits here did not. The weak one is .011 below the true law. On the other one the fit has r2 .512, where the last version that searched for its prior had .458 after 921 seconds
+(c5a4da47) and the fastest one .427 after 298 to 375 (17da1483). 5ab2e913 has the same r2 and calls that trait converged after 65 rounds, but by a looser rule: its two starts had found different laws, and only the
+newer rule asks whether their scores agree. So the 455 further rounds brought that trait no accuracy, and no fit of it has converged by the newer rule. Each trait is one draw. A yes/no trait still searches for its prior here.
 
 **While the prior was searched for, no fit of 100,000 people converged.** With 100,000 records and one quantitative trait a whole fit took 6 minutes on 16 cores of a busy machine once the sweeps went
 through pieces of 1,024 records, and 10 on a slower and busier one; the version before them took 35 on the first machine. At 1c515e1e it took 28 minutes, and 3.8 hours with the same scores at 8d4c36ac. What it lacked was the average over the trait's other solutions: 64 orders found 66 of them, and the average was still moving. With 30,000 people one simulated trait
@@ -75,7 +79,7 @@ fit takes 13 minutes, but it is a worse fit: its scores differ from the full one
 int8 codes on every core (a3e7abe5), the threaded solve with the band's factor (0c052506) and the processor that a fit leaves free (ff9871f4). Of the rows of `100k` and `linked`, those of f614e62c, 8d4c36ac, 84a23460, 5b690bb7, 67d3b701, 71a71c53, dbd8cb3e, 9ee16522 and 1c515e1e have all.
 Only 1c515e1e also has fc62f468, which lets a kernel's threads sleep while they wait for each other. Before it a fit on a busy machine could take much longer than on a quiet one.
 
-**Goal.** A whole fit of one quantitative trait of 100,000 people that converges in 10 minutes on 16 cores, then in 3. Both are reached for one trait with 100,000 records.
+**Goal.** A whole fit of one quantitative trait of 100,000 people that converges in 10 minutes on 16 cores, then in 3. With 100,000 records both are reached for traits whose law settles.
 
 **Compared.** Fits at different commits over one simulated cohort, `100k`: 100,000 records on 35 Mb, 1,000 of them causal, one draw. Its heritability is .05, but the covariates take
 out the differences between the ancestries, and .016 is left beyond them: a perfect score would have r2 .020 with the trait. Some fits take only its first 30,000 people. The other traits (`causal` other than 1,000, `cases`, or a note that says so) belong to the same people and
