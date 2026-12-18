@@ -31,7 +31,7 @@ REPEATED = ", repeated"
 OWN_TABLES = {
     "ancestry": "benchmarks.ancestry", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest",
     "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map",
-    "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
+    "few_cases": "benchmarks.few_cases", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
     "gene_sharing_yes_no": "benchmarks.prior_study.gene_gain", "hunt": "benchmarks.hunt", "learned_laws": "benchmarks.learned_laws",
     "one_strong_record": "benchmarks.one_strong_record", "own_class": "benchmarks.prior_study.own_class_tables",
     "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
