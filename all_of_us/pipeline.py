@@ -36,6 +36,7 @@ from all_of_us.measurement import measurement_step
 from all_of_us.mirror import fetch_units, supersede
 from all_of_us.output_tables import EXPORTABLE_FILE, exportable_tables
 from all_of_us.people import cohort_step
+from all_of_us.phenotypes import read_own_table
 from all_of_us.report import report_inputs, report_step
 from all_of_us.run import (
     ARM_PARTS,
@@ -353,6 +354,8 @@ def run_pipeline(
         raise ValueError(f"fit_arms names some of {ARMS}; got {fit_arms}.")
     if unknown := sorted(set(fit_first) - {*config.diseases, *config.traits}):
         raise ValueError(f"fit_first names some of the config's diseases and traits; {unknown} are none of them.")
+    for table in config.trait_tables.values():
+        read_own_table(table)  # what is wrong with it stops the run here, before the store is paid for
     if fit_arms is not None and config.marker_directory is not None:
         # The run's two jobs mark apart, so what each did, and which one failed, is read from its own directory.
         config = replace(config, marker_directory=config.marker_directory / "+".join(arm for arm in ARMS if arm in fit_arms))
