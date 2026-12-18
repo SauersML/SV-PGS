@@ -92,15 +92,16 @@ def test_the_program_goes_from_a_cohort_s_files_to_laws_that_the_test_of_laws_re
     np.savez(tmp_path / "traits.npz", **traits)
     np.savez(tmp_path / "scores.npz", **{name: beyond.T @ trait[training] for name, trait in traits.items()})
     np.save(tmp_path / "gram.npy", (beyond.T @ beyond).astype(np.float32))
-    monkeypatch.setattr("sys.argv", ["learn_crowd", str(tmp_path), str(tmp_path / "laws"), "--crowd", *names[:2], "--crowd", names[2], "--copies", "2", "--rounds", "4", "--sweeps", "8"])
+    monkeypatch.setattr("sys.argv", ["learn_crowd", str(tmp_path), str(tmp_path / "laws"), "--crowd", *names[:2], "--crowd", names[2], "--seeds", "4", "6", "--rounds", "4", "--sweeps", "8"])
     learn_crowd.main()
     assert capsys.readouterr().out.count("LEARNED") == 8
     for name in names:
         for start in learn_crowd.STARTS:
-            for copy in range(2):
-                law = law_test.Law(tmp_path / "laws" / f"{name}.{start}.{copy}.npz", None, 1.0)
+            for seed in (4, 6):
+                law = law_test.Law(tmp_path / "laws" / f"{name}.{start}.{seed}.npz", None, 1.0)
+                assert law.notes["label"] == f"crowd {seed}" + {"few": "", "many": " from many"}[start]
                 assert law.expected.shape == (records,) and np.all(np.isfinite(law.expected)) and law.expected.min() > 0.0
-    rounds = np.load(tmp_path / "laws" / "weak_0.many.1.rounds.npz")
+    rounds = np.load(tmp_path / "laws" / "weak_0.many.6.rounds.npz")
     assert rounds["traits"].tolist() == names[:2] and rounds["numbers"].shape[:2] == (4, 2) and rounds["common"].shape == (4, 2 * rounds["names"].size)
 
 
@@ -119,7 +120,7 @@ def test_a_crowd_of_weak_traits_finds_the_useful_column_and_leaves_the_other(tmp
         products.append(learn_law.Products.of(gram, scores, people + 2.0 * effect @ scores - effect @ (gram @ effect), people, 1))
     products = [replace(products[0], scores=own.scores, square=own.square) for own in products]
     with ThreadPoolExecutor(4) as pool:
-        crowds = learn_crowd.learn(products, [range(8)], columns, base, 1, 40, 40, 3, pool)
+        crowds = learn_crowd.learn(products, [range(8)], columns, base, [3], 40, 40, pool)
 
     # What the evidence of one such trait says of the column's two numbers together errs by .54, over 160 of them with the law held at the truth, and by next to nothing on average.
     error = 0.54 / np.sqrt(8)

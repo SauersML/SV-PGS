@@ -1,13 +1,13 @@
 """What do traits gain when they learn together what the records' annotations do, each with a distance of its own from what they do in all?
 
-    python -m benchmarks.averages.learn_crowd COHORT OUT --crowd TRAIT TRAIT ... [--crowd TRAIT ...] [--copies 3] [--rounds 60]
-    python -m benchmarks.law_test test COHORT TABLE TRAIT=OUT/TRAIT.few.0.npz ...
+    python -m benchmarks.averages.learn_crowd COHORT OUT --crowd TRAIT TRAIT ... [--crowd TRAIT ...] [--seeds 1 2 3] [--rounds 60]
+    python -m benchmarks.law_test test COHORT TABLE TRAIT=OUT/TRAIT.few.1.npz ...
 
 Every trait samples its effects under a law of its own, as ``law_by_size`` does it, and after each round the laws of a crowd take one step together (``shared_step``). A crowd of one trait goes the same way:
-that is the trait alone, and with next to no distance (``--apart 0.001 0.001``) it is what ``effect_law.Update`` learns from it. Each crowd learns from two starts on different sides of the answer, ``few`` and ``many`` records that act, which never see each other, and each start in several copies that differ
-by the sampler's chance alone. ``law_by_size`` learns from ``few``, so that is the law to compare; the others say how far it can be trusted.
+that is the trait alone, and with next to no distance (``--apart 0.001 0.001``) it is what ``effect_law.Update`` learns from it. Each crowd learns from two starts on different sides of the answer, ``few`` and ``many`` records that act, which never see each other, and each start once for every seed, which
+differ by the sampler's chance alone. ``law_by_size`` learns from ``few``, so that is the law to compare; the others say how far it can be trusted.
 
-OUT gets a law for each trait, start and copy, and ``CROWD.START.COPY.rounds.npz`` with all that each round had. For measured traits. Neither the true laws nor the true genetic values are read."""
+OUT gets a law for each trait, start and seed, labelled "crowd SEED" or "crowd SEED from many", and ``CROWD.START.SEED.rounds.npz`` with all that each round had. For measured traits. Neither the true laws nor the true genetic values are read."""
 from __future__ import annotations
 
 import argparse
@@ -41,10 +41,11 @@ class Crowd:
 
     traits: Sequence[int]
     start: str
-    copy: int
+    seed: int
     chains: range
     updates: list[Update]
-    seed: int
+    first_draw: int
+    """The seed of ``shared`` in the first round."""
     apart: tuple[float, float]
     rounds: list[dict[str, np.ndarray]] = field(default_factory=list)
     """What each round had: the ``numbers`` that it ran with [traits, numbers], their ``slope`` and its sampling ``error``, the diagonal of their ``information``, and ``Shared``'s ``common``, ``matters`` and ``held``."""
@@ -62,7 +63,7 @@ class Crowd:
             error.append(np.sqrt(np.diag(chance)))
         numbers, matrix = np.stack([update.numbers for update in self.updates]), np.stack([positive(update.matrix) for update in self.updates])
         turn = len(self.rounds)
-        found: Shared = shared(matrix, np.stack(slope), numbers, np.stack([update.centre for update in self.updates]), 60, self.seed + turn, self.apart)
+        found: Shared = shared(matrix, np.stack(slope), numbers, np.stack([update.centre for update in self.updates]), 60, self.first_draw + turn, self.apart)
         self.rounds.append({"numbers": numbers, "slope": np.stack(slope), "error": np.stack(error), "information": np.diagonal(matrix, axis1=1, axis2=2).copy(),
                             "common": found.common, "matters": found.matters, "held": found.held})
         for update, own in zip(self.updates, moved(numbers, found.mean, turn >= self.updates[0].rounds // 2), strict=True):
@@ -78,24 +79,24 @@ class Crowd:
         return float(np.abs(left / (stiff + np.repeat(self.apart, stiff.shape[1] // 2) ** -2.0)).max()), float(np.abs(left.sum(axis=0) / stiff.sum(axis=0)).max())
 
 
-def learn(products: list[Products], crowds: Sequence[Sequence[int]], columns: np.ndarray, base: np.ndarray, copies: int, rounds: int, sweeps: int, seed: int, pool: ThreadPoolExecutor,
+def learn(products: list[Products], crowds: Sequence[Sequence[int]], columns: np.ndarray, base: np.ndarray, seeds: Sequence[int], rounds: int, sweeps: int, pool: ThreadPoolExecutor,
           apart: tuple[float, float] = APART, middle: np.ndarray | None = None, minutes: float = np.inf) -> list[Crowd]:
     """``products``: one for each trait. ``crowds``: which traits learn together. A crowd's two starts stand one after the other. ``middle`` [2 columns]: where the prior of
     the common part has its middle, 0 if not given, in the numbers' own unit; the laws begin there."""
     began, first = time.perf_counter(), products[0]
     levels, runs, chain_of = list(pool.map(Products.level, products)), [], []
-    for traits, copy, start in product(crowds, range(copies), STARTS):
+    for traits, seed, start in product(crowds, seeds, STARTS):
         updates = [Update(start, levels[trait], columns.shape[1], len(first.stretches), rounds, seed) for trait in traits]
         for update in updates:
             update.numbers[len(TRAIT) :] = update.centre[len(TRAIT) :] = 0.0 if middle is None else middle
-        runs.append(Crowd(traits, start, copy, range(len(chain_of), len(chain_of) + len(traits)), updates, seed + 1_000 * len(runs), apart))
+        runs.append(Crowd(traits, start, seed, range(len(chain_of), len(chain_of) + len(traits)), updates, 1_000_000 * seed + 1_000 * len(runs), apart))
         chain_of += traits
     chains, laws, everywhere = [products[trait] for trait in chain_of], Laws(len(chain_of), first), range(len(first.stretches))
     (effects, explained), pieces = started(chains), np.full((len(chain_of), len(everywhere)), runs[0].updates[0].pieces)
     own = [(chain, update) for run in runs for chain, update in zip(run.chains, run.updates, strict=True)]
     for turn in range(rounds):
         list(pool.map(lambda one: laws.put([one[0]], everywhere, each(one[1].numbers, columns, base), slice(0, len(base))), own))
-        slopes, _means = swept(chains, laws, effects, explained, sweeps if turn == 0 else sweeps // 8, sweeps, 100_000_000 * (seed + 1) + 1_000_000 * turn, pool, columns, pieces)
+        slopes, _means = swept(chains, laws, effects, explained, sweeps if turn == 0 else sweeps // 8, sweeps, 100_000_000 * (seeds[0] + 1) + 1_000_000 * turn, pool, columns, pieces)
         list(pool.map(lambda run: run.take([[slopes[chain, at] for at in everywhere] for chain in run.chains]), runs))
         lasted = (time.perf_counter() - began) / 60
         if turn == 2 and lasted * rounds / 3 > minutes:
@@ -103,7 +104,7 @@ def learn(products: list[Products], crowds: Sequence[Sequence[int]], columns: np
         if turn < 3 or turn % 10 == 9:
             for few, many in zip(runs[::2], runs[1::2], strict=True):
                 far = np.abs(few.late("numbers") - many.late("numbers"))
-                print("ROUND", turn + 1, f"crowd {few.traits[0]} of {len(few.traits)}, copy {few.copy}: many less few, the traits' own {far[:, : len(TRAIT)].max():.2f}, columns {far[:, len(TRAIT) :].max():.2f}, common part",
+                print("ROUND", turn + 1, f"crowd {few.traits[0]} of {len(few.traits)}, seed {few.seed}: many less few, the traits' own {far[:, : len(TRAIT)].max():.2f}, columns {far[:, len(TRAIT) :].max():.2f}, common part",
                       f"{np.abs(few.late('common') - many.late('common')).max():.2f}; step left in a trait and in the common part, few {few.unrest()[0]:.3f} {few.unrest()[1]:.3f}, many {many.unrest()[0]:.3f} {many.unrest()[1]:.3f}",
                       f"[{lasted:.1f} min]", flush=True)
     return runs
@@ -137,10 +138,9 @@ def main() -> None:
     parser.add_argument("--crowd", nargs="+", action="append", required=True, metavar="TRAIT", help="traits that learn together; give it once for each crowd")
     parser.add_argument("--apart", type=float, nargs=2, default=APART, metavar=("CHANCE", "VARIANCE"), help="how far a column's two numbers lie apart between the traits of a crowd")
     parser.add_argument("--middle", type=Path, help="a JSON file, {column: [chance, variance]}: the middles of the common part's prior where they aren't 0")
-    parser.add_argument("--copies", type=int, default=3)
+    parser.add_argument("--seeds", type=int, nargs="+", default=[1, 2, 3], help="each start learns once with each. The first names the sampler's random numbers, for a hundred rounds; those of the next number follow")
     parser.add_argument("--rounds", type=int, default=60)
     parser.add_argument("--sweeps", type=int, default=40)
-    parser.add_argument("--seed", type=int, default=11)
     parser.add_argument("--minutes", type=float, default=np.inf, help="stop after three rounds if all would take longer than this")
     given = parser.parse_args()
     began, names = time.perf_counter(), [name for crowd in given.crowd for name in crowd]
@@ -154,16 +154,16 @@ def main() -> None:
     middle = np.array([published.get(name, (0.0, 0.0)) for name in design.names]).T.ravel()
     at = {name: place for place, name in enumerate(names)}
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-        runs = learn(products, [[at[name] for name in crowd] for crowd in given.crowd], columns, base, given.copies, given.rounds, given.sweeps, given.seed, pool, tuple(given.apart), middle, given.minutes)
+        runs = learn(products, [[at[name] for name in crowd] for crowd in given.crowd], columns, base, given.seeds, given.rounds, given.sweeps, pool, tuple(given.apart), middle, given.minutes)
     given.out.mkdir(parents=True, exist_ok=True)
     for run in runs:
         own = [names[trait] for trait in run.traits]
-        print("LEARNED", own[0], "of", len(own), run.start, run.copy, "common part, chance and variance and whether it matters:",
+        print("LEARNED", own[0], "of", len(own), run.start, run.seed, "common part, chance and variance and whether it matters:",
               {name: [round(float(value), 2) for value in three] for name, *three in zip(design.names, *run.late("common").reshape(2, -1), run.late("matters"))}, flush=True)
-        np.savez(given.out / f"{own[0]}.{run.start}.{run.copy}.rounds.npz", traits=own, names=design.names, commit=commit(), **{name: np.stack([one[name] for one in run.rounds]) for name in run.rounds[0]})
+        np.savez(given.out / f"{own[0]}.{run.start}.{run.seed}.rounds.npz", traits=own, names=design.names, commit=commit(), **{name: np.stack([one[name] for one in run.rounds]) for name in run.rounds[0]})
         # What ``Update.found`` hands out too: the mean of the laws that the second half of the rounds ran with.
         for name, numbers in zip(own, np.mean([one["numbers"] for one in run.rounds[given.rounds // 2 :]], axis=0), strict=True):
-            written(given.out / f"{name}.{run.start}.{run.copy}.npz", numbers, columns, base, products[0], learned_from=np.array(design.names), label=f"a crowd of {len(own)}, start {run.start}, copy {run.copy}")
+            written(given.out / f"{name}.{run.start}.{run.seed}.npz", numbers, columns, base, products[0], learned_from=np.array(design.names), label=f"crowd {run.seed}" + (" from many" if run.start == "many" else ""))
     print(f"DONE [{time.perf_counter() - began:.0f} s]", flush=True)
 
 
