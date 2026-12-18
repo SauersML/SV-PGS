@@ -15,8 +15,8 @@ newest finished piece that was whole on the mirror was made. ``results.tsv`` com
 fits of a small study last minutes, so a fit saves every ``--saves`` seconds here instead of ``fit_journal.EVERY``; at full size the
 same loss is that interval, the push and the way back.
 
-With ``--restarts`` a machine is taken away once its fit has saved and its packed genotypes are on the mirror. ``restarts.tsv`` then says how
-long a machine after it takes from its start to the fit's first new answer: so many times with what lies there, and so many without the genotypes
+With ``--restarts`` a machine is taken away once a save of its fit and its packed genotypes are on the mirror; until they are,
+its fit is made to wait. ``restarts.tsv`` then says how long a machine after it takes from its start to the fit's first new answer: so many times with what lies there, and so many without the genotypes
 and the digests of the store's codes, as it was before those were kept. ``saved.tsv`` has what lay on the mirror for the fit at each of these ends. One more machine
 then goes on to the end of the study, and ``results.tsv`` compares it with one that nobody disturbs."""
 
@@ -204,6 +204,24 @@ class Machine:
         """Whether a restart unit whose name ends so, in the form of ``fnmatch``, is whole on the mirror."""
         return any(fnmatch(name, f"{RESTART_DIRECTORY}/*/{what}/{RECORD}") for name in self.mirror.objects(f"{RESTART_DIRECTORY}/"))
 
+    def _can_go_on(self) -> str | None:
+        """The number of a model whose fit has saved and has its genotypes packed, both on the disk."""
+        for course in (self.disk / RESTART_DIRECTORY).glob(f"*/{UNDER_WAY}/*/course*/{RECORD}"):
+            journal = course.parent.parent
+            if (journal.parent.parent / f"model{journal.name}" / "genotypes" / RECORD).is_file():
+                return journal.name
+        return None
+
+    def stands(self) -> str | None:
+        """The same number, and the driver stands still from then on: a small study's fit would end before both are on the mirror."""
+        with contextlib.suppress(FileNotFoundError):  # the fit clears up while it is looked at
+            if self._can_go_on() is None:
+                return None
+        os.killpg(self.driver.pid, signal.SIGSTOP)
+        if (model := self._can_go_on()) is None:
+            os.killpg(self.driver.pid, signal.SIGCONT)
+        return model
+
     def sent_models(self) -> bool:
         """Whether every model that the fit has saved is whole on the mirror."""
         own = {path.relative_to(self.disk).as_posix() for path in (self.disk / "fit" / "models").glob(f"*/*/{RECORD}")}
@@ -388,9 +406,11 @@ def restarts(study: Path, count: int, saves: float, environment: dict[str, str],
     """Writes restarts.tsv, saved.tsv and results.tsv."""
     url, rows, weighed, now = "gs://rehearsal/again/run", [], [], End("fit", "at any moment", 0.0)
     first = Machine(study, "first", url, saves, environment)
-    while not (first.sent("model*/genotypes") and first.sent("*course*")):
+    while (model := first.stands()) is None:
         if first.driver.poll() is not None:
             raise SystemExit(f"the fit ended before it could be stopped: {(study / 'first.log').read_text()[-3000:]}")
+        time.sleep(0.2)
+    while not (first.sent(f"model{model}/genotypes") and first.sent(f"{UNDER_WAY}/{model}/course*")):
         time.sleep(1.0)
     ended = first.lost(now)
     weighed.append({"machine": first.name, "lost_s": ended["lost_s"], **saved(url)})
