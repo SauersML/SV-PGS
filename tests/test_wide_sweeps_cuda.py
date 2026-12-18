@@ -73,8 +73,8 @@ def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_pat
             np.testing.assert_allclose(found, squares, rtol=1e-4)
             assert np.linalg.norm(regressions - across) <= 1e-2 * np.linalg.norm(across)
             rows = weights[:, trait] > 0.0
-            plain, image, _mean = host.source.together(full_data_fit._variance_sums, (variances, across, np.zeros(count)))
-            moment = np.eye(basis.shape[1]) + (across.T * variances) @ across
+            request = variances, weights[:, [trait]] * host.covariates[:, : 1 + trait], given[trait][3], np.zeros(count)
+            plain, image, moment, _fitted = host.source.together(full_data_fit._variance_sums, request)
             exact = plain + np.sum((basis @ moment - 2.0 * image) * basis, axis=1)
             np.testing.assert_allclose(spreads[trait][rows], exact[rows], rtol=1e-3)
             assert not spreads[trait][~rows].any()
