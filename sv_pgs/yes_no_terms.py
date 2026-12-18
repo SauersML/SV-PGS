@@ -13,8 +13,8 @@ that aren't linked, for perfect copies, and wherever K is a parabola. Here
 
 the likelihood of groups of n people each with one chance q, who all have the genotype c. For an allele that few people have, the groups are fitted to K summed over these carriers, wherever the likelihood counts
 (``carriers``): a carrier or two with a high chance tell far more there than any mean over all of them. For a common allele the covariates, the constant among them, follow the effect, and everybody would have to be
-asked. There the third and the fourth derivative at 0 tell most: the groups begin as a Gauss rule of the chances, which has the numbers of people and the first five powers of the chances, and c and a common shift of
-the chances give K's own derivatives (``_curve_of``).
+asked. There the third and the fourth derivative at 0 tell most. Two groups have them, and how far the people's chances spread, each with the allele's frequency among people like them: an allele that is common in one
+ancestry and rare in the others has the longer tail to the one side among the first and to the other among the rest (``_curve_of``).
 
 The curve changes its shape within 1 / |c|, one log odd per allele for called genotypes. Where hardly a case is expected among a record's carriers that is far less than its standard error 1 / omega^1/2, and
 where many more cases than expected are found the likelihood is narrower at its peak than at eta0. The unit of all distances is the smallest of the three (``in_units``). Across a node of the law that is narrow in that unit the likelihood is the parabola at u = B, whose
@@ -71,15 +71,16 @@ _FEW = 10_000
 _DRAWN = 16
 """In so many even steps the chances of a common allele's groups are drawn together, down to one: a step moves a curve by a sixteenth of what the spread does."""
 
-_SUMS = 2 * GROUPS + 6
-"""What is summed over the people for a common allele: y^2 times each power of p that a Gauss rule takes, the third and the fourth derivative, and w x^2, w x^3, x p and x (1 - p), x counted from no allele."""
+_SUMS = 9
+"""What is summed over the people for a common allele, y its genotype beside the covariates: w y^2 times 1, q, q^2 and q^3 (``_curve_of``), w 2 f (1 - f), the third and the fourth derivative, and x p and x (1 - p), x
+counted from no allele."""
 
 _PEOPLE, _TOGETHER = 1024, 64
 """The people whose genotypes beside the covariates are held at once, in a core's first cache, and the records whose codes are."""
 
 
 POWERS = 5
-"""The powers of a chance p that a record's curve is made of: its fourth derivative takes four, and a rule of three chances that stand for all of its carriers' takes 5."""
+"""The powers of a chance p that a record's curve is made of: its fourth derivative takes four, and p (1 - p) p^3 takes 5."""
 
 
 class Reference(NamedTuple):
@@ -177,54 +178,31 @@ class Terms(NamedTuple):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _groups(powers, chance, size):
-    """The nodes and the weights of the Gauss rule for people's chances, of whom ``powers`` has the weighed number and the sums of the powers of their chances up to the fifth."""
-    chance[:], size[:] = 0.0, 0.0
-    people, mean = powers[0], powers[1] / powers[0]
-    chance[0], size[0] = mean, people
-    # The means of the chances' second to fifth powers, in units of their mean.
-    second, third, fourth, fifth = powers[2] / people / mean**2, powers[3] / people / mean**3, powers[4] / people / mean**4, powers[5] / people / mean**5
-    # About the mean, by the binomial coefficients.
-    two, three, four = second - 1.0, third - 3.0 * second + 2.0, fourth - 4.0 * third + 6.0 * second - 3.0
-    five = fifth - 5.0 * fourth + 10.0 * third - 10.0 * second + 4.0
-    if two <= _ROUNDED * second:
-        return
-    steps, lean = np.zeros((GROUPS, GROUPS)), three / two
-    steps[0, 1] = steps[1, 0] = np.sqrt(two)
-    steps[1, 1] = lean
-    left = four - lean * three - two * two
-    if left > _ROUNDED * fourth:
-        steps[1, 2] = steps[2, 1] = np.sqrt(left / two)
-        steps[2, 2] = (five - 2.0 * lean * four + (lean * lean - 2.0 * two) * three + 2.0 * lean * two * two) / left
-    places, axes = np.linalg.eigh(steps)
-    for group in range(GROUPS):
-        chance[group], size[group] = min(max(mean * (1.0 + places[group]), 0.0), 1.0), people * axes[0, group] ** 2
-
-
-@compiled(nogil=True, error_model="numpy")
 def _curve_of(pull, lean, peak, usual, falls, rises, powers, own):
-    """``own`` (``Terms``) of a record with this ``pull``. ``lean`` and ``peak``: the third and the fourth derivative of its K at 0. ``powers``: the sums of y^2 p^k, k from 0 to 5, y the genotype beside the covariates.
-    ``usual``: the mean genotype of its carriers. ``falls`` and ``rises``: K's steepest slopes where the carriers' chances fall and where they rise (``carriers``). All in standard errors.
+    """``own`` (``Terms``) of a common allele with this ``pull``. ``lean`` and ``peak``: the third and the fourth derivative of its K at 0. ``falls`` and ``rises``: K's steepest slopes where the carriers' chances fall and
+    where they rise (``carriers``). All in standard errors.
+
+    Let f be the allele's frequency among people with the same covariates, half of the genotype that these explain. A person with the chance p adds 2 f (1 - f) p (1 - p) to K's curvature and that times (1 - 2 p) (1 - 2 f)
+    to its third derivative, as a group with the chance q = p + f - 2 p f does: the people's chance for a rare allele, and for rare cases, whom the constant follows, the frequency. ``powers``: what the people add to the
+    curvature, and that times q, q^2 and q^3. Two groups have the same sums. ``usual``: the c of two alleles drawn with the chance f each, less where they are imputed.
 
     With shares v of the curvature a group's level is t = 1 - 2 q, and the derivatives are c M and c^2 (3 (M^2 + V) - 1) / 2 for the levels' mean M and variance V. So c^2 (1 - 3 V) is 3 ``lean``^2 - 2 ``peak``,
-    which says nothing of c where V is a third. There c is the carriers' genotype, which it is anyway for a rare allele; with one group it is what the derivatives say.
+    which says nothing of c where V is a third. There c is ``usual``; with one group it is what the derivatives say.
 
-    The groups end with the slopes v / (c q) and v / (c (1 - q)), which add up to no more than ``rises`` and ``falls``, however far other effects move the record. Where they would, the people's chances differ more than
-    the groups of K do: with rare cases and a constant that follows, K is that of as many alleles as the cases have, each with the allele's frequency for a chance, whatever the people's own chances. So the levels are
-    drawn together, the third derivative kept, until the ends hold. With one level left they do from a c of M c + 2 / ``rises`` and 2 / ``falls`` - M c on."""
-    chance, size, shares, levels = np.empty(GROUPS), np.empty(GROUPS), np.zeros(GROUPS), np.zeros(GROUPS)
-    _groups(powers, chance, size)
-    whole = 0.0
-    for group in range(GROUPS):
-        shares[group], levels[group] = size[group] * chance[group] * (1.0 - chance[group]), 1.0 - 2.0 * chance[group]
-        whole += shares[group]
-    middle = spread = 0.0
-    for group in range(GROUPS):
-        shares[group] /= whole
-        middle += shares[group] * levels[group]
-    for group in range(GROUPS):
-        levels[group] -= middle
-        spread += shares[group] * levels[group] ** 2
+    The groups end with the slopes v / (c q) and v / (c (1 - q)), which add up to no more than ``rises`` and ``falls``, however far other effects move the record. Where they would, the levels are drawn together, the third
+    derivative kept, until the ends hold. With one level left they do from a c of M c + 2 / ``rises`` and 2 / ``falls`` - M c on."""
+    mean, second, third = powers[1] / powers[0], powers[2] / powers[0], powers[3] / powers[0]
+    width, near, far, side = second - mean * mean, 0.0, 0.0, 1.0
+    if width > _ROUNDED * second:
+        # One group lies far on the side of the longer tail, the other near on the other side: near times far is the variance, and far less near the third moment over it.
+        skew = (third - 3.0 * mean * second + 2.0 * mean**3) / width
+        far = 0.5 * (abs(skew) + np.sqrt(skew * skew + 4.0 * width))
+        near, side = width / far, 1.0 if skew >= 0.0 else -1.0
+    # The levels less their mean.
+    shares, levels = np.array([1.0, 0.0]), 2.0 * side * np.array([near, -far])
+    if far > 0.0:
+        shares[0], shares[1] = far / (near + far), near / (near + far)
+    chance, spread = np.empty(2), 4.0 * near * far
     towards, bend = lean if usual > 0.0 else -lean, 0.0
     for step in range(_DRAWN, -1, -1):
         wide = step / _DRAWN
@@ -234,24 +212,25 @@ def _curve_of(pull, lean, peak, usual, falls, rises, powers, own):
         if step == 0:
             bend = max(bend, towards + 2.0 / rises, 2.0 / falls - towards)
         above = below = 0.0
-        for group in range(GROUPS):
+        for group in range(2):
             chance[group] = 0.5 * (1.0 - wide * levels[group] - towards / bend)
             if shares[group] > 0.0:
                 inside = 0.0 < chance[group] < 1.0
                 above, below = above + (shares[group] / (bend * chance[group]) if inside else np.inf), below + (shares[group] / (bend * (1.0 - chance[group])) if inside else np.inf)
         if above <= rises and below <= falls:
             break
+    own[2:] = 0.0
     end = 0.0
-    for group in range(GROUPS):
-        chance[group] = min(max(chance[group], RAREST), 1.0 - RAREST)
+    for group in range(2):
+        held = min(max(chance[group], RAREST), 1.0 - RAREST)
         # The people of a group for a c of 1, and the slope that all of them have far out on the side of the pull.
-        size[group] = shares[group] / (chance[group] * (1.0 - chance[group]))
-        end += size[group] * (1.0 - chance[group] if (pull > 0.0) == (usual > 0.0) else chance[group])
+        own[2 + group], own[2 + GROUPS + group] = held, shares[group] / (held * (1.0 - held))
+        end += own[2 + GROUPS + group] * (1.0 - held if (pull > 0.0) == (usual > 0.0) else held)
     if abs(pull) * bend > end:
         bend = end / abs(pull)
     own[0], own[1] = pull, bend if usual > 0.0 else -bend
-    for group in range(GROUPS):
-        own[2 + group], own[2 + GROUPS + group] = chance[group], size[group] / (bend * bend)
+    for group in range(2):
+        own[2 + GROUPS + group] /= bend * bend
 
 
 class Asked(NamedTuple):
@@ -309,7 +288,7 @@ def _curves(codes, means, scales, square, pull, slopes, powers, design, spread, 
         rest, leaning, sums, along = np.empty(_PEOPLE, np.float32), np.empty(_PEOPLE, np.float32), np.zeros(_SUMS), np.zeros(wide)
         # The carriers are those of the rarer allele.
         without = np.float32(-CODES_PER_DOSAGE if means[record] <= 0.0 else CODES_PER_DOSAGE)
-        scale, start = np.float32(1.0 / scales[record]), np.float32(np.float64(without) - means[record])
+        scale, middle, half = np.float32(1.0 / scales[record]), np.float32(means[record]), np.float32(-scales[record] / (2.0 * np.float64(without)))
         carriers = 0
         for i in range(people):
             carriers += codes[record, i] != np.int8(without)
@@ -319,16 +298,13 @@ def _curves(codes, means, scales, square, pull, slopes, powers, design, spread, 
         for first in range(0, people, _PEOPLE):
             here = slice(first, min(first + _PEOPLE, people))
             code, p1, p2, p3, p4, p5 = codes[record, here], powers[0, here], powers[1, here], powers[2, here], powers[3, here], powers[4, here]
-            s0 = s1 = s2 = s3 = s4 = s5 = third = fourth = squares = cubes = falls = rises = np.float32(0.0)
+            s0 = s1 = s2 = s3 = pairs = third = fourth = falls = rises = np.float32(0.0)
             for i in range(code.shape[0]):
-                risen = np.float32(code[i]) - without
-                rest[i] = (risen + start) * scale
-                weighed = (p1[i] - p2[i]) * (risen * risen)
-                squares += weighed
-                cubes += weighed * risen
-                expected = abs(risen) * p1[i]
+                risen = abs(np.float32(code[i]) - without)
+                rest[i] = (np.float32(code[i]) - middle) * scale
+                expected = risen * p1[i]
                 falls += expected
-                rises += abs(risen) - expected if p1[i] > 0.0 else np.float32(0.0)
+                rises += risen - expected if p1[i] > 0.0 else np.float32(0.0)
             for column in range(wide):
                 slope, values = np.float32(slopes[record, column]), design[column, here]
                 for i in range(code.shape[0]):
@@ -340,13 +316,15 @@ def _curves(codes, means, scales, square, pull, slopes, powers, design, spread, 
                 leaning[i] = none * (p1[i] - np.float32(3.0) * p2[i] + np.float32(2.0) * p3[i])
                 third += y * leaning[i]
                 fourth += none * none * (p1[i] - np.float32(7.0) * p2[i] + np.float32(12.0) * p3[i] - np.float32(6.0) * p4[i])
-                s0 += none
-                s1 += none * p1[i]
-                s2 += none * p2[i]
-                s3 += none * p3[i]
-                s4 += none * p4[i]
-                s5 += none * p5[i]
-            for number, value in enumerate((s0, s1, s2, s3, s4, s5, third, fourth, squares, cubes, falls, rises)):
+                # f and 1 - 2 f, and the means of w, w p, w p^2 and w p^3: q is f + (1 - 2 f) p.
+                often = smaller(np.float32(1.0), max(np.float32(0.0), ((np.float32(code[i]) - without) * scale - y) * half))
+                less, w0, w1, w2, w3 = np.float32(1.0) - np.float32(2.0) * often, p1[i] - p2[i], p2[i] - p3[i], p3[i] - p4[i], p4[i] - p5[i]
+                s0 += none * w0
+                s1 += none * (often * w0 + less * w1)
+                s2 += none * (often * often * w0 + less * (np.float32(2.0) * often * w1 + less * w2))
+                s3 += none * (often * often * (often * w0 + np.float32(3.0) * less * w1) + less * less * (np.float32(3.0) * often * w2 + less * w3))
+                pairs += np.float32(2.0) * often * (np.float32(1.0) - often) * w0
+            for number, value in enumerate((s0, s1, s2, s3, pairs, third, fourth, falls, rises)):
                 sums[number] += value
             for column in range(wide):
                 found, values = np.float32(0.0), design[column, here]
@@ -358,8 +336,9 @@ def _curves(codes, means, scales, square, pull, slopes, powers, design, spread, 
             follows += along[column] * along[column]
         root = np.sqrt(whole)
         unit = scales[record] * root
-        below, above = steepest(sums[10] / unit, sums[11] / unit, cases / unit, controls / unit)
-        _curve_of(pull[record], sums[6] / (whole * root), (sums[7] - 3.0 * follows) / (whole * whole), sums[9] / sums[8] / unit, below, above, sums[:6], own[:, record])
+        below, above = steepest(sums[7] / unit, sums[8] / unit, cases / unit, controls / unit)
+        usual = np.sqrt(sums[0] / sums[4]) * scales[record] / unit * (1.0 if without < 0.0 else -1.0)
+        _curve_of(pull[record], sums[5] / (whole * root), (sums[6] - 3.0 * follows) / (whole * whole), usual, below, above, sums[:4], own[:, record])
 
 
 def terms_of(codes: Any, asked: Asked) -> Terms:

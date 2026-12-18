@@ -49,14 +49,15 @@ def _least_loss(chance: np.ndarray, covariates: np.ndarray, moved: np.ndarray, p
 
 @pytest.mark.parametrize("cases", [0.2, 0.01])
 def test_a_records_own_curve_is_the_sum_over_its_people(cases: float) -> None:
-    """Called genotypes of rare and common alleles, and dosages of common ones, for people whose chances differ. As far out as 12 nats."""
+    """Called genotypes of rare and common alleles, dosages of common ones, and an allele that one ancestry nearly always has and the other hardly ever, for people whose chances differ. As far out as 12 nats."""
     rng, people = np.random.default_rng(4), 50_000
     side = np.where(rng.random(people) < 0.3, 1.0, 0.0)
     odds = np.log(cases / (1.0 - cases)) + 0.7 * side + 0.3 * rng.standard_normal(people)
     labels, covariates = (rng.random(people) < 1.0 / (1.0 + np.exp(-odds))).astype(np.float64), np.column_stack([np.ones(people), side])
     alleles = rng.binomial(2, np.array([0.002, 0.02, 0.4])[:, None], (3, people))
     blurred = np.clip(alleles[1:] + 0.15 * rng.standard_normal((2, people)), 0.0, 2.0)
-    codes = np.rint(np.concatenate([alleles, blurred]) * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
+    apart = rng.binomial(2, np.where(side > 0.0, 0.95, 0.01))[None]
+    codes = np.rint(np.concatenate([alleles, blurred, apart]) * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
     reference = about(labels, covariates, 0.3 * side, np.ones(people, dtype=bool))
     assert np.max(np.abs(covariates.T @ reference.pull)) < 1e-4
     terms = terms_of(CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 24).host_codes, Asked.about(reference, covariates))
