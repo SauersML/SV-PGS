@@ -151,7 +151,7 @@ def _run_step(run: Run, step: Step) -> dict[str, Any] | None:
     """``_made``'s summary of ``step``. Whichever way it ends, one line ``timing: step_<name> <seconds> s
     state=<reused|computed|part|failed>`` (``sv_pgs.progress``) says so, its seconds from before its key: a step reused costs
     its key's input digests, and a step made again where a copy of it was meant to be reused shows as computed. So a
-    run's progress log names each step it passed, and benchmarks/round_timeline.py checks that no step went unlogged."""
+    run's progress log names each step it passed."""
     started = time.perf_counter()
     try:
         state, summary = _made(run, step)
