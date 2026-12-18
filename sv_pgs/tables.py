@@ -317,9 +317,11 @@ class People:
             else:
                 others = Counter(value for value in values if words and value and value not in words)
             for word, count in others.most_common(1):
+                here = [value for value, _times in Counter(value for value in values if value).most_common()]
+                more = f" and {len(here) - 5:,} more" if len(here) > 5 else ""  # five show how the column is written
                 raise InputError(
-                    f"{self.path}: the covariate {name} is {word!r} for {count:,} people, and the fit knows only {', '.join(words)}. Write the same groups the same way. Write NA for people of "
-                    "another group: they get a score, but no prediction"
+                    f"{self.path}: the covariate {name} is {', '.join(sorted(here[:5]))}{more} here, and {', '.join(words)} in the table of the fit, which doesn't have {word!r}, the value of {count:,} of {len(values):,} here. "
+                    "Change the values here to those of the fit's table that mean the same. Write NA for people of a group that the fit doesn't have: they get a score, but no prediction"
                 )
         columns = []
         for name in names:
