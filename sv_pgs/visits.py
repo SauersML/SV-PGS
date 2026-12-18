@@ -220,25 +220,26 @@ def _own_masses(laws, traits, own, lot, halves, far, apart, mass, slopes):
             )
 
 
-def _tasks(chains: np.ndarray, row: np.ndarray) -> np.ndarray:
-    """These ``chains`` as the processors take them [tasks, 8], the rest of a task -1: eight of a yes/no trait at once, whose ``row`` is 0 or more, and a measured trait's each by itself. Which go together is the same
-    whatever other traits there are, and so are a chain's draws."""
-    alone = chains[row[chains] < 0]
+def _tasks(chains: np.ndarray, row: np.ndarray, relatives: np.ndarray) -> np.ndarray:
+    """These ``chains`` as the processors take them [tasks, 8 or more], the rest of a task -1: eight of a yes/no trait at once, whose ``row`` is 0 or more, and a measured trait's each with its ``relatives``
+    (``draw``), one after the other. Which go together is the same whatever other traits there are, and so are a chain's draws."""
+    measured = chains[row[chains] < 0]
+    measured = relatives[measured[relatives[measured, 0] == measured]]  # the first of those that are related stands for all
     own = [chains[row[chains] == trait] for trait in np.unique(row[chains]) if trait >= 0]
-    tasks = np.full((alone.size + sum(-(-its.size // LANES) for its in own), LANES), -1, dtype=np.int64)
-    tasks[: alone.size, 0], first = alone, alone.size
+    tasks = np.full((len(measured) + sum(-(-its.size // LANES) for its in own), max(LANES, relatives.shape[1])), -1, dtype=np.int64)
+    tasks[: len(measured), : relatives.shape[1]], first = measured, len(measured)
     for its in own:
-        tasks[first:].reshape(-1)[: its.size] = its
-        first += -(-its.size // LANES)
+        for eight in range(0, its.size, LANES):
+            tasks[first, : its[eight : eight + LANES].size], first = its[eight : eight + LANES], first + 1
     return tasks
 
 
-def shared_by_chains(terms, squares, laws, owner, sizes, products, record, signs, effect) -> Iterator[tuple[np.ndarray, Likelihoods]]:
+def shared_by_chains(terms, squares, laws, owner, sizes, products, record, signs, effect, relatives) -> Iterator[tuple[np.ndarray, Likelihoods]]:
     """All chains in lots, the ``_tasks`` of each lot with the ``Likelihoods`` they need, before any of them moves. ``terms`` {trait: [``OWN_TERMS``, members]} are those of the yes/no traits, by the place of a trait's law in
     ``laws``. A member has the more points the further a chain stands from where its likelihood has the peak. So a lot has as many of the traits as there is memory for, at least one, whose points are its own: which
     ones move together changes no draw. A lot's arrays have to be let go before the next is asked for."""
     if not terms:
-        yield _tasks(np.arange(owner.size), np.full(owner.size, -1)), all_measured(laws.counts.shape[0], record.shape[0])
+        yield _tasks(np.arange(owner.size), np.full(owner.size, -1), relatives), all_measured(laws.counts.shape[0], record.shape[0])
         return
     traits, rows, members = np.array(sorted(terms), dtype=np.int64), np.full(laws.counts.shape[0], -1, dtype=np.int64), record.shape[0]
     rows[traits] = np.arange(traits.size)
@@ -275,7 +276,7 @@ def shared_by_chains(terms, squares, laws, owner, sizes, products, record, signs
         with nullcontext() if broker is None else broker.reserve(HOST, int(needed[count - 1]), reason):
             filled = own._replace(starts=starts, mass=np.empty(total, dtype=np.float32), slopes=np.zeros((numbers, total), dtype=np.float32))
             launch(_own_masses, laws, traits, filled, lot, halves, line, apart, filled.mass, filled.slopes)
-            yield _tasks(np.flatnonzero((row >= first) & (row < first + count) | (row < 0) & (first == 0)), row), filled
+            yield _tasks(np.flatnonzero((row >= first) & (row < first + count) | (row < 0) & (first == 0)), row, relatives), filled
             del filled
         first += count
 
@@ -992,11 +993,45 @@ def _own_passes(chains, products, record, signs, table, load, lanes, linked, par
                 found[k, 2, j] *= unit * unit
 
 
+@compiled(nogil=True, error_model="numpy")
+def _hand_on(table, load, lanes, squares, left, record, signs, steps, passed, later, products):
+    """What a chain's ``steps`` [members] at a piece take off the ``products`` of those drawn ``later``, whose residuals they move ``passed`` times as far as its own: the table's rows times the steps, less what the
+    covariates explain. The products are by record, so each has its change once, however many members are copies of it."""
+    moved, way, change = np.zeros(record.shape[0], dtype=np.float32), np.zeros(lanes, dtype=np.float32), np.zeros(products.shape[0])
+    for i in range(record.shape[0]):
+        size = np.float32(signs[i] * np.sqrt(squares[i] / left[i]) * steps[i])
+        if size != np.float32(0.0):
+            _add_row(size * np.float32(_UNIT), table[i], moved)
+            _towards(way, load, i, size)
+    for j in range(record.shape[0]):
+        change[record[j]] = np.sqrt(squares[j] / left[j]) * np.float64(moved[j] - _inner(load, j * load.shape[1], way, 0, way.shape[0]))
+    for place in range(later.shape[0]):
+        if later[place] >= 0 and passed[place] != 0.0:
+            for r in range(change.shape[0]):
+                products[r, later[place]] -= passed[place] * change[r]
+
+
+@compiled(nogil=True)
+def _mixed(chains, passed, steps):
+    """The ``steps`` [chains, members] of related ``chains`` become what the residual of each takes: every one's, as often as it is ``passed`` on to it [chains, places]."""
+    own = np.zeros((chains.shape[0], steps.shape[1]))
+    for source in chains:
+        for place in range(chains.shape[0]):
+            if passed[source, place] != 0.0:
+                for j in range(steps.shape[1]):
+                    own[place, j] += passed[source, place] * steps[source, j]
+    for place in range(chains.shape[0]):
+        steps[chains[place]] = own[place]
+
+
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def draw(tasks, products, record, signs, tables, among, loads, lanes, left, linked, ends, partners, laws, own, owner, covered, sizes, squares, noise, before, passes, keys, sides, effect, steps, found):
-    """``before`` and ``passes`` Gibbs passes of the chains of each of the ``tasks`` [tasks, 8] (``_tasks``) over a piece, trades after each, under the law of the chain's ``owner`` with its ``sizes`` added to all log
-    variances: ``effect`` [chains, members] in place, the ``steps`` from what stands there, and in ``found`` [chains, ``SUMS`` and then the law's numbers, members]
-    the sums of the ``passes``. ``loads`` with their ``lanes``, what is ``left`` (``_loads``) and who may trade (``links``) are by set of people's weights and covariates, and ``covered`` [traits] says
+def draw(
+    tasks, products, record, signs, tables, among, loads, lanes, left, linked, ends, partners, laws, own, owner, covered, sizes, squares, noise, before, passes, keys, sides, passed, effect, steps, found,
+):
+    """``before`` and ``passes`` Gibbs passes of the chains of each of the ``tasks`` [tasks, 8 or more] (``_tasks``) over a piece, trades after each, under the law of the chain's ``owner`` with its ``sizes`` added to
+    all log variances: ``effect`` [chains, members] in place, the ``steps`` from what stands there, and in ``found`` [chains, ``SUMS`` and then the law's numbers, members]
+    the sums of the ``passes``. The measured chains of one task are related: a step of one moves the residual of the task's chain in each place ``passed`` [chains, places] times as far as its own. So they are drawn one
+    after the other, each with ``products`` that know the steps before it, and their ``steps`` are what their residuals take. ``loads`` with their ``lanes``, what is ``left`` (``_loads``) and who may trade (``links``) are by set of people's weights and covariates, and ``covered`` [traits] says
     which is a trait's. ``among`` [sets]: which of the ``tables`` [sets of weights, members, members] is that of its weights. ``own``: the likelihoods of the yes/no traits' records.
     Each chain takes the random numbers of its key, a measured trait's the normal ones times its side, 1 or -1 (``keys``, ``sides``)."""
     blocks = -(-record.shape[0] // BLOCK)
@@ -1012,20 +1047,29 @@ def draw(tasks, products, record, signs, tables, among, loads, lanes, left, link
         t = owner[k]
         table, count = tables[among[covered[t]]], laws.counts[t]
         load = loads[covered[t]]
+        together = 1
+        while together < tasks.shape[1] and tasks[one, together] >= 0:
+            together += 1
         able, mates = linked[ends[covered[t]] : ends[covered[t] + 1]], partners[covered[t]]
         if own.which[t] >= 0:
             _own_passes(
-                tasks[one], products, record, signs, table, load, lanes[covered[t]], able, mates, squares[k], own, own.which[t], sizes, laws.rates[t, :, :count], laws.stretches[t, :, :count], before, passes, signs * np.sqrt(squares[k] / left[covered[t]]),
+                tasks[one, :LANES], products, record, signs, table, load, lanes[covered[t]], able, mates, squares[k], own, own.which[t], sizes, laws.rates[t, :, :count], laws.stretches[t, :, :count], before, passes, signs * np.sqrt(squares[k] / left[covered[t]]),
                 keys, effect, steps, found,
             )
         else:
-            mine = effect[k]
-            _passes(
-                table, close[covered[t]], load, lanes[covered[t]], able, choices[covered[t]], mates, laws, t, sizes[k], squares[k], noise[k], left[covered[t]], record, signs, products, k, before, passes, keys[k], sides[k],
-                mine, found[k],
-            )
-            for j in range(mine.size):
-                steps[k, j] = np.float64(mine[j]) - steps[k, j]
+            for place in range(together):
+                k = tasks[one, place]
+                mine = effect[k]
+                _passes(
+                    table, close[covered[t]], load, lanes[covered[t]], able, choices[covered[t]], mates, laws, owner[k], sizes[k], squares[k], noise[k], left[covered[t]], record, signs, products, k, before, passes, keys[k],
+                    sides[k], mine, found[k],
+                )
+                for j in range(mine.size):
+                    steps[k, j] = np.float64(mine[j]) - steps[k, j]
+                if place + 1 < together:
+                    _hand_on(table, load, lanes[covered[t]], squares[k], left[covered[t]], record, signs, steps[k], passed[k, place + 1 :], tasks[one, place + 1 : together], products)
+            if together > 1:
+                _mixed(tasks[one, :together], passed, steps)
 
 
 @compiled(parallel=True, nogil=True)

@@ -185,7 +185,7 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
     law = Law(np.log(weights)[None], np.log(variances)[None], np.zeros(members))
     laws = Laws(*laid([law], 0), np.zeros((1, members), dtype=np.int64), np.zeros((1, members)), np.ones((1, members)))
     products, squares = np.repeat((cases * root)[:, None], sizes.size, axis=1).astype(np.float32), np.tile(square, (sizes.size, 1))
-    (tasks, own), = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32))
+    (tasks, own), = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32), np.arange(sizes.size)[:, None])
     assert tasks.tolist() == [list(range(LANES))]
     effect = np.linspace(-1.0, 1.0, 2_000_001) * 16.0
     for j in range(members):
@@ -260,7 +260,7 @@ def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest
     def lots(effect: np.ndarray, room: int) -> tuple[list, int]:
         broker = MemoryBroker({HOST: room})
         monkeypatch.setattr(visits, "current_broker", lambda: broker)
-        return list(shared_by_chains({0: terms, 2: terms}, squares, laws, owner, np.zeros(owner.size), products, np.arange(members), np.ones(members), effect)), broker.peaks[HOST]
+        return list(shared_by_chains({0: terms, 2: terms}, squares, laws, owner, np.zeros(owner.size), products, np.arange(members), np.ones(members), effect, np.arange(owner.size)[:, None])), broker.peaks[HOST]
 
     ((_chains, close),), _peak = lots(near, 1 << 40)
     ((chains, own),), peak = lots(far, 1 << 40)
