@@ -163,8 +163,8 @@ known relations both versions give the exact result. I took the reason to be tha
 change place in one step. Bar and guess stay.
 
 **That wasn't the main reason.** Attempt 2 brought the small test from .222 to .225 only. On twenty such data sets, for the two most frequent traits, private effects reach the ceiling when the relations are given (.263, ceiling .263, own fit .199), and with
-learned relations there is no difference between the versions (-.0015, standard error .0017), with seven times the sweeps neither. So little data doesn't show the relations: .65 and .08 are found where 1 is true. With the
-thirty parts of `share_50` together they are found: 91 relations with a middle of .98, where 90 with the value 1 are true.
+learned relations there is no difference between the versions (-.0015, standard error .0017), with seven times the sweeps neither. The relations come out too small there, .65 and .08 where 1 is true. Whether so little data doesn't show them, or the chains stick at small ones, isn't known: they haven't been started at the
+true relations yet. With the thirty parts of `share_50` together they are found: 91 relations with a middle of .98, where 90 with the value 1 are true.
 
 If 1 is missed, my explanation is wrong or incomplete, and private effects don't stay in just because they do no harm.
 
