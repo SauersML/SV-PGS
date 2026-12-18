@@ -212,18 +212,19 @@ def alone(study: drivers.Study, trait: int) -> drivers.Study:
     return dataclasses.replace(study, traits=study.traits[:, [trait]], genetic=study.genetic[:, [trait]], risk=None if study.risk is None else study.risk[:, [trait]], effects=study.effects[[trait]])
 
 
-def engine(path: Path, limit: int) -> None:
-    """The package's fits of the study in the file ``path``, one for each trait, by the package in the working directory, printed as one JSON line."""
+def engine(path: Path, limit: int, law: str = "learned") -> None:
+    """The package's fits of the study in the file ``path``, one for each trait, by the package in the working directory, printed as one JSON line.
+    ``law``: ``drivers.package``'s."""
     import sv_pgs
 
     if Path(sv_pgs.__file__).resolve().parents[1] != Path.cwd().resolve():
         raise SystemExit("this isn't the package of the working directory")
     with open(path, "rb") as handle:
         study = pickle.load(handle)
-    print(json.dumps([fitted(alone(study, trait), path.with_name(f"kept{trait}.npz"), limit) for trait in range(study.traits.shape[1])]))
+    print(json.dumps([fitted(alone(study, trait), path.with_name(f"kept{trait}.npz"), limit, law) for trait in range(study.traits.shape[1])]))
 
 
-def fitted(study: drivers.Study, keep: Path, limit: int) -> dict[str, object]:
+def fitted(study: drivers.Study, keep: Path, limit: int, law: str = "learned") -> dict[str, object]:
     """One trait's fit. One that the package calls failed has no genetic effects: its r2 is 0, and ``refusals`` says why. One that is stopped
     at the limit or crashes has no score: ``why`` says so, and ``log`` how many rounds and sweeps it had made. Both keep the ``last`` lines of their log."""
     from sv_pgs.data import InputError
@@ -231,7 +232,7 @@ def fitted(study: drivers.Study, keep: Path, limit: int) -> dict[str, object]:
     started = time.perf_counter()
     try:
         with drivers.at_most(limit):
-            found, = drivers.package(study, False, keep)
+            found, = drivers.package(study, False, keep, law)
     except (Exception, drivers.Stopped) as error:
         log = gzip.decompress(keep.with_suffix(".log.gz").read_bytes()).decode()
         found = {"r2": 0.0, "slope": math.nan, "seconds": time.perf_counter() - started, "log": profile_log.row(log), "last": log.splitlines()[-30:]}
@@ -244,9 +245,12 @@ def fitted(study: drivers.Study, keep: Path, limit: int) -> dict[str, object]:
     return found
 
 
-def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit: int, ladder: bool, others: Mapping[str, list] | None = None) -> dict[str, object]:
-    """One study's line: its setting, every method's scores and every engine's fits. ``others`` are the other methods' scores where they are known already,
+def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit: int, ladder: bool, others: Mapping[str, list] | None = None, laws: Mapping[str, str] | None = None) -> dict[str, object]:
+    """One study's line: its setting, every method's scores and every engine's fits. ``laws``: which of ``drivers.LAWS`` an engine fits under, where it isn't the learned one. ``others`` are the other methods' scores where they are known already,
     with the genetic variances of the study that they belong to."""
+    laws = laws or {}
+    if not {"true", "flat"}.isdisjoint(laws.values()) and any(knobs[name] for name in ("cases", "equal", "huge", "apart")):
+        raise SystemExit("a fit takes the law of a measured trait only, and only where one normal law drew the effects")
     study = simulate(knobs, seed)
     if others and not np.allclose(study.genetic.var(axis=0), others["genetic_variance"], rtol=1e-4):
         raise SystemExit(f"study {seed} is not the one whose scores are stored; msprime 1.3.4 and numpy 1.26.4 made that one")
@@ -259,7 +263,7 @@ def one(knobs: Knobs, seed: int, engines: Mapping[str, str], threads: int, limit
             pickle.dump(study, handle)
         del study
         for name, checkout in engines.items():
-            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "engine", str(path), "--limit", str(limit)], cwd=checkout, capture_output=True, text=True)
+            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "engine", str(path), "--limit", str(limit), "--law", laws.get(name, "learned")], cwd=checkout, capture_output=True, text=True)
             lines = ended.stdout.splitlines()
             row["engines"][name] = json.loads(lines[-1]) if ended.returncode == 0 and lines else [{"r2": 0.0, "slope": math.nan, "why": f"status {ended.returncode}: {' '.join(ended.stderr.splitlines()[-1:])[:300]}"}] * int(knobs["traits"])
     return row
@@ -399,8 +403,8 @@ def read(path: Path) -> list[dict]:
 class Runner:
     """Studies side by side, each in a process and on processors of its own, their lines added to one file."""
 
-    def __init__(self, out: Path, engines: Mapping[str, str], workers: int, threads: int, limit: int, ladder: bool = False) -> None:
-        self.out, self.engines, self.workers, self.threads, self.limit, self.ladder = out, engines, workers, threads, limit, ladder
+    def __init__(self, out: Path, engines: Mapping[str, str], workers: int, threads: int, limit: int, ladder: bool = False, laws: Mapping[str, str] | None = None) -> None:
+        self.out, self.engines, self.workers, self.threads, self.limit, self.ladder, self.laws = out, engines, workers, threads, limit, ladder, laws or {}
         processors, self.free = sorted(os.sched_getaffinity(0)), Queue()
         for worker in range(workers):
             self.free.put(processors[worker * threads : (worker + 1) * threads])
@@ -410,7 +414,7 @@ class Runner:
     def __call__(self, knobs: Knobs, seed: int, more: Mapping[str, object], keep: bool = True, others: Mapping[str, list] | None = None) -> None:
         mine = self.free.get()
         try:
-            task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "limit": self.limit, "ladder": self.ladder, "others": others})
+            task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "limit": self.limit, "ladder": self.ladder, "others": others, "laws": dict(self.laws)})
             command = [sys.executable, "-m", "benchmarks.hunt", "one", task]
             ended = subprocess.run(command, capture_output=True, text=True, env=self.environment, preexec_fn=lambda: os.sched_setaffinity(0, mine))
         finally:
@@ -556,11 +560,12 @@ def main() -> None:
     commands.add_parser("one").add_argument("task", type=json.loads)
     commands.add_parser("engine").add_argument("study", type=Path)
     commands.choices["engine"].add_argument("--limit", type=int, default=LIMIT)
+    commands.choices["engine"].add_argument("--law", choices=drivers.LAWS, default="learned")
     arguments = parser.parse_args()
     if arguments.command == "one":
         print(json.dumps(one(**arguments.task)))
     elif arguments.command == "engine":
-        engine(arguments.study, arguments.limit)
+        engine(arguments.study, arguments.limit, arguments.law)
     elif arguments.command == "fits":
         studies = sorted((study for path in arguments.lines for study in read(path)), key=lambda study: (study["setting"], study["seed"]))
         (arguments.folder / "fits.tsv").write_text(table_text(FITS, (row for study in studies for row in rows_of(study))), encoding="utf-8")
