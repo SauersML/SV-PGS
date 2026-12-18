@@ -76,13 +76,13 @@ And of three more frequent kinds, 20 / 6.2 / 1.9 % cases:
 3. *Of what is possible:* **passed in `share_90`** (63 to 65 %), **missed in `share_50`** (43 to 49 %, where half was asked for).
 4. *Honest scores:* passed in all families of ten (.92 to 1.06). **Missed in `all_50`:** 1.16 at .18 % cases and 1.24 at .1 %. These scores are too small, not too large.
 
-`pooled` was never run. [`data_first`](../reported_relations#the-data-first), which also adds up the data before anything is shrunk, took its place.
+`pooled` was never run.
 
 ### Repair
 
 Why were the scores too small where all hundred are related? Each relative's weight was shrunk to 0 by itself. A hundred relatives that all say the same are then all taken for weak, and their sum comes out too
 small. Now the weights are shrunk to a middle that is learned from all traits. A second mistake showed in a test with people: a relatives' part that was shrunk to almost nothing still took away from the
-trait's own score. Its overlap is now scaled down with it. The first was found on the thirty parts here, so they are no test of it; [`reported_relations`](../reported_relations) is one.
+trait's own score. Its overlap is now scaled down with it. The first was found on the thirty parts here, so they are no test of it.
 
 r2 at .58 / .32 / .18 / .1 % cases, and the slope at .1 %, as the mean of the parts' own slopes and over the whole score:
 

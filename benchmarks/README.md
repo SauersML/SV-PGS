@@ -100,7 +100,6 @@ quotes a number, which script, commits, seeds and data it rests on, how long it 
 | Should the package learn what the variants of a gene share? | Not known yet. | [`gene_columns`](results/gene_columns) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
 | Does adding up scores of relatives work with the package's own fits? | Not known yet. | [`related_traits`](results/related_traits) |
-| A hundred diseases related as papers report: what do the rare ones gain? | Not known yet. | [`reported_relations`](results/reported_relations) |
 | What can the traits of one cohort tell each other about a class of variants? | Not known yet. | [`shared_class`](results/shared_class) |
 | Do structural variants make a score of a real trait better? 241 growth traits of wild yeast | Not known yet. | [`yeast_strains`](results/yeast_strains) |
 <!-- /results -->

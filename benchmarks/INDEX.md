@@ -59,7 +59,6 @@ the fits that stored theirs, each on the cores it had.
 | [rehearsal](results/rehearsal) |  |  |  |  | traits made up on public 1000 Genomes haplotypes | the page says 200 to 6,000 seconds | names no script; names no commit |
 | [related_diseases](results/related_diseases) | `prior_study/related_diseases.py` | ce4e83f8 | 2026-12-17 | 0 to 59 | traits made up on public 1000 Genomes haplotypes | the page says 22 minutes |  |
 | [related_traits](results/related_traits) | `related_traits.py` | 5ef85e73, c9738320, 2b6e0da2 | 2026-12-17 |  | made up |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
-| [reported_relations](results/reported_relations) | `prior_study/reported_relations.py` | f95e3299 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
 | [shared_class](results/shared_class) | `prior_study/shared_class.py` | 4d134c08 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes | the page says 1.9 hours | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
 | [shared_effects](results/shared_effects) | `prior_study/chains_together.py`, `prior_study/shared_effects.py` | ce4e83f8 | 2026-12-17 | 0 to 29 | traits made up on public 1000 Genomes haplotypes | the page says 4 to 10 minutes |  |
 | [simulated_ld](results/simulated_ld) | `ld_reach.py` |  |  |  | traits made up on public 1000 Genomes haplotypes | the page says 2 minutes | names no commit |
