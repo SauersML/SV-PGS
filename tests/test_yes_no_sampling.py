@@ -54,7 +54,8 @@ class Disease:
         cells, which = np.unique(np.column_stack([self.design, self.covariates]), axis=0, return_inverse=True)
         people, cases = np.bincount(which.ravel()).astype(np.float64), np.bincount(which.ravel(), weights=self.labels)
         design, covariates, level = cells[:, :2], cells[:, 2:], np.log(cases.sum() / (people - cases).sum())
-        line, weak = np.sinh(np.linspace(-7.0, 7.0, 411)) / 180.0, 1.0 / (people.sum() * LOGISTIC_VARIANCE)
+        turns, weak = np.linspace(-7.0, 7.0, 411), 1.0 / (people.sum() * LOGISTIC_VARIANCE)
+        line, widths = np.sinh(turns) / 180.0, np.cosh(turns) * (turns[1] - turns[0]) / 180.0
         effects = np.stack(np.meshgrid(line, line, indexing="ij"), axis=-1).reshape(-1, 2)
         here, best = effects @ design.T, np.tile([level, 0.0], (len(effects), 1))
         for _step in range(200):
@@ -73,7 +74,7 @@ class Disease:
         prior, sizes, tops, found = size_prior(law_heritability(self.law, self.trait.own)), np.linspace(-10.0, 10.0, 101), [], []
         for size in sizes:
             variances = np.exp(self.law.log_variance + size) / self.trait.left[:, None]
-            law = logsumexp(chances - 0.5 * np.log(2.0 * np.pi * variances) - 0.5 * np.square(line)[:, None, None] / variances, axis=2) + np.log(np.gradient(line))[:, None]
+            law = logsumexp(chances - 0.5 * np.log(2.0 * np.pi * variances) - 0.5 * np.square(line)[:, None, None] / variances, axis=2) + np.log(widths)[:, None]
             assert size > sizes[0] or np.abs(logsumexp(law, axis=0)).max() < 1e-6, "the effects' grid is too coarse for the narrowest part of their law"
             log_weight = height + np.add.outer(law[:, 0], law[:, 1]).ravel()
             top = logsumexp(log_weight)
