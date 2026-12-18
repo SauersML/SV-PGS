@@ -53,20 +53,30 @@ _APART = 0.01
 """A record of which those already chosen leave no more than this says nothing of its own; its ratio would be made of rounding and chance."""
 
 
+@compiled(nogil=True, error_model="numpy")
+def _by_chance(correlation, reach, people):
+    """The logarithm of 1 over the largest chance that two records which have nothing to do with each other correlate so among so many ``people``, by Bennett's inequality. ``reach``: the product of how many standard deviations one copy
+    makes in either. Of two common records it is people * correlation^2 / 2, as for normal deviates. Two rare ones have it from a carrier or two that they share by accident, and that takes much more to be no accident."""
+    far = correlation * reach
+    return people / (reach * reach) * ((1.0 + far) * np.log(1.0 + far) - far)
+
+
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _choose(table, told, may, least, beside, own, among):
-    """For each of the members ``told`` of a ``table`` of correlations the members that ``may`` tell it, best first: each is the one that tells most of what those before it leave of the variant, as long as
-    that is more than the share ``least``. Into ``beside`` their places, -1 behind the last, into ``own`` their correlations with it and into ``among`` those with one another, row after row below the diagonal."""
-    count, most = table.shape[0], beside.shape[1]
+def _choose(table, told, may, reach, people, needed, beside, own, among):
+    """For each of the members ``told`` of a ``table`` of correlations among so many ``people`` the members that ``may`` tell it, best first: each is the one that tells most of what those before it leave of the variant, among those of
+    which it is no accident (``_by_chance`` over ``needed``; ``reach``: how many standard deviations one copy makes in each member). Into ``beside`` their places, -1 behind the last, into ``own`` their correlations with it and into
+    ``among`` those with one another, row after row below the diagonal."""
+    count, most, least = table.shape[0], beside.shape[1], 2.0 * needed / people
     for number in numba.prange(told.shape[0]):
         pull, spread, lines, left = np.empty(count), np.ones(count), np.empty((most, count)), 1.0
         for k in range(count):
             pull[k] = table[told[number], k] * _UNIT
         for step in range(most):
-            best, tells = -1, least * left
+            best, tells = -1, 0.0
             for k in range(count):
                 if may[k] and k != told[number] and spread[k] > _APART and pull[k] * pull[k] > tells * spread[k]:
-                    best, tells = k, pull[k] * pull[k] / spread[k]
+                    if _by_chance(abs(pull[k]) / np.sqrt(spread[k] * left), reach[k] * reach[told[number]], people) > needed:
+                        best, tells = k, pull[k] * pull[k] / spread[k]
             if best < 0 or left <= least:
                 break
             line, root = lines[step], 1.0 / np.sqrt(spread[best])
@@ -183,19 +193,20 @@ def learn(store: DosageStore, columns: I64Array, told: I64Array, seed: int) -> N
     if columns.size > PEOPLE:
         columns = np.random.default_rng(seed).choice(columns, PEOPLE, replace=False)
     columns, letters = np.sort(columns), np.asarray(store.variant_table.variant_class) == VARIANT_CLASSES.index(VariantClass.SNV)
-    found = []
+    found, units = [], np.asarray(store.variant_table.codes_per_unit).astype(np.float64)
     for first, last, mine in _windows(store, told):
         rows = np.arange(first, last)
         codes = TrainingCodes(store, rows, columns)
         count = float(columns.size)
         variance = codes.squares / count - np.square(codes.sums / count)
         varies = variance > 0.0
-        here = SharedRows(codes, np.arange(rows.size), codes.sums / count, np.sqrt(np.where(varies, variance, 1.0)))
+        scales = np.sqrt(np.where(varies, variance, 1.0))
+        here = SharedRows(codes, np.arange(rows.size), codes.sums / count, scales)
         beside, own = np.full((mine.size, KEPT), -1, np.int64), np.zeros((mine.size, KEPT), np.int16)
         among = np.zeros((mine.size, KEPT * (KEPT - 1) // 2), np.int16)
         may = letters[rows] & varies
-        # The best of so many records that have nothing to do with a variant tells about this share of it by chance.
-        least = 2.0 * np.log(max(np.count_nonzero(may), 2)) / count
-        launch(_choose, correlations(crosses(here)), mine - first, may, least, beside, own, among)
+        # Of so many records that have nothing to do with a variant about one passes for a neighbour where each does with a chance of one in so many.
+        needed, reach = np.log(max(np.count_nonzero(may), 2)), units[rows] / scales
+        launch(_choose, correlations(crosses(here)), mine - first, may, reach, count, needed, beside, own, among)
         found.append(Neighbours(mine, np.where(beside >= 0, beside + first, -1), own, among))
     return Neighbours(**{field.name: np.concatenate([getattr(part, field.name) for part in found]) for field in fields(Neighbours)})

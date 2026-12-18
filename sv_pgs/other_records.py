@@ -314,7 +314,7 @@ def _unlisted(found: Found, frequency: F64Array, nobody: BoolArray, people: int)
 
 class Further(NamedTuple):
     """How a variant differs in each of the other store's people from how it does in the fit's, [2, people], in the fit's variances of it: first for one of which its neighbours tell nothing, then for one that they tell fully. By how much
-    more its distance from what they tell varies, ``untold``, and by how much more its distance from the fit's mean does, ``whole``. ``measured``: on how many variants that was seen."""
+    more its distance from what they tell varies, ``untold``, and by how much more its distance from the fit's mean does, ``whole``. ``measured``: on how many variants with neighbours that was seen."""
 
     untold: F64Array
     whole: F64Array
@@ -342,7 +342,7 @@ def _drawn_together(kinds: F64Array, pull: F64Array) -> F64Array:
 
 
 def further_off(neighbours: Neighbours, found: Found, means: F64Array, scales: F64Array, store: DosageStore) -> Further:
-    """How far the ``neighbours`` are off in each person of the other ``store``. It is measured on variants that are there with their neighbours, in the units of the ``means`` and ``scales`` of the model's records, NaN for one that it
+    """How far the ``neighbours`` are off in each person of the other ``store``. It is measured on variants that are there, with those of their neighbours that are, in the units of the ``means`` and ``scales`` of the model's records, NaN for one that it
     doesn't read.
 
     If z is the variant and w x what the neighbours tell, with the share t told in the fit's people, z - w x has the variance 1 - t there. In people in whom z varies by a more, and goes with w x only r times as closely, it has
@@ -350,7 +350,6 @@ def further_off(neighbours: Neighbours, found: Found, means: F64Array, scales: F
     there = (found.row >= 0) & np.isfinite(means)
     # Where nothing is missing nobody stands in for anything.
     asked = neighbours.rows[there[neighbours.rows] & np.any((found.row < 0) & np.isfinite(means))]
-    asked = asked[neighbours.tell(asked, there)[2] > 0.0]
     if asked.size > GAUGES:
         asked = asked[np.linspace(0, asked.size - 1, GAUGES).astype(np.int64)]
     beside, weights, told = neighbours.tell(asked, there)
@@ -374,7 +373,7 @@ def further_off(neighbours: Neighbours, found: Found, means: F64Array, scales: F
                 if weight:
                     off -= np.float32(weight) * standard(near)
             pull[0, half] += kind[:, None] * (np.square(off, dtype=np.float64) - kind[0])
-    return Further(np.maximum(_drawn_together(tables, pull[0]), 0.0), _drawn_together(tables, pull[1]), asked.size)
+    return Further(np.maximum(_drawn_together(tables, pull[0]), 0.0), _drawn_together(tables, pull[1]), np.count_nonzero(told))
 
 
 def moved(scoring: ScoringModel, found: Found, unlisted: F64Array, neighbours: Neighbours, untold: F64Array | None) -> tuple[ScoringModel, F64Array]:
@@ -509,7 +508,7 @@ def _said(model: FittedModel, there: Ways, found: Found, unlisted: F64Array, los
             ))
             # Half as much is between the .69 to .76 that a fit on Europeans brings back in people from four parts of the world and the .30 in Africans (1000 Genomes, chromosome 22).
             if tenth < 0.5 * share:
-                lines.append("People of other ancestry than those of the fit lose most of what is missing. A fit that has people of their ancestry too brings back about as much for them as for the others")
+                lines.append("That is less than half, as for people of another ancestry than those of the fit. If they are, a fit that has people of theirs too brings back about as much for them as for the others")
     for name, scoring, parts in zip(model.model_names, model.scoring, lost, strict=True):
         without = structural[scoring.store_rows] & (found.row[scoring.store_rows] < 0)
         carried = f"at least {max(0, math.floor(100.0 * (1.0 - parts.sum())))}%" if parts.any() else "all"
