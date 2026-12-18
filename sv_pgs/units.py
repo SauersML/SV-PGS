@@ -107,7 +107,7 @@ class Unit:
         """For the log, why it has to be made: which facts differ from those of the unit at its place."""
         record = read_record(self.place)
         if record is None:
-            return "no whole one is there"
+            return "no finished one is there yet"
         return "changed: " + ", ".join(sorted(name for name in {*self.facts, *record["facts"]} if self.facts.get(name) != record["facts"].get(name)))
 
     @contextmanager

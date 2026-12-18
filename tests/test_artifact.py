@@ -567,6 +567,22 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     assert main(["effects", str(tmp_path / "empty"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "empty.tsv")]) == 0
     empty = [line.split("\t") for line in (tmp_path / "empty.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[0] + "\t")]
     assert [line[2:] for line in empty] == [["all", "20", "genetic_variance", "nan", "the fit found no genetic variance it can measure"]]
+    # A trait whose fit failed costs the others nothing, and the file of the people to score will do.
+    save_model(tmp_path / "part", replace(model, refusals=("model 0: the fit failed: no start",)))
+    np.savez(tmp_path / "scored.npz", sample_indices=np.arange(_SAMPLES), covariates=np.zeros((_SAMPLES, _COVARIATES)), covariate_names=np.array(model.covariate_names),
+             prevalence=np.array([np.nan, 0.1]))
+    assert main(["effects", str(tmp_path / "part"), str(store_root), str(tmp_path / "scored.npz"), str(tmp_path / "part.tsv")]) == 0
+    assert (tmp_path / "part.tsv").read_text(encoding="utf-8").splitlines()[1:] == [
+        line for line in (tmp_path / "cases.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[1] + "\t")
+    ]
+
+
+def test_a_trait_with_nothing_to_learn_says_why(store_root: Path, caplog) -> None:
+    model = _model(np.random.default_rng(15), store_root)
+    nothing = {"penalty_weights": np.array([0, 3]), "effective_effects": np.array([0.0, 5.0])}
+    replace(model, certificate={**model.certificate, **nothing}, refusals=("model 0: all 9 people it learns from have the same value, 5",)).warn_endings()
+    (said,) = [message for message in caplog.messages if message.startswith(model.model_names[0])]
+    assert said.endswith("has no genetic score, only what its covariates say: all 9 people it learns from have the same value, 5")
 
 
 def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:

@@ -24,7 +24,8 @@ def read_arrays(path: str | Path, names: Sequence[str], optional: Sequence[str] 
             if set(names) <= held <= known:
                 return {name: archive[name] for name in held}
     except (ValueError, AttributeError, TypeError) as error:
-        raise InputError(f"{path} is not an NPZ file of plain arrays: {error}") from error
+        objects = " Save text as text, as in np.array(names, dtype=str)." if "allow_pickle" in str(error) else ""
+        raise InputError(f"{path} is not an NPZ file of plain arrays: {error}.{objects}") from error
     raise _other_names(path, held, names, optional)
 
 

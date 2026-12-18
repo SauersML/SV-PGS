@@ -620,7 +620,9 @@ def _fit_group(
 
     for model, covariate_fit in enumerate(covariate_fits):
         if results[model] is None and covariate_fit.explained:
-            results[model] = null_model(model, "the covariates explain every training target to working precision")
+            values = targets[training[:, model], model]
+            alike = f"all {values.size:,} people it learns from have the same value, {values[0]:g}"
+            results[model] = null_model(model, alike if np.ptp(values) == 0.0 else "the covariates explain every training target to working precision")
     # The models with a residual to fit, the columns of Stage 0's targets and of the likelihood.
     genetic = [model for model, result in enumerate(results) if result is None]
 
@@ -983,7 +985,7 @@ def fit_models(
     clean(restart)
     log_reliability = store_log_reliability(store, log_variance_offset)
     groups, held = model_groups(targets, training, trait_types), held_out(targets, training)
-    log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups (``model_groups``)")
+    log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups")
     # Before anything is made that takes long: whether the machine holds the fits that are left, those with the most people first.
     there = np.array([Unit(restart / "models" / str(model), identity).record() is not None for model in range(training.shape[1])])
     orders = kept_orders(MODE_ORDERS if mode_orders is None else mode_orders)
