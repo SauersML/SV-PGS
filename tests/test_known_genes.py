@@ -10,7 +10,8 @@ import pytest
 from sv_pgs.code_arrays import write_column
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, VARIANT_CLASSES, DosageStore, variant_column_directory
 from sv_pgs.function_annotations import GENE_CHANGES, annotate_store, variant_of
-from sv_pgs.known_genes import FILE, SOURCES, add_gene_columns, changed_bases, read_known_genes, write_known_genes
+from sv_pgs.finished import IDENTITY_FILE
+from sv_pgs.known_genes import CHROMOSOMES, FILE, SOURCES, add_gene_columns, add_where_known, changed_bases, read_known_genes, write_known_genes
 from sv_pgs.variant_typing import variant_class_and_length
 from tests.test_function_annotations import made, records, write_inputs  # noqa: F401  (made: a fixture)
 
@@ -95,12 +96,26 @@ def test_the_same_files_give_the_same_table(made: dict, known: Path, tmp_path: P
     assert (tmp_path / "again.npz").read_bytes() == known.read_bytes()
 
 
-@pytest.mark.skipif(not FILE.exists(), reason="the package's table isn't made yet")
-def test_the_package_has_the_genes_of_every_autosome() -> None:
+def test_a_fit_uses_the_genes_only_of_the_build_that_they_are_of(made: dict, tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:  # noqa: F811
+    store, _sites = typed(records(made["bases"]), tmp_path)
+    with DosageStore.open(store) as opened:
+        add_where_known(opened)
+        assert set(COLUMNS) <= set(opened.variant_table.annotations)
+    identity = store / IDENTITY_FILE
+    for build, advice in (("GRCh37", False), ("not stated", True)):
+        identity.write_text(identity.read_text().replace('"GRCh38"', f'"{build}"').replace('"GRCh37"', f'"{build}"'))
+        with DosageStore.open(store) as opened:
+            add_where_known(opened)
+            assert not set(COLUMNS) & set(opened.variant_table.annotations)
+        told = "".join(capsys.readouterr())
+        assert f"is {build}, not GRCh38" in told and ("--build GRCh38" in told) == advice
+
+
+def test_the_package_has_the_genes_of_every_chromosome() -> None:
     with np.load(FILE) as table:
         assert all(name in str(table["sources"]) for name in SOURCES)
-    genes = {f"chr{number}": read_known_genes(FILE, f"chr{number}") for number in range(1, 23)}
-    assert 17_000 < sum(len(known.genes) for known in genes.values()) < 20_000
+    genes = {chrom: read_known_genes(FILE, chrom) for chrom in CHROMOSOMES}
+    assert 17_000 < sum(len(known.genes) for known in genes.values()) < 21_000 and len(genes["chrX"].genes) > 700
     for known in genes.values():
         assert all(gene.coding[0, 0] >= gene.exons[0, 0] and gene.coding[-1, 1] <= gene.exons[-1, 1] for gene in known.genes)
         assert np.all(np.diff([gene.start for gene in known.genes]) >= 0)

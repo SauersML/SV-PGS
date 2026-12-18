@@ -454,6 +454,14 @@ def under(trait: Trait, law: effect_law.Nodes, *, seed: int) -> Starts | CardSta
     return side
 
 
+def holding(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, numbers: np.ndarray, *, seed: int) -> Starts | CardStarts:
+    """The chains of a measured trait under laws that an earlier fit learned, one for each row of ``numbers``. They have no effects yet: ``posterior_chains.sample_further`` moves them to where that
+    fit's ``Stood``."""
+    side = _begun(trait, columns, base, len(numbers), CHAINS, PASSES, seed)
+    side.hold_at(numbers)
+    return side
+
+
 def averaged(starts: Starts, burn: int, kept: int) -> np.ndarray:
     """The effects' means under the laws that the starts hold, as ``Starts.means`` gives them."""
     starts.turn()

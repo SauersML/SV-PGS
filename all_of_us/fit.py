@@ -26,6 +26,7 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
 from sv_pgs.finished import Unit, clean, empty, facts, places
 from sv_pgs.fit_model import FitRequest
+from sv_pgs.known_genes import add_gene_columns
 from sv_pgs.model_acceptance import acceptance, unscorable_codes
 from sv_pgs.progress import GB, timing
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
@@ -274,7 +275,8 @@ def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64A
 def _asked(run: Run, budget: ComputeBudget, ask: Callable[[FitRequest], Any]) -> dict[str, Any]:
     """``ask`` of the request of each arm that ``run`` makes, from the finished steps before the fit. Nothing is made."""
     cohort = read_cohort(run)
-    with DosageStore.open(final_store(run)) as store:
+    with final_store(run) as store:
+        add_gene_columns(store)  # GRCh38, as every public file that the store is made from
         reliability = _fitted_reliability(run, store)
         return {arm: ask(_arm_request(run, cohort, store, reliability, arm, Path(), budget)) for arm in run.arms}
 
@@ -311,7 +313,8 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
     # Before the store, which can take an hour to come here: a machine with too little memory is told so at once.
     budget = fit_budget(run.config, run.budget)
     names, opened = cohort.trait_names, time.perf_counter()
-    with DosageStore.open(final_store(run)) as store:
+    with final_store(run) as store:
+        add_gene_columns(store)  # GRCh38, as every public file that the store is made from
         reliability = _fitted_reliability(run, store)
         offsets = _offset_digests(store, reliability)
         if any(values["offset_digests"] != offsets for by_trait in saved.values() for values in by_trait.values()):

@@ -26,6 +26,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, REPORT_PEOPLE, effect_report
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, require_memory, save_fit, work_folder
 from sv_pgs.genotype_files import SITES_FILE
+from sv_pgs.known_genes import add_where_known
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.tables import People, missing_by_name, read_table, write_table
@@ -188,10 +189,11 @@ def _request(store: DosageStore, people: People, folder: Path, traits: Sequence[
         raise InputError(f"everybody would be held out (--hold-out {hold_out}), and nobody is left to learn from. Does the family column say the same for everybody?")
     people = People(people.path, {name: [column[row] for row in kept] for name, column in people.table.items()}, [people.names[row] for row in kept], people.store_columns[kept])
     held, known = held[kept], known[kept]
+    add_where_known(store)
     return FitRequest(
         store=store, store_columns=people.store_columns, covariates=design[kept], covariate_names=tuple(names), covariate_columns=np.ones((len(traits), len(names)), dtype=bool),
         targets=targets[kept], training=known & ~held[:, None], model_names=tuple(traits), trait_types=tuple(kinds), research_ids=tuple(people.names), log_variance_offset=None,
-        budget=budget, work_dir=work_folder(folder / FIRST_MODEL), seed=cohort_seed(store.root, people.names),
+        budget=budget, work_dir=work_folder(folder / FIRST_MODEL), seed=cohort_seed(store, people.names),
     ), people
 
 
@@ -206,7 +208,7 @@ def _fitted(request: FitRequest, target: Path) -> FittedModel:
         save_fit(request, target)
     model = load_model(target)
     if model.provenance.problem_digest != request_problem(request):
-        raise InputError(f"{target.parent} has a model of other people, traits or covariates than this command asks for. Choose another name, or delete it")
+        raise InputError(f"{target.parent} has a model of other genotypes, people, traits or covariates than this command asks for. Choose another name, or delete it")
     # A finished result stands as it is, whoever fitted it, and only its tables are made anew.
     if model.provenance.code_digest != code_digest() and not (target.parent / SUMMARY).exists():
         raise InputError(f"{target} was fitted by another version of this package. Delete that folder and it is fitted again, or choose another name for the result")
@@ -394,11 +396,14 @@ def _doubts(model: FittedModel, failed: dict[str, str], unmeasured: Mapping[str,
     lines = [f"{trait}: NO FIT, so it has no scores: {reason}" for trait, reason in failed.items()]
     lines += [f"{trait}: its accuracy isn't measured, because the first model has no fit for it: {reason}" for trait, reason in (unmeasured or {}).items()]
     accuracy = "The accuracy above is the first model's and need not hold for this one" if first else "Go by the accuracy in people who weren't in the fit"
-    for trait, kind, settled in zip(model.model_names, model.trait_types, model.converged):
+    for index, (trait, kind, settled) in enumerate(zip(model.model_names, model.trait_types, model.converged)):
         if trait in failed:
             continue
         if not settled:
-            lines.append(f"{trait}: the fit did not settle (its {LOG} says what was left). {accuracy}; what the score's range and the types of variants say is less sure.")
+            left = f"its {LOG} says what was left"
+            if kind != TraitType.BINARY and np.isfinite(change := float(model.certificate["law_change"][index])):
+                left = f"over its last passes through the genome the score still changed, by about {change:.2g} of r2"
+            lines.append(f"{trait}: the fit did not settle: {left}. {accuracy}; what the score's range and the types of variants say is less sure.")
         if kind == TraitType.BINARY:
             lines.append(f"{trait}: the range from score_low to score_high is usually too narrow for a yes/no trait.")
     return [*lines, ""] if lines else []

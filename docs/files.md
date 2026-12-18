@@ -173,10 +173,10 @@ The full model holds rare variants, so make this version before you pass it on. 
 
 ## When a fit did not settle
 
-A measured trait is learned twice, from starts far from each other. The fit has settled where both give the same scores, or the trait can't tell
-their two laws apart, and what they learned no longer moves. For a yes/no trait it has settled where the search for its prior met its own
-criterion. Otherwise `summary.txt` says so, and `log.txt` says what was left. The scores are then those of the state the fit reached, and can be far from
-the best ones. The accuracy in the people held out is true of the first model as it is. Where the final
+A trait is learned twice, from starts far from each other, and its score is the average. The fit of a measured trait has settled where that score hardly
+changes any more in the last passes over the genome. `log.txt` says for every trait by how much it did, and how well the two scores correlate. A
+yes/no trait has settled where both starts give the same scores, or the trait can't tell their two laws apart, and neither still moves. Otherwise
+`summary.txt` says so. The scores are then those of the state the fit reached, and can be far from the best ones. The accuracy in the people held out is true of the first model as it is. Where the final
 model didn't settle, it need not be as good.
 
 A trait can also have **no fit** at all, for example with fewer people than covariates. It has no scores, the tables give the reason, the other traits

@@ -24,13 +24,14 @@ import numpy as np
 from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
 from sv_pgs.dual_solve import BlockWork, looking
-from sv_pgs.host_kernels import launch
+from sv_pgs.lanes import LANES
 from sv_pgs.fit_journal import midway
+from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _tables, _Tables, genotypes_at, shares_of
+from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _Tables, _tables, genotypes_at, shares_of
 from sv_pgs.progress import timing
 from sv_pgs.shared_rows import PEOPLE, handed_over
-from sv_pgs.visits import KINDS, LANES, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, shared_by_chains
+from sv_pgs.visits import KINDS, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, own_numbers, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, terms_of
 
 
@@ -142,7 +143,7 @@ def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: i
     single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
     of_people = single * len(("carried",)) + double * len(("residual", "weighted by person"))
     at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
-    on_processor = single * (KINDS + 2) * (nodes + LANES)
+    on_processor = single * max((KINDS + 2) * (nodes + LANES), own_numbers(nodes, numbers))
     return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, numba.get_num_threads()) * on_processor * piece
 
 
@@ -301,9 +302,9 @@ def _drawn(
     steps, found = effect.astype(np.float64), np.empty((len(effect), len(SUMS) + first._numbers, members.size))
     keys = np.concatenate([_keys(fit._streams, number) for fit in fits])
     signs, left, ends = first._sign[members], np.stack([own.left[here] for own in common.weighed]), np.cumsum([0, *map(len, linked)])
-    for chains, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect):
+    for tasks, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect):
         launch(
-            draw, chains, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.stack(partners), laws_here, likelihoods, common.owner,
+            draw, tasks, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.stack(partners), laws_here, likelihoods, common.owner,
             common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, effect, steps, found,
         )
         del likelihoods

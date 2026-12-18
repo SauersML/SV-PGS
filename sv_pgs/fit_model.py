@@ -22,18 +22,20 @@ from sv_pgs.artifact import (
     Provenance,
     code_digest,
     cohort_digest,
+    load_model,
     offset_digest,
     problem_digest,
     read_arrays,
     save_model,
     sites_digest,
-    store_digest,
 )
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import remove_tree
+from sv_pgs.first_fit import Ended
 from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
+from sv_pgs.known_genes import add_where_known
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.progress import log, tell
 from sv_pgs import stage2_wiring
@@ -121,6 +123,8 @@ class FitRequest:
     # The models to fit now; the others are left to a later fit of the same request, which keeps these. None: every model. It
     # changes no model, so no identity names it.
     first_models: tuple[str, ...] | None = None
+    # The saved model of an earlier fit of these traits on some of these people, from which the measured ones go on (``first_fit``).
+    begun: Path | None = None
 
     def __post_init__(self) -> None:
         """Check every field before any is converted: a float array of store columns is refused, not truncated, and a mask of
@@ -138,6 +142,8 @@ class FitRequest:
         set_field(self, "work_dir", Path(self.work_dir))
         if self.restart_dir is not None:
             set_field(self, "restart_dir", Path(self.restart_dir))
+        if self.begun is not None:
+            set_field(self, "begun", Path(self.begun))
         if not isinstance(self.annotated_prior, bool):
             raise InputError("annotated_prior must be True or False.")
         if isinstance(self.seed, bool) or not isinstance(self.seed, (int, np.integer)):
@@ -230,7 +236,7 @@ def request_problem(request: FitRequest) -> str:
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     """The facts of a finished model's unit (``units``), as named digests: the package's source, the store, the records'
     offsets, the whole problem (a model's group and seed depend on the request's other models), the prior's form and, where
-    there are any, the saved models its mode search starts from."""
+    there is one, the problem of the earlier fit that it goes on from."""
     identity = {
         "source": code_digest(),
         "store": store_key,
@@ -240,17 +246,25 @@ def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
     }
     if request.mode_orders is not None:
         identity["modes"] = f"orders={int(request.mode_orders)}"
+    if request.begun is not None:
+        identity["begun"] = load_model(request.begun).provenance.problem_digest
     return identity
 
 
+def _restart(request: FitRequest) -> Path:
+    return request.work_dir / "restart" if request.restart_dir is None else request.restart_dir
+
+
 def _memory(request: FitRequest) -> list[Needed]:
-    """What decides the memory of ``request``'s fits."""
+    """What decides the memory of ``request``'s fits. The store's digest, for which all of it is read, is needed only where a fit has begun before."""
+    restart = _restart(request)
+    store_key = request.store.digest if restart.is_dir() else None
     groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
     return request_needs(
         request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
-        reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, request.work_dir,
+        reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, restart, store_key,
     )
 
 
@@ -275,9 +289,10 @@ def fit(request: FitRequest) -> FittedModel | None:
     """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later. Each has a fit of its own; then the yes/no traits of the same
     people learn from each other (``related_traits``)."""
     row_count, model_count = request.store_columns.shape[0], request.model_count
-    store_key, sites = store_digest(request.store.root), sites_digest(request.store.root)
+    store_key, sites = request.store.digest, sites_digest(request.store.root)
     identity = fit_identity(request, store_key)
     covariates = np.column_stack([np.ones(row_count), request.covariates])
+    earlier = None if request.begun is None else load_model(request.begun)
     fitted = fit_models(
         store=request.store,
         store_columns=request.store_columns,
@@ -292,10 +307,11 @@ def fit(request: FitRequest) -> FittedModel | None:
         seed=request.seed,
         draw_count=DRAW_COUNT,
         annotated_prior=request.annotated_prior,
-        restart=request.restart_dir,
+        restart=_restart(request),
         identity=identity,
         mode_orders=None if request.mode_orders is None else int(request.mode_orders),
         first=None if request.first_models is None else [request.model_names.index(name) for name in request.first_models],
+        begun=None if earlier is None else [Ended.of(earlier, name) for name in request.model_names],
     )
     if fitted is None:
         return None
@@ -326,9 +342,9 @@ def fit(request: FitRequest) -> FittedModel | None:
     return result
 
 
-def cohort_seed(store_root: str | Path, research_ids: Sequence[str]) -> int:
+def cohort_seed(store: DosageStore, research_ids: Sequence[str]) -> int:
     """The fit's seed from the store and the cohort, so the same inputs always give the same model."""
-    return int.from_bytes(hashlib.sha256(f"{store_digest(store_root)}\n{cohort_digest(research_ids)}".encode()).digest(), "big")
+    return int.from_bytes(hashlib.sha256(f"{store.digest}\n{cohort_digest(research_ids)}".encode()).digest(), "big")
 
 
 def cohort_request(store_path: str | Path, cohort_path: str | Path, work_dir: Path, budget: ComputeBudget) -> FitRequest:
@@ -347,6 +363,7 @@ def cohort_request(store_path: str | Path, cohort_path: str | Path, work_dir: Pa
     arrays = read_arrays(cohort_path, names)
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
+    add_where_known(store)
     return FitRequest(
         store=store,
         store_columns=arrays["store_columns"],
@@ -361,7 +378,7 @@ def cohort_request(store_path: str | Path, cohort_path: str | Path, work_dir: Pa
         log_variance_offset=None,
         budget=budget,
         work_dir=work_dir,
-        seed=cohort_seed(store_path, research_ids),
+        seed=cohort_seed(store, research_ids),
     )
 
 

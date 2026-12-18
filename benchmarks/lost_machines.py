@@ -1,6 +1,7 @@
 """A whole study on machines that are taken away again and again: does it end, with the same result, and what does each loss cost?
 
-    python -m benchmarks.lost_machines STUDY [--kills 24] [--seed 1] [--saves 20]
+    python -m benchmarks.lost_machines STUDY [--kills 28] [--seed 1] [--saves 20]
+    python -m benchmarks.lost_machines STUDY --restarts 2
 
 STUDY is a made-up study (``benchmarks.rehearsal study``). It is run on one machine that nobody disturbs, then a second time from the
 start on machines that die: each has an empty disk, brings what it needs from the run's mirror, and sends what is new there every few
@@ -12,7 +13,11 @@ pipeline's own client talks to.
 ``losses.tsv`` has a row for each machine that died: what it was at, how long it had lived, and the work that was lost, the seconds since the
 newest finished piece that was whole on the mirror was made. ``results.tsv`` compares each step's files with those of the undisturbed run. The
 fits of a small study last minutes, so a fit saves every ``--saves`` seconds here instead of ``fit_journal.EVERY``; at full size the
-same loss is that interval, the push and the way back."""
+same loss is that interval, the push and the way back.
+
+With ``--restarts`` a machine is taken away once its fit has saved and its packed genotypes are on the mirror. ``restarts.tsv`` then says how
+long a machine after it takes from its start to the fit's first new answer: so many times with what lies there, and so many without the genotypes
+and the digests of the store's codes, as it was before those were kept."""
 
 from __future__ import annotations
 
@@ -30,38 +35,56 @@ import tarfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
+from fnmatch import fnmatch
 from pathlib import Path
 
 import numpy as np
 
 from all_of_us.bucket import GcsRemote, download
-from all_of_us.run import BATCHES, COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, RESTORING, STEP_NAMES
+from all_of_us.run import BATCHES, COMPLETE_FILE, DIGESTS, KEY_FILE, RESTART_DIRECTORY, RESTORING, STEP_NAMES
 from benchmarks.compare_commits import family
 from benchmarks.fetch import File, fetched
 from benchmarks.rehearsal import WORKSPACE, database, free_port
 from launcher.workspace.round import SAVED
-from sv_pgs.finished import RESTORED_DIGESTS
+from sv_pgs.finished import RECORD, RESTORED_DIGESTS
+from sv_pgs.fit_journal import AHEAD
 
 STAND_IN = File(
     "https://github.com/fsouza/fake-gcs-server/releases/download/v1.56.1/fake-gcs-server_1.56.1_Linux_amd64.tar.gz", "v1.56.1", 10_891_665,
     "0f2f9f6884417acd5cc27126a9aa237ccc627372a4aa5008b399641de6db9469",
 )
-KILLS = {"samples": 1, "store": 3, "phenotypes": 2, "cohort": 1, "measurement": 1, "direct_sv": 2, "fit": 8, "score": 2, "report": 1, "effects": 2, "export": 1}
+KILLS = {"samples": 1, "store": 3, "phenotypes": 2, "cohort": 1, "measurement": 1, "direct_sv": 2, "fit": 12, "score": 2, "report": 1, "effects": 2, "export": 1}
 """How many machines die in each step, in proportion where ``--kills`` asks for another number."""
 WAYS = {
     "store": ("in a batch", "in a push", "at any moment"), "measurement": ("in a fetch",), "direct_sv": ("in a fetch", "at any moment"),
-    "fit": ("at any moment", "in a save", "in a push", "after a notice"),
+    "fit": ("with a full disk", "in the copy", "after the copy", "at any moment", "in a save", "in a push", "after a notice", "at any moment", "in a save", "in a push", "after a notice", "at any moment"),
 }
-"""How the machines of a step die, one way after another; in every other step it is at any moment."""
+"""How the machines of a step die, one way after another; in every other step it is at any moment. "The copy" is that of the fit's packed genotypes."""
+TRICKS = {
+    "with a full disk": "import errno; shared_codes._bytes_of = lambda part: (_ for _ in ()).throw(OSError(errno.ENOSPC, 'No space left on device'))",
+    "in the copy": "shared_codes._SETTLED = 512",
+}
+"""What a driver is given so that it can die in such a way: a disk that is full as soon as the copy is begun, or a copy that waits for the disk after every
+few bytes, since that of a small study is written in no time."""
 PUSH_SECONDS = 5.0
 """From the end of a push to the next."""
 NOTICE_SECONDS = 25.0
 """What a machine still has after Google's notice (``NOTICE_SECONDS`` of run_step.sh)."""
-DRIVER = "import sys; from sv_pgs import fit_journal; fit_journal.EVERY = float(sys.argv.pop(1)); from all_of_us.cli import main; sys.exit(main())"
+DRIVER = "import sys; from sv_pgs import fit_journal, shared_codes; fit_journal.EVERY = float(sys.argv.pop(1)); {}\nif __name__ == '__main__':\n    from all_of_us.cli import main; sys.exit(main())"
 CHANGES = ("build", "finished", "seconds", "wall_seconds")
 """What a record says of its own making, which no two runs have in common."""
+
+
+def kill(*processes: subprocess.Popen | None) -> None:
+    """End all of the processes and what they started, as a machine that is gone does."""
+    # Twice: one can have been about to start another.
+    for pause in (0.1, 0.0):
+        for folder in [folder for process in processes if process is not None and process.poll() is None for folder in family(process.pid)]:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(folder.name), signal.SIGKILL)
+        time.sleep(pause)
 
 
 def stand_in(folder: Path) -> subprocess.Popen:
@@ -95,7 +118,7 @@ class End:
 class Machine:
     """A driver with a push beside it, on a disk of their own."""
 
-    def __init__(self, study: Path, name: str, mirror: str, saves: float, environment: dict[str, str]) -> None:
+    def __init__(self, study: Path, name: str, mirror: str, saves: float, environment: dict[str, str], trick: str = "") -> None:
         self.disk, self.name, self.mirror = study / "run", name, GcsRemote(mirror)
         self.before = set(self.mirror.objects(""))
         self._run = ["--config", str(study / "run_config.json"), "--mirror", mirror]
@@ -107,7 +130,7 @@ class Machine:
         # When each finished piece on this disk was made, by its record's name; a newer save removes the one before it.
         self._made: dict[str, float] = {}
         self.began = time.time()
-        self.driver = subprocess.Popen([sys.executable, "-c", DRIVER, str(saves), "workspace-run", *self._run], env=self._environment, stderr=self._log, stdout=self._log, start_new_session=True)
+        self.driver = subprocess.Popen([sys.executable, "-c", DRIVER.format(trick), str(saves), "workspace-run", *self._run], env=self._environment, stderr=self._log, stdout=self._log, start_new_session=True)
         self._pusher = threading.Thread(target=self._keep_pushing, daemon=True)
         self._pusher.start()
         threading.Thread(target=self._keep_noting, daemon=True).start()
@@ -144,16 +167,33 @@ class Machine:
         begun = [step for step in STEP_NAMES if (self.disk / step / KEY_FILE).is_file() and not (self.disk / step / COMPLETE_FILE).is_file()]
         return begun[-1] if begun else "between steps"
 
-    def _until(self, ready: Callable[[], bool]) -> bool:
+    def _until(self, ready: Callable[[], bool], pause: float = 0.004) -> bool:
         """Whether ``ready`` came true before the driver ended."""
         while self.driver.poll() is None:
             if ready():
                 return True
-            time.sleep(0.004)
+            time.sleep(pause)
         return False
 
     def _saving(self) -> bool:
         return any(folder.startswith((".course", ".held")) for _place, folders, _files in os.walk(self.disk / RESTART_DIRECTORY) for folder in folders)
+
+    def _copying(self) -> bool:
+        return any((self.disk / RESTART_DIRECTORY).glob("*/model*/.genotypes.*"))
+
+    def sent(self, what: str) -> bool:
+        """Whether a restart unit whose name ends so, in the form of ``fnmatch``, is whole on the mirror."""
+        return any(fnmatch(name, f"{RESTART_DIRECTORY}/*/{what}/{RECORD}") for name in self.mirror.objects(f"{RESTART_DIRECTORY}/"))
+
+    def went_on(self) -> float | None:
+        """The seconds from this machine's start to its first new answer of a fit that was stopped, None where there is none yet."""
+        found = re.search(rf"^\[(\S+ \S+) .*{AHEAD}", Path(self._log.name).read_text(), re.MULTILINE)
+        return None if found is None else time.mktime(time.strptime(found[1], "%Y-%m-%d %H:%M:%S")) - self.began
+
+    def spent(self, phase: str) -> tuple[float, float]:
+        """The seconds and GB of the log's timing lines of ``phase``."""
+        lines = re.findall(rf"timing: {phase} ([\d.]+) s(?:.*? gb=([\d.e+-]+))?", Path(self._log.name).read_text())
+        return sum(float(seconds) for seconds, _gb in lines), sum(float(gb or 0.0) for _seconds, gb in lines)
 
     def _in_a_batch(self) -> bool:
         return any(folder.startswith(".half") for _place, folders, _files in os.walk(self.disk / "store" / BATCHES) for folder in folders)
@@ -175,9 +215,17 @@ class Machine:
         if not self._until(lambda: time.time() >= moment):
             return None
         # A step that ends before it saves or pushes once more is followed by a death in the next one.
-        now = {"in a save": self._saving, "in a push": lambda: self._in_a_push(share), "in a batch": self._in_a_batch, "in a fetch": self._in_a_fetch}.get(end.way)
-        if now is not None and not self._until(lambda: now() or (step / COMPLETE_FILE).is_file()):
+        now = {
+            "with a full disk": lambda: "aren't kept for a restart" in Path(self._log.name).read_text(), "in the copy": self._copying, "after the copy": lambda: self.sent("model*/genotypes"),
+            "in a save": self._saving, "in a push": lambda: self._in_a_push(share), "in a batch": self._in_a_batch, "in a fetch": self._in_a_fetch,
+        }.get(end.way)
+        # The mirror is asked twice a second, a disk all the time.
+        if now is not None and not self._until(lambda: now() or (step / COMPLETE_FILE).is_file(), 0.5 if end.way == "after the copy" else 0.004):
             return None
+        return self.lost(end)
+
+    def lost(self, end: End) -> dict[str, object]:
+        """The machine dies now."""
         if end.way == "after a notice":
             os.kill(self.driver.pid, signal.SIGUSR2)
             until = time.time() + NOTICE_SECONDS
@@ -185,12 +233,7 @@ class Machine:
                 time.sleep(0.1)
         at, sending, died = self.at(), self._sending is not None and self._sending.poll() is None, time.time()
         self._gone.set()
-        # Twice: a push can have been about to start.
-        for pause in (0.1, 0.0):
-            for folder in [folder for process in (self.driver, self._sending) if process is not None and process.poll() is None for folder in family(process.pid)]:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(int(folder.name), signal.SIGKILL)
-            time.sleep(pause)
+        kill(self.driver, self._sending)
         self.driver.wait()
         self._pusher.join()
         self._note()
@@ -199,7 +242,8 @@ class Machine:
         return {
             "machine": self.name, "step": at, "way": end.way, "a push under way": "yes" if sending else "no", "lived_s": round(died - self.began, 1),
             "lost_s": round(died - max(kept, default=self.began), 1), "saved something": "yes" if kept else "no",
-            "fits that went on": len(re.findall(r"fit journal: \S+ goes on after", log)),
+            "went on after_s": "" if (first := self.went_on()) is None else round(first, 1), "codes brought_gb": round(self.spent("fetch_codes")[1], 3),
+            "genotypes": "copy" if "are those it had before it was stopped" in log else "store" if "timing: genotype_read" in log else "",
         }
 
     def ends(self) -> None:
@@ -238,6 +282,25 @@ def _content(path: Path) -> dict[str, object]:
     return {"": gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()}
 
 
+def differences(places: tuple[Path, Path], names: Collection[str]) -> dict[str, float]:
+    """The files of ``names`` that hold something else in one folder than in the other, or the parts of them, each with the largest difference of its
+    numbers as a share of the largest number; NaN where they can't be compared as numbers."""
+    apart = {}
+    for name in sorted(names):
+        first, second = (_content(place / name) for place in places)
+        for part in sorted(first.keys() | second.keys()):
+            one, other = first.get(part), second.get(part)
+            numbers = isinstance(one, np.ndarray) and isinstance(other, np.ndarray) and one.shape == other.shape and one.dtype == other.dtype
+            if one.tobytes() == other.tobytes() if numbers else not isinstance(one, np.ndarray) and not isinstance(other, np.ndarray) and one == other:
+                continue
+            by = np.nan
+            if numbers and one.dtype.kind == "f" and np.array_equal(np.isfinite(one), np.isfinite(other)):
+                finite = np.isfinite(one)
+                by = float(np.max(np.abs(one[finite] - other[finite]), initial=0.0) / (np.max(np.abs(one[finite]), initial=0.0) or 1.0))
+            apart[f"{name}{':' * bool(part)}{part}"] = by
+    return apart
+
+
 def compared(calm: str, lost: str, folder: Path) -> list[dict[str, object]]:
     """Each step's row in results.tsv."""
     names, places = [], (folder / "calm", folder / "lost")
@@ -249,22 +312,14 @@ def compared(calm: str, lost: str, folder: Path) -> list[dict[str, object]]:
     rows = []
     for step in STEP_NAMES:
         own = [{name for name in found if name.split("/")[0] == step} for found in names]
-        apart, largest = [], 0.0
-        for name in sorted(own[0] & own[1]):
-            first, second = (_content(place / name) for place in places)
-            for part in sorted(first.keys() | second.keys()):
-                one, other = first.get(part), second.get(part)
-                if isinstance(one, np.ndarray) and isinstance(other, np.ndarray) and one.shape == other.shape and one.dtype == other.dtype:
-                    if one.tobytes() == other.tobytes():
-                        continue
-                    if one.dtype.kind == "f":
-                        scale = float(np.nanmax(np.abs(one), initial=0.0)) or 1.0
-                        largest = max(largest, float(np.nanmax(np.abs(one - other), initial=0.0)) / scale)
-                elif not isinstance(one, np.ndarray) and one == other:
-                    continue
-                apart.append(f"{name.removeprefix(step + '/')}{':' * bool(part)}{part}")
-        rows.append({"step": step, "files": len(own[0]), "only in one run": len(own[0] ^ own[1]), "other content": len(apart), "largest difference": f"{largest:.2g}", "which": " ".join(apart[:6])})
+        apart = differences(places, own[0] & own[1])
+        rows.append({"step": step, "files": len(own[0]), "only in one run": len(own[0] ^ own[1]), **told(apart)})
     return rows
+
+
+def told(apart: dict[str, float]) -> dict[str, object]:
+    """The cells of ``differences`` in a table."""
+    return {"other content": len(apart), "largest difference": f"{max((by for by in apart.values() if by == by), default=0.0):.2g}", "which": " ".join(list(apart)[:6])}
 
 
 def write(path: Path, rows: list[dict[str, object]]) -> None:
@@ -281,9 +336,35 @@ def planned(kills: int, seconds: dict[str, float], rng: np.random.Generator) -> 
     for step, count in KILLS.items():
         for number in range(max(1, round(count * scale))):
             ways = WAYS.get(step, ("at any moment",))
-            longest = 0.0 if (way := ways[number % len(ways)]) == "in a fetch" else seconds.get(step, 1.0) / (count * scale / 2 if step == "fit" else 1.0)
+            longest = 0.0 if (way := ways[number % len(ways)]) in ("in a fetch", "in the copy", "after the copy") else seconds.get(step, 1.0) / (count * scale / 2 if step == "fit" else 1.0)
             ends.append(End(step, way, float(rng.uniform(0.0, longest))))
     return ends
+
+
+def restarts(study: Path, count: int, saves: float, environment: dict[str, str]) -> None:
+    """Writes restarts.tsv."""
+    url, rows, now = "gs://rehearsal/again/run", [], End("fit", "at any moment", 0.0)
+    first = Machine(study, "first", url, saves, environment)
+    while not (first.sent("model*/genotypes") and first.sent("*course*")):
+        if first.driver.poll() is not None:
+            raise SystemExit(f"the fit ended before it could be stopped: {(study / 'first.log').read_text()[-3000:]}")
+        time.sleep(1.0)
+    first.lost(now)
+    for number, kept in enumerate([True] * count + [False] * count):
+        (study / "run").rename(study / f"disk-before-{number}")
+        if not kept:
+            held = [name for name in GcsRemote(url).objects("") if name.endswith(DIGESTS) or fnmatch(name, f"{RESTART_DIRECTORY}/*/model*/genotypes/*")]
+            GcsRemote(url).delete(sorted(held, key=lambda name: not name.endswith(RECORD)))
+        machine = Machine(study, f"restart-{number}", url, saves, environment)
+        while machine.went_on() is None:
+            if machine.driver.poll() is not None:
+                raise SystemExit(f"{machine.name} ended without going on: {(study / f'{machine.name}.log').read_text()[-3000:]}")
+            time.sleep(1.0)
+        parts = {f"{phase} {unit}": round(value, 2) for phase in ("fetch", "fetch_codes", "tree_digest", "genotype_read") for unit, value in zip(("s", "gb"), machine.spent(phase))}
+        rows.append({"what lies on the mirror": "genotypes and digests" if kept else "neither", "went on after_s": round(machine.went_on() or 0.0, 1), **parts})
+        print(rows[-1], flush=True)
+        machine.lost(now)
+    write(study / "restarts.tsv", rows)
 
 
 def main() -> None:
@@ -292,6 +373,7 @@ def main() -> None:
     parser.add_argument("--kills", type=int, default=sum(KILLS.values()))
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--saves", type=float, default=20.0, help="seconds from one save of a fit to the next")
+    parser.add_argument("--restarts", type=int, default=0, metavar="N", help="only measure how long a fit takes to go on, N times each way")
     given = parser.parse_args()
     study, rng = given.study.resolve(), np.random.default_rng(given.seed)
     server = stand_in(study / "bucket")
@@ -307,6 +389,8 @@ def main() -> None:
         return url
 
     try:
+        if given.restarts:
+            return restarts(study, given.restarts, given.saves, environment)
         calm = undisturbed("undisturbed")
         seconds = step_seconds(study / "undisturbed.log")
         print(seconds, flush=True)
@@ -314,7 +398,7 @@ def main() -> None:
         for end in planned(given.kills, seconds, rng):
             if GcsRemote(lost).read(f"{end.step}/{COMPLETE_FILE}") is not None:
                 continue  # an earlier machine outlived this step
-            machine = Machine(study, f"machine{len(losses) + 1}", lost, given.saves, environment)
+            machine = Machine(study, f"machine{len(losses) + 1}", lost, given.saves, environment, TRICKS.get(end.way, ""))
             row = machine.dies(end, rng)
             if row is None:
                 machine.ends()

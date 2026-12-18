@@ -384,7 +384,7 @@ def main(argv: list[str] | None = None) -> int:
             write_baselines(BASELINES[method] + suffix, regions, cohort, from_scores(args.out / f"{method}{suffix}_held_out.npz", cohort, regions))
         return 0
     measurement = run.bindings.load_measurement_model(final_measurement_model(run))
-    with DosageStore.open(final_store(run)) as store:
+    with final_store(run) as store:
         table = store.variant_table
         for arm in args.arms:
             suffix = "" if arm == "snv_indel" else f"_{arm}"

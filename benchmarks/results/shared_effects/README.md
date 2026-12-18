@@ -118,7 +118,8 @@ What else the runs say:
   Points 4 and 5 are missed: the most frequent traits lose .018 in `share_50` and .013 in `share_25`, and in `share_25` the slopes at .1 and .18 % cases are .88 and .85. In `share_0` one slope, .943, is just outside
   the limit of point 1. The standard error for point 3 isn't calculated yet.
 - **With private effects** in `share_50` every kind of trait is within .003 of the ceiling, which knows what is shared: .251 at .1 % cases (.253) and .410 at 20 % (.411), where the fit alone has .325. This scenario suits
-  them: half of the effects are private in truth, as the odds say, and what relatives share is equal in all. `share_0` and `share_25` are still to come.
+  them: half of the effects are private in truth, as the odds say, and what relatives share is equal in all.
+- **In `share_25`,** where three quarters are private and the even odds are wrong, every kind of trait still gains: +.023 at 20 % cases, +.089 at .1 %. Learning the odds is worse than setting them (table below). `share_0` is still to come.
 
 **Question.** `relatives` adds up effects that each trait has already shrunk by itself. How much more is there if nothing is finished first: all traits' chains run together, and at every record each trait
 is told what its relatives' effects are at that moment (`chains`, `benchmarks/prior_study/chains_together.py`)?
@@ -181,7 +182,7 @@ If 1 is missed, my explanation is wrong or incomplete, and private effects don't
 **Arms,** all with 200 + 200 sweeps, `chains_private` too (`share_50` above had 200 + 400), so they are compared with each other at the same cost of few sweeps:
 
 - `chains_learned`: each trait's private part is drawn, from how many of its effects the others' data speak against. Before the data every part is equally likely. All thirty parts of `share_0` and `share_25`, and ten of `share_50`.
-- `chains_one_clear`: the same with four traits a family, one with 20 % cases and three with .32 to .1 %, in `share_25`. There 25 % is shared and the three have r2 of .003 to .007 by themselves.
+- `chains_one_clear`: four traits a family, one with 20 % cases and three with .32 to .1 %, in `share_25`. There 25 % is shared and the three have r2 of .003 to .007 by themselves.
 - In all of them, for a hundred held-out people of each part: how often the true genetic value lies in the 90 % interval from forty draws.
 
 **Bar.**
@@ -193,6 +194,27 @@ If 1 is missed, my explanation is wrong or incomplete, and private effects don't
 4. *Switched on* is the arm that passes 1, if in `share_0` and `share_25` no kind of trait is below its own fit by more than two standard errors.
 
 **Guesses:** even odds cost the traits with 20 % cases .003 in `share_25` and nothing in `share_0`; learned .70 to .80. In `share_25` .09 at .1 % cases with all ten kinds (ceiling .116) and .07 with one clear signal. Intervals .89 to .91.
+
+**A quarter shared: even odds stay, learned ones miss point 1.** r2, and in brackets the standard error of its gain over the trait's own fit, all over thirty parts; 058afbc8. *Inside* is how often the 90 % interval holds the truth.
+
+| Cases | own fit | even odds | gain | slope | inside | learned odds | less even ones | slope | inside | ceiling |
+|---|---|---|---|---|---|---|---|---|---|---|
+| 20 % | .324 | .347 | +.023 (.002) | .98 | .894 | .343 | -.003 (.001) | .99 | .899 | .364 |
+| 11 % | .248 | .285 | +.037 (.002) | 1.01 | .890 | .280 | -.005 (.001) | 1.00 | .894 | .305 |
+| 6.2 % | .168 | .220 | +.051 (.003) | 1.01 | .893 | .213 | -.007 (.001) | .99 | .901 | .239 |
+| 3.4 % | .098 | .160 | +.062 (.003) | .99 | .889 | .153 | -.008 (.001) | .98 | .901 | .182 |
+| 1.9 % | .056 | .125 | +.069 (.003) | 1.00 | .883 | .117 | -.008 (.002) | .98 | .893 | .147 |
+| 1.1 % | .026 | .108 | +.082 (.004) | .97 | .885 | .099 | -.009 (.002) | .98 | .899 | .131 |
+| .58 % | .012 | .097 | +.085 (.003) | .95 | .883 | .087 | -.011 (.001) | .96 | .899 | .120 |
+| .32 % | .006 | .094 | +.088 (.004) | .91 | .880 | .084 | -.010 (.001) | .94 | .897 | .118 |
+| .18 % | .004 | .094 | +.089 (.003) | .95 | .882 | .083 | -.010 (.001) | .94 | .896 | .116 |
+| .1 % | .003 | .092 | +.089 (.003) | .98 | .886 | .081 | -.011 (.001) | .97 | .898 | .116 |
+
+- The private part of the most frequent traits is found, .72 where .75 is true. What learned odds lose are relations: 69 are left at the end and some join strangers, against 74 with even odds, where 90 are true.
+- r2 is the square of a correlation and has no sign. For a trait that knows next to nothing by itself, as at .1 % cases, it doesn't say whether the own score points the right way.
+- My guess that even odds cost the most frequent traits .003 was wrong: they are .003 better.
+
+**Changed before its run:** `chains_one_clear` has even odds now, for it tests the version that stays. Its bar is the same.
 
 ## Guesses
 

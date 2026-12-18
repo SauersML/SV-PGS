@@ -19,8 +19,9 @@ import sys
 import tempfile
 import threading
 import time
+import weakref
 from collections import deque
-from collections.abc import Callable, Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator, Mapping
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from functools import cached_property
@@ -32,11 +33,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs._typing import I64Array
-from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE, _pread_exact
 from sv_pgs.compiled import compiled, launch
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader, finish
+from sv_pgs.finished import Unit
 from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker
-from sv_pgs.progress import GB, timing
+from sv_pgs.progress import GB, log, timing
 
 # 8-bit store code offset.
 SIGNED_CODE_OFFSET = 127
@@ -417,6 +419,11 @@ def _close_up(runs, pieces, stops, near, split, rows, table, all_near, all_split
 # A mebibyte: long enough that a disk is busy with reading and not with being asked, short enough that many threads share a block; it changes the time alone.
 _AT_ONCE = 1 << 20
 """The bytes that a thread reads or writes at a time."""
+# 64 MiB, which a disk takes a tenth of a second or so to write: that is the longest that memory the fit asks for is still waiting for the disk.
+_SETTLED = 64 * _AT_ONCE
+"""The bytes after which what is written beside a fit has to be on the disk."""
+_CODES = "_near", "_split", "_rows", "_table", "_person", "_code", "_plain"
+"""The arrays of ``SharedCodes`` that hold codes. The others say where in them a record's are."""
 
 
 def _nearest(folder: Path) -> Path:
@@ -631,7 +638,7 @@ class SharedCodes:
     @property
     def held(self) -> Held:
         """``nbytes``, those of the codes and those that say where they are."""
-        codes = sum(part.nbytes for part in (self._near, self._split, self._rows, self._table, self._person, self._code, self._plain))
+        codes = sum(getattr(self, name).nbytes for name in _CODES)
         return Held(codes, sum(part.nbytes for part in self._growing) - codes + self._by_record)
 
     @property
@@ -796,40 +803,119 @@ def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I6
         reading.release()
 
 
-def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array) -> Held:
-    """What the codes of all ``candidates`` take once they are held, judged by some of their groups: evenly spread, as many as a chunk has
-    records, or all where there are no more. ``candidates`` and ``columns`` themselves stay as well."""
+def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None) -> Held:
+    """What the codes of all ``candidates`` take once they are held, judged by some of their groups, evenly spread, as many as a chunk has records,
+    or all where there are no more. ``candidates`` and ``columns`` themselves stay as well. The answer is kept beside the ``unit`` for the codes:
+    a fit that is taken up again has it from there, or from that unit, before anything of the store is read."""
+    if unit is not None:
+        judged = Unit(unit.place.with_name("size_of_genotypes"), unit.facts)
+        if (record := unit.record()) is not None:
+            codes = sum(record["files"][f"{name}.npy"] for name in _CODES)
+            return Held(codes, sum(record["files"].values()) - codes + candidates.nbytes + columns.nbytes)
+        if (record := judged.record()) is not None:
+            return Held(**record["values"])
     groups = -(-candidates.shape[0] // GROUP)
     chosen = np.unique(np.linspace(0, groups - 1, min(groups, DEFAULT_INNER_CHUNK_ROWS)).astype(np.int64))
     sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in chosen])
     codes = SharedCodes(sample.shape[0], columns.shape[0])
     _fill(codes, store, sample, columns)
     codes_bytes, places = (part * candidates.shape[0] // sample.shape[0] for part in codes.held)
-    return Held(codes_bytes, places + candidates.nbytes + columns.nbytes)
+    found = Held(codes_bytes, places + candidates.nbytes + columns.nbytes)
+    if unit is not None:
+        with judged.make(**found._asdict()):
+            pass  # all of it is in the record
+    return found
+
+
+def _bytes_of(part: Growing | NDArray[Any]) -> NDArray[np.uint8]:
+    return (part.array if isinstance(part, Growing) else part).reshape(-1).view(np.uint8)
+
+
+def _read(path: Path, start: int, out: memoryview) -> None:
+    with path.open("rb", buffering=0) as file:
+        _pread_exact(file.fileno(), [out], start)
+
+
+def _keep(unit: Unit, parts: Mapping[str, NDArray[Any]], stopped: threading.Event) -> None:
+    """``unit`` is whole afterwards, a file for each of ``parts``. The fit goes on meanwhile and never reads them. Where the disk has no room, or
+    the fit has ``stopped`` before, there is no unit, and a fit that is taken up again reads the store."""
+    started, size = time.perf_counter(), sum(part.nbytes for part in parts.values())
+    try:
+        if size > (free := free_bytes(unit.place)):
+            raise OSError(errno.ENOSPC, f"they take {size / GB:.1f} GB, and {free / GB:.1f} GB are free", str(unit.place))
+        with unit.make() as folder:
+            for name, part in parts.items():
+                with (folder / f"{name}.npy").open("wb") as file:
+                    np.lib.format.write_array_header_1_0(file, np.lib.format.header_data_from_array_1_0(part))
+                    for start in range(0, part.nbytes, _SETTLED):
+                        if stopped.is_set():
+                            raise InterruptedError("the fit has ended")
+                        file.write(_bytes_of(part)[start : start + _SETTLED])
+                        file.flush()
+                        os.fsync(file.fileno())
+        log(f"the fit's genotypes are kept for a restart: {size / GB:.1f} GB, written in {time.perf_counter() - started:.0f} s beside the fit")
+    except OSError as error:
+        log(f"the fit's genotypes aren't kept for a restart, which would read the store again: {error}")
+
+
+def _end(writer: threading.Thread, stopped: threading.Event) -> None:
+    stopped.set()
+    if writer is not threading.current_thread():
+        writer.join()
 
 
 class TrainingCodes(SharedCodes):
     """A fit's genotypes: the codes of the ascending store rows ``candidates`` for the people in the ascending store ``columns``, read once.
 
     Every step of a fit takes its genotypes from here, Stage 0 as well as each product of Stage 2, and none reads the store again. They stay
-    for the whole fit in a nameless file in ``folder`` (None: the system's for such files). So a fit doesn't start where the folder has no
-    room for them (``held_bytes``), and one that is taken up again reads the store again. The host's ledger is charged what they take of the
-    memory, as they grow and for as long as they live."""
+    in memory for the whole fit. Beside it they are written to ``unit`` (None: nowhere), and a fit that is taken up again has them from
+    there as fast as the disk gives them. The host's ledger is charged what they take of the memory, as they grow and for as long as they live."""
 
-    def __init__(self, store: DosageStore, candidates: I64Array, columns: I64Array, folder: Path | None = None) -> None:
+    def __init__(self, store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None) -> None:
         self.candidates, self.columns = np.asarray(candidates, dtype=np.int64), np.asarray(columns, dtype=np.int64)
         for name, chosen, most in (("candidates", self.candidates, store.n_variants), ("columns", self.columns, store.n_samples)):
             if chosen.ndim != 1 or not chosen.size or np.any(np.diff(chosen) <= 0) or np.any((chosen < 0) | (chosen >= most)):
                 raise ValueError(f"{name} must be ascending, distinct and in the store")
-        started, broker, disk = time.perf_counter(), current_broker(), None  # a file on a network disk took fifteen times as long to write
+        started, broker = time.perf_counter(), current_broker()
         if broker is None:
-            super().__init__(self.candidates.shape[0], self.columns.shape[0], disk=disk)
+            super().__init__(self.candidates.shape[0], self.columns.shape[0])
         else:
             lease = broker.reserve(HOST, 0, "the fit's genotypes")
-            super().__init__(self.candidates.shape[0], self.columns.shape[0], lease.resize, disk)
+            super().__init__(self.candidates.shape[0], self.columns.shape[0], lease.resize)
             lease.release_with(self)
-        _fill(self, store, self.candidates, self.columns)
+        there = unit is not None and unit.record() is not None
+        if there:
+            self._load(unit.place, int(store.reader_threads))
+        else:
+            _fill(self, store, self.candidates, self.columns)
         timing("genotype_read", time.perf_counter() - started, gb=self.nbytes / GB)
+        if there:
+            log("the fit's genotypes are those it had before it was stopped")
+        if unit is not None and not there:
+            stopped = threading.Event()
+            parts = {name: part.array if isinstance(part, Growing) else part for name, part in self._parts().items()}
+            writer = threading.Thread(target=_keep, args=(unit, parts, stopped), name="keeping-genotypes", daemon=True)
+            writer.start()
+            weakref.finalize(self, _end, writer, stopped)
+
+    def _parts(self) -> dict[str, Growing | NDArray[Any]]:
+        """All that is held, by its name, but what the fit itself says."""
+        return {name: part for name, part in vars(self).items() if isinstance(part, (Growing, np.ndarray)) and name not in ("candidates", "columns")}
+
+    def _load(self, place: Path, threads: int) -> None:
+        """What a fit of the same records and people wrote to ``place``."""
+        parts = self._parts()
+        saved = {name: np.load(place / f"{name}.npy", mmap_mode="r") for name in parts}
+        self._reserve(self.candidates.nbytes + self.columns.nbytes + sum(part.nbytes for part in saved.values()))
+        with ThreadPoolExecutor(threads, thread_name_prefix="genotypes") as pool:
+            reads: list[Future[None]] = []
+            for name, part in parts.items():
+                if isinstance(part, Growing):
+                    part.room(saved[name].size - part.size)
+                whole, path, first = memoryview(_bytes_of(part)), place / f"{name}.npy", saved[name].offset
+                reads += [pool.submit(_read, path, first + start, whole[start : start + _AT_ONCE]) for start in range(0, len(whole), _AT_ONCE)]
+            finish(reads)
+        self._filled = self.records
 
     def positions(self, rows: I64Array) -> I64Array:
         """Where the store rows ``rows`` lie among the candidates."""
