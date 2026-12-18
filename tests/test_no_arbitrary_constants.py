@@ -59,6 +59,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('cli.py', 'run'): ('spec', frozenset({130}), 'POSIX exit status 128 + SIGINT'),
     ('cli.py', 'FAILED_FITS'): ('definitional', frozenset({3}), 'the first exit status that is free: 0 is success, 1 an uncaught error, 2 a usage error (argparse)'),
     ('effects_by_type.py', 'LEVEL'): ('definitional', frozenset({0.9}), "what the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it"),
+    ('effects_by_type.py', 'FARTHEST'): ('definitional', frozenset({100.0}), "what the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it"),
     ('effects_by_type.py', 'PARTNERS'): ('definitional', frozenset({20}), "what the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it"),
     ('effects_by_type.py', 'FREQUENCY_EDGES'): ('definitional', frozenset({0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2}), "what the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it"),
     ('effects_by_type.py', 'LENGTH_EDGES'): ('definitional', frozenset({10, 12}), "what the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it"),
