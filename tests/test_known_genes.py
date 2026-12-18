@@ -38,15 +38,18 @@ def typed(rows: list[tuple], folder: Path) -> tuple[Path, Path]:
     return store, sites
 
 
-
 def in_place(bases: str) -> list[tuple]:
-    """Other bases in place of those from ``first`` on, more or fewer of them, written with the base before."""
+    """Other bases in place of those from ``first`` on, more or fewer of them, written with the base before, and what each does to the gene."""
     shift, *_ = GENES["ENSG01.3"]
     coding = np.concatenate([np.arange(*part) for part in CODING + shift]).tolist()
     other, rows = {"A": "C", "C": "G", "G": "T", "T": "A"}, []
-    for first, lost, gained in ((shift + 50, 300, 100), (coding[40], 300, 1_000), (coding[41], 300, 280), (coding[42], 3, 3), (coding[45], 5, 2)):
+    # The first two start before the coding sequence and reach over its first part.
+    for first, lost, gained, change in (
+        (shift + 50, 300, 100, "copy lost"), (shift + 51, 300, 1_000, "copy lost"), (coding[40], 300, 1_000, "copy lost"), (coding[41], 300, 280, "copy lost"),
+        (coding[42], 3, 3, "amino acids"), (coding[45], 5, 2, "amino acids"), (shift + 215, 60, 200, "outside exons"),
+    ):
         gone = bases[first : first + lost]
-        rows.append((first, bases[first - 1] + gone, bases[first - 1] + other[gone[0]] + "A" * (gained - 2) + other[gone[-1]], ".", [], "", 0.0, ""))
+        rows.append((first, bases[first - 1] + gone, bases[first - 1] + other[gone[0]] + "A" * (gained - 2) + other[gone[-1]], ".", [], change, 0.0, ""))
     return rows
 
 
@@ -69,6 +72,7 @@ def test_a_fit_says_of_each_record_what_the_sequence_says(made: dict, known: Pat
         add_gene_columns(opened, known)
         assert dict(opened.variant_table.annotations).keys() == exact.keys()
     assert legends["gene_change"] == GENE_CHANGES
+    assert [GENE_CHANGES[code] for code in exact["gene_change"]] == [change for *_, change, _share, _gene in rows]
     for index, (position, ref, alt, info, *_) in enumerate(rows):
         given = said(info)
         variant = variant_of(position, ref, alt, given.get("SVTYPE"), abs(float(given["SVLEN"])) if "SVLEN" in given else None, int(given["END"]) if "END" in given else None)

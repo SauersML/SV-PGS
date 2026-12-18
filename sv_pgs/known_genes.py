@@ -128,10 +128,9 @@ def changed_bases(table: VariantTable, rows: slice, lengths: F64Array) -> tuple[
     kind[written & (longer <= -COMMUNITY_SV_MINIMUM_LENGTH)] = "DEL"
     added = written & (longer >= COMMUNITY_SV_MINIMUM_LENGTH)
     kind[added] = "INS"
-    stop[added] = first[added]
     doubled = added & (stated == "DUP")
     kind[doubled] = "DUP"
-    stop[doubled] += longer[doubled]
+    stop[doubled] = first[doubled] + longer[doubled]
     turned = written & (kind == "") & (stated == "INV") & (ref >= COMMUNITY_SV_MINIMUM_LENGTH)
     kind[turned] = "INV"
     first[turned] = position[turned] - 1

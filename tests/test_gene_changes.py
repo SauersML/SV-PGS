@@ -74,6 +74,9 @@ def test_a_structural_variant_breaks_or_doubles_a_gene() -> None:
     assert sv_change(FORWARD, "DEL", 150, 250) == "deletion"
     assert sv_change(FORWARD, "DEL", 220, 290) == "in an intron" and sv_change(FORWARD, "DEL", 630, 700) is None
     assert sv_change(FORWARD, "INS", 150, 150) == "insertion" and sv_change(FORWARD, "INS", 210, 210) is None and sv_change(FORWARD, "INS", 250, 250) == "in an intron"
+    # New bases in place of others take those away.
+    assert sv_change(FORWARD, "INS", 50, 250) == sv_change(FORWARD, "INS", 50, 700) == "insertion"
+    assert sv_change(FORWARD, "INS", 220, 290) == "in an intron" and sv_change(FORWARD, "INS", 630, 700) is None
     assert sv_change(FORWARD, "DUP", 100, 640) == "whole duplication"
     assert sv_change(FORWARD, "DUP", 50, 250) == "duplication, ends inside: 1" and sv_change(FORWARD, "DUP", 250, 450) == "duplication, ends inside: 2"
     assert sv_change(FORWARD, "INV", 50, 250) == "inversion" and sv_change(FORWARD, "INV", 250, 450) == "inversion"
