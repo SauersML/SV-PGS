@@ -167,7 +167,7 @@ def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path)
 def test_what_is_not_a_number_ends_the_fit_and_names_its_round_and_record(tmp_path):
     rng, people = np.random.default_rng(10), 2000
     codes, values = (rng.random((20, people)) < 0.2).astype(float), (rng.random(people) < 0.2).astype(float)
-    law = np.full(20, 0.1), np.full(20, np.log(1e-3)), 1.0, np.full(20, np.log(1e-5))
+    law = learn_law.Law(np.full(20, 0.1), np.full(20, np.log(1e-3)), learn_law.one_class(1.0, np.log(1e-2)))
     with ThreadPoolExecutor(1) as pool:
         products = _read(tmp_path, codes, values, rng.standard_normal((people, 1)))
         broken = products.middle.copy()

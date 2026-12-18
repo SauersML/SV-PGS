@@ -99,6 +99,10 @@ def test_a_measured_and_a_yes_no_trait_in_the_same_reads_have_the_laws_that_each
 
     side_by_side(made.source, (False, True), 2, fit)
     assert [1, 1] in sets and all(set(own) == {1} for own in sets)
+    # A yes/no trait's two classes of acting records are one, from the first round to the last.
+    second = [effect_law.TRAIT.index("log odds of the second class"), effect_law.TRAIT.index("log ratio of its variance")]
+    assert all(np.abs(np.stack(law["by_round"])[:, second]).max() < 0.01 for law in alone[True].laws)
+    assert all(law["by_round"][0][second[1]] > 1.0 for law in alone[False].laws)
     for yes_no, own in alone.items():
         np.testing.assert_array_equal(own.noise, beside[yes_no].noise)
         np.testing.assert_array_equal(own.chains.moving.effect, beside[yes_no].chains.moving.effect)
@@ -341,7 +345,7 @@ def test_the_chains_that_learned_a_law_are_gone_before_others_go_on_from_there(t
             starts.copied(copies * len(STARTS) * CHAINS, PASSES)
     assert held == [(None, [])]
     np.testing.assert_array_equal(sampling.effect, np.repeat(effect, copies, axis=0))
-    people, records, nodes = SAMPLES, made.foreign.size, 1 + effect_law.SPREAD.size
+    people, records, nodes = SAMPLES, made.foreign.size, effect_law.NODES
     assert now == {
         "the chains of effects": [chains_bytes(copies * len(STARTS) * CHAINS, records, people, nodes)],
         "the laws that are learned": [],

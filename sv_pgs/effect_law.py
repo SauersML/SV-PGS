@@ -327,6 +327,17 @@ def start(name: str, mean: float, columns: int) -> np.ndarray:
     return np.concatenate([first, np.zeros(2 * columns)])
 
 
+HELD = 1e-3
+"""The standard deviation of the prior of a number that is held at its middle: far below what any trait tells of one."""
+
+
+def one_class(columns: int, known: np.ndarray | None = None) -> np.ndarray:
+    """``Update``'s ``known`` for a law whose acting records are of one class: the second is held equal to the first."""
+    known = np.full((2, len(TRAIT) + 2 * columns), np.nan) if known is None else known.copy()
+    known[:, [TRAIT.index("log odds of the second class"), TRAIT.index("log ratio of its variance")]] = [[0.0], [HELD]]
+    return known
+
+
 class Update:
     """The law's numbers from round to round, from slopes alone: it sees neither a genotype nor a product, so every way to sample the effects can use it.
 
@@ -343,6 +354,8 @@ class Update:
         # Acting records with a log-normal of width 1 and all of the expected variance: the same for every start.
         given, self.spread = (np.full(self.numbers.size, np.nan), None) if known is None else known
         share, width = ACTING if np.isnan(given[0]) else 1.0 / (1.0 + np.exp(-given[0])), np.nan_to_num(given[2])
+        # A number that is held begins where it is held.
+        self.numbers = self.numbers if self.spread is None else np.where(self.spread <= HELD, given, self.numbers)
         # The middle of the prior for the small variance, a twentieth of the expected one, chosen by hand: learn it from the traits of a cohort.
         middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * level), *SECOND], np.zeros(2 * columns)])
         self.centre = np.where(np.isnan(given), middles, given)

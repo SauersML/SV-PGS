@@ -498,6 +498,9 @@ def learn(
         explained, usual = Explained(trait.target, len(starts), chains), len(side.stretches)
     else:
         explained, usual = OnLogOdds(trait.labels, trait.gaussian.adjusted.own, trait.counted, len(starts), chains), FIRST
+        # One class of acting records until one comparison has been made, on ten new draws of yes/no traits that both sides fit: the second class together with a prior on the genetic share of the
+        # variance, against this. Its answer ends this line either way.
+        known = effect_law.one_class(columns.shape[1], known)
     # The moment's variance is the mean over the trait's own records, a law's level that of a record whose log scale is 0.
     level = trait.expected / float(np.exp(base[trait.own]).mean())
     laws = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, usual if first is None else first, later, known)

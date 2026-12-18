@@ -216,7 +216,7 @@ def test_what_is_no_number_is_never_settled(where: str) -> None:
     if where == "a residual":
         residuals[3, 5, 7] = np.inf
     elif where == "a number of the law":
-        two[1]["moved"] = [0.0, 0.0, np.nan, 0.0]
+        two[1]["moved"] = [0.0, 0.0, np.nan, *np.zeros(len(TRAIT) - 3)]
     else:
         two[1]["away"] = np.nan
     for at, read in enumerate(residuals):

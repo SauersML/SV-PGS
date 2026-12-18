@@ -5,7 +5,7 @@ from scipy.interpolate import BSpline
 from scipy.integrate import quad
 
 from sv_pgs.annotation_design import LawColumns, annotation_design, most_law_columns, small_kinds, spline_basis, structural_records
-from sv_pgs.effect_law import CODING, FREQUENCY_SLOPE, Update, factors, posterior
+from sv_pgs.effect_law import CODING, FREQUENCY_SLOPE, TRAIT, Update, factors, posterior
 from sv_pgs.effects_by_type import REPEAT, SHORT_INDEL, variant_types
 from sv_pgs.function_annotations import GENE_CHANGES
 from sv_pgs.scale_mixture import class_log_density, initial_hyperparameters, scale_mixture_prior
@@ -285,8 +285,8 @@ def test_a_law_expects_the_published_factor_of_coding_variants_and_of_no_others(
 
     found = law(changes)
     published = np.isin(found.names, [f"gene_change {kind}" for kind in coding])
-    assert published.sum() == 3 and np.isnan(found.known[:, :4]).all()
-    odds, sizes = np.split(found.known[:, 4:], 2, axis=1)
+    assert published.sum() == 3 and np.isnan(found.known[:, : len(TRAIT)]).all()
+    odds, sizes = np.split(found.known[:, len(TRAIT) :], 2, axis=1)
     np.testing.assert_array_equal(np.isnan(odds), np.tile(~published, (2, 1)))
     np.testing.assert_array_equal(odds, sizes)
     np.testing.assert_allclose((odds + sizes)[0, published], np.log(7.8), atol=0.01)
