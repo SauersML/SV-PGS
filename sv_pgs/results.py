@@ -10,7 +10,7 @@ import hashlib
 import itertools
 import os
 import shutil
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import replace
 from operator import itemgetter
 from pathlib import Path
@@ -179,11 +179,30 @@ def used_by(result: Path, people: People, traits: Sequence[str], new: bool = Fal
 # ---- The fit
 
 
+# Measured on 60 made-up traits of 150 to 500 people, 0 for all but the highest: where a tenth keeps its value the measured fit's score has an r2 of .25 and the yes/no fit's .32, where 3 in 100 do
+# .15 and .22. Between a tenth and all it isn't measured.
+_MOSTLY_ALIKE = 0.9
+"""From this share of people with one and the same value on, somebody hears that a measured trait is probably predicted better as a yes/no one."""
+
+
+def said_of_values(trait: str, values: F64Array, written: Sequence[str]) -> list[str]:
+    """What somebody should know about the known ``values`` of a measured ``trait``, as ``written`` in their table, before they trust its fit: it takes what the genotypes leave for bell-shaped."""
+    away = (values - values.mean()) ** 2
+    farthest, (kinds, counts) = int(np.argmax(away)), np.unique(values, return_counts=True)
+    lines = list[str]()
+    if away[farthest] > 0.5 * away.sum():
+        lines.append(f"{trait}: one person's value, {written[farthest]}, makes up {away[farthest] / away.sum():.1%} of its variance, and the more that is, the less the fit learns from all others. "
+                     "If it is a mistake, write NA there")
+    elif counts.max() >= _MOSTLY_ALIKE * values.size:
+        lines.append(f"{trait} is {kinds[np.argmax(counts)]:g} for {counts.max() / values.size:.1%} of the people. A yes/no trait, 1 for everybody else, is probably predicted better")
+    return lines
+
+
 def _request(
     store: DosageStore, people: People, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, budget: ComputeBudget, published: Sequence[Path],
-) -> tuple[FitRequest, People, Reading]:
-    """The first fit of ``traits`` on the people of the table (``_with_everybody`` makes the second one of it), those who count for it, who have every covariate and one of the traits, and how
-    the table was read."""
+) -> tuple[FitRequest, People, Reading, dict[str, str]]:
+    """The first fit of ``traits`` on the people of the table (``_with_everybody`` makes the second one of it), those who count for it, who have every covariate and one of the traits, how
+    the table was read, and the traits that nothing can be learned about, each with the reason: the others are fitted without them."""
     if both := sorted(set(traits) & set(covariates)):
         raise InputError(f"{both[0]} is given as a trait and as a covariate; it can only be one of them")
     if len(set(traits)) != len(traits):
@@ -202,13 +221,26 @@ def _request(
     held = people.held_out(hold_out)
     if gaps := missing_by_name(names, design):
         tell("left out: " + ", ".join(f"{count:,} people without {name}" for name, count in gaps.items()))
+    counted, silent = np.isfinite(design).all(axis=1), dict[str, str]()
+    for trait, column in zip(traits, targets.T):
+        own = np.flatnonzero(counted & np.isfinite(column))
+        if not own.size:
+            silent[trait] = "nobody with genotypes and every covariate has a value of it"
+        elif np.ptp(column[own]) == 0.0:
+            silent[trait] = f"it is {people.column(trait)[own[0]]} for everybody who counts, so nothing can be learned about it"
+    if len(silent) == len(traits):
+        raise InputError(f"{people.path}: " + "; ".join(f"{trait}: {reason}" for trait, reason in silent.items()))
+    for trait, reason in silent.items():
+        tell(f"{trait} is left out: {reason}")
+    for trait, kind, column in zip(traits, kinds, targets.T):
+        own = np.flatnonzero(counted & np.isfinite(column))
+        if kind == TraitType.QUANTITATIVE and trait not in silent:
+            for line in said_of_values(trait, column[own], [people.column(trait)[row] for row in own]):
+                tell(line)
+    good = [index for index, trait in enumerate(traits) if trait not in silent]
+    traits, kinds, targets = [traits[index] for index in good], [kinds[index] for index in good], targets[:, good]
     known = np.isfinite(targets)
-    kept = np.flatnonzero(np.isfinite(design).all(axis=1) & known.any(axis=1))
-    if not kept.size:
-        raise InputError(f"nobody in {people.path} has genotypes, a trait and every covariate")
-    those = [kept[known[kept, index]] for index in range(len(traits))]
-    if alike := [f"{trait} is {people.column(trait)[own[0]]}" for trait, own, column in zip(traits, those, targets.T) if own.size and np.ptp(column[own]) == 0.0]:
-        raise InputError(f"{people.path}: nothing can be learned about a trait that is the same for everybody who counts: {', '.join(alike)}. Leave that out of --traits")
+    kept = np.flatnonzero(counted & known.any(axis=1))
     if held[kept].all():
         raise InputError(f"everybody would be held out (--hold-out {hold_out}), and nobody is left to learn from. Does the family column say the same for everybody?")
     people = People(people.path, {name: [column[row] for row in kept] for name, column in people.table.items()}, [people.names[row] for row in kept], people.store_columns[kept])
@@ -221,7 +253,7 @@ def _request(
         store=store, store_columns=people.store_columns, covariates=design[kept], covariate_names=tuple(names), covariate_columns=np.ones((len(traits), len(names)), dtype=bool),
         targets=targets[kept], training=known & ~held[:, None], model_names=tuple(traits), trait_types=tuple(kinds), research_ids=tuple(people.names), log_variance_offset=None,
         budget=budget, work_dir=work_folder(folder / FIRST_MODEL), seed=cohort_seed(store, people.names), published=scores,
-    ), people, reading
+    ), people, reading, silent
 
 
 def _with_everybody(first: FitRequest, folder: Path) -> FitRequest:
@@ -242,11 +274,13 @@ def _fitted(request: FitRequest, target: Path) -> FittedModel:
     return model
 
 
-def _prevalences(asked: Sequence[str], request: FitRequest) -> dict[str, float]:
-    """How common yes/no traits are in the population, from what was ``asked``, each TRAIT=SHARE."""
+def _prevalences(asked: Sequence[str], request: FitRequest, silent: Collection[str]) -> dict[str, float]:
+    """How common yes/no traits are in the population, from what was ``asked``, each TRAIT=SHARE. One of a ``silent`` trait, which is left out of the fit, isn't needed."""
     kinds, found = dict(zip(request.model_names, request.trait_types)), dict[str, float]()
     for given in asked:
         trait, _is, share = given.rpartition("=")
+        if trait in silent:
+            continue
         if trait not in kinds:
             raise InputError(f"--prevalence {given}: it takes TRAIT=SHARE, and {trait or given!r} is none of the traits {', '.join(kinds)}")
         if kinds[trait] != TraitType.BINARY:
@@ -270,11 +304,11 @@ def check_fit(store_path: Path, table: Path, folder: Path, traits: Sequence[str]
     """``sv-pgs fit --check``: read the files as the fit would, say whom it learns from and what memory it needs, and stop."""
     _own_or_new(folder)
     with DosageStore.open(store_path) as store:
-        request, _people, _reading = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
+        request, _people, _reading, silent = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
         for name, kind, training, known in zip(request.model_names, request.trait_types, request.training.T, np.isfinite(request.targets).T):
             held = f"; {(known & ~training).sum():,} of them are held out from a first fit, which measures the score" if (known & ~training).any() else ""
             print(f"{name}: {'yes/no' if kind == TraitType.BINARY else 'measured'}, {known.sum():,} people to learn from{held}")
-        _prevalences(prevalence, request)
+        _prevalences(prevalence, request, silent)
         print(memory_report(_with_everybody(request, folder)))
 
 
@@ -292,8 +326,8 @@ def fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str
 
 def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, prevalence: Sequence[str], budget: ComputeBudget, published: Sequence[Path] = ()) -> dict[str, str]:
     with DosageStore.open(store_path) as store:
-        first, people, reading = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
-        common = _prevalences(prevalence, first)
+        first, people, reading, silent = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
+        common = _prevalences(prevalence, first, silent)
         everybody, held = _with_everybody(first, folder), np.isfinite(first.targets) & ~first.training
         measured: list[tuple[object, ...]] = []
         unmeasured: dict[str, str] = {}
@@ -314,9 +348,9 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
             if not (folder / MODEL).exists():
                 tell(f"the score is measured, and {folder} has the accuracy. Now the model on everybody")
         whole = _fitted(everybody, folder / MODEL)
-        reading.write(folder / COLUMNS, dict(zip(traits, first.trait_types)), covariates)
+        reading.write(folder / COLUMNS, dict(zip(first.model_names, first.trait_types)), covariates)
         roles = np.where(first.training, TRAINING, np.where(held, HELD_OUT_FIRST, "NA"))
-        write_table(folder / PEOPLE, ("id", *traits), zip(people.names, *roles.T.tolist()))
+        write_table(folder / PEOPLE, ("id", *first.model_names), zip(people.names, *roles.T.tolist()))
         if (store_path / SITES_FILE).exists():
             shutil.copyfile(store_path / SITES_FILE, folder / SITES_FILE)
         (model,), failed = with_fit([whole])
@@ -325,7 +359,7 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
         types, = effect_report([model], store, _some(people, everybody.training.any(axis=1)), common, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
     good = _said_of_accuracy(measured, model, first=True) if measured else ["Nobody was measured, so nothing here says how good the score is.", ""]
-    doubts = _doubts(model, failed, {trait: reason for trait, reason in unmeasured.items() if trait not in failed}, first=bool(measured))
+    doubts = _doubts(model, silent | failed, {trait: reason for trait, reason in unmeasured.items() if trait not in failed}, first=bool(measured))
     unknown = [trait for trait, kind in zip(model.model_names, model.trait_types) if kind == TraitType.BINARY and trait not in common]
     more = [
         f"How much variance each type of variant has in {', '.join(unknown)} depends on how common that is in the population. If you know it, give the same command with --prevalence {unknown[0]}=SHARE: "
@@ -336,7 +370,7 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
     aside.write_text(summary, encoding="utf-8")
     os.replace(aside, folder / SUMMARY)
     print(summary, end="")
-    return failed
+    return silent | failed
 
 
 def _measuring(first: FittedModel) -> tuple[FittedModel | None, dict[str, str]]:

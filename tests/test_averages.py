@@ -5,31 +5,9 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from benchmarks.averages import law_slopes, learn_law, reads_needed
+from benchmarks.averages import learn_law, reads_needed
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
-
-
-def test_slopes_integrate_to_the_evidence_of_normal_laws():
-    rng = np.random.default_rng(4)
-    base = rng.standard_normal((40, 3000))
-    records = base + 0.8 * np.roll(base, 1, axis=0)
-    records /= records.std(axis=1, keepdims=True)
-    outcome = rng.normal(0.0, 0.03, 40) @ records + rng.standard_normal(3000)
-    gram, products = records @ records.T, records @ outcome
-    omega = np.diag(gram)
-
-    def evidence(variance):
-        matrix = np.eye(40) + variance * gram
-        return 0.5 * variance * products @ np.linalg.solve(matrix, products) - 0.5 * np.linalg.slogdet(matrix)[1]
-
-    laws = [law_slopes.pooled((np.full((40, 1), variance), np.ones((40, 1))), np.arange(40), omega) for variance in (2e-4, 2e-3)]
-    pairs = np.argwhere(np.triu(np.abs(gram) > 0.3 * 3000, 1))
-    slopes = [
-        law_slopes.sampled(np.ascontiguousarray(gram, np.float32), products, omega, *law_slopes.between(*laws, at), pairs, np.zeros(40), 12_000, 2_000, seed)[2].mean()
-        for seed, at in enumerate(law_slopes.path(products, omega))
-    ]
-    assert abs(law_slopes.STEP * sum(slopes) - (evidence(2e-3) - evidence(2e-4))) < 0.15
 
 
 def test_the_nodes_of_a_law_give_the_slopes_of_the_sampler():

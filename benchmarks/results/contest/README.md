@@ -1,7 +1,7 @@
 # Where is SV-PGS more accurate than other polygenic score methods, and where less?
 
 <!-- version -->
-*Made with 23ddda21 (2026-12-17), the newest of 12 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 3a9b702d (2026-12-16), the newest of 6 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 **Answer.** SV-PGS is behind in two of twelve scenarios. It loses to ridge regression where every variant has a small effect (.020 in r2, 95% interval

@@ -1,4 +1,5 @@
 """The judge's ceiling against integration over a grid, and its ridge against the one of ``methods``."""
+import csv
 from itertools import product
 from types import SimpleNamespace
 
@@ -57,3 +58,18 @@ def test_the_ridge_is_that_of_the_other_methods():
     found, variance, _ = yes_no_judge.ridge(dosages, covariates, values, 1e-6, 0.05)
     print(variance, np.corrcoef(found, effects)[0, 1], found @ effects / (effects @ effects))
     assert np.corrcoef(found, effects)[0, 1] > 0.999 and abs(found @ effects / (effects @ effects) - 1) < 0.1  # each finds the variance's logarithm to 0.05
+
+
+def test_two_methods_are_compared_with_and_without_the_traits_that_have_no_score(tmp_path):
+    names = list(yes_no_judge.TRAITS)
+    unfinished = [name for name, (_kind, share, _heritability) in yes_no_judge.TRAITS.items() if share == 0.01][:2]
+    rows = [(name, "new", 0.5 + 0.001 * at, 1.1, 1.5) for at, name in enumerate(names)] + [(name, "old", *((0.0, "") if name in unfinished else (0.4 + 0.001 * at, 0.9)), "") for at, name in enumerate(names)]
+    (tmp_path / "traits.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [("trait", "score", "r2", "slope", "expects"), *rows]) + "\n")
+    yes_no_judge.compare(tmp_path, ["new"], "old")
+    with (tmp_path / "compare.tsv").open() as handle:
+        found = {(row["counted"], row["cases"]): row for row in csv.DictReader(handle, delimiter="\t")}
+    assert len(found) == 10
+    assert int(found["all", "0.01"]["traits"]) == 10 and int(found["with a score", "0.01"]["traits"]) == 8
+    assert float(found["all", "0.01"]["difference"]) > 0.17
+    assert float(found["with a score", "0.01"]["difference"]) == 0.1 and float(found["with a score", "above .001"]["difference"]) == 0.1
+    assert int(found["with a score", "above .001"]["traits"]) == 28 and float(found["all", "0.2"]["difference"]) == 0.1

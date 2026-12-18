@@ -76,7 +76,9 @@ with the package, so the machine needs no way to the internet. It is made from
 | how well each gene tolerates a loss | [gnomad.v4.1.constraint_metrics.tsv](https://storage.googleapis.com/gcp-public-data--gnomad/release/4.1/constraint/gnomad.v4.1.constraint_metrics.tsv) | gnomAD 4.1, April 2024 | gnomAD's primary data are CC0; its terms don't name this table | `68d8abdb7fc48f570869b02dfaa74b9fecaece7fcc5f301ddca40ec1ce12da00` |
 | promoters and enhancers | [GRCh38-cCREs.bed](https://downloads.wenglab.org/V3/GRCh38-cCREs.bed) | ENCODE candidate regulatory elements, registry 3 | free to use and publish without restrictions | `d53dd192912eee5ac8f37ab39daf0dde3e81d8b95d2d9b4d54edceb971872ebc` |
 
-With these files in the folder `TABLES`, under the names that they have there, `python -m sv_pgs.known_genes TABLES OUT` makes the same table again.
+The coding sequences in it are from UCSC's hg38, one file for each chromosome ([chr1.fa.gz](https://hgdownload.soe.ucsc.edu/goldenPath/hg38/chromosomes/chr1.fa.gz) and so on, free for any use), whose
+SHA-256 stand in the table under `sources`. With these files in the folder `TABLES`, under the names that they have there, `python -m sv_pgs.known_genes TABLES OUT` makes the same table again.
+A workspace's store doesn't say which base an SNV puts in, so there one replaced base of a coding sequence is a `coding base`, whether or not it changes the protein.
 
 ## Diseases and measured traits
 

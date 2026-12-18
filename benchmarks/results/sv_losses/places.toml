@@ -212,11 +212,23 @@ file = "sv_pgs/copy_number.py"
 next = "none needed"
 
 [[place]]
-place = "Filters on frequency and quality in the fit"
-what = "Nothing: both are 0 unless a study sets them"
-gain = {"measured" = [0.0, 0.0], "20% cases" = [0.0, 0.0], "5% cases" = [0.0, 0.0], "1% cases" = [0.0, 0.0]}
-known_by = "read"
-on_main = "nothing to do"
-found = "read in the code"
-file = "all_of_us/config.py"
-next = "none needed"
+place = "Limits on frequency and quality in the fit"
+what = "The package has none. Since bfbc9aee the biobank run's template leaves out SVs with a frequency under .0001 or an r2 under .1"
+calculated = "sv_limits"
+on_main = "no"
+found = "rare SVs that break a gene, each with an effect of its own. All other SVs under .0001 add at most .0001 for a measured trait, and the limit on r2 at most .0002, if every SV had an r2 of .1. Where the variants of a gene share an effect it is .0010"
+source = "`limits.tsv`"
+file = "launcher/workspace/run_config.template.json"
+next = "to be lowered once the variants of a gene share an effect"
+
+[[place]]
+place = "The same for the whole score, all variants"
+under = "Limits on frequency and quality in the fit"
+what = "The template also leaves out small variants under .01, and with them nearly all that break a gene"
+calculated = "all_limits"
+on_main = "no"
+found = "the same calculation, for genotypes without errors. Rare variants that are only imputed say less, so less is lost. Where the variants of a gene share an effect it is .0143, .0065, .0030 and .0009"
+source = "`limits.tsv`"
+file = "launcher/workspace/run_config.template.json"
+next = "proposed: small variants that break a gene get the SVs' limit. Then .0002 is lost for a measured trait"
+

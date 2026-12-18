@@ -35,8 +35,10 @@ with the true genotype (Beagle's DR2, GLIMPSE2's INFO). Without it every record 
 ## What each variant does
 
 A fit adds the columns `gene_change`, `coding_share`, `gene_tolerance`, `log_tss_distance`, `promoters` and `enhancers` below by itself where the store's files are of
-genome build GRCh38, from a table that comes with the package (`sv_pgs.known_genes`). They are in memory only, and one that the store has already stays. The store keeps no bases,
-so one replaced base of a coding sequence is a `coding base` there, whether or not it changes the protein.
+genome build GRCh38, from a table that comes with the package (`sv_pgs.known_genes`). They are in memory only, and one that the store has already stays. What one replaced base
+does to the protein, it tells from the store's column `replaced_base` and the table's coding sequences. `sv-pgs import` writes that column: 1 + 4 × REF + ALT for a single base in place of
+another, counted as A 0, C 1, G 2, T 3, and 0 for every other record. No fit learns from it. In a store without it, and where REF isn't the genome's base, one replaced base of a coding sequence is a
+`coding base`, whether or not it changes the protein.
 
 ```
 sv-pgs annotate store tables

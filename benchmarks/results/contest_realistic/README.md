@@ -55,6 +55,8 @@ traits have both numbers as published, on a whole chromosome, so that every tool
   - **The sampler's settings and the law's form are still open:** 32 chains, 2 reads to warm up and 8 that count, how the overall size of the effects is drawn, and what the law depends on. They are decided on other
     traits, and whoever decides doesn't see `r2` or slope of the first fit before. The other eleven wait for these decisions. If something changes, all twelve are fitted on the new commit, the first trait again too; both
     rows stay in the table, and the later one counts. The traits here had no part in such a change, so they aren't used up by it.
+    **Departed from on 18 December 2026:** the other eleven were fitted with `6424fcc7` at 02:29 (US Central), as soon as the first trait had met its three conditions, although not all of these decisions had been made. All
+    twelve ended, and in each the law settled. Their `r2` and slopes stay off this page until the settings and the law's form are decided. If anything changes, all twelve are fitted again as said above.
   - **What this choice does to the table:** a trait picked because `ddc6839d` did badly on it flatters whatever comes after. The gain over `ddc6839d` is therefore also shown without it, on the two other seeds of
     this kind that `ddc6839d` has fitted. The comparison with the other tools uses all six.
   - **In the table** a fit that ends without converging isn't a failed one. It counts with the `r2` it has, and the table says how many converged.

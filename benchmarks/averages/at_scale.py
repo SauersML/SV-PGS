@@ -1,6 +1,6 @@
 """The package's whole fit of a measured trait at real size: seconds and memory of every read, r2 after each of the sampler's, and whether the intervals hold.
 
-    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT LAW [--first 96] [--chains 32] [--burn 2] [--reads 8] [--people N]
+    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT LAW [--first PIECES] [--chains 32] [--burn 2] [--reads 8] [--people N]
 
 FOLDER is a cohort as ``prior_regions`` reads it. LAW is ``learned``, as in any fit, or a start of ``effect_law``: then the law is held there, at the level that the learner would begin with and without
 a slope for any column, and as many reads as learn a law go before the sampler. ``--first``, how many pieces of the genome a law begins on (from all at once where that is more than half of them), ``--chains``,
@@ -31,9 +31,9 @@ from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from sv_pgs import effect_law, law_learning, learned_fit, piece_chains, posterior_chains, stage2_wiring
-from sv_pgs.full_data_fit import FullDataFit
 from sv_pgs.piece_chains import PieceChains, _drawn, _OneSet
 from sv_pgs.trait_data import moment_starts
+from sv_pgs.trait_fit import FullDataFit
 from sv_pgs.visits import SUMS
 
 LEARNED = "learned"
@@ -103,7 +103,7 @@ def main() -> None:
     parser.add_argument("law", choices=(LEARNED, "few", "many", "wide"))
     for name in ("chains", "burn", "reads"):
         parser.add_argument(f"--{name}", type=int, default=getattr(posterior_chains, name.upper()))
-    parser.add_argument("--first", type=int, default=law_learning.FIRST)
+    parser.add_argument("--first", type=int)
     parser.add_argument("--people", type=int)
     given = parser.parse_args()
     began, fit, learn, parts = time.perf_counter(), learned_fit.fit_from_samples, partial(law_learning.learn, first=given.first), list[tuple[int, int]]()
@@ -134,7 +134,7 @@ def main() -> None:
 
     with (
         prior_regions.Problem.open(given.folder, given.work, given.trait, given.people) as problem,
-        patch.multiple(posterior_chains, CHAINS=given.chains, READS=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn), patch.object(piece_chains, "_OneSet", WatchedSet),
+        patch.multiple(posterior_chains, CHAINS=given.chains, READS_ON=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn), patch.object(piece_chains, "_OneSet", WatchedSet),
         patch.object(learned_fit, "sample_further", sampled), patch.object(stage2_wiring, "fit_from_samples", watched),
     ):
         fitted = problem.fitted(prior_regions.SEED)

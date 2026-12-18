@@ -89,12 +89,33 @@ def test_with_nobody_held_out_there_is_one_fit_and_a_prevalence_needs_no_other(t
             fit_people(*asked, (wrong,), cpu_budget())
 
 
-def test_a_trait_that_is_the_same_for_everybody_is_refused_before_a_fit(tmp_path: Path) -> None:
+def test_a_trait_that_is_the_same_for_everybody_is_left_out_and_the_others_are_fitted(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _records, store, _finished, table = _result(tmp_path)
-    lines = table.read_text().splitlines()
-    table.write_text("\n".join([f"{lines[0]}\tshoes\thats", *(f"{line}\t2\t1" for line in lines[1:])]) + "\n")
-    with pytest.raises(InputError, match="the same for everybody who counts: shoes is 2, hats is 1. Leave that out"):
+    lines, model, fits = table.read_text().splitlines(), _model(np.random.default_rng(1), store), []
+    table.write_text("\n".join([f"{lines[0]}\tshoes\thats", *(f"{line}\t2\tNA" for line in lines[1:])]) + "\n")
+    with pytest.raises(InputError, match="shoes: it is 2 for everybody who counts, so nothing can be learned about it; hats: nobody with genotypes"):
         fit_people(store, table, tmp_path / "alike", ["shoes", "hats"], (), "0.3", (), cpu_budget())
+
+    def save(request: FitRequest, target: Path) -> None:
+        fits.append(request.model_names)
+        save_model(target, replace(model, provenance=replace(model.provenance, problem_digest=request_problem(request))))
+
+    monkeypatch.setattr(results, "save_fit", save)
+    monkeypatch.setattr(results, "effect_report", lambda *_given: ([],))
+    failed = fit_people(store, table, tmp_path / "beside", ["shoes", *model.model_names, "hats"], model.covariate_names, "0", ("shoes=0.1",), cpu_budget())
+    assert fits == [model.model_names] and list(failed) == ["shoes", "hats"] and failed["shoes"].startswith("it is 2 for everybody")
+    assert "shoes: NO FIT" in (tmp_path / "beside" / SUMMARY).read_text() and "shoes" not in read_table(tmp_path / "beside" / PEOPLE)
+
+
+def test_somebody_hears_of_a_value_that_outweighs_all_others_and_of_a_trait_that_is_nearly_always_the_same() -> None:
+    heights = np.random.default_rng(2).normal(170.0, 10.0, 500)
+    assert results.said_of_values("height", heights, [str(value) for value in heights]) == []
+    heights[7] = 1_750_000.0
+    (line,) = results.said_of_values("height", heights, [str(value) for value in heights])
+    assert line.startswith("height: one person's value, 1750000.0, makes up 99.8% of its variance") and line.endswith("write NA there")
+    drinks = np.concatenate([np.zeros(470), np.arange(1.0, 31.0)])
+    (line,) = results.said_of_values("drinks", drinks, [str(value) for value in drinks])
+    assert line.startswith("drinks is 0 for 94.0% of the people. A yes/no trait")
 
 
 def test_a_result_is_not_written_into_the_store(tmp_path: Path) -> None:

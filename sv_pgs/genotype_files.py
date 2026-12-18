@@ -35,7 +35,7 @@ from sv_pgs.dosage_store import (
 from sv_pgs.finished import IDENTITY_FILE, Unit, chromosome_identity, digest, remove_tree
 from sv_pgs.progress import kept_in, spelled, tell
 from sv_pgs.tables import read_table, write_packed
-from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, structural_variant_class_from_token, variant_class_and_length
+from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, REPLACED_BASE, alt_is_symbolic_or_breakend, replaced_bases, structural_variant_class_from_token, variant_class_and_length
 
 # The INFO fields in which the plain imputation tools report their own r^2: GLIMPSE2 and IMPUTE5
 # write INFO, Beagle 5 DR2, Minimac4 R2. A plain batch's header declares exactly one of them.
@@ -264,8 +264,11 @@ def _vcf_pieces(path: Path) -> tuple[list[tuple[Any, ...]], str | None]:
             continue
         with _without_stderr():
             there = next(iter(reader(name)), None) is not None
-        if there and name in lengths:
-            pieces += [(f"{name}:{first}-{first + STRETCH_BASES - 1}", first, first + STRETCH_BASES - 1) for first in range(1, lengths[name] + 1, STRETCH_BASES)]
+        if there and lengths.get(name, 0) > 0:
+            starts = range(1, lengths[name] + 1, STRETCH_BASES)
+            pieces += [(f"{name}:{first}-{first + STRETCH_BASES - 1}", first, first + STRETCH_BASES - 1) for first in starts[:-1]]
+            # The last one has no end: a header can have the lengths of another build, and the records beyond them would be lost without a word.
+            pieces.append((f"{name}:{starts[-1]}-", starts[-1], 2**31))
         elif there:
             pieces.append((name, 1, 2**31))  # VCF's and BCF's positions are 32-bit integers with a sign, so all lie below 2**31
     reader.close()
@@ -737,7 +740,10 @@ def _write_chromosome(root: Path, chromosome: str, sites: Sequence[Site], blocks
         group_first=unbreakable_group_first(position),
         sum_code=sums.astype(np.uint64),
         sum_code2=squares.astype(np.uint64),
-        annotations={"quality": np.array([site.quality for site in sites], dtype=np.float64), "sv_length": lengths},
+        annotations={
+            "quality": np.array([site.quality for site in sites], dtype=np.float64), "sv_length": lengths,
+            REPLACED_BASE: replaced_bases((site.ref for site in sites), (site.alt for site in sites)),
+        },
         annotation_legends={},
         id_bytes=np.frombuffer(b"".join(identifiers), dtype=np.uint8),
         id_offsets=np.cumsum([0, *map(len, identifiers)]),

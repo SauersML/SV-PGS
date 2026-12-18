@@ -173,6 +173,20 @@ def same_gene_all() -> dict[str, Gain]:
     return same_gene("all variants")
 
 
+def limits(sv: str, small: str, of: str) -> dict[str, Gain]:
+    """``limits.tsv``: what limits on frequency take from the variants that break a gene, each with an effect of its own."""
+    return {row["trait"]: (float(row["lost"]), float(row["lost se"])) for row in rows_of("limits.tsv")
+            if (row["SVs from"], row["small variants from"], row["effect"], row["of"]) == (sv, small, "each by itself", of)}
+
+
+def sv_limits() -> dict[str, Gain]:
+    return limits("0.0001", "0", "SVs")
+
+
+def all_limits() -> dict[str, Gain]:
+    return limits("0.0001", "0.01", "all variants")
+
+
 def same_gene_at_most() -> dict[str, Gain]:
     """If everything that SVs hold lay in rare ones that break a gene."""
     return same_gene(whole=SHARE)
@@ -258,7 +272,7 @@ def x_chromosome() -> dict[str, Gain]:
 
 
 CALCULATED: dict[str, Callable[[], dict[str, Gain]]] = {
-    function.__name__: function for function in (same_gene, same_gene_all, same_gene_at_most, repeat_length, only_failed_calls, no_call, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
+    function.__name__: function for function in (same_gene, same_gene_all, same_gene_at_most, sv_limits, all_limits, repeat_length, only_failed_calls, no_call, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
 }
 MAIN = "yes", "in part", "no", "nothing to do"
 

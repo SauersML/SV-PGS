@@ -22,8 +22,8 @@ from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import IDENTITY_FILE, Unit, tree_digest
 from sv_pgs.fit_model import write_model
-from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.model_acceptance import FIT_FAILED
+from sv_pgs.trait_fit import FitCertificate
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store

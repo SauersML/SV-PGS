@@ -322,6 +322,38 @@ def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> 
     np.testing.assert_array_equal(again[1], averages)
 
 
+def test_records_tell_all_with_the_same_likelihood_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    """As the starts of a law have it: after it is written anew for both, each has the bits that it has beside a trait with another likelihood, and the records were asked once."""
+    problem, begun = two_diseases(3)
+    asked = []
+
+    def counted(*given: object) -> object:
+        asked.append(given)
+        return terms_of(*given)
+
+    monkeypatch.setattr(piece_chains, "terms_of", counted)
+    own, others = (begun([0, 1], Source()) for _case in range(2))
+    reference, other = own._about[0], own._about[1]
+    for trait in (0, 1):
+        own.write_about(trait, reference)
+    others.write_about(1, other)
+    for chains, times in ((own, 1), (others, 2)):
+        asked.clear()
+        for _turn in range(2):
+            read(chains, problem, np.ones(6))
+        assert len(asked) == times
+    np.testing.assert_array_equal(own.states()[:3], others.states()[:3])
+    np.testing.assert_array_equal(own._own[0], own._own[1])
+    np.testing.assert_array_equal(own._squares[0], own._squares[1])
+    # Written anew for one of them, it is that one's alone.
+    own.write_about(1, other)
+    asked.clear()
+    read(own, problem, np.ones(6))
+    assert len(asked) == 1
+    np.testing.assert_array_equal(own._own[0], others._own[0])
+    np.testing.assert_array_equal(own._own[1], others._own[1])
+
+
 def test_yes_no_fits_drawn_as_one_set_have_the_bits_that_each_has_alone() -> None:
     """Also where the other one's law has more nodes, narrow and wide ones."""
     problem, begun = two_diseases(3)
