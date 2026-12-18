@@ -135,6 +135,21 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
 | `log.txt` | everything the run said, with times and memory |
 
+## New people: `sv-pgs score RESULT NEW_STORE PEOPLE SCORES`
+
+Import their files like any others. They needn't come from the same laboratory, array or imputation, only from the same genome build. `score` finds the
+model's variants among theirs and says how many are there, and how much of the score's variance those carry at least.
+
+- **The same variant** has the same position and the same two alleles. An SV without a sequence, such as `<DEL>`, also needs the same end or length. One that is only near counts
+  as missing.
+- **The other allele counted,** as PLINK does where it is rarer, or the other strand: recognised and turned round. Where that can't be told, as for an A/T variant in a file with
+  strands mixed, the variant counts as missing.
+- **A missing variant** gets what is expected of it, for everybody: the average of the people in the fit. If the file lists only what somebody has, as a VCF of one person does, a variant that
+  isn't in it is most likely not there, and counts like that. Which it is, the file's own variants tell.
+- **The range** grows by what the missing variants could change. Their neighbours in the file carry part of that already, so it's rather too wide than too narrow.
+
+Impute an array's genotypes before you import them: that brings most small variants back.
+
 ## When a fit did not settle
 
 A measured trait is learned twice, from starts far from each other. The fit has settled where both give the same scores, or the trait can't tell

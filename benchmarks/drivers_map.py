@@ -32,7 +32,7 @@ TOLD = ("records", "true", "seen", "posterior", "low", "high", "prior", "true_pe
 """What ``drivers.by_side`` says of the SVs and of the others, as ``fits.tsv`` has it."""
 EXPECTED = {"best": "best_expected", "ridge": "ridge_expected", "package": "expected", "without_svs": "expected_without_svs"}
 """The column of each score's r2 as the exact posterior expects it (``studies.judged``): the outcomes are read from these."""
-FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "best_sweeps", "ridge", "r2", "slope", "without_svs", *EXPECTED.values(), "converged", "converged_without_svs", "found_nothing", "found_nothing_without_svs", "open_gain", "best_other", "excess_log_loss",
+FITS = ("point", "seed", "trait", *KNOBS, "best", "best_apart", "best_sweeps", "ridge", "r2", "slope", "without_svs", *EXPECTED.values(), "converged", "converged_without_svs", "found_nothing", "found_nothing_without_svs", "open_gain", "best_other", "excess_log_loss", "log_loss_saved",
         "seconds", *LOG, "peak_gb", "cores", "commit", "python", "processor", "note", "moved", "svs_alike", *(f"{side}_{what}" for side in SIDES for what in TOLD))
 FOLDS, SHUFFLES, SEED = 10, 5, 0
 MATTERS = 0.01
@@ -57,7 +57,7 @@ def rows_of(study: Mapping) -> Iterable[dict[str, object]]:
             **study["knobs"], **told, "sv_variance": study.get("sv_share"), "svs_alike": "yes" if study["knobs"]["sv_variance"] is None else "no", **{name: study.get(name) for name in ("point", "seed", "cores", "commit", "python", "processor")}, "trait": trait, "note": why, "moved": " ".join(study["moved"]),
             "best": best.get("r2"), "best_apart": best.get("apart"), "best_sweeps": best.get("sweeps"), "ridge": found.get("ridge", {}).get("r2"), "without_svs": hidden.get("r2"),
             **{column: found.get(name, {}).get("expected_r2") for name, column in EXPECTED.items()},
-            **{name: fit.get(name) for name in ("r2", "slope", "converged", "found_nothing", "open_gain", "best_other", "excess_log_loss", "seconds", "peak_gb")}, **fit.get("log", {}),
+            **{name: fit.get(name) for name in ("r2", "slope", "converged", "found_nothing", "open_gain", "best_other", "excess_log_loss", "log_loss_saved", "seconds", "peak_gb")}, **fit.get("log", {}),
             "converged_without_svs": hidden.get("converged"), "found_nothing_without_svs": hidden.get("found_nothing"),
         }
 

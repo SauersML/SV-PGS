@@ -8,7 +8,7 @@ row without a problem has all it takes to be made again, and nobody has checked 
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
 - **63 of the 66 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
-- **35 of 73 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
+- **39 of 79 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
 
 ## Results
@@ -33,10 +33,11 @@ the fits that stored theirs, each on the cores it had.
 | [drivers](results/drivers) | `drivers.py`, `drivers_map.py` |  |  |  | made up |  | no answer yet, no fits here, and no version named |
 | [error_profile](results/error_profile) |  | 00588216, a4c4258a | 2026-12-16 | 0 to 31 | traits made up on public 1000 Genomes haplotypes | 69.2 h in 352 fits | names no script |
 | [estimated_genotypes](results/estimated_genotypes) | `prior_study/cohort.py`, `prior_study/traits.py`, `estimated_genotypes.py` |  |  |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet, no fits here, and no version named |
-| [evolved_traits](results/evolved_traits) | `evolve.py`, `evolved_law.py` at 9bb1103e, `evolved_traits.py`, `law_test.py` | 89faba7a, 65a65b04, 6e4ae5e7 and 5 more | 2026-12-17 | 0 to 47 | made up | 68.2 h in 2153 fits | no answer yet |
+| [evolved_traits](results/evolved_traits) | `evolve.py`, `evolved_law.py` at 9bb1103e, `evolved_traits.py`, `law_test.py` | 89faba7a, 6e4ae5e7, 9258a8a8 and 5 more | 2026-12-17 | 0 to 47 | made up | 68.2 h in 2153 fits | git doesn't have 65a65b04; no answer yet |
 | [exact_posterior](results/exact_posterior) | `prior_study/exact_posterior.py` at e70000a0 | e70000a0, c38a9884 | 2026-12-16 | 200 to 215 | traits made up on public 1000 Genomes haplotypes | 23 h in 384 fits |  |
-| [expression](results/expression) | `reproduce.py`, `rivals_environment.sh`, `bench_real/fetch_mage.py` at a7d79ec7, `expression.py` at a7d79ec7, `expression_tagging.py` at a7d79ec7, `contest.py`, `expression_gain.py` at a7d79ec7 | 975db33a, c04cf75f | 2026-12-16 | 0 to 4 | public 1000 Genomes genotypes and MAGE expression | 55.8 h in 658 fits |  |
+| [expression](results/expression) | `reproduce.py`, `rivals_environment.sh`, `bench_real/fetch_mage.py` at 975db33a, `expression.py` at 975db33a, `expression_tagging.py` at 975db33a, `contest.py`, `expression_gain.py` at 975db33a | 975db33a, c04cf75f | 2026-12-16 | 0 to 4 | public 1000 Genomes genotypes and MAGE expression | 55.8 h in 658 fits |  |
 | [factorised_posterior](results/factorised_posterior) | `evolved_traits.py`, `factorised.py` at d3ac9a76, `stretches.py` at d3ac9a76 | d3ac9a76, 6e4ae5e7 | 2026-12-17 |  | made up | the page says 2 to 4 minutes | d3ac9a76: the penalty weights were judged by another evidence, so compare these fits only with each other |
+| [few_cases](results/few_cases) | `drivers.py`, `drivers_map.py` |  |  |  | made up |  | no answer yet, no fits here, and no version named |
 | [few_cases_sources](results/few_cases_sources) | `few_cases_sources.py` | 07a8ce9a | 2026-12-17 |  |  |  | doesn't say what the data are; doesn't say how long it takes |
 | [first_stage](results/first_stage) | `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py`, `prior_study/convergence.py` at 7ebc3d52 | 706add37, 7ebc3d52, 2a82a05d and 9 more | 2026-12-16 | 0 to 7 | made-up traits on public 1000 Genomes haplotypes | 9.47 h in 219 fits |  |
 | [forty_cases](results/forty_cases) | `rare_disease.py`, `contest.py` | 6e763e4f, 1cc1fb89, 361636e6 and 11 more | 2026-12-17 | 0 to 9 | made up | 45.8 h in 272 fits |  |
@@ -98,7 +99,6 @@ the fits that stored theirs, each on the cores it had.
 | [sv_gain_all_records](results/sv_gain_all_records) |  | cd0941b2, a941fb4e, c38a9884 and 1 more | 2026-12-16 | 200 to 215 |  | 146 h in 1536 fits | names no script; doesn't say what the data are |
 | [sv_grid](results/sv_grid) | `sv_grid_theory.py` at 44169056 | c22111b7 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes | 46 h in 116 fits |  |
 | [sv_pays](results/sv_pays) | `prior_study/altered.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 125a8730, `sv_pays.py` at 125a8730, `prior_study/arms.py` | a6be28f8, c03e1396, b69653a6 and 1 more | 2026-12-16 | 0 to 17 | made-up traits on public 1000 Genomes haplotypes | 21 h on 8 cores |  |
-| [sv_tagging](results/sv_tagging) |  |  |  |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet, no fits here, and no version named |
 | [theory](results/theory) | `theory_score.py` at 44169056, `sv_study_prediction.py` at experiment/theory, `prior_study/cohort.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 44169056 | 52db1e10, 8330be9f, 008bbbd0 and 3 more | 2026-12-16 | 0 to 13, 200 to 215 | made-up traits on public 1000 Genomes haplotypes | 3 h on 16 cores |  |
 | [time_law](results/time_law) | `time_law.py` at 2831ead6, `factor_spread.py` at b833ed38 | b833ed38, 9a2e9299, 8eabc60f and 3 more | 2026-12-16 | 0 to 2 | made up | 4.66 h in 928 fits |  |
 | [trial_budget](results/trial_budget) | `rare_disease.py`, `contest.py` | 1b18cd89, caf32d97 | 2026-12-17 | 0 to 9 | made up | 3.53 h in 22 fits |  |
@@ -119,7 +119,8 @@ One row for each section with measured numbers: the results it links to, and how
 
 | Page | Section | With numbers | Rests on |
 | --- | --- | --- | --- |
-| [README.md](../README.md) | Try it | 1 | no source: “On four processor cores all of it took two …” |
+| [README.md](../README.md) | SV-PGS | 1 | no source: “Worth it if you have structural variants for the …” |
+| [README.md](../README.md) | Try it | 1 | no source: “In these data the truth is known: genes make …” |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What drives accuracy | 2 | ceilings |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 1. It matters most whom the score was trained on | 1 | sv_gain |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 2. A variant counts once it is strong enough to be found | 3 | ceilings |
@@ -130,10 +131,14 @@ One row for each section with measured numbers: the results it links to, and how
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | The rule | 2 | sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | What was simulated | 2 | sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | Results | 8 | sv_pays; sv_gain |
-| [docs/when_svs_help.md](../docs/when_svs_help.md) | How well SNPs predict SVs in real people | 2 | sv_gain |
+| [docs/when_svs_help.md](../docs/when_svs_help.md) | How well SNPs predict SVs in real people | 2 | expression; sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | What this can't show | 1 | sv_gain |
-| [docs/formats.md](../docs/formats.md) | What each variant does: `sv-pgs annotate` | 2 | no source: “writes annotations into a store, from which the prior …”; no source: “--- --- gene_change what happens to a gene, the …” |
-| [docs/formats.md](../docs/formats.md) | What a model says about types of variants: `sv-pgs effects` | 3 | evolved_traits: 1 open |
+| [docs/files.md](../docs/files.md) | `accuracy.tsv`: how good the score is in the people held out | 1 | no source: “Column --- --- trait , kind the trait, and …” |
+| [docs/files.md](../docs/files.md) | `held_out_scores.tsv`, and the table that `sv-pgs score` writes | 2 | correctness: 5 open |
+| [docs/files.md](../docs/files.md) | `variant_types.tsv`: what each type of variant contributes | 3 | variant_effects; evolved_traits: 2 open |
+| [docs/running.md](../docs/running.md) | Graphics cards | 1 | no source: “There is nothing to choose: the commands use every …” |
+| [docs/running.md](../docs/running.md) | What each variant does: `sv-pgs annotate STORE TABLES` | 1 | no source: “Before a fit, a store can be told what …” |
+| [docs/formats.md](../docs/formats.md) | What each variant does: `sv-pgs annotate` | 2 | no source: “writes annotations into a store that sv-pgs import made, …”; no source: “--- --- gene_change what happens to a gene, the …” |
 | [docs/formats.md](../docs/formats.md) | The scores | 3 | correctness: 5 open |
 | [docs/biobank.md](../docs/biobank.md) | Choices | 1 | likelihood: 1 open |
 | [benchmarks/README.md](../benchmarks/README.md) | Benchmarks | 1 | no source: “Question Where Data --- --- --- Is a version …” |
