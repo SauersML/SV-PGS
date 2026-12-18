@@ -55,6 +55,9 @@ VERSION = re.compile(r"<!-- version -->\n.*?<!-- /version -->\n\n", re.DOTALL)
 COMMIT = re.compile(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b|(?<=`)\d{8}(?=`)")
 """In a text: one with digits alone has to stand as code, or it could be any number."""
 MODULE = re.compile(r"python3? (?:-\S+ )*-m (benchmarks[\w.]*)|\b(benchmarks/[\w/]+\.(?:py|sh|R))\b|\buv run (?:--\S+ \S+ )*python (benchmarks/[\w/]+\.py)")
+NO_FIT, NOT_OF_THE_PACKAGE = "othing here is a fit", "othing here comes from the package's fit"
+"""What a page says that counts or bounds without any fit, so that a fault of the fits doesn't concern it; and one whose fits are the benchmarks' own, which can have such faults."""
+MEASURED_ALONE = re.compile("[Aa]t ([0-9a-f]{8}) no yes/no trait is fitted")
 TIME = re.compile(r"\b(?:\d[\d,.]*(?: to | or |-))?\d[\d,.]* (?:seconds|minutes|hours|days|core hours)\b|\b(?:an|one|two|three|four|five|half an) (?:hours?|minutes?|days?)\b")
 SEVERAL_LINES = re.compile(r"```.*?```|(?:(?<=\n\n)|(?<=^))(?: {4}[^\n]*\n)+", re.DOTALL)
 """Code: between two fences, or indented after an empty line."""
@@ -212,6 +215,18 @@ def versions_named(page: str) -> set[str]:
     return {word[:8] for word in COMMIT.findall(CHECKOUT.sub("", page)) or COMMIT.findall(page)}
 
 
+def faults_told(page: str, commits: Sequence[str], known: Mapping[str, str | None], faults: Iterable[tuple[Fault, set[str]]]) -> list[str]:
+    """The faults of the package that concern what ``page`` says of its versions: none where it has no fit, and none of yes/no fits for a version that made none."""
+    if NO_FIT in page:
+        return []
+    measured, told = set(MEASURED_ALONE.findall(page)), []
+    for fault, affected in faults:
+        hit = [commit for commit in commits if known[commit] in affected and not ("yes/no" in fault.told_by and commit in measured)]
+        if hit and re.search(fault.told_by, page):
+            told.append(f"{', '.join(hit)}: {fault.what}")
+    return told
+
+
 def read_result(folder: Path, history: History) -> Result:
     page = VERSION.sub("", (folder / "README.md").read_text(encoding="utf-8"))
     page = without_departed(page, (REPOSITORY / "benchmarks" / "ANSWERED.md").read_text(encoding="utf-8"))
@@ -226,9 +241,7 @@ def read_result(folder: Path, history: History) -> Result:
         problems.append("names no commit")
     if lost := [commit for commit in commits if not known[commit]]:
         problems.append(f"git doesn't have {', '.join(lost)}")
-    for fault, affected in history.faults:
-        if re.search(fault.told_by, page) and (hit := [commit for commit in commits if known[commit] in affected]):
-            problems.append(f"{', '.join(hit)}: {fault.what}")
+    problems += faults_told(page, commits, known, history.faults)
     answered = bool(re.search(r"\*\*Answer[.:]\*\*(?!\s+Not known yet)", page))
     if not answered:
         problems.append("no answer yet")
@@ -246,7 +259,7 @@ def read_result(folder: Path, history: History) -> Result:
     if not answered and not fitted:  # what a plan lacks isn't missing yet
         problems = [UNREAD if commits else PLAN]
     return Result(folder.name, scripts, commits, history.day[known[commits[0]]] if commits and known[commits[0]] else "",
-                  any(whole in history.sampled for whole in known.values()), "othing here comes from the package's fit" not in page and (bool(fitted) or answered and bool(re.search("SV-PGS|the package", page))),
+                  any(whole in history.sampled for whole in known.values()), NO_FIT not in page and NOT_OF_THE_PACKAGE not in page and (bool(fitted) or answered and bool(re.search("SV-PGS|the package", page))),
                   spread(row.get("seed") or "" for row in rows), data, time, problems)
 
 

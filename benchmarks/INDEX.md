@@ -3,7 +3,7 @@
 Made by `python -m benchmarks.index` from the pages, the results' folders and git's history. Don't edit it. **Nothing here was run again for it:** a
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
-- **45 of 101 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
+- **47 of 101 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
 - **4 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
 - **59 of the 73 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
@@ -30,7 +30,7 @@ the fits that stored theirs, each on the cores it had.
 | [contest_sizes](results/contest_sizes) | `prior_study/cohort.py`, `sizes.py` | 6424fcc7, 307f6956, 0c139f4c and 4 more | 2026-12-18 |  | traits made up on public 1000 Genomes haplotypes |  | has no command; git doesn't have 44117e98, f561d2c4; 6424fcc7: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count; doesn't say how long it takes |
 | [convergence](results/convergence) | `prior_study/convergence.py` at 7ebc3d52, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py` | 22f9c7f3, 94c9d4b9, 7ebc3d52 and 5 more | 2026-12-16 |  | made-up traits on public 1000 Genomes haplotypes | the page says 12 minutes |  |
 | [correctness](results/correctness) | `correctness.py`, `coverage_parts.py` at 6f25ce44 | b4f54eb3, 1d8f0355, 1e5c91de and 2 more | 2026-12-17 | 0 to 99 | made up | 14.9 h in 3200 fits | b4f54eb3, 1d8f0355: a measured trait's learned law had too much variance where covariates explain a record; b4f54eb3, 1d8f0355, 1e5c91de: the benchmarks' own yes/no chain shifts linked records wrongly, not repaired yet, so what was learned with it doesn't count; 1e5c91de: the penalty weights were judged by another evidence, so compare these fits only with each other; b4f54eb3, 1d8f0355, 1e5c91de: structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357; b4f54eb3, 1d8f0355, 1e5c91de: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
-| [drivers](results/drivers) | `reproduce.py`, `run.py`, `drivers_map.py`, `variant_effects.py` | 667d2a80 | 2026-12-18 | 102 from 0 to 255 | made up | 0.55 h on 16 cores | 667d2a80: the benchmarks' own yes/no chain shifts linked records wrongly, not repaired yet, so what was learned with it doesn't count; 667d2a80: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
+| [drivers](results/drivers) | `reproduce.py`, `run.py`, `drivers_map.py`, `variant_effects.py` | 667d2a80 | 2026-12-18 | 102 from 0 to 255 | made up | 0.55 h on 16 cores |  |
 | [error_profile](results/error_profile) |  | 00588216, a4c4258a | 2026-12-16 | 0 to 31 | traits made up on public 1000 Genomes haplotypes | 69.2 h in 352 fits | names no script |
 | [estimated_genotypes](results/estimated_genotypes) | `prior_study/cohort.py`, `prior_study/traits.py`, `estimated_genotypes.py` |  |  |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet, no fits here, and no version named |
 | [evolved_traits](results/evolved_traits) | `evolve.py`, `evolved_law.py` at 9bb1103e, `evolved_traits.py`, `law_test.py`, `slim_environment.sh` | 6e4ae5e7, 9258a8a8, b430d377 and 4 more | 2026-12-17 | 0 to 47 | made up | 10 h on 16 cores | git doesn't have 65a65b04; no answer yet |
@@ -48,7 +48,7 @@ the fits that stored theirs, each on the cores it had.
 | [gene_sharing_expression](results/gene_sharing_expression) | `bench_real/fetch_mage.py` at 44169056, `breaking_variants.py` at 44169056 |  |  |  | public 1000 Genomes genotypes and MAGE expression | the page says 22 minutes | names no commit |
 | [gene_sharing_yes_no](results/gene_sharing_yes_no) |  | 59accff7 | 2026-12-16 | 0 to 15 | made up | 3.65 h in 192 fits | names no script |
 | [genotypes_on_disk](results/genotypes_on_disk) | `panel_parts.py`, `panel_cohort.py`, `filed_genotypes.py` at 36eb5205, `reading_in.py` at 36eb5205 | 36eb5205, d5b27305 | 2026-12-18 |  | traits made up on public 1000 Genomes haplotypes | 0.132 h in 100 fits | 36eb5205, d5b27305: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
-| [haplotype_effects](results/haplotype_effects) | `haplotype_effects.py` at 49761bc3 | 49761bc3 | 2026-12-18 |  | traits made up on public 1000 Genomes haplotypes | the page says 35 minutes | 49761bc3: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
+| [haplotype_effects](results/haplotype_effects) | `haplotype_effects.py` at 49761bc3 | 49761bc3 | 2026-12-18 |  | traits made up on public 1000 Genomes haplotypes | the page says 35 minutes |  |
 | [harmless](results/harmless) | `harmless.py` | f948bbdf, ecf34d31 | 2026-12-17 | 0 to 9, 1300 to 1307 | made up | 7.63 h in 1872 fits | f948bbdf: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
 | [hunt](results/hunt) | `r_environment.sh`, `rivals_environment.sh`, `hunt.py` |  |  |  | made up |  | no answer yet, no fits here, and no version named |
 | [independent_directions](results/independent_directions) | `independent_directions.py` at 7b9be1a0, `closed_weights.py` at fd89a071 | fd89a071, 7b9be1a0, 74997bf1 | 2026-12-17 |  | made up | 0.304 h in 26 fits |  |
@@ -116,7 +116,7 @@ the fits that stored theirs, each on the cores it had.
 | [window_rounds](results/window_rounds) | `speed.py` | aa711fe8, d6df38c4, d2d6d0a8 and 9 more | 2026-12-17 | 1 | made up | 14.5 h in 12 fits |  |
 | [without_tables](results/without_tables) |  | a7bd5467, b28a991e | 2026-12-16 | 0 to 2 | made up | 3.08 h in 26 fits | names no script |
 | [wrong_priors](results/wrong_priors) | `wrong_priors.py` at 1267177f | 4a2078f9, ecf34d31, 438e008b and 1 more | 2026-12-17 | 20 from 0 to 76 |  | 1.81 h in 120 fits | doesn't say what the data are |
-| [yardstick](results/yardstick) | `reproduce.py`, `yardstick.py` | 667d2a80, b43345b9, 3103129b and 1 more | 2026-12-18 | 1000200 to 1000211 | made up | 1 h on 16 cores | b43345b9: the penalty weights were judged by another evidence, so compare these fits only with each other; 667d2a80: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
+| [yardstick](results/yardstick) | `reproduce.py`, `yardstick.py` | 667d2a80, b43345b9, 3103129b and 1 more | 2026-12-18 | 1000200 to 1000211 | made up | 1 h on 16 cores | b43345b9: the penalty weights were judged by another evidence, so compare these fits only with each other |
 | [yeast_crosses](results/yeast_crosses) | `yeast_crosses.py`, `methods.py`, `reproduce.py`, `contest.py` | f948bbdf | 2026-12-17 |  | public yeast crosses, fetched by the first step | 2.7 h on 16 cores |  |
 | [yeast_strains](results/yeast_strains) | `yeast_strains.py` | c37523a6 | 2026-12-16 |  | public yeast crosses or strains |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
 
@@ -126,7 +126,7 @@ One row for each section with measured numbers: the results it links to, and how
 
 | Page | Section | With numbers | Rests on |
 | --- | --- | --- | --- |
-| [README.md](../README.md) | SV-PGS | 1 | yardstick: 2 open; [when_svs_help.md](../docs/when_svs_help.md) |
+| [README.md](../README.md) | SV-PGS | 1 | yardstick: 1 open; [when_svs_help.md](../docs/when_svs_help.md) |
 | [README.md](../README.md) | Try it | 1 | [files.md](../docs/files.md); [what_drives_accuracy.md](../docs/what_drives_accuracy.md); its own commands |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What drives accuracy | 2 | ceilings |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 1. It matters most whom the score was trained on | 1 | sv_gain |

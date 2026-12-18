@@ -12,7 +12,7 @@ This is 667d2a80 of 18 December 2026, which samples a measured trait's effects a
 
 - The other methods' scores are the stored ones from 17 December, on the same people and traits.
 - SV-PGS is told where genes are, and the others can't use that. The version before didn't use it either. How much of the lead it makes now isn't measured.
-- Yes/no traits aren't fitted with this version. What this page says of them is from b43345b9.
+- At 667d2a80 no yes/no trait is fitted. What this page says of them is from b43345b9.
 - One hard setting weighs heavily: at the step in effect size SV-PGS leads LDpred2 by .227. Over the other eleven it is .032 (.002).
 
 ## Since effects are sampled

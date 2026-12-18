@@ -9,7 +9,7 @@ regression by .113 (95% interval .089 to .136), in 88 of 101 studies, and loses 
 230 of the 241 traits settled. A study's fits took 8 seconds in the median on 4 cores and at most 1.7 GB.
 
 These are the measured traits among the first 256 of the 1,024 studies, at 667d2a80. All r2 are the expected ones, with the luck of the one draw taken out; as found they are .456, .493 and .341. The best possible score has on average
-the r2 that it expects (.004 more, -.009 to .016), so the samplers are right. In one study ridge regression ended without a number. Too few studies for the map of the knobs, and yes/no traits aren't fitted yet.
+the r2 that it expects (.004 more, -.009 to .016), so the samplers are right. In one study ridge regression ended without a number. There are too few studies for the map of the knobs. At 667d2a80 no yes/no trait is fitted.
 
 **What the thirds say already:**
 

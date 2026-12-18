@@ -113,6 +113,15 @@ def test_a_commit_that_is_only_checked_out_says_where_the_scripts_stand() -> Non
     assert index.scripts_of("gain", fits + scripts, (), held) == (["`gain.py` at e4737871"], [])
 
 
+def test_a_fault_of_the_fits_concerns_only_versions_that_fitted_such_traits() -> None:
+    faults = [(SimpleNamespace(told_by="yes/no", what="runs away"), {"A", "B"}), (SimpleNamespace(told_by="measured", what="too wide"), {"A"})]
+    known, page = {"0000000a": "A", "0000000b": "B"}, "Of measured and yes/no traits."
+    assert index.faults_told(page, list(known), known, faults) == ["0000000a, 0000000b: runs away", "0000000a: too wide"]
+    assert index.faults_told(page + " At 0000000a no yes/no trait is fitted.", list(known), known, faults) == ["0000000b: runs away", "0000000a: too wide"]
+    assert index.faults_told("Nothing here is a fit. " + page, list(known), known, faults) == []
+    assert len(index.faults_told("Nothing here comes from the package's fit. " + page, list(known), known, faults)) == 2
+
+
 def test_tags_that_were_never_fetched_are_named() -> None:
     here = SimpleNamespace(full=lambda tag: "abc" if tag == "experiment/gain/3f6868fb" else None)
     assert index.tags_missing(["At `experiment/gain/3f6868fb` and `experiment/gain/6eeda0b6`.", "`experiment/gain/6eeda0b6`"], here) == ["experiment/gain/6eeda0b6"]
