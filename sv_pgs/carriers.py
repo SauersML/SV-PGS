@@ -336,20 +336,23 @@ def _begun(cells, usual, curved, level):
         if group > 0:
             theta[GROUPS + group] = max(theta[GROUPS + group], theta[GROUPS + group - 1] + _APART)
     weight, own = _leant(theta, 0.0)
-    if level > own > 0.0:
-        usual *= level / own  # people with two alleles lean more than the mean carrier
+    if 2.0 * own > level > own:
+        usual *= level / own  # people with two alleles lean more than the mean carrier, but not by more than twice
     else:
-        # From chances of ``RAREST`` for all of them to chances of 1 - ``RAREST``.
-        low, high = -(widest + widest), widest + widest
-        while high - low > _APART * _APART:
-            middle = 0.5 * (low + high)
-            weight, own = _leant(theta, middle)
-            if own > level:
-                low = middle
-            else:
-                high = middle
+        # The nearest such move: with a few likely cases among rare ones the third derivative rises and falls on the way, and a far one is another curve.
+        below, reach, crossed = own < level, 0.0, 0.0
+        while crossed == 0.0 and reach < widest + widest:
+            reach += _APART
+            for way in (-reach, reach):
+                if crossed == 0.0 and (_leant(theta, way)[1] < level) != below:
+                    crossed = way
+        width = np.copysign(_APART, crossed) if crossed != 0.0 else 0.0
+        while abs(width) > _APART * _APART:
+            width *= 0.5
+            if (_leant(theta, crossed - width)[1] < level) != below:
+                crossed -= width
         for group in range(GROUPS):
-            theta[GROUPS + group] = min(max(theta[GROUPS + group] + low, -widest), widest)
+            theta[GROUPS + group] = min(max(theta[GROUPS + group] + crossed, -widest), widest)
         weight, own = _leant(theta, 0.0)
     for group in range(GROUPS):
         theta[group] += np.log(curved / (weight * usual * usual))
