@@ -24,13 +24,14 @@ from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.effect_law import second_moment
 from sv_pgs.fit_journal import Apart, arrived, once, pause
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_chains import PieceChains, averaging_bytes, chains_of
+from sv_pgs.piece_chains import Model, PieceChains, averaging_bytes
+from sv_pgs.piece_sweeps import _MEAN
 from sv_pgs.prior_average import expected_heritability, law_heritability, size_prior
 from sv_pgs.progress import log
 from sv_pgs.saved_values import Settled
 from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 from sv_pgs.trait_data import Trait
-from sv_pgs.visits import SUMS
+from sv_pgs.visits import SUMS, Law
 
 # Chosen by hand: how long a posterior is sampled, enough on small problems and real haplotypes: go on until the chains' own error, which the log states, is
 # below what the scorer needs.
@@ -119,10 +120,12 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
 
     def begun() -> _Beginning:
         part, every = main._part({model: hyperparameters}), np.arange(CHAINS)
+        nodes, place = int(part.node_counts[0]), np.argsort(main.pieces.members)  # of each member among the pieces', the order of a ``Part``
+        law = Law(part.log_density[0][:, :nodes], part.grid[0][:, :nodes], part.log_scale[0][place], classes=part.classes[0][place])
+        fixed = Model(main.gaussian.adjusted, part.masks[0], part.residuals[0], part.factors[0], part.squares[0][place], law, effect=part.held[0][_MEAN, place])
         return _Beginning(
             chains=lambda: PieceChains(
-                main.gaussian.source, main.ties.group, main.sign, [main.gaussian.adjusted], [chains_of(part, CHAINS)], names=np.column_stack([0 * every, every]), sets=every * _HALVES // CHAINS,
-                passes=PASSES, seed=seed,
+                main.gaussian.source, main.pieces, main.ties.group, main.sign, {0: fixed}, names=np.column_stack([0 * every, every]), sets=every * _HALVES // CHAINS, passes=PASSES, seed=seed,
             ),
             noise=np.full(CHAINS, trait.noise), priors=[size_prior(expected_heritability(main.prior, hyperparameters.coefficients, own))] * CHAINS,
             expected=prior_second_moment(main.prior, hyperparameters)[None],

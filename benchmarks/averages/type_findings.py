@@ -60,14 +60,15 @@ def layout_of(records: dict[str, np.ndarray]) -> Layout:
 def effects_of(products: Products, laws: Sequence[Law], seed: int, pool: ThreadPoolExecutor) -> np.ndarray:
     """Draws of all effects per code, [draws, records], ``OF_A_LAW`` - 1 under each of the ``laws``, from one chain. A yes/no trait's likelihood is written about the effects' means in the rounds
     before the first draw."""
-    effect, explained, early, found = np.zeros(len(products.gram)), np.zeros(len(products.stretches)), np.zeros(len(products.gram)), []
+    effect, explained, early, square, found = np.zeros(len(products.gram)), np.zeros(len(products.stretches)), np.zeros(len(products.gram)), 0.0, []
     prior = cache(products.priors(laws[0]))
     for turn in range(-SETTLED, OF_A_LAW * len(laws)):
         if turn == 0:
-            products, effect = products.about(products.per_code(early / SETTLED), effect)
+            products, effect = products.about(products.per_code(early / SETTLED), effect, square / SETTLED)
         if turn >= 0 and turn % OF_A_LAW == 0:
             prior = cache(products.priors(laws[turn // OF_A_LAW]))
         early += swept(products, prior, effect, explained, 0, SWEEPS, seed + 1000 * (turn + SETTLED), pool)[1]
+        square += products.apart(effect, explained).sum() if turn < 0 else 0.0
         if turn >= 0 and turn % OF_A_LAW:
             found.append(products.per_code(effect).astype(np.float32))
     return np.stack(found)

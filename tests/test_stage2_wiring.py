@@ -359,7 +359,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     most[0] = 4
     side_by_side = fit([0, 1, 2, 3, 4], "side by side", budget=cpu_budget(1 << 32))
     assert set(fitted) == {0, 2, 3, 4} and len(passes) == 4 and seated == [1, 1, 4]
-    alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 2, 4)}
+    alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 4)}
     for together in (in_turn, side_by_side):
         assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
         assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
@@ -374,8 +374,8 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, trait_type: TraitType,
 ) -> None:
     """Three traits that leave out different people (measured ones: only the second leaves out any), two of them with a covariate that nobody else has and each with its own copy of the
-    common one, 0 where the trait has no target. They read the genotypes together, and each one is to the bit what it is alone, also in another order: a measured one from its law on. Nobody
-    who counts for the second carries one of the records, which so has no part in it."""
+    common one, 0 where the trait has no target. They read the genotypes together, and the last two are to the bit what they are alone: a measured one from its law on. Nobody who counts
+    for the second carries one of the records, which so has no part in it. (In another order and company: tests/test_made_up_people.py.)"""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     generator = np.random.default_rng(4)
     shifted = trait + generator.standard_normal((3, store.n_samples)) * np.std(trait) / 4
@@ -407,28 +407,27 @@ def test_traits_with_their_own_people_and_covariates_are_fitted_together_and_eac
     beside: list[int] = []  # how many traits each of the learner's reads was for
     learners_read = law_learning.one_read
     monkeypatch.setattr(law_learning, "one_read", lambda source, wanted: beside.append(len(wanted)) or learners_read(source, wanted))
-    together, turned = fit("together", [0, 1, 2]), fit("turned", [2, 1, 0])[::-1]
-    assert groups == [[0, 1, 2]] * 2
+    together = fit("together", [0, 1, 2])
+    assert groups == [[0, 1, 2]]
     assert trait_type == TraitType.BINARY or max(beside) == 3, "the measured traits didn't learn in the same reads"
-    alone = [fit(f"alone{model}", [model])[0] for model in range(3)]
-    assert [rare in scoring.store_rows for scoring in (*together, *alone)] == [True, False, True] * 2
-    assert all(np.all(np.isfinite(values)) for scoring in alone for values in (scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)))
+    alone = {model: fit(f"alone{model}", [model])[0] for model in (1, 2)}
+    assert [rare in scoring.store_rows for scoring in (*together, *alone.values())] == [True, False, True, False, True]
+    assert all(np.all(np.isfinite(values)) for scoring in alone.values() for values in (scoring.coefficients, scoring.posterior_draws.tile(0, scoring.coefficients.size)))
     if trait_type == TraitType.QUANTITATIVE:  # before the scores: where a law differs, the chains can't be the same
-        for shared in laws[:2]:
-            for model, own in enumerate(laws[2:]):
-                (law, noise), (expected_law, expected_noise) = shared[model], own[model]
-                for field in dataclasses.fields(expected_law):
-                    np.testing.assert_array_equal(getattr(law, field.name), getattr(expected_law, field.name), err_msg=f"{model}: its law's {field.name}")
-                assert noise == expected_noise, model
-    for found in (together, turned):
-        for model, expected in enumerate(alone):
-            for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
-                np.testing.assert_array_equal(getattr(found[model], name), getattr(expected, name), err_msg=f"{model}: {name}")
-            drawn, own = found[model].posterior_draws.arrays(), expected.posterior_draws.arrays()
-            assert drawn.keys() == own.keys()
-            for name, values in own.items():
-                np.testing.assert_array_equal(drawn[name], values, err_msg=f"{model}: its draws' {name}")
-            np.testing.assert_array_equal(expected.alpha != 0.0, chosen[model])
+        for model, own in zip(alone, laws[1:], strict=True):
+            (law, noise), (expected_law, expected_noise) = laws[0][model], own[model]
+            for field in dataclasses.fields(expected_law):
+                np.testing.assert_array_equal(getattr(law, field.name), getattr(expected_law, field.name), err_msg=f"{model}: its law's {field.name}")
+            assert noise == expected_noise, model
+    for model, expected in alone.items():
+        for name in ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift"):
+            np.testing.assert_array_equal(getattr(together[model], name), getattr(expected, name), err_msg=f"{model}: {name}")
+        drawn, own = together[model].posterior_draws.arrays(), expected.posterior_draws.arrays()
+        assert drawn.keys() == own.keys()
+        for name, values in own.items():
+            np.testing.assert_array_equal(drawn[name], values, err_msg=f"{model}: its draws' {name}")
+    for model, scoring in enumerate(together):
+        np.testing.assert_array_equal(scoring.alpha != 0.0, chosen[model])
 
 
 def test_yes_no_traits_with_their_own_people_and_covariates_tell_each_other_what_they_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:

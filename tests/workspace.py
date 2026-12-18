@@ -27,6 +27,7 @@ from all_of_us.config import WorkspaceBindings, WorkspaceConfig
 from all_of_us.phenotypes import MEASUREMENT_EXCLUSION_REASONS, diagnosis_codes_sql, measurement_sql
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
+from all_of_us.store_converter import refalt_digest
 from sv_pgs import artifact, fit_model
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, VariantTable
@@ -34,7 +35,6 @@ from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic, score_linear_predictor
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
-from sv_pgs.store_converter import refalt_digest
 from tests.budgets import cpu_budget
 from tests.oracles import fit_at_exponent, normal_law
 
