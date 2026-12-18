@@ -7,7 +7,7 @@ are the liabilities behind its yes/no traits, taken as measured. With ``--yes_no
 ``law_learning.learn``, as in a fit, all side by side: their chains are columns of the same reads (``card_fits``).
 
 OUT.npz has the numbers of all laws with their quadratic, from which a law can be made for any records with the same columns. ``r2`` is with the genetic value of the people outside the fit, beyond the
-covariates, once with the laws held at what was learned and once from the last half of the rounds. The largest effect, per standard deviation, is told for each half of a law's chains: the card's
+covariates, with the laws held at what was learned. The largest effect, per standard deviation, is told for each half of a law's chains: the card's
 draws inside a piece take the records' correlations at equal weights, so where a yes/no trait's weights follow ancestry its posterior is only nearly right, and a chain that runs away shows there."""
 from __future__ import annotations
 
@@ -113,14 +113,14 @@ def main() -> None:
         np.savez(given.out, traits=np.array(names), law=np.array([trait for trait, _start in laws]), start=np.array([start for _trait, start in laws]), columns=np.array(design.names),
                  noise=np.concatenate([own.noise for own in every]),
                  **{name: np.stack([one[name] for one in found]) for name in ("numbers", "matters", "matrix", "linear", "linear_error", "by_round")})
-        both = np.concatenate(held), np.concatenate([own.means for own in every])
-        scores = np.stack([scores_of(cupy, problem, engine, means.reshape(-1, engine.rows.size)).reshape(len(laws), 2, -1) for means in both])
+        means = np.concatenate(held)
+        scores = scores_of(cupy, problem, engine, means.reshape(-1, engine.rows.size)).reshape(len(laws), 2, -1)
         covariates = problem.covariates[problem.test]
         for law, (trait, start) in enumerate(laws):
-            truth, own = beyond(covariates, genetic[trait, problem.test]), np.stack([[score_beyond(covariates, half) for half in part] for part in scores[:, law]])
+            truth, own = beyond(covariates, genetic[trait, problem.test]), np.stack([score_beyond(covariates, half) for half in scores[law]])
             print("LEARNED", names[trait], start, json.dumps({
-                "rounds": found[law]["rounds"], "r2": round(r2_of(own[0], truth), 5), "endless": round(noiseless(own[0], truth), 5), "from the last rounds": round(r2_of(own[1], truth), 5),
-                "largest effect of each half": np.round(np.abs(both[0][law]).max(axis=1), 4).tolist(), "settled": every[trait].verdict._asdict(), **learn_law.told(found[law], design.names),
+                "rounds": found[law]["rounds"], "r2": round(r2_of(own, truth), 5), "endless": round(noiseless(own, truth), 5),
+                "largest effect of each half": np.round(np.abs(means[law]).max(axis=1), 4).tolist(), "settled": every[trait].verdict._asdict(), **learn_law.told(found[law], design.names),
             }), flush=True)
         print("END", json.dumps({"seconds": round(time.perf_counter() - began, 1), "learning": found[0]["seconds"], "card_gb": round((whole - free) / 1e9, 1), "peak_gb": peak()}), flush=True)
 

@@ -228,7 +228,7 @@ def learned_bytes(size: FitSize, learning: Learning, on_card: bool = False) -> i
     starts, chains, nodes = learning.starts, learning.starts * learning.chains, 1 + SPREAD.size
     learned, summing = laws_bytes(starts, records), summing_bytes(starts, records)
     if on_card:
-        sampled = laws_bytes(starts, records, learning=False) + summing + _SINGLE_BYTES * learning.sampling * records
+        sampled = laws_bytes(starts, records) + summing + _SINGLE_BYTES * learning.sampling * records
     else:
         learned += chains_bytes(chains, records, people, nodes, NUMBERS)
         # The chains that learned are gone when the others are made. Where they stood is held until these have it, and their sums come later.
@@ -240,7 +240,7 @@ def learned_bytes(size: FitSize, learning: Learning, on_card: bool = False) -> i
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(own) + (0 if on_card else explained_bytes(records, size.covariates, people)))
-    saved = max(learning_save_bytes(starts, chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
+    saved = max(learning_save_bytes(chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
     together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
     # A group's only set has its columns before the first law is learned.
     return once_bytes(size._replace(tables=tables), together) + saved + known + sets + (made + traits if size.sets > 1 else max(made, traits))
@@ -259,8 +259,7 @@ def learned_on_card_bytes(size: FitSize, learning: Learning, cards: int) -> int:
     def chains(each: int, numbers: int = 0) -> int:
         return sampler_bytes(people, records, size.covariates, laws, each, 0, numbers=numbers, lacked=min(learning.own, learning.traits), cards=cards)
 
-    means = 2 * _SINGLE_BYTES * laws * records
-    copying = chains(learning.chains, NUMBERS) + means + chains(learning.sampling // learning.starts)
+    copying = chains(learning.chains, NUMBERS) + chains(learning.sampling // learning.starts)
     # Each set of people has each record's frequency and scale among them, and all have the other columns.
     columns = _SINGLE_BYTES * (learning.columns - 1 + 2 * min(size.sets, learning.traits)) * records
     on_their_way = PIECE * people // 2  # two pieces of the genotypes, at a quarter of a byte for each
