@@ -16,9 +16,10 @@ A record's effect on a yes/no trait is drawn from the likelihood that it has by 
 from __future__ import annotations
 
 import weakref
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import fields, replace
 from functools import cached_property
+from itertools import zip_longest
 from typing import Any, NamedTuple
 
 import numba
@@ -605,8 +606,9 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[
     sets = [own[0].by_itself() if len(own) == 1 else _OneSet(own) for own in _alike([chains for chains, *_rest in wanted])]
 
     def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
-        for own in sets:
-            own.step(start, tile)
+        # All sets are at a piece before the next one comes, so what is kept of a piece is needed in one go.
+        for _numbers in zip_longest(*(own.through(start, tile) for own in sets)):
+            pass
 
     return BlockWork(block=block, answers=lambda: [chains.end() for chains, *_rest in wanted], in_order=True)
 
@@ -739,11 +741,12 @@ class _OneSet(PieceSweeps):
     def model_count(self) -> int:
         return self._counts.size
 
-    def step(self, start: int, tile: Any) -> None:
+    def through(self, start: int, tile: Any) -> Iterator[int]:
         for number, *_same in zip(*(fit._of_block() for fit in self._fits), strict=True):
             movers = tuple(at for at, fit in enumerate(self._fits) if number in fit._moving)
             if movers:
                 self._sweep_those(movers, number, *self._fits[movers[0]]._there(number, start, tile))
+            yield number
 
     def _sweep_those(self, movers: tuple[int, ...], number: int, here: slice, genotypes: _Genotypes) -> None:
         """A piece that only the fits ``movers`` move in this read, or all."""

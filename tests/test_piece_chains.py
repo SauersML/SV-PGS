@@ -585,6 +585,13 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
     # No set has more chains than a product takes in one tile, and no fit is in two.
     monkeypatch.setattr(piece_chains, "_WIDTHS", (6,))
     assert [[together.index(own) for own in those] for those in piece_chains._alike(together)] == [[0, 2], [1]]
+    # Both sets pass a piece before the next one comes.
+    drawn.clear()
+    in_one_read(source, problem, [(chains, noise(trait), None) for trait, chains in enumerate(together)])
+    assert drawn == [5, 4] * len(numbers) and len(numbers) > len(problem["bounds"])
+    for trait, (chains, others) in enumerate(zip(alone, together, strict=True)):
+        read(chains, problem, noise(trait))
+        assert_same(chains, others)
 
 
 def test_fits_with_other_covariates_and_people_have_their_own_bits_in_one_set() -> None:

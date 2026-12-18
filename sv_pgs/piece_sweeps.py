@@ -26,7 +26,7 @@ import hashlib
 import time
 from dataclasses import dataclass, fields, replace
 from functools import cached_property
-from typing import Any, Callable, NamedTuple, Sequence
+from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
 import numba
 import numpy as np
@@ -675,9 +675,15 @@ class PieceSweeps:
 
     def step(self, start: int, tile: Any) -> None:
         """The next block, whose first column is ``start``."""
+        for _number in self.through(start, tile):
+            pass
+
+    def through(self, start: int, tile: Any) -> Iterator[int]:
+        """``step`` piece by piece: the number of each, moved or not, when it is done."""
         for number in self._of_block():
             if number in self._moving:
                 self._sweep_piece(number, *self._there(number, start, tile))
+            yield number
 
     def _of_block(self) -> range:
         """The numbers of the next block's pieces."""
