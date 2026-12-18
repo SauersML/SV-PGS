@@ -273,6 +273,37 @@ def test_a_save_that_is_asked_for_comes_at_the_next_pause_and_once(tmp_path: Pat
     assert [place.name for place in folder.glob("course*")] == ["course1"]
 
 
+class _Reader(_Counter):
+    """A calculation that can be saved while it reads."""
+
+    journal_midway = True
+
+    def journal_running(self) -> dict[str, np.ndarray]:
+        return {"blocks": np.arange(self.count)}
+
+
+def test_a_fit_stopped_within_its_first_calculation_says_that_it_goes_on(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    """Its save has no answer yet, only how far the read had come."""
+    folder = tmp_path / "journal"
+
+    def stopped() -> None:
+        reader.count = 3
+        fit_journal.save_soon()
+        fit_journal.midway()()
+        raise _Stop
+
+    with contextlib.suppress(_Stop), keeping(folder, FACTS):
+        reader = _Reader()
+        once("read", stopped, owner=reader)
+    assert fit_journal.AHEAD not in capsys.readouterr().err
+
+    with keeping(folder, FACTS):
+        blocks = once("read", lambda: fit_journal.arrived()["blocks"].tolist(), owner=_Reader())
+    assert blocks == [0, 1, 2]
+    said = capsys.readouterr().err
+    assert "goes on after 0 answers" in said and said.count(fit_journal.AHEAD) == 1
+
+
 @pytest.mark.parametrize("fails", range(6))
 def test_a_stop_while_a_save_is_written_leaves_the_one_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: int) -> None:
     """In each of its files, and once all are there but those of the save before aren't gone."""

@@ -98,6 +98,13 @@ def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarra
     return sampler, targets
 
 
+def _left(problem, sampler: CardSampler, factors: np.ndarray) -> np.ndarray:
+    """What each column's effects times its factor leave of everybody's start [column][person], as the cards hold it."""
+    weights, residuals, rows = problem[-3:]
+    columns = zip(sampler.state.owner.get(), factors, sampler.states(), strict=True)
+    return np.stack([np.sqrt(weights[trait]) * (residuals[trait] - (factor * effect) @ rows[trait]) for trait, factor, effect in columns])
+
+
 def _drift(problem, sampler: CardSampler) -> float:
     """How far a column's r is from what its effects leave of its start, over that start, among the people of the sampler's card; the largest."""
     here = sampler.state.share.people
@@ -382,9 +389,8 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     sampler.read(noise)
     before = sampler.effect.get()
     np.testing.assert_array_equal(sampler.states(), before.T)
-    kept = np.arange(8) != 3
-    sampler.resize(factors, kept, targets)
-    np.testing.assert_allclose(sampler.effect.get(), before * factors * kept, rtol=1e-6)
+    sampler.resize(factors, _left(problem, sampler, factors))
+    np.testing.assert_allclose(sampler.effect.get(), before * factors, rtol=1e-6)
     np.testing.assert_allclose(sampler.sizes, SIZE + 2.0 * np.log(factors))
     assert _drift(problem, sampler) <= 1e-5
     weights, residuals, rows = problem[-3:]
@@ -480,7 +486,7 @@ def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytes
             sampler.read(noise)
             noises = sampler.measured(targets)
             if number == 0:
-                sampler.resize(factors, np.ones(factors.size, dtype=bool), targets)
+                sampler.resize(factors, _left(problem, sampler, factors))
         sampler.read(noise * noises[0] / noises[0].mean(), sampler.rounds(2)[1])
         assert _drift(problem, sampler) <= 1e-5
         averages = np.zeros((TRAITS * 4 // 2, len(SUMS), 1_100))

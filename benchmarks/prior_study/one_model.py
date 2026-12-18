@@ -52,6 +52,8 @@ BLOCK, HERITABILITY, STRENGTHS = 20, 0.3, np.repeat([4.0, 1.0, 0.25, 0.06], 2)
 """Records that are linked, and each trait's people x heritability for each independent piece of the genome."""
 DIFFER = (WIDTHS <= 1.0) & (np.arange(WIDTHS.size) > 0)
 """The spreads of a number of ``SHAPE`` over a crowd, in units of the wide prior's: its traits differ at most as much as that lets a single one."""
+CARRIED = 3
+"""How often a sweep tries to move each trait's law with its effects; a crowd's law of laws twice as often."""
 KEPT, PEOPLE = 50, 200
 LARGEST = 1.0 - 1e-12
 
@@ -475,6 +477,77 @@ def crowded(numbers, members, columns, new, parts, alone, wide, middle, spread, 
     shares[1] = min(max(np.random.beta(1.0 + more, 1.0 + 2 * count - more), 1e-9), 1.0 - 1e-9)
 
 
+@compiled(nogil=True, error_model="numpy")
+def _law_at(numbers, columns, j):
+    """A record's chance to act, the middle of its log variance if it does, and the width."""
+    count, width = columns.shape[1], np.exp(numbers[2])
+    odds, place = numbers[0], numbers[1] + np.log1p(np.exp(-numbers[0])) - 0.5 * width * width
+    for k in range(count):
+        odds += columns[j, k] * numbers[3 + k]
+        place += columns[j, k] * numbers[3 + count + k]
+    return min(1.0 / (1.0 + np.exp(-odds)), LARGEST), place, width
+
+
+@compiled(nogil=True, error_model="numpy")
+def ranked(numbers, columns, effect, parts, private, relations, rank, node, normal, alone):
+    """What the effects are made of, given them [records, traits]: the rank that says whether one acts, its node, its size in units of its law, and whether it is private. Those that don't act get theirs
+    from the prior."""
+    traits, nodes = numbers.shape[0], NODES.size
+    log, upto = np.empty(nodes), np.cumsum(SHARES)
+    for t in range(traits):
+        for j in range(columns.shape[0]):
+            chance, place, width = _law_at(numbers[t], columns, j)
+            chance *= parts[t]
+            value = effect[j, t] + (effect[j, traits + t] if relations else 0.0)
+            if value != 0.0:
+                rank[j, t] = chance * np.random.random()
+                alone[j, t] = relations and effect[j, traits + t] != 0.0
+                for m in range(nodes):
+                    log[m] = np.log(SHARES[m]) - 0.5 * (place + width * NODES[m]) - 0.5 * value * value * np.exp(-place - width * NODES[m])
+                weights = np.cumsum(np.exp(log - log.max()))
+                m = min(np.searchsorted(weights, weights[-1] * np.random.random()), nodes - 1)
+                normal[j, t] = value * np.exp(-0.5 * (place + width * NODES[m]))
+            else:
+                rank[j, t] = chance + (1.0 - chance) * np.random.random()
+                alone[j, t] = relations and np.random.random() < private[t]
+                m = min(np.searchsorted(upto, upto[-1] * np.random.random()), nodes - 1)
+                normal[j, t] = np.random.standard_normal()
+            node[j, t] = m
+
+
+@compiled(nogil=True, error_model="numpy")
+def carried(gram, effect, field, said, across, there, which, columns, parts, rank, node, normal, alone, change, product):
+    """The change of the log likelihood if the traits ``which`` had the numbers ``there`` and their effects went along; ``change`` and ``product`` = gram x ``change`` [records, effects] get what would change."""
+    size, traits, kinds = gram.shape[1], there.shape[0], effect.shape[1]
+    change[:] = 0.0
+    product[:] = 0.0
+    for t in which:
+        for j in range(effect.shape[0]):
+            chance, place, width = _law_at(there[t], columns, j)
+            value = normal[j, t] * np.exp(0.5 * (place + width * NODES[node[j, t]])) if rank[j, t] < chance * parts[t] else 0.0
+            u = traits + t if alone[j, t] else t
+            change[j, u] = value - effect[j, u]
+    for u in range(kinds):
+        for j in range(effect.shape[0]):
+            if change[j, u] != 0.0:
+                first = j - j % size
+                for i in range(size):
+                    product[first + i, u] += gram[j // size, j % size, i] * change[j, u]
+    gain = 0.0
+    for u in range(kinds):
+        for j in range(effect.shape[0]):
+            if change[j, u] != 0.0:
+                gain += said[j, u] * change[j, u]
+                for v in range(kinds):
+                    gain -= across[u, v] * change[j, u] * (field[j, v] + 0.5 * product[j, v])
+    return gain
+
+
+def _far(rng: np.random.Generator) -> float:
+    """How far a move goes, in units of the prior's spread: from a small step to right across it."""
+    return np.exp(rng.uniform(np.log(0.03), np.log(2.0)))
+
+
 @dataclass(frozen=True)
 class Data:
     """What a fit sees, the traits in their order."""
@@ -623,6 +696,88 @@ class Chain:
             for of_crowd in (self.middle, self.spread, self.width, self.shares):
                 of_crowd[own] = of_crowd[first]
 
+    def draw_carried(self) -> None:
+        """The laws again, but with effects that go along: each keeps its rank under its law and its size in the law's units while the law moves, and the data judge it. When a crowd moves, the strong traits'
+        effects may stay, which their density judges; how many go is drawn each time, the weakest first."""
+        columns, rng, (traits, size) = self.data.columns, self.rng, self.numbers.shape
+        count, records = (size - 3) // 2, len(self.effect)
+        said = self.said()
+        made_of = np.empty((records, traits)), np.empty((records, traits), dtype=np.int64), np.empty((records, traits)), np.zeros((records, traits), dtype=np.bool_)
+        ranked(self.numbers, columns, self.effect, self.parts, np.asarray(self.private, dtype=float), self.relations, *made_of)
+        middle, precision = self.prior()
+        for t in range(traits):
+            for _time in range(CARRIED):
+                # The numbers that move and how far don't depend on where they are.
+                kind = rng.integers(4)
+                moves = np.arange(size) if kind == 0 else np.arange(3) if kind == 1 or not count else (3 + np.array([0, count]) + rng.integers(count))
+                there, far = self.numbers.copy(), _far(rng)
+                if kind == 3:  # few records with effects alike, or many with very unequal ones: nearly the same trait
+                    there[t, [0, 2]] += far * rng.standard_normal() / np.sqrt(precision[t, 0]) * np.array([1.0, rng.uniform(0.0, 0.6)])
+                else:
+                    there[t, moves] += far * rng.standard_normal(moves.size) / np.sqrt(precision[t, moves])
+                gain = 0.5 * np.sum(precision[t] * ((self.numbers[t] - middle[t]) ** 2 - (there[t] - middle[t]) ** 2))
+                self._goes(there, np.array([t]), gain, said, made_of)
+        for own in self.crowds:
+            if len(own) > 1:
+                for _time in range(2 * CARRIED):
+                    self._crowd_goes(own, said, made_of)
+
+    def _crowd_goes(self, own: np.ndarray, said: tuple, made_of: tuple) -> None:
+        """A middle of the crowd's law of laws, a spread, or the middles of odds and width at once, with the numbers of all its traits that aren't odd in it."""
+        rng, first, count = self.rng, own[0], self.width.shape[1]
+        i, what = rng.integers(3) if rng.random() < 0.5 or not count else 3 + rng.integers(count), rng.integers(3)
+        there, its, gain = self.numbers.copy(), self.middle[first].copy(), 0.0
+        if what == 2:
+            shift = _far(rng) * self.wide[0] * rng.standard_normal() * np.array([1.0, rng.uniform(0.0, 0.6)])
+            for d, by in zip((0, 2), shift):
+                its[d] += by
+                gain += 0.5 * ((self.middle[first, d] - self.alone[first, d]) ** 2 - (its[d] - self.alone[first, d]) ** 2) / self.wide[d] ** 2
+                there[own[~self.odd[own, d]], d] += by
+            if self._goes(there, own, gain, said, made_of):
+                self.middle[own] = its
+            return
+        column, unit = i >= 3, 1.0 if i >= 3 else self.wide[i]
+        places, with_it, to = np.array([i, i + count]) if column else np.array([i]), own[~self.odd[own, i]], rng.integers(WIDTHS.size)
+        if what == 0:
+            around = WIDTHS[self.width[first, i - 3]] if column else unit
+            its[places] += _far(rng) * around * rng.standard_normal(places.size)
+            gain += 0.5 * np.sum(((self.middle[first, places] - self.alone[first, places]) ** 2 - (its[places] - self.alone[first, places]) ** 2) / around**2)
+            there[np.ix_(with_it, places)] += its[places] - self.middle[first, places]
+            if self._goes(there, with_it, gain, said, made_of):
+                self.middle[own] = its
+            return
+        before = np.concatenate([[np.log((1.0 - self.shares[first, 1]) / self.shares[first, 1])], np.log(MATTERS)])
+        if not column:
+            before[~DIFFER] = -np.inf
+        if before[to] == -np.inf:
+            return
+        gain += before[to] - before[self.spread[first, i]]
+        there[np.ix_(with_it, places)] = its[places] + (self.numbers[np.ix_(with_it, places)] - its[places]) * WIDTHS[to] / WIDTHS[self.spread[first, i]]
+        if self._goes(there, with_it, gain, said, made_of):
+            self.spread[own, i] = to
+
+    def _goes(self, there: np.ndarray, which: np.ndarray, gain: float, said: tuple, made_of: tuple) -> bool:
+        """Whether the traits ``which`` take the numbers ``there``, whose prior is ``gain`` better. Which effects go along is no matter of the state, so the posterior stays as it is."""
+        data, parts, order, many = self.data, self.parts, which, len(which)
+        if many > 1:
+            order = which[np.argsort(data.reach[which] ** 2 / np.diag(data.errors)[which], kind="stable")]
+            many = int(self.rng.integers(many + 1))
+        go, stay = order[:many], order[many:]
+        if len(stay):
+            new, slope, nothing = self.new, np.empty(self.numbers.shape[1]), np.empty((0, 0))
+            for t in stay:
+                gain += height(there[t], data.columns, new[t], parts[t], slope, nothing, False) - height(self.numbers[t], data.columns, new[t], parts[t], slope, nothing, False)
+        change, product = np.empty_like(self.effect), np.empty_like(self.effect)
+        gain += carried(data.gram, self.effect, self.field, *said, there, go, data.columns, parts, *made_of, change, product)
+        if not np.log(self.rng.random()) < gain:
+            return False
+        self.effect += change
+        self.field += product
+        self.numbers[which] = there[which]
+        if len(stay):  # their effects have another rank under the new law
+            ranked(self.numbers, data.columns, self.effect, parts, np.asarray(self.private, dtype=float), self.relations, *made_of)
+        return True
+
     def sweep(self, look: bool = False) -> np.ndarray:
         means = self.draw_effects()
         self.draw_sizes()
@@ -630,6 +785,7 @@ class Chain:
             self.draw_relations()
         self.draw_laws(look)
         self.draw_crowds()
+        self.draw_carried()
         return means
 
     def factors(self) -> np.ndarray:

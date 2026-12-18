@@ -83,9 +83,18 @@ def _fits(chain: Chain) -> np.ndarray:
     return np.concatenate([together[np.triu_indices(TRAITS)], np.tanh(np.einsum("jt,jt->t", effects, left.reshape(-1, TRAITS)) / 3.0)])
 
 
+def _together(chain: Chain) -> np.ndarray:
+    """Each trait's law and its effects together: a step that draws the one without looking at the other changes no average of either alone."""
+    effect, columns = chain.new.T, chain.data.columns
+    law, acts = np.tanh(0.5 * (chain.numbers - chain.alone)), (effect != 0.0).astype(float)
+    share, large = acts.mean(axis=0), np.tanh(0.5 * np.log(np.square(effect).sum(axis=0) + 1e-6))
+    lean, heavy = np.tanh(columns.T @ acts).T, np.tanh(columns.T @ np.square(effect)).T
+    return np.concatenate([(law * share[:, None]).ravel(), (law * large[:, None]).ravel(), (law[:, 3 : 3 + COLUMNS] * lean).ravel(), (law[:, 3 + COLUMNS :] * heavy).ravel()])
+
+
 @pytest.mark.slow
 @pytest.mark.parametrize("relations", [True, False])
-@pytest.mark.parametrize("step", ["draw_effects", "draw_sizes", "draw_relations", "draw_laws", "draw_crowds"])
+@pytest.mark.parametrize("step", ["draw_effects", "draw_sizes", "draw_relations", "draw_laws", "draw_crowds", "draw_carried"])
 def test_a_step_leaves_the_posterior_as_it_is(step: str, relations: bool) -> None:
     if step == "draw_relations" and not relations:
         pytest.skip("no such step")
@@ -98,10 +107,10 @@ def test_a_step_leaves_the_posterior_as_it_is(step: str, relations: bool) -> Non
     for _repeat in range(repeats):
         _beforehand(chain, rng)
         chain.data = replace(data, score=_scores(data, chain.effect @ chain.made.T, rng))
-        before = np.concatenate([_seen(chain), _fits(chain)])
+        before = np.concatenate([_seen(chain), _fits(chain), _together(chain)])
         for _time in range(times):
             getattr(chain, step)()
-        moved.append(np.concatenate([_seen(chain), _fits(chain)]) - before)
+        moved.append(np.concatenate([_seen(chain), _fits(chain), _together(chain)]) - before)
     mean, error = np.mean(moved, axis=0), np.std(moved, axis=0) / np.sqrt(repeats)
     apart = mean / np.where(error > 1e-9, error, 1.0)
     worst = np.argsort(np.abs(apart))[-5:]

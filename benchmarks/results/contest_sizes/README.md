@@ -28,7 +28,11 @@ All 84 fits ended, each found a law that settled, and none is empty. Mean `r2` o
 \* Ridge regression has five of the six seeds there, so its mean can't be set beside the others; the difference is over those five.
 
 - **Behind ridge regression where every variant acts.** All alleles have effects of the same variance there, which is what ridge regression assumes, and SV-PGS has to learn it. The loss is sure with 10,000 people at both heritabilities and with 30,000,
-  also when all tools and kinds are taken together. With 99,999 it is sure only for this one comparison: -0.0012 (-0.0034 to +0.0011) taken together. Why it is this large with 10,000 people isn't known yet.
+  also when all tools and kinds are taken together. With 99,999 it is sure only for this one comparison: -0.0012 (-0.0034 to +0.0011) taken together.
+  At heritability 0.008 with 10,000 people the loss comes from learning the law of effects. Fitted again with the law that drew the effects given instead of learned, the same 12 traits reach 0.167 against ridge regression's 0.168:
+  -0.0006 (-0.0021 to +0.0008). That is 0.029 (0.017 to 0.040) more than with the learned law, higher on 12 of 12 seeds, and the slope against the true genetic value is 1.04 instead of 1.22 (`measured_true_law.tsv`).
+  The given law fixes only the shape, that is how the effects' variance is spread: the chains draw the overall size anew under a given law as under a learned one,
+  with the same prior of the heritability (`sample_further`). So the loss lies in the learned shape and not in the size. That follows from the code and has no test of its own. Heritability 0.05 wasn't tested this way, and this fit has no command here yet.
 - **Worse than the version before in one place.** At heritability 0.008 with every variant acting, `r2` is 0.139 against 0.160 for `0c139f4c`: -0.021 (-0.042 to -0.001), higher on 2 of 12 seeds. With every variant acting at heritability 0.05 it is higher by 0.031
   (0.022 to 0.040) with 30,000 people and by 0.086 (0.063 to 0.109) with 99,999.
 - **Size of the scores:** the slope is right at heritability 0.05. At 0.008 it is 1.38 and 1.44 against the outcome, 1.22 and 1.11 against the true genetic value: too small.

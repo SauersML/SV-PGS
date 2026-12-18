@@ -92,7 +92,7 @@ began to be sampled. So what is said of the search and of its prior holds for ye
 |---|---|---|---|
 | Where does the fit lose accuracy, in the prior it learns or in its approximation? | In the prior, for traits where a tenth of the structural variants have large effects: of .078 ± .007 in r2 below the best possible score the approximation costs .005 to .010. One density for all records was three quarters of the loss | error_profile | 00588216 |
 | Why does the fit lose structural variants of medium strength? | Through the prior it learns: with the true one it closes .93 ± .02 of the gap in r2 to the best possible score, with the exact posterior under the learned one .12 ± .03 | medium_svs | 00588216 and 1 more |
-| Do variants that break the same gene help each other when the trait is a yes or a no? | Nothing goes wrong, and 10,000 people are too few to see a gain: +.002 ± .010 with 10% cases and +.001 ± .003 with 2%, true prior given, 192 fits | gene_sharing_yes_no | 59accff7 |
+| Do variants that break the same gene help each other when the trait is a yes or a no? | Nothing goes wrong, and 10,000 people are too few to see a gain: +.002 ± .010 with 10% cases and +.001 ± .003 with 2%, true prior given, 192 fits. With 100,000 people, the true law held and an exact chain, the gene's record adds .046 ± .019 of r2 within the genes' variants at 10% cases and .005 ± .001 at 1%, where the normal calculation says .044 and .006; with genes ten times stronger .256 ± .040 and .103 ± .028. One draw of about 24,000 variants each; a learned law and linked variants were not tried | gene_sharing_yes_no | 59accff7 |
 
 ## Asked, and not answered
 

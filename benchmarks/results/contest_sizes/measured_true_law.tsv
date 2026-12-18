@@ -1,0 +1,13 @@
+trait	ridge_r2	learned_r2	true_r2	ridge_slope	learned_slope	true_slope	given_over_true_variance
+infinitesimal_h0.008_s330	0.1065	0.0806	0.1069	0.86	0.65	0.79	1.15
+infinitesimal_h0.008_s331	0.2314	0.2148	0.2308	0.66	0.65	0.67	1.56
+infinitesimal_h0.008_s332	0.2228	0.1860	0.2185	1.72	1.51	1.46	0.79
+infinitesimal_h0.008_s333	0.1869	0.1770	0.1860	0.84	0.74	0.81	1.31
+infinitesimal_h0.008_s334	0.0959	0.0596	0.0966	1.04	0.85	0.82	0.91
+infinitesimal_h0.008_s335	0.1821	0.1467	0.1781	2.25	1.68	1.76	0.61
+infinitesimal_h0.008_s336	0.1093	0.0332	0.1062	7.10	2.02	1.42	0.65
+infinitesimal_h0.008_s337	0.1662	0.1379	0.1658	0.92	0.80	0.87	1.28
+infinitesimal_h0.008_s338	0.2166	0.1860	0.2153	0.89	0.83	0.88	1.53
+infinitesimal_h0.008_s339	0.1516	0.1113	0.1539	1.39	2.95	1.17	0.93
+infinitesimal_h0.008_s340	0.1926	0.1883	0.1960	1.05	1.25	1.01	1.19
+infinitesimal_h0.008_s341	0.1538	0.1433	0.1539	0.77	0.67	0.80	1.28
