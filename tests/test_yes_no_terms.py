@@ -16,9 +16,16 @@ from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import PieceChains, chains_of
 from sv_pgs.piece_sweeps import Pieces, entering
 from sv_pgs.visits import SUMS, Law, Laws, laid, shared_by_chains
-from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
+from sv_pgs.yes_no_terms import GROUPS, SQUARE, Asked, Reference, about, terms_of
 from tests.test_piece_chains import in_one_read, read
 from tests.test_piece_sweeps import Source
+
+
+def of_like_people(pull: np.ndarray, bend: np.ndarray, share: np.ndarray, square: float = 1.0) -> np.ndarray:
+    """The terms [``CURVE`` but the square, ...] of records whose carriers all have the same chance."""
+    own = np.zeros((SQUARE, *np.shape(bend)))
+    own[0], own[1], own[2], own[2 + GROUPS] = pull, bend, share, square / (np.square(bend) * share * (1.0 - share))
+    return own
 
 
 def _least_loss(chance: np.ndarray, covariates: np.ndarray, moved: np.ndarray) -> float:
@@ -52,10 +59,36 @@ def test_a_records_own_curve_is_the_sum_over_its_people(cases: float) -> None:
     for record, own in enumerate((codes - codes.mean(axis=1)[:, None]) / codes.std(axis=1)[:, None]):
         weighted = np.sqrt(reference.weights) * own
         square = weighted @ weighted - np.square(root.T @ weighted).sum()
-        np.testing.assert_allclose([terms.square[record], terms.pull[record]], [square, own @ reference.pull / np.sqrt(square)], rtol=1e-6)
+        np.testing.assert_allclose([terms.square[record], terms.own[0, record]], [square, own @ reference.pull / np.sqrt(square)], rtol=1e-6)
         for far in (-4.0, -1.5, 0.4, 1.5, 4.0):
             exact = _least_loss(reference.chance, covariates, far / np.sqrt(square) * own)
-            assert abs(yes_no_terms._lost(far, terms.bend[record], terms.share[record], 1.0) - exact) < 0.03 + 0.03 * exact, (record, far, exact)
+            assert abs(yes_no_terms._lost(far, terms.own[:, record]) - exact) < 0.03 + 0.03 * exact, (record, far, exact)
+
+
+@pytest.mark.parametrize("cases", [0.05, 0.01, 0.002])
+def test_a_curve_follows_the_covariates_and_unequal_chances(cases: float) -> None:
+    """An allele of which a component of ancestry explains a part, called and as a dosage, and rare ones, one in seven of whose carriers something else has made a likely case: up to 12 nats, and 4 log odds an allele."""
+    rng, people = np.random.default_rng(6), 60_000
+    along, strong = rng.standard_normal(people), np.zeros(people)
+    alleles = np.zeros((5, people))
+    alleles[0] = rng.binomial(2, np.clip(0.3 + 0.25 * along, 0.01, 0.99))
+    alleles[1] = np.clip(0.6 * alleles[0] + 0.24 + 0.15 * rng.standard_normal(people), 0.0, 2.0)
+    for record, carriers in ((2, 21), (3, 140), (4, 700)):
+        own = rng.choice(people, carriers, replace=False)
+        alleles[record, own], strong[own[: carriers // 7]] = 1.0, rng.uniform(4.0, 7.0, carriers // 7)
+    codes, covariates = np.rint(alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8), np.column_stack([np.ones(people), along])
+    labels = (rng.random(people) < expit(np.log(cases / (1.0 - cases)) + 0.5 * along + strong)).astype(np.float64)
+    reference = about(labels, covariates, strong, np.ones(people, dtype=bool))
+    terms = terms_of(CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 24).host_codes, Asked.about(reference, covariates))
+    off = {}
+    for record in range(len(codes)):
+        unit = np.sqrt(terms.square[record]) * codes[record].std() / CODES_PER_DOSAGE  # standard errors in one log odd per allele
+        for far in (-4.0, -2.0, -1.0, 1.0, 2.0, 4.0):
+            effect = far / unit if record < 2 else far
+            exact = _least_loss(reference.chance, covariates, effect * (codes[record] / CODES_PER_DOSAGE))
+            if exact < 12.0:
+                off[record, far] = round(yes_no_terms._lost(effect * unit, terms.own[:, record]) - exact, 3), round(exact, 3)
+    assert all(abs(away) < 0.05 + 0.03 * exact for away, exact in off.values()), off
 
 
 @pytest.mark.parametrize(("carriers", "ill"), [((0, 5), (0, 5)), ((5, 5), (5, 5)), ((5, 5), (3, 4)), ((3, 40), (0, 0)), ((30, 0), (30, 0))])
@@ -69,34 +102,42 @@ def test_no_likelihood_rises_for_ever(carriers: tuple[int, int], ill: tuple[int,
     covariates = np.column_stack([np.ones(group.size), group])
     reference = about(labels, covariates, np.zeros(group.size), np.ones(group.size, dtype=bool))
     terms = terms_of(CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 20).host_codes, Asked.about(reference, covariates))
-    pull, bend, share = terms.pull[0], terms.bend[0], terms.share[0]
+    own = terms.own[:, 0]
 
     def height(far: float) -> float:
-        return pull * far - yes_no_terms._lost(far, bend, share, 1.0)
+        return own[0] * far - yes_no_terms._lost(far, own)
 
     unit = np.sqrt(terms.square[0]) * codes.std() / CODES_PER_DOSAGE  # standard errors in one log odd per allele
     for way in (-1.0, 1.0):
         assert height(way * 2_000.0 * unit) - height(way * 1_000.0 * unit) < 0.1
     for effect in (-1.0, 0.5, 1.0):
         exact = _least_loss(reference.chance, covariates, effect * (codes[0] == 0).astype(np.float64))
-        assert abs(yes_no_terms._lost(effect * unit, bend, share, 1.0) - exact) < 0.05 + 0.1 * exact, (effect, exact)
+        assert abs(yes_no_terms._lost(effect * unit, own) - exact) < 0.05 + 0.1 * exact, (effect, exact)
 
 
 def test_heights_in_single_precision_are_those_in_double() -> None:
     far = np.linspace(-40.0, 40.0, 161, dtype=np.float32)
     heights = np.empty(far.size, dtype=np.float32)
     for bend, square in ((1e-3, 1.0), (0.02, 1.0), (-0.3, 1.0), (1.0, 0.4), (-1.0, 0.002)):
-        for share in (1e-6, 0.01, 0.5):
-            yes_no_terms._heights(far, np.float32(0.7), np.float32(3.0), np.float32(bend), np.float32(share), np.float32(square), heights)
-            exact = [3.0 * at - yes_no_terms._lost(at + 0.7, float(np.float32(bend)), float(np.float32(share)), square) for at in far.astype(np.float64)]
+        for shares in ((1e-6,), (0.01,), (0.5,), (0.01, 0.6), (0.001, 0.2, 0.95)):
+            groups = [of_like_people(3.0, bend, share, square / len(shares)) for share in shares]
+            own = np.zeros(SQUARE + 1)
+            own[:2], own[SQUARE] = groups[0][:2], square
+            for number, group in enumerate(groups):
+                own[2 + number], own[2 + GROUPS + number] = group[2], group[2 + GROUPS]
+            yes_no_terms._heights(far, np.float32(0.7), own, heights)
+            single = own.astype(np.float32).astype(np.float64)
+            exact = [3.0 * at - yes_no_terms._lost(at + 0.7, single) for at in far.astype(np.float64)]
             # Of a nearly straight curve the difference of two terms counts, 4e6 times over at the least bend: a rounding of 1e-9 is .004 nats there.
-            np.testing.assert_allclose(heights, exact, rtol=2e-5, atol=0.02, err_msg=str((bend, share)))
-            slope, curvature = yes_no_terms._leaning(2.0, bend, share, square)
-            # So many like people make this curve. With a case and a control among them the peak is where the slope says; beyond that it is held where one of the two is expected.
-            people, odds = square / (bend**2 * share * (1.0 - share)), share / (1.0 - share) * np.exp(2.0 * bend)
-            if people / (1.0 + max(odds, 1.0 / odds)) >= 1.0:
-                assert abs(yes_no_terms._peak(slope, bend, share, square) - 2.0) < 1e-6, (bend, share)
-            above, here, below = (yes_no_terms._lost(2.0 + step, bend, share, square) for step in (1e-3, 0.0, -1e-3))
+            np.testing.assert_allclose(heights, exact, rtol=2e-5, atol=0.02, err_msg=str((bend, shares)))
+            slope, curvature = yes_no_terms._leaning(2.0, own)
+            # With a case and a control expected among these people the peak is where the slope says; beyond that it is held where one of the two is.
+            people, now = own[2 + GROUPS :][: len(shares)], [share / (share + (1.0 - share) * np.exp(-2.0 * bend)) for share in shares]
+            cases = float(people @ now)
+            if min(cases, people.sum() - cases) >= 1.0:
+                own[0] = slope
+                assert abs(yes_no_terms._peak(own) - 2.0) < 1e-6, (bend, shares)
+            above, here, below = (yes_no_terms._lost(2.0 + step, own) for step in (1e-3, 0.0, -1e-3))
             np.testing.assert_allclose([slope, curvature], [(above - below) / 2e-3, (above + below - 2.0 * here) / 1e-6], rtol=1e-3)
 
 
@@ -107,17 +148,16 @@ def test_heights_in_single_precision_are_those_in_double() -> None:
 def test_a_sum_over_the_points_is_the_integral(cases: int, carriers: int, chance: float, variance: float) -> None:
     """Carriers who all have the same chance: far more cases than expected, none, and hardly any expected, all about log odds without the record's own effect."""
     square = carriers * chance * (1.0 - chance)
-    curve = np.empty((4, 1))
-    yes_no_terms.in_units(np.array([[(cases - carriers * chance) / np.sqrt(square)], [1.0 / np.sqrt(square)], [chance]]), curve)
-    spread = variance * square / curve[3, 0]
+    curve = np.empty(SQUARE + 1)
+    yes_no_terms.in_units(of_like_people((cases - carriers * chance) / np.sqrt(square), 1.0 / np.sqrt(square), chance), curve)
+    spread = variance * square / curve[SQUARE]
     assert spread > yes_no_terms.NARROW
-    peak = yes_no_terms._peak(*curve[:, 0])
-    far, apart = yes_no_terms._points(abs(peak) + yes_no_terms.BEYOND, yes_no_terms._end(yes_no_terms._gain(0.0, peak, *curve[:, 0]), spread))
+    peak = yes_no_terms._peak(curve)
+    far, apart = yes_no_terms._points(abs(peak) + yes_no_terms.BEYOND, yes_no_terms._end(yes_no_terms._gain(0.0, peak, curve), spread))
     line = np.concatenate([-far[:0:-1], far]).astype(np.float32)
     heights, mass = np.empty(line.size, dtype=np.float32), np.empty(line.size, dtype=np.float32)
     yes_no_terms._wide_masses(far, apart, far.size - 1, np.zeros(1), np.array([spread]), np.zeros((0, 1)), np.zeros((0, 1)), mass, np.empty((0, line.size), dtype=np.float32))
-    pull, bend, share, size = curve[:, 0].astype(np.float32)
-    yes_no_terms._heights(line, np.float32(0.0), pull, bend, share, size, heights)
+    yes_no_terms._heights(line, np.float32(0.0), curve, heights)
     effect = np.linspace(-1.0, 1.0, 800_001) * (12.0 * np.sqrt(variance) + 15.0)
     exact = cases * effect - carriers * np.log1p(chance * np.expm1(effect)) - 0.5 * np.square(effect) / variance
     exact = np.logaddexp.reduce(exact) + np.log((effect[1] - effect[0]) / np.sqrt(2.0 * np.pi * variance))
@@ -130,7 +170,7 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
     square, chance, cases = np.array([400.0, 40.0, 9.9, 9.9, 0.05]), np.array([0.05, 0.01, 0.01, 0.01, 0.001]), np.array([3.0, -2.0, 60.0, -3.1, 5.0])
     members, sizes = square.size, np.array([0.0, -0.7, -0.2])
     root = np.sqrt(square)
-    terms = np.stack([cases, 1.0 / root, chance]).astype(np.float32)
+    terms = of_like_people(cases, 1.0 / root, chance).astype(np.float32)
     weights, variances = np.array([0.9, 0.06, 0.03, 0.01]), np.array([1e-7, 1e-3, 0.1, 4.0])
     law = Law(np.log(weights)[None], np.log(variances)[None], np.zeros(members))
     laws = Laws(*laid([law], 0), np.zeros((1, members), dtype=np.int64), np.zeros((1, members)), np.ones((1, members)))
@@ -143,17 +183,17 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
         for j in range(members):
             here, half = slice(*own.starts[0, j : j + 2]), (own.starts[0, j + 1] - own.starts[0, j]) // 2
             line = own.line[own.middle[0] - half : own.middle[0] + half]
-            curve, (unit, _per, peak) = own.curve[0, :, j] * np.array([less, less, 1.0, less * less]), own.units[0, :, j] / less
+            curve, (unit, _per, peak) = own.curve[0, :, j] * np.array([less, less, *np.ones(SQUARE - 2), less * less]), own.units[0, :, j] / less
             for shift in (0.0, 0.4 * peak, -2.0, 3.0):
                 tight, centre, narrow, wide, heights = (np.empty(max(nodes, points), dtype=np.float32) for _ in range(5))
                 of_narrow, of_wide, first, last, mean, spread, _steep = visits._weigh_own(
                     line, own.mass[here], own.whole[0, j], own.close[0, j], curve, peak, shift, tight[:nodes], centre[:nodes], narrow[:nodes], wide, heights,
                 )
                 far = effect * unit
-                height = curve[0] * far - _lost_at(far + shift, *curve[1:]) + yes_no_terms._lost(shift, *curve[1:])
+                height = curve[0] * far - _lost_at(far + shift, curve) + yes_no_terms._lost(shift, curve)
                 density = sum(weight * np.exp(height - 0.5 * effect**2 / (variance * less**2)) / np.sqrt(2.0 * np.pi * variance * less**2) for weight, variance in zip(weights[1:], variances[1:]))
                 density *= effect[1] - effect[0]
-                slope, curvature = yes_no_terms._leaning(shift, *curve[1:])
+                slope, curvature = yes_no_terms._leaning(shift, curve)
                 tiny = variances[0] * less**2 * unit**2
                 there, by = tiny / (1.0 + tiny * curvature) * (curve[0] - slope), weights[0] / np.sqrt(1.0 + tiny * curvature)
                 by *= np.exp(0.5 * (curve[0] - slope) * there)
@@ -168,7 +208,7 @@ def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest
     """Three traits of two chains, the second a measured one, and a chain of the third that is 10,000 standard errors away. What the traits need together doesn't fit, so they come in two lots with the same masses."""
     square, chance, cases = np.array([400.0, 40.0, 9.9]), np.array([0.05, 0.01, 0.01]), np.array([3.0, -2.0, 60.0])
     members, root, owner = square.size, np.sqrt(square), np.repeat(np.arange(3), 2)
-    terms = np.stack([cases, 1.0 / root, chance]).astype(np.float32)
+    terms = of_like_people(cases, 1.0 / root, chance).astype(np.float32)
     law = Law(np.log([[0.9, 0.06, 0.04]]), np.log([[1e-7, 0.1, 4.0]]), np.zeros(members), rates=np.array([[0.0, 1.0, 1.0]]), stretches=np.array([[1.0, 1.0, 1.0]]))
     laws = Laws(*laid([law] * 3, 1), np.zeros((3, members), dtype=np.int64), np.zeros((3, members)), np.ones((3, members)))
     products, squares = np.repeat((cases * root)[:, None], owner.size, axis=1).astype(np.float32), np.tile(square, (owner.size, 1))
@@ -273,28 +313,32 @@ def test_yes_no_fits_drawn_as_one_set_have_the_bits_that_each_has_alone() -> Non
 
 
 @compiled(error_model="numpy")
-def _lost_at(far, bend, share, square):
+def _lost_at(far, curve):
     found = np.empty(far.shape[0])
     for p in range(far.shape[0]):
-        found[p] = yes_no_terms._lost(far[p], bend, share, square)
+        found[p] = yes_no_terms._lost(far[p], curve)
     return found
 
 
 def test_a_trade_gains_what_both_orders_do() -> None:
     """The likelihood's part in single precision, all terms at once, against one term after the other in double; the law's under one node and under all wide ones."""
-    rng, work = np.random.default_rng(11), [np.empty(yes_no_terms._TRADED, dtype=np.float32) for _ in range(3)]
+    rng, traded = np.random.default_rng(11), yes_no_terms._TRADED
+    work = [np.empty(shape, dtype=np.float32) for shape in (traded, (GROUPS, traded), (GROUPS, traded))]
 
     def height(curves: np.ndarray, shift: np.ndarray, link: np.ndarray, far: np.ndarray) -> float:
         orders = 0.0
         for one, other in ((0, 1), (1, 0)):
             for own, before in ((one, 0.0), (other, far[one])):
                 there = shift[own] + link[own] * before
-                orders += yes_no_terms._lost(there, *curves[own, 1:]) - yes_no_terms._lost(there + far[own], *curves[own, 1:])
+                orders += yes_no_terms._lost(there, curves[own]) - yes_no_terms._lost(there + far[own], curves[own])
         return float(curves[:, 0] @ far + 0.5 * orders)
 
     for _trade in range(300):
-        bend, share = rng.choice([-1.0, 1.0], 2) * np.exp(rng.uniform(np.log(0.02), 0.0, 2)), np.exp(rng.uniform(np.log(0.01), np.log(0.5), 2))
-        curves = np.stack([rng.normal(0.0, 3.0, 2), bend, share, rng.uniform(0.01, 1.0, 2)], axis=1)
+        curves, square = np.zeros((2, SQUARE + 1)), rng.uniform(0.01, 1.0, 2)
+        curves[:, 0], curves[:, 1], curves[:, SQUARE] = rng.normal(0.0, 3.0, 2), rng.choice([-1.0, 1.0], 2) * np.exp(rng.uniform(np.log(0.02), 0.0, 2)), square
+        for own, groups in enumerate(rng.integers(1, GROUPS + 1, 2)):
+            share, parts = np.exp(rng.uniform(np.log(0.01), np.log(0.5), groups)), rng.dirichlet(np.ones(groups))
+            curves[own, 2 : 2 + groups], curves[own, 2 + GROUPS : 2 + GROUPS + groups] = share, square[own] * parts / (curves[own, 1] ** 2 * share * (1.0 - share))
         shift, link, held, new = rng.normal(0.0, 4.0, 2), rng.uniform(-1.0, 1.0, 2), rng.normal(0.0, 4.0, 2), rng.normal(0.0, 4.0, 2)
         found = yes_no_terms._traded(*curves, *shift, *link, *held, *new, *work)
         assert abs(found - (height(curves, shift, link, new) - height(curves, shift, link, held))) < 0.01
