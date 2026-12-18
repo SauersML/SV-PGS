@@ -86,13 +86,15 @@ def test_a_summary_pairs_by_seed_counts_a_failed_fit_as_nothing_and_says_how_man
     (tmp_path / "contest_sizes").mkdir()
     (tmp_path / "contest_sizes" / "named.tsv").write_text(table_text(("scenario", "heritability", "method"), [{"scenario": "sparse", "heritability": "0.05", "method": "ldpred2"}]))
     rows = []
-    for method, seed, r2 in (("svpgs", 0, 0.5), ("svpgs", 1, 0.7), ("ldpred2", 0, 0.4), ("ldpred2", 1, None), ("ridge", 0, 0.1)):
+    for method, seed, r2 in (("svpgs", 0, 0.5), ("svpgs", 1, 0.7), ("ldpred2", 0, 0.4), ("ldpred2", 1, None), ("ridge", 0, 0.1), (ancestry.SEARCHED, 1, 0.6), ("own_effects", 0, 0.8)):
         row = {"trained": "mixed", "people": 30000, "variants": "all", "scenario": "sparse_differ", "heritability": "0.05", "seed": seed, "method": method, "scored": "all",
                "note": None if r2 else "failed: no reason", "converged": {0: "yes", 1: "no"}[seed] if method == "svpgs" else None}
         rows += [row | {"r2": r2}, *(row | {"scored": name, "r2": r2 and r2 / 2} for name in ancestry.SHARES)]
     (folder / "fits.tsv").write_text(table_text((*ancestry.COLUMNS, *ancestry.WITHIN), ancestry.wide(rows)))
     lines = {row["what"]: row for row in csv.DictReader(ancestry.tables(folder)["summary.tsv"].splitlines(), delimiter="\t")}
-    assert set(lines) == {"svpgs", "ldpred2", "ridge", "svpgs - ldpred2"}
+    ours = ancestry.SEARCHED
+    assert set(lines) == {"svpgs", "ldpred2", "ridge", ours, "own_effects", "svpgs - ldpred2", f"svpgs - {ours}", f"{ours} - ldpred2", "own_effects - svpgs"}
+    assert [(lines[name]["seeds"], float(lines[name]["r2"])) for name in (f"svpgs - {ours}", "own_effects - svpgs")] == [("1", 0.1), ("1", 0.3)]
     pair = lines["svpgs - ldpred2"]
     assert (pair["seeds"], pair["converged"], pair["failed"]) == ("2", "1", "1")
     assert [lines[name]["converged"] for name in ("svpgs", "ldpred2", "ridge")] == ["1", "", ""]
