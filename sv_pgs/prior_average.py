@@ -144,6 +144,7 @@ class Heritability:
 
 def size_prior(expected: Heritability, known: float = 0.0) -> Callable[..., float]:
     """The log density that ``heritability_prior`` gives the log ``size`` of a prior's variances, the factor on them, beside a ``noise`` variance, but for a constant.
+    A yes/no trait's noise is that of the logistic law, ``LOGISTIC_VARIANCE``, and not the 1 that its chains run at.
 
     The heritability is that of the whole trait: beside the variance W of the trait's own effects it counts what published scores explain, ``known``, in the noise's unit. Held against W alone, a small
     heritability is expected of what a good score leaves, and the noise comes out too large. The mean of s / (P + W + s) is s / (P + s) times that of (P + s) / (W + P + s), so ``expected`` beside

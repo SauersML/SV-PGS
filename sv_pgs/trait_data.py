@@ -135,7 +135,8 @@ class Trait:
     outside: F64Array | None
     """What is known of a yes/no trait's log odds before the fit, by person: published scores by their weights. Its effects are those beside it. A measured trait's comes off its values before Stage 0."""
     known: float
-    """The variance of the trait, in the noise's unit, that published scores among the covariates explain beyond the others. It counts as heritability (``prior_average.size_prior``)."""
+    """The variance of the trait, in the noise's unit, that published scores among the covariates explain beyond the others, whose part is out of it as it is out of the effects' own. It counts as
+    heritability (``prior_average.size_prior``). A yes/no trait's is on the log odds."""
 
     @classmethod
     def of(
