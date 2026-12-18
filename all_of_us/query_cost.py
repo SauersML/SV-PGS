@@ -12,6 +12,7 @@ from __future__ import annotations
 import logging
 import math
 import os
+import re
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Iterable, Mapping, Sequence
 
@@ -92,7 +93,7 @@ class LimitedClient:
                 f"the database queries of the run's diseases and traits can cost ${total:.2f}, more than the ${cap:.2f} they may, so none was run and nothing is charged. "
                 f"Set QUERY_CAP_USD to {math.ceil(total)} to run them, or name fewer in the run config (all-of-us queries shows what each costs)."
             )
-        self.client, self.left, self.shared = client, int(cap / USD_PER_TIB * TIB), _unknown(sizes)
+        self.client, self.cap, self.left, self.shared = client, cap, int(cap / USD_PER_TIB * TIB), _unknown(sizes)
         self.to_come = sum(map(len, sizes.values()))
 
     def query(self, sql: str, job_config: bigquery.QueryJobConfig) -> SimpleNamespace:
@@ -101,9 +102,8 @@ class LimitedClient:
 
         most = self.left // max(self.to_come, 1) if self.shared else self.left
         self.to_come -= 1
-        refused = f"a database query needs more than the ${usd(most):.2f} it may cost of the run's ${query_cap_usd():.2f}, so it wasn't run and isn't charged. Set QUERY_CAP_USD higher."
         if most < SMALLEST_MAXIMUM:
-            raise ValueError(refused)
+            raise ValueError(self._refused(most, None))
         job_config.maximum_bytes_billed = most
         try:
             job = self.client.query(sql, job_config=job_config)
@@ -111,8 +111,19 @@ class LimitedClient:
         except GoogleAPICallError as error:
             if "limit for bytes billed" not in str(error):
                 raise
-            raise ValueError(refused) from error
+            needed = re.search(r"(\d+) or higher required", str(error))
+            raise ValueError(self._refused(most, int(needed[1]) if needed else None)) from error
         told = job.total_bytes_billed or 0
         self.left -= told or (most if self.shared and not job.cache_hit else 0)
         LOGGER.info("a database query was billed %s; at least $%.2f of the run's limit are left", f"${usd(told):.4f}" if told or job.cache_hit else "an amount that BigQuery hides", usd(self.left))
         return SimpleNamespace(result=lambda: rows)
+
+    def _refused(self, most: int, needed: int | None) -> str:
+        """Why a query that may be billed ``most`` bytes wasn't run, and a cap that is enough for it: from the bytes ``needed`` where BigQuery
+        names them, else twice the cap. A share grows at least as fast as the cap does."""
+        cap = self.cap
+        enough = 2 * cap if needed is None else cap * needed / most if self.shared else cap + usd(needed - most)
+        return (
+            f"a database query needs {'more than' if needed is None else f'${usd(needed):.2f}, more than'} the ${usd(most):.2f} it may cost of the run's ${cap:.2f}, so it wasn't run and isn't charged. "
+            f"Set QUERY_CAP_USD to {max(1, math.ceil(enough))}{' and try again' if needed is None else ''}; the tables that are finished are kept."
+        )
