@@ -132,7 +132,8 @@ def _how_related(links, found, total, squares, nobody):
     """A draw of how likely one of the ``links`` is not 0, and of the centre and the square of those that aren't, from the ``found`` ones, their sum and their ``squares``.
 
     Nobody has a relative (0) with probability ``nobody`` beforehand; else the first is one of 14 values up to .3, all as likely. The square is one of five, and the centre is N(0, square)."""
-    # 0.3, 14, 0.05 to 0.8: chosen by hand to go beyond what groups of diseases show; both grids only have to be finer than what a group says about them.
+    # 0.3, 14 and 0.05, 0.1, 0.2, 0.4, 0.8: chosen by hand to go beyond what groups of diseases show, and finer than what one group says about them: draw both from a
+    # continuous prior instead.
     many = np.exp(np.linspace(np.log(1.0 / (links + 1.0)), np.log(0.3), 14))
     wide = np.array([0.05, 0.1, 0.2, 0.4, 0.8]) ** 2
     found, total, squares, links = found / PAIR, total / PAIR, squares / PAIR, links / PAIR
@@ -156,6 +157,7 @@ def _sampled(unit, field, information, size, nobody, sweeps, burn, seed):
     count = field.shape[0]
     mean, chances, left, weight = np.zeros((count, count)), np.zeros((count, count)), field.copy(), np.zeros((count, count))
     found, total, squares = np.zeros(count), np.zeros(count), np.zeros(count)
+    # 0.25: where the chain begins, a weight of .5, chosen by hand; the first sweep draws it anew. Begin at a draw from the prior instead.
     often, centre, square = 1.0 / count, 0.0, 0.25
     for sweep in range(-burn, sweeps):
         own_seed = seed + (sweep + burn) * (count + 1)
