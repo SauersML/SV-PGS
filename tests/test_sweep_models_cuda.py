@@ -109,11 +109,13 @@ def _store_oracles(tmp_path: Path, budget):
         "cuda": stage2_source(codes, statistics, budget, WORKSPACE_BYTES),
     }
 
-    def oracle(kind: str, order_seed: int | None = None) -> _FullDataMeanField:
+    def oracle(kind: str, order_seed: int | None = None, ended: _FullDataMeanField | None = None) -> _FullDataMeanField:
+        """It begins without effects, or where another one has ``ended``."""
+        begun = (noise, order_seed) if ended is None else (ended.noise, order_seed, ended.mean)
         gaussian = DualGaussian(
             source=sources[kind], training=mask, targets=traits, covariates=covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise, order_seed)
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, *begun)
 
     return oracle, starts
 
