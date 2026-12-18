@@ -113,7 +113,7 @@ The large cohort is made without `--people` and `--records`:
 
 On 16 processors the small one took 38 minutes and the large one 108. Both runs had more traits on their list and were stopped at that time, so the last trait of each is incomplete. The large one holds the products of all records, 40 GB.
 
-The laws of their own ran on 6424fcc7 and the joint chain at the tag `experiment/people_decide_in_the_joint_chain/014c008d`, with `own_laws.py`, `own_joint.py` and `own_table.py` from `benchmarks/averages` in commit THIS_COMMIT, which main no longer has.
+The laws of their own ran on 6424fcc7 and the joint chain at the tag `experiment/people_decide_in_the_joint_chain/014c008d`, with `own_laws.py`, `own_joint.py` and `own_table.py` from `benchmarks/averages` in commit 9f40f03d, which main no longer has.
 The heads of the first two hold the rules. They took 65 and 105 minutes on 16 processors:
 
     T=$(for s in 0 1 2 3 4 5 6 7; do for k in measured published none_sparse sparse wide_sparse against_sparse weak dense none_dense faint wide_dense against_dense; do echo ${k}_$s; done; done)
