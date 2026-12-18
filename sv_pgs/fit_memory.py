@@ -24,7 +24,7 @@ from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.piece_chains import LAYOUTS, chains_bytes, explained_bytes, widest_set
-from sv_pgs.piece_sweeps import drawing_bytes, products_bytes, table_bytes
+from sv_pgs.piece_sweeps import drawing_bytes, table_bytes
 from sv_pgs.posterior_chains import sampling_save_bytes, summing_bytes
 from sv_pgs.progress import GB
 from sv_pgs.shared_rows import sums_bytes
@@ -221,8 +221,7 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     sets = min(size.sets, learning.traits) * (set_bytes(own) + LAYOUTS * explained_bytes(records, size.covariates))
     saved = max(learning_save_bytes(starts, chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
     together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
-    # What the moved pieces have beside the others, and the products from which come those of traits that some people lack.
-    further = table_bytes(records, LAYOUTS) - table_bytes(records) + (products_bytes(records, people, LAYOUTS) if learning.own else 0) if size.tables else 0
+    further = table_bytes(records, LAYOUTS) - table_bytes(records) if size.tables else 0  # what the moved pieces have beside the others
     # A group's only set has its columns before the first law is learned.
     return once_bytes(size, together) + further + saved + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
