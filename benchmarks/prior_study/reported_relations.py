@@ -21,9 +21,9 @@ import numpy as np
 
 from benchmarks.prior_study import known_ways, shared_effects
 from benchmarks.prior_study.related_diseases import (
-    HERITABILITY, Study, alone, combined, correlations, joined, matrices, observed, odds_per_liability, pairs_of, parts_of, posterior, report, scored)
+    ACTIVE, COPIES, HERITABILITY, SEED, Region, Study, alone, combined, correlations, joined, matrices, observed, odds_per_liability, pairs_of, parts_of, posterior, report, scored,
+)
 from benchmarks.prior_study.shared_effects import CASES, SCENARIOS, TRAITS, Sources, told
-from benchmarks.prior_study.shared_places import ACTIVE, COPIES, SEED, Region
 
 RARE = 0.01
 REST = 0.5
