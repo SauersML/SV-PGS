@@ -5,7 +5,7 @@
 STORE is a dosage store, of which the first ``--records`` count (0: all) for everybody. First its files are read as they are, after the system has dropped them, by as many
 threads as there are processors: that is the disk's own speed. Then the package reads the codes from them (``StoreRowReader``), once from the disk and once more from the
 system's memory, which leaves unpacking alone. Then the genotypes are brought in as a fit does it (``shared_codes``), held in memory or in a file of FOLDER, one way
-after the other, with the seconds of each step. Every way has to hold the same codes. Last come the other steps before the first sweep: the store's fingerprint, the guess of
+after the other, with the seconds of each step. Every way has to hold the same codes, whose arrays' sizes follow. Last come the other steps before the first sweep: the store's fingerprint, the guess of
 the genotypes' size and Stage 0, of a group of traits and of one trait with ten covariates, each with the kernels and the functions of Python that took the most of it.
 With ``--seeds`` nothing is timed: it shows how far the two sums that a fit starts from move with the seed of Stage 0's random columns.
 """
@@ -184,7 +184,9 @@ def main() -> None:
             if not np.array_equal(mine, theirs):
                 raise SystemExit(f"{way}: other codes than the first way holds, in {name}")
         del codes
-    print("# the same codes each way", flush=True)
+    taken = {name: getattr(first.arrays, name).nbytes for name in ("near", "split", "rows", "table", "person", "code", "plain")}
+    print("# the same codes each way. GB per million records: " + ", ".join(f"{name} {size * million / 1e9:.3f}" for name, size in taken.items())
+          + f", places {first.held.places * million / 1e9:.3f}", flush=True)
     other_steps(store, records, threads)
 
 
