@@ -41,7 +41,7 @@ from all_of_us.held_out_comparison import (
     weighted_sum,
     with_interval,
 )
-from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, values_shown, write_tables
+from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, VARIANTS, number_text, shown_counts, values_shown, write_tables
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.small_counts import is_small
 from all_of_us.run import Run
@@ -406,7 +406,9 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         for rows, more in zip((accuracy, comparison), made):
             rows += more
     tested, few_apart = run_tests(run, read)
+    variants = run.summary("fit")["variants"]
     tables = {
+        VARIANTS.name: [(kind, variants[kind]["in_the_store"], variants[kind]["in_the_fit"], *floors) for kind, floors in zip(("small", "structural"), run.config.fit_floors(), strict=True)],
         ACCURACY.name: accuracy,
         COMPARISON.name: comparison,
         QUARANTINED.name: [(name, "; ".join(arms)) for name, arms in quarantined.items()],

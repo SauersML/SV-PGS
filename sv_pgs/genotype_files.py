@@ -1,7 +1,7 @@
 """``sv-pgs import``: genotypes from the files people have, VCF, BCF, PLINK 1 and BGEN, into the store that a fit reads.
 
 Each file is read in pieces, by as many processes as there are processors: a VCF or BCF with an index by stretches of its chromosomes, PLINK and
-BGEN by runs of records, a VCF without an index as one piece. A piece leaves its records' codes and sites in a folder beside the store (``units``),
+BGEN by runs of records, a VCF without an index as one piece. A piece leaves its records' codes and sites in a folder beside the store (``finished``),
 so an import that was stopped goes on after its last finished piece. Then each chromosome's records are put in order and written."""
 from __future__ import annotations
 
@@ -265,8 +265,11 @@ def _vcf_pieces(path: Path) -> tuple[list[tuple[Any, ...]], str | None]:
             continue
         with _without_stderr():
             there = next(iter(reader(name)), None) is not None
-        if there and name in lengths:
-            pieces += [(f"{name}:{first}-{first + STRETCH_BASES - 1}", first, first + STRETCH_BASES - 1) for first in range(1, lengths[name] + 1, STRETCH_BASES)]
+        if there and lengths.get(name, 0) > 0:
+            starts = range(1, lengths[name] + 1, STRETCH_BASES)
+            pieces += [(f"{name}:{first}-{first + STRETCH_BASES - 1}", first, first + STRETCH_BASES - 1) for first in starts[:-1]]
+            # The last one has no end: a header can have the lengths of another build, and the records beyond them would be lost without a word.
+            pieces.append((f"{name}:{starts[-1]}-", starts[-1], 2**31))
         elif there:
             pieces.append((name, 1, 2**31))  # VCF's and BCF's positions are 32-bit integers with a sign, so all lie below 2**31
     reader.close()

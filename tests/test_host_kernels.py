@@ -206,20 +206,19 @@ def test_no_dense_product_goes_by_the_number_of_threads():
 
 
 @pytest.mark.skipif(numba.config.NUMBA_NUM_THREADS < 3, reason="needs a processor to leave free and two others")
-def test_long_tasks_take_the_processor_left_free_where_that_saves_a_turn(monkeypatch):
-    """And only then; whoever asked for fewer workers keeps them."""
+def test_the_whole_team_has_the_thread_of_the_processor_left_free(monkeypatch):
+    """Whoever asked for fewer workers keeps them."""
     every, before = numba.config.NUMBA_NUM_THREADS, numba.get_num_threads()
     monkeypatch.setattr(host_kernels.os, "sched_getaffinity", lambda _process: set(range(every)), raising=False)
     monkeypatch.setattr(host_kernels, "_LEAVES_ONE", 3)
     numba.set_num_threads(every)
     try:
         with host_kernels.one_processor_free():
-            for tasks, workers in ((1, every - 1), (every - 1, every - 1), (every, every), (2 * every, every), (every + 1, every - 1)):
-                with host_kernels.in_turns(tasks):
-                    assert numba.get_num_threads() == workers
-                assert numba.get_num_threads() == every - 1
+            with host_kernels.whole_team():
+                assert numba.get_num_threads() == every
+            assert numba.get_num_threads() == every - 1
         numba.set_num_threads(every - 2)
-        with host_kernels.in_turns(every):
+        with host_kernels.whole_team():
             assert numba.get_num_threads() == every - 2
     finally:
         numba.set_num_threads(before)

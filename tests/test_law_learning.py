@@ -88,16 +88,17 @@ def test_a_law_is_the_same_to_the_bit_beside_pieces_that_only_other_people_carry
             np.testing.assert_array_equal(law[name], same[name], err_msg=name)
 
 
-def test_a_measured_and_a_yes_no_trait_drawn_as_one_set_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    made, beside, sets, one_set = Made(tmp_path / "store", ""), dict[bool, Learned](), list[int](), piece_chains._OneSet
+def test_a_measured_and_a_yes_no_trait_in_the_same_reads_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each in a set of its own."""
+    made, beside, sets, alike = Made(tmp_path / "store", ""), dict[bool, Learned](), list[list[int]](), piece_chains._alike
     alone = {yes_no: made.learnt(yes_no) for yes_no in (False, True)}
-    monkeypatch.setattr(piece_chains, "_OneSet", lambda fits: sets.append(len(fits)) or one_set(fits))
+    monkeypatch.setattr(piece_chains, "_alike", lambda wanted: sets.append([len(own) for own in alike(wanted)]) or alike(wanted))
 
     def fit(yes_no: bool, seat: Any) -> None:
         beside[yes_no] = made.learnt(yes_no, seat=seat)
 
     side_by_side(made.source, (False, True), 2, fit)
-    assert 2 in sets
+    assert [1, 1] in sets and all(set(own) == {1} for own in sets)
     for yes_no, own in alone.items():
         np.testing.assert_array_equal(own.noise, beside[yes_no].noise)
         np.testing.assert_array_equal(own.means, beside[yes_no].means)
@@ -158,6 +159,16 @@ def test_the_time_left_leaves_out_what_only_the_first_read_and_the_first_step_ta
     count = len(Made(tmp_path / "store", "").learnt(False).chains.stretches)
     # A second a piece. The first of eight rounds moves all of them, each of the seven others half of them.
     assert told[0].startswith("learning how large effects are: round 1 of 8, ") and f"about {spelled(3.5 * count)} left" in told[0]
+
+
+def test_a_measured_trait_s_law_begins_on_the_whole_genome_and_a_yes_no_one_s_on_a_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    monkeypatch.setattr(law_learning, "FIRST", 1)
+    made = Made(tmp_path / "store", "")
+    for yes_no in (False, True):
+        found = made.learnt(yes_no)
+        count = len(found.chains.stretches)
+        assert count >= 2 and [law["parts"] for law in found.laws] == [[(1, 8), (count, 4)] if yes_no else [(count, 8)]] * len(STARTS)
 
 
 @pytest.mark.parametrize("yes_no", [False, True])
@@ -293,13 +304,13 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
         return starts
 
     starts, others = learning(), learning()
-    own, = set(starts.moving._by_trait)
+    own, = set(starts.moving.weighed)
     sampling, alone = (each.copied(len(STARTS) * CHAINS, PASSES) for each in (starts, others))
     sampling.read(np.repeat(starts.noise, CHAINS))
     made.source.kept().clear()
     alone.weighed = [None] * len(STARTS)
     alone.read(np.repeat(starts.noise, CHAINS))
-    assert set(sampling._by_trait) == {own} and all(its is not own and its.tables is not own.tables for its in alone._by_trait)
+    assert set(sampling.weighed) == {own} and all(its is not own and its.tables is not own.tables for its in alone.weighed)
     np.testing.assert_array_equal(sampling.effect, alone.effect)
     np.testing.assert_array_equal(sampling.residuals(), alone.residuals())
 

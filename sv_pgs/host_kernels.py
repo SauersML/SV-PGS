@@ -113,11 +113,11 @@ def all_workers() -> int:
 
 
 @contextmanager
-def in_turns(tasks: int) -> Iterator[None]:
-    """For ``tasks`` of about the same length that don't wait for each other: ``all_workers`` where these are done a turn sooner. 16 chains need two turns on 15 workers and one on 16. If something else has
-    the last processor all the while, a turn there lasts as long as two."""
-    workers, every = numba.get_num_threads(), all_workers()
-    numba.set_num_threads(every if -(-tasks // every) < -(-tasks // workers) else workers)
+def whole_team() -> Iterator[None]:
+    """Every loop in it starts ``all_workers`` threads, for loops that take turns all the time. OpenMP ends a thread at a loop with fewer than the one before and makes a new one at the next with more, which has to
+    find a processor first. A loop that should leave one free has a task fewer than threads: the last one sleeps."""
+    workers = numba.get_num_threads()
+    numba.set_num_threads(all_workers())
     try:
         yield
     finally:

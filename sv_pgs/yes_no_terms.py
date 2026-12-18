@@ -1,4 +1,4 @@
-"""What the people say about one record's effect on a yes/no trait, in four numbers a record, for the chains of its effects (``piece_chains``).
+"""What the people say about one record's effect on a yes/no trait, in four numbers a record, for the chains of its effects (``yes_no_chains``).
 
 All chains of a trait write its likelihood about the same log odds eta0 of each person (``Reference``). There a person has a chance p to be a case, the weight w = p (1 - p) and the
 response eta0 + (y - p) / w, and in this metric a chain is one of a measured trait with a noise of 1. But a record that few people have, or few cases, is far from the parabola that

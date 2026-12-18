@@ -55,9 +55,9 @@ def test_a_model_of_a_store_without_alleles_scores_that_store_and_no_other(tmp_p
     model = _model(rng, tmp_path / 'train')
     with DosageStore.open(tmp_path / 'train') as store:
         assert np.isfinite(predict(model, store, *people, cpu_budget()).linear_predictor).all()
-        assert carried_over(model, tmp_path / 'train' / SITES_FILE, store, tmp_path / 'train' / SITES_FILE) == (model, [])
+        assert carried_over(model, tmp_path / 'train' / SITES_FILE, store, tmp_path / 'train' / SITES_FILE, None) == (model, [])
     with DosageStore.open(tmp_path / 'new_people') as store, pytest.raises(InputError, match='fit again'):
-        carried_over(model, tmp_path / 'train' / SITES_FILE, store, tmp_path / 'new_people' / SITES_FILE)
+        carried_over(model, tmp_path / 'train' / SITES_FILE, store, tmp_path / 'new_people' / SITES_FILE, None)
     (tmp_path / 'new_people' / IDENTITY_FILE).unlink()
     with DosageStore.open(tmp_path / 'new_people') as store, pytest.raises(InputError, match='fit again'):
         predict(model, store, *people, cpu_budget())

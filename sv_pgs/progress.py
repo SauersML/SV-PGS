@@ -19,6 +19,7 @@ import threading
 import time
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager, suppress
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
@@ -29,6 +30,8 @@ _PACKAGE = Path(__file__).resolve().parent
 _FRAME = re.compile(r'^  File "(.*)", line (\S+) in (.*)$', re.MULTILINE)
 _FILE = "SV_PGS_LOG"
 """The environment variable with the log's file, which the processes that a run starts have too."""
+_ABOUT: ContextVar[str] = ContextVar("about", default="")
+"""What stands in the head of a line for what it is about."""
 _start_time: float = time.monotonic()
 _last_line: float = _start_time
 _watch: threading.Thread | None = None
@@ -50,7 +53,7 @@ helpers: dict[int, Callable[[], int]] = {}
 hasn't any more."""
 
 
-def _sizes(*names: str, process: int | str = "self") -> list[int]:
+def process_sizes(*names: str, process: int | str = "self") -> list[int]:
     """A process's sizes in bytes by their names in /proc/<process>/status."""
     with open(f"/proc/{process}/status", encoding="ascii") as status:
         sizes = dict(line.split(":", 1) for line in status)
@@ -61,17 +64,17 @@ def _sizes(*names: str, process: int | str = "self") -> list[int]:
 def process_bytes() -> int:
     """What this process and its ``helpers`` hold now: its anonymous and shared pages, their anonymous ones, and the shared ones that only they have. The
     kernel can drop a mapped file's pages, so they are left out."""
-    held = sum(_sizes("RssAnon", "RssShmem"))
+    held = sum(process_sizes("RssAnon", "RssShmem"))
     for helper, alone in list(helpers.items()):
         with suppress(FileNotFoundError, ProcessLookupError, KeyError):  # it has just ended
-            held += _sizes("RssAnon", process=helper)[0] + alone()
+            held += process_sizes("RssAnon", process=helper)[0] + alone()
     return held
 
 
 def mem() -> str:
     """The most memory this process has held so far, and what it holds now (``process_bytes``). The highest resident size counts a mapped file's pages
     too, and shows a peak between two lines, which a figure read when a line is printed misses."""
-    peak, = _sizes("VmHWM")
+    peak, = process_sizes("VmHWM")
     return f"peak {peak >> 20} MB | {process_bytes() >> 20} MB"
 
 
@@ -105,10 +108,20 @@ def kept_in(file: Path) -> Iterator[None]:
             os.environ[_FILE] = before
 
 
+@contextmanager
+def about(name: str) -> Iterator[None]:
+    """Every line from here has ``name`` in its head meanwhile: fits side by side say the same things. A thread started inside sees it only through ``contextvars.copy_context``."""
+    before = _ABOUT.set(f" | {name}")
+    try:
+        yield
+    finally:
+        _ABOUT.reset(before)
+
+
 def tell(message: str) -> None:
     """Say something to the person who runs this, and note it in the log."""
     if _FILE in os.environ:
-        sys.stderr.write(f"[{elapsed()}] {message}\n")
+        sys.stderr.write(f"[{elapsed()}{_ABOUT.get()}] {message}\n")
         sys.stderr.flush()
     log(message)
 
@@ -118,7 +131,7 @@ def log(message: str) -> None:
     global _last_line, _watch
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
     # In one write, so that lines of several threads don't run into each other.
-    line = f"[{timestamp} | {elapsed()} | {mem()}] {message}\n"
+    line = f"[{timestamp} | {elapsed()}{_ABOUT.get()} | {mem()}] {message}\n"
     if _FILE in os.environ:
         with open(os.environ[_FILE], "a", encoding="utf-8") as file:
             file.write(line)

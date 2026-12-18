@@ -46,6 +46,13 @@ def test_genotypes_in_a_file_are_those_in_memory(tmp_path: Path, monkeypatch: py
         np.testing.assert_array_equal(np.load(tmp_path / f"{name}.npy"), getattr(memory, name).array)
 
 
+def test_what_somebody_still_holds_of_a_piece_doesn_t_keep_the_genotypes_from_growing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An exception that the compiler caught holds what the kernel was called with, until the garbage collector runs."""
+    codes, held, launch = _mixed(), [], shared_codes.launch
+    monkeypatch.setattr(shared_codes, "launch", lambda kernel, *given: held.append(given) or launch(kernel, *given))
+    np.testing.assert_array_equal(_filled(codes, None).signed(np.arange(codes.shape[0])), codes)
+
+
 @pytest.mark.parametrize("first, last", [(0, 1), (1, 2), (1, 3), (2, 4), (0, 4)])
 def test_what_is_read_ahead_for_some_groups_are_all_of_their_codes_and_no_others(first: int, last: int) -> None:
     """The codes of these groups alone are the same, since none needs another one."""
@@ -62,10 +69,10 @@ def test_a_read_brings_every_byte_and_one_that_fails_is_an_error_at_the_next(tmp
     monkeypatch.setattr(shared_codes, "_AT_ONCE", 1_000)
     disk, read = Disk(tmp_path, 1), []
     held = Filed(np.uint16, disk, "held")
-    held.has(held.room(5_000))
+    held.has(np.zeros(5_000, np.uint16))
     monkeypatch.setattr(held, "read", lambda start, count: read.append((start, count)))
     disk.ahead([(held, 100, 1_350)])
-    disk._pool.submit(int).result()  # the only thread has done what came before
+    disk.pool.submit(int).result()  # the only thread has done what came before
     assert read == [(200, 1_000), (1_200, 1_000), (2_200, 500)]
 
     def broken(_start: int, _count: int) -> None:
@@ -73,12 +80,12 @@ def test_a_read_brings_every_byte_and_one_that_fails_is_an_error_at_the_next(tmp
 
     monkeypatch.setattr(held, "read", broken)
     disk.ahead([(held, 0, 10)])
-    disk._pool.submit(int).result()
+    disk.pool.submit(int).result()
     with pytest.raises(OSError, match="a sector is gone"):
         disk.ahead([])
     monkeypatch.setattr(held, "settle", lambda: broken(0, 0))
     disk.settle([held])
-    disk._pool.submit(int).result()
+    disk.pool.submit(int).result()
     with pytest.raises(OSError, match="a sector is gone"):
         disk.ahead([])
 

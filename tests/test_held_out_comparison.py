@@ -4,6 +4,7 @@ The null-calibration checks simulate frozen scores on a held-out set, the situat
 """
 from __future__ import annotations
 
+from functools import partial
 from types import SimpleNamespace
 
 import numpy as np
@@ -22,6 +23,7 @@ from all_of_us.probability_calibration import FrozenCalibration, proper_scores
 from sv_pgs._typing import NDArray
 from sv_pgs.config import TraitType
 from tests.oracles import partial_r2
+from tests.step_summaries import FLOORS, step_summary
 
 
 def size_gate(null_z: NDArray, alpha: float = 0.05) -> bool:
@@ -349,12 +351,6 @@ def test_cross_fitted_stacking_weights_never_learn_from_the_family_they_score():
 # Degenerate predictions stay reportable, without invented significance.
 
 
-def _no_quarantine(step: str) -> dict:
-    """The score step's summary as the report step reads it: no trait quarantined, every fit certified."""
-    assert step == "score"
-    return {"quarantined": {}, "uncertified": {}}
-
-
 def _reported(tmp_path, monkeypatch, labels, folds, linear, logits=None, families=None, ancestry=None) -> SimpleNamespace:
     """The run as the report step reads it: one disease with ``labels``, both arms' scores (``linear``: arm x person, or one
     for both), no trait quarantined, no baseline in its run directory."""
@@ -369,8 +365,8 @@ def _reported(tmp_path, monkeypatch, labels, folds, linear, logits=None, familie
     scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_calibrated_logits=both.copy() if logits is None else logits, held_out_structural=both[0])
     monkeypatch.setattr(report, "read_cohort", lambda run: cohort)
     monkeypatch.setattr(report, "read_scores", lambda run: scores)
-    config = SimpleNamespace(fold_count=fold_count, calibration_fraction=.1, panel=None, seed=7, left_out_people=None, test_fold=lambda: 0, baselines=lambda: tmp_path / "run" / "baselines")
-    return SimpleNamespace(summary=_no_quarantine, config=config, budget=SimpleNamespace(host_bytes=1 << 28))
+    config = SimpleNamespace(fold_count=fold_count, fit_floors=lambda: FLOORS, calibration_fraction=.1, panel=None, seed=7, left_out_people=None, test_fold=lambda: 0, baselines=lambda: tmp_path / "run" / "baselines")
+    return SimpleNamespace(summary=step_summary, config=config, budget=SimpleNamespace(host_bytes=1 << 28))
 
 
 def test_the_auc_its_difference_and_its_variance_are_those_of_every_case_control_pair():
@@ -430,7 +426,7 @@ def test_a_fold_model_without_a_calibration_has_blank_probability_metrics_and_ke
     logits[ARMS.index('with_sv'), fold == 0] = np.nan
     run = _reported(tmp_path, monkeypatch, labels, fold, both, logits)
     for uncertified, said in (({}, 'yes'), ({'disease': ['with_sv (a_code)']}, 'no')):
-        run.summary = lambda step, uncertified=uncertified: {'quarantined': {}, 'uncertified': uncertified}
+        run.summary = partial(step_summary, uncertified=uncertified)
         report.report_step(run, tmp_path)
         assert {row['certified'] for row in read_table(tmp_path / 'comparison.tsv')} == {said}
     probabilities = {'log_loss', 'brier', 'calibration_intercept', 'calibration_slope', 'log_likelihood_gain', 'brier_reduction'}

@@ -122,14 +122,14 @@ def test_a_trait_is_beside_others_the_trait_it_is_alone_and_they_are_read_togeth
         together = made.beside(range(3), made.learnt)
         count = len(reads)
         alone = made.learnt(1, made.on["cards"])
-    assert count == len(reads) - count == cards * (1 + 12 + sum(AVERAGED if yes_no else (posterior_chains.BURN, posterior_chains.READS)))
+    assert count == len(reads) - count == cards * (1 + 12 + sum(AVERAGED if yes_no else (posterior_chains.READS_ON,)))
     _same(alone, together[1])
 
 
 @ON_CARDS
 def test_the_posterior_under_a_given_law_is_the_processors_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int) -> None:
     """By root mean square, no further from it than twice what lies between the processors' own and that with other random numbers."""
-    monkeypatch.setattr(posterior_chains, "READS", 128)
+    monkeypatch.setattr(posterior_chains, "READS_ON", 128)
     with memory_scope(detected_cards(cards)):
         made = Made(tmp_path / "store", cards)
         host, card = (made.beside(range(3), made.given, on) for on in ("host", "cards"))

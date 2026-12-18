@@ -173,6 +173,20 @@ def same_gene_all() -> dict[str, Gain]:
     return same_gene("all variants")
 
 
+def limits(sv: str, small: str, of: str) -> dict[str, Gain]:
+    """``limits.tsv``: what limits on frequency take from the variants that break a gene, each with an effect of its own."""
+    return {row["trait"]: (float(row["lost"]), float(row["lost se"])) for row in rows_of("limits.tsv")
+            if (row["SVs from"], row["small variants from"], row["effect"], row["of"]) == (sv, small, "each by itself", of)}
+
+
+def sv_limits() -> dict[str, Gain]:
+    return limits("0.0001", "0", "SVs")
+
+
+def all_limits() -> dict[str, Gain]:
+    return limits("0.0001", "0.01", "all variants")
+
+
 def same_gene_at_most() -> dict[str, Gain]:
     """If everything that SVs hold lay in rare ones that break a gene."""
     return same_gene(whole=SHARE)
@@ -241,6 +255,24 @@ def called_in_some(called: float = 0.23, tagged: float = 0.75) -> dict[str, Gain
     return found
 
 
+def called_twice(part: str) -> dict[str, Gain]:
+    """This part of what the SVs from short reads are worth, all types and frequencies (``called_twice.tsv``)."""
+    row = next(row for row in rows_of("called_twice.tsv") if (row["way"], row["type"], row["frequency"]) == ("OTHER in OWN", "all", "all"))
+    untold = 1.0 - float(row["told"])
+    share, error = (float(row["told"]), 0.0) if part == "told" else (untold * float(row["back"]), untold * float(row["back se"]))
+    return {kind: (SHARE * OF_SVS * REACHED[kind] * share, SHARE * OF_SVS * REACHED[kind] * error) for kind in KINDS}
+
+
+def found_near() -> dict[str, Gain]:
+    """What a near record in the files of people who were called in another way tells of a model's SV beyond the small variants beside it."""
+    return called_twice("back")
+
+
+def without_svs() -> dict[str, Gain]:
+    """Small variants would carry this much of the SVs' part in a model that was fitted without SVs. One that was fitted with them has it in the SVs, and a file without SVs loses it."""
+    return called_twice("told")
+
+
 def one_person_s_doubt() -> dict[str, Gain]:
     """A fit that weighs a person by how sure their genotype is. Someone's doubt adds at most b^2 Var(G) to the noise, which is strength / people of it, so the information grows by no more than that."""
     return {kind: (SHARE * (held(medium(kind) * (1.0 + medium(kind) / PEOPLE)) - held(medium(kind))), 0.0) for kind in KINDS}
@@ -258,7 +290,7 @@ def x_chromosome() -> dict[str, Gain]:
 
 
 CALCULATED: dict[str, Callable[[], dict[str, Gain]]] = {
-    function.__name__: function for function in (same_gene, same_gene_all, same_gene_at_most, repeat_length, only_failed_calls, no_call, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
+    function.__name__: function for function in (same_gene, same_gene_all, same_gene_at_most, sv_limits, all_limits, repeat_length, only_failed_calls, no_call, related_traits, related_a_tenth, learned_alone, learned_alone_by_all, tagged_abroad, called_in_some, without_svs, found_near, one_person_s_doubt, changed_neighbour, x_chromosome)
 }
 MAIN = "yes", "in part", "no", "nothing to do"
 

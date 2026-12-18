@@ -1179,13 +1179,18 @@ def disease_named(name: str) -> DiseaseDefinition:
     return _named(DISEASE_DEFINITIONS, name, "disease")
 
 
+def require_new_name(name: str, kind: str) -> None:
+    """Refuse a run config's own ``kind``, a disease or trait, under a name that one defined here has."""
+    if taken := [definition.canonical_name for definition in (*DISEASE_DEFINITIONS, *MEASUREMENT_DEFINITIONS) if _is_called(definition, name)]:
+        raise ValueError(f"the run config defines a {kind} {name!r}, which is {taken[0]} already: name that one, or give yours another name.")
+
+
 def disease_of(entry: str | Mapping[str, Any]) -> DiseaseDefinition:
     """The disease an entry of a run config's ``diseases`` names, or the one it defines, as the wide screen's are: ``{name,
     snomed_codes, sex}``, ``sex`` only where the disease has one. No disease or trait defined here may have its name."""
     if isinstance(entry, str):
         return disease_named(entry)
-    if taken := [definition.canonical_name for definition in (*DISEASE_DEFINITIONS, *MEASUREMENT_DEFINITIONS) if _is_called(definition, entry["name"])]:
-        raise ValueError(f"the run config defines a disease {entry['name']!r}, which is {taken[0]} already: name that one, or give yours another name.")
+    require_new_name(entry["name"], "disease")
     return _screen_disease(entry["name"], *entry["snomed_codes"], sex=entry.get("sex"))
 
 

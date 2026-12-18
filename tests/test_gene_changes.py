@@ -22,13 +22,18 @@ def chromosome(transcript: Transcript) -> str:
     return "".join(bases)
 
 
+def named(transcript: Transcript, place: int, ref: str, alt: str, sequence: str) -> str | None:
+    change = small_change(transcript, place, ref, alt, sequence)
+    return None if change is None else change[0]
+
+
 @pytest.mark.parametrize("transcript", [FORWARD, BACKWARD])
 def test_a_small_variant_breaks_a_gene_by_a_stop_a_shift_or_a_lost_splice_site(transcript: Transcript) -> None:
     sequence, change = chromosome(transcript), "T" if transcript.forward else "A"
 
     def said(place: int, ref: str, alt: str) -> str | None:
         assert sequence[place : place + len(ref)] == ref
-        return small_change(transcript, place, ref, alt, sequence)
+        return named(transcript, place, ref, alt, sequence)
 
     first, last = int(transcript.read[30]), int(transcript.read[330])  # both the C of a codon; the last one is in the last exon read
     letter = sequence[first]
@@ -65,8 +70,8 @@ def test_the_stop_codon_is_part_of_the_coding_sequence_also_where_a_junction_div
     bases = ["C"] * 700
     for place, letter in zip((419, 500, 501), "TAA"):
         bases[place] = letter
-    assert small_change(found["ahead"], 419, "T", "C", "".join(bases)) == "amino acids"  # the protein grows
-    assert small_change(found["ahead"], 501, "A", "G", "".join(bases)) == "synonymous"  # TAG
+    assert named(found["ahead"], 419, "T", "C", "".join(bases)) == "amino acids"  # the protein grows
+    assert named(found["ahead"], 501, "A", "G", "".join(bases)) == "synonymous"  # TAG
 
 
 def test_a_structural_variant_breaks_or_doubles_a_gene() -> None:

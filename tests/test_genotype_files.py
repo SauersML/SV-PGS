@@ -156,6 +156,38 @@ def _of_build(path: Path, *contigs: str) -> Path:
     return path
 
 
+def _block(content: bytes) -> bytes:
+    """A block as bgzip writes it: gzip with its own size, less 1, in the header."""
+    packer = zlib.compressobj(wbits=-15)
+    packed = packer.compress(content) + packer.flush()
+    return b"\x1f\x8b\x08\x04\0\0\0\0\0\xff\x06\0BC\x02\0" + struct.pack("<H", len(packed) + 25) + packed + struct.pack("<II", zlib.crc32(content), len(content))
+
+
+def _indexed(path: Path, head: str, lines: list[str]) -> Path:
+    """A packed VCF with tabix's index beside it, which has all records of a chromosome in one bin."""
+    packed, records = _block(head.encode()), "".join(lines).encode()
+    path.write_bytes(packed + _block(records) + _block(b""))
+    names = list(dict.fromkeys(line.partition("\t")[0].encode() for line in lines))
+    starts = [len(packed) << 16 | place for place in (*(records.index(name + b"\t") for name in names), len(records))]
+    index = struct.pack("<4s8i", b"TBI\1", len(names), 2, 1, 2, 0, ord("#"), 0, sum(len(name) + 1 for name in names)) + b"".join(name + b"\0" for name in names)
+    index += b"".join(struct.pack("<iIiQQiQ", 1, 0, 1, start, stop, 1, start) for start, stop in zip(starts, starts[1:]))
+    Path(f"{path}.tbi").write_bytes(_block(index) + _block(b""))
+    return path
+
+
+def test_an_indexed_vcf_gives_all_its_records_whatever_lengths_its_header_has(tmp_path: Path) -> None:
+    """After a change of the build a header can still have the old lengths, and files put together can have one for some chromosomes only."""
+    people, places = [f"P{person}" for person in range(5)], [("chr1", 1_000), ("chr1", 10_000_000), ("chr1", 10_000_001), ("chr1", 25_000_000), ("chr2", 7)]
+    head = "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=12000000>\n##contig=<ID=chr2>\n##FORMAT=<ID=GT,Number=1,Type=String,Description=\"\">\n" + "\t".join(
+        ["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *people]) + "\n"
+    lines = ["\t".join([name, str(at), ".", "A", "C", ".", ".", ".", "GT", *["0/1", "0/0", "0/1", "1/1", "0/0"]]) + "\n" for name, at in places]
+    file = _indexed(tmp_path / "some.vcf.gz", head, lines)
+    assert len(genotype_files.Source.of(file).pieces) == 3
+    found, store = _import([file], tmp_path / "store", threads=2)
+    assert [(f"chr{number}", at) for number, at in zip(store.variant_table.chromosome.tolist(), store.variant_table.position.tolist())] == places
+    np.testing.assert_array_equal(found, np.tile(np.array([1, 0, 1, 2, 0]) * CODES_PER_DOSAGE, (len(places), 1)))
+
+
 def test_any_chromosome_s_length_tells_the_build(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     def said(name: str, *files: Path) -> tuple[set[str], bool]:
         """The build in the store, and whether the import told how to state it."""

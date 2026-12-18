@@ -17,7 +17,7 @@ record a parabola from products of records, for a rare one the likelihood of its
 
 **Whether the package's fit learns yes/no traits by samples** and no longer by its search is decided on these forty. The rule was written before the search had a score on any of them, by people who had seen the samples' on
 twenty. At 01:20 (UTC-6) on 18 December 2026 it was changed, when 36 of the search's 40 fits had finished, by people who had read none of their accuracies: until then ``averages.learn_law`` stood for the samples. Its yes/no chains
-(``averages.yes_no``) shift linked records wrongly, by more than a tenth for nearly every record of the two traits it was measured on, and the package's own don't. So the package's fit decides now, with the same limits, and the
+shifted linked records wrongly at that time (``averages.yes_no`` before cefa466b), by more than a tenth for nearly every record of the two traits it was measured on, and the package's own didn't. So the package's fit decides, with the same limits, and the
 rows of ``learn_law`` are shown and decide nothing.
 
 - The fit by samples is one whose chains accept their steps by the likelihood of all people. Without that it can run away to laws far too wide.
@@ -25,12 +25,13 @@ rows of ``learn_law`` are shown and decide nothing.
   every fit gave a score and its learned law expects at most three times its trait's true variance. If they fall short at 1 % alone, that isn't decided by this rule but by the size and the cause. At .1 % the difference is shown and decides nothing.
 - A search that isn't through after three hours on four processors, a limit set before its first fit, has r2 0 and is named: ``judged16_harsh``, ``judged26_sparse`` and ``judged28_sparse``, at 20, 5 and 1 % cases. The samples
   have to meet every limit with these three and without them. If the two counts disagree the verdict is open, and the three get a longer limit. This was added before anybody had read an accuracy.
-- ``judged25_sparse`` stopped because 8 GB of memory were too few, which says nothing about the search. It is fitted again with 27 GB.
+- ``judged25_sparse`` stopped because 8 GB of memory were too few, which says nothing about the search. Fitted again with 27 GB it has a score.
 - With ten traits a share a true loss of one standard error passes about every second time, so each difference is given with its error."""
 from __future__ import annotations
 
 import argparse
 import csv
+import itertools
 import json
 import resource
 import time
@@ -553,9 +554,14 @@ def error_of(truth: np.ndarray, one: np.ndarray, other: np.ndarray, groups: int 
     return float(np.sqrt((values.size - 1) * values.var()))
 
 
+def share_inside(truth: np.ndarray, score: np.ndarray, variance: np.ndarray) -> float | None:
+    """``contest.in_interval``, or None if the fit left anybody without a finite variance: such an interval is missing, not missed."""
+    return contest.in_interval(truth, score, variance) if np.isfinite(variance).all() else None
+
+
 def table(folder: Path, out: Path, others: list[str], laws: list[str]) -> None:
     """``traits.tsv``: a row for each trait and score; a method without a score for a trait has r2 0 there and no slope, and ``expects`` is the variance that a learned law expects over the trait's true one.
-    ``shares.tsv``: for each share of cases the mean r2 of each score, and its difference from the ceiling with a standard error over the traits."""
+    ``shares.tsv``: for each share of cases the mean r2 of each score, and its difference from the ceiling with a standard error over the traits. ``in_interval`` is the mean over the ``with_interval`` traits whose fit gave variances."""
     people, kept, ways, laws = np.load(folder / "people.npz"), np.load(folder / "traits.npz"), [other.split("=", 1) for other in others], dict(law.split("=", 1) for law in laws)
     left = np.load(folder / "spreads.npz")["left"]
     outside = ~people["training"]
@@ -579,7 +585,10 @@ def table(folder: Path, out: Path, others: list[str], laws: list[str]) -> None:
                 continue
             stored = np.load(path)
             score = score_beyond(covariates, stored[mean[0] if mean else "genetic_mean"])
-            scores[way] = score, unit, contest.in_interval(sizes[unit], score, stored["genetic_variance"]) if "genetic_variance" in stored and not mean else None
+            inside = share_inside(sizes[unit], score, stored["genetic_variance"]) if "genetic_variance" in stored and not mean else None
+            if "genetic_variance" in stored and not mean and inside is None:
+                print("NO VARIANCE", way, name)
+            scores[way] = score, unit, inside
         for way, (score, unit, inside) in scores.items():
             own, expects = judged(truth, covariates, score), ""
             if way in laws and (path := Path(laws[way].format(trait=name))).exists():
@@ -592,20 +601,20 @@ def table(folder: Path, out: Path, others: list[str], laws: list[str]) -> None:
         for row in rows:
             print(*(f"{value:.4g}" if isinstance(value, float) else value for value in row.values()), sep="\t", file=handle)
     with (out / "shares.tsv").open("w") as handle:
-        print("cases", "score", "traits", "r2", "less_than_ceiling", "error", "below_ceiling", "slope", "in_interval", sep="\t", file=handle)
+        print("cases", "score", "traits", "r2", "less_than_ceiling", "error", "below_ceiling", "slope", "in_interval", "with_interval", sep="\t", file=handle)
         for share in (*SHARES, None):
             for way in dict.fromkeys(row["score"] for row in rows):
                 own = [row for row in rows if row["score"] == way and share in (None, row["cases"])]
                 if own:
                     gaps, inside = np.array([row["less_than_ceiling"] for row in own]), [row["in_interval"] for row in own if row["in_interval"] != ""]
                     print("all" if share is None else share, way, len(own), f"{np.mean([row['r2'] for row in own]):.4f}", f"{gaps.mean():.4f}", f"{gaps.std(ddof=1) / np.sqrt(gaps.size):.4f}" if gaps.size > 1 else "",
-                          sum(row["less_than_ceiling"] > 0.005 + row["error"] for row in own), f"{np.mean([row['slope'] for row in own if row['slope'] != '']):.3f}", f"{np.mean(inside):.3f}" if inside else "", sep="\t", file=handle)
+                          sum(row["less_than_ceiling"] > 0.005 + row["error"] for row in own), f"{np.mean([row['slope'] for row in own if row['slope'] != '']):.3f}", f"{np.mean(inside):.3f}" if inside else "", len(inside), sep="\t", file=handle)
     print((out / "shares.tsv").read_text())
 
 
 def compare(out: Path, new: list[str], old: str) -> None:
     """``compare.tsv``: for each share of cases, and for the thirty traits above .1 % together, the mean r2 of both, their difference with its standard error over the traits, and the mean slopes. Of several
-    ``new`` ones a trait counts with their mean. ``expects`` is the most that a learned law expects, over the true variance."""
+    ``new`` ones a trait counts with their mean. ``new_expects`` is the most that a learned law expects, over the true variance. If a method gave a trait no score, the same rows follow without such traits."""
     with (out / "traits.tsv").open() as handle:
         rows = {(row["score"], row["trait"]): row for row in csv.DictReader(handle, delimiter="\t")}
 
@@ -614,12 +623,13 @@ def compare(out: Path, new: list[str], old: str) -> None:
         found = [[float(rows[way, name][field]) for way in ways if rows[way, name][field]] for name in names]
         return np.array([np.mean(values) for values in found if values])
 
+    missing = {name for name in TRAITS if not all(rows[way, name]["slope"] for way in (*new, old))}
     with (out / "compare.tsv").open("w") as handle:
-        print("cases", "traits", "new", "old", "difference", "error", "new_slope", "old_slope", "new_expects", sep="\t", file=handle)
-        for share in (*SHARES, None):
-            names = [name for name, (_kind, own, _heritability) in TRAITS.items() if (own > SHARES[-1] if share is None else own == share)]
+        print("counted", "cases", "traits", "new", "old", "difference", "error", "new_slope", "old_slope", "new_expects", sep="\t", file=handle)
+        for left_out, share in itertools.product((set(), missing) if missing else (set(),), (*SHARES, None)):
+            names = [name for name, (_kind, own, _heritability) in TRAITS.items() if name not in left_out and (own > SHARES[-1] if share is None else own == share)]
             gaps = mean(names, new, "r2") - mean(names, [old], "r2")
-            print("above .001" if share is None else share, len(names), f"{mean(names, new, 'r2').mean():.4f}", f"{mean(names, [old], 'r2').mean():.4f}", f"{gaps.mean():.4f}", f"{gaps.std(ddof=1) / np.sqrt(gaps.size):.4f}",
+            print("with a score" if left_out else "all", "above .001" if share is None else share, len(names), f"{mean(names, new, 'r2').mean():.4f}", f"{mean(names, [old], 'r2').mean():.4f}", f"{gaps.mean():.4f}", f"{gaps.std(ddof=1) / np.sqrt(gaps.size):.4f}",
                   f"{mean(names, new, 'slope').mean():.3f}", f"{mean(names, [old], 'slope').mean():.3f}", f"{max((float(rows[way, name]['expects']) for way in new for name in names if rows[way, name]['expects']), default=np.nan):.3g}", sep="\t", file=handle)
     print((out / "compare.tsv").read_text())
 

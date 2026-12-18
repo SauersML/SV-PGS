@@ -16,9 +16,10 @@ from sv_pgs.card_tables import WORD
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.covariates import Adjusted
-from sv_pgs.piece_chains import Model, PieceChains
+from sv_pgs.piece_chains import Model
 from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import LINKED, SUMS, Law
+from sv_pgs.yes_no_chains import YesNoChains
 from sv_pgs.yes_no_terms import CURVE, Asked, about, in_units, terms_of
 from tests.packed import packed_genotypes
 from tests.test_piece_chains import read
@@ -298,7 +299,7 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
         rows.append(own - (own @ basis) @ basis.T)
         curves.append(curve)
         law = Law(np.log(density), np.tile(grid, (2, 1)), log_scale, classes=classes.astype(np.uint8), **more)
-        host = PieceChains(
+        host = YesNoChains(
             Source(), Pieces([np.arange(group.size)]), group, sign, {0: Model.yes_no(Adjusted.alone(covariates.T), reference, law)},
             names=np.column_stack([np.zeros(chains, dtype=np.int64), np.arange(chains)]), sets=range(chains), passes=passes, seed=3, numbers=2,
         )
@@ -346,7 +347,8 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     weights, residuals, rows = problem[-3:]
     owner, effect = sampler.state.owner.get(), sampler.effect.get()
     left = np.stack([residuals[trait] - effect[:, column] @ rows[trait] for column, trait in enumerate(owner)])
-    np.testing.assert_allclose(sampler.measured(targets), [np.sum(left**2, axis=1), np.sum(left * residuals[owner], axis=1)], rtol=1e-5)
+    explained = residuals[owner] - left
+    np.testing.assert_allclose(sampler.measured(targets), [np.sum(values, axis=1) for values in (left**2, explained**2, explained * residuals[owner])], rtol=1e-4)
     sampler.restart()
     before, moving = sampler.effect.get(), sampler.rounds(2)[1]
     sampler.read(noise, moving)

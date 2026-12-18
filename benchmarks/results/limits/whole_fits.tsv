@@ -25,6 +25,32 @@ records	trait	fit	commit	processor	load	memory	cache	instructions_a_second	part	
 1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Sampling: other loops	45040	13.73	4.6	76.44	memory	21.23
 1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	Sampling: between the loops		22.32	1.0			
 1000000	measured	8508695d	8508695d	EPYC 9534	65 to 67	91	1160	93	The rest: start, digest, files, the model		25.74				
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Reading and packing the genotypes		19.44	6.6	7.5	disk	800
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Sums with covariates and trait		9.89	12.6	12.62	memory	48
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Learning: tables of the records' products	980	21.02	13.0	7.36	memory	240
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Learning: draws	10760	19.23	7.5	2273	cache	483.1
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Learning: genotypes times residuals and steps	13965	32.70	13.8	150.9	memory	175.7
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Learning: other loops	17884	3.38	6.8	39.53	memory	10.98
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Learning: between the loops		19.83	1.1			
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Sampling: tables of the records' products	855	9.62	13.0	3.211	memory	104.7
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Sampling: draws	10405	23.97	9.6	4396	cache	934.3
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Sampling: genotypes times residuals and steps	13967	38.60	13.8	155.9	memory	339.8
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Sampling: other loops	24240	3.57	6.4	76.44	memory	21.23
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	Sampling: between the loops		15.12	1.0			
+1000000	measured	a4d992b6	a4d992b6	EPYC 9534	86 to 87	72	959	100	The rest: start, digest, files, the model		17.23				
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Reading and packing the genotypes		21.42	5.9	7.5	disk	800
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Sums with covariates and trait		10.04	12.5	12.62	memory	48
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Learning: tables of the records' products	980	20.75	13.2	7.36	memory	240
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Learning: draws	10760	19.01	7.6	2273	cache	483.1
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Learning: genotypes times residuals and steps	13965	32.65	14.1	150.9	memory	175.7
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Learning: other loops	17884	3.35	6.8	39.53	memory	10.98
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Learning: between the loops		11.55	1.0			
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Sampling: tables of the records' products	855	9.92	12.7	3.211	memory	104.7
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Sampling: draws	4162	10.02	9.1	1758	cache	373.7
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Sampling: genotypes times residuals and steps	7718	18.36	13.7	62.37	memory	135.9
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Sampling: other loops	12855	1.88	7.4	30.58	memory	8.494
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	Sampling: between the loops		5.02	1.1			
+1000000	measured	6cd1f14a	6cd1f14a	EPYC 9534	87 to 88	72	959	100	The rest: start, digest, files, the model		19.62				
 100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Reading and packing the genotypes		6.87	5.7	0.75	disk	80
 100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Sums with covariates and trait		3.22	11.8	1.262	memory	4.8
 100000	measured	2d45d552	2d45d552	EPYC 9534	64 to 65	91	1160	93	Learning: tables of the records' products	98	5.94	13.0	0.736	memory	24
