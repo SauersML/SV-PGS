@@ -6,12 +6,13 @@
 #include "packed.h"
 
 extern "C" __global__ void unpack(
-    const unsigned* const words, const unsigned* const ahead, const long long* const first, const signed char* const others, unsigned* const codes,
+    const unsigned* const words, const unsigned* const ahead, const long long* const first, const signed char* const others, const int* const rows, unsigned* const codes,
     const long long count, const int row_words, const int row_fours)
 {
     const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
     if (at >= count) return;
-    const long long record = at / row_words;
+    const long long record = at / row_words, row = rows[record];
+    if (row < 0) return;  // the whole warp: its people are all of one record
     const int place = (int)(at - record * row_words);
     const unsigned word = words[at];
     unsigned held = __popc(others_in(word));
@@ -27,7 +28,7 @@ extern "C" __global__ void unpack(
             const int bit = __ffs(left) - 1;
             four = (four & ~(0xFFu << bit)) | (unsigned)(unsigned char)*from++ << bit;
         }
-        if (4 * place + k < row_fours) codes[record * row_fours + 4 * place + k] = four;
+        if (4 * place + k < row_fours) codes[row * row_fours + 4 * place + k] = four;
     }
 }
 

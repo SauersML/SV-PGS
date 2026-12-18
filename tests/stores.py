@@ -12,6 +12,7 @@ import numpy as np
 
 from sv_pgs import store_block_source
 from sv_pgs.code_arrays import CodeShardWriter, create_code_array, write_column
+from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
@@ -157,12 +158,21 @@ def all_codes(store: DosageStore) -> TrainingCodes:
     return TrainingCodes(store, np.arange(store.n_variants), np.arange(store.n_samples))
 
 
+def statistics_of(
+    store: DosageStore, codes: TrainingCodes, covariates: np.ndarray, targets: np.ndarray, seed: int, budget: ComputeBudget, workspace_bytes: int, counted: np.ndarray | None = None,
+) -> GenotypeSufficientStatistics:
+    """Stage 0 of one set of people, all where ``counted`` is None."""
+    own = store_block_source.TrainingSet(np.ones(codes.people, dtype=bool) if counted is None else counted, covariates, targets, seed)
+    found, = store_block_source.compute_product_statistics(store, codes, [own], budget, workspace_bytes)
+    return found
+
+
 def training_statistics(store: DosageStore, covariate: np.ndarray, targets: np.ndarray) -> GenotypeSufficientStatistics:
     """Stage 0 on the first ``TRAINING`` samples, in blocks of at most ``BLOCK_CAP`` records: ``targets`` one trait or a column per
     trait, the covariates a constant and ``covariate`` (one or several columns)."""
     training = np.arange(TRAINING)
     with patch.object(store_block_source, "BLOCK_RECORDS", BLOCK_CAP):
-        return store_block_source.compute_product_statistics(
+        return statistics_of(
             store, TrainingCodes(store, np.arange(store.n_variants), training), np.column_stack([np.ones(TRAINING), covariate[training]]),
             targets.reshape(SAMPLES, -1)[training], 1, cpu_budget(), WORKSPACE_BYTES,
         )
