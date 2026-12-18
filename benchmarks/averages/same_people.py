@@ -17,7 +17,7 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks.averages import learn_law
-from benchmarks.compare_commits import score_beyond
+from benchmarks.judge import accuracy, score_beyond
 from benchmarks.law_test import SWEEPS, Law, Trait, partners_of, posterior_mean, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
 
@@ -27,15 +27,14 @@ GROUPS = 50
 
 def r2_of(scores: np.ndarray, truth: np.ndarray) -> float:
     """That of the chains' mean."""
-    score = scores.mean(axis=0)
-    return float((score @ truth) ** 2 / ((score @ score) * (truth @ truth)))
+    return accuracy(truth, scores.mean(axis=0))[0]
 
 
 def noiseless(scores: np.ndarray, truth: np.ndarray) -> float:
     """That of the chains' common part: two chains' errors have nothing to do with each other."""
-    count, products = len(scores), scores @ scores.T
+    count, products, along = len(scores), scores @ scores.T, scores.mean(axis=0) @ truth
     common = (products.sum() - np.trace(products)) / (count * (count - 1))
-    return float((scores.mean(axis=0) @ truth) ** 2 / (common * (truth @ truth)))
+    return float(along * abs(along) / (common * (truth @ truth)))
 
 
 def less(first: np.ndarray, second: np.ndarray, truth: np.ndarray) -> list[float]:

@@ -157,6 +157,45 @@ def test_a_step_of_another_key_is_not_this_run_s_and_a_finished_store_or_fit_is_
         shutil.copytree((finished.disk if where == "disk" else finished.mirror) / step, held / step)
 
 
+@pytest.mark.parametrize("where", ["disk", "mirror", "base"])
+def test_nothing_changes_beside_a_finished_store_of_another_version(finished, first_made, tmp_path: Path, where: str) -> None:
+    """The samples step comes before the store and takes minutes. It is made again when its inputs change, and the store stays if it is
+    of the same people. A store of another version stays only if a person shows that nothing in it would change, for which they need
+    the samples it was made from."""
+    held, places = _lying(finished, tmp_path, where)
+    samples, store = (held / step / COMPLETE_FILE for step in ("samples", "store"))
+    record = store.read_bytes()
+    samples.write_text(json.dumps({**json.loads(samples.read_bytes()), "key": "of other code"}))
+    store.write_text(json.dumps({name: value for name, value in json.loads(record).items() if name != "versions"}))
+    everything = {path: path.read_bytes() for path in held.rglob("*") if path.is_file()}
+    with pytest.raises(RuntimeError, match=r"holds a finished store \(finished before steps had versions\)"):
+        first_made(**places)
+    assert {path: path.read_bytes() for path in held.rglob("*") if path.is_file()} == everything
+    if where == "base":
+        # One of this version in another place is one to keep.
+        shutil.copytree(finished.mirror / "store", tmp_path / "third" / "store")
+        assert first_made(**{**places, "bases": [*places["bases"], DirectoryRemote(tmp_path / "third")]}) == "samples"
+        return
+    # Of this version it stays while the samples are made again. The fit was made from the others, so a person has to say so.
+    store.write_bytes(record)
+    assert first_made(**places, refit=True) == "samples" and store.read_bytes() == record
+
+
+@pytest.mark.parametrize("saved", [0, len(ARMS) * 2])
+def test_a_begun_fit_of_another_key_in_the_mirror_stops_the_run_too(finished, first_made, tmp_path: Path, saved: int) -> None:
+    held, places = _lying(finished, tmp_path, "mirror")
+    if saved:
+        (held / "fit" / COMPLETE_FILE).unlink()
+    else:
+        shutil.rmtree(held / "fit")
+        (held / "fit").mkdir()
+    (held / "fit" / KEY_FILE).write_text("of other inputs")
+    with pytest.raises(RuntimeError, match=f"own/fit holds an unfinished fit with {saved} saved models"):
+        first_made(**places)
+    assert (held / "fit" / KEY_FILE).read_text() == "of other inputs"
+    assert first_made(**places, refit=True) == "fit" and not (held / "fit").exists()
+
+
 def test_what_a_step_reads_comes_here_and_the_run_ends_as_on_one_disk(finished, tmp_path: Path) -> None:
     """A run whose mirror holds the steps through the fit makes the others on a new disk, bit for bit."""
     mirror = tmp_path / "own"

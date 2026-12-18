@@ -12,7 +12,6 @@ import argparse
 import ctypes
 import mmap
 import os
-import platform
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,6 +19,7 @@ from pathlib import Path
 import numba
 import numpy as np
 
+from benchmarks.machine import processor
 from sv_pgs.compute_budget import usable_host_bytes
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.shared_codes import _AT_ONCE, Disk, Filed, SharedCodes
@@ -116,10 +116,6 @@ def mounted(folder: Path) -> str:
     device = os.stat(folder).st_dev
     name = f"{os.major(device)}:{os.minor(device)}"
     return next((line.split(" - ")[1].split()[0] for line in Path("/proc/self/mountinfo").read_text().splitlines() if line.split()[2] == name), "not found")
-
-
-def processor() -> str:
-    return next((line.split(":")[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("model name")), platform.processor())
 
 
 def main() -> None:

@@ -32,8 +32,9 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import norm
 
-from all_of_us.held_out_comparison import auc_components, logistic_recalibration_coefficients, residualized
-from benchmarks import profile_log
+from all_of_us.held_out_comparison import auc_components, logistic_recalibration_coefficients
+from benchmarks import judge, profile_log
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.simulate import SIZES
 
 BASELINE = "58517c3"
@@ -172,19 +173,6 @@ def said(where: str) -> Iterator[None]:
         raise
 
 
-def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
-    """``values`` less their least-squares fit on the intercept and the covariates."""
-    return residualized(values, np.column_stack([np.ones(values.size), covariates]))
-
-
-def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
-    """``score`` beyond the covariates; zero where what is left is only rounding, as for a constant score. A score that isn't a number for everybody is an error, not a score of nothing."""
-    if not np.isfinite(score).all():
-        raise ValueError(f"the score isn't a number for {np.count_nonzero(~np.isfinite(score))} of {score.size} people")
-    left = beyond(covariates, score)
-    return left if np.linalg.norm(left) > np.sqrt(np.finfo(np.float64).eps) * np.linalg.norm(score) else np.zeros(score.size)
-
-
 def recalibration(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
     """The logistic intercept and slope of a binary outcome on ``predictor``, whose slope is 0 where it is constant. Both
     are nan where there are none, as when it separates the outcomes, so that one such fit does not end the comparison."""
@@ -230,8 +218,7 @@ def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray | None, covari
         along = residual @ predicted
         result["r2"] = 0.0 if constant else float(along * abs(along) / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
     if genetic is not None:
-        correlation = 0.0 if constant else np.corrcoef(beyond(covariates, genetic), predicted)[0, 1]
-        result["genetic_r2"] = float(correlation * abs(correlation))
+        result["genetic_r2"] = judge.accuracy(beyond(covariates, genetic), predicted)[0]
     if log_density is not None:
         result["log_density"] = float(log_density.mean())
     return result

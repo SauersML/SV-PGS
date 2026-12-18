@@ -15,11 +15,12 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.effect_law import TRAIT, Nodes, OwnColumns, SavedLaw, factors
-from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, _FullDataMeanField, moment_starts, state_digest
+from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, state_digest
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.posterior_chains import sample_further
 from sv_pgs.progress import log, timing
 from sv_pgs.store_block_source import GenotypeSufficientStatistics
+from sv_pgs.trait_data import Trait, moment_starts
 
 GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
 """A law from outside for the records of a fit, given their rows in the store, their standard deviations in codes and the shares of their variances that the covariates leave among the trait's people."""
@@ -32,25 +33,24 @@ def fit_from_samples(
     """The fit of ``gaussian``'s only trait on the records of ``statistics``, those of its group. ``own``: Stage 0's statistics of the trait's own people, whose records have these ``places`` among the
     group's. ``columns`` and the log ``scale``, of every record of the group, are what the law is learned over (``law.at``). With a ``given`` law nothing is learned, and there is no verdict on it."""
     moment, = moment_starts(own, np.zeros(own.ties.member_count), gaussian.training_counts)
-    main = _FullDataMeanField(gaussian, statistics, None, draw_count, working_bytes, seed, np.array([moment.noise]))
+    trait = Trait.of(gaussian, statistics, moment, places)
     began, before = time.perf_counter(), gaussian.count.passes
     if given is None:
-        learned = law_learning.learn(main, moment, columns, scale, places=places, seed=seed)
+        learned = law_learning.learn(trait, columns, scale, seed=seed)
         saved, verdict, chains = _saved(law, learned), learned.verdict, learned.chains
         del learned  # with the effects' means, which nobody here asks for
         chains.hold_at(saved.numbers)
         settled, notes = verdict.settled, (*verdict.reasons, *([SIZE_OPEN + verdict.remark] if verdict.remark else []))
         timing("law_learning", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
     else:
-        left = main.member_squares[:, 0] / float(main.training_counts[0])
-        held = given(np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), left)
-        chains = law_learning.under(main, moment, held, places, seed=seed)
+        held = given(np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), trait.squares / trait.people)
+        chains = law_learning.under(trait, held, seed=seed)
         saved, verdict, settled, notes = SavedLaw.none(), None, True, ("its law of effects was given, not learned",)
     began, before = time.perf_counter(), gaussian.count.passes
     draws = _filed((statistics.ties.member_count, draw_count), np.float32, folder)
     posterior = sample_further(chains, draws, seed)
     timing("posterior_chains", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
-    alpha = main.covariate_coefficients(0, posterior.mean)
+    alpha = trait.covariate_coefficients(posterior.mean)
     return FullDataFit(
         gaussian=gaussian, prior=None, hyperparameters=(saved,), noise_variance=np.array([posterior.noise]), member_mean=posterior.mean[:, None], covariate_coefficients=alpha[:, None],
         working_bytes=working_bytes, binary_components=(None,), posteriors=(posterior,),

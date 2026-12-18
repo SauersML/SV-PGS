@@ -37,7 +37,13 @@ def test_what_follows_a_commit_goes_through_merges() -> None:
 ])
 def test_a_script_is_on_main_or_at_a_commit_of_its_page(page: str, shown: list[str], problems: list[str]) -> None:
     history = _history({}, {"": {"benchmarks/speed.py"}, "1234567a" + "0" * 32: {"benchmarks/gone.py"}})
-    assert index.scripts_of("some", page, history) == (shown, problems)
+    assert index.scripts_of("some", page, [], history) == (shown, problems)
+
+
+def test_a_recipe_is_a_command_and_says_where_its_script_is() -> None:
+    history = _history({}, {"": set(), "1234567a" + "0" * 32: {"benchmarks/gone.py"}})
+    steps = [{"commit": "1234567a", "run": "python -m benchmarks.gone --out $OUT"}]
+    assert index.scripts_of("some", "# Q?\n", steps, history) == (["`gone.py` at 1234567a"], [])
 
 
 def test_a_number_rests_on_its_own_section_or_on_the_whole_page() -> None:

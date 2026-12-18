@@ -395,10 +395,14 @@ def _next(taken, first, last, home):
 
 
 @compiled(nogil=True)
-def _wait(ended, tasks):
-    """Until so many tasks have ended; those not yet ended are in other threads' hands."""
-    while load(ended, 0) < tasks:
-        give_way()
+def _next_of_two(taken, later, ended, before, tasks, home):
+    """``_next`` of the tasks up to ``before`` and then, once all of those have ``ended``, of the others."""
+    task = _next(taken, 0, before, home)
+    if task < 0:
+        while load(ended, 0) < before:  # the last ones are in other threads' hands
+            give_way()
+        task = _next(later, before, tasks, home)
+    return task
 
 
 @compiled(parallel=True, nogil=True)
@@ -411,12 +415,9 @@ def _back(form, part, power, left, shift, factor, stretches, wide, at, sums, who
     taken, later, ended = np.zeros(threads * _LINE, np.int64), np.zeros(threads * _LINE, np.int64), np.zeros(_LINE, np.int64)
     for thread in numba.prange(threads):
         while True:
-            task = _next(taken, 0, before, np.int64(thread))
+            task = _next_of_two(taken, later, ended, before, tasks, np.int64(thread))
             if task < 0:
-                _wait(ended, before)
-                task = _next(later, before, tasks, np.int64(thread))
-                if task < 0:
-                    break
+                break
             # A thread's share of the first tasks are neighbouring people, for all tiles and groups.
             c, own = (task // groups % tiles, task // (groups * tiles) * groups + task % groups) if task < before else (task % tiles, task // tiles)
             column, width, held = wide[c, 0], wide[c, 1], sums[at[c] : at[c + 1]]
@@ -464,12 +465,9 @@ def _forward(form, part, power, right, shift, factor, wide, at, values, image, t
     taken, later, ended = np.zeros(threads * _LINE, np.int64), np.zeros(threads * _LINE, np.int64), np.zeros(_LINE, np.int64)
     for thread in numba.prange(threads):
         while True:
-            task = _next(taken, 0, before, np.int64(thread))
+            task = _next_of_two(taken, later, ended, before, tasks, np.int64(thread))
             if task < 0:
-                _wait(ended, before)
-                task = _next(later, before, tasks, np.int64(thread))
-                if task < 0:
-                    break
+                break
             c, own = task % wide.shape[0], task // wide.shape[0]
             column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
             if width == len(_L64):

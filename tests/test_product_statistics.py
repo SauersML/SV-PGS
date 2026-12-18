@@ -7,7 +7,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs import full_data_fit, store_block_source
+from sv_pgs import store_block_source, trait_data
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.shared_codes import SharedCodes, TrainingCodes
 from sv_pgs.store_block_source import PROBES, TieGroups, _copies, compute_product_statistics
@@ -95,8 +95,8 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
     weights = np.bincount(expected.group, np.exp(offset))
     weighted = expected.gram @ (weights[:, None] * expected.gram)
     weighted_spread = np.sqrt(2.0 * np.sum(weighted * weighted) / PROBES)
-    monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
-    starts = full_data_fit.moment_starts(found, offset)
+    monkeypatch.setattr(trait_data, "moment_start", lambda **moments: moments)
+    starts = trait_data.moment_starts(found, offset)
     assert len(starts) == targets.shape[1]
     for moments, target_square, score in zip(starts, expected.target_square, expected.score.T):
         assert abs(moments.pop("gram_square") - np.trace(square)) < 4.0 * spread
@@ -135,8 +135,8 @@ def test_the_start_of_a_trait_with_missing_people_is_the_average_over_random_one
         target_square=np.ones(1), score=np.zeros((records, 1)), sample_count=people,
         diagonal=np.diag(gram) / people, square_columns=np.sum(np.square(gram), axis=0), block_boundaries=np.arange(0, records + 1, records // 3),
     )
-    monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
-    found, = full_data_fit.moment_starts(statistics, np.log(weights), np.array([int(share * people)]))
+    monkeypatch.setattr(trait_data, "moment_start", lambda **moments: moments)
+    found, = trait_data.moment_starts(statistics, np.log(weights), np.array([int(share * people)]))
     sizes = np.zeros(records)
     for _ in range(40):
         kept = design[rng.permutation(people)[: int(share * people)]]
@@ -231,3 +231,13 @@ def test_a_copy_may_count_its_alleles_another_way() -> None:
     np.testing.assert_array_equal(sign, [1, 1, 1, -1, 1, 1])
     # records that only look alike to the random column are compared and stay apart
     np.testing.assert_array_equal(_copies(held, np.arange(6), sums, variances, np.ones(6), np.zeros(6), np.ones(300, dtype=bool))[0], representative)
+
+
+def test_borders_are_at_most_the_width_apart_and_never_inside_a_group() -> None:
+    groups = np.repeat(np.arange(1000), np.random.default_rng(3).integers(1, 5, 1000))[:1000]
+    groups[500:560] = groups[500]
+    borders = store_block_source._borders(groups, 40)
+    assert borders[0] == 0 and borders[-1] == 1000 and np.all(np.diff(borders) > 0)
+    assert np.all(groups[borders[1:-1]] != groups[borders[1:-1] - 1])
+    wide = np.diff(borders) > 40
+    assert wide.sum() == 1 and set(groups[borders[:-1][wide][0] : borders[1:][wide][0]]) == {groups[500]}

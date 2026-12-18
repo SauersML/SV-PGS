@@ -39,6 +39,8 @@ import numpy as np
 from scipy.optimize import minimize_scalar
 from scipy.stats import norm
 
+from benchmarks.judge import accuracy
+
 ONE_THREAD = dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS"), "1")
 SCORED = 500
 CLEARLY = 0.02
@@ -243,10 +245,6 @@ def ridge(data: Data, index: int) -> np.ndarray:
     return standard[scored] @ (share * train.T @ (vectors @ (turned / total)))
 
 
-def squared_correlation(score: np.ndarray, truth: np.ndarray) -> float:
-    return float(np.corrcoef(score, truth)[0, 1] ** 2) if np.ptp(score) > 0 and np.ptp(truth) > 0 else 0.0
-
-
 def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
     """What ``model`` gives for each trait, beside ridge regression."""
     from sv_pgs.artifact import _scores, model_subset
@@ -256,12 +254,12 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
     scored = np.arange(data.people, data.people + SCORED)
     for index, trait_name in enumerate(model.model_names):
         own = model_subset(model, [trait_name])
-        row: dict[str, object] = {"ridge_r2": squared_correlation(ridge(data, index), data.genetic[scored, index]),
+        row: dict[str, object] = {"ridge_r2": accuracy(data.genetic[scored, index], ridge(data, index))[0],
                                   "converged": "yes" if own.converged[0] else "no"}
         failed = bool(unscorable_codes(acceptance(own.certificate, own.refusals)))
         row |= {"outcome": "failed" if failed else "score", "note": " | ".join(own.refusals)[:300]}
         genetic, _linear = _scores([own], store, scored, data.covariates[scored], budget, None)
-        row |= {"r2": squared_correlation(genetic.means[:, 0], data.genetic[scored, index]), "modes": int(own.certificate["mixture_components"][0])}
+        row |= {"r2": accuracy(data.genetic[scored, index], genetic.means[:, 0])[0], "modes": int(own.certificate["mixture_components"][0])}
         row["collapse"] = "yes" if row["ridge_r2"] - row["r2"] > max(CLEARLY, 0.2 * row["ridge_r2"]) else "no"
         rows.append(row)
     return rows
@@ -323,20 +321,14 @@ def told(error: BaseException) -> str:
 
 def attempt(data: Data, store, budget, work_dir: Path) -> list[dict[str, object]]:
     """What the package makes of each trait of ``data``: ``fitted_rows``, or the error that ended the call."""
+    from benchmarks import fitting
     from sv_pgs import fit_model
-    from sv_pgs.config import TraitType
-    from sv_pgs.config import InputError
+    from sv_pgs.config import InputError, TraitType
 
     work_dir.mkdir(exist_ok=True)
-    everyone, traits, width = np.arange(data.targets.shape[0]), len(data.kinds), data.covariates.shape[1]
     started, seconds = time.perf_counter(), None
     try:
-        request = fit_model.FitRequest(
-            store=store, store_columns=everyone, covariates=data.covariates, covariate_names=tuple(f"c{index}" for index in range(width)),
-            covariate_columns=np.ones((traits, width), dtype=bool), targets=np.where(data.training, data.targets, np.nan), training=data.training,
-            model_names=tuple(f"trait{index}" for index in range(traits)), trait_types=tuple(TraitType(kind) for kind in data.kinds),
-            research_ids=tuple(f"p{person}" for person in everyone), log_variance_offset=None, budget=budget, work_dir=work_dir, seed=3,
-        )
+        request = fitting.request(store, data.covariates, data.targets, data.training, trait_types=tuple(map(TraitType, data.kinds)), budget=budget, work_dir=work_dir, seed=3)
         if data.memory is None and (needed := fit_model.needed_memory(request)) is not None:
             request = replace(request, budget=replace(budget, host_bytes=needed))
         model = fit_model.fit(request)

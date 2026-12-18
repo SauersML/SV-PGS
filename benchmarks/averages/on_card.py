@@ -29,7 +29,7 @@ from benchmarks.averages.learn_on_genotypes import (
 )
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.card_sweeps import clocked
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, codes_of
 from sv_pgs import card_sampler, card_tables, effect_law
@@ -37,7 +37,7 @@ from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_sampler import CardSampler, Prior, squares, two_layouts
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP
-from sv_pgs.piece_chains import SUMS
+from sv_pgs.visits import SUMS
 
 PARTS = 4
 
@@ -68,17 +68,17 @@ class OnCard:
     own. The chains have no law until ``hold``."""
 
     def __init__(self, engine: Engine, values: np.ndarray, *, chains: int, passes: int, beside: int, seed: int) -> None:
-        main, source = engine.main, engine.main.gaussian.source
-        cupy, store, people = source.array_module, source.source, main.sample_count
+        trait, source = engine.trait, engine.trait.gaussian.source
+        cupy, store, people = source.array_module, source.source, trait.weights.size
         if cupy is np:
             raise ValueError("the genotypes are not on a card")
         self.cupy, self.count, self.chains = cupy, len(values), chains
-        basis = np.linalg.qr(to_host(main.gaussian.adjusted.own))[0]
-        (owner, chain), records = np.divmod(np.arange(self.count * chains), chains), main.ties.member_count
+        basis = np.linalg.qr(to_host(trait.gaussian.adjusted.own))[0]
+        (owner, chain), records = np.divmod(np.arange(self.count * chains), chains), trait.ties.member_count
         adjusting = Covariates(cupy, self._placed(np.sqrt(people) * basis.T))
         left, self._dimension = values - (values @ basis) @ basis.T, people - basis.shape[1]
         self.noise, self.targets = np.square(left).sum(axis=1) / self._dimension, self._placed(left)
-        self.layouts = two_layouts(cupy, people, store.packed, store.means, store.scales, main.ties.group, main.sign, adjusting, owner.size, beside)
+        self.layouts = two_layouts(cupy, people, store.packed, store.means, store.scales, trait.ties.group, trait.ties.sign, adjusting, owner.size, beside)
         state = People(cupy, [adjusting] * self.count, self._placed(np.ones((self.count, people))), self.targets[cupy.asarray(owner)], owner)
         self.squares = squares(cupy, self.layouts[0], state)
         self.sampler = CardSampler(
@@ -135,7 +135,7 @@ def main() -> None:
     names, values, genetic = traits_of(given.cohort, given.traits)
 
     def work(engine: Engine) -> None:
-        ready, cupy = time.perf_counter() - began, engine.main.gaussian.source.array_module
+        ready, cupy = time.perf_counter() - began, engine.trait.gaussian.source.array_module
         base = columns_of(problem, engine, [])[2]
         chained = OnCard(engine, values[:, problem.training], chains=given.chains, passes=given.passes, beside=given.beside, seed=given.seed)
         chained.hold(np.stack([effect_law.start(given.start, level, 0) for level in engine.levels]), base - np.log(engine.left))

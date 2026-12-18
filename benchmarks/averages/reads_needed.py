@@ -35,15 +35,14 @@ import numpy as np
 
 from benchmarks.averages import learn_law
 from benchmarks.averages.same_people import noiseless, r2_of
-from benchmarks.compare_commits import score_beyond
+from benchmarks.judge import score_beyond
 from benchmarks.law_test import Law, Trait
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
-from sv_pgs.piece_chains import SUMS, _draw, _Laws, all_measured, laid, links
-from sv_pgs.piece_chains import Law as EffectLaw
 from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
+from sv_pgs.visits import SUMS, Law as EffectLaw, Laws, all_measured, draw, laid, links
 
 NEAR_COPY = 0.9
 WAYS = ("fitted", "nothing", "moving", "shifted", "long", "nothing_moving")
@@ -54,7 +53,7 @@ LOWEST = -60.0
 
 
 class Numbers(NamedTuple):
-    """A law and the records' own squares as ``_draw`` takes them, for effects per code."""
+    """A law and the records' own squares as ``draw`` takes them, for effects per code."""
 
     classes: np.ndarray
     squares: np.ndarray
@@ -135,10 +134,10 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
             products = scores[here, None] - (gram[here] @ single).astype(np.float64)
             own = effect[:, here].copy()
             steps, sums = own.astype(np.float64), np.empty((chains, len(SUMS), stop - first))
-            own_law = _Laws(*shared, law.classes[None, here], law.log_scale[None, here], np.ones((1, stop - first)))
+            own_law = Laws(*shared, law.classes[None, here], law.log_scale[None, here], np.ones((1, stop - first)))
             began = time.perf_counter()
             launch(
-                _draw, products, np.arange(stop - first), signs[here], table[None], np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
+                draw, products, np.arange(stop - first), signs[here], table[None], np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
                 np.ones((1, stop - first)), *linked,
                 own_law, all_measured(1, stop - first), owner, np.zeros(1, dtype=np.int64), size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner, rng.integers(2**32, size=chains), own, steps, sums,
             )

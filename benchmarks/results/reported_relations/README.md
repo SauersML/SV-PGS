@@ -1,6 +1,9 @@
 # A hundred diseases related as papers report: what do the rare ones gain?
 
-*Not fitted yet. A first version took the correlations between diseases from a biobank's public summary statistics. Results here use no biobank tables, so it was withdrawn with everything
+*No result yet. Twelve of the sixty parts were fitted on 17 December (cautious 0 to 3; generous 0, 1, 6, 7 and 12 to 15), then the jobs stopped. The parts were never joined, and nobody has read an r2 from
+them. Next, the chains of [`shared_effects`](../shared_effects#chains-side-by-side) run on these two sets; the arms below are older than they are.*
+
+*A first version took the correlations between diseases from a biobank's public summary statistics. Results here use no biobank tables, so it was withdrawn with everything
 that was computed from it. The two made-up sets of relations below take its place. The bar is older than they are. The guesses are no longer blind: the withdrawn numbers of `relatives` and
 wMT-SBLUP had been read.*
 

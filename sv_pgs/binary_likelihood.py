@@ -39,7 +39,7 @@ from scipy.optimize import brentq
 from scipy.special import expit, logit, ndtr
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.column_space import column_space
+from sv_pgs.covariates import column_space
 from sv_pgs.fit_journal import Apart
 
 _EPSILON = float(np.finfo(np.float64).eps)

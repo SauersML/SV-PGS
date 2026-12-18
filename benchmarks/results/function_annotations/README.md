@@ -6,7 +6,7 @@
 
 **Question.** `sv-pgs annotate` says for each SNV, indel and SV which genes, conserved bases and regulatory elements it changes. If the effects on a
 trait follow function as strongly as published studies say, how much better does a score get when the prior knows these annotations? How much of it reaches
-people of other ancestries, and what do useless annotations cost?
+people of other ancestries?
 
 **Answer.** If effects follow function as strongly as published, the annotations can raise r2 by 5.5% (standard error 0.8) at 10,000 people, which is four fifths
 of what the true prior gives. That is the exact limit, in traits where three very large SVs hold about half of the expected variance; in the small variants' part
@@ -26,16 +26,13 @@ average variance, once for SVs and once for small variants. In brackets the stan
 **Other ancestries.** Trained on 10,000 Europeans, r2 rises by .026 (.003) in Europeans and by .022 (.004) in admixed Africans. As a share of the r2 without
 annotations that is 3.4% and 4.0%. So the annotations help both about equally, and don't close the gap between them.
 
-**What the package can reach by design.** An annotation in the package shifts a density: it changes how large effects are, and only a class has a density of its own.
-We first asked what is left if every record of a class has the same share of variants with an effect and one size, and the annotations change only that size.
-Over the averages, r2 then rises by .008 (standard error .003), a fifth of the annotations' .037. The true sizes give no more. We had guessed three quarters, and **that was wrong**.
+**An annotation has to change how many variants act, not only how strongly.** Three weaker forms of prior on the same traits, against the averages. The annotations' exact law gains .037 there:
 
-But this is not the package's limit. Its density is broad, and a shift of a broad density also moves how many variants have a noticeable effect. In two of the traits that were
-read by then, fits with the true variance gained more than this prior allows. The right limit takes densities in the package's own form,
-one for each class, as near to the truth as they come, and lets the annotations shift them. Its r2 is .7099 over the 32 traits. The annotations' exact law gives .7151, the averages .6779, and
-the same densities without a shift .6789. So the package's form can hold .032 of the annotations' .037, and **.005, a seventh, is out of reach by design** (standard error .002, on twelve traits
-compared one by one). For SVs it is .006 of .068, for small variants .008 of .030. To reach the rest, an annotation would have to change a density's shape, which says how many variants have an effect,
-and not only shift it. These densities are given: a fit has to learn them, so it gets less.
+- **Every record of a class acts with the same chance, and annotations change only the size:** .008 (standard error .003), a fifth. The true sizes give no more. We had guessed three quarters, and that was wrong.
+- **One broad density of effects for each class, which annotations shift:** .032. A shift of a broad density also moves how many variants have a noticeable effect. The rest, .005 (.002), a seventh, is out of its reach.
+  The densities are given here, as near to the truth as they come. A fit has to learn them and gets less.
+- **A chance to act and a size, both by annotation,** is what the exact law has. The package learns a measured trait's effects in such a form today. It adds the annotations up in the logarithms;
+  what that costs against the exact law isn't measured.
 
 **The predictions.** Five of the seven for the exact limit are in `summary.tsv`, and all five lie in their ranges, those for tenfold SVs near the lower end. The
 other two are ratios. The annotations reach .80 (.04) of the true prior's gain; expected was .65, between .45 and .85. The gain in Africans over the gain
@@ -73,27 +70,16 @@ tables agree.
 
 ## What is compared
 
-1. **The upper limit, without the engine:** the exact posterior mean by Gibbs sampling, given the true prior; given the best prior that a function of the
-   annotations can make; and given a prior that knows only the shares and variances of SVs and of small variants.
-2. **The engine:** fitted with no annotations but length and frequency; with the true expected variance as an annotation; with the three annotations that we
-   expect most from, which are the change of the gene, the conservation and the promoters; with these three taken from another variant of the same sort, which
-   makes them useless; and with both. All annotations of `sv-pgs annotate` come after the three.
-3. **All SVs in one class of their own,** without annotations and with the three. In the package a long deletion is in one class with the short ones, although
-   in these traits an SV has an effect more often than a small variant (.068 against .010 on these records), and an SV with an effect has about 11 times the
-   variance, because a few SVs change many elements. An annotation moves only how large effects are. So a part of what a fit loses may come from the classes and
-   not from missing annotations. A class of SVs has a border at 50 bases. Beside it stands a prior without one: the density of effects changes smoothly with a
-   variant's length, as far as the data ask for it. In these fits every column has the length as an annotation, too.
+The exact posterior mean by Gibbs sampling, given the true prior; given the best prior that a function of the annotations can make; given a prior that knows only the shares and variances of SVs and of
+small variants; and given the weaker forms above. Trained on all ancestries and on Europeans alone. Accuracy is the squared correlation with the true genetic value in held-out people, by ancestry, and also for the
+SVs' part alone.
 
-Quantitative traits, and yes/no traits with 200, 1,000 and 5,000 cases among 10,000 people. Training on all ancestries and on Europeans alone. Accuracy is the
-squared correlation with the true genetic value in held-out people, by ancestry, and also for the SVs' part alone.
-
-**Three searches** for the prior are run side by side on the same traits, because the package's own hardly ever tries an annotation's weight: the package as it
-is, one that tries every weight, and one in which a model of the fit's criterion decides which weights are worth trying. Fits in which an annotation's weight
-was never tried say nothing about that annotation, and fits that end without a certificate may not be the solution. Both are counted apart.
+**Not done here:** fits by the package itself, useless annotations, and yes/no traits. They were planned for a search of the prior that measured traits no longer have. So how much of this limit a fit
+reaches is open.
 
 ## What was expected
 
-`predicted.tsv`; the guesses for the three annotations and for the SVs' class were added before any fit, but after the numbers in point 3 were known. The gain should be modest here, because one variant in seven of the region is in the set and each signal has few candidates. Published gains of
+`predicted.tsv`. The gain should be modest here, because one variant in seven of the region is in the set and each signal has few candidates. Published gains of
 annotations are 3 to 4% with one million SNPs and 11% with seven million (SBayesRC). It should be largest where the data say little: few cases, and other
 ancestries, for whom the right variant matters more than a good tag.
 
@@ -109,18 +95,15 @@ ancestries, for whom the right variant matters more than a good tag.
 
 ## Make it again
 
-    uv run python -m benchmarks.function_prior describe --help
-    uv run python -m benchmarks.function_prior limit --cohort COHORT --function FUNCTION --people 10000 --heritability 0.05 --out LIMIT.tsv
-
-`describe` writes FUNCTION from the cohort and the public tables. `limit` takes about 5 minutes on 16 cores and 7.2 GB. `--european` trains on Europeans alone.
-The rows here come from a173cbb7, whose sampler also holds an effect that is certain.
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names the commits that hold it. The limit takes about 5 minutes
+on 16 cores and 7.2 GB for each set of people. The rows here come from a sampler that also holds an effect that is certain.
 
 ## What this can't show
 
 **What SVs do in general.** Three of the 176 SVs hold 91% of the variance that is expected from all SVs, and 48% of that from all records. Each changes 252 to
 628 conserved elements outside exons, so it almost surely has an effect, in every trait. The traits differ in the sizes and signs of these three effects, not in
 which SVs matter. So a difference between two priors for SVs is about three very large ones, and its standard error over the traits is too small for any wider
-statement. (Counted before any pair of fits was read.)
+statement. (Counted before any difference was read.)
 
 Whether real effects follow function in this way: the traits are drawn to do so. `function_expression` asks that in real data. The enrichments were
 measured for common SNVs; that SVs follow them through what they remove is an assumption.

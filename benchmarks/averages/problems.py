@@ -84,7 +84,7 @@ def problem_of(held: dict, codes: np.ndarray, covariates: np.ndarray, dtype=np.f
         own, laws = held["starts"].trait, held["starts"].laws
         if len(laws) != 1:
             raise ValueError(f"the trait's chains go by {len(laws)} laws, so it has no one problem")
-        law, main, noise = laws[0], own.main, held["noise"]
+        law, noise, root, trait, squares = laws[0], held["noise"], own.root, own.target, own.squares
         chance = np.where(law.acts, law.acting[:, None], 1.0 - law.acting[:, None])
         # Each record has a class of its own, since its chance to act is its own.
         prior = {"log_density": np.log(chance) + law.log_weight, "class_index": np.arange(law.acting.size), "log_scale": law.log_scale - np.log(own.left), "nodes": law.log_variance}
@@ -94,18 +94,17 @@ def problem_of(held: dict, codes: np.ndarray, covariates: np.ndarray, dtype=np.f
 
         main, searched, coefficients = held["main"], held["prior"], held["hyperparameters"].coefficients
         noise, first = held["first"]["noise"], held["first"]["mean"]
+        root, trait, squares = main.root[:, 0], main.projected_targets[0], main.member_squares[:, 0]
         prior = {
             "log_density": class_log_density(searched, coefficients), "class_index": np.asarray(searched.class_index), "log_scale": log_scale(searched, coefficients),
             "nodes": np.asarray(searched.log_variance_grid),
         }
-    root = main.root[:, 0]
     basis = np.linalg.qr(root[:, None] * covariates)[0]
     training = rest.pop("columns")[:, :trained] * root[None, :].astype(dtype)
     training -= ((training @ basis) @ basis.T).astype(dtype)
-    trait = main.projected_targets[0]
     problem = Problem(precision=training @ training.T / dtype(noise), score=(training @ trait).astype(np.float64) / noise, first=first, **prior)
     size, settled = np.diag(problem.precision), None
-    checks = {"squares": float(np.abs(size * noise / main.member_squares[:, 0] - 1.0).max())}
+    checks = {"squares": float(np.abs(size * noise / squares - 1.0).max())}
     if "first" in held:
         # The residual is that of the package's means wherever its ascent stopped; its shifts are the products' only as far as the ascent has settled.
         checks["residual"] = float(np.linalg.norm(trait - first @ training - held["first"]["residual"]) / np.linalg.norm(trait))

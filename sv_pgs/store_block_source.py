@@ -21,9 +21,9 @@ from numpy.typing import NDArray
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile, random_rows
-from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
+from sv_pgs.covariates import column_space
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.host_kernels import cross, launch, product, row_sums
 from sv_pgs.memory_broker import MemoryBroker, current_broker, device_pool, meter_device, to_host
@@ -252,18 +252,6 @@ class StoreGenotypeBlockSource:
     def block_variant_indices(self) -> Sequence[NDArray[np.int64]]:
         return self._block_variant_indices
 
-    def _check(self, block_index: int, tile: CodeBlockTile) -> None:
-        """Codes that have just come to the device: each variant's add up to the sum that the host's do. An exchange of two samples within
-        a variant leaves the sum as it is."""
-        sums = tile.aligned_codes[: tile.variant_count, : self._samples].sum(axis=1, dtype=np.int64)
-        wrong = self._cupy.flatnonzero(sums != self._cupy.asarray(self._codes.sums[self._positions[block_index]]))
-        if wrong.size:
-            raise RuntimeError(
-                f"block {block_index}: on {self._pool} the codes of {wrong.size} of its {tile.variant_count} variants do not add up to "
-                f"the host's sums, the first of store row {int(self._block_rows[block_index][int(wrong[0])])}. The copy to the device, its "
-                "memory, or the codes it was given are at fault"
-            )
-
     def _coming(self, looks_at: Callable[[int], NDArray[np.int64] | None]) -> Iterator[int]:
         """The blocks in their order. Before one is worked on, those after it are on their way until they have as many columns as the widest block has: so a narrow
         one between two wide ones doesn't leave the disk too little time."""
@@ -284,18 +272,14 @@ class StoreGenotypeBlockSource:
                 rows, span = self._positions[block_index], spans[block_index]
                 yield block_index, CodeBlockTile.from_rows(self._codes, rows, self.means[span], self.scales[span])
             return
-        started, came = time.perf_counter(), False
+        started, sent = time.perf_counter(), self.packed.sent
         for block_index, (rows, span) in enumerate(zip(self._positions, spans)):
-            unseen = self.packed.unpack(span.start, span.stop, self._signed[: rows.shape[0]])
-            tile = CodeBlockTile.from_aligned(
+            self.packed.unpack(span.start, span.stop, self._signed[: rows.shape[0]])
+            yield block_index, CodeBlockTile.from_aligned(
                 self._signed[: _aligned(rows.shape[0])], rows.shape[0], self._samples, self.means[span], self.scales[span],
                 self._scale_spreads[block_index], self.array_module, self._workspace_bytes,
             )
-            if unseen:
-                self._check(block_index, tile)
-            yield block_index, tile
-            came |= unseen
-        if came:
+        if self.packed.sent > sent:
             # The reader's work on the tiles is in this wall time.
             name = "resident_fill" if self.packed.held == self.packed.nbytes else "uploaded_read"
             timing(name, time.perf_counter() - started, gb=self.packed.nbytes / GB, pool=self._pool)

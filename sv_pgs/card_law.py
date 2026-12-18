@@ -11,7 +11,7 @@ from sv_pgs import effect_law
 from sv_pgs.card_sampler import Layout, Likelihoods, Prior
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
-from sv_pgs.piece_chains import SUMS
+from sv_pgs.visits import SUMS
 
 NUMBERS = len(effect_law.TRAIT)
 _THREADS = 256

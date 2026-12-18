@@ -22,9 +22,9 @@ from sv_pgs.card_tables import WORD, Tables, tables_bytes
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import current_broker, device_pool, to_host
 from sv_pgs.packed_genotypes import GROUP, PackedGenotypes
-from sv_pgs.piece_chains import SUMS
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.shared_codes import HeldRecords
+from sv_pgs.visits import SUMS
 from sv_pgs.yes_no_terms import BEYOND, CURVE, DEVIATIONS, _points
 
 _THREADS = 256
@@ -248,7 +248,7 @@ class Prior:
     """Each trait's law of the effects and what its data weigh, on the card: ``squares`` and ``log_scale`` [record][trait], ``density`` [trait][class][node] and ``node_exp``
     [trait][node], a node's weight and its variance over ``exp(log_scale)`` at a size of 0, all in float32, and ``classes`` [record] in int32.
 
-    ``acting`` [record][trait], ``acts`` [trait][node] and ``rates`` and ``stretches`` [trait][number][node], in float32: as in ``piece_chains.Law``. With ``likelihoods`` all
+    ``acting`` [record][trait], ``acts`` [trait][node] and ``rates`` and ``stretches`` [trait][number][node], in float32: as in ``visits.Law``. With ``likelihoods`` all
     traits are yes/no ones, whose noise is 1."""
 
     squares: Any

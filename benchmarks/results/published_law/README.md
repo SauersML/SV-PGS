@@ -1,9 +1,5 @@
 # Can published numbers about other traits replace learning the law of the effects?
 
-<!-- version -->
-*Made with ddc6839d (2026-12-17). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
-<!-- /version -->
-
 **Answer.** Not as a fixed law. With 5 % or 1 % cases and one record in 100 acting, its scores are worse than no score at all in all four traits (r2 .069 and .007, the true law .414 and .135); in traits drawn from the same published numbers it comes within .004 of the true law on average. Two to four traits of each kind, so only the large differences count.
 
 The law is taken from papers about other traits, and the trait itself gives only its total variance: the number of acting variants with its spread over traits, a power of -.5 over frequency, the enrichments of conserved places and coding sequence. Every law is then used for exact posterior means, so nothing here comes from the package's fit. 10,000 people, 10,000 records, 18 made-up traits.

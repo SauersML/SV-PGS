@@ -14,8 +14,8 @@ from sv_pgs.card_genotypes import CardGenotypes, Group, People
 from sv_pgs.card_shares import CHUNK
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
-from sv_pgs.piece_chains import LINKED
 from sv_pgs.piece_sweeps import _UNIT
+from sv_pgs.visits import LINKED
 
 _THREADS = 256
 WORD = np.iinfo(np.uint32).bits

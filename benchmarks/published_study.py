@@ -31,7 +31,7 @@ from scipy.stats import norm
 from benchmarks import law_test
 from benchmarks.averages.learn_on_genotypes import Engine, columns_of, on_genotypes, opened
 from benchmarks.averages.same_people import r2_of
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, Problem, codes_of
 from benchmarks.simulate import CODES_PER_ALLELE
@@ -77,7 +77,7 @@ def published(problem: Problem, effects: np.ndarray, chance: np.ndarray, varianc
     found: list[np.ndarray] = []
 
     def work(engine: Engine) -> None:
-        chains = law_learning.under(engine.main, engine.moments[0], nodes(engine, chance, variance), seed=seed)
+        chains = law_learning.under(engine.trait, nodes(engine, chance, variance), seed=seed)
         found.append(per_allele(engine, chance.size, law_learning.averaged(chains, BURN, KEPT)))
 
     on_genotypes(replace(problem, values=values_of(problem, effects[:, None])[:, 0] + noise), SEED, work)
@@ -90,8 +90,8 @@ def fitted(problem: Problem, outside: np.ndarray | None, columns: list[str], see
 
     def work(engine: Engine) -> None:
         _design, own, base = columns_of(problem, engine, columns)
-        known = None if outside is None else outside[problem.training]
-        learned = law_learning.learn(engine.main, engine.moments[0], own, base, labels=engine.values[0], outside=known, seed=seed)
+        trait = engine.trait if outside is None else replace(engine.trait, outside=outside[problem.training])
+        learned = law_learning.learn(trait, own, base, seed=seed)
         learned.chains.hold_at([one["numbers"] for one in learned.laws])
         means = law_learning.averaged(learned.chains, BURN, KEPT)
         found.append((per_allele(engine, problem.records["kind"].size, means), {"rounds": learned.laws[0]["rounds"], "settled": learned.verdict.settled}))

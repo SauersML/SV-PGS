@@ -97,7 +97,7 @@ def in_package(cohort: Path, store: Path, name: str, seed: int) -> tuple[law_lea
 
         def work(engine: learn_on_genotypes.Engine) -> None:
             began, (_design, columns, base) = time.perf_counter(), learn_on_genotypes.columns_of(problem, engine, [])
-            learned, draws = law_learning.learn(engine.main, engine.moments[0], columns, base, seed=seed), np.zeros((engine.rows.size, DRAW_COUNT), dtype=np.float32)
+            learned, draws = law_learning.learn(engine.trait, columns, base, seed=seed), np.zeros((engine.rows.size, DRAW_COUNT), dtype=np.float32)
             print("SETTLED", name, json.dumps({
                 "laws": [np.round(one["numbers"][:4], 2).tolist() for one in learned.laws], "away": [one["away"] for one in learned.laws], "near": [one["near"] for one in learned.laws],
                 "rounds": learned.laws[0]["rounds"], **learned.verdict._asdict()}), flush=True)
