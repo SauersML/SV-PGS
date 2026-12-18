@@ -24,7 +24,7 @@ from numpy.typing import NDArray
 
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.host_kernels import _LINE, launch, whole_team, workers_for
+from sv_pgs.host_kernels import _LINE, launch, workers_for
 from sv_pgs.memory_broker import HOST, Lease, MemoryBroker, current_broker
 from sv_pgs.shared_codes import _ROWS_OF_A_BLOCK, GROUP, PART, PARTS, PEOPLE, RUN, SharedCodes, stretch
 
@@ -1083,11 +1083,10 @@ def handed_over(
         moved = _tiled(steps, scale, wide, np.float32)
         if begun is not None:
             begun()
-        # Every start notes the entering tables anew: the room is free between two, and another product may have it then. ``threads`` have a task, and whoever ``begun`` has started has the processor of the one that sleeps.
-        with whole_team():
-            for alike in _by_width(wide):
-                launch(
-                    _HAND_OVER[alike[0, 1]], form, _far(1, desks.dtype), of_leaving, steps, lift, scale, moved, of_entering, noted, shift, factor, stretches, alike, carried, chosen, people, which, along, values, whole,
-                    desks, sums, found, out, threads,
-                )
+        # Every start notes the entering tables anew: the room is free between two, and another product may have it then.
+        for alike in _by_width(wide):
+            launch(
+                _HAND_OVER[alike[0, 1]], form, _far(1, desks.dtype), of_leaving, steps, lift, scale, moved, of_entering, noted, shift, factor, stretches, alike, carried, chosen, people, which, along, values, whole,
+                desks, sums, found, out, threads,
+            )
     return out

@@ -48,22 +48,24 @@ sv-pgs import demo/new_genotypes.vcf.gz demo/new_store
 sv-pgs score demo/result demo/new_store demo/new_people.tsv demo/new_scores.tsv
 ```
 
-On four processors that took about three minutes, nearly all of it because a machine compiles the fit's loops the first time. The same `fit` once more took five seconds. `fit` ends with what it found:
+On four processors that took about three minutes, nearly all of it because a machine compiles the fit's loops the first time. The same `fit` once more took 19 seconds. `fit` ends with what it found:
 
 ```
 height, in 405 people held out from a first model, which learned from 1,595 others: share of the variance explained
   age, sex alone: 0.464 (95% range 0.391 to 0.533)
-  with the genetic score: 0.663 (95% range 0.606 to 0.714)
-Of what age, sex leave, the genetic score explains: 0.364 (95% range 0.289 to 0.438)
+  with the genetic score: 0.657 (95% range 0.599 to 0.708)
+Of what age, sex leave, the genetic score explains: 0.354 (95% range 0.279 to 0.429)
 The final model learned from everybody. It should be a little better than that, but nobody is left to measure it.
 
 height, share of the genetic variance by type of variant (experimental, an estimate without a range):
-  deletion: 29.7% from 57 variants, 9.5% of all
-  snv: 70.3% from 543 variants, 90.5% of all
+  deletion: 30.9% from 57 variants, 9.5% of all
+  snv: 69.1% from 543 variants, 90.5% of all
 ```
 
+That is what version 7f3e7283 printed. With another version or processor the last digits can differ.
+
 In these data the truth is known: genes make half of what age and sex leave of height, so no score could explain more than 0.5, and the deletions make 40% of that half. The
-fit found 29.7%: [such shares usually come out too small](docs/files.md#variant_typestsv-what-each-type-of-variant-contributes). If a fit did not settle, it says so, and [this is what it means](docs/files.md#when-a-fit-did-not-settle).
+fit found 30.9%: [such shares usually come out too small](docs/files.md#variant_typestsv-what-each-type-of-variant-contributes). If a fit did not settle, it says so, and [this is what it means](docs/files.md#when-a-fit-did-not-settle).
 
 **What it means.** `fit` learns twice. A first model learns without one in five people and then predicts their height: the first lines say how well, and that is how good the score is for people like
 yours. The model itself then learns from everybody. **In a study on these same people** use `held_out_scores.tsv`, the first model's scores for the people it didn't see: the final model has seen

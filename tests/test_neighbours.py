@@ -147,6 +147,22 @@ def test_the_range_is_as_wide_as_neighbours_are_off_in_each_person(tmp_path: Pat
     assert scoring.strays[~home].mean() > 5.0 * scoring.strays[home].mean()
 
 
+def test_a_new_carrier_of_a_record_that_hardly_varied_decides_nothing(tmp_path: Path) -> None:
+    """Everybody is linked as the fit's people are. 40 more variants have one carrier each among the fit's 1,000 people, and three of them one among the new ones. Such a copy is 32 standard deviations, and says nothing about linkage."""
+    rng, records = np.random.default_rng(10), np.arange(200)
+    rare, few = np.zeros((40, 1_000)), np.zeros((40, 100))
+    rare[np.arange(40), np.arange(40)], few[np.arange(3), np.arange(3)] = 1.0, 1.0
+    kept = records[1:]
+    train = _store(tmp_path, "train", np.concatenate([_pairs(rng, np.full(1_000, 0.95)), rare]), records)
+    new = _store(tmp_path, "new", np.concatenate([_pairs(rng, np.full(100, 0.95)), few]), kept)
+    found = Found(np.concatenate([[-1], np.arange(kept.size)]), np.zeros(200, dtype=bool), np.zeros(200, dtype=np.int8), np.zeros(200, dtype=bool), np.ones(200))
+    with DosageStore.open(train) as own, DosageStore.open(new) as others:
+        codes = np.array(own.read_codes(0, 200)).astype(float) - 127.0
+        further = further_off(learn(own, np.arange(1_000), records, 1), found, codes.mean(axis=1), codes.std(axis=1), others)
+    # Were all 40 counted like the others, one such copy, 1,000 variances, would make about 1,000 / 40 of the first number.
+    assert further.untold[0].max() < 3.0 and further.untold[1].max() < 0.5
+
+
 def test_chance_makes_nobody_s_range_wider_and_a_real_difference_does() -> None:
     """400 variants, told from hardly to nearly fully, in 1,000 people of whom all are alike, or 100 differ by 1 in both numbers. Chance alone would spread one person's number by 0.3 in the first case and 0.1 in the second."""
     rng, told, half = np.random.default_rng(9), np.linspace(0.05, 0.95, 400), np.arange(400) % 2

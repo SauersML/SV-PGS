@@ -539,7 +539,7 @@ def judge(folder: Path, out: Path, names: list[str], workers: int, link: str) ->
         unit = 1.0 / np.sqrt(1.0 - heritability) if link == "probit" else float(kept[f"slope_{name}"]) / (share * (1.0 - share))
         row = {"trait": name, "kind": kind, "share": share, "heritability": heritability, "cases": int(values.sum()), "variance": float(truth.var())}
         effects, row["ridge_variance"], _ = ridge(dosages, covariates[training], values, 1e-6, 0.05)
-        row |= {f"ridge_{key}": value for key, value in judged(truth, outside, effects @ held).items()} | {"ridge_seconds": time.perf_counter() - began}
+        row |= {"ridge_r2": judged(truth, outside, effects @ held)["r2"], "ridge_seconds": time.perf_counter() - began}  # its slope needs the truth on the log odds: ``table``
         began, exact = time.perf_counter(), Ceiling(codes, dosages, covariates[training], values, law_test.Law(folder / "laws" / f"{name}.true.npz", None, 1.0), unit, workers, link)
 
         def halves(means: np.ndarray) -> list[np.ndarray]:

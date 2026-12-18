@@ -342,7 +342,10 @@ def further_off(neighbours: Neighbours, found: Found, means: F64Array, scales: F
     doesn't read.
 
     If z is the variant and w x what the neighbours tell, with the share t told in the fit's people, z - w x has the variance 1 - t there. In people in whom z varies by a more, and goes with w x only r times as closely, it has
-    1 + a - 2 r t + t = (1 - t) + a + 2 (1 - r) t, which is more by something linear in t. So two numbers are enough for a person. A range never gets narrower by them."""
+    1 + a - 2 r t + t = (1 - t) + a + 2 (1 - r) t, which is more by something linear in t. So two numbers are enough for a person. A range never gets narrower by them.
+
+    Each variant counts by how surely it says it. Where one copy makes g standard deviations, z^2 has the variance g^2 - 1 in the fit's people (Hardy-Weinberg), and one over that is its weight. A copy of a record that hardly varied
+    among them is a hundred deviations or more, and one new carrier would otherwise outweigh everything else."""
     there = (found.row >= 0) & np.isfinite(means)
     # Where nothing is missing nobody stands in for anything.
     asked = neighbours.rows[there[neighbours.rows] & np.any((found.row < 0) & np.isfinite(means))]
@@ -350,6 +353,9 @@ def further_off(neighbours: Neighbours, found: Found, means: F64Array, scales: F
         asked = asked[np.linspace(0, asked.size - 1, GAUGES).astype(np.int64)]
     beside, weights, told = neighbours.tell(asked, there)
     kinds, tables, pull = np.stack([1.0 - told, told]), np.zeros((2, 2, 2)), np.zeros((2, 2, 2, store.n_samples))
+    copy = np.asarray(store.variant_table.codes_per_unit)[found.row[asked]] * found.each[asked] / scales[asked]
+    # A variant at one half has 1. None has more, not even one that everybody has twice or not at all, of which z^2 would be sure.
+    counts = 1.0 / np.maximum(copy**2 - 1.0, 1.0)
     reader = StoreRowReader(store)
     for first in range(0, asked.size, _MEASURED_AT_ONCE):
         own = np.arange(first, min(first + _MEASURED_AT_ONCE, asked.size))
@@ -361,14 +367,14 @@ def further_off(neighbours: Neighbours, found: Found, means: F64Array, scales: F
             return ((-signed if found.turned[record] else signed) - np.float32(means[record])) / np.float32(scales[record])
 
         for number in own.tolist():
-            half, kind = int(2 * number >= asked.size), kinds[:, number]
+            half, kind, counted = int(2 * number >= asked.size), kinds[:, number], counts[number] * kinds[:, number]
             off = standard(int(asked[number]))
-            tables[half] += np.outer(kind, kind)
-            pull[1, half] += kind[:, None] * (np.square(off, dtype=np.float64) - 1.0)
+            tables[half] += np.outer(counted, kind)
+            pull[1, half] += counted[:, None] * (np.square(off, dtype=np.float64) - 1.0)
             for near, weight in zip(beside[number].tolist(), weights[number].tolist()):
                 if weight:
                     off -= np.float32(weight) * standard(near)
-            pull[0, half] += kind[:, None] * (np.square(off, dtype=np.float64) - kind[0])
+            pull[0, half] += counted[:, None] * (np.square(off, dtype=np.float64) - kind[0])
     return Further(np.maximum(_drawn_together(tables, pull[0]), 0.0), _drawn_together(tables, pull[1]), np.count_nonzero(told))
 
 

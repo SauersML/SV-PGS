@@ -255,5 +255,5 @@ on_main = "no"
 found = "the same calculation, for genotypes without errors. Rare variants that are only imputed say less, so less is lost. Where the variants of a gene share an effect it is .0143, .0065, .0030 and .0009"
 source = "`limits.tsv`"
 file = "launcher/workspace/run_config.template.json"
-next = "proposed: small variants that break a gene get the SVs' limit. Then .0002 is lost for a measured trait"
+next = "proposed: small variants that break a gene get the SVs' limit. Then .0002 is lost for a measured trait. By gnomAD's exomes that adds about 7,800 variants on chromosomes 1 to 22, scaled from 243 on two of them (`gene_breaking.tsv`)"
 
