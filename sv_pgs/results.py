@@ -33,6 +33,7 @@ from sv_pgs.neighbours import NEIGHBOURS, Neighbours, learn, told_rows
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.score_files import PublishedScore, read_score
+from sv_pgs.stage2_wiring import stage0_candidates, store_log_reliability
 from sv_pgs.tables import People, Reading, missing_by_name, read_table, write_table
 
 MODEL, FIRST_MODEL, LOG, PEOPLE, COLUMNS = "model", "first_model", "log.txt", "people.tsv", "columns.tsv"
@@ -247,6 +248,8 @@ def _request(
     people = People(people.path, {name: [column[row] for row in kept] for name, column in people.table.items()}, [people.names[row] for row in kept], people.store_columns[kept])
     held, known = held[kept], known[kept]
     add_where_known(store)
+    if silent_records := store.n_variants - stage0_candidates(store, people.store_columns, store_log_reliability(store)).size:
+        tell(f"{silent_records:,} of the store's {store.n_variants:,} records are left out of the fit: all these people have the same of them, or their imputation quality is 0")
     scores = tuple(read_score(path, store.root / SITES_FILE, stated_build(store.root)) for path in published)
     for line in [line for score in scores for line in score.said()]:
         tell(line)
@@ -442,7 +445,12 @@ def _said_of_accuracy(measured: Sequence[tuple[object, ...]], model: FittedModel
             continue
         lines += [f"  {names} alone: {_shown(found['covariates'])}", f"  with the genetic score: {_shown(found['both'])}"]
         lines.append(f"  the genetic score alone: {_shown(found['score'])}" if measure == "auc" else f"Of what {names} {leave}, the genetic score explains: {_shown(found['score'])}")
-    return [*lines, *(["The final model learned from everybody. It should be a little better than that, but nobody is left to measure it."] if first else []), ""]
+    if first:
+        settled = [trait for trait, own in zip(model.model_names, model.converged) if own and trait in {row[0] for row in measured}]
+        whole = len(settled) == len({row[0] for row in measured})
+        better = f"{'It' if whole else 'For ' + ', '.join(settled) + ' it'} should be a little better than that, but nobody is left to measure it." if settled else "Nobody is left to measure it."
+        lines.append(f"The final model learned from everybody. {better}")
+    return [*lines, ""]
 
 
 def _said_of_published(scores: Sequence[PublishedScore], model: FittedModel, first: FittedModel | None) -> list[str]:

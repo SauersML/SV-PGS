@@ -3,6 +3,7 @@ from __future__ import annotations
 
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -124,3 +125,12 @@ def test_a_result_is_not_written_into_the_store(tmp_path: Path) -> None:
     with pytest.raises(InputError, match="is there already, and isn't a result"):
         fit_people(store, table, store, ["shoes"], (), "0.3", (), cpu_budget())
     assert sorted(store.rglob("*")) == before
+
+
+@pytest.mark.parametrize("settled, said", [
+    ((True, True), "everybody. It should be a little better than that,"), ((True, False), "everybody. For height it should be a little better than that,"), ((False, False), "everybody. Nobody is left to measure it."),
+])
+def test_only_a_fit_that_settled_is_said_to_be_better_than_the_first_one(settled: tuple[bool, bool], said: str) -> None:
+    measured = [(trait, "measured", 400, "NA", "score", "r2", 0.3, 0.2, 0.4, 1_600, "") for trait in ("height", "ldl")]
+    model = SimpleNamespace(model_names=("height", "ldl"), converged=settled, covariate_names=())
+    assert said in "\n".join(results._said_of_accuracy(measured, model, first=True))
