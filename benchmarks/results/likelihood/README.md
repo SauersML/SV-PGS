@@ -1,6 +1,7 @@
 # Should a disease be fitted with the yes/no likelihood, or as if 0 and 1 were measurements?
 
-**The yes/no likelihood, so far. The biobank template uses it. This is the first run, before the repair of V. The second run checks it.**
+**Answer.** The yes/no likelihood for now; a second run after the repair of yes/no fits decides. The biobank template uses it. The table is the first run, before the repair of V: all 240 pairs, 48 at each share of cases,
+were fitted with fb93d5f6.
 
 | Cases | r2 yes/no | r2 numbers | difference [95 %] | log loss saved, difference in millionths [95 %] | AUC over the covariates, yes/no | numbers | seconds, yes/no | numbers |
 |---|---|---|---|---|---|---|---|---|

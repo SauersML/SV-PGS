@@ -17,3 +17,8 @@ written there before a fit was read:
 
 `fits.tsv` has a row per fit, `carriers.tsv` how the people who carry such a variant do, and `sets.tsv` the two sets of genes side by side and together. What the best
 scores reach on these very traits is in `predicted.tsv`.
+
+`predicted.tsv` was calculated without a fit, by a script that has left main since. GENES and SECOND_GENES are the two cohorts that `benchmarks/prior_study/genes.py` writes:
+
+    git checkout 20f2a1122ccc5aeed7f63b0cd10a5b1e77c51b34
+    uv run python -m benchmarks.prior_study.gene_prediction cohort --set ', new traits' GENES 1000 128 --set ', second genes, new traits' SECOND_GENES 2000 128 --out predicted.tsv
