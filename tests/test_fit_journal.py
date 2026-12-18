@@ -405,6 +405,33 @@ def test_a_fit_does_not_go_on_with_other_columns_of_its_covariates(tmp_path: Pat
     assert _bits(found) == _bits(run("undisturbed"))
 
 
+def test_a_yes_or_no_fit_that_another_type_of_processor_began_stops_with_a_message(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    training, journal = np.arange(store.n_samples) < TRAINING, tmp_path / "work" / "restart" / "model0" / "underway" / "0"
+
+    def run() -> None:
+        fit(trait_request(store, covariate, (trait > np.median(trait)).astype(np.float64), training, tmp_path / "work", trait_types=(TraitType.BINARY,)))
+
+    def stopping(journal: Journal, waits: bool = False, save: Callable[..., None] = Journal.save) -> None:
+        save(journal, waits=True)
+        raise _Stop
+
+    monkeypatch.setattr(Journal, "_is_time", lambda _journal: True)
+    monkeypatch.setattr(Journal, "save", stopping)
+    with pytest.raises(_Stop):
+        run()
+    saved = sorted(place.name for place in journal.iterdir())
+    with monkeypatch.context() as patched:
+        patched.setattr(stage2_wiring, "_arithmetic", lambda: "another")
+        with pytest.raises(RuntimeError, match="Keep the same type of machine"):
+            run()
+    assert sorted(place.name for place in journal.iterdir()) == saved
+    # On the first type it goes on, to the next save.
+    with pytest.raises(_Stop):
+        run()
+    assert stage2_wiring._arithmetic() == stage2_wiring._arithmetic()
+
+
 def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_may_be_smaller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Three traits, of which two have room at once. The machine goes as soon as the first has ended, and the next one has room for one at a time."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)

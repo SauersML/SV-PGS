@@ -39,7 +39,7 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs import THREADS_STARTED_TOO_EARLY, law_learning, posterior_chains
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.finished import UNDER_WAY, Unit, clean, discard, empty, facts, named_digest
+from sv_pgs.finished import UNDER_WAY, Unit, clean, discard, empty, facts, named_digest, read_record
 from sv_pgs.first_fit import Ended
 from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
@@ -295,6 +295,28 @@ def _basis(bases: Path, covariates: F64Array) -> CovariateBasis:
             np.savez(folder / "basis.npz", **covariate_basis(covariates)._asdict())
     with np.load(unit.place / "basis.npz", allow_pickle=False) as basis:
         return CovariateBasis(**basis)
+
+
+def _arithmetic() -> str:
+    """How this processor calculates: the digest of a few results whose last digits go by its type, and not by how many threads there are."""
+    square, line = np.random.default_rng(0).standard_normal((60, 60)), np.linspace(-20.0, 20.0, 4001)
+    with threadpool_limits(1):
+        values, vectors = np.linalg.eigh(square @ square.T)
+    return named_digest({"values": values, "vectors": vectors, "exp": np.exp(line), "log": np.log(np.abs(line) + 1e-3)})
+
+
+def _refuse_another_processor(journals: Path, models: I64Array) -> None:
+    """Ends a fit that the search for a yes/no trait's penalty weights would go on in after another type of processor began it. The search calculates its annotations' columns anew, and there they can
+    have other signs than the coefficients that are saved for them; nothing later would notice."""
+    here = _arithmetic()
+    for model in models.tolist():
+        for place in (journals / str(model)).glob("course*"):
+            record = read_record(place)
+            if record is not None and record["facts"].get("arithmetic", here) != here:
+                raise RuntimeError(
+                    f"The fit of model {model} was begun on another type of processor and can't go on on this one. Keep the same type of machine (MACHINE_TYPE) until a fit of yes/no traits "
+                    f"has finished. Start it again on the earlier type, or remove {journals / str(model)} there and in the run's mirror, and the model begins again."
+                )
 
 
 def _sets(training: BoolArray, covariate_columns: BoolArray) -> list[tuple[bytes, bytes]]:
@@ -622,6 +644,8 @@ def _fit_group(
     units, again = units if units is not None else work_dir / "units", store_key is not None
     store_key = store_key if again else uuid.uuid4().hex
     binary = trait_type == TraitType.BINARY
+    if binary:
+        _refuse_another_processor(units / UNDER_WAY, models)
     labels = targets
     adjusted, coefficients = zip(*shared_covariates(covariates, covariate_columns, training, partial(_basis, units / "covariates")), strict=True)
     widths = np.count_nonzero(covariate_columns, axis=1).tolist()
@@ -905,7 +929,8 @@ def _fit_group(
             # What a fit that ran out of memory held can be in cycles.
             gc.collect()
             # What a fit has saved is for these columns of its covariates and no others.
-            with keeping(journal, {**kept[model].facts, **facts({"basis": adjusted[model].own})}) if kept else contextlib.nullcontext():
+            made_for = facts({"basis": adjusted[model].own}) | ({"arithmetic": _arithmetic()} if binary else {})
+            with keeping(journal, {**kept[model].facts, **made_for}) if kept else contextlib.nullcontext():
                 return fitted(column, seat)
 
         try:
