@@ -822,7 +822,7 @@ def test_two_arms_fitted_apart_reach_the_report_with_a_flagged_one_and_a_reorder
     assert bool(failed) == (flagged == "quarantined")
     cohort = read_cohort(Run(config, resumed, BUDGET, {}))
     run = Run(config, resumed, BUDGET, {})
-    with DosageStore.open(final_store(run)) as store:
+    with final_store(run) as store:
         signed = store.read_codes(0, store.n_variants, cohort.store_columns).astype(np.float64) - 127.0
     with np.load(config.run_directory / "score" / "predictions.npz") as scores:
         for arm_index, arm in enumerate(ARMS):
