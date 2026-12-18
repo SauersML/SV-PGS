@@ -5,11 +5,10 @@ start has a law of its own and several chains, and all chains are columns of the
 their effects, which stay taken off in every person's residual. Half of a start's chains give one half of the slopes and the rest the other, so that their product has no sampling error in it. The noise of
 a start is what its chains leave of the trait on average.
 
-After its rounds a trait is asked whether it has settled (``settled``). If not, as many follow again as it has had, from where laws and chains stand, and only the new ones count.
+After its rounds a trait is asked whether it has settled (``settled``). If not, it keeps the law that it has, and the fit says so: more rounds make the score worse and not better (``ROUNDS``).
 
 The way from a start to the answer takes many rounds, and a law has a dozen numbers: a part of a large genome shows where they lie. So the rounds begin on a small part (``growing``), the rest of the genome
-without effects and what it explains in the noise. Once the trait has settled there they go on with more of it, from where laws and chains stand, and at last with all. Only what all of it says is handed
-out.
+without effects and what it explains in the noise. Then they go on with more of it, from where laws and chains stand, and at last with all. Only what all of it says is handed out.
 
 A yes/no trait's effects are on the log odds, with the people's exact likelihood (``yes_no_terms``), and its noise is 1. All chains write that likelihood about the same log odds: at first the
 covariates' and what published scores say, and after a twentieth of the rounds, before a larger part of the genome, before those whose means are kept, and before reads under laws that are held for good (``Starts.turn``), what they have come to on average."""
@@ -48,11 +47,8 @@ step a round: it took 520 and 260 rounds where these two take 65."""
 # Nine passes over the genome, chosen by hand among schedules of the learner with a table of all pairs, where half as many lost r2
 # (benchmarks/results/learning_schedules): begin with as many as the steps' own error asks for.
 ROUNDS, SHARE = 65, 8
-"""How many rounds a law gets at first, and that an eighth of its pieces moves in each: nine passes over them, as the first round reads all twice."""
-
-# How often a trait that hasn't settled gets as many rounds again, chosen by hand: end where the way of its laws says that more rounds won't settle it.
-AGAIN = 3
-"""How often a trait that hasn't settled gets as many rounds again as it has had: 520 in all at most."""
+"""How many rounds a law gets, and that an eighth of its pieces moves in each: nine passes over them, as the first round reads all twice. Going on for as long again where a trait hadn't settled, up to three
+times, lost .009 of r2 (standard error .0043; 15 measured traits of 10,000 people and 10,000 records, two seeds each)."""
 
 # How much of the genome a law begins on, chosen by hand: as much as tells its numbers within a step, from the people and the heritability.
 FIRST, GROWS, RUN = 96, 8, 8
@@ -281,14 +277,18 @@ class _Rounds:
     journal_midway = True
 
     def __init__(
-        self, starts: Starts, names: Sequence[str], updates: list[effect_law.Update], explained: Explained | None, rounds: int, share: int, again: int, parts: Sequence[Sequence[int]],
+        self, starts: Starts, names: Sequence[str], updates: list[effect_law.Update], explained: Explained | None, rounds: int, share: int, parts: Sequence[Sequence[int]],
     ) -> None:
-        self._starts, self._names, self._updates, self._explained, self._again, self._share, self._parts = starts, names, updates, explained, again, share, parts
+        self._starts, self._names, self._updates, self._explained, self._share = starts, names, updates, explained, share
+        # The law of a larger part comes from nearby: it gets only as many rounds as its last half needs to move every piece. Whether these are enough hasn't been measured.
+        self._plan = [(part, rounds if part is parts[0] else min(rounds, 2 * share)) for part in parts]
         self.ways: list[list[dict]] = [[] for _update in updates]
-        self.took: list[tuple[int, int]] = []
-        """How many stretches each part had, and how many rounds it took."""
         self._began, self._midway = time.perf_counter(), False
-        self._begin(parts[0], rounds)
+
+    @property
+    def parts(self) -> list[tuple[int, int]]:
+        """How many stretches each part has, and how many rounds it gets."""
+        return [(len(part), rounds) for part, rounds in self._plan]
 
     @property
     def seconds(self) -> float:
@@ -296,66 +296,28 @@ class _Rounds:
 
     def run(self) -> None:
         with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-            rounds, fewest = self._rounds, min(self._rounds, 2 * self._share)
-            self._learn(pool, self._again)
-            for part in self._parts[1:]:
-                # The law comes from nearby: at first only as many rounds as its last half needs to move every piece, and in all as many at most as the first part gets.
-                self._begin(part, fewest)
-                self._restart()
-                self._learn(pool, self._again and self._again + int(np.log2(rounds / fewest)))
+            for number, (part, rounds) in enumerate(self._plan):
+                self._begin(part, rounds)
+                if number:
+                    self._restart()
+                self._arrive()
+                once("the way to the first laws", self._way, whole=True)
+                pause()
+                for turn in range(rounds):
+                    self._arrive()
+                    once("round", partial(self._round, turn, pool), whole=True)
+                    pause()
+            self._arrive()
 
     def _begin(self, part: Sequence[int], rounds: int) -> None:
-        """Laws and chains go on from where they are with the stretches of ``part``, at first for so many ``rounds``."""
+        """Laws and chains go on from where they are, for so many ``rounds`` with the stretches of ``part``."""
         self._part, self._sets, self._places = part, self._starts.rounds(self._share, part), {stretch: place for place, stretch in enumerate(part)}
-        self._rounds, self._late, self._found = rounds, rounds - rounds // 2, list[dict]()
+        self._rounds, self._late = rounds, rounds - rounds // 2
         if rounds // 2 < len(self._sets):
             raise ValueError(f"the last {rounds // 2} of the rounds can't move all of {len(self._sets)} sets of pieces")
         self._clock, self._moved = time.perf_counter(), 0
         for update in self._updates:
             update.begin(len(part), rounds)
-
-    def _learn(self, pool: ThreadPoolExecutor, again: int) -> None:
-        """The rounds with one part of the genome, until the trait has settled there or has had as many ``again`` so often."""
-        first = 0
-        while True:
-            if not first:
-                self._arrive()
-                once("the way to the first laws", self._way, whole=True)
-                pause()
-            for turn in range(first, self._rounds):
-                self._arrive()
-                once("round", partial(self._round, turn, pool), whole=True)
-                pause()
-            self._arrive()
-            # An answer of its own: a fit that goes on later in its rounds doesn't have the laws of these.
-            if not again or once("whether the trait has settled", self._settled, whole=True):
-                self.took.append((len(self._part), self._rounds))
-                return
-            first, again = self._rounds, again - 1
-            self._go_on()
-
-    def found(self) -> list[dict]:
-        """The laws after the rounds so far."""
-        if not self._found:
-            with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-                self._found = each(pool, effect_law.Update.found, self._updates)
-        return self._found
-
-    def _settled(self) -> bool:
-        assert self._explained is not None
-        told = verdict(self._names, self._explained, self.found())
-        if not told.settled:
-            log(f"the effects' law hasn't settled after {self._rounds} rounds{self._where}, so as many follow again: {'; '.join(told.reasons)}")
-            tell("the trait hasn't settled yet, so as many rounds follow again")
-        return told.settled
-
-    def _go_on(self) -> None:
-        """As many rounds follow as there were. Laws and chains go on from where they are, and at the end only the new rounds count: a law is found from the later half of all (``effect_law.Update``)."""
-        self._late, self._rounds, self._found = self._rounds, 2 * self._rounds, []
-        self._clock, self._moved = time.perf_counter(), 0
-        for update in self._updates:
-            update.go_on(self._rounds)
-        self._restart()
 
     def _restart(self) -> None:
         """What chains explained and their effects' means begin anew."""
@@ -381,7 +343,7 @@ class _Rounds:
 
     def _way(self) -> None:
         """From no effects to those of the first laws."""
-        self._ready(anew=self._rounds < _FIRST_TURN or self._part is not self._parts[0])
+        self._ready(anew=self._rounds < _FIRST_TURN or self._part is not self._plan[0][0])
         self._starts.read(self._part)
         self._moved += len(self._part)
 
@@ -429,19 +391,18 @@ class _Rounds:
 
 
 def learned(
-    starts: Starts, names: Sequence[str], levels: Sequence[float], columns: int, rounds: int, share: int, seed: int, explained: Explained | None = None, again: int = 0, first: int = FIRST,
+    starts: Starts, names: Sequence[str], levels: Sequence[float], columns: int, rounds: int, share: int, seed: int, explained: Explained | None = None, first: int = FIRST,
 ) -> tuple[list[dict], np.ndarray]:
-    """What ``effect_law.Update.found`` gives of each law, with the ``way`` there, the ``seconds``, the number of ``rounds`` and the ``parts`` that they were with (``_Rounds.took``), and the effects' means over the last half of these. Each law begins at a start of
+    """What ``effect_law.Update.found`` gives of each law, with the ``way`` there, the ``seconds``, the number of ``rounds`` and the ``parts`` that they were with (``_Rounds.parts``), and the effects' means over the last half of these. Each law begins at a start of
     ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read whose means are
-    kept, and until the trait has settled by it, as many ``rounds`` follow again as there were, ``again`` times at most. ``first``: how many stretches it begins on (``Starts.parts``). In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
-    if again and explained is None:
-        raise ValueError("whether a trait has settled is asked of what its chains explain")
+    kept. ``first``: how many stretches it begins on (``Starts.parts``). In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
     updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
-    on_the_way = _Rounds(starts, names, updates, explained, rounds, share, again, starts.parts(first))
+    on_the_way = _Rounds(starts, names, updates, explained, rounds, share, starts.parts(first))
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
-    found = on_the_way.found()
+    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
+        found = each(pool, effect_law.Update.found, updates)
     seconds = round(on_the_way.seconds, 1)
-    return [{**own, "way": way, "seconds": seconds, "rounds": len(update.by_round), "parts": on_the_way.took} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
+    return [{**own, "way": way, "seconds": seconds, "rounds": len(update.by_round), "parts": on_the_way.parts} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
 
 
 def _begun(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, seed: int) -> Starts | CardStarts:
@@ -485,10 +446,10 @@ class Learned(NamedTuple):
 
 def learn(
     trait: Trait, columns: effect_law.OwnColumns, base: F64Array, starts: Sequence[str] = STARTS, *, seed: int,
-    rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, again: int = AGAIN, first: int = FIRST,
+    rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, first: int = FIRST,
 ) -> Learned:
     """The law of the ``trait`` from each of the ``starts``. ``columns`` and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); what they say of
-    a record that isn't the trait's own changes nothing. ``rounds`` is how many it gets at first, and ``again`` how often at most as many follow again (``learned``). ``first``: how many pieces of the genome it begins on."""
+    a record that isn't the trait's own changes nothing. ``rounds`` is how many it gets, and ``first`` how many pieces of the genome it begins on."""
     side = _begun(trait, columns, base, len(starts), chains, passes, seed)
     if trait.labels is None:
         explained = Explained(trait.target, len(starts), chains)
@@ -496,5 +457,5 @@ def learn(
         explained = OnLogOdds(trait.labels, trait.gaussian.adjusted.own, trait.counted, len(starts), chains)
     # The moment's variance is the mean over the trait's own records, a law's level that of a record whose log scale is 0.
     level = trait.expected / float(np.exp(base[trait.own]).mean())
-    laws, means = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, again, first)
+    laws, means = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, first)
     return Learned(laws, means, side.noise, side, verdict(starts, explained, laws))
