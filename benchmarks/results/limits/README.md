@@ -170,6 +170,22 @@ EPYC 9534 that others used as well, at loads of 33 to 44. All four converged; r2
 
 Threads that wait for the last one of a pass now take up to about a fifth of the processors' time in the passes of the learning.
 
+## A visit of the draws of a measured trait
+
+What a processor takes for one chain's visit of one record, the trades between neighbours included, in the loop alone at 52c9edae: 4 threads of a quiet EPYC 7763. The ranges are over 4 and 8 chains and three orders in which this
+loop and two newer ones were loaded:
+
+| Records in the piece | This loop, ns | One loop for all, ns | The same in whole numbers, ns |
+|---|---|---|---|
+| 1,024 | 287 to 305 | 290 to 345 | 311 to 392 |
+| 763 | 238 to 251 | 240 to 301 | 228 to 292 |
+
+The newer ones (385f5d27, 720de613) are gone again. Copies of one and the same newer loop took up to a third longer where another copy had been loaded before in the same process, and why isn't known. So two forms of a loop in one process
+have to be timed in both orders.
+
+**The limit of a visit is in doubt.** The 500 instructions of 32 bytes that the tables on this page count make 100 ns, and 1,024 records take three times that. A later count, also by hand, has 1,600 operations, eight an instruction: 40 ns,
+and 7.2 to 7.6 times that. Nobody has checked yet which one is right for this loop. If it is the later one, the limits of the draws in the tables of whole fits are 2.5 times too high and their ratios as much too low.
+
 ## Eight traits together, 100,000 records
 
 One read of the sampling, 32 chains a trait. The seconds are the middle of 36 and 50, from two runs. What the 256 chains hold for the people is 307 MB and stays in no cache, so all of it counts as memory traffic.
