@@ -62,6 +62,7 @@ from benchmarks import methods
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.known_genes import add_gene_columns
 
 BASELINES = {"ldpred2": "ldpred2_auto", "lassosum2": "lassosum2", "ct": "ct"}
 """The methods, and each one's name in the report."""
@@ -385,6 +386,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     measurement = run.bindings.load_measurement_model(final_measurement_model(run))
     with final_store(run) as store:
+        add_gene_columns(store)  # the fit's limits differ for variants that break a gene
         table = store.variant_table
         for arm in args.arms:
             suffix = "" if arm == "snv_indel" else f"_{arm}"
