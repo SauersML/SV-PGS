@@ -240,12 +240,12 @@ def _drawn(
     laws_here = Laws(*common.laid, *map(np.stack, zip(*(law.at(members) for fit in fits for law in fit.laws.values()))))
     effect, squares = np.concatenate([fit.effect.take(members, axis=1) for fit in fits]), np.stack([values[members] for fit in fits for values in fit._squares])[common.owner]
     steps, found = effect.astype(np.float64), np.empty((len(effect), len(SUMS) + first._numbers, members.size))
-    keys = np.concatenate([_keys(fit._streams, number) for fit in fits])
+    keys, sides = np.concatenate([_keys(fit._streams, number) for fit in fits]), np.concatenate([fit._sides for fit in fits])
     signs, left, ends = first._sign[members], np.stack([own.left[here] for own in common.weighed]), np.cumsum([0, *map(len, linked)])
     for tasks, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect):
         launch(
             draw, tasks, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.stack(partners), laws_here, likelihoods, common.owner,
-            common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, effect, steps, found,
+            common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, sides, effect, steps, found,
         )
         del likelihoods
     return effect, steps, found
@@ -314,11 +314,15 @@ class PieceChains:
     record and the partners beside them (``_Weighed``). Those that ask for the same read also go through its pieces as one set where they can.
 
     ``layouts``: in how many ways the members are cut into pieces. Reads of everything take turns between them. Linked records mix well only inside one piece, so where they lie on two sides of a border
-    it takes a read whose borders are elsewhere. Each further way takes half as much again for the tables."""
+    it takes a read whose borders are elsewhere. Each further way takes half as much again for the tables.
+
+    ``paired``: chains 2m and 2m + 1, which have an even number and the next one, take the random numbers of the first, the second one with the normal numbers' signs turned. Each has its exact law, but
+    what one has too much the other tends to have too little, so an average over both is nearer to the truth than one over two free chains. They aren't independent: whatever tells an average's error
+    from how far chains differ has to take a pair as one, and so both add to one set. Not for yes/no traits, where most effects follow from one uniform number: both chains would go the same way."""
 
     def __init__(
         self, source: Any, pieces: Pieces, group: np.ndarray, sign: np.ndarray, models: Mapping[int, Model], *, names: np.ndarray, sets: Sequence[int], passes: int, seed: int, before: int = 0,
-        numbers: int = 0, layouts: int = 1,
+        numbers: int = 0, layouts: int = 1, paired: bool = False,
     ) -> None:
         self._names, self._sets, self.model_count = np.asarray(names, dtype=np.int64), np.asarray(sets, dtype=np.int64), len(names)
         if self._names.shape != (self.model_count, 2) or self._sets.shape != (self.model_count,) or np.unique(self._names, axis=0).shape[0] != self.model_count:
@@ -333,6 +337,14 @@ class PieceChains:
         if broker is not None:
             nodes = max(law.grid.shape[1] for law in self.laws.values())
             broker.reserve(HOST, chains_bytes(self.model_count, members, people, nodes, numbers), "the chains of effects").release_with(self)
+        self._numbered, self._sides = self._names, np.ones(self.model_count, dtype=np.float32)  # whose random numbers each takes, and the sign of its normal ones
+        if paired:
+            first = self._names[::2]
+            if np.any(first[:, 1] % 2) or not np.array_equal(self._names[1::2], first + [0, 1]) or not np.array_equal(self._sets[::2], self._sets[1::2]):
+                raise ValueError("a pair is two chains of one trait beside each other, with an even number and the next one, that add to one set")
+            if any(model.reference is not None for model in self.models):
+                raise ValueError("a yes/no trait's chains come without pairs")
+            self._numbered, self._sides[1::2] = np.repeat(first, 2, axis=0), -1.0
         self._source, self._pieces, self._group, self._sign = source, pieces, np.asarray(group, dtype=np.int64), np.asarray(sign, dtype=np.float64)
         self._covariates = np.ascontiguousarray(self.models[0].adjusted.values, dtype=np.float64)
         self._residuals, self.effect = np.empty((self.model_count, people)), np.zeros((self.model_count, members), dtype=np.float32)
@@ -456,7 +468,7 @@ class PieceChains:
     def held(self) -> dict[str, Any]:
         """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit, as it stands until the next read or, within one, until its next block. What the records say about a
         yes/no trait's ``Reference`` they say there again."""
-        found = {name: getattr(self, name) for name in _HELD if name in vars(self)}
+        found = {name: getattr(self, name) for name in _HELD if name in vars(self)} | {"sides": self._sides}
         if self._under_way is not None:
             found["midway"] = np.array(self._next), *self._under_way
         if self._about:
@@ -464,9 +476,12 @@ class PieceChains:
         return {"residuals": self.residuals(), "reads": np.array(self.reads), **found}
 
     def go_on(
-        self, residuals: np.ndarray, reads: int, about: Mapping[int, tuple[np.ndarray, ...]] | None = None, midway: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None, **held: np.ndarray,
+        self, residuals: np.ndarray, reads: int, about: Mapping[int, tuple[np.ndarray, ...]] | None = None, midway: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None,
+        sides: np.ndarray | None = None, **held: np.ndarray,
     ) -> None:
         """From what others ``held``. ``midway``: they were within a read. The next one, asked for as that one was, begins after the pieces that it had moved."""
+        if sides is not None and not np.array_equal(sides, self._sides):
+            raise ValueError("chains in pairs can't go on from single ones, nor the other way round: they would have other random numbers")
         self._midway = midway
         for trait, reference in (about or {}).items():
             self.write_about(trait, Reference(*reference))
@@ -518,7 +533,7 @@ class PieceChains:
             self._midway, self._under_way = (np.array(self._moved), *self._under_way), None
         if np.any(np.asarray(noise)[np.isin(self._names[:, 0], list(self._about))] != 1.0):
             raise ValueError("a yes/no trait's noise is in its weights")
-        self._streams = np.array([np.random.SeedSequence([self._seed, trait, chain, self.reads]).generate_state(1, np.uint64)[0] for trait, chain in self._names.tolist()], dtype=np.uint64)
+        self._streams = np.array([np.random.SeedSequence([self._seed, trait, chain, self.reads]).generate_state(1, np.uint64)[0] for trait, chain in self._numbered.tolist()], dtype=np.uint64)
         self._pieces, self._by_trait = self._layouts[self.reads % len(self._layouts) if pieces is None else 0]
         self._weigh_anew()
         self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0

@@ -8,6 +8,9 @@ after every read. A yes/no trait has the metric of its fit, where the noise is 1
 After every read a chain also draws the overall size of its effects (``_factor``), for with few cases the data can hardly tell it. All effects times c and all their variances times c^2 leave the
 prior's density of the effects as it was. What changes is the likelihood, a parabola in c, and the prior of the heritability that these variances expect (``prior_average.size_prior``).
 
+The chains of a measured trait are in pairs whose normal random numbers have opposite signs (``PieceChains``). With many small effects the average is then as good as that of twice as many free chains,
+with few effects or in a weak trait the gain is small, and with both there is none.
+
 A score's interval needs the effects together, linked ones above all, so the draws kept are whole states of the chains."""
 from __future__ import annotations
 
@@ -45,7 +48,7 @@ BURN_AGAIN, READS_AGAIN = 1, 4
 """The reads before anything is averaged and those after, for chains that go on from an earlier fit's (``Stood``)."""
 
 _HALVES = 2
-"""The chains add up in two halves: how far these lie apart is the average's error."""
+"""The chains add up in two halves, a pair in one of them: how far these lie apart is the average's error."""
 
 
 def summing_bytes(laws: int, members: int) -> int:
@@ -132,6 +135,7 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
         return _Beginning(
             chains=lambda: PieceChains(
                 main.gaussian.source, main.pieces, main.ties.group, main.sign, {0: fixed}, names=np.column_stack([0 * every, every]), sets=every * _HALVES // CHAINS, passes=PASSES, seed=seed,
+                paired=sites is None,
             ),
             noise=np.full(CHAINS, trait.noise), priors=[size_prior(expected_heritability(main.prior, hyperparameters.coefficients, own))] * CHAINS,
             expected=prior_second_moment(main.prior, hyperparameters)[None],
