@@ -26,7 +26,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
 from sv_pgs.lanes import LANES
 from sv_pgs.fit_journal import midway
-from sv_pgs.host_kernels import all_workers, launch, whole_team
+from sv_pgs.host_kernels import all_workers, in_turns, launch
 from sv_pgs.memory_broker import HOST, begin, current_broker
 from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _Tables, _seen, _tables, genotypes_at, make_ready, shares_of
 from sv_pgs.progress import timing
@@ -408,7 +408,7 @@ class _OneSet:
     ) -> None:
         """The loop that ``_drawn`` is there for, in the effects that are ``ready`` and in ``steps`` and ``found``."""
         (signs, laws, effect, keys), sides = ready, np.concatenate([fit._sides for fit in fits])
-        with whole_team():
+        with in_turns(len(effect)):
             launch(
                 draw, products, record, signs, lies.tables, common.among, lies.loads, common.lanes, lies.left, lies.linked, lies.ends, lies.partners, laws, common.owner, common.covered, common.sizes, squares,
                 common.noise, fits[0]._before, fits[0]._passes, keys, sides, effect, steps, found,
