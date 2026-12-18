@@ -4,7 +4,7 @@ from __future__ import annotations
 import numpy as np
 
 from sv_pgs.code_products import CodeBlockTile
-from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.covariates import covariate_whitener
 
 # Three blocks of 70, 45 and 90 columns, every fifth column of each also a second (signed) tie member; pieces of 100
 # members and Grams decoded 64 columns at a time, so pieces end in partial panels and Gram chunks end mid-piece.

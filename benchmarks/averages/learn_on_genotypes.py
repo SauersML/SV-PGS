@@ -37,8 +37,7 @@ from sv_pgs.annotation_design import LawColumns
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.dual_solve import DualGaussian
-from sv_pgs.trait_data import MomentStart, Trait, moment_starts, moments_on_log_odds
+from sv_pgs.trait_data import DualGaussian, MomentStart, Trait, moment_starts, moments_on_log_odds
 
 
 def beginning(text: str) -> tuple[int, int]:

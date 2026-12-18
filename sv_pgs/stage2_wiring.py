@@ -45,16 +45,15 @@ from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
 from sv_pgs.saved_fit import FittedPeople, ModelFit, prior_schema_digest
 from sv_pgs.saved_values import read, write
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import DualTileSource, StreamedDualSource, side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
 from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
-from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import (
-    OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, kept_bytes, learned_bytes, learned_within, modes_bytes, once_bytes, peak_bytes, places_within, require, require_learned,
+    OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, kept_bytes, learned_bytes, learned_within, modes_bytes, once_bytes, peak_bytes, placed, places_within, require, require_learned,
     search_bytes, set_bytes, table_size, unasked_bytes,
 )
 from sv_pgs.host_kernels import one_processor_free
@@ -77,7 +76,8 @@ from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
 )
-from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, reading_bytes
+from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, reading_bytes
+from sv_pgs.trait_data import DualGaussian
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -281,6 +281,12 @@ def _units(restart: Path, group: I64Array) -> Path:
     return restart / f"model{int(group[0])}"
 
 
+def _room(restart: Path) -> int:
+    """The bytes that the disk of ``restart`` has for the genotypes of a group, with those that a fit wrote there before it was stopped."""
+    written = (sum(file.stat().st_size for file in place.glob("*.npy")) for place in restart.glob("model*/genotypes"))
+    return free_bytes(restart) + max(written, default=0)
+
+
 def _genotypes(units: Path, store_key: str, candidates: I64Array, columns: I64Array) -> Unit:
     """The unit of a group's genotypes (``TrainingCodes``) among its ``units``."""
     return Unit(units / "genotypes", facts({"store": store_key, "candidates": candidates, "columns": columns, "version": UNIT_VERSIONS["genotypes"]}))
@@ -325,11 +331,11 @@ def _sets(training: BoolArray, covariate_columns: BoolArray) -> list[tuple[bytes
     return [(people.tobytes(), columns.tobytes()) for people, columns in zip(np.asarray(training, dtype=bool).T, np.asarray(covariate_columns, dtype=bool))]
 
 
-def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates: int, sets: Counter, genotypes: Held, budget: ComputeBudget) -> FitSize:
+def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates: int, sets: Counter, genotypes: Held, in_memory: bool, budget: ComputeBudget) -> FitSize:
     """What decides the memory of fits on ``candidates``, whose packed codes for so many ``people`` are the ``genotypes``; ``sets`` says how many models each has (``_sets``)."""
     table = store.variant_table
     return FitSize(
-        people=people, covariates=covariates, genotypes=genotypes.codes, places=genotypes.places, on_memory=True, table=table_size(table),
+        people=people, covariates=covariates, genotypes=genotypes.codes, places=genotypes.places, on_memory=in_memory, table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
         chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=budget.cpu_threads, sets=len(sets),
         traits=max(sets.values()), tables=not budget.device_ids,
@@ -355,7 +361,7 @@ def request_size(
         raise TooLittleMemory(f"reading {store.n_samples:,} people's genotypes takes {reading / GB:.1f} GB of memory at a time, and {budget.host_bytes / GB:.1f} GB are free")
     unit = None if store_key is None else _genotypes(_units(restart, widest), store_key, candidates, columns)
     genotypes = held_bytes(store, candidates, columns, unit, keep=keep)
-    return _fit_size(store, candidates, columns.shape[0], int(np.sum(covariate_columns, axis=1).max()), sets, genotypes, budget)
+    return _fit_size(store, candidates, columns.shape[0], int(np.sum(covariate_columns, axis=1).max()), sets, genotypes, True, budget)
 
 
 class Needed(NamedTuple):
@@ -372,18 +378,25 @@ class Needed(NamedTuple):
 def request_needs(
     store: DosageStore, store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, held: BoolArray, groups: Sequence[I64Array], asked: BoolArray,
     trait_types: Sequence[TraitType], log_reliability: F64Array, orders: int, budget: ComputeBudget, restart: Path, store_key: str | None = None, *, keep: bool = False,
-) -> list[Needed]:
-    """What the ``asked`` models take, the measured ones and then the yes/no ones; none for a type of which no record can be fitted. They are taken up again from ``restart``,
-    where only a fit that has begun may ``keep`` something."""
-    found = []
+) -> dict[TraitType, Needed]:
+    """What the ``asked`` models of each type take, the measured ones first; nothing for a type of which no record can be fitted. Where their genotypes lie is settled here for the packing too, anew each time
+    that a fit begins or goes on: in memory, or in a file in ``restart`` (``placed``). The fits are taken up again from there, where only one that has begun may ``keep`` something."""
+    found = {}
     for kind in (TraitType.QUANTITATIVE, TraitType.BINARY):
         left = [group for group in groups if trait_types[int(group[0])] == kind and np.any(asked[group])]
         size = request_size(store, store_columns, covariate_columns, training, held, left, log_reliability, _device(budget, kind), restart, store_key, keep=keep) if left else None
         if size is not None:
             learning = None
             if kind == TraitType.QUANTITATIVE:
-                learning = _learning(store)
-            found.append(Needed(size, int(sum(np.count_nonzero(asked[group]) for group in left)), orders, budget, learning))
+                # A trait that some of the group's people lack has tables of its own.
+                learning = _learning(store, own=int(any(not training[np.ix_(~held[:, group].any(axis=1), group)].all() for group in left)))
+
+            def needed(size: FitSize, learning: Learning | None = learning) -> int:
+                return least_bytes(size, orders, budget, learning) + (0 if learning is None else kept_bytes(size, learning))
+
+            if not on_memory(restart):  # else a file would take the same memory
+                size = placed(size, needed, budget.host_bytes, _room(restart))
+            found[kind] = Needed(size, int(sum(np.count_nonzero(asked[group]) for group in left)), orders, budget, learning)
     return found
 
 
@@ -409,11 +422,11 @@ def require_memory(size: FitSize, orders: int, budget: ComputeBudget, learning: 
         card_memory(size, budget.working_bytes)
 
 
-def require_room(size: FitSize, folder: Path) -> None:
-    """TooLittleMemory where the disk of ``folder`` hasn't room for the genotypes, which a fit writes there before anything else."""
-    free = free_bytes(folder)
-    if size.genotypes > free and not size.on_memory:
-        raise TooLittleMemory(f"the genotypes take {size.genotypes / GB:.1f} GB on the disk of {folder}, and {free / GB:.1f} GB are free there")
+def require_room(size: FitSize, restart: Path) -> None:
+    """TooLittleMemory where memory doesn't hold the genotypes beside a trait and the disk of ``restart``, where a fit writes them before anything else, hasn't room for them either."""
+    room = _room(restart)
+    if size.genotypes > room and not size.on_memory:
+        raise TooLittleMemory(f"memory has no room for the genotypes beside a trait. They take {size.genotypes / GB:.1f} GB on the disk of {restart}, and {room / GB:.1f} GB are free there")
 
 
 def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, learning: Learning | None = None) -> list[str]:
@@ -432,7 +445,7 @@ def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, lea
         )
         free, more = f"{free}, and at least {budget.working_bytes / GB:.1f} GB on each card", "On several cards nothing runs side by side."
     return [
-        f"{size.people:,} people, {size.records:,} records, {models} {'yes/no' if learning is None else 'measured'} trait{'' if models == 1 else 's'}; genotypes {size.genotypes / GB:.1f} GB in {'memory' if size.on_memory else "the run's folder"}",
+        f"{size.people:,} people, {size.records:,} records, {models} {'yes/no' if learning is None else 'measured'} trait{'' if models == 1 else 's'}; genotypes {size.genotypes / GB:.1f} GB in {'memory' if size.on_memory else "a file, for memory has no room for them beside a trait; that takes about a tenth longer"}",
         where,
         f"one trait after the other, however many: {needed}",
         f"free here: {free}. {more}",
@@ -615,6 +628,7 @@ def _fit_group(
     store_key: str | None = None,
     kept: Sequence[Unit] = (),
     now: BoolArray | None = None,
+    in_memory: bool = True,
     mode_orders: int | None = None,
     laws: Sequence[GivenLaw | None] | None = None,
     begun: Sequence[Ended | None] | None = None,
@@ -634,6 +648,7 @@ def _fit_group(
     these. One that says nothing about a model, since it doesn't vary among the model's own people or only as its covariates do, has no part in the model's
     fit and none in its scores. A model's start, lattice and prior come from the Stage 0 of its own people and covariates (``_OwnRecords``).
 
+    - ``in_memory``: whether the genotypes lie there or in a file among the ``units`` (``request_needs``).
     - ``now``: the models to fit, by default all; one left out that needs a genetic fit and has none in ``kept`` comes back as None.
     - ``mode_orders``: how many orders a yes/no model's mode search tries after the ridge start (``full_data_fit._mode_mixture``).
     - ``units``: the folder, by default one in ``work_dir``, of Stage 0 and the packed genotypes
@@ -699,13 +714,13 @@ def _fit_group(
     count = len(genetic)
     store_targets = targets[:, genetic]
     model_sites = [sites[model] for model in genetic]
-    codes = TrainingCodes(store, candidates, training_columns, _genotypes(units, store_key, candidates, training_columns) if again else None)
+    codes = TrainingCodes(store, candidates, training_columns, _genotypes(units, store_key, candidates, training_columns) if again or not in_memory else None, in_memory)
     # A Stage 0 for each different set of people and covariates, with the targets of all its models.
     kinds: dict[tuple[bytes, bytes], list[int]] = {}
     for column, own_set in enumerate(_sets(training[:, genetic], covariate_columns[genetic])):
         kinds.setdefault(own_set, []).append(column)
     kind_of = {column: (kind, columns.index(column)) for kind, columns in enumerate(kinds.values()) for column in columns}
-    size = _fit_size(store, candidates, training_columns.shape[0], max(widths), Counter({own_set: len(columns) for own_set, columns in kinds.items()}), codes.held, budget)
+    size = _fit_size(store, candidates, training_columns.shape[0], max(widths), Counter({own_set: len(columns) for own_set, columns in kinds.items()}), codes.held, in_memory, budget)
     broker = current_broker()
     if broker is not None and budget.device_kind == "cpu":
         broker.reserve(HOST, unasked_bytes(size), "the process, the store's table and the records' columns").release_with(codes)
@@ -1061,12 +1076,12 @@ def fit_models(
     there = np.array([Unit(restart / "models" / str(model), identity).record() is not None for model in range(training.shape[1])])
     orders = kept_orders(MODE_ORDERS if mode_orders is None else mode_orders)
     needed = request_needs(store, store_columns, covariate_columns, training, held, groups, now & ~there, trait_types, log_reliability, orders, budget, restart, store_key, keep=True)
-    for own in needed:
+    for own in needed.values():
         for line in forecast(*own):
             log(f"fit: {line}")
-    for own in needed:
+    for own in needed.values():
         require_memory(own.size, own.orders, own.budget, own.learning)
-        require_room(own.size, Path(work_dir))
+        require_room(own.size, restart)
     fits: list[ModelFit | None] = [None] * training.shape[1]
     fitted_groups: list[tuple[I64Array, I64Array]] = []
     for index, group in enumerate(groups):
@@ -1120,6 +1135,7 @@ def fit_models(
                         store_key,
                         kept,
                         now[group],
+                        trait_types[lead] not in needed or needed[trait_types[lead]].size.on_memory,
                         **({} if mode_orders is None else {"mode_orders": mode_orders}),
                         **({} if laws is None else {"laws": [laws[int(model)] for model in group]}),
                         **({} if begun is None else {"begun": [begun[int(model)] for model in group]}),

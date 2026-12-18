@@ -1,7 +1,7 @@
 # How accurate are scores within each population of a study with several and mixed populations?
 
 <!-- version -->
-*Made with 591f4350 (2026-12-17), the newest of 14 versions here.*
+*Made with 591f4350 (2026-12-17), the newest of 9 versions here.*
 <!-- /version -->
 
 **Answer.** Where a variant acts alike in everybody, a score learned from 30,000 people of five origins is nearly as good as it can be in each of them. If every variant acts, its r2 is 0.003 below the best

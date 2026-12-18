@@ -30,7 +30,7 @@ Some settings have to be right before these steps start. None of them makes a fi
 
 | A later change of | makes again, before the fit |
 | --- | --- |
-| `disease_likelihood`, `annotated_prior`, `fit_memory_gb`, `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` | nothing |
+| `disease_likelihood`, `annotated_prior`, `fit_memory_gb`, `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` and the same two for SVs | nothing |
 | `calibration_fraction`, `cross_fit` | `cohort`, `measurement`, `direct_sv` |
 | `fold_count`, `seed` | `samples`, `cohort`, `measurement`, `direct_sv` |
 | `diseases`, `traits` | `phenotypes`, `cohort`, `measurement`, `direct_sv` |

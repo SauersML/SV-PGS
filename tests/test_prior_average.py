@@ -13,7 +13,6 @@ from scipy.special import expit, ndtr
 
 from sv_pgs import full_data_fit
 from sv_pgs.binary_likelihood import BernoulliSites
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.effect_law import nodes_of, second_moment
 from sv_pgs.full_data_fit import (
     AveragedPriors, _Average, _average, _average_priors, _Component, _drawn_posterior, _FullDataMeanField, _Held, _mixed, _mode_mixture, _Peak, _Prior, fit_empirical_bayes,
@@ -26,8 +25,9 @@ from sv_pgs.scale_mixture import (
     AnnotationGroup, OwnPlaces, class_log_density, initial_hyperparameters, kind_log_density, log_normal_hyperparameters, over_more_records, prior_over, prior_records,
     prior_second_moment, scale_mixture_prior,
 )
+from sv_pgs.side_by_side import StreamedDualSource
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.trait_data import moment_starts
+from sv_pgs.trait_data import DualGaussian, moment_starts
 from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, training_statistics, trait_store
 

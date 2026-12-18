@@ -13,14 +13,13 @@ from sv_pgs import card_sampler, effect_law, law_learning, posterior_chains
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.card_sampler import CardSampler
 from sv_pgs.covariates import shared_covariates
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.law_learning import CHAINS, PASSES, STARTS, CardStarts, Starts
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.shared_codes import TrainingCodes
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import StreamedDualSource, side_by_side
 from sv_pgs.stage2_wiring import stage2_source
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.trait_data import Trait, moment_starts, moments_on_log_odds
+from sv_pgs.trait_data import DualGaussian, Trait, moment_starts, moments_on_log_odds
 from tests.budgets import cpu_budget, detected_cards
 from tests.stores import SAMPLES, TRAINING, WORKSPACE_BYTES, trait_store, training_statistics
 

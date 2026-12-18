@@ -1,4 +1,4 @@
-"""Arrays in a nameless file (``shared_codes.Filed``), and genotypes in them: the same codes as in memory, and what is read ahead is what a product needs."""
+"""Arrays in NumPy's files (``shared_codes.Filed``), and genotypes in them: the same codes as in memory, and what is read ahead is what a product needs."""
 from __future__ import annotations
 
 import contextlib
@@ -42,6 +42,8 @@ def test_genotypes_in_a_file_are_those_in_memory(tmp_path: Path, monkeypatch: py
         np.testing.assert_array_equal(mine, theirs)
     assert filed.held == memory.held and sum(filed.held) == filed.nbytes
     np.testing.assert_array_equal(filed.signed(np.arange(codes.shape[0])), codes)
+    for name in CODES:
+        np.testing.assert_array_equal(np.load(tmp_path / f"{name}.npy"), getattr(memory, name).array)
 
 
 @pytest.mark.parametrize("first, last", [(0, 1), (1, 2), (1, 3), (2, 4), (0, 4)])
@@ -59,7 +61,7 @@ def test_what_is_read_ahead_for_some_groups_are_all_of_their_codes_and_no_others
 def test_a_read_brings_every_byte_and_one_that_fails_is_an_error_at_the_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(shared_codes, "_AT_ONCE", 1_000)
     disk, read = Disk(tmp_path, 1), []
-    held = Filed(np.uint16, disk)
+    held = Filed(np.uint16, disk, "held")
     held.has(held.room(5_000))
     monkeypatch.setattr(held, "read", lambda start, count: read.append((start, count)))
     disk.ahead([(held, 100, 1_350)])
@@ -106,4 +108,4 @@ def test_a_full_disk_is_refused_where_the_array_grows(tmp_path: Path, monkeypatc
 
     monkeypatch.setattr(os, "pwrite", full)
     with pytest.raises(TooLittleMemory, match=r"is full: the genotypes need 0\.0 GB more there"):
-        Filed(np.int8, Disk(tmp_path, 1)).has(np.zeros(10, dtype=np.int8))
+        Filed(np.int8, Disk(tmp_path, 1), "full").has(np.zeros(10, dtype=np.int8))

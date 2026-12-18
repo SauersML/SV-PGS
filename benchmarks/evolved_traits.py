@@ -5,6 +5,8 @@
 A **trait** is one of ``evolve.TRAITS`` in one of three forms:
 
 - ``evolved``: each variant has the effect that the simulation gave it.
+- ``tiny10``, ``tiny30``, ``tiny60``, ``tiny30function``, ``tiny30flat``: the effects of ``evolved``, and beside them a tiny one in every record; together these carry that percentage of the genetic
+  variance (``TINY``). The heritability, the people and the random numbers are those of ``evolved``, which is the same trait with 0%.
 - ``shuffled``: the same effects dealt out again among the variants of the same type. Which effects there are stays, and that rare variants have
   the large ones goes.
 - ``drawn``: effects as our other simulations set them. 1% of the variants and 10% of the structural ones are causal, normal, with a variance per
@@ -38,6 +40,7 @@ from typing import TYPE_CHECKING, Any
 
 import numba
 import numpy as np
+from scipy.linalg import cho_factor, cho_solve
 from scipy.special import ndtr, ndtri
 from scipy.stats import norm
 
@@ -59,8 +62,12 @@ FEWEST_COPIES = 20
 """A record is given to the methods if both its alleles have so many copies in the people in training."""
 SVS = 4
 """The first of ``simulate.CLASSES`` that is structural."""
-FORMS = ("evolved", "shuffled", "drawn")
 DRAWN_CAUSAL, DRAWN_SV_CAUSAL, DRAWN_SV_RATIO, DRAWN_POWER = 0.01, 0.1, 10.0, -0.38
+TINY = {"tiny10": (0.1, "frequency"), "tiny30": (0.3, "frequency"), "tiny60": (0.6, "frequency"), "tiny30function": (0.3, "function"), "tiny30flat": (0.3, "flat")}
+"""The forms with a tiny effect in every record: the share of the genetic variance that these carry together, and what their size goes by. ``frequency``: normal, with a variance per allele of
+(2p(1 - p))^-0.38, as published for people (Schoech et al. 2019). ``function``: that, and ``EXON_FOLD`` times as much in exons. ``flat``: every record explains the same on average, however rare it is."""
+EXON_FOLD = 7.5
+"""How many times the average variant's heritability one in an exon has, about, by what is published for people."""
 WORKS = ("nothing", "exon", "other")
 """What a place of the region does: nothing, coding, or any other work. The annotations tell exons alone; the distance to a gene says no more, because the other elements lie anywhere."""
 KNOWN = {"best_exons": (1,), "best_elements": (1, 2)}
@@ -94,6 +101,8 @@ class People:
     covariates: np.ndarray
     unseen: dict[str, float]
     """The share of the genetic variance in Europeans that is in variants too rare to be records."""
+    tiny: dict[str, np.ndarray] = dataclasses.field(default_factory=dict)
+    """Of each form in ``TINY``: the variance per allele that each record's tiny effect was drawn with."""
 
 
 def elements_of(folder: Path) -> tuple[np.ndarray, np.ndarray]:
@@ -193,6 +202,26 @@ def region(folder: Path, seed: int, train: Mapping[str, int], heritability: floa
     if len(train) > 1:  # the groups differ in their mean genetic value, and everybody knows a person's group
         covariates = np.column_stack([covariates, *(group == GROUPS.index(name) for name in train if name != HOME)])
     return People(genotypes[record], records, effects, genetic, scale, group, training, covariates, unseen)
+
+
+def add_tiny(people: People, seed: int, name: str, heritability: float) -> None:
+    """Puts the trait ``name``, of a form in ``TINY``, beside the evolved one that it is made from. All forms of a trait have the same random numbers, and none of these is one that ``region`` draws. ``unseen``
+    leaves out how the tiny effects go together by chance with the variants that are too rare to be records."""
+    trait, _, form = name.partition("_")
+    (part, by), whole = TINY[form], f"{trait}_evolved"
+    if whole not in people.genetic:
+        return
+    records, home = people.records, people.group == GROUPS.index(HOME)
+    diversity, structural = 2 * records["frequency"] * (1 - records["frequency"]), records["kind"] >= SVS
+    variance = {"frequency": diversity**DRAWN_POWER, "function": diversity**DRAWN_POWER * np.where(records["in_exon"] > 0, EXON_FOLD, 1.0), "flat": 1 / diversity}[by]
+    effects = np.sqrt(variance) * np.random.default_rng([SEED, seed, 5, *trait.encode()]).standard_normal(variance.size)
+    parts = np.column_stack([effects[side].astype(np.float32) @ people.genotypes[side] for side in (structural, ~structural)]).astype(np.float64)
+    parts -= parts[home].mean(axis=0)
+    tiny, large = np.sqrt(part * heritability / parts[home].sum(axis=1).var()), np.sqrt(1 - part)
+    genetic = large * people.genetic[whole] + tiny * parts
+    both = np.sqrt(heritability / genetic[home].sum(axis=1).var())  # the two parts go together a little by chance
+    people.genetic[name], people.effects[name] = both * genetic, both * (large * people.effects[whole] + tiny * effects)
+    people.scale[name], people.unseen[name], people.tiny[name] = both * large * people.scale[whole], (both * large) ** 2 * people.unseen[whole], (both * tiny) ** 2 * variance
 
 
 def drawn(structural: np.ndarray, frequency: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -399,6 +428,19 @@ class Design:
         return mean / SWEEPS, square / SWEEPS
 
 
+def beside_tiny(design: Design, outcome: np.ndarray, noise: float, weights: np.ndarray, variances: np.ndarray, tiny: np.ndarray, seeds: Sequence[int]) -> list[np.ndarray]:
+    """Each effect's posterior mean, from a chain for each of the ``seeds``, where every record has a normal effect with its variance ``tiny`` beside the one that ``Design.posterior`` is about. The tiny ones are
+    summed out: they make what is left of a measured trait go together between people, by a covariance that is known. Given the others their mean is that of ridge regression, and it is added again."""
+    covariance = (design.dosages.T * tiny.astype(np.float32)) @ design.dosages
+    covariance[np.diag_indices_from(covariance)] += noise
+    apart = np.ascontiguousarray(cho_solve(cho_factor(covariance, overwrite_a=True), design.dosages.T).T)
+    gram = (apart @ design.dosages.T).astype(np.float64)
+    gram = (gram + gram.T) / 2
+    others, pull = dataclasses.replace(design, dosages=apart, gram=gram, near=linked(gram)), apart @ (outcome - outcome.mean()).astype(np.float32)
+    means = [others.posterior(outcome, 1.0, weights, variances, seed)[0] for seed in seeds]
+    return [mean + tiny * (pull - gram @ mean) for mean in means]
+
+
 @contextlib.contextmanager
 def true_relation(weights: np.ndarray, group: np.ndarray, variances: np.ndarray) -> Iterator[None]:
     """The package with this prior given and nothing learned (``prior_study.arms``' arm ``oracle``)."""
@@ -555,8 +597,9 @@ def by_type(people: People, name: str, per_record: Mapping[str, np.ndarray]) -> 
 
 
 def measured(people: People, seed: int, name: str, heritability: float) -> np.ndarray:
-    """Each person's trait value: the genetic value, the covariates' part and the rest."""
-    rest = np.sqrt(1 - heritability) * np.random.default_rng([SEED, seed, 3, *name.encode()]).standard_normal(people.group.size)
+    """Each person's trait value: the genetic value, the covariates' part and the rest, which a form in ``TINY`` has from the evolved trait."""
+    trait, _, form = name.partition("_")
+    rest = np.sqrt(1 - heritability) * np.random.default_rng([SEED, seed, 3, *(f"{trait}_evolved" if form in TINY else name).encode()]).standard_normal(people.group.size)
     return people.genetic[name].sum(axis=1) + 0.2 * people.covariates[:, 0] + 0.2 * (people.covariates[:, 1] - 0.5) + rest
 
 
@@ -568,6 +611,9 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
     if not cases and (refused := [method for method in job["methods"] if method.startswith("given")]):
         raise ValueError(f"a measured trait's fit can't be given the true relation ({', '.join(refused)}); its exact posterior is best")
     people = region(folder, seed, train, heritability)
+    for name in job["traits"]:
+        if name.partition("_")[2] in TINY:
+            add_tiny(people, seed, name, heritability)
     design = Design.of(people)
     about = {"region": folder.name, "seed": seed, "heritability": heritability, "train": train, "cases": cases, "fit_seed": job["fit_seed"], "records": people.genotypes.shape[0], "svs": int(np.sum(people.records["kind"] >= SVS))}
     held = np.arange(people.group.size) >= people.training
@@ -603,12 +649,19 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
                         weights = relation.knowing(people.records, KNOWN[method])
                     if method == "best_without_svs":
                         weights[people.records["kind"] >= SVS] = np.arange(weights.shape[1]) == 0
-                    chains = [design.posterior(outcome[: people.training], noise, weights, variances, seed * 10 + chain) for chain in range(CHAINS)]
-                    effects, square = (np.mean(part, axis=0) for part in zip(*chains))
-                    per_record = {"mean": effects, "square": square}
-                    # How well the law of the other regions says what this one's effects are, in nats: a law that knows more and says it worse was estimated from too few.
-                    line["law_density"] = density_of(people.effects[name], weights, variances)
-                    line["apart"] = float(abs(np.subtract(*[judged(people, name, chain[0], bool(cases))[HOME]["r2"] for chain in chains])))
+                    if name in people.tiny:
+                        if cases:
+                            raise ValueError("the exact posterior beside tiny effects is for measured traits")
+                        tiny = np.where(people.records["kind"] >= SVS, 0.0, people.tiny[name]) if method == "best_without_svs" else people.tiny[name]
+                        means = beside_tiny(design, outcome[: people.training], noise, weights, variances, tiny, [seed * 10 + chain for chain in range(CHAINS)])
+                        effects, per_record = np.mean(means, axis=0), {}
+                    else:
+                        means, squares = zip(*(design.posterior(outcome[: people.training], noise, weights, variances, seed * 10 + chain) for chain in range(CHAINS)))
+                        effects = np.mean(means, axis=0)
+                        per_record = {"mean": effects, "square": np.mean(squares, axis=0)}
+                        # How well the law of the other regions says what this one's effects are, in nats: a law that knows more and says it worse was estimated from too few.
+                        line["law_density"] = density_of(people.effects[name], weights, variances)
+                    line["apart"] = float(abs(np.subtract(*[judged(people, name, mean, bool(cases))[HOME]["r2"] for mean in means])))
                 elif method == "ridge":
                     fitted = fit_exact_gaussian(design.dosages, np.column_stack([np.ones(people.training), people.covariates[: people.training]]), outcome[: people.training, None], 20, SEED)
                     effects, per_record = fitted.effects[:, 0, 0].astype(np.float64), {}
@@ -646,6 +699,7 @@ over 2,900 megabases: .5 x 2 / 2,900 times ten or fifty."""
 PLANS: dict[str, dict[str, object]] = {
     "main": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": 0, "traits": EVERY, "methods": FULL},
     "forms": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": 0, "traits": [*(f"{trait}_shuffled" for trait in TRAITS), "drawn"], "methods": ["svpgs", "without_svs", "best", "best_without_svs", *OTHERS]},
+    "tiny": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": 0, "traits": [f"{trait}_{form}" for trait in ("few", "many") for form in ("evolved", *TINY)], "methods": ["svpgs", "without_annotations", "best"]},
     "weak": {"train": {HOME: 10_000}, "heritability": OF_100_000, "cases": 0, "traits": EVERY, "methods": FULL},
     "small": {"train": {HOME: 5_000}, "heritability": OF_500_000, "cases": 0, "traits": ["some_evolved"], "methods": FULL},
     "large": {"train": {HOME: 30_000}, "heritability": OF_500_000, "cases": 0, "traits": ["some_evolved"], "methods": FULL},

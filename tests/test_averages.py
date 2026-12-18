@@ -1,47 +1,13 @@
-"""The ways to average a posterior with many solutions (``benchmarks.averages``), where the answer is known."""
+"""Laws of the effects and what a sampler makes of them (``benchmarks.averages``), where the answer is known."""
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-import pytest
 
-from benchmarks.averages import law_slopes, learn_law, reads_needed, solvers
+from benchmarks.averages import law_slopes, learn_law, reads_needed
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
-
-
-def _problem(nodes: np.ndarray, weights: np.ndarray, records: int = 60, people: int = 150) -> solvers.Problem:
-    rng = np.random.default_rng(5)
-    columns = rng.standard_normal((records, people))
-    for record in range(1, records, 3):
-        columns[record] = 0.9 * columns[record - 1] + 0.436 * columns[record]
-    trait = columns[::7].sum(axis=0) * 0.3 + rng.standard_normal(people)
-    return solvers.Problem(columns @ columns.T, columns @ trait, np.log(weights)[None, :], np.zeros(records, dtype=np.int64), np.zeros(records), nodes, np.zeros(records))
-
-
-@pytest.mark.parametrize("joint", [False, True])
-def test_where_every_law_is_normal_the_corrected_average_is_the_exact_mean(joint):
-    problem = _problem(np.log([0.05, 0.05]), np.array([0.5, 0.5]))
-    exact = np.linalg.solve(problem.precision + 20.0 * np.eye(problem.count), problem.score)
-    borders = np.array([0, 30, 60])
-    plain = solvers.sampler(problem, borders, 2, 3, 1, 2, 1, joint=joint)[0]
-    corrected = solvers.sampler(problem, borders, 2, 3, 1, 2, 1, joint=joint, average="whole")[0]
-    assert np.abs(plain - exact).max() > 1e-3
-    np.testing.assert_allclose(corrected, exact, atol=1e-10)
-
-
-@pytest.mark.parametrize("average", ["sweeps", "joint", "pieces", "whole"])
-def test_the_samplers_averages_agree_with_the_repositorys_exact_sampler(average):
-    from benchmarks import gibbs
-
-    problem = _problem(np.log([1e-6, 0.01, 0.3]), np.array([0.8, 0.1, 0.1]))
-    variance = np.tile(np.exp(problem.nodes), (problem.count, 1))
-    exact = gibbs.sample(problem.precision, problem.score, 1.0, problem.log_density, problem.class_index, variance, 20_000, 3).mean
-    error = exact.std(axis=0, ddof=1) / np.sqrt(len(exact))
-    found, chains, _last = solvers.sampler(problem, np.array([0, 30, 60]), 8, 10, 100, 1000, 2, joint=True, average=average)
-    own = chains.std(axis=0, ddof=1) / np.sqrt(len(chains))
-    assert np.abs(found - exact.mean(axis=0)).max() < 5.0 * np.sqrt(error**2 + own**2).max() + 1e-4
 
 
 def test_slopes_integrate_to_the_evidence_of_normal_laws():

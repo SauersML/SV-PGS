@@ -3,8 +3,8 @@
 # shape.tsv comes from the regions alone. The fits' tables, fits.tsv, effects.tsv and bar.tsv, aren't in this folder yet; scores.tsv and versions.tsv are from older versions and have no step.
 data = "made up"
 cores = 16
-memory_gb = 64
-hours = 7      # 4 of them for the regions, each half an hour on one core
+memory_gb = 80 # twelve regions at once, up to 6.5 each
+hours = 10     # an estimate; 6 of them for the regions, each about 40 minutes on one core
 
 [[step]]  # 24 regions of each strength
 commit = "e4737871bb37"
