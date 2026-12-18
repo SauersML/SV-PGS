@@ -258,7 +258,7 @@ def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     After a twentieth and after half of the rounds the likelihood is written about the effects' means since it was last: the first read finds the strong ones, whose likelihood is only then as wide
     as their standard error says."""
     began, stretches = time.perf_counter(), len(products.stretches)
-    update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed, acting, known)
+    update = Update(name, products.level(), columns.shape[1], stretches, seed, acting, known)
     update.numbers = update.numbers if first_numbers is None else first_numbers
     effect, explained, way, promised = np.zeros(len(products.gram)), np.zeros(stretches), [], []
     middle, total, times = np.zeros((3, len(products.gram)))
@@ -466,7 +466,7 @@ def main() -> None:
                 middle = np.where(offset == STILL, STILL - 20.0, truth[1])
                 truth = truth[0], middle, 0.05, middle - 16.0
                 expected = float((truth[0] * np.exp(truth[1])).sum())
-                centre = Update("few", products.level(), columns.shape[1], 1, 1, 0, given.acting).centre
+                centre = Update("few", products.level(), columns.shape[1], 1, 0, given.acting).centre
                 for number, path in enumerate(given.walk):
                     words, stops = path.split(","), []
                     for word in words:

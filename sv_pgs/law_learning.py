@@ -332,8 +332,6 @@ class _Rounds:
     def _go_on(self) -> None:
         """As many rounds follow as there were. Laws and chains go on from where they are, and at the end only the new rounds count: a law is found from the later half of all (``effect_law.Update``)."""
         self._late, self._rounds, self._found = self._rounds, 2 * self._rounds, []
-        for update in self._updates:
-            update.go_on(self._rounds)
         if self._explained is not None:
             self._explained.restart()
         self._starts.means()
@@ -386,12 +384,12 @@ def learned(
     kept, and until the trait has settled by it, as many ``rounds`` follow again as there were, ``again`` times at most. In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
     if again and explained is None:
         raise ValueError("whether a trait has settled is asked of what its chains explain")
-    updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
+    updates = [effect_law.Update(name, level, columns, len(starts.stretches), seed) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, names, updates, explained, rounds, share, again)
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
     found = on_the_way.found()
     seconds = round(on_the_way.seconds, 1)
-    return [{**own, "way": way, "seconds": seconds, "rounds": update.turn} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
+    return [{**own, "way": way, "seconds": seconds, "rounds": len(update.taken)} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
 
 
 def _begun(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, seed: int) -> Starts | CardStarts:

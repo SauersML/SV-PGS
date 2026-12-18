@@ -227,7 +227,7 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     """The effects' means per code over the last two thirds of the rounds, ``STATES`` of their draws, and the laws there: ``draws`` [rounds, numbers] and ``matters`` [columns]. With the numbers of ``one``
     law that one is held. ``before``: in place of the learner's prior with its middle at the share ``acting``."""
     count, measured = len(products.gram), type(products) is Products
-    update = Update(name, products.level(), columns.shape[1], len(products.stretches), 1, seed, acting)
+    update = Update(name, products.level(), columns.shape[1], len(products.stretches), seed, acting)
     varies = np.flatnonzero(np.diag(products.gram) > 0.0)
     law = LawChain(update.numbers if one is None else one, Prior(update.centre) if before is None else before, np.ascontiguousarray(columns[varies]), np.ascontiguousarray(base[varies]), np.random.default_rng(seed))
     effect, explained, borders, burn = np.zeros(count), np.zeros(len(products.stretches)), [rows[0] for rows in products.stretches], rounds // 3
@@ -317,7 +317,7 @@ def main() -> None:
                 there, whole = np.diag(gram) > 0.0, products.noise(np.zeros(1))
                 # A yes/no trait's effects are counted on 0 and 1: those on the log odds times the mean weight, which is its noise.
                 unexplained = whole if trait.cases is None else LOGISTIC_VARIANCE * whole**2
-                before = Prior(Update("few", products.level(), columns.shape[1], len(products.stretches), 1, 11, given.acting).centre, others=(limit(columns[there], base[there], unexplained),))
+                before = Prior(Update("few", products.level(), columns.shape[1], len(products.stretches), 11, given.acting).centre, others=(limit(columns[there], base[there], unexplained),))
             found = joint(products, columns, base, given.rounds, given.chains, pool, given.acting, before=before, one=np.load(given.one / f"{name}.few.npz")["numbers"] if given.one else None)
             each_one = np.stack([score_beyond(trait.covariates, one) for one in found["means"].astype(np.float32) @ held])
             drawn = np.stack([score_beyond(trait.covariates, one) for one in found["states"] @ held])

@@ -195,11 +195,11 @@ def test_a_prior_known_from_other_traits_keeps_its_middle_and_spread(tmp_path):
                                            '"frequency": {"odds": [0.0, 0.1], "variance": [0.0, 0.15]}, "in_exon": {"odds": [1.5, 0.5], "variance": [0.0, 0.1]}}}')
     known, no = learn_law.known_of(tmp_path / "known.json", "one", names), np.nan
     np.testing.assert_array_equal(known, [[-6.0, no, 0.5, no, 0.0, 2.0, 1.5, 0.0, 0.1, 0.0], [0.8, no, 0.2, no, 0.1, 0.3, 0.5, 0.15, 0.2, 0.1]])
-    update = effect_law.Update("few", 2e-6, 3, 4, 8, 1, known=known)
+    update = effect_law.Update("few", 2e-6, 3, 4, 1, known=known)
     # The acting records still have all of the expected variance, and a trait without a word about it has the prior of a trait on its own.
     np.testing.assert_allclose(np.exp(update.centre[1] + 0.5 * np.exp(2.0 * 0.5)) / (1.0 + np.exp(6.0)), 2e-6)
-    alone = effect_law.Update("few", 2e-6, 3, 4, 8, 1, known=learn_law.known_of(tmp_path / "known.json", "other", names))
-    np.testing.assert_array_equal(alone.centre, effect_law.Update("few", 2e-6, 3, 4, 8, 1).centre)
+    alone = effect_law.Update("few", 2e-6, 3, 4, 1, known=learn_law.known_of(tmp_path / "known.json", "other", names))
+    np.testing.assert_array_equal(alone.centre, effect_law.Update("few", 2e-6, 3, 4, 1).centre)
     # With every column known the posterior is one normal distribution.
     root = rng.normal(size=(10, 10))
     matrix, linear, centre = root @ root.T, rng.normal(0.0, 5.0, 10), update.centre
@@ -215,7 +215,7 @@ def test_an_answer_says_how_wide_the_prior_alone_leaves_each_factor():
     size, no, rng = 10, np.nan, np.random.default_rng(3)
     known = np.full((2, size), no)
     known[:, [0, 6, 9]] = [[-20.0, 1.5, 0.3], [0.1, 0.8, 0.6]]
-    update = effect_law.Update("few", 2e-6, 3, 4, 4, 1, known=known)
+    update = effect_law.Update("few", 2e-6, 3, 4, 1, known=known)
     for _round in range(4):
         update.take(range(4), [np.zeros((2, update.pieces, size))] * 4)
     middle, low, high = update.found()["prior"]
@@ -246,7 +246,7 @@ def far_from_a_strong_trait_s_law(update: effect_law.Update, stretches: int, rou
 def test_rounds_of_an_eighth_come_to_a_strong_trait_s_law():
     # An eighth of the pieces alone leaves some of 28 numbers without information, and a step that believes it runs off,
     # as that of 8e8ae72e did on measured traits of 100,000 people.
-    found, less = far_from_a_strong_trait_s_law(effect_law.Update("few", 4e-7, 12, 96, 130, 1), 96, 130)
+    found, less = far_from_a_strong_trait_s_law(effect_law.Update("few", 4e-7, 12, 96, 1), 96, 130)
     assert found["away"] < 1.0 and less < found["numbers"].size
 
 
@@ -325,7 +325,7 @@ def laws_with_and_without_silent_columns(acting: float) -> tuple[dict, np.ndarra
     products = products_of((rng.random(count) < np.where(useful[rows], acting, 0.07 * acting)) * rng.normal(0.0, 0.02, count), 100_000, rng)
     with ThreadPoolExecutor(4) as pool:
         found = learn_law.learn(products, columns, base, "few", 40, 40, pool, 3)
-    centre = effect_law.Update("few", products.level(), len(law.names), len(products.stretches), 40, 3).centre
+    centre = effect_law.Update("few", products.level(), len(law.names), len(products.stretches), 3).centre
     two, laws = columns[[np.argmax(useful[rows]), np.argmin(useful[rows])]], []
     for kept in (np.arange(6), np.array([3])):
         numbers, none = np.concatenate([np.arange(4), 4 + kept, 10 + kept]), np.zeros((2, kept.size))

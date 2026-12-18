@@ -406,7 +406,7 @@ PENDING: dict[tuple[str, str], tuple[frozenset[object], str]] = {
     ('effect_law.py', 'posterior'): (frozenset({4, 10}), "a tenth of the sweeps over the widths goes before those that count, chosen by hand: end both by the sampler's own error (the four numbers of TRAIT stand before the columns')"),
     ('effect_law.py', 'start'): (frozenset({0.003, 0.05, 0.2, 0.95, 4.2}), "where the learning begins, three laws chosen by hand to lie on different sides of the answer: begin at one that the products' own fourth powers give"),
     ('effect_law.py', 'Update.__init__'): (frozenset({0.05}), "the middle of the prior for the small variance, a twentieth of the expected one, chosen by hand: learn it from the traits of a cohort"),
-    ('effect_law.py', 'Update.take'): (frozenset({0.3, 0.7, 60}), "how the information is averaged over rounds and how many sweeps over the widths a step takes, chosen by hand: weigh the rounds by their own errors, and end the sweeps by theirs"),
+    ('effect_law.py', 'Update.take'): (frozenset({60}), "how many sweeps over the widths a step takes, chosen by hand: end them by their own error"),
     ('effect_law.py', 'Update.found'): (frozenset({2000}), "the sweeps over the widths for the posterior at the end, chosen by hand: end them by their own error"),
 }
 

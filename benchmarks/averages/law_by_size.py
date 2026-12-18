@@ -104,7 +104,7 @@ def swept(products: list[Products], deviations: list[np.ndarray], laws: Laws, ef
     return slopes, means
 
 
-def learners_of(products: list[Products], columns: int, rounds: int, seed: int, pool: ThreadPoolExecutor) -> tuple[list[Learner], list[int]]:
+def learners_of(products: list[Products], columns: int, seed: int, pool: ThreadPoolExecutor) -> tuple[list[Learner], list[int]]:
     """The learners of all ``SIZES``, and the draw of every chain. A size with more draws together than there are is left out, and so are the draws that don't fill a group."""
     chain_draws, wanted = [], []
     for parts, together in SIZES:
@@ -116,7 +116,7 @@ def learners_of(products: list[Products], columns: int, rounds: int, seed: int, 
             wanted += [(parts, together, draws, cut, chains) for cut in cuts]
     places = sorted({(draw, cut) for _parts, _together, draws, cut, _chains in wanted for draw in draws}, key=str)
     levels = dict(zip(places, pool.map(lambda place: replace(products[place[0]], stretches=products[0].stretches[place[1].start : place[1].stop], pairs=[]).level(), places)))
-    return [Learner(*own[:5], Update("few", float(np.mean([levels[draw, own[3]] for draw in own[2]])), columns, len(own[4]) * len(own[3]), rounds, seed)) for own in wanted], chain_draws
+    return [Learner(*own[:5], Update("few", float(np.mean([levels[draw, own[3]] for draw in own[2]])), columns, len(own[4]) * len(own[3]), seed)) for own in wanted], chain_draws
 
 
 def moved(update: Update, slopes: list[np.ndarray]) -> Update:
@@ -199,7 +199,7 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
     else:
         of_draw = [YesNo.read(given.cohort, trait, gram, 1, pool) for trait in traits]
     first, deviation_of = of_draw[0], [own.per_deviation() for own in of_draw]
-    learners, draw_of = learners_of(of_draw, columns.shape[1], given.rounds, given.seed, pool)
+    learners, draw_of = learners_of(of_draw, columns.shape[1], given.seed, pool)
     print("KIND", kind, len(drawn), "draws", len(learners), "laws", len(draw_of), "chains", f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
     if given.one_law:
@@ -218,7 +218,7 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
     for draw, name in enumerate(drawn):
         truth = true_law(given.cohort / "laws" / f"{name}.true.npz", traits[draw], of_draw[draw])
         laws.put([own + draw, count + own + draw], everywhere, truth, whole)
-        middle = Update("few", of_draw[draw].level(), columns.shape[1], len(first.stretches), given.rounds, given.seed).centre
+        middle = Update("few", of_draw[draw].level(), columns.shape[1], len(first.stretches), given.seed).centre
         laws.put([own + len(drawn) + draw, count + own + len(drawn) + draw], everywhere, each(middle, columns, base), whole)
     effects, explained, total = np.zeros((2 * count, len(gram))), np.zeros((2 * count, len(first.stretches))), np.zeros((2 * count, len(gram)))
     each_law = given.last // given.laws
