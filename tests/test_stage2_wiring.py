@@ -176,7 +176,6 @@ def test_a_fit_gives_blas_one_thread_and_the_caller_s_setting_back(tmp_path: Pat
         assert set(blas_threads()) == {3}
 
 
-@pytest.mark.xfail(strict=True, reason="the empirical Bayes plans twice from one state and returns this small problem uncertified")
 def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
     generator = np.random.default_rng(9)
     dosage = generator.binomial(2, generator.uniform(0.05, 0.5, 50), size=(160, 50))
@@ -282,6 +281,7 @@ def test_a_record_that_varies_only_as_a_covariate_does_has_no_effect(tmp_path: P
         ("monomorphic_store", "no store record carries signal"),
         ("monomorphic_on_training", "no candidate record varies on these training rows"),
         ("covariates_explain_the_target", "explain every training target to working precision"),
+        ("one_value", "all 40 people it learns from have the same value, 3.5"),
     ],
 )
 def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_path: Path, case: str, reason: str) -> None:
@@ -291,7 +291,7 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
     generator = np.random.default_rng(6)
     samples, records = 40, 12
     training = np.ones(samples, dtype=bool)
-    targets = generator.normal(size=samples)
+    targets, covariate = generator.normal(size=samples), None
     if case == "monomorphic_store":
         milli = np.zeros((records, samples), dtype=np.int64)
     elif case == "monomorphic_on_training":
@@ -301,13 +301,16 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
     else:
         milli = (generator.binomial(2, 0.3, size=(records, samples)) * 1000).astype(np.int64)
         targets = np.full(samples, 3.5)
+        if case == "covariates_explain_the_target":
+            covariate = generator.normal(size=samples)
+            targets += 2.0 * covariate
     write_store(tmp_path / "store", [{"chr22": milli}])
     store = DosageStore.open(tmp_path / "store")
-    fitted = _fit(store, None, targets[:, None], training[:, None], tmp_path / "work", 1)
+    fitted = _fit(store, covariate, targets[:, None], training[:, None], tmp_path / "work", 1)
     (scoring,) = fitted.scoring
-    expected = float(np.mean(targets[training]))
+    expected = [float(np.mean(targets[training]))] if covariate is None else [3.5, 2.0]
     assert scoring.store_rows.shape == (0,) and scoring.coefficients.shape == (0,)
-    np.testing.assert_allclose(scoring.alpha, [expected], rtol=0.0, atol=1e-12)
+    np.testing.assert_allclose(scoring.alpha, expected, rtol=0.0, atol=1e-12)
     (refusal,) = fitted.certificate.refusals
     assert refusal.startswith("model 0: ") and reason in refusal
     assert fitted.certificate.outer_criterion_met.tolist() == [True]
