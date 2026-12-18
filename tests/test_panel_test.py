@@ -82,7 +82,7 @@ def _panel_run(tmp_path, monkeypatch, weights, primary_fold=1, asthma_cases=None
         config=SimpleNamespace(fold_count=3, calibration_fraction=0.1, panel=panel, seed=7, left_out_people=None, test_fold=lambda: panel.primary_fold, baselines=lambda: tmp_path / "run" / "baselines"),
     )
     summary = report.report_step(run, tmp_path)
-    rows = read_table(tmp_path / "panel.tsv")
+    rows = read_table(tmp_path / "panel.tsv") if (tmp_path / "panel.tsv").exists() else []
     return summary, rows, cohort, scores
 
 
@@ -108,6 +108,15 @@ def test_the_report_writes_the_panel_on_the_primary_fold_and_it_is_exportable(tm
     assert summary["panel"]["panel_z"] == pytest.approx(w @ z / np.sqrt(w @ w), rel=0.1)
     adjusted = comparison.hommel_adjusted(stats.norm.sf(z))
     np.testing.assert_allclose([float(by_trait[name]["p_hommel"]) for name in cohort.trait_names], adjusted, rtol=1e-3)
+
+
+def test_the_panel_is_tested_only_in_a_run_that_has_all_of_it(tmp_path, monkeypatch):
+    (tmp_path / "whole").mkdir()
+    summary, rows, _cohort, _scores = _panel_run(tmp_path / "whole", monkeypatch, {"asthma": 0.5, "gout": 0.5})
+    assert [row["trait"] for row in rows] == ["asthma", "gout", "panel"] and summary["panel"]["traits_in_panel"] == ["asthma", "gout"]
+    (tmp_path / "part").mkdir()
+    summary, rows, _cohort, _scores = _panel_run(tmp_path / "part", monkeypatch, {"asthma": 0.5, "hypertension": 0.5})
+    assert rows == [] and "panel.tsv" not in summary["files"] and "lacks a disease or trait of the panel" in summary["panel"]
 
 
 @pytest.mark.parametrize("asthma_cases,shown", [

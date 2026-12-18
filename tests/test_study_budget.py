@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from all_of_us.query_cost import QUERY_CAP_USD
 from launcher.workspace import budget_guard as guard, cloud, submit
 from tests.fake_gcloud import install, put, stored
 
@@ -154,6 +155,46 @@ def test_the_ledger_starts_no_job_of_a_round_past_the_round_s_own_cap(tmp_path):
     assert _submit(environment, RUN_ID="other", SPEND_ROUND="r8").returncode == 0
     _end(tmp_path, "svpgs-one-pilot", "SUCCEEDED", (0, 2, 0))
     assert _submit(environment, RUN_ID="two").returncode == 0
+
+
+def test_a_small_run_with_a_cap_of_its_own_needs_no_room_in_the_study_s_and_stops_at_its_own(tmp_path):
+    """The study's cap leaves nothing: only jobs with OWN_CAP start, each run's in its own ledger, and never past what a person typed."""
+    environment = _fake_cloud(tmp_path, cap_usd=100)
+    own = f"gs://workspace/svpgs/study/{guard.LEDGER}"
+    _refused(environment, "more than is left")
+    _refused(environment, "cap --run study opens one", OWN_CAP="1")
+    assert _guard(environment, "cap", "--run", "study").returncode != 0 and not stored(tmp_path, own).exists()
+    over = _guard(environment, "cap", "--run", "study", answers=["51"])
+    assert over.returncode != 0 and "at most $50" in over.stderr and not stored(tmp_path, own).exists()
+    opened = _guard(environment, "cap", "--run", "study", answers=[f"{10 * HOURLY:.2f}"])
+    assert opened.returncode == 0 and "left of study's own" in opened.stdout and "storage and queries come on top" in opened.stdout, opened.stderr
+    assert _submit(environment, OWN_CAP="1").returncode == 0
+    ledger = json.loads(stored(tmp_path, own).read_text())
+    assert ledger["jobs"]["svpgs-study-pilot"]["most_usd"] == pytest.approx(9 * HOURLY) and _ledger(tmp_path)["jobs"] == {}
+    # It has ended after two hours: 8 of the 10 hours' money are left, less than the 9 that a second job could take.
+    _end(tmp_path, "svpgs-study-pilot", "SUCCEEDED", (0, 2, 0))
+    _refused(environment, "more than is left", OWN_CAP="1", BUDGET_SLOT="second")
+    assert _submit(environment, OWN_CAP="1", BUDGET_SLOT="second", MAX_RUN_HOURS="7").returncode == 0
+    # Another run's jobs aren't this ledger's, and this run's own cap isn't another's.
+    _refused(environment, "cap --run other opens one", OWN_CAP="1", RUN_ID="other")
+    _refused(environment, "more than is left", RUN_ID="other")
+    # The study's ledger counts the small run's jobs as any other.
+    assert _guard(environment, "cap", answers=["3000"]).returncode == 0
+    assert {name: "cost_usd" in entry for name, entry in _ledger(tmp_path)["jobs"].items()} == {"svpgs-study-pilot": True, "svpgs-study-second": False}
+    assert _submit(environment, RUN_ID="other").returncode == 0 and "svpgs-other-pilot" not in json.loads(stored(tmp_path, own).read_text())["jobs"]
+    # A copy of the study's ledger in the run's place is not the run's.
+    put(tmp_path, own, stored(tmp_path, LEDGER).read_text())
+    _refused(environment, "it is the ledger of the study", OWN_CAP="1", BUDGET_SLOT="third")
+
+
+def test_a_job_that_asks_the_database_says_the_most_its_queries_cost(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "direct_sv", "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    said = _submit(environment, job="store")
+    assert said.returncode == 0 and "at most $10 (QUERY_CAP_USD)" in said.stdout, said.stderr
+    assert float(submit.JOB["QUERY_CAP_USD"][1]) == QUERY_CAP_USD
+    other = _submit(environment, job="store", RUN_ID="other", QUERY_CAP_USD="2.5")
+    assert "at most $2.5 (QUERY_CAP_USD)" in other.stdout, other.stderr
+    assert "\nQUERY_CAP_USD=2.5\n" in stored(tmp_path, "gs://workspace/svpgs/other/launcher/pilot/run_step.sh").read_text()
 
 
 def test_a_launcher_that_died_halfway_leaves_its_reservation_until_a_person_types_the_cost(tmp_path):

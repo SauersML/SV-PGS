@@ -545,6 +545,26 @@ def test_an_own_trait_that_the_config_names_wrongly_is_refused_before_any_step(w
         WorkspaceConfig.from_mapping({**synthetic.raw, "traits": [entry], "panel": None})
 
 
+def test_queries_that_cost_more_than_they_may_are_not_run(workspace, tmp_path, monkeypatch) -> None:
+    synthetic, client = workspace
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "run_directory": str(tmp_path / "run"), "diseases": ["atrial_fibrillation", OWN], "traits": [], "panel": None})
+    run = SimpleNamespace(config=config, bindings=SimpleNamespace(bigquery_client=lambda: client), mirror=None)
+    monkeypatch.setattr(client, "asked", [])
+    monkeypatch.setattr(client, "bytes_read", 1 << 40)
+    (tmp_path / "over").mkdir()
+    # The codes of the disease that the config defines, and one query for each: three TiB.
+    with pytest.raises(ValueError, match=r"can cost \$18.75, more than the \$10.00 they may, so none was run.*QUERY_CAP_USD to 19 "):
+        phenotypes_step(run, tmp_path / "over")
+    assert len(client.asked) == 3 and all(job.dry_run and job.maximum_bytes_billed is None for _sql, job in client.asked)
+    assert not list((tmp_path / "over").iterdir())
+    monkeypatch.setenv("QUERY_CAP_USD", "18.75")
+    monkeypatch.setattr(client, "asked", [])
+    (tmp_path / "made").mkdir()
+    phenotypes_step(run, tmp_path / "made")
+    # Each query carries what the finished ones have left.
+    assert [(bool(job.dry_run), job.maximum_bytes_billed) for _sql, job in client.asked] == [(True, None)] * 3 + [(False, left << 40) for left in (3, 2, 1)]
+
+
 @pytest.mark.parametrize("new_disk", [False, True])
 def test_a_start_after_one_trait_failed_makes_no_finished_table_again(workspace, tmp_path, monkeypatch, new_disk: bool) -> None:
     """The failed trait leaves the config, which gives the step another key. The tables that were finished come from the disk or, on a
