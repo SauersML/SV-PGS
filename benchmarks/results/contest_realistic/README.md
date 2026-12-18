@@ -62,6 +62,8 @@ traits have both numbers as published, on a whole chromosome, so that every tool
     Otherwise it stays a row of its own for the measured kinds and the bar doesn't use it, also if that release comes later.
   - **The version that samples but learns its law as before** fits at most three of these traits, and only if the whole one is more than 0.01 in `r2` behind the best other tool on one of the two kinds, counted on the
     seeds it finished. It shows which half is at fault and is no part of the bar.
+- **Open traits for development:** seeds 2000036 to 2000039 of `real_most_polygenic` and `real_measured`, on the same people and records. Whoever works on SV-PGS may fit and read them as often as they like, for instance to see
+  whether a learned law settles at this size. They are in no table here and count for nothing.
 - **More few cases:** the version the bar is judged on, and the sampling method where it fits yes/no traits, get 36 seeds of `real_few_cases_binary_1`, 2000000 to 2000035, beside LDpred2, the elastic net
   and MegaPRS, in a table of its own; the bar keeps the twelve seeds planned first. Between seeds the difference of two tools' `r2` has a standard deviation of about 0.035 (SV-PGS `ddc6839d` less
   LDpred2 on five seeds: 0.034; LDpred2 less MegaPRS on twelve: 0.036). With 36 seeds a true difference of 0.02 shows with a chance of 90%, with 25 to 28 of 80%, and with 13 to 15 the 95% interval

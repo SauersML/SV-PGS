@@ -128,7 +128,7 @@ def test_a_damaged_unit_is_not_there_and_is_made_again(tmp_path: Path, damage: s
 def test_a_unit_of_other_facts_is_not_the_one_asked_for_and_says_which_changed(tmp_path: Path) -> None:
     parts = {"store": "contents", "targets": np.arange(4.0), "samples": 4, "version": 1}
     unit = Unit(tmp_path / "stage0", facts(parts))
-    assert unit.changed() == "no whole one is there"
+    assert unit.changed() == "no finished one is there yet"
     _make(unit, "values")
     for change in ({"targets": np.arange(4.0) + 1.0}, {"targets": np.arange(4)}, {"targets": np.arange(4.0)[:, None]}, {"samples": "4"}):
         other = Unit(unit.place, facts({**parts, **change}))

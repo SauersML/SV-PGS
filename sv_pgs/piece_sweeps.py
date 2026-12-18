@@ -158,11 +158,19 @@ class _Tables:
     or all alike.
 
     The products are made when a table is first asked for. Everybody's stay: their memory is one mandatory lease, taken whole before the first. Those by ``shares`` stay as far as the ledger has room and
-    nobody needs it for more, and else are made again at every read: they are the same to the bit."""
+    nobody needs it for more, and else are made again at every read: they are the same to the bit.
 
-    def __init__(self, pieces: Pieces, shares: np.ndarray | None = None) -> None:
-        self._shares, self._widths, self._lease = shares, np.diff(pieces.bounds), None
-        self.made, self._records, self._crosses = dict[int, _Genotypes](), dict[int, np.ndarray](), dict[int, Crosses]()
+    ``everybody``: the tables of all people alike, for ``shares`` that are all or nothing. Then only the products among the fewer are made, those with a share or those without, whose products come off
+    everybody's. All of it is whole numbers, so both ways give the same."""
+
+    def __init__(self, pieces: Pieces, shares: np.ndarray | None = None, everybody: _Tables | None = None) -> None:
+        self._shares, self._everybody, self._widths, self._lease = shares, everybody, np.diff(pieces.bounds), None
+        self._off = shares is not None and everybody is not None and 2 * np.count_nonzero(shares) > shares.size
+        if self._off:
+            self._shares = WHOLE - shares
+        self.made: dict[int, _Genotypes] = {} if everybody is None else everybody.made
+        self._records: dict[int, np.ndarray] = {} if everybody is None else everybody._records
+        self._crosses = dict[int, Crosses]()
 
     def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
         """``piece``, whose members have the ``rows`` of ``codes``."""
@@ -195,7 +203,10 @@ class _Tables:
         if self._shares is None and self._lease is None and broker is not None:
             self._lease = broker.reserve(HOST, sum(cross_bytes(int(width), part.samples) for width in self._widths), "the products within pieces of records")
             self._lease.release_with(self)
-        found = self._crosses[piece] = crosses(part, self._shares)
+        found = crosses(part, self._shares)
+        if self._off:
+            found = without(self._everybody.crosses(piece), found)
+        self._crosses[piece] = found
         if self._shares is not None and broker is not None and not self._stays(broker, cross_bytes(found.sums.size, part.samples)):
             self._crosses.pop(piece, None)
         return found
@@ -211,23 +222,6 @@ class _Tables:
         if self._lease is not None:
             self._lease.release_with(self)
         return self._lease is not None
-
-
-class _TablesOfSome:
-    """The tables among the people who have a share, all alike, beside those of everybody (``whole``). At every read only the products among the fewer are made, those with a share or those without. The
-    latter's come off everybody's in whole numbers, so both ways give the same table to the bit, and nothing stays."""
-
-    def __init__(self, whole: _Tables, shares: np.ndarray) -> None:
-        self._whole, self._off = whole, 2 * np.count_nonzero(shares) > shares.size
-        self._fewer = WHOLE - shares if self._off else shares
-
-    def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
-        return self._whole.of(piece, codes, rows)
-
-    def table(self, piece: int) -> np.ndarray:
-        genotypes = self._whole.made[piece]
-        fewer = crosses(genotypes.codes, self._fewer)
-        return _among_members(correlations(without(self._whole.crosses(piece), fewer) if self._off else fewer), genotypes.record)
 
 
 def _among_members(table: np.ndarray, record: np.ndarray) -> np.ndarray:

@@ -230,6 +230,7 @@ class Starts:
         began, main = time.perf_counter(), self.trait.main
         pieces = None if stretches is None else [self._pieces[at] for at in stretches]
         residuals = main.gaussian.source.together(one_read, (self.moving, np.repeat(self.noise, self._each), pieces, partial(self._gather, pieces is not None, keep)))
+        main.gaussian.count.note(self.count * self._each, "learning")
         if self.trait.labels is None:
             self.noise = np.square(residuals).sum(axis=1).reshape(self.count, self._each).mean(axis=1) / main.residual_dimension[0]
         self.seconds += time.perf_counter() - began
