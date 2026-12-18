@@ -112,6 +112,11 @@ class Gcloud:
     def sizes(self, path: str) -> dict:
         return {name: size for name, (size, _written) in self.listing(path).items()}
 
+    def names(self, folder: str, payer: str = "") -> set:
+        """The URL of every object directly under ``folder``, a gs:// URL of any bucket, for ``payer`` where the bucket has its readers pay."""
+        paid = [f"--billing-project={payer}"] if payer else []
+        return {line.strip() for line in (self._read(["storage", "ls", *paid, folder.rstrip("/") + "/"]) or "").splitlines()}
+
     def children(self, path: str) -> set:
         """The names directly under the directory ``path`` (one listing, not recursive)."""
         root = self.url(path.rstrip("/") + "/") if path else self.url("")
