@@ -188,6 +188,31 @@ def test_a_small_run_with_a_cap_of_its_own_needs_no_room_in_the_study_s_and_stop
     _refused(environment, "it is the ledger of the study", OWN_CAP="1", BUDGET_SLOT="third")
 
 
+def test_no_job_starts_that_would_make_a_measured_trait_from_raw_measurements(tmp_path):
+    """They aren't released yet. A table of one's own is, and so are the steps that don't read them, and values that are finished."""
+    config, record = "gs://workspace/svpgs/study/run_config.json", "gs://workspace/svpgs/study/run/phenotypes/_COMPLETE.json"
+    environment = {**_fake_cloud(tmp_path), "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    own = {"name": "my_ldl", "table": "/mnt/disks/ops/svpgs/tables/my_ldl.tsv"}
+
+    def with_traits(*traits):
+        put(tmp_path, config, json.dumps({"chromosomes": ["chr19"], "diseases": [], "traits": traits, "disease_likelihood": "bernoulli"}))
+
+    put(tmp_path, "gs://workspace/svpgs/tables/my_ldl.tsv", "")
+
+    with_traits("ldl_cholesterol", own)
+    for job, through in (("store", "direct_sv"), ("fit", "export")):
+        _refused(environment, "ldl_cholesterol: values from raw measurements aren't released yet", job=job, THROUGH=through)
+    assert _submit(environment, job="store", BUDGET_SLOT="store-1", THROUGH="store").returncode == 0
+    _end(tmp_path, "svpgs-study-store-1", "SUCCEEDED", (0, 1, 0))
+    with_traits(own)
+    assert _submit(environment, job="store", BUDGET_SLOT="own", THROUGH="direct_sv").returncode == 0
+    _end(tmp_path, "svpgs-study-own", "SUCCEEDED", (0, 1, 0))
+    with_traits("ldl_cholesterol")
+    versions = cloud.step_versions(stored(tmp_path, "gs://workspace/svpgs/study/source/all_of_us/run.py").read_text())
+    put(tmp_path, record, json.dumps({"key": "k", "versions": {"phenotypes of traits": versions["phenotypes of traits"]}}))
+    assert _submit(environment, job="store", BUDGET_SLOT="kept", THROUGH="direct_sv").returncode == 0
+
+
 def test_a_job_that_asks_the_database_says_the_most_its_queries_cost(tmp_path):
     environment = {**_fake_cloud(tmp_path), "THROUGH": "direct_sv", "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
     said = _submit(environment, job="store")

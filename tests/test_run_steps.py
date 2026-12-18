@@ -44,7 +44,7 @@ def test_every_file_that_the_config_names_and_that_is_not_there_is_named_before_
     root, environment = cloud
     config = {
         "chromosomes": ["chr19", "chr20"], "disease_likelihood": "bernoulli", "run_directory": "/mnt/disks/run/svpgs", "marker_directory": "/mnt/disks/ops/markers",
-        "imputed_halves": [{"label": half, "batches": batches, "batch_path": f"/mnt/disks/imputed/{half}/{{chromosome}}/{{batch}}.bcf"} for half, batches in (("A", ["1", "2"]), ("B", ["7"]))],
+        "imputed_halves": [{"label": half, "batches": batches, "batch_path": f"/mnt/disks/imputed/{half}/{{chromosome}}/{{batch}}.bcf"} for half, batches in (("A", ["1", "2"]), ("B", [7]))],
         "strata_directory": "/mnt/disks/imputed/strata", "bubble_split": "/mnt/disks/panel/{chromosome}.bcf", "truth_calls": None, "crosswalk": "/mnt/disks/ops/copy/crosswalk.tsv",
         "direct_sv": {"gatksv_calls": "/mnt/disks/cdr/sv/{chromosome}.vcf.gz"}, "traits": [{"name": "mine", "table": "/home/me/mine.tsv"}],
     }

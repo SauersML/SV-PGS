@@ -93,7 +93,8 @@ A disease that isn't there is an entry of its own in `diseases`:
 a measured trait already has. A person with one of the codes, or a more special one, on two dates is a case. A code that the
 database's `concept` table lacks stops the run, which then names it.
 
-A measured trait can also come from a table of your own, as an entry of its own in `traits`:
+**The measured traits that the package names aren't released yet**, because making their values from the raw measurements doesn't end for some of
+them. The launcher starts no job that would make them. Until then a measured trait comes from a table of your own, as an entry in `traits`:
 
 ```json
 {"name": "my_ldl", "table": "/data/my_ldl.tsv"}
