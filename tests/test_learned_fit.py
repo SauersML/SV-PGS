@@ -49,12 +49,12 @@ def test_a_measured_trait_s_law_is_learned_from_two_starts_and_saved_with_its_ve
     assert isinstance(law, SavedLaw) and law.starts.tolist() == list(law_learning.STARTS) and law.columns[:3].tolist() == ["frequency", "SV", "SV length"]
     assert law.numbers.shape == (2, 4 + 2 * law.columns.size) and law.factors.shape == (2, law.columns.size, 3) and np.isfinite(law.numbers).all()
     assert np.all((law.factors[:, :, 1] <= law.factors[:, :, 0]) & (law.factors[:, :, 0] <= law.factors[:, :, 2]))
-    # From the start's own law on, a step a round, and the rounds that followed again are there too.
-    assert law.by_round.shape[0] == 2 and law.by_round.shape[1] % law_learning.ROUNDS == 0 < law.by_round.shape[1] and law.by_round.shape[2] == law.numbers.shape[1]
-    np.testing.assert_allclose(law.by_round[:, 0, 0], np.log([0.003 / 0.997, 0.95 / 0.05]))
+    # From the start's own law on, a step a round.
+    assert law.by_round.shape == (2, law_learning.ROUNDS, law.numbers.shape[1])
+    np.testing.assert_allclose(law.by_round[:, 0, 0], np.log([0.003 / 0.997, 0.2 / 0.8]))
     assert 0.0 < np.abs(np.diff(law.by_round, axis=1)).max() < 1.0 + 1e-9
     assert law.prior.shape == (law.columns.size, 3) and np.all((law.prior[:, 1] < 0.0) & (law.prior[:, 2] > 0.0))
-    assert all(np.isfinite(terms[name][0]) for name in ("law_apart", "law_apart_error", "law_evidence", "law_chance", "law_drift", "chains_error")) and terms["sampled"][0]
+    assert all(np.isfinite(terms[name][0]) for name in ("law_apart", "law_apart_error", "law_evidence", "law_chance", "law_change", "law_change_error", "law_alike", "law_drift", "chains_error")) and terms["sampled"][0]
     # A trait that hasn't settled says why, and only such a one isn't called converged.
     assert fitted.converged[0] == terms["prior_settled"][0] and (fitted.converged[0] or fitted.refusals)
     assert _r2(_scores(store, fitted.scoring[0])[~training], genetic[~training]) > 0.2
