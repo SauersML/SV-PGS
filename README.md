@@ -32,13 +32,15 @@ sv-pgs fit demo/store demo/people.tsv demo/result --traits height --covariates a
 sv-pgs score demo/result demo/store demo/people.tsv demo/scores.tsv
 ```
 
-On four processors that took about six minutes, five of them because a machine compiles the fit's loops the first time. `fit` ends with what it found:
+On four processors that took about six minutes, five of them because a machine compiles the fit's loops the first time. `fit` ends with what it found (time and numbers are from a run before the second
+fit was added):
 
 ```
-height, in 405 people who weren't in the fit: share of the variance explained
+height, in 405 people held out from a first model, which learned from 1,620 others: share of the variance explained
   age, sex alone: 0.467 (95% range 0.395 to 0.536)
   with the genetic score: 0.637 (95% range 0.577 to 0.690)
 Of what age, sex leave, the genetic score explains: 0.318 (95% range 0.244 to 0.393)
+The final model learned from everybody. It should be a little better than that, but nobody is left to measure it.
 
 height, share of the genetic variance by type of variant (experimental, an estimate without a range):
   deletion: 40.3% from 57 variants, 9.5% of all
@@ -46,12 +48,16 @@ height, share of the genetic variance by type of variant (experimental, an estim
 ```
 
 In these data the truth is known: genes make half of what age and sex leave of height, so no score could explain more than 0.5, and the deletions make 40% of that half. The fit also said that it
-did not settle, which happens often at the moment: go by the accuracy in the people held out.
+did not settle, which happens often at the moment.
 
-**What it means.** One in five people was held out of the fit, and the first lines say how well their height was predicted: that is how good the score is for people like yours. For people of other
-ancestries it can be much worse: in simulations a score from 10,000 Europeans explained 0.290 of a trait in admixed Africans, and one from as many people of five groups 0.565
-([what drives accuracy](docs/what_drives_accuracy.md)). `demo/result` holds these
-numbers, the scores and the model as tables that open in any spreadsheet, and `demo/scores.tsv` has a line for each person. [Every column is explained here](docs/files.md).
+**What it means.** `fit` learns twice. A first model learns without one in five people and then predicts their height: the first lines say how well, and that is how good the score is for people like
+yours. The model itself then learns from everybody. **In a study on these same people** use `held_out_scores.tsv`, the first model's scores for the people it didn't see: the final model has seen
+everybody, so its scores for them look too good.
+
+For people of other ancestries a score can be much worse: in simulations one from 10,000 Europeans explained 0.290 of a trait in admixed Africans, and one from as many people of five groups 0.565
+([what drives accuracy](docs/what_drives_accuracy.md)).
+
+`demo/result` holds these numbers, the scores and the models, and `demo/scores.tsv` has a line for each person. The tables open in any spreadsheet. [Every column is explained here](docs/files.md).
 
 ## Your own files
 
@@ -61,7 +67,8 @@ numbers, the scores and the model as tables that open in any spreadsheet, and `d
 - **Relatives:** give them the same value in a column `family`, so that they are held out together. Otherwise the score looks better than it is.
 - **New people:** `sv-pgs import new.vcf.gz new_store` reads them like the others, and `score` takes `new_store` in place of `store`. It finds the variants by position and alleles, and says how much of the score
   their files carry at least.
-- **To pass a model on:** the full one holds rare variants, so first make a version without them, `sv-pgs share demo/result demo/store demo/people.tsv demo/shared --carriers 20`. It says what that costs.
+- **To pass a model on:** the full one holds rare variants, so first make a version without them, `sv-pgs share demo/result demo/store demo/people.tsv demo/shared --carriers N`. It keeps the variants that at least `N` of the people in
+  the fit carry, and says what the others cost. The rules of your data say how large `N` must be: where counts up to 20 may not be shown, it is 21.
 
 `sv-pgs fit ... --check` says who would be used and how much memory it needs, and stops. A run that was stopped goes on when you give the same command again. [More on running it](docs/running.md).
 

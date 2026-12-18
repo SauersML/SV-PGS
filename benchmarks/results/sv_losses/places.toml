@@ -92,15 +92,27 @@ repair = "none planned; the step before the fit stays as it is"
 
 [[place]]
 place = "SVs that never reach the fit"
-what = "Records that fail a filter of the call set, breakends, records with several alleles, and everything on the X chromosome"
+what = "Records that fail a filter of the call set, breakends and records with several alleles"
 setting = "public call sets, by the reader's own rules"
 known_by = "open"
 file = "all_of_us/gatksv_source.py"
 repair = "being counted (`benchmarks/sv_sites.py`)"
 
 [[place]]
+place = "The X chromosome"
+what = "All of its variants are left out, SVs and others, so the whole score loses about 3% of its r2 too"
+setting = "X has 3% of the heritability of all other chromosomes (median of 48 measured traits, [Fu and others 2025](https://doi.org/10.1016/j.ajhg.2025.04.004)), and .38 of the SVs' part can be learned, as in the row on few cases"
+perfect = 0.011
+today = 0.0
+per = "share"
+known_by = "calculated"
+commit = "41ce36a2"
+file = "sv_pgs/genotype_files.py"
+repair = "being built; a man's one copy will count as two"
+
+[[place]]
 place = "People from other files"
-what = "An SV without a written sequence is found again only if its end or length is the same to the base, so one that was called with other ends counts as missing"
+what = "An SV is found again only if its position is the same to the base and so is its end or its length, or its bases. One that was called with other ends, or has its bases in one file and is called `<DEL>` in the other, counts as missing"
 setting = "a model of one public call set, scored in another"
 known_by = "open"
 file = "sv_pgs/other_records.py"
@@ -117,11 +129,15 @@ repair = "to be calculated on public repeats"
 [[place]]
 place = "Rare SVs that hit the same gene"
 what = "Every SV has an effect of its own, though SVs that break the same gene share .87 of their effect on its expression"
-setting = ""
-known_by = "open"
-source = "gene_sharing_expression"
+setting = "100,000 people and genes as strong as published for a measured trait; SVs and small variants that break a gene share .7 of their effect; the true law with a shared effect for each gene against each variant alone. At most: it counts all of the SVs' variance as lying in such rare SVs"
+perfect = 0.167
+today = 0.081
+per = "share"
+known_by = "calculated"
+source = "gene_sharing"
+commit = "ff92a7e3"
 file = "sv_pgs/gene_changes.py"
-repair = "the gain for a trait isn't known; the package has no effect per gene"
+repair = "12,000 people, 1% cases and the SVs' own part are being calculated"
 
 [[place]]
 place = "One strong rare SV in a trait with few cases"

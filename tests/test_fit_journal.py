@@ -4,6 +4,7 @@ from __future__ import annotations
 import dataclasses
 import functools
 import gc
+import hashlib
 import json
 import threading
 from collections.abc import Callable
@@ -36,8 +37,8 @@ class _Stop(BaseException):
 
 
 def _bits(value: Any) -> str:
-    """Every number of it, in full."""
-    return json.dumps(encode(value, lambda array: [array.dtype.str, array.shape, array.tobytes().hex()]))
+    """Every number of it to the bit, an array's as a digest: where two differ, pytest compares the texts letter by letter, and with the arrays in full that took an hour."""
+    return json.dumps(encode(value, lambda array: [array.dtype.str, array.shape, hashlib.sha256(array.tobytes()).hexdigest()]), indent=1)
 
 
 def stopped_at_every_save(folder: Path, run: Callable[[], Any], monkeypatch: pytest.MonkeyPatch, every: int = 1) -> tuple[Any, int]:

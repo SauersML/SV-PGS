@@ -2,7 +2,8 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs.shared_crosses import WHOLE, Crosses, crosses, without
+from sv_pgs.shared_crosses import WHOLE, Crosses, crosses, products_between, without
+from sv_pgs.shared_rows import SharedRows
 from tests.test_shared_rows import VARIANTS, _both, _cohort
 
 
@@ -61,6 +62,30 @@ def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen
             np.testing.assert_array_equal(covariances(crosses(rows, shares)), found)
         finally:
             numba.set_num_threads(workers)
+
+
+@pytest.mark.parametrize("people", [3_000, 700])
+@pytest.mark.parametrize("sizes", [(1, 40), (40, 1), (500, 300), (300, 500)])
+def test_two_groups_of_records_have_the_products_of_their_codes(people: int, sizes: tuple[int, int]) -> None:
+    """Of all kinds on both sides, some records in both groups. With shares, each person's rounding of the others' line is below one code."""
+    codes, rng = _cohort(0.02, True)[:, :people], np.random.default_rng(6)
+    codes[::7] = _cohort(0.6, True)[::7, :people]
+    rows, others = (_both(codes, np.sort(rng.choice(VARIANTS, size, replace=False)))[1] for size in sizes)
+    others = SharedRows(rows.packed, others.place, others.means, others.scales)
+    left, right = (codes[own.place].astype(np.int64) for own in (rows, others))
+    some = np.where(rng.random(people) < 0.3, WHOLE, 0).astype(np.int32)
+    np.testing.assert_array_equal(products_between(rows, others), left @ right.T)
+    np.testing.assert_array_equal(products_between(rows, others, some), left[:, some > 0] @ right[:, some > 0].T)
+    shares = np.rint(WHOLE * rng.uniform(0.01, 1.0, people)).astype(np.int32)
+    found = products_between(rows, others, shares)
+    apart = found - left @ (right * (shares / WHOLE)).T
+    assert np.max(np.abs(apart) / np.maximum(np.sqrt(np.square(left).sum(axis=1)), 1.0)[:, None]) < 5.0
+    workers = numba.get_num_threads()
+    try:
+        numba.set_num_threads(1)
+        np.testing.assert_array_equal(products_between(rows, others, shares), found)
+    finally:
+        numba.set_num_threads(workers)
 
 
 @pytest.mark.parametrize("exceptions", [0.0, 0.9])

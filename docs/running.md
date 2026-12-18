@@ -15,6 +15,10 @@ Every command can be stopped at any time, also by a full disk or a power cut. **
 `import` after the last piece of a file, `fit` after the last finished trait and from the last saved state of the others. What is finished lies in a folder whose name begins with a dot and ends in `.work`, for `import` beside the store and for `fit` in the
 result's folder. It goes when the output is finished; to begin from the start, delete it.
 
+`fit` learns twice, first without the people held out and then from everybody ([why](files.md#the-result-sv-pgs-fit-store-people-result)). The first model and its accuracy are in the result's folder before
+the second fit begins, so a stop there doesn't cost them. On a machine that can be taken away, such as a spot machine, the store and the result have to lie on a disk that stays: what is on the machine's own
+disk is lost with it.
+
 A finished output is never overwritten. Choose another name, or delete it first.
 
 ## What a run says

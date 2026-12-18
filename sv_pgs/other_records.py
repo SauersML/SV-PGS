@@ -248,9 +248,9 @@ def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Pat
     nobody = np.zeros(found.row.size, dtype=bool)
     nobody[there] = sums[found.row[there]] == np.where(found.turned[there], MAXIMUM_CODE * store.n_samples, 0)
     unlisted = _unlisted(found, frequency, nobody, store.n_samples)
-    moved, carried = zip(*(moved(scoring, found, unlisted) for scoring in model.scoring), strict=True)
+    scorings, carried = zip(*(moved(scoring, found, unlisted) for scoring in model.scoring), strict=True)
     provenance = replace(model.provenance, sites_digest=layout)
-    return replace(model, scoring=moved, provenance=provenance), _said(model.model_names, found, np.isfinite(frequency), unlisted, carried)
+    return replace(model, scoring=scorings, provenance=provenance), _said(model.model_names, found, np.isfinite(frequency), unlisted, carried)
 
 
 def _said(names: tuple[str, ...], found: Found, read: BoolArray, unlisted: F64Array, carried: tuple[float, ...]) -> list[str]:

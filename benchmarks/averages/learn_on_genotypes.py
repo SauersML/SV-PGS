@@ -1,10 +1,10 @@
 """``learn_law``'s learner on the genotypes themselves, without the products of all records with each other, so for any number of records.
 
-    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few many] [--chains 4] [--inner 10] [--rounds 65/8] [--first 96] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
+    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few many] [--chains 4] [--inner 10] [--rounds 65/8] [--first 96/65] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
 
 COHORT is a folder of ``law_test`` or of ``panel_cohort``, STORE its genotypes. The learning is the package's (``sv_pgs.law_learning``), from ``--chains`` chains a start, which a round draws ``--inner``
-times over. It begins on ``--first`` pieces of the genome, or on all where that is more than half of them; with several
-``--first`` a trait is learned once from each, on the same genotypes, and each has its folder ``first-N`` in OUT. The law's columns are ``learn_law``'s; OUT/TRAIT.START.npz is a law for ``law_test test``. OUT/means/TRAIT.START.npz has the ``mean`` of each effect per
+times over. It begins on ``--first`` pieces of the genome, or on all where that is more than half of them, and gets
+as many rounds as stand behind the stroke with each further part. With several ``--first`` a trait is learned once from each, on the same genotypes, and each has its folder ``first-N-ROUNDS`` in OUT. The law's columns are ``learn_law``'s; OUT/TRAIT.START.npz is a law for ``law_test test``. OUT/means/TRAIT.START.npz has the ``mean`` of each effect per
 dosage under it, for every record of the store, and OUT/means/TRAIT.true.npz under the true law. A yes/no trait's are on the log odds.
 
 Then the laws are held at what was learned, and ``--burn`` reads and ``--kept`` more give the effects' means. ``r2`` is with the genetic value of the people outside the fit, beyond the
@@ -39,6 +39,12 @@ from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.trait_data import MomentStart, Trait, moment_starts, moments_on_log_odds
+
+
+def beginning(text: str) -> tuple[int, int]:
+    """``--first``: how many pieces a law begins on, and how many rounds it gets with each further part."""
+    first, _, later = text.partition("/")
+    return int(first), int(later or law_learning.LATER)
 
 
 def yes_or_no(values: np.ndarray) -> bool:
@@ -223,7 +229,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--rounds", type=learn_law.schedule, default=(law_learning.ROUNDS, law_learning.SHARE), help="ROUNDS, or ROUNDS/SHARE")
     for name, number in (("chains", law_learning.CHAINS), ("inner", law_learning.PASSES), ("burn", 2), ("kept", 8), ("seed", 11)):
         parser.add_argument(f"--{name}", type=int, default=number)
-    parser.add_argument("--first", type=int, nargs="+", default=[law_learning.FIRST])
+    parser.add_argument("--first", type=beginning, nargs="+", default=[(law_learning.FIRST, law_learning.LATER)], help="PIECES, or PIECES/ROUNDS")
     parser.add_argument("--truth", action="store_true")
     parser.add_argument("--columns", nargs="*", default=[])
     given = parser.parse_args(arguments)
@@ -243,12 +249,12 @@ def main(arguments: list[str] | None = None) -> None:
                     "processors": len(os.sched_getaffinity(0)), "seconds": round(ready, 1), "peak_gb": peak(),
                 }), flush=True)
 
-                def learned(first: int, out: Path) -> None:
+                def learned(first: int, later: int, out: Path) -> None:
                     rounds, share = given.rounds
                     found, late, _noise, starts, settled = law_learning.learn(
-                        engine.trait, columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, first=first,
+                        engine.trait, columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, first=first, later=later,
                     )
-                    print("SETTLED", trait, json.dumps({"first": first, **settled._asdict()}), flush=True)
+                    print("SETTLED", trait, json.dumps({"first": first, "later": later, **settled._asdict()}), flush=True)
                     here = time.perf_counter()
                     starts.hold_at([one["numbers"] for one in found])
                     held = law_learning.averaged(starts, given.burn, given.kept)
@@ -266,13 +272,13 @@ def main(arguments: list[str] | None = None) -> None:
                         write_means(out / "means" / f"{trait}.{name}.npz", engine, records, means)
                         write(out / f"{trait}.{name}.npz", engine, records, one, design, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
                         print("LEARNED", trait, name, json.dumps({
-                            "first": first, "rounds": one["rounds"], "share": share, "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
+                            "first": first, "later": later, "rounds": one["rounds"], "share": share, "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
                             "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "parts": one["parts"], "begun": begun(one["by_round"], one["parts"], design.names), "near": one["near"], "away": one["away"], "drops": one["drops"],
                             "way": [{"round": at["round"], "promised": round(at["promised"], 2), "noise": round(at["noise"], 5), "farthest": at["farthest"], "numbers": np.round(at["numbers"], 2).tolist()} for at in one["way"]],
                         }), flush=True)
 
-                for first in given.first:
-                    learned(first, given.out if len(given.first) == 1 else given.out / f"first-{first}")
+                for first, later in given.first:
+                    learned(first, later, given.out if len(given.first) == 1 else given.out / f"first-{first}-{later}")
 
             on_genotypes(problem, SEED, work)
 
