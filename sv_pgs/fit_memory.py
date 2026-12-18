@@ -72,13 +72,14 @@ _OWN_ARRAYS = (
 )
 """What the models of one set of people and covariates hold a record of its Stage 0 and of what their priors are built on, beside a score for each of
 its traits and the annotations."""
+_WRITTEN_ARRAYS = ("log odds", "chance", "its square", "its third power", "its fourth", "its fifth", "weight", "pull")
+"""What of a yes/no trait's likelihood is saved a person for every start (``yes_no_terms.Reference``)."""
+_SUMMED_ARRAYS = ("the odds' sum", "their squares' sum")
+"""And once for the trait."""
 _ODDS_ARRAYS = (
-    "log odds", "chance", "weight", "pull", "the weight's slope", "its bend", "the three side by side", "their second", "their third", "the pull beside them", "the odds without effects", "the odds' sum",
-    "their squares' sum",
+    *_WRITTEN_ARRAYS, "the weight's slope", "its bend", "the three side by side", "their second", "their third", "the pull beside them", "the odds without effects", *_SUMMED_ARRAYS,
 )
 """What a start of a yes/no trait holds a person of what its likelihood is written about, beside the covariates."""
-_WRITTEN_ARRAYS, _SUMMED_ARRAYS = ("log odds", "chance", "weight", "pull"), ("the odds' sum", "their squares' sum")
-"""What of these is saved a person: of every start (``yes_no_terms.Reference``), and once for the trait."""
 _DESIGN_ARRAYS = ("each annotation's columns", "the columns side by side", "their classes' means", "what those leave")
 """What a set's annotations take while they are made, one set at a time (``annotation_design``): each is as large as the design."""
 _PEOPLE_ARRAYS = ("the genetic score", "the predictor", "its variance", "the likelihood's weight")
