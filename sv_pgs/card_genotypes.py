@@ -205,7 +205,7 @@ class CardGenotypes:
             blocks, count = self.blocks[count : count + len(group)], count + len(group)
             here = slice(blocks[0].first, blocks[-1].last)
             own = np.flatnonzero(stands[here])
-            self.groups.append(Group(cupy, blocks, *(values[here] for values in in_tile), own, variants[here][own], signs[here][own]))
+            self.groups.append(Group(cupy, blocks, *(values[here] for values in in_tile), own=own, variants=variants[here][own], signs=signs[here][own]))
 
     def open_group(self, group: Group, what: int = _VALUES) -> None:
         for block, start in zip(group.blocks, group.starts):

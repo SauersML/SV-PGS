@@ -171,7 +171,8 @@ def main() -> None:
         means, scales, classes = made.means[order], made.scales[order], cupy.asarray(np.random.default_rng(3).integers(0, CLASSES, records), dtype=np.int32)
         for beside in given.beside:
             began = time.perf_counter()
-            with by_kernel() if share.count == 1 else contextlib.nullcontext({}) as laying:
+            clock: contextlib.AbstractContextManager[dict[str, float]] = by_kernel() if share.count == 1 else contextlib.nullcontext({})
+            with clock as laying:
                 layouts = two_layouts(
                     cupy, len(share.people), packed, means, scales, np.arange(records), np.ones(records), adjusting, max(given.traits) * given.chains, beside, share,
                 )
