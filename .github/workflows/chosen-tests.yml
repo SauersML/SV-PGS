@@ -66,7 +66,7 @@ jobs:
           for test in "${chosen[@]}"; do
             if [[ "$test" == *::* ]]; then single+=("$test"); else files+=("$test"); fi
           done
-          options=(-v -rfEsx -n 4 --dist worksteal --durations=10 -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true)
+          options=(-v -rfEsx -n 4 --dist worksteal --durations=0 --durations-min=1 -o faulthandler_timeout=900 -o faulthandler_exit_on_timeout=true)
           status=0
           if (( ${#single[@]} )); then
             uv run --no-sync pytest --collect-only -q "${single[@]}"
