@@ -16,12 +16,12 @@ import numba
 import numpy as np
 
 from sv_pgs.compiled import compiled
-from sv_pgs.lanes import LANES, STATE, at_most, begin, every, larger, largest, read, smaller, square_root, uniform, where, write
-from sv_pgs.exponentials import WIDEST, exponential, growth, logarithm, normal
+from sv_pgs.lanes import LANES, STATE, at_most, begin, every, larger, largest, read, square_root, uniform, where, write
+from sv_pgs.exponentials import exponential, logarithm, normal
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _UNIT, _add_row, _largest, _nodes
-from sv_pgs.yes_no_terms import BEYOND, CURVE, GROUPS, NARROW, SQUARE, _end, _gain, _lost_by, _peak, _points, _wide_masses, in_units
+from sv_pgs.yes_no_terms import BEYOND, CURVE, NARROW, SQUARE, _end, _gain, _leaning_by, _lost_by, _peak, _points, _wide_masses, in_units
 
 SUMS = ("mean", "square of the mean", "variance", "shift")
 """What the sums of a set are over its chains' passes over a member: of the conditional law's mean, its square, the variance and the shift h."""
@@ -526,11 +526,8 @@ def _weigh_own(line, mass, whole, close, here, less, shift, tight, centre, narro
     further out counts. The first block has the points next to all of them and eight more on either side, which nearly every visit needs."""
     one, half, middle, none = np.float32(1.0), np.float32(0.5), line.shape[0] // 2, every(np.float32(0.0))
     pull, bend, share, size = here[0] * less, here[1] * less, (here[2], here[3], here[4]), (here[5], here[6], here[7])
-    growing, slope, curvature = growth(smaller(bend * shift, WIDEST)), none, none
-    for group in range(GROUPS):
-        inside, chance = size[group] * share[group] * (one - share[group]), one + share[group] * growing
-        slope, curvature = slope + inside * growing / chance, curvature + inside * (one + growing) / (chance * chance)
-    steep, bent = pull - bend * slope, bend * bend * curvature
+    slope, bent = _leaning_by(bend * shift, bend, share, size)
+    steep = pull - slope
     most, first, last = every(np.float32(-np.inf)), middle, middle
     for node in range(close.shape[1]):
         sharp = one / (one + close[1, node] * bent)

@@ -418,6 +418,17 @@ def _lost_by(along, share, size):
     return first + second + size[2] * ((logarithm(share[2] * risen) + over) - share[2] * along)
 
 
+@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
+def _leaning_by(along, bend, share, size):
+    """``_leaning`` in single precision, for one effect or eight, where c, the ``bend``, times the way from the reference is ``along``."""
+    one, risen = np.float32(1.0), growth(smaller(along, WIDEST))
+    slope = curvature = np.float32(0.0) * along
+    for group in range(GROUPS):
+        inside, whole = size[group] * share[group] * (one - share[group]), one + share[group] * risen
+        slope, curvature = slope + inside * risen / whole, curvature + inside * (one + risen) / (whole * whole)
+    return bend * slope, bend * bend * curvature
+
+
 @compiled(nogil=True, error_model="numpy")
 def _apart(far, reach):
     """The way from a point to the next."""
