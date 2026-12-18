@@ -193,7 +193,7 @@ model's variants among theirs and says how many are there, and how much of the s
   isn't in it is most likely not there, and counts like that. Which it is, the file's own variants tell.
 - **Its neighbours** in the file, the variants close to it, carry the part of its effect that they tell. Which they are and how well they do it, the fit learned from its own people.
 - **The range** grows by what stays unknown. In people of other ancestry the neighbours can be further off than in the people of the fit. `score` measures that for each person, on variants that
-  the file does have, makes their range as wide as it says, and tells you how much it is.
+  the file does have, makes their range as wide as it says, and tells you how much of the missing variants the neighbours bring back in these people.
 
 Impute an array's genotypes before you import them: that brings most small variants back.
 

@@ -46,8 +46,8 @@ PEOPLE = 20_000
 """From at most so many people the correlations are taken. Theirs are then .007 off, one over the root of their number, and ``KEPT`` ratios from them tell .0004 less of a variant than the true ones would."""
 
 GAUGES = 1_000
-"""On so many variants it is measured how far neighbours are off in one person. Such a squared distance has a standard deviation of about 1.4 times its mean, as a normal deviate's square has, so the mean of so many is 5% off, and a range
-made from it 2%."""
+"""On so many variants it is measured how far neighbours are off in one person. On 1,285 SNVs of the 1000 Genomes' chromosome 22 what stays open in one person was 12 to 44% off by chance, the more the rarer the variants. That is why
+the people of a file are drawn together (``other_records._drawn_together``)."""
 
 _APART = 0.01
 """A record of which those already chosen leave no more than this says nothing of its own; its ratio would be made of rounding and chance."""

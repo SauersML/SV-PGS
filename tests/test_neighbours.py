@@ -10,7 +10,7 @@ from sv_pgs.artifact import FittedModel, predict
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_files import SITES_FILE, import_genotypes
 from sv_pgs.neighbours import GAUGES, KEPT, Neighbours, gauge_rows, learn, told_rows
-from sv_pgs.other_records import Found, carried_over, further_off, moved
+from sv_pgs.other_records import Found, _drawn_together, carried_over, further_off, moved
 from tests.budgets import cpu_budget
 from tests.test_artifact import _model
 from tests.test_genotype_files import _vcf
@@ -109,22 +109,39 @@ def test_the_range_is_as_wide_as_neighbours_are_off_in_each_person(tmp_path: Pat
         codes = np.array(own.read_codes(0, 160)).astype(float) - 127.0
         means, scales = codes.mean(axis=1), codes.std(axis=1)
         neighbours = learn(own, np.arange(1_000), records, 1)
-        further, measured = further_off(neighbours, found, means, scales, others)
+        further = further_off(neighbours, found, means, scales, others)
         model = _model(np.random.default_rng(4), train).scoring[0]
         rows = model.store_rows
-        scoring, _lost = moved(replace(model, signed_means=means[rows], signed_scales=scales[rows]), found, np.zeros(160), neighbours, further)
+        scoring, _lost = moved(replace(model, signed_means=means[rows], signed_scales=scales[rows]), found, np.zeros(160), neighbours, further.untold)
     lacking = np.flatnonzero(row < 0)
     beside, weights, told = neighbours.tell(lacking, row >= 0)
     # A copy is 127 codes in these files.
     columns = (127.0 * values - 127.0 - means[:, None]) / scales[:, None]
     off = np.square(columns[lacking] - np.einsum("vk,vkp->vp", weights, columns[beside])).mean(axis=0)
-    claimed = (1.0 - told).mean() + np.array([(1.0 - told).mean(), told.mean()]) @ further
-    assert measured >= 80 and scoring.strays is not None
+    kinds = np.array([(1.0 - told).mean(), told.mean()])
+    claimed, whole = kinds[0] + kinds @ further.untold, 1.0 + kinds @ further.whole
+    assert further.measured >= 80 and scoring.strays is not None
+    np.testing.assert_allclose(whole.mean(), np.square(columns[lacking]).mean(), rtol=0.1)
     # From 40 pairs one person's own excess is known to about half of what is open at home, and it is never below 0.
     for people, within in ((home, 0.5), (~home, 0.15)):
         np.testing.assert_allclose(claimed[people].mean(), off[people].mean(), rtol=within)
     assert off[~home].mean() > 5.0 * (1.0 - told).mean()
     assert scoring.strays[~home].mean() > 5.0 * scoring.strays[home].mean()
+
+
+def test_chance_makes_nobody_s_range_wider_and_a_real_difference_does() -> None:
+    """400 variants, told from hardly to nearly fully, in 1,000 people of whom all are alike, or 100 differ by 1 in both numbers. Chance alone would spread one person's number by 0.3 in the first case and 0.1 in the second."""
+    rng, told, half = np.random.default_rng(9), np.linspace(0.05, 0.95, 400), np.arange(400) % 2
+    kinds, strangers = np.stack([1.0 - told, told]), np.arange(1_000) < 100
+
+    def found(own: np.ndarray, chance: float) -> np.ndarray:
+        seen = own + rng.normal(0.0, chance, (400, 1_000))
+        parts = [kinds[:, half == number] for number in range(2)]
+        return _drawn_together(np.stack([part @ part.T for part in parts]), np.stack([part @ seen[half == number] for number, part in enumerate(parts)]))
+
+    assert found(np.zeros(1_000), 3.0).std(axis=1).max() < 0.1
+    apart = found(strangers.astype(float), 1.0)
+    assert apart[:, strangers].mean() > 0.8 + apart[:, ~strangers].mean()
 
 
 def test_variants_to_measure_on_are_those_that_the_scores_depend_on() -> None:
