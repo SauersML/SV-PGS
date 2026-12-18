@@ -77,7 +77,7 @@ def test_the_version_to_give_away_scores_by_what_enough_people_carry(tmp_path: P
     assert all(counted[[record[2] for record in records].index(name)] >= carriers for name in names)
     assert not (tmp_path / "shared" / PEOPLE).exists()
 
-    # The same people from the same store: the sum over what is kept, in a wider range, and nobody is said to have trained it.
+    # The same people from the same store: the sum over what is kept, in a wider range, and who trained it isn't told.
     for name in ("shared", "result"):
         score_people(tmp_path / name, store, table, tmp_path / f"{name}.tsv", cpu_budget())
     ours, full = ({key: values[:COUNT] for key, values in read_table(tmp_path / f"{name}.tsv").items()} for name in ("shared", "result"))  # the first trait's
@@ -86,7 +86,7 @@ def test_the_version_to_give_away_scores_by_what_enough_people_carry(tmp_path: P
     standard = (codes[scoring.store_rows] - scoring.signed_means[:, None]) / scoring.signed_scales[:, None]
     np.testing.assert_allclose([float(value) for value in ours["score"]], np.where(kept, scoring.coefficients, 0.0) @ standard, rtol=1e-4, atol=1e-4)
     wide, narrow = (np.array(of["score_high"], dtype=float) - np.array(of["score_low"], dtype=float) for of in (ours, full))
-    assert wide.mean() > narrow.mean() and set(ours["used_as"]) == {"new"} and set(full["used_as"]) == {"training"}
+    assert wide.mean() > narrow.mean() and set(ours["used_as"]) == {"not told"} and set(full["used_as"]) == {"training"}
 
 
 def test_what_rests_on_few_people_is_left_out_or_refused(tmp_path: Path) -> None:

@@ -26,7 +26,7 @@ At the end the command says how many variants of each type it found, how well th
 
 ## People: `people.tsv`
 
-A line for each person, with the columns' names in the first line; tabs, commas or spaces between them.
+A line for each person, with the columns' names in the first line; tabs, semicolons, commas or spaces between them.
 
 | Column | |
 |---|---|
@@ -100,7 +100,7 @@ everybody in the fit, so the scores that it gives these people look better than 
 | `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. **Usually too narrow**, the more so for yes/no traits: see below |
 | `prediction` | what score and covariates say together: the trait, or the chance to have it. `NA` for who lacks a covariate |
 | `observed` | the trait as the table of people has it |
-| `used_as` | what they were to the model that gives the score: `training`, `held out`, or `new` for people whom the fit didn't know |
+| `used_as` | what they were to the model that gives the score: `training`, `held out`, `new` for people whom the fit didn't know, or `not told` where the model is a version to give away, which doesn't say who trained it |
 
 **The range isn't repaired yet.** In simulated traits of 1,000 people and 600 variants it held the true genetic value of about 80 to 90% of the people for measured traits and of
 66 to 78% for yes/no traits, where it should be 90% ([the runs](../benchmarks/results/correctness/README.md)).

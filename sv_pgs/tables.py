@@ -28,12 +28,12 @@ Table = dict[str, list[str]]
 
 
 def read_table(path: Path) -> Table:
-    """A table with a line of names at the top, its columns apart by tabs, commas or spaces, whichever that line has."""
+    """A table with a line of names at the top, its columns apart by tabs, semicolons, commas or spaces, the first of these that the line has."""
     try:
         with open(path, encoding="utf-8-sig", newline="") as handle:
             head = handle.readline()
             handle.seek(0)
-            apart = next((mark for mark in "\t," if mark in head), None)
+            apart = next((mark for mark in "\t;," if mark in head), None)
             rows = [row for row in (csv.reader(handle, delimiter=apart) if apart else (line.split() for line in handle)) if row]
     except (OSError, UnicodeDecodeError, csv.Error) as error:
         raise InputError(f"{path} can't be read as a table of text: {error}") from error
