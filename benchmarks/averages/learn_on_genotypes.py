@@ -184,7 +184,7 @@ def columns_of(problem: Problem, engine: Engine, more: list[str]) -> tuple[LawCo
     """``learn_law.columns_of`` over the records of the fit, the scale per standard deviation that the covariates leave; ``more``: annotations beside those that the cohort names."""
     names = [*problem.records.get("annotation_names", np.array([], dtype=str)).tolist(), *more]
     own = {name: problem.records[name][engine.rows] for name in ("kind", "sv_length", *names)}
-    design, columns, scale = learn_law.columns_of(own | {"annotation_names": np.array(names, dtype=str)}, np.square(engine.scales / CODES_PER_ALLELE))
+    design, columns, scale = learn_law.columns_of(own | {"annotation_names": np.array(names, dtype=str)}, np.square(engine.scales / CODES_PER_ALLELE), engine.people)
     return design, columns, scale + np.log(engine.left)
 
 

@@ -143,7 +143,8 @@ def main() -> None:
     given = parser.parse_args()
     began, held = time.perf_counter(), {name: dict(np.load(given.cohort / f"{name}.npz")) for name in ("records", "spreads", "scores", "traits", "people")}
     records, spread, left, gram = held["records"], held["spreads"]["spread"], held["spreads"]["left"], np.load(given.cohort / "gram.npy")
-    layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread_of(gram, int(held["people"]["training"].sum()))), records["kind"] >= STRUCTURAL
+    people = int(held["people"]["training"].sum())
+    layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread_of(gram, people), people), records["kind"] >= STRUCTURAL
     codes, revision, diagonal = np.load(given.cohort / "codes.npy", mmap_mode="r"), commit(), np.diag(gram).astype(np.float64)
     # A record that doesn't vary in training isn't in a fit: its drawn effect is 0, and its true one the largest of all, because the law's variance per allele grows without end towards such records.
     layout = replace(layout, parts=layout.parts.multiply(diagonal > 0.0).tocsr())

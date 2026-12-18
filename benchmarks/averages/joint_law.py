@@ -315,7 +315,7 @@ def main() -> None:
     given.out.mkdir(parents=True, exist_ok=True)
     records, scores, training = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "people.npz")["training"]
     gram = np.load(given.cohort / "gram.npy")
-    design, columns, base = columns_of(records, spread_of(gram, int(training.sum())))
+    design, columns, base = columns_of(records, spread_of(gram, int(training.sum())), int(training.sum()))
     held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
     # A yes/no chain reads the genotypes on its way, which takes threads that no chain has.
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool, ThreadPoolExecutor(4) as reading:
