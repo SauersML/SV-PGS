@@ -31,7 +31,7 @@ from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.fit_journal import Apart, Gone, arrived, midway, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each
-from sv_pgs.piece_chains import Model, PieceChains, one_read
+from sv_pgs.piece_chains import LAYOUTS, Model, PieceChains, one_read
 from sv_pgs.progress import log, spelled, tell
 from sv_pgs.settled import CHAINS, Explained, OnLogOdds, Verdict, verdict
 from sv_pgs.trait_data import Trait
@@ -135,13 +135,13 @@ class Starts:
         self._midway = False
         self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, NUMBERS)
 
-    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0) -> PieceChains:
-        """Chains of these ``names``, each one's start and its number there, that have no effects yet."""
+    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, layouts: int = 1) -> PieceChains:
+        """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``layouts``: ``PieceChains``'."""
         trait = self.trait
         model = nothing_yet(trait, None if trait.outside is None else self._about(trait.outside))
         return PieceChains(
             trait.gaussian.source, trait.pieces, trait.ties.group, trait.ties.sign, dict.fromkeys(range(self.count), model), names=names, sets=sets, passes=passes, before=before, numbers=numbers,
-            seed=self._seed,
+            seed=self._seed, layouts=layouts,
         )
 
     def copied(self, chains: int, passes: int) -> PieceChains:
@@ -161,7 +161,7 @@ class Starts:
         # No number that one of these chains has: the random numbers go by it.
         number = self._each + copies * chain + np.arange(chains) % copies
         with nullcontext() if broker is None else broker.reserve(HOST, standing_bytes(self.count * self._each, members, people), "where the chains stood that learned a law"):
-            moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes)
+            moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes, layouts=LAYOUTS)
             moving.laws.update(laws)
             moving.weighed = weighed
             moving.go_on(held["residuals"][origin], 0, held.get("about"))
