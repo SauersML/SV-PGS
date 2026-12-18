@@ -235,6 +235,7 @@ def test_what_a_trait_taught_its_law_is_told_by_column() -> None:
     for column, expected in (("SV", (0.0820850, 12.1824940)), ("repeat", (0.0820850, 12.1824940)), ("frequency", (-3.0, 2.0)), ("SV length", (-5.7564627, 5.7564627))):
         np.testing.assert_allclose(ends[column], expected, rtol=1e-6)
     assert "SVs to have 0.082 to 12 times the effect variance of SNVs" in SHARED["SV"].expected(*ends["SV"]) and "a slope of -3 to 2 (95%)" in SHARED["frequency"].expected(*ends["frequency"])
+    assert "too large" in SHARED["SV"].followed() and "too large" not in SHARED["frequency"].followed()
     assert LEARNED["ratio_to_small"] == "SV" and OF_REPEATS["ratio_to_small"] == "repeat"
     np.testing.assert_allclose(taught(dataclasses.replace(law, columns=np.array(["frequency", "repeat", "SV length", "repeat"])))["repeat"], (-2.5, 2.5, 0.1, 0.2))
     assert taught(SavedLaw.none()) == {} == taught(None)

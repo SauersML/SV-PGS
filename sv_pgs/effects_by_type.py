@@ -450,7 +450,9 @@ class Shared(NamedTuple):
         return f"before this trait was seen, the model expected {said} (95%). This is one {self.what} for all {self.whom}"
 
     def followed(self) -> str:
-        return f"where this trait says little, this number follows the model's one {self.what} for all {self.whom}: see the row {self.quantity}"
+        said = f"where this trait says little, this number follows the model's one {self.what} for all {self.whom}: see the row {self.quantity}"
+        # docs/files.md has the numbers. It ends when a column has a number for each of the law's two classes.
+        return f"{said}. That factor is too large where only the weak effects of {self.whom} are special and the few strong ones are not" if self.what == "factor" else said
 
 
 SHARED = {

@@ -154,6 +154,10 @@ long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned
 say so. For a measured trait the rows `model_...` tell what the model assumed before it saw the trait. Its number for the ratio is one for all types of SVs together and another for repeats, each
 against SNVs alone, while the ratio itself counts short indels among the small variants. That for the frequency is one for all variants, that for the length one for all SVs.
 
+**A ratio can come out too large.** The model has one factor for the few strong and the many weak effects of a kind of variant. In simulated traits in which only the weak ones were more frequent in a
+kind, the middle one of 16 learned factors was 11 where 7 was true, and they ran from 2 to 32. Where all of the strong effects lay in one kind, it was 38 where 44 was true, from 28 to 49. So a large ratio
+says that a kind stands out, and only roughly by how much.
+
 - `assumed_low`, `assumed_high`: before the data, this number lay between these two with a chance of 95%. An estimate within them can be little more than what was assumed.
 - `left_of_prior`: how wide the interval of this number still is after the data, in units of its width before them, both on the log scale for the ratio.
 - `chance_it_matters`: the chance that the law needs this number at all. Before the data it is 0.5.
