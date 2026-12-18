@@ -48,12 +48,11 @@ def peak() -> float:
 class WatchedSet(_OneSet):
     """The package's set of the one fit whose chains move here."""
 
-    def _sweep_those(self, *arguments: Any) -> np.ndarray | None:
+    def _sweep_those(self, *arguments: Any) -> None:
         seconds = self._fits[0].seconds
         began, drawing = time.perf_counter(), seconds["draws"]
-        products = super()._sweep_those(*arguments)
+        super()._sweep_those(*arguments)
         seconds["products"] += time.perf_counter() - began - (seconds["draws"] - drawing)
-        return products
 
 
 class Watched(PieceChains):
