@@ -377,7 +377,7 @@ def test_a_fit_goes_on_on_another_type_of_processor(tmp_path: Path, monkeypatch:
     run, machines, made, products = _measured_with_two_covariates(tmp_path), itertools.count(1), [], stage2_wiring.compute_product_statistics
 
     def noted(*arguments: Any, **options: Any) -> Any:
-        made.append(arguments)
+        made.extend(arguments[2])
         return products(*arguments, **options)
 
     def on_the_next() -> Any:

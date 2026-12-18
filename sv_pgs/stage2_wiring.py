@@ -76,7 +76,7 @@ from sv_pgs.scale_mixture import (
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.store_block_source import (
-    GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
+    GenotypeSufficientStatistics, StoreGenotypeBlockSource, TrainingSet, compute_product_statistics, load_statistics, save_statistics,
 )
 from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, reading_bytes
 from sv_pgs.trait_data import DualGaussian
@@ -489,24 +489,30 @@ def _share(budget: ComputeBudget, size: FitSize) -> int:
 
 
 def _stage0(
-    store: DosageStore, codes: TrainingCodes, covariates: F64Array, targets: F64Array, counted: BoolArray, place: Path, store_key: str, seed: int,
-    budget: ComputeBudget, workspace_bytes: int,
-) -> Unit:
-    """The Stage 0 unit at ``place`` of the group's people who are ``counted`` (``_fit_group``), made (``compute_product_statistics``) where there is none of these
-    inputs. Its facts are the store's content, the candidate records, the group's rows and who of them counts, their covariates and targets in their order, the
+    store: DosageStore, codes: TrainingCodes, sets: Mapping[Path, TrainingSet], store_key: str, budget: ComputeBudget, workspace_bytes: int,
+) -> list[Unit]:
+    """The Stage 0 unit of each of the group's ``sets`` of people (``_fit_group``) at its place, those made together (``compute_product_statistics``) for which there is none of these
+    inputs. A unit's facts are the store's content, the candidate records, the group's rows and who of them counts, their covariates and targets in their order, the
     random columns' ``seed`` and Stage 0's version. The products' last digits go by the machine that made them, which is no fact: a fit that goes on elsewhere
     keeps those it began with."""
-    unit = Unit(place, facts({
-        "store": store_key, "candidates": codes.candidates, "training": codes.columns, "counted": counted, "covariates": covariates[counted], "targets": targets[counted],
-        "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
-    }))
-    if unit.record() is not None:
-        log(f"stage2 wiring: Stage 0 reused from its restart unit {place.name}")
-        return unit
-    log(f"stage2 wiring: making Stage 0 of {int(np.count_nonzero(counted)):,} people in {place.name}: {unit.changed()}")
-    with unit.make() as folder:
-        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, seed, budget, workspace_bytes, counted))
-    return unit
+    units, missing = [], {}
+    for place, own in sets.items():
+        unit = Unit(place, facts({
+            "store": store_key, "candidates": codes.candidates, "training": codes.columns, "counted": own.counted, "covariates": own.covariates[own.counted],
+            "targets": own.targets[own.counted], "seed": str(own.seed), "version": UNIT_VERSIONS["stage0"],
+        }))
+        units.append(unit)
+        if unit.record() is not None:
+            log(f"stage2 wiring: Stage 0 reused from its restart unit {place.name}")
+            continue
+        log(f"stage2 wiring: making Stage 0 of {int(np.count_nonzero(own.counted)):,} people in {place.name}: {unit.changed()}")
+        missing[place] = unit
+    if missing:
+        made = compute_product_statistics(store, codes, [sets[place] for place in missing], budget, workspace_bytes)
+        for unit, statistics in zip(missing.values(), made, strict=True):
+            with unit.make() as folder:
+                save_statistics(folder, statistics)
+    return units
 
 
 @dataclass(frozen=True)
@@ -746,17 +752,14 @@ def _fit_group(
     # Those of a set one after another, so that no more sets are held than fits run side by side.
     missing = sorted((column for column in lacking if now is None or now[genetic[column]]), key=lambda column: kind_of[column])
     # Which records the group has, with their means, scales and copies: a matter of its people alone.
-    group_stage0 = _stage0(
-        store, codes, np.ones((training.shape[0], 1)), np.zeros((training.shape[0], 0)), np.ones(training.shape[0], dtype=bool), units / "stage0", store_key,
-        _seed(seed, _STAGE0_KEY), budget, share,
-    )
-    own_stage0 = {
-        kind: _stage0(
-            store, codes, adjusted[genetic[columns[0]]].own, store_targets[:, columns], training[:, genetic[columns[0]]],
-            units / f"stage0-{int(models[genetic[columns[0]]])}", store_key, _seed(seed, _STAGE0_KEY), budget, share,
-        )
-        for kind, columns in enumerate(kinds.values()) if not set(columns).isdisjoint(missing)
-    }
+    everybody = TrainingSet(np.ones(training.shape[0], dtype=bool), np.ones((training.shape[0], 1)), np.zeros((training.shape[0], 0)), _seed(seed, _STAGE0_KEY))
+    own_sets = {kind: columns for kind, columns in enumerate(kinds.values()) if not set(columns).isdisjoint(missing)}
+    group_stage0, *made = _stage0(store, codes, {units / "stage0": everybody} | {
+        units / f"stage0-{int(models[genetic[columns[0]]])}": TrainingSet(
+            training[:, genetic[columns[0]]], adjusted[genetic[columns[0]]].own, store_targets[:, columns], _seed(seed, _STAGE0_KEY),
+        ) for columns in own_sets.values()
+    }, store_key, budget, share)
+    own_stage0 = dict(zip(own_sets, made, strict=True))
     statistics = load_statistics(group_stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
         return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
