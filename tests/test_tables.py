@@ -26,7 +26,7 @@ def test_people_are_found_by_their_ids_as_they_are_written(tmp_path: Path) -> No
     assert kind == TraitType.QUANTITATIVE
 
 
-@pytest.mark.parametrize("separator", ["\t", ",", " "])
+@pytest.mark.parametrize("separator", ["\t", ";", ",", " "])
 def test_columns_may_be_apart_by_tabs_commas_or_spaces(tmp_path: Path, separator: str) -> None:
     (tmp_path / "table").write_text(f"id{separator}x\na{separator}1\nb{separator}NA\n")
     assert read_table(tmp_path / "table") == {"id": ["a", "b"], "x": ["1", ""]}
