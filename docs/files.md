@@ -13,7 +13,11 @@ The files of the Python functions and of the biobank pipeline are on [another pa
 
 - **Several files**, such as one for each chromosome or one for the SVs, are put together by their variants, for the people whom all of
   them have. To put different people together, use `bcftools merge` first.
-- **Only chromosomes 1 to 22** are used. A record with several ALT alleles becomes several variants.
+- **Chromosomes 1 to 22 and X** are used. A record with several ALT alleles becomes several variants.
+- **A man's one copy of X** counts as two, because in a woman one of her two is silent in most cells. It makes no difference whether a file writes his
+  copy as `1`, `1/1` or a dosage up to 1 or up to 2. Who has one copy is read from the genotypes. With too few common SNVs on X it is
+  taken from the `.fam` or `.sample` file, or you give a table with the columns `id` and `sex` (`--sex`). `x_copies.tsv` in the store says who was taken to have how many. The
+  ends of X that Y has too are like any other chromosome.
 - **Imputed genotypes must be dosages.** A best guess hides how unsure it is, and its effects come out too small. How well each variant is
   imputed is read from `DR2`, `R2` or `INFO`; where the file doesn't say, it is estimated from the dosages.
 - **A missing genotype** gets the mean of the other people's.

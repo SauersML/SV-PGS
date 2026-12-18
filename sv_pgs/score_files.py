@@ -30,6 +30,7 @@ import numpy as np
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.config import InputError
 from sv_pgs.finished import NOT_STATED
+from sv_pgs.dosage_store import CHROMOSOME_NAMES
 from sv_pgs.genotype_files import chromosome_of
 from sv_pgs.other_records import COMPLEMENT, MIRRORED, SNV, Allele, chromosomes, shortest, ways
 from sv_pgs.tables import MISSING
@@ -87,7 +88,7 @@ class PublishedScore:
         lines = [f"{self.name}: in the store are {self.rows.size:,} of its {self.listed:,} variants, with {math.floor(100.0 * self.carried)}% of the sum of its squared weights"]
         for count, why in (
             (self.not_per_copy, "their weight isn't that of each copy of an allele"),
-            (self.without_place, "they have no place on chromosomes 1 to 22, or no sequence for their effect allele"),
+            (self.without_place, "they have no place on chromosomes 1 to 22 or X, or no sequence for their effect allele"),
             (self.without_other, "they don't name the variant's other allele, and more than one could be meant"),
         ):
             if count:
@@ -243,7 +244,7 @@ def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
         else:
             absent.append(weight)
     placed.sort(key=lambda one: one[0])
-    found = ways(((str(chromosome), [allele for _chromosome, allele, _weight in own]) for chromosome, own in itertools.groupby(placed, lambda one: one[0])), chromosomes(sites))
+    found = ways(((CHROMOSOME_NAMES[chromosome], [allele for _chromosome, allele, _weight in own]) for chromosome, own in itertools.groupby(placed, lambda one: one[0])), chromosomes(sites))
     certain = found.found().row >= 0
     # Where no SNV is turned round, one with A and T or C and G that is may be named by the other strand, and nothing says how likely that is.
     either = (found.row >= 0) & (found.kind == MIRRORED) & ~certain & ~(found.turned & found.in_order)

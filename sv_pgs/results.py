@@ -27,7 +27,7 @@ from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, REPOR
 from sv_pgs.finished import stated_build
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, require_memory, save_fit, work_folder
 from sv_pgs.gene_records import GENE_EFFECTS, gene_effects
-from sv_pgs.genotype_files import SITES_FILE
+from sv_pgs.genotype_files import SITES_FILE, X_FILE
 from sv_pgs.known_genes import add_where_known
 from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, found_nothing
 from sv_pgs.neighbours import NEIGHBOURS, Neighbours, gauge_rows, learn, told_rows
@@ -36,6 +36,7 @@ from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.score_files import PublishedScore, read_score
 from sv_pgs.stage2_wiring import stage0_candidates, store_log_reliability
 from sv_pgs.tables import People, Reading, missing_by_name, read_table, write_table
+from sv_pgs.x_copies import untold
 
 MODEL, FIRST_MODEL, LOG, PEOPLE, COLUMNS = "model", "first_model", "log.txt", "people.tsv", "columns.tsv"
 SCORES, ACCURACY, TYPES, GENES, SUMMARY = "held_out_scores.tsv", "accuracy.tsv", "variant_types.tsv", "gene_effects.tsv", "summary.txt"
@@ -248,6 +249,8 @@ def _request(
         raise InputError(f"everybody would be held out (--hold-out {hold_out}), and nobody is left to learn from. Does the family column say the same for everybody?")
     people = People(people.path, {name: [column[row] for row in kept] for name, column in people.table.items()}, [people.names[row] for row in kept], people.store_columns[kept])
     held, known = held[kept], known[kept]
+    if (store.root / X_FILE).exists() and untold(np.array(read_table(store.root / X_FILE)["copies"], dtype=np.float64)[people.store_columns], design[kept]):
+        tell("the genotypes have chromosome X, but no covariate tells men from women, so what differs between them can pass for an effect of X: add sex to --covariates")
     add_where_known(store)
     if silent_records := store.n_variants - stage0_candidates(store, people.store_columns, store_log_reliability(store)).size:
         tell(f"{silent_records:,} of the store's {store.n_variants:,} records are left out of the fit: all these people have the same of them, or their imputation quality is 0")
