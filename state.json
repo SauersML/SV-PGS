@@ -1,1 +1,1 @@
-{"name": "false-pairs-relative_spread", "run": "50235766775", "time": 1797577764, "state": "started", "sha": "16c049604423844b27aeae3ad61bb08be13796a3", "minutes": 15, "waited": 4803}
+{"name": "false-pairs-relative_spread", "run": "50235766775", "time": 1797577766, "state": "answered", "sha": "16c049604423844b27aeae3ad61bb08be13796a3", "minutes": 15, "waited": 4803, "machine": "4 x Intel(R) Xeon(R) 6975P-C", "exit": 0, "seconds": 737, "prepared": 0, "out": 0, "free": 93510799360}
