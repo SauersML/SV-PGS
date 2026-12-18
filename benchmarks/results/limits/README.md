@@ -71,6 +71,8 @@ a million records, and .5127 and .5113 for 100,000 with the first two. A million
 - **Other programs make every part slower,** though they take no processors: while the fit learned and sampled, its threads waited 13 seconds in all for one. 2d45d552 takes 481 seconds at a load of 43 to 76,
   549 at 60 to 67 and 593 at 82 to 97. So a time counts only with the processor and the load beside it, and a gain only from two versions in turns on one machine.
 - **6cd1f14a samples with four reads in place of ten.** That is most of its gain over a4d992b6. Its r2 is .0006 lower, in one trait with the same random numbers, which doesn't tell whether four reads predict worse.
+- **The same threads in the draws and in the pass over the people saved nothing.** OpenMP ends a thread when a loop has fewer than the one before and makes it anew later. fdf71517 starts all 16 in both loops and leaves the pass's last one without a task;
+  a3ad08e2 is the same version without that. In turns on one EPYC 9534 at a load of 57 to 59 the learning and the sampling took 130 and 138 seconds with it, 129 and 121 without. The numbers of the fits are the same. It is gone again.
 - **The learning reads more since 8508695d:** 65 rounds on the whole genome in place of 16, each through an eighth of it. The sampling has 16 chains over two layouts of the pieces in place of 32 over one.
 - It is one simulated trait and one draw of it.
 
