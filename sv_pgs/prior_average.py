@@ -6,10 +6,10 @@ trait's heritability h has a prior of its own here (``heritability_prior``), a p
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Sequence
+from collections.abc import Callable, Generator, Iterator, Sequence
 
 import numpy as np
-from scipy.special import ndtr, ndtri
+from scipy.special import logsumexp, ndtr, ndtri
 
 from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.effect_law import Nodes
@@ -32,7 +32,7 @@ def heritability_prior(log_odds: float) -> float:
     return float(ndtr(0.5 * (log_odds - np.log(HERITABILITY_MEDIAN_ODDS))))
 
 
-def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array, own: OwnPlaces | None = None) -> Callable[[float], float]:
+def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array, own: OwnPlaces | None = None) -> Heritability:
     """The log odds of the heritability a prior expects, as a function of the log factor on its variances less the log of the noise variance s. Where
     ``prior`` is over the records of a group of traits, the trait's ``own`` are those that count, in its own scale.
 
@@ -51,7 +51,7 @@ def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array, own:
     return _heritability(density, prior.log_variance_grid, scales, [(classes, 1.0)])
 
 
-def law_heritability(law: Nodes, own: BoolArray) -> Callable[[float], float]:
+def law_heritability(law: Nodes, own: BoolArray) -> Heritability:
     """``expected_heritability`` under a law learned from samples, of the trait whose ``own`` records these are among the law's."""
     acting = np.clip(law.acting[own], _EPSILON, 1.0 - _EPSILON)  # what is less likely counts for nothing in a sum of doubles
     if not (acting.size and np.all(np.isfinite(acting))):
@@ -77,7 +77,7 @@ def _log_mean(logs: F64Array, density: F64Array) -> F64Array:
     return np.where(less > -0.5, np.log1p(np.maximum(less, -0.5)), most + np.log(np.exp(logs - most) @ density.T))
 
 
-def _heritability(density: F64Array, grid: F64Array, scales: F64Array, shares: Sequence[tuple[np.ndarray, F64Array | float]]) -> Callable[[float], float]:
+def _heritability(density: F64Array, grid: F64Array, scales: F64Array, shares: Sequence[tuple[np.ndarray, F64Array | float]]) -> Heritability:
     """``expected_heritability`` of records with these log ``scales``. ``density`` [classes, nodes] over the ``grid`` of log variances; ``shares``: classes that each record is in, and how much of it."""
     if not (scales.size and np.all(np.isfinite(scales))):
         raise FloatingPointError(f"no heritability is expected of {scales.size} records, {np.count_nonzero(~np.isfinite(scales))} of them without a finite prior variance.")
@@ -88,33 +88,62 @@ def _heritability(density: F64Array, grid: F64Array, scales: F64Array, shares: S
         np.bincount(classes * values + left + right, weights=share * own, minlength=density.shape[0] * values)
         for classes, share in shares for right, own in ((0, 1.0 - part), (1, part))
     ).reshape(density.shape[0], values)
-    log_variances = scales.min() + HERITABILITY_STEP * np.arange(values)[:, None] + grid
-    points = np.arange(np.log(_EPSILON), np.log(-np.log(_EPSILON)), HERITABILITY_STEP)
-    weights = HERITABILITY_STEP * np.exp(points - np.exp(points))
+    return Heritability(density, scales.min() + HERITABILITY_STEP * np.arange(values)[:, None] + grid, held.T)
 
-    def log_odds(log_factor: float) -> float:
-        logs = np.array([np.sum(held.T * _log_mean(-0.5 * np.logaddexp(0.0, log_variances + (point + log_factor + np.log(2.0))), density)) for point in points])
+
+class Heritability:
+    """The heritability h that a prior expects (``expected_heritability``), by the log factor on its variances less the log of the noise variance. ``held`` [scales, classes]: how many records have
+    these ``log_variances`` [scales, nodes], under each class's ``density`` [classes, nodes]."""
+
+    def __init__(self, density: F64Array, log_variances: F64Array, held: F64Array) -> None:
+        self._density, self._log_variances, self._held = density, log_variances, held
+        self._points = np.arange(np.log(_EPSILON), np.log(-np.log(_EPSILON)), HERITABILITY_STEP)
+        self._weights = HERITABILITY_STEP * np.exp(self._points - np.exp(self._points))
+
+    def __call__(self, log_factor: float) -> float:
+        """The log odds of h."""
+        return self._shares(np.array([np.sum(self._held * _log_mean(-0.5 * np.logaddexp(0.0, grown), self._density)) for grown in self._grown(log_factor)]))[0]
+
+    def with_slope(self, log_factor: float) -> tuple[float, float]:
+        """These log odds and the log of their slope: that of h, the mean of W s / (W + s)^2, over h (1 - h). It is above 0 everywhere, but a difference of two log odds is lost in their last digits
+        where h hardly moves, as while the effects that act are far above the noise and all others far below it."""
+        logs, falls = np.empty(self._points.size), np.empty(self._points.size)
+        for at, grown in enumerate(self._grown(log_factor)):
+            each = -0.5 * np.logaddexp(0.0, grown)
+            means = _log_mean(each, self._density)
+            logs[at] = np.sum(self._held * means)
+            # How fast that falls with log u: the mean of u v (1 + 2 u v)^(-3/2) over the mean of (1 + 2 u v)^(-1/2), summed over the records.
+            falls[at] = np.sum(self._held * np.exp(_log_mean(grown - np.log(2.0) + 2.0 * each + each, self._density) - means))
+        odds, share, left = self._shares(logs)
+        return odds, float(logsumexp(np.log(self._weights) + logs + np.log(falls)) - share - left)
+
+    def _grown(self, log_factor: float) -> Iterator[F64Array]:
+        """The log of 2 u v at every point u of the integral."""
+        for point in self._points:
+            yield self._log_variances + (point + log_factor + np.log(2.0))
+
+    def _shares(self, logs: F64Array) -> tuple[float, float, float]:
+        """The log odds of h, the log of h and that of 1 - h, given the log of E e^(-u W) at every point."""
         # What is left to the noise can be less than the smallest double.
         most = logs.max()
-        return float(np.log(-(weights @ np.expm1(logs))) - np.log(weights @ np.exp(logs - most)) - most)
-
-    return log_odds
-
+        share, left = np.log(-(self._weights @ np.expm1(logs))), np.log(self._weights @ np.exp(logs - most))
+        return float(share - left - most), float(share), float(left + most)
 
 
-def size_prior(log_odds: Callable[[float], float]) -> Callable[[float], float]:
-    """The log density that ``heritability_prior`` gives the log factor on a prior's variances, less the log of the noise variance, but for a constant. ``log_odds``: ``expected_heritability``'s.
+def size_prior(expected: Heritability) -> Callable[[float], float]:
+    """The log density that ``heritability_prior`` gives the log factor on a prior's variances, less the log of the noise variance, but for a constant.
     From a table over factors of e, out to where the last digits of its share are lost: the heritability's log odds are smooth in the factor."""
     middle = float(np.log(HERITABILITY_MEDIAN_ODDS))
-    places = [0.0]
-    odds, reach = [log_odds(places[0])], float(ndtri(_EPSILON))
-    while 0.5 * (odds[0] - middle) > reach:
+    places, reach = [0.0], float(ndtri(_EPSILON))
+    found = [expected.with_slope(places[0])]
+    while 0.5 * (found[0][0] - middle) > reach:
         places.insert(0, places[0] - 1.0)
-        odds.insert(0, log_odds(places[0]))
-    while 0.5 * (odds[-1] - middle) < -reach:
+        found.insert(0, expected.with_slope(places[0]))
+    while 0.5 * (found[-1][0] - middle) < -reach:
         places.append(places[-1] + 1.0)
-        odds.append(log_odds(places[-1]))
-    slopes, beyond = np.log(np.gradient(odds, places)), np.subtract(odds, places)
+        found.append(expected.with_slope(places[-1]))
+    odds, slopes = np.transpose(found)
+    beyond = odds - places
 
     def log_density(place: float) -> float:
         # Past the ends, where next to nothing is, the odds go on as the factor does.
