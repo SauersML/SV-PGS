@@ -869,15 +869,15 @@ def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I6
         reading.release()
 
 
-# Chosen by hand: 8 parts, enough to see how far they lie apart, each with groups from everywhere; and .01, for one fit in a hundred finds more than it was told of, which what the count of a
-# fit's memory has to spare still covers. Nobody needs either once the store says how large each group becomes.
-_PARTS, _TOO_LOW = 8, 0.01
-"""Into how many parts the sample goes that judges the genotypes' size, and how often all of them may take more than that."""
+# Chosen by hand: 128 groups, for with 64 one of 18 samples of three stores came out more than a tenth too high; 8 parts, enough to see how far they lie apart, each with groups from everywhere; and .01, for one fit in a hundred finds more than it was told of, which what the count of a
+# fit's memory has to spare still covers. Nobody needs any of them once the store says how large each group becomes.
+_SAMPLE, _PARTS, _TOO_LOW = 128, 8, 0.01
+"""The groups of records that judge the genotypes' size, into how many parts they go, and how often all of them may take more than that."""
 
 
 def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None, *, keep: bool = False) -> Held:
-    """What the codes of all ``candidates`` take once they are held, judged by some of their groups, evenly spread, as many as a chunk has records,
-    or all where there are no more. Some judge too little as often as too much, and a fit that began by such a number could run out of memory: how far parts of them lie from
+    """What the codes of all ``candidates`` take once they are held, judged by ``_SAMPLE`` of their groups, evenly spread,
+    or by all where there are no more. Some judge too little as often as too much, and a fit that began by such a number could run out of memory: how far parts of them lie from
     one another says what has to be added. ``candidates`` and ``columns`` themselves stay as well. Told to ``keep`` the answer it writes it beside the ``unit``
     for the codes, and a fit that is taken up again has it from there, or from that unit, before anything of the store is read."""
     if unit is not None:
@@ -888,7 +888,7 @@ def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit
         if (record := judged.record()) is not None:
             return Held(**record["values"])
     groups = -(-candidates.shape[0] // GROUP)
-    chosen = np.unique(np.linspace(0, groups - 1, min(groups, DEFAULT_INNER_CHUNK_ROWS)).astype(np.int64))
+    chosen = np.unique(np.linspace(0, groups - 1, min(groups, _SAMPLE)).astype(np.int64))
 
     def of_a_record(part: I64Array) -> tuple[float, float]:
         sample = np.concatenate([candidates[group * GROUP : (group + 1) * GROUP] for group in part])
