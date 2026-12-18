@@ -108,7 +108,8 @@ It writes one row per model, type of variant and quantity, with an estimate. Eff
 | `genetic_variance` | how much of that variance people's genetic values have |
 | `share` | the type's share of the genetic variance; `share_with_others` is the part of it that it holds together with linked variants of other types |
 | `share_per_variant` | the share over the type's share of the variants: 1 for an average type |
-| `ratio_to_small` | its mean squared effect over that of SNVs and short indels of the same frequency |
+| `ratio_to_small` | its mean squared effect over that of SNVs and short indels of the same frequency; no number where the data leave it open by more than a factor of 100 |
+| `variance_beyond_small` | how much more variance its variants have than as many SNVs and short indels of the same frequency would, each variant's counted alone; below 0 if they have less |
 | `variants_with_50%`, `_80%`, `_95%` | the fewest variants that hold so much of the type's variance; `effective_variants` says in one number how many share it |
 | `above_0.01`, `above_0.03`, `above_0.1` | the share of its variants whose effect per allele is larger |
 | `slope_with_frequency`, `slope_with_length` | how the log of the mean squared effect changes with that of 2p(1 - p), p the frequency, and with the log10 of an SV's length |
