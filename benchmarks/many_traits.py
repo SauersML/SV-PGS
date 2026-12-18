@@ -103,12 +103,13 @@ def own_columns(covariates: np.ndarray, counted: np.ndarray, first: int) -> tupl
 def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float], one_ancestry: Sequence[int], own: bool, quantitative: bool, seed: int, parts: int, part: int | None) -> None:
     """Fit and, but for a ``part``, score; ``folder/found.json`` has the job's counts, and ``folder/scores.npy`` each trait's scores in the new people."""
     from all_of_us.mirror import fetch_models
+    from benchmarks import fitting
     from sv_pgs.artifact import predict_models
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs import fit_model
-    from sv_pgs.fit_model import FitRequest, fit
+    from sv_pgs.fit_model import fit
 
     people, labels, budget = np.load(work / "people.npz"), np.load(work / "many.npz")["labels"][:, first : first + count], detect_compute_budget()
     training, covariates, store = people["training"], people["covariates"], DosageStore.open(work / "store")
@@ -122,10 +123,9 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
     model_names, restart = tuple(f"trait{first + number}" for number in range(count)), "all" if part is None else f"all.{part}of{parts}"
     if part is None:
         fetch_models(None, folder, "all", restart, range(count))
-    model = fit(FitRequest(
-        store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=names, covariate_columns=chosen, targets=np.where(counted, labels, np.where(training[:, None], np.nan, 0.0)), training=counted,
-        model_names=model_names, trait_types=(TraitType.QUANTITATIVE if quantitative else TraitType.BINARY,) * count,
-        research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder / f"work_{restart}",
+    model = fit(fitting.request(
+        store, covariates, labels, counted, covariate_names=names, covariate_columns=chosen, targets=np.where(counted, labels, np.where(training[:, None], np.nan, 0.0)),
+        model_names=model_names, trait_types=(TraitType.QUANTITATIVE if quantitative else TraitType.BINARY,) * count, budget=budget, work_dir=folder / f"work_{restart}",
         restart_dir=folder / "restart" / restart, seed=seed, mode_orders=ORDERS, first_models=None if part is None else model_names[part - 1 :: parts],
     ))
     if model is None:

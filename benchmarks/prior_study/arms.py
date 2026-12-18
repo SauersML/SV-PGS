@@ -55,7 +55,7 @@ from scipy.optimize import brentq
 from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
-from benchmarks import gibbs, judge
+from benchmarks import fitting, gibbs, judge
 from benchmarks.machine import processor
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
@@ -596,8 +596,7 @@ def learned_with(learned: list[tuple], effects: np.ndarray) -> tuple:
 def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned."""
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
-    trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
-    truth, measured = truth_of(folders[0], cohort.measurement), TraitType.QUANTITATIVE in trait_types
+    truth, measured = truth_of(folders[0], cohort.measurement), TraitType.QUANTITATIVE in fitting.kinds(phenotypes)
     if measured and arm not in OF_MEASURED:
         raise ValueError(f"{arm} changes the search for a prior, which a measured trait has none of: its arms are {', '.join(OF_MEASURED)}")
     given = measured and arm == "oracle"
@@ -619,16 +618,9 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     with tempfile.TemporaryDirectory(prefix="prior_study_", ignore_cleanup_errors=True) as directory:
         work = Path(directory)
         store = write_store(work / "store", cohort, classes, annotations)
-        (work / "fit").mkdir()
         started = time.time()
         with store, contextlib.nullcontext() if given else arm_prior(arm, truth, cohort.quality, near), learning_watched() as seen, laws_learned(seen) as learned:
-            fitted = stage2_wiring.fit_models(
-                store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
-                covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
-                training=np.ones(phenotypes.shape, dtype=bool), trait_types=trait_types, log_variance_offset=None,
-                budget=detect_compute_budget(), work_dir=work / "fit", seed=traits.STUDY_SEED, draw_count=DRAW_COUNT,
-                laws=[true_law(truth)] * len(folders) if given else None,
-            )
+            fitted = fitting.inside(store, np.arange(cohort.training.size), covariates, phenotypes, seed=traits.STUDY_SEED, **{"laws": [true_law(truth)] * len(folders)} if given else {})
         seconds = time.time() - started
     certificate = fitted.certificate
     results = []
