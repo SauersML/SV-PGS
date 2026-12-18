@@ -27,7 +27,7 @@ from benchmarks.machine import processor
 from sv_pgs.compute_budget import usable_host_bytes
 from sv_pgs.covariates import Adjusted
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.dual_solve import StreamedDualSource, covariate_whitener
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import PIECE, Pieces
 from sv_pgs.posterior_chains import CHAINS, PASSES
@@ -98,7 +98,7 @@ def one_read(source: StoreGenotypeBlockSource, left: np.ndarray) -> tuple[float,
     return time.perf_counter() - began, 1, carried
 
 
-def chains_of(source: StoreGenotypeBlockSource, traits: int) -> PieceChains:
+def chains_of(source: StreamedDualSource, traits: int) -> PieceChains:
     """The chains of ``traits`` measured traits that are noise. A node weighs the less the larger its effects are, so all records together explain little."""
     rng, people, records = np.random.default_rng(3), source.sample_count, source.variant_count
     covariates = np.column_stack([np.ones(people), rng.standard_normal((people, COVARIATES - 1))])
@@ -208,7 +208,7 @@ def main() -> None:
         one_read(sources["file"], left)  # compiles
         in_turns(f"{columns}", ["memory", "in memory", "ahead", "not ahead"], lambda name: one_read(sources[name], left))
     if options.traits:
-        chains, noise = {name: chains_of(source, options.traits) for name, source in sources.items()}, np.ones(options.traits * CHAINS)
+        chains, noise = {name: chains_of(StreamedDualSource(source), options.traits) for name, source in sources.items()}, np.ones(options.traits * CHAINS)
 
         def whole(name: str) -> tuple[float, int, np.ndarray]:
             began = time.perf_counter()

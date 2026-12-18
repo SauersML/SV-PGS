@@ -15,12 +15,15 @@ record a parabola from products of records, for a rare one the likelihood of its
 
 **The ridge** is logistic, with one prior variance per dosage of Laplace's highest evidence, as ``methods.logistic_ridge``, which uses it.
 
-**Whether the package's fit learns yes/no traits by samples** and no longer by its search is decided on these forty. This rule was written before the search had a score on any of them, by people who had seen the samples' on
-twenty. A trait's r2 by samples is the mean over the two starts of ``averages.learn_law`` with one law; a search that doesn't finish has r2 0 and is named.
+**Whether the package's fit learns yes/no traits by samples** and no longer by its search is decided on these forty. The rule was written before the search had a score on any of them, by people who had seen the samples' on
+twenty. At 01:20 (UTC-6) on 18 December 2026 it was changed, when at least 15 of the search's 40 fits had finished, by people who had read none of their accuracies: until then ``averages.learn_law`` stood for the samples. Its yes/no chains
+(``averages.yes_no``) shift linked records wrongly, by more than a tenth for nearly every record of the two traits it was measured on, and the package's own don't. So the package's fit decides now, with the same limits, and the
+rows of ``learn_law`` are shown and decide nothing.
 
+- The fit by samples is one whose chains accept their steps by the likelihood of all people. Without that it can run away to laws far too wide.
 - The samples go in if at 20, 5 and 1 % cases each their mean r2 isn't below the search's by more than one standard error of the paired difference, if over these thirty traits together their mean slope isn't further from 1, and if
-  every learned law gave a score and expects at most three times its trait's true variance. If they fall short at 1 % alone, that isn't decided by this rule but by the size and the cause. At .1 % the difference is shown and decides nothing.
-- Then the package's own fit by samples runs on the same forty. If its mean r2 at one of the three shares is below that of ``learn_law`` by more than one standard error of the paired difference, the samples come out again.
+  every fit gave a score and its learned law expects at most three times its trait's true variance. If they fall short at 1 % alone, that isn't decided by this rule but by the size and the cause. At .1 % the difference is shown and decides nothing.
+- A search that doesn't finish has r2 0 and is named.
 - With ten traits a share a true loss of one standard error passes about every second time, so each difference is given with its error."""
 from __future__ import annotations
 

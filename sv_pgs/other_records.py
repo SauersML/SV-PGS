@@ -301,5 +301,10 @@ def _said(names: tuple[str, ...], found: Found, read: BoolArray, unlisted: F64Ar
         lines.append(f"about {silent:,} of the missing ones were probably left out because nobody here has them, and are counted like that")
     lines += [f"{name}: the records that are there carry {'all' if part == 1.0 else f'at least {math.floor(100.0 * part)}%'} of the score's variance" for name, part in zip(names, carried)]
     if min(carried) < 1.0:
-        lines.append("For the rest everybody gets what is expected, and the range is wider by it. Imputing the genotypes first, on a public panel, brings most small variants back")
+        lines.append("For the rest everybody gets what is expected, and the range is wider by it")
+        absent = read & (found.row < 0)
+        if (absent & ~structural).any():
+            lines.append("Imputing the genotypes first, on a public panel, brings most small variants back")
+        if (absent & structural).any():
+            lines.append("Missing structural variants have to come from a file that has them. `sv-pgs import` reads several files of the same people together")
     return lines

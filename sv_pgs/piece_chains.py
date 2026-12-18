@@ -30,7 +30,7 @@ from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _Tables, _tables, genotypes_at, move, shares_of
 from sv_pgs.progress import timing
 from sv_pgs.shared_rows import PEOPLE, column_sums
-from sv_pgs.visits import KINDS, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, own_numbers, shared_by_chains
+from sv_pgs.visits import BLOCK, KINDS, LOTS, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, own_numbers, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, terms_of
 
 
@@ -56,12 +56,12 @@ def _keys(streams: np.ndarray, number: int) -> np.ndarray:
     return ((mixed ^ (mixed >> np.uint64(31))) >> np.uint64(32)).astype(np.int64)
 
 
-def _loads(genotypes: _Genotypes, directions: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """How much of each member's standard deviation, with the people's ``weights`` [n], goes along each of the covariates' ``directions`` [n, k] (``Adjusted.directions_among``); and the
-    share of its variance that they leave. Two members' correlation beside the covariates is what the table of these weights has, less the product of their loads, over the roots of
+def _loads(genotypes: _Genotypes, along: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """How much of each member's standard deviation, with the people's ``weights`` [n], goes along each of the covariates' directions; and the share of its variance that they leave.
+    ``along`` [n, 1 + k]: the weights, and their roots times the k directions (``Adjusted.directions_among``). Two members' correlation beside the covariates is what the table of these weights has, less the product of their loads, over the roots of
     those shares."""
     codes, counted, count = genotypes.codes, weights[:, None], float(weights.sum())
-    products = codes.back(np.hstack([counted, np.sqrt(counted) * directions]))
+    products = codes.back(along)
     spread = codes.back_squared(counted)[:, 0] - np.square(products[:, 0]) / count
     varies = spread > count * np.finfo(np.float64).eps
     loads = products[:, 1:] * np.where(varies, 1.0 / np.sqrt(np.where(varies, spread, 1.0)), 0.0)[:, None]
@@ -95,11 +95,12 @@ class Model(NamedTuple):
 def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: int = 0) -> int:
     """The host's bytes of ``chains`` of one trait, beside its ``Model``, the laws they are told of and the sums of their sets. Each holds its effects and of every person its residual, in a read also the
     weight, image and carried residual in single precision and, as it begins or ends, the residual once more (``_OneSet``); and what it finds at a piece, also for ``numbers`` of the law. The piece's
-    terms under each node, and what was seen of the nodes, are there once for each processor."""
+    terms under each node, what was seen of the nodes and what else a member has there (``visits``) are there once for each processor, and its correlations within its block at most once for each chain."""
     single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
     of_people = single * len(("weight", "image", "carried")) + double * len(("residual", "weighted by person"))
-    at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
-    on_processor = single * max((KINDS + 2) * (nodes + LANES), own_numbers(nodes, numbers))
+    at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect"))) + single * BLOCK
+    once = ("middle", "start", "own", "per", "acting", "resting", "drawn", "least", "moved", "step", "over", *SUMS, *LOTS), ("unit", "precise", "at rest", "to act", "node", "linked")
+    on_processor = max(single * ((KINDS + 2) * (nodes + LANES) + len(once[0])) + double * len(once[1]), single * own_numbers(nodes, numbers))
     return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, all_workers()) * on_processor * piece
 
 
@@ -165,8 +166,10 @@ class _Weighed:
     trade places beside them (``links``). The correlations come from ``tables``."""
 
     def __init__(self, tables: _Tables, weights: np.ndarray, adjusted: Adjusted, members: int) -> None:
-        self.tables, self.weights, self.everybody, self._directions = tables, weights, adjusted.everybody, adjusted.directions_among(weights)
-        self.lanes, broker = -(-self._directions.shape[1] // LANES) * LANES, current_broker()
+        directions = adjusted.directions_among(weights)
+        self.tables, self.weights, self.everybody = tables, weights, adjusted.everybody
+        self._along = np.hstack([weights[:, None], np.sqrt(weights)[:, None] * directions])
+        self.lanes, broker = -(-directions.shape[1] // LANES) * LANES, current_broker()
         if broker is not None:
             broker.reserve(HOST, explained_bytes(members, self.lanes), "what covariates explain of each record, and its partners beside them").release_with(self)
         self.load, self.left = np.zeros((members, self.lanes), dtype=np.float32), np.empty(members)
@@ -175,7 +178,7 @@ class _Weighed:
     def at(self, number: int, here: slice, genotypes: _Genotypes, table: np.ndarray) -> None:
         """The loads and partners of the members of the piece ``number``, whose correlations are the ``table``, are there afterwards."""
         if number not in self.links:
-            load, self.left[here] = _loads(genotypes, self._directions, self.weights)
+            load, self.left[here] = _loads(genotypes, self._along, self.weights)
             self.load[here, : load.shape[1]], self.links[number] = load, links(table, load, self.left[here])
 
 

@@ -128,10 +128,28 @@ def borders_of(records: int, pieces: int) -> np.ndarray:
     return np.linspace(0, records, max(1, min(pieces, records // FEWEST)) + 1).astype(int)
 
 
+@compiled(nogil=True)
+def _add_slopes(parts, columns, borders, found):
+    """found[half, piece] += the slopes in the law's own numbers and, behind them, in those of the ``columns`` for the chance to act and for the scale."""
+    own, width = parts.shape[1], columns.shape[1]
+    for half in range(parts.shape[0]):
+        for piece in range(borders.shape[0] - 1):
+            total = found[half, piece]
+            for record in range(borders[piece], borders[piece + 1]):
+                acting, scale = parts[half, 0, record], parts[half, 1, record] + parts[half, 3, record]
+                for number in range(own):
+                    total[number] += parts[half, number, record]
+                for column in range(width):
+                    total[own + column] += acting * columns[record, column]
+                    total[own + width + column] += scale * columns[record, column]
+
+
 def slopes_of(parts: np.ndarray, columns: np.ndarray, pieces: int) -> np.ndarray:
     """[halves, pieces, numbers] from a sampler's slopes of one region's records, [halves, 4, records] in the order of ``TRAIT``."""
-    whole = np.concatenate([parts.transpose(0, 2, 1), parts[:, 0, :, None] * columns, (parts[:, 1] + parts[:, 3])[:, :, None] * columns], axis=2)
-    return np.add.reduceat(whole, borders_of(len(columns), pieces)[:-1], axis=1)
+    borders = borders_of(len(columns), pieces)
+    found = np.zeros((len(parts), borders.size - 1, len(TRAIT) + 2 * columns.shape[1]))
+    _add_slopes(parts, columns, borders, found)
+    return found
 
 
 def information(slopes: list[np.ndarray]) -> np.ndarray:

@@ -421,7 +421,7 @@ def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, lea
     and find, by the counts that ``require_memory`` asks."""
     cards, processors = 0 if learning is not None else len(budget.device_ids), f"{budget.cpu_threads} processor{'' if budget.cpu_threads == 1 else 's'}"
     needed, free = f"{least_bytes(size, orders, budget, learning) / GB:.1f} GB", f"{budget.host_bytes / GB:.1f} GB"
-    where, more = f"all of it runs on {processors}{', none of it on a graphics card' if len(budget.device_ids) > cards else ''}", "With more memory than that, more run side by side, which is faster."
+    where, more = f"all of it runs on {processors}{', none of it on a graphics card' if len(budget.device_ids) > cards else ''}", "What is free beyond that goes to more traits side by side, which is faster."
     if cards == 1:
         where = f"on the graphics card: the products with the genotypes and the effects' updates. On {processors}: the rest, such as learning how large effects tend to be"
         needed, free = f"{needed}, and {sum(_on_card(size)) / GB:.1f} GB of the graphics card's memory", f"{free}, and {budget.working_bytes / GB:.1f} GB on the card"
@@ -959,7 +959,7 @@ def _fit_group(
             empty(journal)
         took.append(time.perf_counter() - started)
         if left := len(missing) - len(took):
-            tell(f"fit: {len(took)} of {len(missing)} traits done; at their pace the other {left} take about {spelled(sum(took) / len(took) * left / seats)} more")
+            tell(f"fit: {len(took)} of {len(missing)} traits done; at this pace the rest takes about {spelled(sum(took) / len(took) * left / seats)} more")
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
     side_by_side(source, missing, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)
