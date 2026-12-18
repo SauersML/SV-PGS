@@ -4,7 +4,24 @@
 *Made with d4a9190a (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
-A small fixed test of one fault. It says whether a change repairs it, and what the repair costs.
+**Answer.** It did, and no version tested passed. On 8 traits `0c139f4c` gave nothing where ridge regression has a score. With three starts of the search all 8 got one (`9f6549b8`), with 95% of ridge regression's mean `r2`, but the traits beside them lost 0.019, two thirds of it at 0.1% cases.
+All these versions are from before the package sampled effects. 38 of the 42 traits are yes/no, and how sampled yes/no traits do here isn't known: the next version's column in
+[`contest_sizes`](../contest_sizes) fits all 120 traits these come from, and its fourth condition says on how many it gives nothing where ridge regression has a score.
+
+A small fixed test of one fault. It said whether a change repairs it, and what the repair costs.
+
+## What was found
+
+Mean `r2`, a fit that didn't end counted as 0. The three later versions had only the 8 silent traits that count and 8 beside them, for which `0c139f4c` has 0.011 and 0.082 and ridge regression 0.055 and 0.082.
+
+| Version | Traits | Nothing where ridge regression has a score, silent and beside | Mean `r2`, silent | Mean `r2`, beside |
+|---|---|---|---|---|
+| `f1518758`, one start | 42 | 7 of 8 silent; beside them 5 of 21 without a score, whatever ridge regression has | 0.023 (ridge 0.045) | 0.088 (before 0.119) |
+| `9f6549b8`, three starts | 16 | 0 of 8, 0 of 7 | 0.052 | 0.063 |
+| `b85dbb88`, one start at the densities | 16 | 1 of 8, 0 of 7 | 0.052 | 0.063 |
+| `1c86a69e`, an average over laws, withdrawn and not on `main` | 16 | 1 of 8, 0 of 7 | 0.041 | 0.060 |
+
+`f1518758` left 19 of all 21 silent traits without a score. The first `b85dbb88` and `1c86a69e` lack is a fit that reached the test's limit of 20 minutes, on a trait with 0.1% cases.
 
 ## The traits
 
@@ -32,9 +49,11 @@ found; it would have asked for scores that ridge regression doesn't give either.
 3. The mean `r2` of the traits beside them falls by at most 0.005.
 4. No more scores than ridge regression's predict people worse than no score at all: log loss for yes/no traits, a slope below one half for measured ones.
 
-The test is for development: whoever repairs the fault may look at these traits as often as needed. That a repair passes is therefore no evidence of accuracy elsewhere.
+The test was for development: whoever repaired the fault could look at these traits as often as needed. That a repair passes would therefore have been no evidence of accuracy elsewhere.
 
 ## Run it
+
+The script left `main` with these results. Commit `4dfa9824ed50c4352905c0c8b26155461ff1c447` has it as it was last changed; run the lines below there.
 
 ```
 uv run python -m benchmarks.prior_study.cohort wide FOLDER
