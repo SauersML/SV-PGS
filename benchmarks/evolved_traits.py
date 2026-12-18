@@ -406,8 +406,10 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
     return {name: [float(f"{value:.5g}") for value in (*np.quantile(over, (0.05, 0.5, 0.95), method="weibull"), over.mean(), float(np.squeeze(truth[name])))] for name, over in draws.items() if np.all(np.isfinite(over))}
 
 
-def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None, effects: np.ndarray | None = None, seed: int = SEED) -> dict[str, object]:
-    """One fit of the package, its random numbers those of ``seed``. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. With the true
+def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None, effects: np.ndarray | None = None, seed: int = SEED,
+         annotated: bool = True) -> dict[str, object]:
+    """One fit of the package, its random numbers those of ``seed``. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. Not
+    ``annotated``: the law knows the variants' frequencies, types and lengths, and nothing of genes and exons. With the true
     ``effects`` of a measured trait, also what the report on types of variants makes of the fit (``reported``)."""
     from all_of_us.effects import variant_effects
     from sv_pgs.artifact import predict, save_model
@@ -442,7 +444,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
                 store=store, store_columns=np.arange(everybody), covariates=people.covariates, covariate_names=names, covariate_columns=np.ones((1, len(names)), dtype=bool),
                 targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),
                 trait_types=(TraitType.BINARY if np.unique(outcome).size == 2 else TraitType.QUANTITATIVE,), research_ids=tuple(f"p{person}" for person in range(everybody)),
-                log_variance_offset=None, budget=budget, work_dir=root / "work", seed=seed,
+                log_variance_offset=None, annotated_prior=annotated, budget=budget, work_dir=root / "work", seed=seed,
             ))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predict(model, store, np.flatnonzero(~training)[:10], people.covariates[~training][:10], budget)  # the scores below are from the effects; this only has to work
@@ -560,9 +562,9 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             if relation is None and method.startswith(("given", "best")):
                 continue
             try:
-                if method in ("svpgs", "without_svs", "given", "given_without_svs", "given_no_frequency"):
+                if method in ("svpgs", "without_svs", "without_annotations", "given", "given_without_svs", "given_no_frequency"):
                     given = None if not method.startswith("given") else (relation.weights, relation.at(people.records), relation.variances(people.scale[name] * factor))
-                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name], job["fit_seed"])
+                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name], job["fit_seed"], method != "without_annotations")
                     per_record = found.pop("effects")
                     effects, line = per_record["mean"], line | found
                 elif method in ("best", "best_without_svs", "best_no_frequency"):
@@ -603,7 +605,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
 
 EVERY = [f"{trait}_evolved" for trait in TRAITS]
 OTHERS = ["ridge", "ldpred2", "ldpred2_rare", "megaprs", "megaprs_rare"]
-FULL = ["svpgs", "without_svs", "best", "best_without_svs", "best_no_frequency", *OTHERS]
+FULL = ["svpgs", "without_svs", "without_annotations", "best", "best_without_svs", "best_no_frequency", *OTHERS]
 OF_100_000, OF_500_000 = 0.0034, 0.0172
 """The region's heritability at which 10,000 people know as much about each variant as 100,000 or 500,000 do in a trait of heritability .5
 over 2,900 megabases: .5 x 2 / 2,900 times ten or fifty."""
@@ -771,7 +773,7 @@ def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
         about = {
             "scenario": " ".join(filter(None, (line["strength"], trait, form))) + (f", {line['cases']} cases" if line["cases"] else ""), "heritability": line["heritability"], "seed": line["seed"],
             "trained": LABELS[next(iter(train))] if len(train) == 1 else "all", "people": sum(train.values()), "records": line["records"], "variants": "without SVs" if str(line["method"]).endswith("without_svs") else "all",
-            "method": {"without_svs": "svpgs", "best_without_svs": "best", "given": "svpgs_given", "given_without_svs": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
+            "method": {"without_svs": "svpgs", "without_annotations": "svpgs_without_annotations", "best_without_svs": "best", "given": "svpgs_given", "given_without_svs": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
             "note": line.get("failed", ""), "refusals": len(line.get("refusals") or ()), "cases": line["cases"] or None, "causal": facts["causal"], "causal_svs": facts["causal_svs"], "svs": line["svs"], "unseen": facts["unseen"],
             **{name: line.get(name) for name in ("seconds", "peak_gb", "cores", "commit", "python", "processor", "open_gain", "best_other", *profile_log.ROW)},
         }
