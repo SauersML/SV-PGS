@@ -28,9 +28,9 @@ from sv_pgs.lanes import LANES
 from sv_pgs.fit_journal import midway
 from sv_pgs.host_kernels import all_workers, in_turns, launch
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _Tables, _tables, genotypes_at, shares_of
+from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _Tables, _seen, _tables, genotypes_at, shares_of
 from sv_pgs.progress import timing
-from sv_pgs.shared_rows import PEOPLE, handed_over
+from sv_pgs.shared_rows import PEOPLE, SharedRows, handed_over
 from sv_pgs.visits import BLOCK, KINDS, LOTS, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, own_numbers, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, terms_of
 
@@ -333,23 +333,24 @@ class _OneSet:
         self._carried = np.empty((self._people.shape[0], self._which.size), dtype=np.float32)
         for fit, own in zip(fits, self._chains):
             fit._laid_into(self._carried[:, own[0] : own[-1] + 1])
+        order = sorted(frozenset[int]().union(*(fit._moving for fit in fits)))
+        self._movers = {number: tuple(at for at, fit in enumerate(fits) if number in fit._moving) for number in order}
+        self._then = {number: then for number, then in zip(order, order[1:]) if self._movers[number] == self._movers[then]}
+        """The piece that the same fits move next, in the same block or a later one."""
+        self._products: np.ndarray | None = None
+        """Of the piece that moves next, where the one before has brought them."""
 
     def through(self, start: int, tile: Any) -> Iterator[int]:
         """The next block, whose first column is ``start``, piece by piece: the number of each, moved or not, when it is done."""
-        numbers = [number for number, *_same in zip(*(fit._of_block() for fit in self._fits), strict=True)]
-        by_piece = [(number, movers) for number in numbers if (movers := tuple(at for at, fit in enumerate(self._fits) if number in fit._moving))]
-        following, products = dict(zip((number for number, _movers in by_piece), by_piece[1:])), None
-        for number in numbers:
-            if by_piece and by_piece[0][0] == number:
-                _number, movers = by_piece.pop(0)
-                then, others = following.get(number, (number, ()))
-                products = self._sweep_those(movers, number, start, tile, products, then if others == movers else None)
+        for number, *_same in zip(*(fit._of_block() for fit in self._fits), strict=True):
+            if number in self._movers:
+                self._sweep_those(self._movers[number], number, start, tile)
             yield number
 
-    def _sweep_those(self, movers: tuple[int, ...], number: int, start: int, tile: Any, products: np.ndarray | None, then: int | None) -> np.ndarray | None:
-        """A piece that only the fits ``movers`` move in this read, or all, from its ``products``, where the piece before has brought them. What comes back are those of the piece ``then``, which they move next."""
+    def _sweep_those(self, movers: tuple[int, ...], number: int, start: int, tile: Any) -> None:
+        """A piece that only the fits ``movers`` move in this read, or all."""
         fits, chains = [self._fits[at] for at in movers], np.concatenate([self._chains[at] for at in movers])
-        here, genotypes = fits[0]._there(number, start, tile)
+        (here, genotypes), products, self._products = fits[0]._there(number, start, tile), self._products, None
         if movers not in self._commons:
             self._commons[movers] = _Common.each_other(fits)
         common, directions = self._commons[movers], self._people.shape[2] - 1
@@ -362,11 +363,11 @@ class _OneSet:
         for place, own in enumerate(common.weighed):
             own.along(here, signs, steps, np.flatnonzero(common.covered[common.owner] == place), along)
         # What can fail comes before the fits take their effects: a read that breaks off has moved a piece or it hasn't.
-        after = None if then is None else fits[0]._there(then, start, tile)[1].codes
-        products = handed_over(genotypes.codes, of_records, after, self._carried, chains, self._people, self._which, along)
+        after = fits[0]._at_hand(self._then.get(number), genotypes.codes, start, tile)
+        brought = handed_over(genotypes.codes, of_records, after, self._carried, chains, self._people, self._which, along)
         for fit, its in zip(fits, common.of):
             fit._take(number, fit._pieces.members[here], effect[its], found[its])
-        return None if then is None else products
+        self._products = None if after is None else brought
 
 
 class PieceChains:
@@ -646,6 +647,16 @@ class PieceChains:
         if rows.min() < 0 or rows.max() >= tile.host_codes.place.shape[0]:
             raise ValueError("a block's tile is not where the read's pieces place it")
         return here, genotypes_at(self._source, self._pieces, self._group, number, tile.host_codes, start)
+
+    def _at_hand(self, number: int | None, beside: SharedRows, start: int, tile: Any) -> SharedRows | None:
+        """The records of the piece ``number``, which moves later than the block's piece with the records ``beside``: one of this block's too, or of a later block's where a read has come by it before and
+        both lie in the same codes."""
+        if number is None:
+            return None
+        if number < self._next:
+            return self._there(number, start, tile)[1].codes
+        known = _seen(self._source, self._pieces).get(number)
+        return None if known is None or known.codes.packed is not beside.packed else known.codes
 
     def passed(self) -> None:
         """A block is done for all chains of the read. The fit may be saved here, but not before a read that began in its middle has come farther."""
