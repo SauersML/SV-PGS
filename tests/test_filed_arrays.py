@@ -1,4 +1,4 @@
-"""Arrays in a nameless file (``sv_pgs.filed_arrays``), and genotypes in them: the same codes as in memory, and what is read ahead is what a product needs."""
+"""Arrays in a nameless file (``shared_codes.Filed``), and genotypes in them: the same codes as in memory, and what is read ahead is what a product needs."""
 from __future__ import annotations
 
 import contextlib
@@ -12,10 +12,9 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import filed_arrays
-from sv_pgs.filed_arrays import Disk, Filed
+from sv_pgs import shared_codes
 from sv_pgs.memory_broker import TooLittleMemory
-from sv_pgs.shared_codes import GROUP, SharedCodes
+from sv_pgs.shared_codes import GROUP, Disk, Filed, SharedCodes
 from tests.test_shared_rows import _cohort
 
 CODES = ("_near", "_split", "_rows", "_table", "_person", "_code", "_plain")
@@ -58,7 +57,7 @@ def test_what_is_read_ahead_for_some_groups_are_all_of_their_codes_and_no_others
 
 
 def test_a_read_brings_every_byte_and_one_that_fails_is_an_error_at_the_next(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(filed_arrays, "_AT_ONCE", 1_000)
+    monkeypatch.setattr(shared_codes, "_AT_ONCE", 1_000)
     disk, read = Disk(tmp_path, 1), []
     held = Filed(np.uint16, disk)
     held.extend(5_000)

@@ -10,9 +10,8 @@ from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore, encode_dosage_milli
 from sv_pgs import packed_genotypes
-from sv_pgs.shared_codes import SIGNED_CODE_OFFSET
+from sv_pgs.shared_codes import SIGNED_CODE_OFFSET, TrainingCodes
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget, cuda_budget
 from tests.test_dosage_store import _two_half_dosage
 from tests.stores import all_codes, write_store

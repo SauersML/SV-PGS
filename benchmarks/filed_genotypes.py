@@ -2,7 +2,7 @@
 
     uv run python -m benchmarks.filed_genotypes FOLDER [--people 20000] [--records 32768] [--columns 8,32] [--rounds 2] [--natural]
 
-The same simulated genotypes are held in memory alone and in a file of FOLDER (``sv_pgs.filed_arrays``). A read is what chains do with them, X'u and then X v for one piece of
+The same simulated genotypes are held in memory alone and in a file of FOLDER (``shared_codes.Filed``). A read is what chains do with them, X'u and then X v for one piece of
 records after another, with as many ``columns`` as chains. It is timed in turns: from memory alone, from the file while all of it is in memory, and from the file after
 every byte of it was dropped, with reading ahead and without. ``--natural`` drops nothing and times the file alone, for one that is larger than the memory: then the system decides.
 """
@@ -21,9 +21,8 @@ import numba
 import numpy as np
 
 from sv_pgs.compute_budget import usable_host_bytes
-from sv_pgs.filed_arrays import _AT_ONCE, Disk, Filed
 from sv_pgs.piece_sweeps import PIECE
-from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.shared_codes import _AT_ONCE, Disk, Filed, SharedCodes
 from sv_pgs.shared_rows import SharedRows
 from sv_pgs.store_block_source import BLOCK_RECORDS, StoreGenotypeBlockSource
 from tests.budgets import cpu_budget

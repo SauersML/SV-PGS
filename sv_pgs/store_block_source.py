@@ -1,5 +1,5 @@
 """The records of one training set: what Stage 0 (``compute_product_statistics``) keeps of them, which are copies of one another, and their
-blocks as a fit reads them, from the codes it holds (``training_codes``).
+blocks as a fit reads them, from the codes it holds (``TrainingCodes``).
 
 One read visits every LD block once, and the codes of the next ones come from the disk meanwhile. On the host a tile's products read them where they lie. A device takes signed
 codes: it unpacks a block at a time from its own packed genotypes (``packed_genotypes``), which stay there from the first read on as
@@ -29,8 +29,7 @@ from sv_pgs.host_kernels import cross, launch, product, row_sums
 from sv_pgs.memory_broker import MemoryBroker, current_broker, device_pool, meter_device, to_host
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.progress import GB, log, timing
-from sv_pgs.shared_codes import HeldRecords, SharedCodes, stretch
-from sv_pgs.training_codes import TrainingCodes
+from sv_pgs.shared_codes import HeldRecords, SharedCodes, TrainingCodes, stretch
 
 
 @compiled(parallel=True, nogil=True)

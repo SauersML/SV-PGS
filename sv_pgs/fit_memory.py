@@ -136,7 +136,7 @@ def coming_bytes(size: FitSize) -> int:
 
 
 def held_genotypes_bytes(size: FitSize) -> int:
-    """What a fit asks the ledger for to have its genotypes (``training_codes``)."""
+    """What a fit asks the ledger for to have its genotypes (``TrainingCodes``)."""
     return size.places + (size.genotypes if size.on_memory else 0)
 
 

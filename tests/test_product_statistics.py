@@ -9,9 +9,8 @@ import pytest
 
 from sv_pgs import full_data_fit, store_block_source
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.shared_codes import SharedCodes, TrainingCodes
 from sv_pgs.store_block_source import PROBES, TieGroups, _copies, compute_product_statistics
-from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
 from tests.stores import write_store

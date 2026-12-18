@@ -8,8 +8,8 @@ import pytest
 
 from sv_pgs import store_block_source
 from sv_pgs.memory_broker import memory_scope
+from sv_pgs.shared_codes import TrainingCodes
 from sv_pgs.store_block_source import compute_product_statistics
-from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget, cuda_budget
 from tests.test_product_statistics import WORKSPACE, _problem
 

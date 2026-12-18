@@ -63,7 +63,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     streamed source's to its tolerance."""
     from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
     from sv_pgs.device_plan import ShardedDualSource
-    from sv_pgs.training_codes import TrainingCodes
+    from sv_pgs.shared_codes import TrainingCodes
     from tests.stores import DRAWS, TRAINING, WORKSPACE_BYTES, fit_full_data, trait_problem
 
     problem = trait_problem(tmp_path, 7, classes=lambda count: np.zeros(count, dtype=np.int64))

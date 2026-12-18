@@ -9,7 +9,7 @@ has alone. The genotypes are those of everybody whom the group doesn't hold out,
 among them. So the sums of a model run over the same people and records whichever models are beside it, and it is the same to the bit alone. Each model has a
 fit of its own, with its lattice, hyperparameters, noise and certificate. They run side by side (``side_by_side``) and share every pass over the genotypes, and one that fails costs no other.
 
-A group's genotypes are read from the store once and stay in the run's folder for its whole fit, in memory as far as there is room (``training_codes``). A group for
+A group's genotypes are read from the store once and stay in the run's folder for its whole fit, in memory as far as there is room (``TrainingCodes``). A group for
 which the host or that folder has no room has no fit, and says how much it needs. A binary model is fitted on its quadratic sites
 (``binary_likelihood``), and its reported noise variance is that problem's known unit noise, which its predictive never reads.
 
@@ -38,7 +38,6 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs import THREADS_STARTED_TOO_EARLY, law_learning, posterior_chains
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.filed_arrays import free_bytes, on_memory
 from sv_pgs.finished import UNDER_WAY, Unit, clean, discard, empty, facts, named_digest
 from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
@@ -76,8 +75,7 @@ from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
 )
-from sv_pgs.shared_codes import Held
-from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
+from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, read_together
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
