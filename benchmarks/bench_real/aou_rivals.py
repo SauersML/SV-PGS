@@ -393,8 +393,7 @@ def main(argv: list[str] | None = None) -> int:
             variants = np.zeros(len(regions), dtype=np.int64)
             for index, (name, region) in enumerate(regions):
                 kept = fit_filtered(
-                    table, store.n_samples, measurement.log_reliability, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
-                    config.fit_variant_sites, region.fit_region,
+                    table, store.n_samples, measurement.log_reliability, *config.fit_floors(), config.fit_variant_sites, region.fit_region,
                 )
                 records = np.flatnonzero(np.isfinite(arm_log_reliability(table, kept, arm)))
                 variants[index] = records.size

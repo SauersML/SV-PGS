@@ -251,7 +251,7 @@ def verdict(folder: Path, model: int = 0) -> dict:
     empty where it found none or the posterior was sampled, over all solutions at once. ``model`` counts the traits fitted together."""
     import numpy as np
 
-    from sv_pgs.full_data_fit import LAW_TERMS
+    from sv_pgs.trait_fit import LAW_TERMS
     from sv_pgs.model_acceptance import acceptance, subset_refusals, unscorable_codes
 
     content = json.loads((folder / "model.json").read_text(encoding="utf-8"))
