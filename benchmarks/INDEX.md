@@ -6,7 +6,7 @@ row without a problem has all it takes to be made again, and nobody has checked 
 - **44 of 101 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
 - **5 have no answer, no fits and name no version.** 6 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
-- **60 of the 71 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
+- **59 of the 71 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
 - **39 of 83 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
@@ -85,7 +85,7 @@ the fits that stored theirs, each on the cores it had.
 | [prior_untried](results/prior_untried) | `prior_study/strong_ld.py` at ef53ecac | 02bc3f1e, 4333d6f7, 627546ed and 1 more | 2026-12-16 | 8 to 11, 13 to 15, 32 to 47 | made up | 2 h on 16 cores |  |
 | [published_law](results/published_law) | `averages/yes_no.py`, `prior_study/known_law.py`, `law_test.py` | ddc6839d | 2026-12-17 | 0 to 3 | traits made up on public 1000 Genomes haplotypes |  | doesn't say how long it takes |
 | [quiet_pieces](results/quiet_pieces) | `quiet_ceiling.py` at 602fb0c7, `quiet_pieces.py` at 602fb0c7 | a6b97a43, 602fb0c7, f614e62c and 1 more | 2026-12-16 |  | made up | the page says 11 minutes |  |
-| [ranges_by_type](results/ranges_by_type) | `law_test.py`, `run_commit.py`, `averages/type_findings.py`, `averages/type_coverage.py` | e47f38c8, 96f00d39, 591f4350 | 2026-12-17 |  | made up | the page says 38 minutes | e47f38c8, 96f00d39, 591f4350: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
+| [ranges_by_type](results/ranges_by_type) | `law_test.py`, `run_commit.py`, `averages/type_findings.py`, `averages/type_coverage.py`, `averages/own_laws.py` at 9f40f03d, `averages/own_joint.py` at 9f40f03d, `averages/own_table.py` at 9f40f03d | 9f40f03d, 014c008d, 6424fcc7 and 3 more | 2026-12-18 |  | made up | the page says 7.4 minutes | 9f40f03d, 014c008d, 6424fcc7, e47f38c8, 96f00d39, 591f4350: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
 | [read_widths](results/read_widths) | `read_widths.py` at 5961fcb5 | 5961fcb5 | 2026-12-16 |  | made up | 0.165 h in 150 fits |  |
 | [rehearsal](results/rehearsal) |  |  |  |  | traits made up on public 1000 Genomes haplotypes | the page says 200 to 6,000 seconds | names no script; names no commit |
 | [related_diseases](results/related_diseases) | `prior_study/related_diseases.py` | ce4e83f8 | 2026-12-17 | 0 to 59 | traits made up on public 1000 Genomes haplotypes | the page says 22 minutes |  |
@@ -103,7 +103,7 @@ the fits that stored theirs, each on the cores it had.
 | [sv_gain](results/sv_gain) | `prior_study/sv_gain.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py`, `prior_study/tagging.py` | 13864218 | 2026-12-16 | 0 to 17 | traits made up on public 1000 Genomes haplotypes | 113 h in 1008 fits |  |
 | [sv_gain_all_records](results/sv_gain_all_records) |  | cd0941b2, a941fb4e, c38a9884 and 1 more | 2026-12-16 | 200 to 215 |  | 146 h in 1536 fits | names no script; doesn't say what the data are |
 | [sv_grid](results/sv_grid) | `sv_grid_theory.py` at 64977a38, `sv_grid.py` at c22111b7 | c22111b7 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes | 46 h in 116 fits |  |
-| [sv_losses](results/sv_losses) | `averages/join_laws.py`, `averages/planted_svs.py` at 752d5423, `gene_ceiling.py` at 752d5423, `repeat_length.py` at 752d5423, `sv_sites.py` at 752d5423, `averages/sv_in_law.py` at 752d5423, `sv_losses.py`, `gene_limits.py` at b4d9c4bb | b3506cd7, 1ff43f65, 41ce36a2 and 6 more | 2026-12-17 |  | made up |  | f908de81: a measured trait's learned law had too much variance where covariates explain a record; b3506cd7, 1ff43f65, 41ce36a2, f908de81, 0100921d, 40738e99: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count; b3506cd7, 1ff43f65: fits on processors took the tables of the wrong pieces, so their numbers don't count; b3506cd7, 1ff43f65: fits with more than about 16,000 records began from a wrong guess of the genetic variance; doesn't say how long it takes |
+| [sv_losses](results/sv_losses) | `averages/join_laws.py`, `averages/planted_svs.py` at 752d5423, `gene_ceiling.py` at 752d5423, `repeat_length.py` at 752d5423, `sv_sites.py` at 752d5423, `averages/sv_in_law.py` at 752d5423, `sv_losses.py`, `gene_limits.py` at b4d9c4bb, `called_twice.py` at 4eb96730 | b3506cd7, 1ff43f65, 41ce36a2 and 6 more | 2026-12-17 |  | made up |  | f908de81: a measured trait's learned law had too much variance where covariates explain a record; b3506cd7, 1ff43f65, 41ce36a2, f908de81, 0100921d, 40738e99: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count; b3506cd7, 1ff43f65: fits on processors took the tables of the wrong pieces, so their numbers don't count; b3506cd7, 1ff43f65: fits with more than about 16,000 records began from a wrong guess of the genetic variance; doesn't say how long it takes |
 | [sv_pays](results/sv_pays) | `prior_study/altered.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 125a8730, `sv_pays.py` at 125a8730, `prior_study/arms.py` | a6be28f8, c03e1396, b69653a6 and 1 more | 2026-12-16 | 0 to 17 | made-up traits on public 1000 Genomes haplotypes | 21 h on 8 cores |  |
 | [theory](results/theory) | `theory_score.py` at 44169056, `sv_study_prediction.py` at experiment/theory, `prior_study/cohort.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 44169056 | 52db1e10, 8330be9f, 008bbbd0 and 3 more | 2026-12-16 | 0 to 13, 200 to 215 | made-up traits on public 1000 Genomes haplotypes | 3 h on 16 cores |  |
 | [time_law](results/time_law) | `time_law.py` at f1518758, `factor_spread.py` at 0df02630 | b833ed38, 9a2e9299, 8eabc60f and 3 more | 2026-12-16 | 0 to 2 | made up | 4.66 h in 928 fits |  |
@@ -116,7 +116,7 @@ the fits that stored theirs, each on the cores it had.
 | [window_rounds](results/window_rounds) | `speed.py` | aa711fe8, d6df38c4, d2d6d0a8 and 9 more | 2026-12-17 | 1 | made up | 14.5 h in 12 fits |  |
 | [without_tables](results/without_tables) |  | a7bd5467, b28a991e | 2026-12-16 | 0 to 2 | made up | 3.08 h in 26 fits | names no script |
 | [wrong_priors](results/wrong_priors) | `wrong_priors.py` at 1267177f | 4a2078f9, ecf34d31, 438e008b and 1 more | 2026-12-17 | 20 from 0 to 76 |  | 1.81 h in 120 fits | doesn't say what the data are |
-| [yardstick](results/yardstick) | `yardstick.py` | b43345b9, 3103129b, b94947e4 | 2026-12-17 | 1000200 to 1000211 | made up | 41.1 h in 954 fits | b43345b9: the penalty weights were judged by another evidence, so compare these fits only with each other |
+| [yardstick](results/yardstick) | `yardstick.py` | a5827f0d, b43345b9, 3103129b and 1 more | 2026-12-18 | 1000200 to 1000211 | made up | 41.9 h in 1386 fits | b43345b9: the penalty weights were judged by another evidence, so compare these fits only with each other; a5827f0d: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count |
 | [yeast_crosses](results/yeast_crosses) | `yeast_crosses.py`, `methods.py`, `contest.py` | f948bbdf | 2026-12-17 |  | public yeast crosses or strains | the page says five minutes | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
 | [yeast_strains](results/yeast_strains) | `yeast_strains.py` | c37523a6 | 2026-12-16 |  | public yeast crosses or strains |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
 
@@ -126,7 +126,7 @@ One row for each section with measured numbers: the results it links to, and how
 
 | Page | Section | With numbers | Rests on |
 | --- | --- | --- | --- |
-| [README.md](../README.md) | SV-PGS | 1 | yardstick: 1 open; [when_svs_help.md](../docs/when_svs_help.md) |
+| [README.md](../README.md) | SV-PGS | 1 | yardstick: 2 open; [when_svs_help.md](../docs/when_svs_help.md) |
 | [README.md](../README.md) | Try it | 1 | [files.md](../docs/files.md); [what_drives_accuracy.md](../docs/what_drives_accuracy.md); its own commands |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What drives accuracy | 2 | ceilings |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 1. It matters most whom the score was trained on | 1 | sv_gain |
@@ -143,7 +143,7 @@ One row for each section with measured numbers: the results it links to, and how
 | [docs/files.md](../docs/files.md) | A published score: `--published-score FILE` | 1 | no source: “- In the model the score is part of …” |
 | [docs/files.md](../docs/files.md) | `accuracy.tsv`: how good the first model is in the people held out from it | 1 | no source: “Column --- --- trait , kind the trait, and …” |
 | [docs/files.md](../docs/files.md) | `held_out_scores.tsv`, and the table that `sv-pgs score` writes | 2 | correctness: 5 open |
-| [docs/files.md](../docs/files.md) | `variant_types.tsv`: what each type of variant contributes | 5 | variant_effects; evolved_traits: 1 open |
+| [docs/files.md](../docs/files.md) | `variant_types.tsv`: what each type of variant contributes | 5 | variant_effects; ranges_by_type: 1 open; evolved_traits: 1 open |
 | [docs/running.md](../docs/running.md) | Memory and disk | 1 | no source: “sv-pgs fit ... --check reads the files, says whom …” |
 | [docs/running.md](../docs/running.md) | Graphics cards | 1 | no source: “There is nothing to choose: the commands use every …” |
 | [docs/running.md](../docs/running.md) | What each variant does to genes | 1 | no source: “sv-pgs annotate STORE TABLES before the fit adds more: …” |
