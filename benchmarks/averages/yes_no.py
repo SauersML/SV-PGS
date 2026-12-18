@@ -220,7 +220,9 @@ def bends(counts, information):
 
 @compiled(nogil=True, error_model="numpy")
 def lost(bend, far):
-    """K at the distance ``far``; beyond the last knot it goes on straight."""
+    """K at the distance ``far``; beyond the last knot it goes on straight. What isn't a number has no place in the table."""
+    if np.isnan(far):
+        return far
     way, size = 1 if far > 0.0 else -1, min(abs(far), END)
     at = size / GAP if size < EVEN else INSIDE + np.log(size / EVEN) / GROW
     knot = min(int(at), HALF - 1)
@@ -327,7 +329,8 @@ def on_points(far, apart, variance, weight, along):
 def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale, chance, along, mass, parts, rest, variance, log_weight, effect, sweeps, burn, seed):
     """``learn_law.sampled`` with each record's own likelihood from ``bend`` and its law from ``laid``; ``scores`` are the products over the noise at the effects that ``bend`` is about. An
     effect further out than ``most`` units counts as being there, for its own likelihood, for the other records and for its mean: beyond, a record's own likelihood can't tell, and the law alone would send it anywhere.
-    A trade between two effects there counts the law's density at the limit and not all its weight beyond, which cancels between copies under one law."""
+    A trade between two effects there counts the law's density at the limit and not all its weight beyond, which cancels between copies under one law.
+    At the first record where something isn't a number it stops, before that spreads to the others, and gives this record's mean as none."""
     np.random.seed(seed)
     count, size, grid = omega.shape[0], variance.shape[1], far.shape[0]
     field, height, ends, mean, slopes, kept = np.empty(count, np.float32), np.empty((2, grid)), np.empty(2, np.int64), np.zeros(count), np.zeros((2, 4, count)), sweeps - burn
@@ -414,6 +417,9 @@ def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale,
                         new = (min(far[k], most[j]) if side == 0 else -min(far[k], most[j])) / scale[j]
                         reach -= height[side, k] * mass[j, k]
                         k += 1
+            if not np.isfinite(total + new):
+                mean[j] = np.nan
+                return slopes, field, mean
             step, row = np.float32((new - effect[j]) / noise), gram[j]
             effect[j] = new
             for i in range(count):
@@ -434,6 +440,9 @@ def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale,
                 for m in range(size):
                     total += np.exp(log_weight[r, m] - 0.5 * value * value / variance[r, m] - top)
                 change += way * (top + np.log(total))
+            if np.isnan(change):
+                mean[j] = np.nan
+                return slopes, field, mean
             if np.log(np.random.random()) < change:
                 step_j, step_k = np.float32((new_j - effect[j]) / noise), np.float32((new_k - effect[k]) / noise)
                 effect[j], effect[k] = new_j, new_k
