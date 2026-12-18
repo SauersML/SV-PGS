@@ -1,7 +1,8 @@
 """Which of two letters is the structural variant, where a file has letters such as A and B in place of its alleles.
 
 A model knows how common the variant was among the people it was fitted on. In the other file it is as common as the one letter or as the other, give or take how far the two groups of
-people lie apart, which shows in all such records together. That tells it for each record by itself, except where both letters are about as common.
+people lie apart. They can have different ancestry, so that isn't taken for granted: the files' SNVs show it, and these records themselves. It tells each record by itself, except where both
+letters are about as common, or the groups so far apart or so small that either can be.
 
 There the other records tell it, if the file has a rule. The place can have one: the variant is always ALT, always REF, or the rarer allele comes first, as PLINK 1 writes it. So can the
 letters: one of them is always the variant, or one always comes first, whatever it stands for. Each pair of such rules, or none, says how likely all records of the file are together, and
@@ -22,19 +23,23 @@ _FARTHEST = 0.999
 the likelihood of a frequency has no value."""
 
 
-def _apart(own: F64Array, theirs: F64Array, copies: int) -> float:
-    """How far the two groups lie apart (F_ST), from how common the rarer allele of each record is in both, whichever it is; and by one standard error more, for few records show little."""
-    difference, by_chance = np.minimum(theirs, 1.0 - theirs) - np.minimum(own, 1.0 - own), 1.0 / copies
+def apart(own: F64Array, theirs: F64Array, people: int) -> float:
+    """How far two groups of people lie apart (F_ST), from how common an allele of each record is among the ``own`` and among ``theirs``, who are so many ``people``; and by one standard error more,
+    for few records show little. Without any record nobody knows, and they can be as far apart as groups are."""
+    if not own.size:
+        return _FARTHEST
+    difference, by_chance = theirs - own, 1.0 / (2 * people)
     seen = (float(difference @ difference) / float(own @ (1.0 - own)) - by_chance) / (1.0 - by_chance)
     return min(max(seen, 0.0) + by_chance * math.sqrt(2.0 / own.size), _FARTHEST)
 
 
-def chance_turned(letters: NDArray, first: F64Array, own: F64Array, theirs: F64Array, people: int) -> F64Array:
+def chance_turned(letters: NDArray, first: F64Array, own: F64Array, theirs: F64Array, people: int, at_least: float) -> F64Array:
     """For each record the chance that the other file counts the allele that the model's doesn't. ``letters`` are REF and ALT of the file that has letters, and ``first`` how common its ALT is, which
-    PLINK calls the first allele; ``own`` is how common the ALT allele is among the people of the fit, between 0 and 1, and ``theirs`` in the other file, which has so many ``people``."""
+    PLINK calls the first allele; ``own`` is how common the ALT allele is among the people of the fit, between 0 and 1, and ``theirs`` in the other file, which has so many ``people``. The groups are ``at_least``
+    so far ``apart``, by the records whose alleles are known. How common the rarer allele of these ones is, whichever it is, can show more, but a change from 40% to 60% is none in it."""
     copies = 2 * people
-    apart = _apart(own, theirs, copies)
-    held = (1.0 - apart) / apart
+    far = max(at_least, apart(np.minimum(own, 1.0 - own), np.minimum(theirs, 1.0 - theirs), people))
+    held = (1.0 - far) / far
     alt, ref, has, lacks = own * held, (1.0 - own) * held, theirs * copies, (1.0 - theirs) * copies
     # The logarithms of beta-binomial chances, without what both ways have in common: [as it is or turned round, record].
     seen = np.stack([gammaln(has + alt) + gammaln(lacks + ref), gammaln(has + ref) + gammaln(lacks + alt)])
@@ -48,7 +53,7 @@ def chance_turned(letters: NDArray, first: F64Array, own: F64Array, theirs: F64A
     either = np.broadcast_to
     # Which allele is the rarer one was seen in other people than these, so near one half both can come first. Half an allele of each is added, for a single person has only one of most.
     near = (first * copies + 0.5) / (copies + 1.0)
-    rarer = ndtr((0.5 - near) / np.sqrt(near * (1.0 - near) * (apart + 1.0 / copies)))
+    rarer = ndtr((0.5 - near) / np.sqrt(near * (1.0 - near) * (far + 1.0 / copies)))
     rarer_first = np.log(_EXCEPTION + (1.0 - 2.0 * _EXCEPTION) * rarer)
     places = np.stack([either(kept(variant_is_alt), seen.shape), either(kept(~variant_is_alt), seen.shape), either(rarer_first, seen.shape), open_])
     names = np.stack([kept(variant_is_alt == later), kept(variant_is_alt != later), either(kept(later), seen.shape), either(kept(~later), seen.shape), open_])
