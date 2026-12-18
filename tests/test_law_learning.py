@@ -276,7 +276,7 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
     made.source.kept().clear()
     alone.weighed = [None] * len(STARTS)
     alone.read(np.repeat(starts.noise, CHAINS))
-    assert own.tables is not sampling._tables and set(sampling._by_trait) == {own} and own not in alone._by_trait
+    assert set(sampling._by_trait) == {own} and all(its is not own and its.tables is not own.tables for its in alone._by_trait)
     np.testing.assert_array_equal(sampling.effect, alone.effect)
     np.testing.assert_array_equal(sampling.residuals(), alone.residuals())
 
@@ -290,9 +290,9 @@ def test_the_chains_that_learned_a_law_are_gone_before_others_go_on_from_there(t
         starts.read()
         first, effect = weakref.ref(starts.moving), starts.moving.effect.copy()
 
-        def beginning(*arguments: Any) -> Any:
+        def beginning(*arguments: Any, **options: Any) -> Any:
             held.append((first(), [lease.nbytes for lease in broker.leases if lease.purpose == "the chains of effects"]))
-            return make(*arguments)
+            return make(*arguments, **options)
 
         monkeypatch.setattr(Starts, "_chains", beginning)
         copies = 2

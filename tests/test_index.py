@@ -94,3 +94,9 @@ def test_a_section_can_rest_on_its_own_commands_or_on_another_page() -> None:
     assert (commands.elsewhere, commands.without) == (["its own commands"], [])
     assert (other.elsewhere, other.without) == (["[when.md](../docs/when.md)"], [])
     assert (nothing.elsewhere, len(nothing.without)) == ([], 1)
+
+
+def test_versions_of_rows_that_left_the_folder_still_count() -> None:
+    page = "`git show 5864bba9:benchmarks/results/gain/sampled.tsv` has the rows of `1d8f0355`; the script is in the tag `experiment/gain/3f6868fb`."
+    assert index.of_rows_elsewhere("gain", page) == {"1d8f0355"}
+    assert index.of_rows_elsewhere("loss", page) == set()
