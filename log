@@ -1,0 +1,131 @@
+[2026-12-18 06:44:54 | 1.1s | peak 320 MB | 127 MB] timing: bytes_digest 0.0 s files=3 slowest=0.0007397
+[2026-12-18 06:44:54 | 1.1s | peak 321 MB | 128 MB] timing: genotype_file_fingerprint 0.0 s files=4 slowest=0.001321
+[2026-12-18 06:44:54 | 1.1s | peak 321 MB | 128 MB] timing: genotype_file_fingerprint 0.0 s files=2 slowest=0.0003466
+[2026-12-18 06:44:54 | 1.1s | peak 321 MB | 128 MB] timing: genotype_file_fingerprint 0.0 s files=2 slowest=0.00032
+[2026-12-18 06:44:54 | 1.1s | peak 321 MB | 128 MB] timing: samples_key 0.0 s
+[2026-12-18 06:44:54 | 1.1s | peak 323 MB | 128 MB] timing: step_samples 0.0 s state=computed
+[2026-12-18 06:44:54 | 1.1s | peak 323 MB | 128 MB] timing: bytes_digest 0.0 s files=2 slowest=0.0002914
+[2026-12-18 06:44:54 | 1.1s | peak 323 MB | 128 MB] timing: genotype_file_fingerprint 0.0 s files=4 slowest=0.001005
+[2026-12-18 06:44:54 | 1.1s | peak 323 MB | 128 MB] timing: genotype_file_fingerprint 0.0 s files=2 slowest=0.0003741
+[2026-12-18 06:44:54 | 1.1s | peak 323 MB | 128 MB] timing: genotype_file_fingerprint 0.0 s files=2 slowest=0.0003063
+[2026-12-18 06:44:54 | 1.1s | peak 323 MB | 128 MB] timing: bytes_digest 0.0 s files=2 slowest=0.0002738
+[2026-12-18 06:44:54 | 1.1s | peak 323 MB | 128 MB] timing: genotype_file_fingerprint 0.0 s files=2 slowest=0.0003467
+[2026-12-18 06:44:54 | 1.1s | peak 323 MB | 128 MB] timing: store_key 0.0 s
+[2026-12-18 06:44:55 | 1.5s | peak 342 MB | 140 MB] timing: step_store 0.4 s state=computed
+[2026-12-18 06:44:55 | 1.5s | peak 342 MB | 140 MB] timing: phenotypes_key 0.0 s
+[2026-12-18 06:44:55 | 1.9s | peak 386 MB | 156 MB] timing: step_phenotypes 0.4 s state=computed
+[2026-12-18 06:44:55 | 1.9s | peak 386 MB | 156 MB] timing: cohort_key 0.0 s
+[2026-12-18 06:44:55 | 1.9s | peak 386 MB | 156 MB] timing: step_cohort 0.0 s state=computed
+[2026-12-18 06:44:55 | 1.9s | peak 386 MB | 156 MB] timing: measurement_key 0.0 s
+[2026-12-18 06:44:55 | 1.9s | peak 386 MB | 156 MB] measurement model: reliability_source: the reported r^2 for 18 records; -inf (no cohort variation) for 0 records
+[2026-12-18 06:44:55 | 1.9s | peak 386 MB | 156 MB] measurement model: reliability_source: the reported r^2 for 18 records; -inf (no cohort variation) for 0 records
+[2026-12-18 06:44:55 | 1.9s | peak 386 MB | 156 MB] timing: step_measurement 0.0 s state=computed
+[2026-12-18 06:44:55 | 1.9s | peak 387 MB | 156 MB] timing: genotype_file_fingerprint 0.0 s files=2 slowest=0.0006026
+[2026-12-18 06:44:55 | 1.9s | peak 387 MB | 156 MB] timing: direct_sv_key 0.0 s
+[2026-12-18 06:44:55 | 2.3s | peak 387 MB | 157 MB] measurement model: reliability_source: the reported r^2 for 8 records; -inf (no cohort variation) for 0 records
+[2026-12-18 06:44:55 | 2.3s | peak 387 MB | 157 MB] measurement model: reliability_source: the reported r^2 for 8 records; -inf (no cohort variation) for 0 records
+[2026-12-18 06:44:55 | 2.4s | peak 387 MB | 157 MB] timing: step_direct_sv 0.4 s state=computed
+[2026-12-18 06:44:55 | 2.4s | peak 387 MB | 157 MB] timing: fit_key 0.0 s
+[2026-12-18 06:44:55 | 2.4s | peak 388 MB | 158 MB] what the records do to genes, by the package's table for GRCh38: 26 outside exons
+[2026-12-18 06:44:56 | 2.4s | peak 391 MB | 161 MB] what the records do to genes, by the package's table for GRCh38: 26 outside exons
+[2026-12-18 06:44:56 | 2.4s | peak 391 MB | 161 MB] timing: fit_open 0.0 s
+[2026-12-18 06:44:56 | 2.4s | peak 391 MB | 161 MB] timing: fit_request 0.0 s
+[2026-12-18 06:44:56 | 2.5s | peak 393 MB | 163 MB] timing: tree_digest 0.0 s files=158 gb=4.585e-05 root=direct_sv/store
+[2026-12-18 06:44:56 | 2.6s | peak 393 MB | 163 MB] timing: fit_request 0.0 s
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB] timing: step_fit 0.4 s state=computed
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB] timing: score_key 0.0 s
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB]   fast scoring: 6 of 6 models (6 weight columns) x 64 samples over 16 store rows in blocks of <= 1024 on 1 processor, 2.1 GB of memory free
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB] timing: score_batch 0.0 s models=2 load=0.001001 predict=0.007809
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB] timing: score_arm 0.0 s arm=snv_indel models=6 batches=1 reused=0
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB]   fast scoring: 12 of 12 models (12 weight columns) x 64 samples over 26 store rows in blocks of <= 1024 on 1 processor, 2.1 GB of memory free
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB] timing: score_batch 0.0 s models=2 load=0.001205 predict=0.002374
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB] timing: score_arm 0.0 s arm=with_sv models=6 batches=1 reused=0
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB] timing: step_score 0.0 s state=computed
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB] timing: report_key 0.0 s
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB] timing: step_report 0.0 s state=computed
+[2026-12-18 06:44:56 | 2.8s | peak 393 MB | 163 MB] timing: effects_key 0.0 s
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 166 MB] timing: step_effects 0.1 s state=computed
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 166 MB] timing: export_key 0.0 s
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 166 MB] timing: step_export 0.0 s state=computed
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 167 MB] timing: bytes_digest 0.0 s files=3 slowest=0.0006473
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 167 MB] timing: genotype_file_fingerprint 0.0 s files=4 slowest=0.001088
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 167 MB] timing: genotype_file_fingerprint 0.0 s files=2 slowest=0.0003646
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 167 MB] timing: samples_key 0.0 s
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 167 MB] timing: step_samples 0.0 s state=computed
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 167 MB] timing: bytes_digest 0.0 s files=2 slowest=0.0002428
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 167 MB] timing: genotype_file_fingerprint 0.0 s files=4 slowest=0.0009128
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 167 MB] timing: genotype_file_fingerprint 0.0 s files=2 slowest=0.0003714
+[2026-12-18 06:44:56 | 2.9s | peak 403 MB | 167 MB] timing: store_key 0.0 s
+[2026-12-18 06:44:56 | 3.2s | peak 403 MB | 167 MB] timing: step_store 0.3 s state=computed
+[2026-12-18 06:44:56 | 3.3s | peak 406 MB | 168 MB] timing: tree_digest 0.0 s files=68 gb=0.0002116 root=units/store
+[2026-12-18 06:44:56 | 3.3s | peak 406 MB | 168 MB] stage2 wiring: no quality column, so all 320 records are taken as measured exactly (r^2 = 1)
+[2026-12-18 06:44:56 | 3.3s | peak 406 MB | 168 MB] stage2 wiring: 1 models in 1 groups
+[2026-12-18 06:44:56 | 3.4s | peak 406 MB | 168 MB] fit: 400 people, 320 records, 1 measured trait; genotypes 0.0 GB in memory
+[2026-12-18 06:44:56 | 3.4s | peak 406 MB | 168 MB] fit: all of it runs on 2 processors
+[2026-12-18 06:44:56 | 3.4s | peak 406 MB | 168 MB] fit: one trait after the other, however many: 1.2 GB
+[2026-12-18 06:44:56 | 3.4s | peak 406 MB | 168 MB] fit: free here: 8.0 GB. With more memory than that, more run side by side, which is faster.
+[2026-12-18 06:44:56 | 3.4s | peak 406 MB | 168 MB] stage2 wiring: group 1 of 1: models 0 on the genotypes of 400 people
+[2026-12-18 06:44:56 | 3.4s | peak 406 MB | 168 MB] stage2 wiring: fitting model 0: no finished one is there yet
+[2026-12-18 06:44:56 | 3.4s | peak 406 MB | 168 MB] timing: genotype_read 0.0 s gb=0.0001497
+[2026-12-18 06:44:56 | 3.4s | peak 406 MB | 168 MB] stage2 wiring: making Stage 0 of 400 people in stage0: no finished one is there yet
+[2026-12-18 06:44:56 | 3.4s | peak 406 MB | 170 MB] the fit's genotypes are kept for a restart: 0.0 GB, written in 0 s beside the fit
+[2026-12-18 06:44:56 | 3.4s | peak 413 MB | 182 MB] stage0: 318 active variants, 318 reduced columns in 2 blocks in 0.1s
+[2026-12-18 06:44:56 | 3.4s | peak 413 MB | 182 MB] timing: stage0 0.1 s blocks=2 first_pass=0.05599
+[2026-12-18 06:44:56 | 3.4s | peak 413 MB | 182 MB] stage2 wiring: making Stage 0 of 400 people in stage0-0: no finished one is there yet
+[2026-12-18 06:44:57 | 3.5s | peak 420 MB | 189 MB] stage0: 318 active variants, 318 reduced columns in 2 blocks in 0.0s
+[2026-12-18 06:44:57 | 3.5s | peak 420 MB | 189 MB] timing: stage0 0.0 s blocks=2 first_pass=0.001159
+[2026-12-18 06:44:57 | 3.5s | peak 420 MB | 189 MB] stage2 wiring: the law of a trait's effects has 4 columns: frequency, SV, SV length, has_pl true
+[2026-12-18 06:44:57 | 3.5s | peak 420 MB | 189 MB] stage2 wiring: these fits take up to 1.2 GB of the 8.0 GB that are free, 1 at a time; with 1.2 GB no tables are made twice
+[2026-12-18 06:44:57 | 3.5s | peak 420 MB | 189 MB] stage2 wiring: 1 models to fit, 1 side by side, 1 orders of a mode search and 1 curvatures at a time
+[2026-12-18 06:44:57 | 3.6s | peak 420 MB | 189 MB] stage2 wiring: no quality column, so all 320 records are taken as measured exactly (r^2 = 1)
+[2026-12-18 06:44:57 | 3.6s | peak 420 MB | 189 MB] stage2 wiring: 1 models in 1 groups
+[2026-12-18 06:44:57 | 3.6s | peak 420 MB | 189 MB] fit: 400 people, 320 records, 1 yes/no trait; genotypes 0.0 GB in memory
+[2026-12-18 06:44:57 | 3.6s | peak 420 MB | 189 MB] fit: all of it runs on 2 processors
+[2026-12-18 06:44:57 | 3.6s | peak 420 MB | 189 MB] fit: one trait after the other, however many: 1.2 GB
+[2026-12-18 06:44:57 | 3.6s | peak 420 MB | 189 MB] fit: free here: 8.0 GB. With more memory than that, more run side by side, which is faster.
+[2026-12-18 06:44:57 | 3.6s | peak 420 MB | 189 MB] stage2 wiring: group 1 of 1: models 0 on the genotypes of 400 people
+[2026-12-18 06:44:57 | 3.6s | peak 420 MB | 189 MB] stage2 wiring: fitting model 0: no finished one is there yet
+[2026-12-18 06:44:57 | 3.6s | peak 421 MB | 189 MB] timing: genotype_read 0.0 s gb=0.0001497
+[2026-12-18 06:44:57 | 3.6s | peak 421 MB | 189 MB] stage2 wiring: making Stage 0 of 400 people in stage0: no finished one is there yet
+[2026-12-18 06:44:57 | 3.6s | peak 421 MB | 189 MB] stage0: 318 active variants, 318 reduced columns in 2 blocks in 0.0s
+[2026-12-18 06:44:57 | 3.6s | peak 421 MB | 189 MB] timing: stage0 0.0 s blocks=2 first_pass=0.001518
+[2026-12-18 06:44:57 | 3.6s | peak 421 MB | 189 MB] stage2 wiring: making Stage 0 of 400 people in stage0-0: no finished one is there yet
+[2026-12-18 06:44:57 | 3.6s | peak 421 MB | 190 MB] stage0: 318 active variants, 318 reduced columns in 2 blocks in 0.0s
+[2026-12-18 06:44:57 | 3.6s | peak 421 MB | 190 MB] timing: stage0 0.0 s blocks=2 first_pass=0.001157
+[2026-12-18 06:44:57 | 3.6s | peak 421 MB | 190 MB] stage2 wiring: these fits take up to 1.2 GB of the 8.0 GB that are free
+[2026-12-18 06:44:57 | 3.6s | peak 421 MB | 190 MB] the fit's genotypes are kept for a restart: 0.0 GB, written in 0 s beside the fit
+[2026-12-18 06:44:57 | 3.6s | peak 421 MB | 190 MB] stage2 wiring: 1 models to fit, 1 side by side, 16 orders of a mode search and 1 curvatures at a time
+[2026-12-18 06:44:57 | 3.7s | peak 421 MB | 190 MB] stage2 wiring: 7 annotation columns in 2 groups: has_pl:contrast(true), log_genotype_variance:linear, log_genotype_variance:spline1, log_genotype_variance:spline2, log_genotype_variance:spline3, log_genotype_variance:spline4, log_genotype_variance:spline5
+[2026-12-18 06:44:57 | 3.9s | peak 436 MB | 204 MB] mean-field solve: model 0 solved after 11 sweeps in 0.2 s, 16 passes
+[2026-12-18 06:44:57 | 3.9s | peak 436 MB | 204 MB] timing: mean_field_solve 0.2 s model=0 outcome=solved sweeps=11 per_sweep=0.01707
+[2026-12-18 06:44:57 | 3.9s | peak 437 MB | 205 MB] timing: eb_iteration 0.2 s round=1 solve=0.1962 other=0.02522 means=0.188 fixed_point=0.007527 unnamed=0.02591
+[2026-12-18 06:44:57 | 4.0s | peak 437 MB | 205 MB] mean-field solve: model 0 solved after 7 sweeps in 0.0 s, 10 passes
+[2026-12-18 06:44:57 | 4.0s | peak 437 MB | 205 MB] timing: mean_field_solve 0.0 s model=0 outcome=solved sweeps=7 per_sweep=0.005019
+[2026-12-18 06:44:57 | 4.0s | peak 438 MB | 205 MB] mean-field solve: model 0 stopped after 7 sweeps in 0.0 s, 10 passes
+[2026-12-18 06:44:57 | 4.0s | peak 438 MB | 205 MB] timing: mean_field_solve 0.0 s model=0 outcome=stopped sweeps=7 per_sweep=0.00525
+[2026-12-18 06:44:57 | 4.0s | peak 438 MB | 205 MB] timing: eb_iteration 0.1 s round=2 solve=0.07394 other=0.0005038 means=0.07231 fixed_point=0.0001846 unnamed=0.001956
+[2026-12-18 06:44:57 | 4.1s | peak 437 MB | 205 MB] mean-field solve: model 0 solved after 7 sweeps in 0.0 s, 10 passes
+[2026-12-18 06:44:57 | 4.1s | peak 437 MB | 205 MB] timing: mean_field_solve 0.0 s model=0 outcome=solved sweeps=7 per_sweep=0.005
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 205 MB] mean-field solve: model 0 stopped after 7 sweeps in 0.0 s, 10 passes
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 205 MB] timing: mean_field_solve 0.0 s model=0 outcome=stopped sweeps=7 per_sweep=0.00535
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 205 MB] eb place: model 0: -6.255, evidence -240.003628, 3 fixed points
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 205 MB] timing: eb_iteration 0.1 s round=3 solve=0.07447 other=0.0006913 means=0.07289 fixed_point=0.00018 unnamed=0.002085
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 206 MB] mean-field solve: model 0 solved after 3 sweeps in 0.0 s, 4 passes
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 206 MB] timing: mean_field_solve 0.0 s model=0 outcome=solved sweeps=3 per_sweep=0.006176
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 206 MB] mean-field oracle: no cold solve for model 0 (budget 4 passes, measured need 11): it could only be abandoned at its budget
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 206 MB] timing: eb_iteration 0.0 s round=4 solve=0.01994 other=0.0005456 means=0.01875 fixed_point=0.000189 unnamed=0.001545
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 206 MB] mean-field solve: model 0 solved after 3 sweeps in 0.0 s, 4 passes
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 206 MB] timing: mean_field_solve 0.0 s model=0 outcome=solved sweeps=3 per_sweep=0.00407
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 206 MB] mean-field solve: model 0 stopped after 3 sweeps in 0.0 s, 4 passes
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 206 MB] timing: mean_field_solve 0.0 s model=0 outcome=stopped sweeps=3 per_sweep=0.004522
+[2026-12-18 06:44:57 | 4.1s | peak 438 MB | 206 MB] timing: eb_iteration 0.0 s round=5 solve=0.02774 other=0.0005608 means=0.02618 fixed_point=0.0001746 unnamed=0.001943
+[2026-12-18 06:44:57 | 4.2s | peak 438 MB | 206 MB] mean-field solve: model 0 solved after 3 sweeps in 0.0 s, 4 passes
+[2026-12-18 06:44:57 | 4.2s | peak 438 MB | 206 MB] timing: mean_field_solve 0.0 s model=0 outcome=solved sweeps=3 per_sweep=0.004097
+[2026-12-18 06:44:57 | 4.2s | peak 438 MB | 206 MB] mean-field oracle: no cold solve for model 0 (budget 4 passes, measured need 5): it could only be abandoned at its budget
+[2026-12-18 06:44:57 | 4.2s | peak 438 MB | 206 MB] eb shift: model 0: -0.003909, evidence -240.003288, 3 fixed points
+[2026-12-18 06:44:57 | 4.2s | peak 438 MB | 206 MB] timing: eb_iteration 0.0 s round=6 solve=0.01367 other=0.0006204 means=0.01251 fixed_point=0.0001841 unnamed=0.001597
+[2026-12-18 06:44:57 | 4.2s | peak 438 MB | 206 MB] timing: eb 0.4 s rounds=6 solve=0.406
+[2026-12-18 06:44:57 | 4.2s | peak 438 MB | 206 MB] stage2 wiring: model 0: an effect's log prior variance starts with -0.504 times log(Var(genotype) + 0.012)
+versions {'covariates': 1, 'genotypes': 1, 'stage0': 11}
+added {"covariates of a binary trait": {"df966dbb8e8ed502c70ec2bb61ca1de006a14559856f9a807ebfe3fea08c3de2/_COMPLETE.json": ["a51cddebd308"], "df966dbb8e8ed502c70ec2bb61ca1de006a14559856f9a807ebfe3fea08c3de2/basis.npz:coefficients": ["2b1ef1ee7828", 2.04354859, 0.171086539], "df966dbb8e8ed502c70ec2bb61ca1de006a14559856f9a807ebfe3fea08c3de2/basis.npz:columns": ["0a048aedcf10", 713.650542, 3.00993466]}, "covariates of a quantitative trait": {"df966dbb8e8ed502c70ec2bb61ca1de006a14559856f9a807ebfe3fea08c3de2/_COMPLETE.json": ["a51cddebd308"], "df966dbb8e8ed502c70ec2bb61ca1de006a14559856f9a807ebfe3fea08c3de2/basis.npz:coefficients": ["2b1ef1ee7828", 2.04354859, 0.171086539], "df966dbb8e8ed502c70ec2bb61ca1de006a14559856f9a807ebfe3fea08c3de2/basis.npz:columns": ["0a048aedcf10", 713.650542, 3.00993466]}}
+gone set()
