@@ -108,7 +108,8 @@ def _agree(facts: Facts, other: Facts | None) -> bool:
     if other is None or (facts.codes is None) != (other.codes is None):
         return False
     known = [one == two for one, two in zip(facts[:2], other[:2]) if one is not None and two is not None]
-    return all(known) and (bool(known) or facts.identifier == other.identifier)
+    # The import makes an ID from the place, the kind and the length where a file has none: without a length it says no more than the place.
+    return all(known) and (bool(known) or facts.identifier == other.identifier and not facts.identifier.endswith(":nan"))
 
 
 @dataclass(frozen=True)

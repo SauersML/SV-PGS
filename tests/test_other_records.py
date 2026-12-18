@@ -11,7 +11,7 @@ from sv_pgs.artifact import FittedModel, predict
 from sv_pgs.config import InputError
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_files import SITES_FILE, import_genotypes
-from sv_pgs.other_records import SNV, Found, _unlisted, carried_over
+from sv_pgs.other_records import SNV, Facts, Found, _agree, _unlisted, carried_over
 from tests.budgets import cpu_budget
 from tests.test_artifact import _model
 
@@ -136,3 +136,14 @@ def test_a_list_of_one_person_s_variants_says_what_that_person_does_not_have(lis
     assert not chance[there].any()
     expected, true = ((1.0 - chance) * 2.0 * frequency)[~there].sum(), dosage[~there].sum()
     assert abs(expected - true) < 5.0 * np.sqrt((2.0 * frequency)[~there].sum())
+
+
+@pytest.mark.parametrize(("own", "other", "same"), [
+    (Facts(900, None, "a", None), Facts(900, 400, "b", None), True),
+    (Facts(900, 400, "a", None), Facts(900, 300, "a", None), False),
+    (Facts(None, None, "a", None), Facts(900, 400, "a", None), True),
+    (Facts(None, None, "chr1:500:deletion:nan", None), Facts(None, None, "chr1:500:deletion:nan", None), False),
+    (Facts(900, None, "a", 50), Facts(900, None, "a", None), False),
+])
+def test_alleles_without_a_sequence_are_one_only_if_something_says_so(own: Facts, other: Facts, same: bool) -> None:
+    assert _agree(own, other) == same
