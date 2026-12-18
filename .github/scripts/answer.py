@@ -43,10 +43,12 @@ tests() {
 }
 # study ARGS...: python with what the simulated studies need besides the locked packages
 study() { uv run -q --with msprime==1.3.4 --with numpy==1.26.4 python "$@"; }
+# git fetch: the commit itself, without the history before it
+git() { if [ "$1" = fetch ]; then shift; command git fetch --depth=1 "$@"; else command git "$@"; fi; }
 # files_of COMMIT: a folder with that commit's files and nothing else, to compare two commits; COMMIT has all its 40 digits
 files_of() {
   local to=$TMPDIR/files-$1
-  [ -d "$to" ] || { git fetch -q --depth=1 origin "$1" && mkdir "$to" && git archive "$1" | tar -x -C "$to"; } || return
+  [ -d "$to" ] || { git fetch -q origin "$1" && mkdir "$to" && git archive "$1" | tar -x -C "$to"; } || return
   echo "$to"
 }
 """
