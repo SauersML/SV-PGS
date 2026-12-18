@@ -1,4 +1,4 @@
-"""A measured trait's fit from samples of its effects: the law they follow, learned or given, and the posterior under it.
+"""A trait's fit from samples of its effects: the law they follow, learned or given, and the posterior under it.
 
 Nothing is solved or searched. Stage 0's moments say how large the noise and the effects are at first. The chains of two starts that lie far from each other read the genotypes together and learn a law
 each (``law_learning``), and ``settled`` says whether they agree. The same chains go on under these laws for the means, the draws and the intervals (``posterior_chains``). After a fit on most of the
@@ -14,15 +14,17 @@ import numpy as np
 from sv_pgs import law_learning
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.annotation_design import LawColumns
+from sv_pgs.binary_likelihood import BernoulliSites, BinaryComponent
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.effect_law import TRAIT, Nodes, OwnColumns, SavedLaw, factors
 from sv_pgs.first_fit import Ended
 from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, state_digest
+from sv_pgs.memory_broker import to_host
 from sv_pgs.model_acceptance import SIZE_OPEN
-from sv_pgs.posterior_chains import sample_further
+from sv_pgs.posterior_chains import Posterior, sample_further
 from sv_pgs.progress import log, timing
 from sv_pgs.store_block_source import GenotypeSufficientStatistics
-from sv_pgs.trait_data import Trait, moment_starts
+from sv_pgs.trait_data import Trait, moment_starts, moments_on_log_odds
 
 GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
 """A law from outside for the records of a fit, given their rows in the store, their standard deviations in codes and the shares of their variances that the covariates leave among the trait's people."""
@@ -30,13 +32,16 @@ GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
 
 def fit_from_samples(
     gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, own: GenotypeSufficientStatistics, places: I64Array, law: LawColumns, columns: OwnColumns, scale: F64Array, *,
-    draw_count: int, working_bytes: int, seed: int, folder: Path, given: GivenLaw | None = None, begun: Ended | None = None,
+    draw_count: int, working_bytes: int, seed: int, folder: Path, given: GivenLaw | None = None, begun: Ended | None = None, labels: F64Array | None = None,
 ) -> FullDataFit:
     """The fit of ``gaussian``'s only trait on the records of ``statistics``, those of its group. ``own``: Stage 0's statistics of the trait's own people, whose records have these ``places`` among the
     group's. ``columns`` and the log ``scale``, of every record of the group, are what the law is learned over (``law.at``). With a ``given`` law nothing is learned, and there is no verdict on it.
-    ``begun``: how an earlier fit of the trait on some of these people ended."""
+    ``begun``: how an earlier fit of a measured trait on some of these people ended. ``labels``: a yes/no trait's zeros and ones, which are also the values that ``gaussian`` and ``own`` have of it. Its
+    effects are on the log odds."""
     moment, = moment_starts(own, np.zeros(own.ties.member_count), gaussian.training_counts)
-    trait = Trait.of(gaussian, statistics, moment, places)
+    if labels is not None:
+        moment = moments_on_log_odds(moment, BernoulliSites.start(labels, np.asarray(to_host(gaussian.training))[:, 0] > 0.0))
+    trait = Trait.of(gaussian, statistics, moment, places, labels)
     began, before = time.perf_counter(), gaussian.count.passes
     known, stood = None if begun is None else begun.law_over(law), {}
     if known is not None:
@@ -60,13 +65,26 @@ def fit_from_samples(
     draws = _filed((statistics.ties.member_count, draw_count), np.float32, folder)
     posterior = sample_further(chains, draws, seed, **stood)
     timing("posterior_chains", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
-    alpha = trait.covariate_coefficients(posterior.mean)
+    people = None if posterior.log_odds is None else _people(trait, posterior)
+    alpha = trait.covariate_coefficients(posterior.mean) if people is None else people.alpha
     return FullDataFit(
         gaussian=gaussian, prior=None, hyperparameters=(saved,), noise_variance=np.array([posterior.noise]), member_mean=posterior.mean[:, None], covariate_coefficients=alpha[:, None],
-        working_bytes=working_bytes, binary_components=(None,), posteriors=(posterior,),
+        working_bytes=working_bytes, binary_components=(people,), posteriors=(posterior,),
         certificate=FitCertificate.without_search(
             draw_count, settled, notes, state_digest([posterior.mean, saved.numbers, np.array([posterior.noise]), alpha, posterior.variance, posterior.draws]), verdict, posterior.error,
         ),
+    )
+
+
+def _people(trait: Trait, posterior: Posterior) -> BinaryComponent:
+    """The covariates and the people of a yes/no trait under its ``posterior``: one read of the genotypes."""
+    odds, covariates, counted = posterior.log_odds, np.asarray(trait.gaussian.adjusted.own, dtype=np.float64), trait.counted
+    genetic = np.asarray(to_host(trait.scores(posterior.mean[:, None])), dtype=np.float64)[:, 0]
+    covariance = odds.factor @ odds.factor.T
+    alpha, own = odds.anchor - covariance @ (covariates.T @ (odds.weights * genetic)), np.square(covariates[counted] @ odds.factor).sum(axis=1)
+    return BinaryComponent(
+        alpha=alpha, anchor=odds.anchor, weights=odds.weights, covariance=covariance, predictor_mean=(trait.outside + covariates @ alpha + genetic)[counted],
+        predictor_variance=odds.variance[counted] + own, covariate_variance=own, labels=trait.labels[counted], genetic=genetic,
     )
 
 
