@@ -78,6 +78,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--fit-arm", action="append", choices=ARMS, default=None,
         help="The arms whose restart units are copied (repeatable; every arm's when omitted), so that no job touches those of an arm that another fits.",
     )
+    push_parser.add_argument("--ending", action="store_true", help="The machine goes in seconds: while a fit is under way, copy only what it has finished and saved.")
     return parser
 
 
@@ -101,7 +102,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         return 0
 
     remote, bases = mirror.mirrors(args.mirror, args.base or ())
-    mirror.push(read_config(args.config, remote).run_directory, remote, bases=bases, arms=args.fit_arm)
+    mirror.push(read_config(args.config, remote).run_directory, remote, bases=bases, arms=args.fit_arm, ending=args.ending)
     return 0
 
 

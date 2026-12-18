@@ -142,6 +142,7 @@ class Machine:
         self._environment = environment | {RESTORED_DIGESTS: str(study / "digests" / name)}
         self._log = (study / f"{name}.log").open("w")
         self._gone, self._turn = threading.Event(), threading.Lock()
+        self._pause, self._ending = PUSH_SECONDS, list[str]()
         self.pushed: Counter[int] = Counter()
         self._push_seconds, self._push_began, self._sending = 3.0, 0.0, None
         # When each finished piece on this disk was made, by its record's name; a newer save removes the one before it.
@@ -153,7 +154,7 @@ class Machine:
         threading.Thread(target=self._keep_noting, daemon=True).start()
 
     def _keep_pushing(self) -> None:
-        while not self._gone.wait(PUSH_SECONDS):
+        while not self._gone.wait(self._pause):
             self.push()
 
     def _keep_noting(self) -> None:
@@ -173,7 +174,7 @@ class Machine:
             if self._gone.is_set() or not self.disk.is_dir():
                 return 0
             self._push_began = time.time()
-            self._sending = subprocess.Popen([Path(sys.executable).with_name("all-of-us"), "push", *self._run], env=self._environment, stderr=self._log, stdout=self._log, start_new_session=True)
+            self._sending = subprocess.Popen([Path(sys.executable).with_name("all-of-us"), "push", *self._run, *self._ending], env=self._environment, stderr=self._log, stdout=self._log, start_new_session=True)
             status = self._sending.wait()
             self._push_seconds = time.time() - self._push_began
             self.pushed[status] += 1
@@ -257,6 +258,9 @@ class Machine:
         """The machine dies now."""
         if end.way == "after a notice":
             os.kill(self.driver.pid, signal.SIGUSR2)
+            # As run_step.sh: the push under way ends, and from then on only what the fit has finished and saved is sent, again and again.
+            self._pause, self._ending = 1.0, ["--ending"]
+            kill(self._sending)
             until = time.time() + NOTICE_SECONDS
             while time.time() < until and self.driver.poll() is None:
                 time.sleep(0.1)
