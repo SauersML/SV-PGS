@@ -51,6 +51,9 @@ _SQUARE = 128
 _SIDE = 64
 """The rows and columns of a table that are written together with their mirror image: both squares stay in a core's cache."""
 
+_LINE = 64 // np.dtype(np.int16).itemsize
+"""The entries of a table in one line of a cache, 64 bytes: from so many on, a run is copied at once."""
+
 # The samples of a task: 8 kB a column, so that a few columns stay in the first-level cache; it orders the terms of a sum and changes nothing else.
 _SAMPLES = 1024
 """The samples of a task, whatever their number and the threads', so that every sum over the samples runs in one order."""
@@ -196,33 +199,90 @@ def _folded(table: np.ndarray) -> np.ndarray:
     return np.concatenate([row[: number + 1] for number, row in enumerate(table)])
 
 
+@compiled(nogil=True)
+def _runs(numbers):
+    """The stretches of ``numbers`` one after the other, as [start, end, 1 where each number is one more than the last]. Shorter runs than ``_LINE`` count together with their neighbours as one stretch without order."""
+    found, many, start = np.empty((numbers.shape[0], 3), np.int64), 0, 0
+    while start < numbers.shape[0]:
+        end = start + 1
+        while end < numbers.shape[0] and numbers[end] == numbers[end - 1] + 1:
+            end += 1
+        whole = end - start >= _LINE
+        if many > 0 and not whole and found[many - 1, 2] == 0:
+            found[many - 1, 1] = end
+        else:
+            found[many, 0], found[many, 1], found[many, 2] = start, end, whole
+            many += 1
+        start = end
+    return found[:many]
+
+
+@compiled(nogil=True)
+def _copy(values, into):
+    for k in range(into.shape[0]):
+        into[k] = values[k]
+
+
+@compiled(nogil=True)
+def _mirror(table, top, bottom, left, right, tile):
+    """The entries of ``table`` across its diagonal from the rows ``top`` to ``bottom`` and the columns ``left`` to ``right``. They go by way of the ``tile``, whose lines follow each other: the
+    lines of a table with 1,024 columns push each other out of a core's cache."""
+    for j in range(top, bottom):
+        line = table[j, left:right]
+        for k in range(line.shape[0]):
+            tile[k, j - top] = line[k]
+    for k in range(left, right):
+        _copy(tile[k - left], table[k, top:bottom])
+
+
 @compiled(parallel=True, nogil=True)
 def _lay(half, record, table, first):
     """The correlations of members that are copies of different records, whose ``record`` is each one's, from the lower triangle ``half`` of those records' (``_folded``): both halves of the
     ``table``, from its row and column ``first`` on."""
-    count = record.shape[0]
+    count, runs = record.shape[0], _runs(record)
     blocks = -(-count // _SIDE)
     # The blocks' rows two by two, as in ``_correlate``.
     for pair in numba.prange((blocks + 1) // 2):
+        tile = np.empty((_SIDE, _SIDE), table.dtype)
         for down in (np.int64(pair), blocks - 1 - np.int64(pair)):
-            for across in range(down + 1):
-                for j in range(down * _SIDE, min((down + 1) * _SIDE, count)):
-                    own = record[j]
-                    row = own * (own + 1) // 2
-                    for k in range(across * _SIDE, min((across + 1) * _SIDE, j + 1)):
-                        its = record[k]
-                        table[first + j, first + k] = table[first + k, first + j] = half[row + its if its <= own else its * (its + 1) // 2 + own]
+            top, bottom = first + down * _SIDE, first + min((down + 1) * _SIDE, count)
+            for j in range(top, bottom):
+                own, line = record[j - first], table[j, first : j + 1]
+                row = own * (own + 1) // 2
+                for run in range(runs.shape[0]):
+                    start, end = runs[run, 0], min(runs[run, 1], line.shape[0])
+                    if start >= end:
+                        break
+                    if runs[run, 2] and record[end - 1] <= own:
+                        _copy(half[row + record[start] :], line[start:end])
+                    else:
+                        for k in range(start, end):
+                            its = record[k]
+                            line[k] = half[row + its if its <= own else its * (its + 1) // 2 + own]
+                for k in range(top, j):
+                    table[k, j] = table[j, k]
+            for across in range(down):
+                _mirror(table, top, bottom, first + across * _SIDE, first + (across + 1) * _SIDE, tile)
 
 
 @compiled(parallel=True, nogil=True)
 def _lay_between(across, rows, columns, table):
     """In both halves of the ``table`` the correlations of its first members with the others, whose records are these ``rows`` and ``columns`` of ``across``."""
-    first = rows.shape[0]
+    first, count, runs = rows.shape[0], columns.shape[0], _runs(columns)
     for down in numba.prange(-(-first // _SIDE)):
-        for block in range(-(-columns.shape[0] // _SIDE)):
-            for j in range(np.int64(down) * _SIDE, min((np.int64(down) + 1) * _SIDE, first)):
-                for k in range(block * _SIDE, min((block + 1) * _SIDE, columns.shape[0])):
-                    table[j, first + k] = table[first + k, j] = across[rows[j], columns[k]]
+        tile = np.empty((_SIDE, _SIDE), table.dtype)
+        top, bottom = np.int64(down) * _SIDE, min((np.int64(down) + 1) * _SIDE, first)
+        for j in range(top, bottom):
+            values, line = across[rows[j]], table[j, first:]
+            for run in range(runs.shape[0]):
+                start, end = runs[run, 0], runs[run, 1]
+                if runs[run, 2]:
+                    _copy(values[columns[start] :], line[start:end])
+                else:
+                    for k in range(start, end):
+                        line[k] = values[columns[k]]
+        for left in range(first, first + count, _SIDE):
+            _mirror(table, top, bottom, left, min(left + _SIDE, first + count), tile)
 
 
 def shares_of(weights: np.ndarray) -> np.ndarray | None:
