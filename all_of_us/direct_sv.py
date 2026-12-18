@@ -42,6 +42,7 @@ from all_of_us.sites import (
     strata_complexity_legend,
 )
 from all_of_us.store import chromosome_facts, clear_chromosome, finish_store, record_chromosome
+from all_of_us.store_converter import NO_LOCUS, gene_overlap
 from all_of_us.sv_pairs import MINIMUM_PAIRING_Z, MINIMUM_SIZE_RATIO, SvSites, candidate_pairs, sequence_resolved_sites
 from sv_pgs._typing import BoolArray, I64Array, NDArray, U8Array
 from sv_pgs.code_arrays import open_column, write_column
@@ -60,7 +61,7 @@ from sv_pgs.dosage_store import (
     write_variant_columns,
 )
 from sv_pgs.finished import chromosome_identity
-from sv_pgs.store_converter import NO_LOCUS, gene_overlap, unbreakable_group_first
+from sv_pgs.genotype_files import unbreakable_group_first
 from sv_pgs.variant_typing import is_sequence_allele
 
 ROW_SOURCE = "row_source"

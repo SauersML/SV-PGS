@@ -110,7 +110,8 @@ class Law(NamedTuple):
     """What a trait's effects are drawn from, its members in the fit's own order. A member has the log variance ``log_scale`` [members] + ``grid`` [classes, nodes] with
     the log weight ``log_density`` [classes, nodes]. With ``acting`` [members], each one's chance to act, a node's weight is times that chance where the node ``acts`` [nodes],
     and times 1 less it elsewhere. ``rates`` and ``stretches`` [numbers, nodes]: how a node's log weight and log variance change with each of the numbers that the law is made
-    of. The chains then sum the log evidence's slope in each, a part from every member; the loop knows nothing else of them."""
+    of. The chains then sum the log evidence's slope in each, a part from every member; the loop knows nothing else of them. ``classes`` [members]: each one's row of the first two, in a byte, the first
+    where None."""
 
     log_density: np.ndarray
     grid: np.ndarray
@@ -119,6 +120,7 @@ class Law(NamedTuple):
     acts: np.ndarray | None = None
     rates: np.ndarray | None = None
     stretches: np.ndarray | None = None
+    classes: np.ndarray | None = None
 
 
 class Laws(NamedTuple):

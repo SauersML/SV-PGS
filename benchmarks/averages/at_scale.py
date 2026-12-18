@@ -53,10 +53,10 @@ class WatchedSet(_OneSet):
         super()._sweep_those(*arguments)
         seconds["products"] += time.perf_counter() - began - (seconds["draws"] + seconds["residuals"] - others)
 
-    def _move_by(self, *arguments: Any) -> np.ndarray:
-        began, curvature = time.perf_counter(), super()._move_by(*arguments)
+    def _move_by(self, *arguments: Any) -> None:
+        began = time.perf_counter()
+        super()._move_by(*arguments)
         self._fits[0].seconds["residuals"] += time.perf_counter() - began
-        return curvature
 
 
 class Watched(PieceChains):

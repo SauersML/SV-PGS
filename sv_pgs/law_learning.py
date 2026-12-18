@@ -32,8 +32,7 @@ from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.fit_journal import Apart, Gone, arrived, midway, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each
-from sv_pgs.piece_chains import PieceChains, chains_of, one_read
-from sv_pgs.piece_sweeps import Part, entering
+from sv_pgs.piece_chains import Model, PieceChains, one_read
 from sv_pgs.progress import log, spelled, tell
 from sv_pgs.settled import CHAINS, Explained, OnLogOdds, Verdict, verdict
 from sv_pgs.trait_data import Trait
@@ -87,16 +86,11 @@ def growing(count: int, first: int) -> list[Sequence[int]]:
     return [*parts, range(count)]
 
 
-def nothing_yet(trait: Trait, reference: Reference | None = None) -> Part:
-    """The trait's model without effects; its chains bring their laws, of as many nodes as this one has. ``reference``: what a yes/no trait's likelihood is written about."""
-    members, nodes = trait.own.size, 1 + effect_law.SPREAD.size
-    none, masks, residuals, factor = np.zeros((members, 1)), trait.root[None], trait.target[None], trait.gaussian.unit_factor[0]
-    if reference is not None:
-        masks, residuals, factor = np.sqrt(reference.weights)[None], reference.residuals(trait.gaussian.adjusted.own, reference.predictor[None]), reference.factor
-    return entering(
-        trait.pieces, masks=masks, residuals=residuals, columns=trait.gaussian.adjusted.columns, factors=[factor], classes=np.zeros(members, dtype=np.int64),
-        log_density=np.zeros((1, 1, nodes)), grid=np.zeros((1, 1, nodes)), log_scale=none, squares=trait.squares[:, None], mean=none, shift=none,
-    )
+def nothing_yet(trait: Trait, reference: Reference | None = None) -> Model:
+    """The trait without effects; its chains bring their laws, of as many nodes as this one has. ``reference``: what a yes/no trait's likelihood is written about."""
+    adjusted, nodes = trait.gaussian.adjusted, np.zeros((1, 1 + effect_law.SPREAD.size))
+    law = Law(nodes, nodes, np.broadcast_to(0.0, trait.own.size))
+    return Model(adjusted, trait.root, trait.target, trait.gaussian.unit_factor[0], trait.squares, law) if reference is None else Model.yes_no(adjusted, reference, law)
 
 
 _LAW_ARRAYS = ("its scale", "its chance to act", "its scale as the chains draw by it")
@@ -147,11 +141,11 @@ class Starts:
 
     def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0) -> PieceChains:
         """Chains of these ``names``, each one's start and its number there, that have no effects yet."""
-        trait, count = self.trait, self.count
-        alone = None if trait.outside is None else self._about(trait.outside)
+        trait = self.trait
+        model = nothing_yet(trait, None if trait.outside is None else self._about(trait.outside))
         return PieceChains(
-            trait.gaussian.source, trait.ties.group, trait.ties.sign, [trait.gaussian.adjusted] * count, [chains_of(nothing_yet(trait, alone), len(names))], names=names,
-            sets=sets, passes=passes, before=before, numbers=numbers, seed=self._seed, yes_no=None if alone is None else dict.fromkeys(range(count), alone),
+            trait.gaussian.source, trait.pieces, trait.ties.group, trait.ties.sign, dict.fromkeys(range(self.count), model), names=names, sets=sets, passes=passes, before=before, numbers=numbers,
+            seed=self._seed,
         )
 
     def copied(self, chains: int, passes: int) -> PieceChains:

@@ -14,6 +14,7 @@ from numpy.typing import NDArray
 from scipy.special import ndtr
 
 from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Occasions, _averaged, _Model, box_cox, level_posterior, person_tolerance
+from all_of_us.store_converter import IMPUTATION_ERROR_RATE
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.dual_solve import DualModels, DualTile, DualTileSource, PassCount, _checked_bounds
@@ -22,7 +23,6 @@ from sv_pgs.prior_curvature import CavityCurvature, CavityMoves, CurvatureCorrec
 from sv_pgs.prior_search import FixedPoint
 from sv_pgs.scale_mixture import AnnotationGroup, MixtureHyperparameters, ScaleMixturePrior, _log_sum_exp, class_log_density, log_scale, scale_mixture_prior
 from sv_pgs.tilted_laws import Cavity, TiltedMoments, _data_objective, _row_chunks, tilted_moments
-from sv_pgs.store_converter import IMPUTATION_ERROR_RATE
 
 
 def without_background(dosage_milli: NDArray, kept_paths: Sequence[int], carrying_paths: Sequence[int]) -> NDArray:
@@ -291,3 +291,9 @@ def mean_from_dual(source: DualTileSource, models: DualModels, prior_mean: Any, 
         mean[start:stop] += models.variances[start:stop] * tile.rmatmat(left)
     count.note(int(duals.shape[1]), "mean")
     return mean
+
+
+def partial_r2(outcome: NDArray, score: NDArray, covariates: NDArray) -> float:
+    """The squared correlation of the two residuals of least squares on ``covariates``."""
+    residuals = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (outcome, score)]
+    return float(np.corrcoef(*residuals)[0, 1] ** 2)

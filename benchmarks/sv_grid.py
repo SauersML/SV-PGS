@@ -34,7 +34,7 @@ import pandas as pd
 
 from benchmarks import best_score, drivers, panel_people
 from benchmarks.drivers_map import APART
-from benchmarks.prior_study.arms import provenance
+from benchmarks.machine import provenance
 from benchmarks.prior_study.ceiling import linked
 from benchmarks.prior_study.cohort import SUPERPOPS
 from benchmarks.simulate import CODES_PER_ALLELE, principal_components

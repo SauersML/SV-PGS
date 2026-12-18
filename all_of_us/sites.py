@@ -15,10 +15,7 @@ import numpy as np
 import pandas as pd
 
 from all_of_us.config import PoppedSidecars, WorkspaceConfig
-from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
-from sv_pgs.config import VariantClass
-from sv_pgs.dosage_store import VARIANT_CLASSES, chromosome_number
-from sv_pgs.store_converter import (
+from all_of_us.store_converter import (
     ExpectedSites,
     MAXIMUM_KEPT_PATHS,
     NO_LOCUS,
@@ -31,8 +28,11 @@ from sv_pgs.store_converter import (
     plain_batch_fields,
     plain_record_site,
     refalt_digest,
-    unbreakable_group_first,
 )
+from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
+from sv_pgs.config import VariantClass
+from sv_pgs.dosage_store import VARIANT_CLASSES, chromosome_number
+from sv_pgs.genotype_files import unbreakable_group_first
 from sv_pgs.variant_typing import alt_is_symbolic_or_breakend, variant_class_and_length
 
 STRATA_COLUMNS = ("idx", "pos", "id", "refalt_md5", "ref_len", "alt_len", "n_paths", "n_paths_total", "cx")
@@ -482,7 +482,7 @@ def store_variant_classes(sites: RecordSites, positions: NDArray, record_locus: 
 def store_group_first(bubble: NDArray, positions: NDArray, classes: NDArray, record_locus: NDArray) -> I64Array:
     """Each record's ``group_first``, the store's site key: its bubble, its same-POS set and its TR locus are one
     unsplittable group (``unbreakable_group_first``), a TR locus grouping only its TR-class records, as
-    ``store_converter.overlap_group_first`` groups bench-sim's: a locus's SNVs join a group only through a bubble or a
+    ``overlap_group_first`` of benchmarks/run_commit.py groups made-up records': a locus's SNVs join a group only through a bubble or a
     shared position, so a locus spans no more records than its repeat holds."""
     tr_class = np.asarray(classes) == VARIANT_CLASSES.index(VariantClass.STR_VNTR_REPEAT)
     # A TR-class record outside every repeat interval (typed by its SVTYPE or ALT token) stands in no locus group; NO_LOCUS, a

@@ -16,9 +16,9 @@ from sv_pgs.card_tables import WORD
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.covariates import Adjusted
-from sv_pgs.piece_chains import PieceChains, chains_of
-from sv_pgs.piece_sweeps import Pieces, entering
-from sv_pgs.visits import LINKED, SUMS
+from sv_pgs.piece_chains import Model, PieceChains
+from sv_pgs.piece_sweeps import Pieces
+from sv_pgs.visits import LINKED, SUMS, Law
 from sv_pgs.yes_no_terms import CURVE, SQUARE, Asked, about, in_units, terms_of
 from tests.packed import packed_genotypes
 from tests.test_piece_chains import read
@@ -299,16 +299,11 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
         references.append(reference)
         rows.append(own - (own @ basis) @ basis.T)
         curves.append(curve)
-        none = np.zeros((group.size, 1))
-        part = entering(
-            Pieces([np.arange(group.size)]), masks=root[None], residuals=reference.residuals(covariates.T, reference.predictor[None]), columns=np.arange(3), factors=[reference.factor], classes=classes,
-            log_density=np.log(density)[None], grid=np.tile(grid, (1, 2, 1)), log_scale=log_scale[:, None], squares=none, mean=none, shift=none,
-        )
+        law = Law(np.log(density), np.tile(grid, (2, 1)), log_scale, classes=classes.astype(np.uint8), **more)
         host = PieceChains(
-            Source(), group, sign, [Adjusted.alone(covariates.T)], [chains_of(part, chains)], names=np.column_stack([np.zeros(chains, dtype=np.int64), np.arange(chains)]), sets=range(chains),
-            passes=passes, seed=3, numbers=2, yes_no={0: reference},
+            Source(), Pieces([np.arange(group.size)]), group, sign, {0: Model.yes_no(Adjusted.alone(covariates.T), reference, law)},
+            names=np.column_stack([np.zeros(chains, dtype=np.int64), np.arange(chains)]), sets=range(chains), passes=passes, seed=3, numbers=2,
         )
-        host.laws[0] = host.laws[0]._replace(**more)
         for number in range(450):
             if number == 50:
                 host.restart()

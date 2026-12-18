@@ -90,7 +90,7 @@ STOPS = [
     ("direct_sv", "_direct_chromosome", 1, True),
     ("fit", "bindings.fit", 1, True),
     ("score", "bindings.predict", 1, True),
-    ("report", "_paired", 1, False),
+    ("report", "_gain", 1, False),
     ("effects", "variant_effects", 1, True),
     ("export", "exportable_tables", 0, False),
 ]

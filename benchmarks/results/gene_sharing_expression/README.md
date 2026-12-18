@@ -11,7 +11,7 @@ This page asks how large rho is in people.
 1000 Genomes panel. No score is fitted.
 
 **Genes.** Protein-coding, with a MANE Select transcript in GENCODE 38 (the version MAGE used), and expressed enough to be in MAGE's filtered set. The quarter
-that `expression.py` sets aside and the fifty genes of the final comparison in `CONTEST.md` stay out.
+that `CONTEST.md` sets aside and the fifty genes of its final comparison stay out.
 
 **Answer.** Mostly yes: SVs that break the same gene share 87% of their effect on its expression (95% interval 77% to 93%; 622 genes, 115 of them with two such SVs or more, in 730 people),
 small variants 79% (66% to 89%), and SVs that lie in an intron only 5%. The second planned way said 11% for the SVs (standard error 20%), because one gene with 44 SVs made most of its

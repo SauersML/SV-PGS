@@ -22,8 +22,6 @@ from sv_pgs.progress import tell
 MISSING = frozenset({"", "na", "nan", "n/a", "null", "."})
 """What stands in a table where a value isn't known, in any case."""
 YES_NO = {"no": 0.0, "yes": 1.0, "false": 0.0, "true": 1.0, "control": 0.0, "case": 1.0}
-_MOST_LEVELS = 50
-"""The most different texts that a covariate may have; a column with more is hardly a group that people belong to."""
 
 Table = dict[str, list[str]]
 """The columns by their names, the values as they stand in the file; one that is missing is empty."""
@@ -67,7 +65,7 @@ def write_table(path: Path, names: Sequence[str], rows: Iterable[Sequence[object
 @contextlib.contextmanager
 def write_packed(path: Path) -> Iterator[TextIO]:
     """A gzipped text at ``path``. It holds neither its name nor the time, so the same text gives the same bytes."""
-    with open(path, "wb") as handle, gzip.GzipFile("", "wb", 4, handle, mtime=0) as packed, io.TextIOWrapper(packed, encoding="utf-8") as text:
+    with open(path, "wb") as handle, gzip.GzipFile("", "wb", fileobj=handle, mtime=0) as packed, io.TextIOWrapper(packed, encoding="utf-8") as text:
         yield text
 
 
@@ -113,6 +111,16 @@ class People:
             raise InputError(f"{self.path} has no column named {name!r}; its columns are {', '.join(self.table)}")
         return self.table[name]
 
+    def _measured(self, name: str) -> F64Array | None:
+        """A column as numbers, NaN where one is missing; None where one is no number. PLINK writes -9 where a value is missing: where nobody else is below 0, that isn't taken for a value."""
+        values = self.column(name)
+        numbers = _numbers(values)
+        if numbers is not None and "-9" in values and not (numbers[numbers != -9.0] < 0.0).any():
+            raise InputError(
+                f"{self.path}: {name} is -9 for {values.count('-9'):,} people and never below 0 for anybody else. That is how PLINK writes a missing value. Write NA instead, or -9.0 if it was measured"
+            )
+        return numbers
+
     def trait(self, name: str) -> tuple[F64Array, TraitType]:
         """The trait, NaN where it isn't known, and its kind: yes/no where nothing but 0 and 1 stands there, PLINK's 1 and 2, or words such as yes and no."""
         values = self.column(name)
@@ -121,7 +129,7 @@ class People:
             raise InputError(f"{self.path}: nobody has a value of {name}")
         if said <= YES_NO.keys():
             return np.array([YES_NO[value.lower()] if value else np.nan for value in values]), TraitType.BINARY
-        numbers = _numbers(values)
+        numbers = self._measured(name)
         if numbers is None:
             odd = next(value for value in values if value and _numbers([value]) is None)
             raise InputError(f"{self.path}: {name} has the value {odd!r}. A trait is a number, or 1 for yes and 0 for no; write NA where it isn't known")
@@ -129,8 +137,6 @@ class People:
         if set(known.tolist()) == {1.0, 2.0}:
             tell(f"{name} is 1 or 2 for everybody, PLINK's way to write no and yes, and is taken as that")
             return numbers - 1.0, TraitType.BINARY
-        if -9.0 in known and np.count_nonzero(known == -9.0) > 1 and known[known != -9.0].min(initial=np.inf) >= 0.0:
-            raise InputError(f"{self.path}: {name} is -9 for {np.count_nonzero(known == -9.0):,} people and never below 0 for anybody else. That is how PLINK writes a missing value; write NA instead")
         return numbers, TraitType.BINARY if set(known.tolist()) <= {0.0, 1.0} else TraitType.QUANTITATIVE
 
     def covariates(self, names: Sequence[str]) -> tuple[list[str], F64Array]:
@@ -138,13 +144,19 @@ class People:
         ``name=word`` for each word but the most frequent, 1 for who has it and 0 for the others."""
         made: dict[str, F64Array] = {}
         for name in names:
-            values = self.column(name)
-            if (numbers := _numbers(values)) is not None:
+            if (numbers := self._measured(name)) is not None:
                 made[name] = numbers
                 continue
-            levels = [level for level, _times in Counter(value for value in values if value).most_common()]
-            if len(levels) > _MOST_LEVELS:
-                raise InputError(f"{self.path}: the covariate {name} has {len(levels):,} different texts, such as {levels[0]!r}. A covariate is a number, or a group that many people share")
+            times = Counter(value for value in self.column(name) if value)
+            levels = [level for level, _times in times.most_common()]
+            if (number := next((level for level in levels if _numbers([level]) is not None), None)) is not None:
+                text = next(level for level in levels if _numbers([level]) is None)
+                raise InputError(
+                    f"{self.path}: the covariate {name} has numbers, such as {number}, and texts, such as {text!r}. Write NA where a number isn't known; if they are names of groups, give each one "
+                    "that isn't a number"
+                )
+            if 2 * list(times.values()).count(1) > times.total():
+                raise InputError(f"{self.path}: in the covariate {name} most people have a text that nobody else has, such as {levels[-1]!r}. A covariate is a number, or a group that several people share")
             made |= {f"{name}={level}": self._is(name, level) for level in levels[1:]}
             tell(f"the covariate {name} has the groups {', '.join(levels)}; each is compared with {levels[0]}")
         return list(made), np.column_stack(list(made.values())) if made else np.zeros((len(self.names), 0))
@@ -160,7 +172,7 @@ class People:
             if name not in self.table and group:
                 columns.append(self._is(source, level))
                 continue
-            numbers = _numbers(self.column(name))
+            numbers = self._measured(name)
             if numbers is None:
                 raise InputError(f"{self.path}: the covariate {name} was a number where the model was fitted, and here it has texts")
             columns.append(numbers)
@@ -183,6 +195,7 @@ class People:
             raise InputError(f"--hold-out {asked}: a share lies between 0 and 1, and somebody has to be left to learn from")
         family = next((name for name in self.table if name.lower() in ("family", "fid")), None)
         together = [name if family is None or self.table[family][row] in ("", "0") else f"family {self.table[family][row]}" for row, name in enumerate(self.names)]
+        # The first 8 bytes of a SHA-256 are a number that is uniform below 2**64.
         return np.array([int.from_bytes(hashlib.sha256(name.encode()).digest()[:8], "big") < share * 2.0**64 for name in together], dtype=bool)
 
 

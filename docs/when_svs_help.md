@@ -123,7 +123,8 @@ The table counts 1,401 SVs of 50 bp or more near 419 genes of chromosome 22 in a
 frequency of the rarer allele. Each was predicted from all other records within 1 Mb of the gene, in people that the prediction
 wasn't learned from. Under 1% means fewer than 12 copies of the rarer allele to learn from, so those values are noisy. The part that
 the other records miss, $1-R^2$, is 0.47 (standard error 0.02) on average for SVs under 1%, 0.26 (0.02) from 1 to 5% and 0.17 (0.01)
-from 5% on. With more people to learn from, rare SVs should be predicted better.
+from 5% on. With more people to learn from, rare SVs should be predicted better. Each SV has its line in `svs.tsv` of [`expression`](../benchmarks/results/expression);
+`python -m benchmarks.expression_tagging --svs benchmarks/results/expression/svs.tsv` made the table from it, at 4416905699a0.
 
 ## What this can't show
 

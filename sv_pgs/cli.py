@@ -1,3 +1,4 @@
+"""The command line: ``sv-pgs import``, ``fit``, ``score``, ``annotate`` and ``example``."""
 from __future__ import annotations
 
 import argparse
@@ -7,72 +8,83 @@ import subprocess
 import sys
 import traceback
 from collections.abc import Callable, Sequence
+from errno import EDQUOT, ENOSPC
 from importlib.metadata import PackageNotFoundError
 from importlib.metadata import version as package_version
 from pathlib import Path
 
-from sv_pgs.artifact import write_effects, write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import InputError
-from sv_pgs.fit_model import cohort_request, memory_report, write_model
 from sv_pgs.function_annotations import TABLES, annotate_store
+from sv_pgs.genotype_files import SITES_FILE, import_genotypes
 from sv_pgs.gpu_guard import is_cuda_error
+from sv_pgs.progress import log, tell
+
+# The first exit status that is free: 0 is success, 1 an uncaught error, 2 a usage error (argparse).
+FAILED_FITS = 3
+"""The exit status of a command that wrote its output, but without some traits, which have no fit."""
+GENES_FILE = "genes.tsv.gz"
+"""Beside a store's records: which genes each of them changes."""
 
 
 def build_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(prog="sv-pgs")
-    subparsers = parser.add_subparsers(dest="command", required=True)
-
-    fit_parser = subparsers.add_parser(
-        "fit",
-        help="Fit every (trait, training set) model of a cohort file on a dosage store and save the fitted model.",
-    )
-    fit_parser.add_argument("store", help="Dosage store directory.")
-    fit_parser.add_argument("cohort", help="NPZ of the people, their covariates and targets, and the models (docs/formats.md).")
-    fit_parser.add_argument("model", help="New fitted model directory; never overwritten.")
-
-    memory_parser = subparsers.add_parser(
-        "memory",
-        help="Say how much memory the fit of a cohort file takes, without fitting anything.",
-    )
-    memory_parser.add_argument("store", help="Dosage store directory.")
-    memory_parser.add_argument("cohort", help="NPZ of the people, their covariates and targets, and the models (docs/formats.md).")
-
-    score_parser = subparsers.add_parser(
-        "score",
-        help="Score store samples with a fitted model and write their genetic scores and posterior predictive.",
-    )
-    score_parser.add_argument("model", help="Fitted model directory.")
-    score_parser.add_argument("store", help="Dosage store directory with the model's variant layout.")
-    score_parser.add_argument("people", help="NPZ of the people to score and their covariates (docs/formats.md).")
-    score_parser.add_argument("output", help="New NPZ of the scores; never overwritten.")
-
-    effects_parser = subparsers.add_parser(
-        "effects",
-        help="Experimental: say how much of the genetic variance each type of variant holds, and how large its effects are.",
-    )
-    effects_parser.add_argument("model", help="Fitted model directory.")
-    effects_parser.add_argument("store", help="Dosage store directory with the model's variant layout.")
-    effects_parser.add_argument("people", help="NPZ with sample_indices [n], the people the variance is taken over, and for yes/no traits their prevalence [models].")
-    effects_parser.add_argument("output", help="Output table; never overwritten.")
-
-    annotate_parser = subparsers.add_parser(
-        "annotate",
-        formatter_class=argparse.RawDescriptionHelpFormatter,
-        help="Add to a store what each variant does to genes, conserved sequence and regulatory elements.",
+    parser = argparse.ArgumentParser(
+        prog="sv-pgs", formatter_class=argparse.RawDescriptionHelpFormatter,
         description=(
-            "Add to a store what each variant does to genes, conserved sequence and regulatory elements, for the prior to learn from.\n"
+            "Polygenic scores from all kinds of variants, structural ones too.\n\n"
+            "  sv-pgs import genotypes.vcf.gz store\n"
+            "  sv-pgs fit store people.tsv result --traits height --covariates age,sex\n"
+            "  sv-pgs score result store people.tsv scores.tsv\n\n"
+            "`sv-pgs example demo` writes made-up data to try them on."
+        ),
+    )
+    parser.add_argument("--version", action=_Version, nargs=0, help="print the version and the commit, and stop")
+    commands = parser.add_subparsers(dest="command", required=True, metavar="COMMAND")
+
+    reads = commands.add_parser("import", help="Read genotypes from VCF, BCF, PLINK or BGEN files into a store.", description="Read genotypes into a store, which `fit` and `score` read. Imputed dosages (DS) are used where a record has them, else its calls (GT). Several files are put together by their variants, for the people whom all of them have.")
+    reads.add_argument("files", nargs="+", type=Path, metavar="FILE", help=".vcf, .vcf.gz, .bcf, .bed (PLINK 1, with its .bim and .fam) or .bgen")
+    reads.add_argument("store", type=Path, metavar="STORE", help="the new store, a folder")
+    reads.add_argument("--svs", type=Path, metavar="TABLE", help="which records are structural variants, for files that don't say it: a table with the columns id, type (DEL, DUP, INS, INV, ...) and length")
+
+    fits = commands.add_parser("fit", help="Fit a score for each trait, and measure it on people held out.", description="Fit a score for each trait, measure it on people held out, and say what each type of variant contributes. A run that stopped goes on with the same command.")
+    fits.add_argument("store", type=Path, metavar="STORE", help="what `sv-pgs import` wrote")
+    fits.add_argument("people", type=Path, metavar="PEOPLE", help="a table with a line for each person: a column id, the traits and the covariates; NA where a value isn't known")
+    fits.add_argument("result", type=Path, metavar="RESULT", help="the new folder for the result")
+    fits.add_argument("--traits", required=True, type=_names, metavar="A,B", help="the columns to predict: numbers, or 0 and 1 for no and yes")
+    fits.add_argument("--covariates", default=[], type=_names, metavar="X,Y", help="the columns to adjust for, such as age, sex and principal components")
+    fits.add_argument("--hold-out", default="0.2", metavar="SHARE", help="the share of people held out to measure the score, or a column that marks them with 1 (default: 0.2; 0 uses everybody)")
+    fits.add_argument("--check", action="store_true", help="only read the files, say who would be used and how much memory the fit needs, and stop")
+
+    scores = commands.add_parser("score", help="Score people with a fitted result.", description="Score the people of a table. Where the table has the trait too, the accuracy among those who didn't train the model is measured.")
+    scores.add_argument("result", type=Path, metavar="RESULT", help="what `sv-pgs fit` wrote")
+    scores.add_argument("store", type=Path, metavar="STORE", help="the store with their genotypes: the one of the fit, or one that `sv-pgs import` made of other people's files")
+    scores.add_argument("people", type=Path, metavar="PEOPLE", help="a table of the people to score, with a column id and the fit's covariates")
+    scores.add_argument("output", type=Path, metavar="SCORES", help="the new table of scores")
+
+    adds = commands.add_parser(
+        "annotate", formatter_class=argparse.RawDescriptionHelpFormatter, help="Add to a store what each variant does to genes and regulatory elements (hg38 only).",
+        description=(
+            "Add to a store what each variant does to genes, conserved sequence and regulatory elements, for the fit to learn from.\n"
             "The folder TABLES must hold these files, as they are at their addresses (genome build hg38):\n\n"
             + "\n".join(f"  {table.address}\n      {table.version}; {table.terms}" for table in TABLES.values())
         ),
     )
-    annotate_parser.add_argument("store", type=Path, help="Dosage store directory; the annotations are written into it.")
-    annotate_parser.add_argument("sites", type=Path, help="VCF with the store's records in the store's order, one ALT allele each; genotypes aren't read.")
-    annotate_parser.add_argument("tables", type=Path, help="Folder with the public tables listed above.")
-    annotate_parser.add_argument("genes", type=Path, help="Output, a gzipped table with a line for each record and gene whose coding sequence it changes.")
+    adds.add_argument("store", type=Path, metavar="STORE", help="what `sv-pgs import` wrote; the annotations are written into it, before a fit")
+    adds.add_argument("tables", type=Path, metavar="TABLES", help="the folder with the public tables listed above")
 
-    subparsers.add_parser("version", help="Print sv-pgs package version and git commit sha.")
+    makes = commands.add_parser("example", help="Write small made-up data to try the commands on.")
+    makes.add_argument("folder", type=Path, metavar="FOLDER", help="the new folder for it")
     return parser
+
+
+class _Version(argparse.Action):
+    def __call__(self, parser: argparse.ArgumentParser, *_given: object) -> None:
+        print("sv-pgs {} commit {}".format(*_resolve_version_info()))
+        parser.exit()
+
+
+def _names(given: str) -> list[str]:
+    return [name.strip() for name in given.split(",") if name.strip()]
 
 
 def _resolve_version_info() -> tuple[str, str]:
@@ -95,63 +107,77 @@ def _resolve_version_info() -> tuple[str, str]:
     return pkg_ver, git_sha
 
 
-# The first exit status that is free: 0 is success, 1 an uncaught error, 2 a usage error (argparse).
-FAILED_FITS = 3
-"""The exit status of a command that wrote its output, but without some traits, which have no fit."""
+def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
+    """Do what is asked. Returns the traits without a fit, each with the reason. ``command``: this process does nothing else (``detect_compute_budget``)."""
+    if args.command == "example":
+        from sv_pgs.example import write_example
+
+        write_example(args.folder)
+        return {}
+    if args.command == "annotate":
+        if not (args.store / SITES_FILE).exists():
+            raise InputError(f"{args.store} is not a store that `sv-pgs import` wrote")
+        annotate_store(args.store, args.store / SITES_FILE, args.tables, args.store / GENES_FILE)
+        tell(f"{args.store} has its annotations; {args.store / GENES_FILE} lists the genes that each record changes")
+        return {}
+    if args.command != "import" and not (args.store / "variants").is_dir():
+        raise InputError(f"{args.store} is not a store; `sv-pgs import FILE {args.store}` makes one from a VCF, BCF, PLINK or BGEN file")
+    budget = detect_compute_budget(command)
+    if args.command == "import":
+        import_genotypes(args.files, args.store, args.svs, budget.cpu_threads, budget.host_bytes)
+        return {}
+    from sv_pgs.results import check_fit, fit_people, score_people
+
+    if args.command == "score":
+        return score_people(args.result, args.store, args.people, args.output, budget)
+    if not args.traits:
+        raise InputError("--traits names no column")
+    asked = args.store, args.people, args.result, args.traits, args.covariates, args.hold_out, budget
+    if args.check:
+        check_fit(*asked)
+        return {}
+    return fit_people(*asked)
 
 
 def _main_impl(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
+    if not sys.platform.startswith("linux"):
+        sys.stderr.write("sv-pgs runs on Linux only: it takes the memory and the processors it may use from there\n")
+        return 1
+    try:
+        failed = _do(args, argv is None)
+    except (InputError, OSError, MemoryError) as error:
+        full = isinstance(error, OSError) and error.errno in (ENOSPC, EDQUOT)
+        sys.stderr.write(f"sv-pgs {args.command}: {error}\n" + "The disk is full. Make room and run the same command again; it goes on from there.\n" * full)
+        return 1
+    except RuntimeError as error:
+        if not is_cuda_error(error):
+            raise
+        traceback.print_exc()
+        sys.stderr.write(
+            f"sv-pgs {args.command}: the graphics card failed. Run the same command again: a fit keeps its finished models. If the card "
+            "fails again, set CUDA_VISIBLE_DEVICES to nothing, and the command runs on the processors.\n"
+        )
+        # At Python's own end every array on the card would be freed, and hundreds of lines on how that failed would follow the sentence.
+        sys.stdout.flush()
+        sys.stderr.flush()
+        os._exit(1)
+    for name, reason in failed.items():
+        sys.stderr.write(f"sv-pgs {args.command}: {name} FAILED, it has no scores: {reason}\n")
+    return FAILED_FITS if failed else 0
 
-    if args.command == "version":
-        pkg_ver, git_sha = _resolve_version_info()
-        print(f"sv-pgs {pkg_ver} commit {git_sha}")
-        return 0
 
-    if args.command in ("fit", "memory", "score", "annotate", "effects"):
-        failed: dict[str, str] = {}
-        try:
-            if args.command == "annotate":
-                annotate_store(args.store, args.sites, args.tables, args.genes)
-                print("genes\t" + str(args.genes))
-            elif args.command == "memory":
-                budget = detect_compute_budget(argv is None)
-                print(memory_report(cohort_request(args.store, args.cohort, Path(), budget)))
-            elif args.command == "fit":
-                failed = write_model(args.store, args.cohort, args.model, detect_compute_budget(argv is None))
-                print("model\t" + str(args.model))
-            elif args.command == "effects":
-                failed = write_effects(args.model, args.store, args.people, args.output, detect_compute_budget(argv is None))
-                print("effects\t" + str(args.output))
-            else:
-                failed = write_predictions(args.model, args.store, args.people, args.output, detect_compute_budget(argv is None))
-                print("predictions\t" + str(args.output))
-        except (InputError, OSError, MemoryError) as error:
-            sys.stderr.write(f"sv-pgs {args.command}: {error}\n")
-            return 1
-        except RuntimeError as error:
-            if not is_cuda_error(error):
-                raise
-            traceback.print_exc()
-            sys.stderr.write(
-                f"sv-pgs {args.command}: the graphics card failed. Run the same command again: a fit keeps its finished models. If the card "
-                "fails again, set CUDA_VISIBLE_DEVICES to nothing, and the command runs on the processors.\n"
-            )
-            # At Python's own end every array on the card would be freed, and hundreds of lines on how that failed would follow the sentence.
-            sys.stdout.flush()
-            sys.stderr.flush()
-            os._exit(1)
-        for name, reason in failed.items():
-            sys.stderr.write(f"sv-pgs {args.command}: {name} FAILED, its model has no effects: {reason}\n")
-        return FAILED_FITS if failed else 0
+class _ToProgress(logging.Handler):
+    """Python's log records among the progress lines: a warning is for the person at the screen, the rest for the log."""
 
-    raise AssertionError(f"unhandled command {args.command!r}")
+    def emit(self, record: logging.LogRecord) -> None:
+        (tell if record.levelno >= logging.WARNING else log)(self.format(record))
 
 
 def run(command: Callable[[list[str] | None], int], argv: list[str] | None, packages: Sequence[str] = ("sv_pgs",)) -> int:
-    """``command``'s exit status, 130 where it is interrupted. The progress records of ``packages`` (fit times, store reads,
-    restarts) go to stderr from INFO, other libraries' only from WARNING."""
-    logging.basicConfig(level=logging.WARNING, format="%(asctime)s %(name)s %(levelname)s %(message)s", stream=sys.stderr)
+    """``command``'s exit status, 130 where it is interrupted. The records of ``packages`` (fit times, store reads,
+    restarts) are kept from INFO, other libraries' only from WARNING."""
+    logging.basicConfig(level=logging.WARNING, format="%(name)s %(levelname)s %(message)s", handlers=[_ToProgress()])
     for package in packages:
         logging.getLogger(package).setLevel(logging.INFO)
     try:
