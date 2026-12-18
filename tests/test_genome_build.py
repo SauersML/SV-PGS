@@ -16,21 +16,28 @@ CHANGES = ("AG", "AC")
 STRANDS = str.maketrans("ACGT", "TGCA")
 
 
+def _line(chromosome: str, position: int, number: int, alleles: str, rarer: float = 0.4, exceptions: str = "", submitters: str = "1000GENOMES,ILLUMINA,TOPMED,") -> str:
+    """An SNV as UCSC's table has it."""
+    ref, alt = alleles
+    return "\t".join([
+        "585", chromosome, str(position - 1), str(position), f"rs{number}", "0", "+", ref, ref, f"{ref}/{alt}", "genomic", "single", "by-frequency", "0.4", "0.1", "unknown", "exact", "1", exceptions,
+        "3", submitters, "2", f"{ref},{alt},", "3000.0,2000.0,", f"{1 - rarer:.6f},{rarer:.6f},", "maf-5-some-pop",
+    ]) + "\n"
+
+
 @pytest.fixture
 def places(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
-    """A table made from two small lists in dbSNP's form: SNVs of both kinds that have moved by MOVED between the builds; and its places on GRCh38."""
+    """A table made from two small ones in UCSC's form: SNVs of both kinds that have moved by MOVED between the builds; and its places on GRCh38."""
     newer = 100_000 * (1 + np.arange(SNVS) // 2) + 7 * np.arange(SNVS)
     for build, positions in (("GRCh37", newer - MOVED), ("GRCh38", newer)):
-        with gzip.open(tmp_path / f"{build}.vcf.gz", "wt") as lines:
-            lines.write("##fileformat=VCFv4.0\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
-            for number, position in enumerate(positions.tolist()):
-                ref, alt = CHANGES[number % 2]
-                lines.write(f"22\t{position}\trs{number + 1}\t{ref}\t{alt}\t.\t.\tRS={number + 1};VC=SNV;HD;KGPhase3;CAF=0.6,0.4;COMMON=1\n")
-            # Left out: rare beside a common one, the same place on both builds, not on an array, and the same alleles on both strands.
-            lines.write(f"22\t{positions[0] + 1}\trs9001\tA\tG\t.\t.\tVC=SNV;HD;CAF=0.99,0.01;COMMON=1\n22\t90000001\trs9002\tA\tG\t.\t.\tVC=SNV;HD;CAF=0.5,0.5;COMMON=1\n")
-            lines.write(f"X\t{positions[0]}\trs9005\tA\tG\t.\t.\tVC=SNV;HD;CAF=0.5,0.5;COMMON=1\nX\t{positions[1]}\trs9006\tT\tG\t.\t.\tVC=SNV;HD;CAF=0.5,0.5;COMMON=1\n")
-            lines.write(f"1\t{positions[0]}\trs9007\tA\tG\t.\t.\tVC=SNV;HD;CAF=0.5,0.5;COMMON=1\n")  # a window with one kind
-            lines.write(f"22\t{positions[0] + 2}\trs9003\tA\tG\t.\t.\tVC=SNV;CAF=0.5,0.5;COMMON=1\n22\t{positions[0] + 3}\trs9004\tA\tT\t.\t.\tVC=SNV;HD;CAF=0.5,0.5;COMMON=1\n")
+        first, second = positions[:2].tolist()
+        with gzip.open(tmp_path / f"{build}.txt.gz", "wt") as lines:
+            lines.writelines(_line("chr22", position, number + 1, CHANGES[number % 2]) for number, position in enumerate(positions.tolist()))
+            lines.write(_line("chrX", first, 9005, "AG") + _line("chrX", second, 9006, "TG"))
+            # Left out: rarer than another in its window, the same place on both builds, not on an array, the same alleles on both strands, with several places, on another sequence, alone in its window.
+            lines.write(_line("chr22", first + 1, 9001, "AG", rarer=0.01) + _line("chr22", 90_000_001, 9002, "AG", rarer=0.5) + _line("chr22", first + 2, 9003, "AG", rarer=0.5, submitters="1000GENOMES,"))
+            lines.write(_line("chr22", first + 3, 9004, "AT", rarer=0.5) + _line("chr22", first + 4, 9008, "AG", rarer=0.5, exceptions="MultipleAlignments"))
+            lines.write(_line("chr22_KI270879v1_alt", first, 9009, "AG", rarer=0.5) + _line("chr1", first, 9007, "AG", rarer=0.5))
     write_known_places(tmp_path, tmp_path / "places.npz")
     monkeypatch.setattr(genome_build, "FILE", tmp_path / "places.npz")
     genome_build._places.cache_clear()
