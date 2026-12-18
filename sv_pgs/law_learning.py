@@ -190,7 +190,7 @@ class Starts:
             moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes, layouts=LAYOUTS)
             moving.laws.update(laws)
             moving.weighed = weighed
-            moving.go_on(held["residuals"][origin], 0, held.get("about"))
+            moving.go_on(held["residuals"][origin], 0, held.get("about"), cuts=held["cuts"][:1])
             for into, stood in zip(moving.effect, origin):
                 into[:] = held["effect"][stood]
             return moving
