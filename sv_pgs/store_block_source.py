@@ -341,9 +341,11 @@ def _copies(
     size = np.abs(projection)
     order = np.argsort(size, kind="stable")
     apart = np.diff(size[order]) > tolerance[order[1:]] + tolerance[order[:-1]]
-    for run in np.split(order, np.flatnonzero(apart) + 1):
+    borders = np.concatenate([[0], np.flatnonzero(apart) + 1, [order.size]])
+    several = np.flatnonzero(np.diff(borders) > 1)
+    for start, stop in zip(borders[several].tolist(), borders[several + 1].tolist()):
         firsts: list[int] = []
-        for record in np.sort(run).tolist() if run.shape[0] > 1 else ():
+        for record in np.sort(order[start:stop]).tolist():
             for first in firsts:
                 product = count * int(_product(codes.arrays, active[record], active[first], counted)) - int(sums[record]) * int(sums[first])
                 if product * product == int(variances[record]) * int(variances[first]):
