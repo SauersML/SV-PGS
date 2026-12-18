@@ -328,6 +328,25 @@ def test_a_trait_s_own_people_have_one_table_however_it_is_made(monkeypatch: pyt
     assert broker.held(HOST) == 0
 
 
+def test_the_traits_of_a_read_share_everybody_s_products_and_those_of_one_piece_stay(monkeypatch: pytest.MonkeyPatch) -> None:
+    problem, rng, whole = made(14), np.random.default_rng(3), list[int]()
+    codes, pieces = problem["tiles"][0].host_codes, Pieces([np.arange(40), np.arange(40, 70)])
+    seen, crosses = {piece: genotypes_among(codes, rows) for piece, rows in enumerate((np.arange(40), np.arange(40, 70)))}, piece_sweeps.crosses
+
+    def counted(rows: Any, shares: np.ndarray | None) -> Any:
+        whole.extend([rows.place.size] if shares is None else [])
+        return crosses(rows, shares)
+
+    monkeypatch.setattr(piece_sweeps, "crosses", counted)
+    everybody = _Tables(seen, pieces)
+    lacking = [_Tables(seen, pieces, np.where(rng.random(codes.samples) < having, WHOLE, 0).astype(np.int32), everybody) for having in (0.95, 0.9, 0.8)]
+    for _read in range(2):
+        for piece in (0, 1):
+            for tables in (lacking[0], everybody, *lacking[1:]):
+                tables.table(piece)
+    assert whole == [40, 30]
+
+
 def test_moved_pieces_have_their_tables_from_those_they_lie_in(monkeypatch: pytest.MonkeyPatch) -> None:
     """They are to the bit what they would be by themselves, but where people count by any shares: then the lines' rounding is another. Only what lies across a border is kept, and what isn't is
     made again as it was."""
@@ -366,16 +385,15 @@ def test_moved_pieces_have_their_tables_from_those_they_lie_in(monkeypatch: pyte
         # With no room at all every table is made anew each time, those of the pieces that it lies in too.
         monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
         broker = MemoryBroker({HOST: 0})
-        if not piece_sweeps.all_or_nothing(shares):  # else everybody's products are asked for, which nobody can do without
-            again, _source = tables_of(shares)
-            for piece in (0, 1, 2, 0, 1, 2):
-                np.testing.assert_array_equal(again.table(piece), first[piece])
-            assert again.made_again()[0] == 2 + 3 and broker.held(HOST) == 0
+        again, _source = tables_of(shares)
+        for piece in (0, 1, 2, 0, 1, 2):
+            np.testing.assert_array_equal(again.table(piece), first[piece])
+        assert again.made_again()[0] == 2 + 3 and broker.held(HOST) == 0
         broker = MemoryBroker({HOST: 10**8})
         roomy, _source = tables_of(shares)
         for piece in range(3):
             np.testing.assert_array_equal(roomy.table(piece), first[piece])
-        assert broker.held(HOST) <= piece_sweeps.table_bytes(150, 2) + (piece_sweeps.products_bytes(150, codes.samples, 2) if piece_sweeps.all_or_nothing(shares) else 0)
+        assert broker.held(HOST) <= piece_sweeps.table_bytes(150, 2)
         monkeypatch.undo()
         monkeypatch.setattr(piece_sweeps, "PIECE", _PIECE)
 

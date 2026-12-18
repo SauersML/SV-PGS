@@ -96,7 +96,7 @@ matters more than another, and its numbers don't support any yet.
 |---|---|
 | `trait`, `status` | |
 | `type`, `variants` | the type of variant, and how many of them the fit used |
-| `quantity`, `estimate` | what is estimated, from the table below. Effects are in standard deviations of what the covariates leave of the trait |
+| `quantity`, `estimate` | what is estimated, from the table below. Effects are in standard deviations of what the covariates leave of the trait; with `--prevalence`, in those of a yes/no trait's liability |
 | `left_of_prior`, `chance_it_matters` | how much the trait said about it, see below |
 | `note` | what to know about this number |
 
@@ -113,8 +113,9 @@ matters more than another, and its numbers don't support any yet.
 
 A variance or a share is the mean over draws of all effects, so the shares of all types add up to 1; a ratio, a slope or a count is the median.
 All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the fit did not settle, and a
-trait in which the fit found no genetic variance it can measure gets a single row. A yes/no trait has no variances and no counts of effects above a
-size: they need its share in the population, which the people in the table don't tell where cases were collected on purpose.
+trait in which the fit found no genetic variance it can measure gets a single row. The variances of a yes/no trait and its counts of effects above a
+size need its share in the population, which the people in the table don't tell where cases were collected on purpose. If you know it, say so with `--prevalence TRAIT=SHARE`, such as
+`--prevalence diabetes=0.1`. A finished result takes it too: the same command with this option keeps the models and makes only this table and `summary.txt` anew. Without it these rows are missing.
 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published
 slope with frequency of -0.5, for yes/no traits flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and

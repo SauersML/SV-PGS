@@ -20,7 +20,7 @@ from all_of_us.fit import fit_filtered
 from all_of_us.measurement import _group_code_moments
 from all_of_us.mirror import push
 from all_of_us.pipeline import run_pipeline
-from all_of_us.run import COMPLETE_FILE
+from all_of_us.run import AWAY, COMPLETE_FILE, Run
 from all_of_us.samples import samples_inputs
 from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
@@ -85,6 +85,35 @@ def test_store_shards_on_their_own_disks_meet_in_the_mirror_and_make_the_store_o
         run_pipeline(config, _bindings(_Recorder(), client), BUDGET, store_shard=len(CHROMOSOMES))
 
 
+def test_codes_that_are_still_away_are_an_error_and_never_zeros(workspace) -> None:
+    """A finished store that came to a new disk without its codes: a read names the chromosome that is missing, until its codes have come."""
+    synthetic, client = workspace
+    config = WorkspaceConfig.from_mapping(synthetic.raw)
+    run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="store")
+    with DosageStore.open(config.run_directory / "store" / "store") as store:
+        expected = store.read_codes(0, store.n_variants).copy()
+    remote = DirectoryRemote(config.run_directory.with_name("mirror"))
+    push(config.run_directory, remote)
+    shutil.rmtree(config.run_directory)
+    config.run_directory.mkdir()
+    later = Run(config, _bindings(_Recorder(), client), BUDGET, {}, mirror=remote)
+    with DosageStore.open(later.output("store", codes=False) / "store") as store:
+        spans = {chromosome: slice(*store.chromosome_starts[place : place + 2].tolist()) for place, chromosome in enumerate(store.chromosomes)}
+        first, *others = store.chromosomes
+        for chromosome, span in spans.items():
+            with pytest.raises(FileNotFoundError, match=chromosome):
+                store.read_codes(span.start, span.stop)
+        assert list(later.arriving("store", others)) == others
+        for chromosome in others:
+            np.testing.assert_array_equal(store.read_codes(spans[chromosome].start, spans[chromosome].stop), expected[spans[chromosome]])
+        with pytest.raises(FileNotFoundError, match=first):
+            store.read_codes(spans[first].start, spans[first].stop)
+    # Whoever asks for the whole step gets the rest.
+    with DosageStore.open(later.output("store") / "store") as store:
+        np.testing.assert_array_equal(store.read_codes(0, store.n_variants), expected)
+    assert not (config.run_directory / "store" / AWAY).exists()
+
+
 def test_the_code_moments_split_over_threads_are_the_exact_moments_of_each_group_s_columns(fitting) -> None:
     synthetic, client = fitting
     config = WorkspaceConfig.from_mapping(synthetic.raw)
@@ -94,8 +123,8 @@ def test_the_code_moments_split_over_threads_are_the_exact_moments_of_each_group
         columns = np.arange(1, store.n_samples, 2)
         groups = np.arange(columns.shape[0]) % 3
         for threads in (1, 3, 64):
-            counts, sums, squares = _group_code_moments(store, columns, groups, 4, dataclasses.replace(BUDGET, cpu_threads=threads))
-            assert counts.tolist() == [int((groups == group).sum()) for group in range(4)]
+            budget = dataclasses.replace(BUDGET, cpu_threads=threads)
+            sums, squares = map(np.concatenate, zip(*(_group_code_moments(store, chromosome, columns, groups, 4, budget) for chromosome in store.chromosomes)))
             for group in range(4):
                 values = codes[:, columns[groups == group]]
                 assert np.array_equal(sums[:, group], values.sum(axis=1)) and np.array_equal(squares[:, group], (values * values).sum(axis=1))

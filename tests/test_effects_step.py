@@ -15,7 +15,7 @@ from all_of_us.effects import (
     VariantEffects, class_rows, fewest_carriers, genetic_variance_decomposition, length_bins, locus_variance, read_locus_panel, record_paths, type_rows,
 )
 from all_of_us.output_tables import check_exportable
-from all_of_us.phenotypes import is_small
+from all_of_us.small_counts import is_small
 from all_of_us.pipeline import run_pipeline
 from sv_pgs.dosage_store import chromosome_number
 from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, variant_types

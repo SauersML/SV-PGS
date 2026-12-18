@@ -122,7 +122,7 @@ def test_the_slopes_and_means_of_a_piece_are_those_of_sums_by_record(cohort: Pat
         for start in range(2):
             for place, rows in enumerate(engine.stretches[piece] for piece in moved):
                 expected = averages[start][:, len(SUMS) :, rows]
-                expected[:, 0] -= beside.moving.laws[start].acting[rows]
+                expected[:, 0] -= beside.laws[start].acting[rows]
                 np.testing.assert_array_equal(slopes[start][place], effect_law.slopes_of(expected, columns[rows], parts))
                 np.testing.assert_array_equal(starts._total[start][:, rows], averages[start][:, SUMS.index("mean"), rows])
         done.append(True)

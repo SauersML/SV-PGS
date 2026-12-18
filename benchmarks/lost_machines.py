@@ -37,7 +37,7 @@ from pathlib import Path
 import numpy as np
 
 from all_of_us.bucket import GcsRemote, download
-from all_of_us.run import BATCHES, COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, STEP_NAMES
+from all_of_us.run import BATCHES, COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, RESTORING, STEP_NAMES
 from benchmarks.compare_commits import family
 from benchmarks.fetch import File, fetched
 from benchmarks.rehearsal import WORKSPACE, database, free_port
@@ -50,8 +50,11 @@ STAND_IN = File(
 )
 KILLS = {"samples": 1, "store": 3, "phenotypes": 2, "cohort": 1, "measurement": 1, "direct_sv": 2, "fit": 8, "score": 2, "report": 1, "effects": 2, "export": 1}
 """How many machines die in each step, in proportion where ``--kills`` asks for another number."""
-WAYS = ("at any moment", "in a save", "in a push", "after a notice")
-"""How they die in the fit, one way after another. In every other step it is at any moment."""
+WAYS = {
+    "store": ("in a batch", "in a push", "at any moment"), "measurement": ("in a fetch",), "direct_sv": ("in a fetch", "at any moment"),
+    "fit": ("at any moment", "in a save", "in a push", "after a notice"),
+}
+"""How the machines of a step die, one way after another; in every other step it is at any moment."""
 PUSH_SECONDS = 5.0
 """From the end of a push to the next."""
 NOTICE_SECONDS = 25.0
@@ -152,6 +155,13 @@ class Machine:
     def _saving(self) -> bool:
         return any(folder.startswith((".course", ".held")) for _place, folders, _files in os.walk(self.disk / RESTART_DIRECTORY) for folder in folders)
 
+    def _in_a_batch(self) -> bool:
+        return any(folder.startswith(".half") for _place, folders, _files in os.walk(self.disk / "store" / BATCHES) for folder in folders)
+
+    def _in_a_fetch(self) -> bool:
+        """Whether a chromosome's codes are on their way here."""
+        return any(files for _place, _folders, files in os.walk(self.disk / "store" / RESTORING))
+
     def _in_a_push(self, share: float) -> bool:
         sending = self._sending
         return sending is not None and sending.poll() is None and time.time() - self._push_began > share * self._push_seconds
@@ -165,7 +175,7 @@ class Machine:
         if not self._until(lambda: time.time() >= moment):
             return None
         # A step that ends before it saves or pushes once more is followed by a death in the next one.
-        now = {"in a save": self._saving, "in a push": lambda: self._in_a_push(share)}.get(end.way)
+        now = {"in a save": self._saving, "in a push": lambda: self._in_a_push(share), "in a batch": self._in_a_batch, "in a fetch": self._in_a_fetch}.get(end.way)
         if now is not None and not self._until(lambda: now() or (step / COMPLETE_FILE).is_file()):
             return None
         if end.way == "after a notice":
@@ -270,8 +280,9 @@ def planned(kills: int, seconds: dict[str, float], rng: np.random.Generator) -> 
     ends, scale = [], kills / sum(KILLS.values())
     for step, count in KILLS.items():
         for number in range(max(1, round(count * scale))):
-            way = WAYS[number % len(WAYS)] if step == "fit" else WAYS[0]
-            ends.append(End(step, way, float(rng.uniform(0.0, seconds.get(step, 1.0) / (count * scale / 2 if step == "fit" else 1.0)))))
+            ways = WAYS.get(step, ("at any moment",))
+            longest = 0.0 if (way := ways[number % len(ways)]) == "in a fetch" else seconds.get(step, 1.0) / (count * scale / 2 if step == "fit" else 1.0)
+            ends.append(End(step, way, float(rng.uniform(0.0, longest))))
     return ends
 
 

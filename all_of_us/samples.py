@@ -13,7 +13,7 @@ import numpy as np
 
 from all_of_us.cohort import CALLED_SOURCE, LONG_READ_SOURCE, kinship_components, kinship_folds, read_kinship_pairs, read_predicted_ancestry, resolve_cohort_rows
 from all_of_us.config import WorkspaceConfig
-from all_of_us.phenotypes import reportable_count
+from all_of_us.small_counts import reportable_count
 from all_of_us.run import Run, each, genotype_file_fingerprint, write_json
 from all_of_us.sample_crosswalk import SampleCrosswalk, store_research_ids
 from sv_pgs._typing import I64Array

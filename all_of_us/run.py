@@ -11,7 +11,7 @@ import os
 from pathlib import Path
 import shutil
 import time
-from typing import Any, Callable, Mapping, Sequence
+from typing import Any, Callable, Iterator, Mapping, Sequence
 
 from all_of_us.bucket import DownloadFailed, Remote, download
 from all_of_us.config import ARMS, WorkspaceBindings, WorkspaceConfig
@@ -25,7 +25,7 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 2, "store": 3, "store of truth_calls": 2, "store of called_genotypes": 1, "phenotypes of diseases": 3, "phenotypes of traits": 9,
-    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 150, "score": 2, "report": 7, "effects": 7, "export": 2,
+    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 151, "score": 2, "report": 7, "effects": 7, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -53,7 +53,10 @@ RESTART_DIRECTORY = "restart"
 TABLES = "tables"
 """The folder in RESTART_DIRECTORY of the sample tables that a phenotypes step has finished, until all are (``traits``)."""
 BATCHES = "batches"
-"""The folder of a score or effects step's units, a folder for each arm (``score.batch_unit``)."""
+"""The folder of a step's units that nobody needs once it is finished: a score or effects step's, a folder for each arm (``score.batch_unit``); a
+store's decoded batches (``store._decode``) and a measurement's sums, by chromosome."""
+AWAY = ".codes_away.json"
+"""In a finished step that came to this disk without the codes of its store, the names of their files that are still away (``fetch_codes``)."""
 ARM_DONE = "done"
 """The unit in an arm's folder of the effects step's BATCHES that says that all of the arm's parts are made (``effects.arm_done``)."""
 def json_digest(value: Any) -> str:
@@ -211,9 +214,15 @@ def base_reference(url: str) -> str:
     return f"{BASES}/{url.split('://', 1)[-1].strip('/')}"
 
 
-def fetch_step(remote: Remote, step: str, record: bytes, run_directory: Path) -> None:
+def _codes_of(name: str) -> str | None:
+    """The chromosome whose codes a step's file ``name`` holds, None for every other file (``dosage_store.dosage_array_directory``)."""
+    parts = name.split("/")
+    return parts[3] if parts[:2] == ["store", "dosage"] and parts[4:5] == ["c"] else None
+
+
+def fetch_step(remote: Remote, step: str, record: bytes, run_directory: Path, codes: bool = True) -> None:
     """Bring a finished step, which has ``record`` at ``remote``, to this disk. It is downloaded aside and renamed at the end, so
-    that it is here whole or not at all."""
+    that it is here whole or not at all; without ``codes`` those of its store stay where they are until ``fetch_codes``."""
     started = time.perf_counter()
     aside = run_directory / f"{step}{RESTORING}"
     if aside.exists():
@@ -222,6 +231,9 @@ def fetch_step(remote: Remote, step: str, record: bytes, run_directory: Path) ->
     for directory in json.loads(remote.read(f"{step}{DIRECTORIES}") or "[]"):
         (aside / directory).mkdir(parents=True, exist_ok=True)
     held = {name: listed for name, listed in remote.objects(f"{step}/").items() if not name.startswith(f"{step}/{BATCHES}/")}
+    away = [] if codes else [name for name in held if _codes_of(name.removeprefix(f"{step}/"))]
+    for name in away:
+        del held[name]
     paths = [aside / name.removeprefix(f"{step}/") for name in held]
     digests = download([(remote, name, path, listed) for (name, listed), path in zip(held.items(), paths)])
     # No two makings have the same record, and it goes first where a step is taken away. ``record`` was read before the listing, so where
@@ -230,9 +242,32 @@ def fetch_step(remote: Remote, step: str, record: bytes, run_directory: Path) ->
         raise DownloadFailed(f"{step} changed at {remote.url} after this run found it there; start the run again.")
     # Each file's digest as its bytes were written, so a digest of this step's store reads none of them again.
     record_restored(zip(paths, digests))
+    if away:
+        write_json(aside / AWAY, sorted(name.removeprefix(f"{step}/") for name in away))
     os.rename(aside, run_directory / step)
     timing("fetch", time.perf_counter() - started, step=step, files=len(held), gb=sum(listed.size for listed in held.values()) / GB)
-    LOGGER.info("workspace pipeline: brought %s here from %s", step, remote.url)
+    LOGGER.info("workspace pipeline: brought %s here from %s%s", step, remote.url, ", its codes later" if away else "")
+
+
+def fetch_codes(remote: Remote, place: Path, chromosome: str | None) -> None:
+    """Bring the codes of ``chromosome``, or all, that are still away to ``place``, a finished step that came from ``remote`` without them."""
+    started, step, aside = time.perf_counter(), place.name, place / RESTORING
+    away = json.loads((place / AWAY).read_text(encoding="utf-8"))
+    names = [name for name in away if chromosome in (None, _codes_of(name))]
+    held = remote.objects(f"{step}/") if names else {}
+    digests = download([(remote, f"{step}/{name}", aside / name, held[f"{step}/{name}"]) for name in names if f"{step}/{name}" in held])
+    if len(digests) < len(names) or None in digests or names and remote.read(f"{step}/{COMPLETE_FILE}") != (place / COMPLETE_FILE).read_bytes():
+        raise DownloadFailed(f"{step} changed at {remote.url} after this run found it there; start the run again.")
+    for name in names:
+        (place / name).parent.mkdir(parents=True, exist_ok=True)
+        os.replace(aside / name, place / name)
+    record_restored(zip([place / name for name in names], digests))
+    if left := sorted({*away} - {*names}):
+        write_json(place / AWAY, left)
+    else:
+        (place / AWAY).unlink()
+        shutil.rmtree(aside, ignore_errors=True)
+    timing("fetch_codes", time.perf_counter() - started, step=step, chromosome=chromosome, gb=sum(held[f"{step}/{name}"].size for name in names) / GB)
 
 
 @dataclass(slots=True)
@@ -287,16 +322,42 @@ class Run:
             return found
         return None
 
-    def output(self, step: str) -> Path:
-        """The directory of ``step`` on this disk. A finished one that lies elsewhere is brought here first."""
+    def output(self, step: str, codes: bool = True) -> Path:
+        """The directory of ``step`` on this disk. A finished one that lies elsewhere is brought here first, without ``codes`` but for those of its
+        store, which then come a chromosome at a time (``arriving``)."""
         if self.shared is not None and step in CARRIED:
-            self.shared.output(step)
+            self.shared.output(step, codes)
         place = self.config.run_directory / step
         found = self.elsewhere.get(step) or (None if place.exists() else self.find(step))
         if found is not None and not isinstance(found.place, Disk):
-            fetch_step(found.place, step, found.record, self.config.run_directory)
+            fetch_step(found.place, step, found.record, self.config.run_directory, codes)
             del self.elsewhere[step]
+        if codes:
+            self._bring_codes(step)
         return place
+
+    def _bring_codes(self, step: str, chromosome: str | None = None) -> None:
+        """Bring here the codes of ``chromosome``, or of all, of the finished ``step``'s store that are still away."""
+        place = self.config.run_directory / step
+        if not (place / AWAY).is_file():
+            return
+        record = (place / COMPLETE_FILE).read_bytes()
+        for held in (self.shared or self).places(step)[1:]:
+            if held.read(f"{step}/{COMPLETE_FILE}") == record:
+                return fetch_codes(held, place.resolve(), chromosome)
+        raise DownloadFailed(f"the codes of {step} are no longer where its other files came from; start the run again on a new disk.")
+
+    def arriving(self, step: str, chromosomes: Sequence[str]) -> Iterator[str]:
+        """Each of ``chromosomes`` once the codes that the finished ``step``'s store holds of it are here. The next ones' come meanwhile, so a step that
+        works through them has whole pieces to show long before all of the store is here."""
+        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="codes") as pool:
+            coming = [pool.submit(self._bring_codes, step, chromosome) for chromosome in chromosomes]
+            try:
+                for chromosome, brought in zip(chromosomes, coming):
+                    brought.result()
+                    yield chromosome
+            finally:
+                pool.shutdown(wait=False, cancel_futures=True)
 
     def file(self, path: str) -> Path:
         """A file or directory of a finished step, named by its ``path`` from the run directory."""

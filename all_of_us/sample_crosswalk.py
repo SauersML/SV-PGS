@@ -11,7 +11,7 @@ from typing import Sequence
 
 import numpy as np
 
-from all_of_us.phenotypes import reportable_count
+from all_of_us.small_counts import reportable_count
 from sv_pgs._typing import I64Array
 from sv_pgs.dosage_store import HalfSamples, ResearchId
 

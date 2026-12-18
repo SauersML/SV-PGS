@@ -101,15 +101,15 @@ def state(name: str, **facts: object) -> str:
 
 
 def look() -> list[tuple[str, str, str]]:
-    """The questions that nobody is answering, the next one first: name, commit, and the answer to replace."""
+    """The questions that nobody is answering: name, commit, and the answer to replace. A short one goes before a long one that was asked just before it."""
     done = mail("fetch", "-q", "--prune", "--no-tags", ORIGIN, "+refs/ask/questions/*:refs/ask/questions/*")
     if done.returncode:
         print("fetch:", done.stderr.strip(), flush=True)
         return []
     taken = {ref.removeprefix("refs/ask/answers/"): oid for oid, ref in map(str.split, mail("ls-remote", ORIGIN, "refs/ask/answers/*").stdout.splitlines())}
     found = []
-    for line in mail("for-each-ref", "--sort=creatordate", "--format=%(objectname) %(refname)", "refs/ask/questions").stdout.splitlines():
-        oid, ref = line.split()
+    for line in mail("for-each-ref", "--format=%(objectname) %(refname) %(creatordate:unix)", "refs/ask/questions").stdout.splitlines():
+        oid, ref, when = line.split()
         name = ref.removeprefix("refs/ask/questions/")
         if old := taken.get(name, ""):  # someone is at it, unless that runner has died
             mail("fetch", "-q", "--no-tags", ORIGIN, old)
@@ -119,8 +119,9 @@ def look() -> list[tuple[str, str, str]]:
                     continue
             except (ValueError, KeyError):
                 pass
-        found.append((name, oid, old))
-    return sorted(found, key=lambda question: mail("show", f"{question[1]}:order").stdout.strip() or "2")
+        order, minutes = (mail("show", f"{oid}:{file}").stdout.strip() for file in ("order", "minutes"))
+        found.append((order, int(when) + 60 * int(minutes), name, oid, old))
+    return [(name, oid, old) for _order, _by, name, oid, old in sorted(found)]
 
 
 def sweep() -> None:

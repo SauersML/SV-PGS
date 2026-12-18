@@ -22,13 +22,15 @@ import pytest
 from all_of_us.output_tables import read_table
 from all_of_us.phenotype_measurement import Occasions
 from all_of_us.phenotypes import (
-    CKD_EPI_2021_SEX_COEFFICIENTS, DISEASE_COVARIATES, DISEASE_DEFINITIONS, MEASUREMENT_DEFINITIONS,
-    MEASUREMENT_EXCLUSION_REASONS, MIN_DISEASE_OCCURRENCES, TRAIT_COVARIATES, DiseaseDefinition, LabCriterion,
-    MeasurementDefinition, _occasion_design, cases_and_controls, ckd_epi_2021, criterion_measurement,
-    criterion_parameters, disease_named, disease_parameters, disease_sql, lab_criterion_evidence, measurement_sql,
-    measurement_targets, person_occasions, phenotype_fingerprint, prepare_sample_table, reportable_count,
-    reportable_partition, suppressed_levels, trait_named, workspace_client,
+    CKD_EPI_2021_SEX_COEFFICIENTS, DISEASE_COVARIATES, TRAIT_COVARIATES, _occasion_design, cases_and_controls, ckd_epi_2021,
+    lab_criterion_evidence, measurement_targets, person_occasions, prepare_sample_table,
 )
+from all_of_us.small_counts import reportable_count, reportable_partition, suppressed_levels
+from all_of_us.trait_definitions import (
+    DISEASE_DEFINITIONS, MEASUREMENT_DEFINITIONS, MEASUREMENT_EXCLUSION_REASONS, MIN_DISEASE_OCCURRENCES, DiseaseDefinition, LabCriterion,
+    MeasurementDefinition, criterion_measurement, disease_named, trait_named,
+)
+from all_of_us.trait_queries import criterion_parameters, disease_parameters, disease_sql, measurement_sql, phenotype_fingerprint, workspace_client
 from tests.oracles import fit_at_exponent
 from tests.phenotype_bounds import rounding_gamma, sampling_bound, within_rounding
 
@@ -731,7 +733,7 @@ def test_phenotype_fingerprint_changes_with_the_definition_and_the_cdr(monkeypat
     kidney = phenotype_fingerprint(disease_named("chronic_kidney_disease"))
     egfr = trait_named("egfr")
     changed = [dataclasses.replace(egfr, loinc_codes=egfr.loinc_codes[:1]) if trait is egfr else trait for trait in MEASUREMENT_DEFINITIONS]
-    monkeypatch.setattr("all_of_us.phenotypes.MEASUREMENT_DEFINITIONS", tuple(changed))
+    monkeypatch.setattr("all_of_us.trait_definitions.MEASUREMENT_DEFINITIONS", tuple(changed))
     assert kidney != phenotype_fingerprint(disease_named("chronic_kidney_disease"))
     monkeypatch.setenv("WORKSPACE_CDR", "fc-aou-cdr-prod-ct.C2025Q4R5")
     assert fingerprint != phenotype_fingerprint(height)
