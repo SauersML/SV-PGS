@@ -1,5 +1,9 @@
 # A million records of 100,000 people: does a whole fit end, how fast, and how well does it predict?
 
+<!-- version -->
+*Made with ddc6839d (2026-12-17), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Not yet. Three fits are recorded here, and all were ended from outside while they searched for the prior. Two were stuck in a solve of the effects' means, after 106
 minutes on 16 processors and 70 on 64. The newest, after 157 minutes on 32, was not stuck, but 69 % of its time went into the evidence's curvature. The sweeps are fast enough: one over
 all genotypes takes 4 to 7 seconds for one model and 27 to 50 for 64 models together. The bars for the predictions are an r2 with the genetic value of .146 for a measured trait

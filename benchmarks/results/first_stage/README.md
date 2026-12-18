@@ -1,5 +1,9 @@
 # Does a fit with a weak signal need a first stage with one variance for all effects?
 
+<!-- version -->
+*Made with 706add37 (2026-12-16), the newest of 12 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** It repairs one fault, and with a second start, as main had it on 16 December 2026, it costs nothing. In nine traits chosen for their hard fits, five end at a score of almost no size
 without the stage; with the stage and a second start those come within .0004 of ridge's r2 or above it, and the other four lose nothing. In 24 fresh traits with a signal the two
 together change r2 by +.0002 (standard error .0002), 21 fits converge instead of 19, and 1 instead of 2 ends at nothing where ridge finds a signal. The stage alone does harm: in 15 traits

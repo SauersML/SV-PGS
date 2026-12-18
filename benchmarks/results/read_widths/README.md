@@ -1,5 +1,9 @@
 # How much do many traits save by sharing a product with all genotypes?
 
+<!-- version -->
+*Made with 5961fcb5 (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *The question, the rule and the expectation were written before the first number was in.*
 
 **Question.** A fit reads all genotypes for every product `X v` and `X'u`. Traits fitted side by side can ask for their products at the same time, so

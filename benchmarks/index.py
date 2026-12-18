@@ -1,4 +1,5 @@
-"""Where every number on a page comes from, and whether it can be made again: writes ``benchmarks/INDEX.md``.
+"""Where every number on a page comes from, and whether it can be made again: writes ``benchmarks/INDEX.md``, and at the top of each result's page and
+of the pages in ``ACCURACY`` which version of the package it is about.
 
     python -m benchmarks.index
 
@@ -22,6 +23,9 @@ PAGES = ("README.md", "docs/what_drives_accuracy.md", "docs/when_svs_help.md", "
          "benchmarks/README.md", "benchmarks/CONTEST.md", "benchmarks/prior_study/README.md")
 """The pages that quote numbers. A result's own page is part of its folder and has its row in the first table."""
 
+ACCURACY = ("docs/what_drives_accuracy.md", "docs/when_svs_help.md")
+"""Those that say how good the package's scores are."""
+
 
 class Fault(NamedTuple):
     first: str
@@ -41,10 +45,12 @@ FAULTS = (
 )
 SAMPLED = "d0c49a9b"
 """From this commit on, 17 December 2026, a measured trait's effects are sampled. A fit from before it says nothing about how the package does now."""
+VERSION = re.compile(r"<!-- version -->\n.*?<!-- /version -->\n\n", re.DOTALL)
 COMMIT = re.compile(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b")
 MODULE = re.compile(r"python3? (?:-\S+ )*-m (benchmarks[\w.]*)|\b(benchmarks/[\w/]+\.(?:py|sh|R))\b|\buv run (?:--\S+ \S+ )*python (benchmarks/[\w/]+\.py)")
 TIME = re.compile(r"\b(?:\d[\d,.]*(?: to | or |-))?\d[\d,.]* (?:seconds|minutes|hours|days|core hours)\b|\b(?:an|one|two|three|four|five|half an) (?:hours?|minutes?|days?)\b")
-SEVERAL_LINES = re.compile(r"```.*?```|^(?: {4}\S.*\n)+", re.DOTALL | re.MULTILINE)
+SEVERAL_LINES = re.compile(r"```.*?```|(?:(?<=\n\n)|(?<=^))(?: {4}[^\n]*\n)+", re.DOTALL)
+"""Code: between two fences, or indented after an empty line."""
 MEASURED = re.compile(r"r2|r\^2|AUC|±|standard error|interval|seconds|minutes|hours|\bGB\b|faster|slower|percent|%|times (?:as|the|more|less)|better by|worse by")
 LINK = re.compile(r"\]\((?:[^)]*/)?results/(\w+)")
 DATA = (
@@ -65,7 +71,8 @@ class History:
     def __init__(self) -> None:
         self.children: dict[str, list[str]] = defaultdict(list)
         self.day: dict[str, str] = {}
-        for line in git("log", "--all", "--format=%H %cs %P").splitlines():
+        """Every commit's day, the newest commit first."""
+        for line in git("log", "--all", "--date-order", "--format=%H %cs %P").splitlines():
             commit, day, *parents = line.split()
             self.day[commit] = day
             for parent in parents:
@@ -93,12 +100,14 @@ class History:
 
 class Result(NamedTuple):
     name: str
-    title: str
     scripts: list[str]
-    commits: str
+    commits: list[str]
+    """Those of the fits, or those that the page names if its tables have none; the newest that git has comes first."""
     newest: str
     sampled: bool
     """Whether any of its fits is from when measured traits were sampled, as the package does now."""
+    package: bool
+    """Whether it has an answer about the package's fits."""
     seeds: str
     data: str
     time: str
@@ -152,21 +161,22 @@ def scripts_of(name: str, page: str, history: History) -> tuple[list[str], list[
 
 
 def read_result(folder: Path, history: History) -> Result:
-    page = (folder / "README.md").read_text(encoding="utf-8")
+    page = VERSION.sub("", (folder / "README.md").read_text(encoding="utf-8"))
     rows = list(rows_of(folder))
-    title = page.splitlines()[0].removeprefix("# ").strip()
     scripts, problems = scripts_of(folder.name, page, history)
-    commits = list(dict.fromkeys(word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if COMMIT.fullmatch(word)))
-    commits = commits or list(dict.fromkeys(word[:8] for word in COMMIT.findall(page)))
-    known = {commit: history.full(commit) for commit in commits}
+    fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if COMMIT.fullmatch(word)}
+    known = {commit: history.full(commit) for commit in fitted or {word[:8] for word in COMMIT.findall(page)}}
+    age = {commit: number for number, commit in enumerate(history.day)}
+    commits = sorted(known, key=lambda commit: age.get(known[commit] or "", len(age)))
     if not commits:
         problems.append("names no commit")
-    if lost := [commit for commit, whole in known.items() if not whole]:
+    if lost := [commit for commit in commits if not known[commit]]:
         problems.append(f"git doesn't have {', '.join(lost)}")
     for fault, affected in history.faults:
-        if re.search(fault.told_by, page) and (hit := [commit for commit, whole in known.items() if whole in affected]):
+        if re.search(fault.told_by, page) and (hit := [commit for commit in commits if known[commit] in affected]):
             problems.append(f"{', '.join(hit)}: {fault.what}")
-    if "**Answer" not in page:
+    answered = bool(re.search(r"\*\*Answer[.:]\*\*(?!\s+Not known yet)", page))
+    if not answered:
         problems.append("no answer yet")
     text = page.lower()
     data = next((kind for word, kind in DATA if word.lower() in text), "")
@@ -177,10 +187,35 @@ def read_result(folder: Path, history: History) -> Result:
     time = f"{sum(seconds) / 3600:.3g} h in {len(seconds)} fits" if seconds else f"the page says {said[0]}" if said else ""
     if not time:
         problems.append("doesn't say how long it takes")
-    seeds = spread(row.get("seed") or "" for row in rows)
-    newest = max((history.day[whole] for whole in known.values() if whole), default="")
-    return Result(folder.name, title, scripts, ", ".join(commits[:3]) + (f" and {len(commits) - 3} more" if len(commits) > 3 else ""), newest,
-                  any(whole in history.sampled for whole in known.values()), seeds, data, time, problems)
+    if not answered and not fitted:  # what a plan lacks isn't missing yet, and the versions it names have no numbers in it
+        problems = ["a plan, no numbers yet"]
+    return Result(folder.name, scripts, commits, history.day[known[commits[0]]] if commits and known[commits[0]] else "",
+                  any(whole in history.sampled for whole in known.values()), bool(fitted) or answered and bool(re.search("SV-PGS|the package", page)),
+                  spread(row.get("seed") or "" for row in rows), data, time, problems)
+
+
+def version_of(result: Result) -> str:
+    """What the top of a result's page says about the version it is about; nothing where it isn't about the package."""
+    if not result.package:
+        return ""
+    if not result.newest:
+        return "*This page doesn't say with which version of the package its numbers were made.*"
+    made = f"*Made with {result.commits[0]} ({result.newest})" + (f", the newest of {len(result.commits)} versions here." if len(result.commits) > 1 else ".")
+    return made + ("*" if result.sampled else f" Since {SAMPLED} (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*")
+
+
+def version_of_page(sources: Iterable[str], results: Iterable[Result]) -> str:
+    named = set(sources)
+    about = [result for result in results if result.name in named and result.package]
+    old = sum(not result.sampled for result in about)
+    which = f"{old} of the {len(about)}" if old < len(about) else "All"
+    return (f"*{which} results behind this page were made before {SAMPLED} (2026-12-17). Since then measured traits are fitted in another way, "
+            "so the page says how the package did, and not how it does now.*") if old else ""
+
+
+def with_version(page: str, line: str) -> str:
+    title, rest = VERSION.sub("", page).split("\n\n", 1)
+    return f"{title}\n\n" + (f"<!-- version -->\n{line}\n<!-- /version -->\n\n" if line else "") + rest
 
 
 class Quote(NamedTuple):
@@ -201,11 +236,11 @@ def blocks(section: str) -> Iterator[str]:
 
 def quotes_of(page: str, text: str) -> Iterator[Quote]:
     text = re.sub(r"<!-- results -->.*?<!-- /results -->", "", text, flags=re.DOTALL)
-    text = SEVERAL_LINES.sub("", text)
+    text = SEVERAL_LINES.sub("", VERSION.sub("", text))
     whole = re.search(r"Every fit behind this page is in .*?" + LINK.pattern, text)
     for section in re.split(r"\n(?=#{1,4} )", text):
         head = section.splitlines()[0].lstrip("# ") if section.startswith("#") else ""
-        near = LINK.findall(section) or ([whole[1]] if whole else [])
+        near = LINK.findall(section) + ([whole[1]] if whole else [])
         numbered = [block for block in blocks(section) if re.search(r"\d", block) and MEASURED.search(block)]
         without = [] if near else [" ".join(re.sub(r"[|*`<>#]", " ", block).split()[:9]) for block in numbered]
         if numbered:
@@ -220,6 +255,7 @@ def table(columns: Sequence[str], rows: Iterable[Sequence[str]]) -> str:
 def index(results: Sequence[Result], quotes: Sequence[Quote]) -> str:
     problems = {result.name: result.problems for result in results}
     clean = sum(not result.problems for result in results)
+    package = [result for result in results if result.package]
     lost = sum(len(quote.without) for quote in quotes)
     numbers = sum(quote.numbers for quote in quotes)
 
@@ -233,18 +269,19 @@ Made by `python -m benchmarks.index` from the pages, the results' folders and gi
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
 - **{clean} of {len(results)} results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
-- **{sum(one.sampled for one in results)} of {len(results)}** name a commit from {SAMPLED} on, since when a measured trait's effects are sampled. What the others say of measured traits is about
-  a fit that the package no longer has.
+- **{sum("a plan" in problem for one in results for problem in one.problems)} are plans** without a number yet.
+- **{sum(not one.sampled for one in package)} of the {len(package)} about the package's fits** name no commit since {SAMPLED} (2026-12-17). Measured traits are fitted in another way since then, so these results say
+  how the package did on them, and not how it does now.
 - **{lost} of {numbers} paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
 
 ## Results
 
-`Script` is on main, or at the commit behind it. `Commits` are those of the fits, or those that the page names if its tables have none, and `Newest` is the day of the latest. `Time` is the sum over
+`Script` is on main, or at the commit behind it. `Commits` are those of the fits, or those that the page names if its tables have none, the newest first. `Time` is the sum over
 the fits that stored theirs, each on the cores it had.
 
 {table(("Result", "Script", "Commits", "Newest", "Seeds", "Data", "Time", "Problems"),
-       ([f"[{one.name}](results/{one.name})", ", ".join(one.scripts), one.commits, one.newest, one.seeds, one.data, one.time, "; ".join(one.problems)] for one in results))}
+       ([f"[{one.name}](results/{one.name})", ", ".join(one.scripts), ", ".join(one.commits[:3]) + (f" and {len(one.commits) - 3} more" if len(one.commits) > 3 else ""), one.newest, one.seeds, one.data, one.time, "; ".join(one.problems)] for one in results))}
 ## Numbers on other pages
 
 One row for each section with measured numbers: the results it links to, and how many problems each has above.
@@ -256,6 +293,10 @@ def main() -> None:
     history = History()
     results = [read_result(path.parent, history) for path in sorted(RESULTS.glob("*/README.md"))]
     quotes = [quote for page in PAGES for quote in quotes_of(page, (REPOSITORY / page).read_text(encoding="utf-8"))]
+    lines = {RESULTS / result.name / "README.md": version_of(result) for result in results}
+    lines |= {REPOSITORY / page: version_of_page((name for quote in quotes if quote.page == page for name in quote.sources), results) for page in ACCURACY}
+    for path, line in lines.items():
+        path.write_text(with_version(path.read_text(encoding="utf-8"), line), encoding="utf-8")
     (REPOSITORY / "benchmarks" / "INDEX.md").write_text(index(results, quotes), encoding="utf-8")
 
 

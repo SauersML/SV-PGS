@@ -1,5 +1,9 @@
 # How many of the prior's directions have a response of their own?
 
+<!-- version -->
+*Made with fd89a071 (2026-12-17), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** About a fifth: of 810 directions, 152 (a weak quantitative trait) and 154 (a yes/no trait with 10% cases) give the whole curvature matrix as exactly as
 all 810 do. That takes .39 and .38 of the time, not the third or less it was meant to take, so the fit doesn't do it. These are two fits of one simulated cohort.
 

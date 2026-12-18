@@ -1,5 +1,9 @@
 # What do structural variants add to a score?
 
+<!-- version -->
+*Made with 13864218 (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Question.** Does a polygenic score get better when it sees structural variants (SVs) of 50 bp or more beside SNVs, indels and short
 repeats? When does an SV help, and does it help more in ancestries the score wasn't trained on?
 

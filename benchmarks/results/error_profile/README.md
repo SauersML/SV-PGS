@@ -1,5 +1,9 @@
 # Where does the fit lose accuracy: in the prior it learns, or in its approximation?
 
+<!-- version -->
+*Made with a4c4258a (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *Answered for one kind of trait, `sv_10_often` at heritability .05. The other kinds are still to come; what is expected of them was written before any fit.*
 
 **Answer.** So far for traits where a tenth of the structural variants have large effects: in the prior. Of .078 (standard error .007) in r2 below the

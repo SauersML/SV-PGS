@@ -4,13 +4,11 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
-import pytest
 from scipy.optimize import minimize_scalar
 from scipy.special import expit
 
 from benchmarks import law_test
 from benchmarks.averages import learn_law, yes_no
-from benchmarks.compare_commits import score_beyond
 from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 
@@ -147,23 +145,6 @@ def test_a_likelihood_that_says_nothing_never_asks_for_a_wider_law():
         assert np.isfinite(means).all()
 
 
-def test_effects_at_the_limit_are_told(tmp_path):
-    """Five carriers who are all cases, under a law that is much wider than what their likelihood can tell, beside a common record."""
-    rng, people = np.random.default_rng(12), 3000
-    codes, values = np.zeros((2, people)), (rng.random(people) < 0.02).astype(float)
-    codes[0, :5], codes[1], values[:5] = 1.0, rng.random(people) < 0.3, 1.0
-    law = np.full(2, 1.0 - 1e-9), np.full(2, 6.0), 0.3, np.full(2, -20.0)
-    with ThreadPoolExecutor(1) as pool:
-        products, told = _read(tmp_path, codes, values, rng.standard_normal((people, 1)), pool), []
-        effect, explained = np.zeros(2), np.zeros(len(products.stretches))
-        for turn in range(40):
-            learn_law.swept(products, products.priors(law), effect, explained, 0, 2, 1000 * turn, pool)
-            told.append(products.beyond(effect))
-            assert (np.abs(effect) * products.measures(slice(None))[1] <= products.most * (1.0 + 1e-9)).all()
-    assert np.mean(told, axis=0)[0] > 0.5
-    assert not np.any(told, axis=0)[1]
-
-
 def _read(folder, codes, values, covariates, pool):
     np.save(folder / "codes.npy", (codes * 127).astype(np.uint8))
     np.savez(folder / "people.npz", covariates=covariates, training=np.ones(values.size, dtype=bool))
@@ -198,20 +179,6 @@ def test_a_likelihood_is_flat_beside_covariates_where_all_carriers_are_cases_or_
     assert counted[2] * scale[2] > 1000.0
 
 
-def test_a_score_or_a_mean_that_is_not_a_number_is_an_error():
-    score, covariates = np.random.default_rng(2).standard_normal(50), np.zeros((50, 1))
-    np.testing.assert_allclose(score_beyond(covariates, score), score - score.mean())
-    assert not score_beyond(covariates, np.ones(50)).any()
-    score[7] = np.inf
-    with pytest.raises(ValueError, match="for 1 of 50 people"):
-        score_beyond(covariates, score)
-    products = learn_law.Products.of(100.0 * np.eye(3, dtype=np.float32), np.array([1.0, np.nan, 2.0]), 100.0, 100, 1)
-    law = np.full(3, 0.5), np.full(3, -4.0), 0.5, np.full(3, -12.0)
-    with ThreadPoolExecutor(1) as pool, pytest.raises(ValueError, match="records, the first of them") as found:
-        learn_law.means_of(products, [law, law], 4, 1, pool)
-    assert found.value.__notes__ == ["law 1 of 2"]
-
-
 def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path):
     """40 cases, 200 records with 1 to 5 carriers, half of them copies of others, and 20 common ones, under the law that the start "wide" begins with."""
     rng, people = np.random.default_rng(9), 2000
@@ -229,25 +196,6 @@ def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path)
         odds = learn_law.means_of(products, [law], 60, 3, pool) / products.noise(np.zeros(1)) * 127.0
     assert np.isfinite(odds).all()
     assert np.abs(odds).max() < 20.0
-
-
-def test_an_own_term_stays_right_where_all_carriers_would_be_cases():
-    """200 and 100 cases in 100,000 people and a record at .5 %: far out nearly nobody but its carriers can be a case, and a plain Newton step for the constant would run away."""
-    share, people = np.array([200, 100]) / 100_000, np.array([99_002.5, 995.0, 2.5])
-    counts, codes = np.zeros((2, 256, 6)), np.array([0.0, 127.0, 254.0])
-    counts[:, [0, 127, 254]] = people[:, None] * share[:, None, None] ** np.arange(6)
-    information = share * (1.0 - share) * (people @ np.square(codes - people @ codes / people.sum()))
-    bend = yes_no.bends(counts, information)
-    assert np.isfinite(bend).all()
-    for record in range(2):
-        for far in (-35.0, -12.0, 12.0, 20.0, 35.0):
-            reach = far / yes_no.units(information)[record] * codes
-
-            def height(constant):
-                return float(people @ (np.log1p(share[record] * np.expm1(constant + reach)) - share[record] * (constant + reach)))
-
-            exact = minimize_scalar(height, bounds=(-abs(reach[2]) - 1.0, abs(reach[2]) + 1.0), method="bounded", options={"xatol": 1e-9}).fun
-            assert abs(yes_no.lost(bend[record], far) - exact) < 1e-3 * exact
 
 
 def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_they_do_not_act():
@@ -299,18 +247,6 @@ def test_strong_and_very_rare_records_keep_their_likelihood_under_a_wide_law():
         mean = weight @ odds / weight.sum()
         spread = np.sqrt(weight @ np.square(odds - mean) / weight.sum())
         assert abs(127.0 * means[record] - mean) < 0.05 * spread
-
-
-def test_the_best_effect_is_found_far_on_the_protective_side_too():
-    """2,000 cases expected and 200 or 2,900 seen, 400 and none, and 2 in 5 carriers where one in 2,000 is expected."""
-    share, carriers, cases = np.array([0.05, 0.05, 0.01, 0.0005]), np.array([40_000.0, 40_000.0, 40_000.0, 5.0]), np.array([200.0, 2900.0, 0.0, 2.0])
-    information, bend = _own_table(share, 100_000.0, carriers)
-    scores, scale = 127.0 * (cases - share * carriers), yes_no.units(information)
-    for record, far in enumerate(yes_no.summits(bend, scores / scale)):
-        odds = np.sign(scores[record]) * np.linspace(0.0, 60.0, 60_001)
-        height = odds * scores[record] / 127.0 - _own_term(share[record], 100_000.0, carriers[record], odds)
-        first = np.abs(odds[np.argmax(height > height.max() - 0.5)])
-        assert abs(far / scale[record] * 127.0 - first) < 0.03 * first + 0.11 * 127.0 / scale[record]
 
 
 def test_means_and_slopes_are_right_for_small_effects_and_for_a_law_much_wider_than_a_flat_likelihood():

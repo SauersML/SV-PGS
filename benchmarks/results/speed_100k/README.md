@@ -1,5 +1,9 @@
 # How long does a whole fit of 100,000 people take, and where does the time go?
 
+<!-- version -->
+*Made with 5ab2e913 (2026-12-17), the newest of 40 versions here.*
+<!-- /version -->
+
 **Answer.** One quantitative trait of 100,000 people with 100,000 records was fitted in 71 seconds on 16 cores of a busy machine. That fit converged and needed 3.2 GB of memory. It is the first timed here that
 learns the law of the effects from samples (5ab2e913). Reading the data took 11 of the seconds, learning the law 23 and sampling the posterior 30. The scores are better too: r2 with the genetic part is .512, where
 the last version that searched for its prior had .458 after 921 seconds (c5a4da47) and the fastest one .427 after 298 to 375 (17da1483), neither of them converged. This is one draw of one measured trait, and not

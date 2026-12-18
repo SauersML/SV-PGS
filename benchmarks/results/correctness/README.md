@@ -1,5 +1,9 @@
 # Is SV-PGS right about how sure it is?
 
+<!-- version -->
+*Made with 39fd5627 (2026-12-16), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Question.** If effects are drawn from the model's own prior, an exact posterior's 90% interval holds the truth in 90% of the draws, however little the
 data say. Do SV-PGS's intervals? And where they don't, is it the prior variance it learned, or the shape of its posterior?
 

@@ -1,5 +1,9 @@
 # When does a structural variant pay, beyond the people times the variance it explains?
 
+<!-- version -->
+*Made with a6be28f8 (2026-12-16), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** All of this is from simulated people. What SVs add falls with the errors in their calls: calls that agree with the truth with an r2 of 0.95 keep 0.87 of the gain, with 0.8 about half and
 with 0.5 a fifth. A neighbour that is nearly the same record as the SV in the training people costs nothing at home. In an ancestry where it says nothing about the SV it costs accuracy from an r2 of about 0.9 on, and at an r2
 of 1 everything that the SVs add there. A thousand admixed Africans among 10,000 training people make the whole score much better in admixed Africans, but hardly change what SVs add per share of the variance. If all that is

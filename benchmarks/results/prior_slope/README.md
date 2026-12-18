@@ -1,5 +1,9 @@
 # Can a fit learn how effect sizes change with allele frequency before anything else?
 
+<!-- version -->
+*Made with 89febc33 (2026-12-16), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *Not settled outside strong LD. An earlier version of this page said that there is nothing to gain there; that claimed more than these fits show (see "What the 82 traits can't decide").*
 
 **Answer.** In strong LD it can: r2 rises by .008 (95% interval .003 to .014) where effects depend on allele frequency as they do on average in 25 real traits (a slope of -.38), by .027

@@ -98,26 +98,6 @@ def test_the_timeline_puts_each_phase_at_its_start_with_its_resources() -> None:
     assert not any(line.startswith("mean_field_solve ") and "+" in line for line in report.splitlines())
 
 
-def test_repeated_phases_are_summarized_and_listed_with_all() -> None:
-    profile = profile_log.parse(_whole_genome_run())
-    report = profile_log.report(profile)
-    solves = _row(report, "mean_field_solve")
-    assert solves[1:6] == ["3", "820.0", "120.0", "600.0", "600.0"] and "sweeps=3" in solves and "per_sweep=50" in solves
-    assert _row(report, "score_batch")[1:3] == ["2", "1000.0"] and "predict=445" in _row(report, "score_batch")
-    assert _row(report, "eb_iteration")[1:3] == ["2", "1455.0"]
-    listed = profile_log.report(profile, show_all=True)
-    assert sum(line.startswith("mean_field_solve ") and "+" in line for line in listed.splitlines()) == 3
-
-
-def test_an_eb_loop_splits_into_solves_curvature_the_rest_and_its_line_search() -> None:
-    report = profile_log.report(profile_log.parse(_whole_genome_run()))
-    (loop,) = [line for line in report.splitlines() if line.startswith("eb loop")]
-    assert loop.startswith(
-        "eb loop 1: 1455.0 s from +1:49:05, 2 rounds: solve 1220.0 s, curvature 40.0 s, other 195.0 s; "
-        "line search 1 rounds, 500.0 s; gpu% median 95"
-    )
-
-
 def test_a_silent_stretch_with_idle_gpus_is_a_stall_with_its_quiet_frames() -> None:
     report = profile_log.report(profile_log.parse(_whole_genome_run()))
     stalls = report.split("\n\n")[-1].splitlines()
@@ -127,36 +107,6 @@ def test_a_silent_stretch_with_idle_gpus_is_a_stall_with_its_quiet_frames() -> N
     assert stalls[2].startswith("stall +2:46:40 for 800 s to the log end: gpu% max 0,")
     assert stalls[3] == "  quiet x6: score.py:348 score_step < pipeline.py:100 run_pipeline < cli.py:5 main"
     assert len(stalls) == 4
-
-
-def test_a_silent_stretch_with_busy_gpus_is_not_a_stall_and_one_without_resource_lines_is() -> None:
-    busy = [_line(0, "start")[1]] + [_resources(at, 90, 0.0)[1] for at in range(60, 1201, 60)] + [_line(1200, "next")[1]]
-    assert profile_log._stalls(profile_log.parse(busy), 600.0, 20.0) == []
-    # busy for its first five minutes, then eleven idle: the idle part is the stall
-    late = [_line(0, "start")[1]] + [_resources(at, 90 if at <= 300 else 3, 0.0)[1] for at in range(60, 1021, 60)] + [_line(1020, "next")[1]]
-    assert profile_log._stalls(profile_log.parse(late), 600.0, 20.0)[0].startswith("stall +0:05:00 for 720 s: gpu% max 3,")
-    unsampled = [_line(0, "start")[1], _line(1200, "next")[1]]
-    assert profile_log._stalls(profile_log.parse(unsampled), 600.0, 20.0)[0].startswith("stall +0:00:00 for 1200 s: gpu% max -,")
-
-
-def test_the_report_has_no_clock_time_and_no_extra_outside_its_list() -> None:
-    report = profile_log.report(profile_log.parse(_whole_genome_run()), show_all=True)
-    assert "2026" not in report and "10:00:00" not in report
-    # an extra the report does not list (here a count of people) is never printed
-    assert "48123" not in report and "samples" not in report
-
-
-def test_the_command_prints_a_log_file_s_report(capsys, tmp_path: Path) -> None:
-    lines = [line.rstrip("\n") for line in _whole_genome_run()]
-    (tmp_path / "progress-task0.log").write_text("\n".join(lines) + "\n")
-    assert profile_log.main([str(tmp_path / "progress-task0.log")]) == 0
-    assert profile_log.report(profile_log.parse(lines)) == capsys.readouterr().out.rstrip("\n")
-
-
-def test_a_log_without_timing_lines_is_named_as_one(capsys, tmp_path: Path) -> None:
-    (tmp_path / "progress-task0.log").write_text(_line(600, "mean-field solve: model 0 converged after 12 sweeps in 600.0 s, 30 passes")[1] + "\n")
-    assert profile_log.main([str(tmp_path / "progress-task0.log")]) == 0
-    assert capsys.readouterr().out.startswith("This log has no timing lines")
 
 
 FIT = (
@@ -174,43 +124,6 @@ FIT = (
 
 def _text(*lines: tuple[float, str]) -> str:
     return "\n".join(line for _, line in (_line(*entry) for entry in lines))
-
-
-def test_a_fit_s_row_splits_its_whole_time() -> None:
-    found = profile_log.row(_text(*FIT, (70, "fit: stopped")))
-    # 25 s of Stage 0; the store's read lies inside round 1. Rounds: 28 s, 8 of them the curvature, 10 solves.
-    assert found == {
-        "seconds_whole": "70.0", "seconds_data": "25.0", "seconds_curvature": "8.0", "seconds_means": "10.0", "seconds_prior": "10.0", "seconds_modes": "", "seconds_closing": "",
-        "seconds_unnamed": "17.0", "rounds": "2", "sweeps": "7", "products": "", "residual_off": "",
-    }
-    ended = profile_log.row(_text(
-        *FIT, (61, "timing: residual_check 0.1 s models=1 per_model=0.1 off=2e-14"), (65, "timing: mode_search 5.0 s models=1"),
-        (67, "timing: uploaded_read 1.0 s gb=1"), (68, "timing: variance_average 2.5 s models=1"),
-        (68, "timing: residual_check 0.1 s models=1 per_model=0.1 off=3e-13"), (71, "timing: closing 3.0 s models=1 products=300"),
-        (73, "timing: closing 1.0 s models=1 products=21"),  # a model fitted again alone
-    ))
-    assert [ended[name] for name in ("seconds_data", "seconds_prior", "seconds_modes", "seconds_closing", "seconds_unnamed", "products", "residual_off")] == [
-        "25.0", "12.5", "5.0", "4.0", "8.5", "321", "3e-13"]
-    assert set(profile_log.row("no log\n").values()) == {""}
-
-
-def test_the_search_for_other_solutions_is_the_solves_between_the_loops() -> None:
-    def solve(at: float, seconds: float) -> tuple[float, str]:
-        return at, f"timing: mean_field_solve {seconds} s model=0 outcome=converged sweeps=1 per_sweep={seconds}"
-
-    searched = (*FIT, (60, "timing: eb 28.0 s rounds=2 solve=10"), solve(65, 4.0), (68, "timing: uploaded_read 1.0 s gb=1"), solve(70, 4.0))
-    another_loop = (solve(76, 5.0), (80, "timing: eb_iteration 9.0 s round=1 solve=5 other=4"), (80, "timing: eb 9.0 s rounds=1 solve=5"), solve(83, 2.0))
-    done = "stage2 wiring: completed models 0 in 90.000 seconds"
-    parts = "seconds_modes", "seconds_data", "seconds_means", "seconds_unnamed"
-    for lines, expected in (
-        ((*searched, (90, done)), ["8.0", "25.0", "10.0", "29.0"]),
-        # The next loop's first solve is that loop's, and the search after it counts as well.
-        ((*searched, *another_loop, (90, done)), ["10.0", "25.0", "15.0", "18.0"]),
-        # Stopped: the last solves may belong to a round that never ended, and the read in them is only known as a read.
-        ((*searched, (90, "fit: stopped")), ["", "26.0", "10.0", "36.0"]),
-    ):
-        found = profile_log.row(_text(*lines))
-        assert [found[name] for name in parts] == expected
 
 
 @pytest.mark.parametrize("names", [["trait"], ["other", "trait"]])

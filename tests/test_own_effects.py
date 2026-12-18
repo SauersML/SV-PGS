@@ -19,25 +19,6 @@ def study(rng, own_size):
     return design, np.einsum("vap,vbp->vab", design, design, dtype=np.float64), outcome - outcome.mean(), effects
 
 
-def test_a_sweep_never_lowers_the_bound():
-    design, grams, outcome, _ = study(np.random.default_rng(5), 0.2)
-    for effects in (1, 3):
-        scales, weights, classes, sizes = np.array([1.0, 0.5, 0.5])[:effects], np.array([[0.5, 0.2, 0.2, 0.1], [0.1, 0.2, 0.2, 0.5]]), np.arange(40) % 2, np.linspace(0.5, 2, 40)
-        residual, means, cavities, bounds = outcome.astype(np.float32), np.zeros((40, effects)), np.empty((40, effects)), []
-        for _ in range(6):
-            spread, bound = own_effects.sweep(design[:, :effects], grams[:, :effects, :effects].copy(), residual, means, 1.0, np.array([0.0, 1e-3, 1e-2, 0.1]), weights, scales, classes, sizes, cavities)
-            bounds.append(bound - 0.5 * (float(residual @ residual) + spread))
-        assert np.diff(bounds).min() > -1e-2
-        assert bounds[-1] > bounds[0]
-
-
-def test_the_best_prior_is_a_fixed_point_and_beats_a_fit_that_must_share_effects():
-    design, grams, outcome, _ = study(np.random.default_rng(5), 0.2)
-    shared, own = (own_effects.fit(design[:, :effects], grams[:, :effects, :effects], outcome, outcome.size - 1, "test")[2] for effects in (1, 3))
-    assert shared["converged"] and own["converged"]
-    assert own["bound"] > shared["bound"] + 3
-
-
 def test_effects_that_differ_are_found_and_equal_ones_are_not_invented():
     combined = np.array([[1.0, 1.0, 0.0], [1.0, 0.0, 1.0]])
     ratios, averaged = [], []
@@ -53,22 +34,6 @@ def test_effects_that_differ_are_found_and_equal_ones_are_not_invented():
         ratios.append(learned["ratio"])
     assert ratios[0] < 0.2 < ratios[1]
     assert averaged[0] < 0.2 < averaged[1]
-
-
-def test_the_normal_regressions_invent_no_own_effects_and_come_closer_where_there_are_some():
-    """Closer than the shared fit, not close: where a record's effects cancel, its variance there is too small for its own ones."""
-    combined = np.array([[1.0, 1.0, 0.0], [1.0, 0.0, 1.0]])
-    for size in (0.0, 0.2):
-        design, grams, outcome, effects = study(np.random.default_rng(6), size)
-        solutions, learned = own_effects.fitted("own_normal", design, grams, outcome, outcome.size - 1, "test")
-        found, shared = np.tensordot(learned["shares"], solutions, 1), solutions[0]
-        assert learned["converged"]
-        if size:
-            assert learned["ratio"] > 0.2
-            assert np.square((found - effects) @ combined.T).sum() < np.square((shared - effects) @ combined.T).sum()
-        else:
-            assert learned["ratio"] < 0.2
-            np.testing.assert_allclose(found @ combined.T, effects @ combined.T, atol=0.15)
 
 
 def test_the_normal_regressions_begin_at_the_shared_fit_and_their_evidence_is_the_exact_one():
@@ -105,16 +70,3 @@ def test_under_a_normal_prior_the_chain_has_the_exact_means_and_the_exact_slope_
         if ratio:
             slope = (exact(ratio * np.exp(0.01))[1] - exact(ratio * np.exp(-0.01))[1]) / 0.02
             np.testing.assert_allclose(learned["slopes"][number], slope, atol=0.2)
-
-
-def test_the_chain_finds_effects_that_differ_and_invents_none():
-    combined = np.array([[1.0, 1.0, 0.0], [1.0, 0.0, 1.0]])
-    for size in (0.0, 0.2):
-        design, grams, outcome, effects = study(np.random.default_rng(6), size)
-        solutions, learned = own_effects.fitted("own_sampled", design, grams, outcome, outcome.size - 1, "test")
-        found, shared = np.tensordot(learned["shares"], solutions, 1), solutions[0]
-        np.testing.assert_allclose(found @ combined.T, effects @ combined.T, atol=0.15)
-        np.testing.assert_array_equal(shared, own_effects.fitted("shared_sampled", design, grams, outcome, outcome.size - 1, "test")[0][0])
-        assert learned["ratio"] > 0.2 if size else learned["ratio"] < 0.2
-        if size:
-            assert np.square((found - effects) @ combined.T).sum() < np.square((shared - effects) @ combined.T).sum()

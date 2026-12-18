@@ -1,5 +1,9 @@
 # Where does a weak signal get lost?
 
+<!-- version -->
+*Made with bf1e0094 (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** In learning the rich prior, not in the approximate posterior. In nine weak traits SV-PGS with the true prior given is
 as accurate as the exact posterior (mean r2 0.082 and 0.085, difference 0.002, standard error 0.004), but with the full prior
 learned it ends at "no effect" in five of the nine from each of two starts, where one learned Gaussian finds the signal in all nine.

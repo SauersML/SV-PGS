@@ -31,9 +31,9 @@ from benchmarks.bench_real import aou_compare, aou_rivals
 from sv_pgs import artifact, fit_model
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import DosageStore, HalfSamples, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, encode_dosage_milli
+from sv_pgs.finished import RECORD, Unit, facts, read_record
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.memory_broker import TooLittleMemory
-from sv_pgs.units import RECORD, Unit, facts, read_record
 from tests.directory_remote import DirectoryRemote
 from tests.oracles import without_background
 from tests.workspace import (  # noqa: F401 (fixtures)

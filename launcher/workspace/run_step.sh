@@ -111,7 +111,7 @@ export PYTHONFAULTHANDLER=1
 # Each traced GPU operation waits for its devices, and the first CUDA error logs the last 128 operations with their threads
 # (sv_pgs/gpu_guard.py): the launch fault recurred on db70b15. The arithmetic and the fit's keys are unchanged.
 export SVPGS_GPU_GUARD=sync
-# The driver hashes the files it brings from the mirror as it writes them and keeps the digests here (sv_pgs/content_identity.py): the
+# The driver hashes the files it brings from the mirror as it writes them and keeps the digests here (sv_pgs/finished.py): the
 # fit's digest of its store then reads none of its 547 GB again.
 export SVPGS_RESTORED_DIGESTS="$RUN/restored-digests"
 # The driver's log also holds, once a minute to the driver's end, a line of the VM's use of its GPUs, CPUs, memory, disk and network

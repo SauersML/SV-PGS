@@ -46,4 +46,22 @@ def test_a_number_rests_on_its_own_section_or_on_the_whole_page() -> None:
     assert (lost.section, lost.sources, lost.without) == ("T", [], ["r2 is 0.3."])
     assert (found.section, found.numbers, found.sources, found.without) == ("A", 1, ["gain"], [])
     whole = text + "\n## Again\n\nEvery fit behind this page is in [`all`](../benchmarks/results/all).\n"
-    assert next(index.quotes_of("docs/a.md", whole)).sources == ["all"]
+    assert [quote.sources for quote in index.quotes_of("docs/a.md", whole)] == [["all"], ["gain", "all"]]
+
+
+def test_what_stands_behind_code_still_counts() -> None:
+    text = "# T\n\n    python -m benchmarks.speed 3 minutes\n\nIt takes 4 minutes.\n\n- One entry\n    and its second line, 5 minutes.\n"
+    (found,) = index.quotes_of("docs/a.md", text)
+    assert found.without == ["It takes 4 minutes.", "- One entry and its second line, 5 minutes."]
+
+
+def test_a_page_says_once_which_version_it_is_about() -> None:
+    result = index.Result("gain", [], ["1234567a", "7654321b"], "2026-12-16", False, True, "", "", "", [])
+    line = index.version_of(result)
+    assert "1234567a (2026-12-16), the newest of 2 versions" in line and index.SAMPLED in line
+    assert index.SAMPLED not in index.version_of(result._replace(sampled=True)) and not index.version_of(result._replace(package=False))
+    page = "# T\n\n**Answer.** Yes.\n"
+    marked = index.with_version(page, line)
+    assert line in marked and index.with_version(marked, line) == marked and index.with_version(marked, "") == page
+    results = [result._replace(name="new", sampled=True), result, result._replace(name="unnamed")]
+    assert index.version_of_page(iter(["gain", "new"]), results).startswith("*1 of the 2 results")

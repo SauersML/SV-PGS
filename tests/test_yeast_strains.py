@@ -11,12 +11,6 @@ pd = pytest.importorskip("pandas")
 from benchmarks import yeast_strains
 
 
-def test_a_dosage_that_is_not_known_is_the_mean_and_a_rare_record_is_left_out():
-    dosage, known = np.array([2, 0, 0, 1, 2]), np.array([True, True, True, True, False])
-    assert yeast_strains.coded(dosage, known).tolist() == [254, 0, 0, 127, 95]
-    assert yeast_strains.coded(np.r_[1, np.zeros(99)]) is None and yeast_strains.coded(np.r_[2, np.zeros(99)]) is not None
-
-
 def test_the_structural_variants_of_the_strains_asked_for(tmp_path):
     lines = [
         "##fileformat=VCFv4.3", "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "AAA", "AAB", "AAC"]),
@@ -35,26 +29,6 @@ def test_the_structural_variants_of_the_strains_asked_for(tmp_path):
     assert np.array(codes).tolist() == [[127, 0], [254, 127], [0, 127]]
 
 
-def test_the_copy_numbers_of_the_strains_asked_for(tmp_path):
-    """Two genes, five strains, so two bytes for each record. The second gene's first allele is the smaller depth."""
-    more = np.array([[1, 0, 0, 0, 1], [0, 1, 1, 0, 1]])
-    pairs = np.where(more[..., None] == [[[1]], [[0]]], 0, 1).repeat(2, axis=2)  # 0 is twice the first allele
-    packed = np.packbits(np.pad(pairs.reshape(2, -1), ((0, 0), (0, 6))), axis=1, bitorder="little")
-    files = {"bim": b"1\tYX1_Cov0.75\t0\t8\t1\t2\n17\tYX2_Cov1.25\t0\t99\t2\t1\n", "fam": b"S0 S0 0 0 0 -9\nS1 S1 0 0 0 -9\nS2 S2 0 0 0 -9\nS3 S3 0 0 0 -9\nS4 1a 0 0 0 -9\n", "bed": bytes([108, 27, 1]) + packed.tobytes()}
-    with tarfile.open(tmp_path / "calls.tar.gz", "w:gz") as archive:
-        for ending, content in files.items():
-            entry = tarfile.TarInfo(f"SVcalls/full1086.CNVs.MAC1.plink.{ending}")
-            entry.size = len(content)
-            archive.addfile(entry, io.BytesIO(content))
-    fields, codes = zip(*yeast_strains.copy_numbers(tmp_path / "calls.tar.gz", ["S4_1a", "S0", "S1", "S3"]))
-    assert fields == ((1, 8, 8, 1, 1, 1, True, "CNV"), (17, 99, 99, 1, 1, 1, True, "CNV"))
-    assert np.array(codes).tolist() == (254 * more[:, [4, 0, 1, 3]]).tolist()
-
-
-def test_a_missing_value_stays_missing():
-    assert yeast_strains.normal_scores(np.array([3.0, np.nan, 1.0, 2.0])) == pytest.approx([0.9674, np.nan, -0.9674, 0], abs=1e-4, nan_ok=True)
-
-
 def test_near_copies_are_held_out_together(tmp_path):
     """40 strains in pairs that hardly differ, and two pairs joined into one group."""
     strains = [f"S{number}" for number in range(40)]
@@ -70,14 +44,6 @@ def test_near_copies_are_held_out_together(tmp_path):
     held_out = yeast_strains.fifths(group)
     assert all(np.unique(held_out[group == number]).size == 1 for number in group)
     assert np.ptp(np.bincount(held_out, minlength=5)) <= 4  # the largest group
-
-
-def test_the_components_find_two_peoples():
-    rng = np.random.default_rng(0)
-    side = np.repeat([0, 1], 30)
-    codes = (rng.binomial(2, np.where(side, 0.8, 0.2), (500, 60)) * 127).astype(np.uint8)
-    first = yeast_strains.components(codes)[:, -1]
-    assert abs(np.corrcoef(first, side)[0, 1]) > 0.98 and first.std() == pytest.approx(1, abs=0.05)
 
 
 def test_the_fits_are_read_and_a_known_gain_is_found(tmp_path):

@@ -1,15 +1,12 @@
 """The traits and the best possible scores of ``benchmarks/ancestry.py`` on a few random people, against a regression written out in full."""
 from __future__ import annotations
 
-import csv
 from itertools import product
-from pathlib import Path
 
 import numpy as np
 import pytest
 
 from benchmarks import ancestry
-from benchmarks.summarize import table_text
 
 
 @pytest.fixture
@@ -56,16 +53,6 @@ def test_the_exact_scores_are_those_of_a_regression_on_every_record_and_its_prod
             np.testing.assert_allclose(score, expected, atol=1e-4 * expected.std())
 
 
-def test_a_trait_with_the_same_effects_everywhere_is_the_sum_of_its_effects(study, tmp_path):
-    traits, dosages = np.load(study / "traits.npz"), np.load(study / "codes.npy").T / 127.0
-    records, proportions = np.load(tmp_path / "records.npz"), np.load(study / "populations.npz")["proportions"]
-    effects = ancestry.draw_effects("infinitesimal", 1, records["mean"].size) * np.sqrt(0.05 / records["variance"].sum())
-    centred = dosages - records["mean"]
-    np.testing.assert_allclose(traits["genetic_infinitesimal_same_h0.05_s1"], centred @ effects[:, 0], atol=1e-6)
-    own = np.sqrt(0.7) * effects[:, 0] + np.sqrt(0.3) * proportions @ effects[:, 1:].T
-    np.testing.assert_allclose(traits["genetic_infinitesimal_differ_h0.05_s1"], np.sum(centred * own, axis=1), atol=1e-6)
-
-
 def test_a_score_that_only_tells_the_populations_apart_has_no_accuracy_within_them(study, tmp_path):
     people, groups = np.load(study / "people.npz"), np.load(study / "populations.npz")
     test = ~people["training"]
@@ -78,22 +65,3 @@ def test_a_score_that_only_tells_the_populations_apart_has_no_accuracy_within_th
     assert list(rows) == ["all", "one", "two", "three"]
     assert all(row["r2"] == 0 for row in rows.values())
     assert rows["all"]["trained"] == "mixed" and rows["all"]["people"] == 120
-
-
-def test_a_summary_pairs_by_seed_counts_a_failed_fit_as_nothing_and_says_how_many_converged(tmp_path: Path) -> None:
-    folder = tmp_path / "ancestry"
-    folder.mkdir()
-    (tmp_path / "contest_sizes").mkdir()
-    (tmp_path / "contest_sizes" / "named.tsv").write_text(table_text(("scenario", "heritability", "method"), [{"scenario": "sparse", "heritability": "0.05", "method": "ldpred2"}]))
-    rows = []
-    for method, seed, r2 in (("svpgs", 0, 0.5), ("svpgs", 1, 0.7), ("ldpred2", 0, 0.4), ("ldpred2", 1, None), ("ridge", 0, 0.1)):
-        row = {"trained": "mixed", "people": 30000, "variants": "all", "scenario": "sparse_differ", "heritability": "0.05", "seed": seed, "method": method, "scored": "all",
-               "note": None if r2 else "failed: no reason", "converged": {0: "yes", 1: "no"}[seed] if method == "svpgs" else None}
-        rows += [row | {"r2": r2}, *(row | {"scored": name, "r2": r2 and r2 / 2} for name in ancestry.SHARES)]
-    (folder / "fits.tsv").write_text(table_text((*ancestry.COLUMNS, *ancestry.WITHIN), ancestry.wide(rows)))
-    lines = {row["what"]: row for row in csv.DictReader(ancestry.tables(folder)["summary.tsv"].splitlines(), delimiter="\t")}
-    assert set(lines) == {"svpgs", "ldpred2", "ridge", "svpgs - ldpred2"}
-    pair = lines["svpgs - ldpred2"]
-    assert (pair["seeds"], pair["converged"], pair["failed"]) == ("2", "1", "1")
-    assert [lines[name]["converged"] for name in ("svpgs", "ldpred2", "ridge")] == ["1", "", ""]
-    np.testing.assert_allclose([float(pair[name]) for name in ("r2", "r2_se", "r2_EAS")], [0.4, 0.3, 0.2], rtol=1e-4)

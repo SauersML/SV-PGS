@@ -16,6 +16,7 @@ import numba
 import numpy as np
 from llvmlite import ir
 from numba.core import cgutils, types
+from numba.core.typing import signature
 from numba.extending import intrinsic
 from numba.np import arrayobj
 from numpy.typing import NDArray
@@ -25,7 +26,6 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import _LINE, launch, workers_for
 from sv_pgs.memory_broker import HOST, Lease, MemoryBroker, current_broker
 from sv_pgs.shared_codes import GROUP, PART, PARTS, PEOPLE, RUN, SharedCodes, stretch
-from sv_pgs.shared_numbers import add, give_way, load
 
 _WIDTHS = (64, 32, 16, 8, 4, 1)
 _L64, _L32, _L16, _L8, _L4, _L1 = ((0,) * width for width in _WIDTHS)
@@ -337,6 +337,46 @@ def _back_task(form, part, task, stretches, power, left, shift, factor, column, 
         _back_run(form, part, after, power, shift, factor, column, sums, step, whole, out, lanes)
     else:
         _back_lists(form, part, after - runs, power, shift, factor, column, sums, step, whole, out, lanes)
+
+
+# Whole numbers that the threads of a kernel change while others read them; Numba has none. Whatever a thread wrote before ``add`` is there
+# for a thread that has read their number with ``load``.
+_BYTES = types.int64.bitwidth // types.int8.bitwidth
+
+
+def _place(context, builder, kind, numbers, at):
+    return cgutils.get_item_pointer(context, builder, kind, arrayobj.make_array(kind)(context, builder, numbers), [at])
+
+
+@intrinsic
+def load(_context, numbers, at):
+    """numbers[at]."""
+
+    def code(context, builder, kinds, values):
+        return builder.load_atomic(_place(context, builder, kinds.args[0], values[0], values[1]), "acquire", _BYTES)
+
+    return signature(types.int64, numbers, types.int64), code
+
+
+@intrinsic
+def add(_context, numbers, at, number):
+    """numbers[at] += number, and what it was before."""
+
+    def code(context, builder, kinds, values):
+        return builder.atomic_rmw("add", _place(context, builder, kinds.args[0], values[0], values[1]), values[2], "acq_rel")
+
+    return signature(types.int64, numbers, types.int64, types.int64), code
+
+
+@intrinsic
+def give_way(_context):
+    """Lets another thread have the processor."""
+
+    def code(context, builder, _kinds, _values):
+        builder.call(cgutils.get_or_insert_function(builder.module, ir.FunctionType(ir.IntType(types.int32.bitwidth), []), "sched_yield"), [])
+        return context.get_dummy_value()
+
+    return signature(types.none), code
 
 
 @compiled(nogil=True)

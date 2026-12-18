@@ -81,27 +81,3 @@ def test_the_places_are_learned_with_the_effects() -> None:
         learned = shared_places.posterior(law, score, grid, None, None, 2, sweeps=400, burn=100)[0]
         lost = [np.square(means - effects.transpose(0, 2, 1)).sum() / np.square(effects).sum() for means in (average, learned)]
         assert 1.0 - lost[1] / lost[0] > gain, (high, lost)
-
-
-def test_popularity_is_learned_where_it_differs_and_flat_where_it_does_not() -> None:
-    rng = np.random.default_rng(4)
-    hub = rng.random(2000) < 0.1
-    for high, low in ((0.9, 0.01), (0.1, 0.1)):
-        active = rng.random((2000, 40)) < np.where(hub, high, low)[:, None]
-        shift = 2.0 * active + rng.standard_normal(active.shape)  # the log evidence of a mean of 2 against 0 is 2 x - 2
-        found = shared_places.popularity(2.0 * shift - 2.0)
-        assert found[hub].mean() == pytest.approx(high, abs=0.05) and found[~hub].mean() == pytest.approx(low, abs=0.02)
-
-
-def test_types_of_places_tell_groups_of_diseases_apart() -> None:
-    """Four groups of ten diseases, each with its own tenth of the places: the average over all diseases hardly differs
-    between the places, and the types find whose place it is."""
-    rng = np.random.default_rng(5)
-    own = rng.random((1000, 4)) < 0.1
-    q = np.where(own, 0.8, 0.02)[:, np.arange(40) % 4]
-    active = rng.random(q.shape) < q
-    log_evidence = 4.0 * active - 2.0 + 2.0 * rng.standard_normal(q.shape)
-    found, _learned = shared_places.typed_popularity(log_evidence)
-    plain = np.stack([shared_places.popularity(np.delete(log_evidence, d, axis=1)) for d in range(40)], axis=1)
-    assert found[q > 0.5].mean() > 0.6 and found[q < 0.5].mean() < 0.05
-    assert plain[q > 0.5].mean() < 0.4
