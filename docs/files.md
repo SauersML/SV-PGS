@@ -31,11 +31,14 @@ A line for each person, with the columns' names in the first line; tabs, commas 
 | Column | |
 |---|---|
 | `id` | the person's name in the genotype files. `IID` does as well |
-| the traits | a number; or 0 and 1, `no` and `yes`, `control` and `case`, or PLINK's 1 and 2 for a yes/no trait |
+| the traits | a number; or 0 and 1, `no` and `yes`, `control` and `case`, or PLINK's 1 and 2 for a yes/no trait. PLINK's 0 and -9 for a missing value have to be `NA` |
 | the covariates | a number, or a word for a group, such as `female` or a centre's name |
 | `family` | optional, `FID` does as well: people with the same one are held out together or not at all |
 
 Write `NA` where a value isn't known. Who lacks a trait doesn't count for it; who lacks a covariate is left out of the fit.
+
+**A table of new people**, for `sv-pgs score`, writes groups and yes/no traits as the table of the fit did. A group that the fit doesn't know is refused: `male` isn't `M`. Somebody from a centre that wasn't
+in the fit gets `NA` for it, and then a score but no prediction.
 
 **What belongs among the covariates:** age, sex, whatever differs between batches or centres, and the first principal components of the
 genotypes, which `plink2 --pca` makes. Without them a score can learn where people come from instead of what their variants do.
@@ -160,6 +163,7 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 | `people.tsv` | for each trait who trained both models (`training`), who was `held out first` and trained only the final one, and `NA` for who lacks the trait |
 | `model/` | the model for `sv-pgs score`, with every variant. One of another version of the package is refused: fit it again |
 | `first_model/` | the first model, which the accuracy is of. `sv-pgs share` measures its price on it |
+| `columns.tsv` | how the table of people was read, for `sv-pgs score` to read another one alike: which value of a yes/no trait means yes, and the groups of each covariate, first the one that the others are compared with |
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
 | `log.txt` | everything the run said, with times and memory |
 
@@ -185,7 +189,7 @@ The full model holds rare variants, so make this version before you pass it on. 
 - **A variant stays** for a trait if at least `N` of the people who trained it carry the rarer allele. A dosage counts as the nearest number of copies, and of a copy number those count who
   have another one than most.
 - **A trait is left out** if fewer than `N` people trained it, are its cases or aren't, or tell the effect of one of its covariates, such as a small centre. The command says which.
-- **`OUTPUT` holds** `model/` and `sites.vcf.gz` with what stays, `accuracy.tsv` and `summary.txt`, which says how many variants went and what that costs: the accuracy of the first model
+- **`OUTPUT` holds** `model/`, `columns.tsv` and `sites.vcf.gz` with what stays, `accuracy.tsv` and `summary.txt`, which says how many variants went and what that costs: the accuracy of the first model
   without the same variants, in the people held out from it, beside that with all. No table there counts fewer than `N` people, none lists anybody, and the model has no fingerprints of the data.
 
 `sv-pgs score OUTPUT ...` takes it like the result of a fit. What the rare variants would add is missing for everybody, so the range is wider.

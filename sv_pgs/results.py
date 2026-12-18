@@ -32,9 +32,10 @@ from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, found_not
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.score_files import PublishedScore, read_score
-from sv_pgs.tables import People, missing_by_name, read_table, write_table
+from sv_pgs.tables import People, Reading, missing_by_name, read_table, write_table
 
-MODEL, FIRST_MODEL, LOG, PEOPLE, SCORES, ACCURACY, TYPES, SUMMARY = "model", "first_model", "log.txt", "people.tsv", "held_out_scores.tsv", "accuracy.tsv", "variant_types.tsv", "summary.txt"
+MODEL, FIRST_MODEL, LOG, PEOPLE, COLUMNS = "model", "first_model", "log.txt", "people.tsv", "columns.tsv"
+SCORES, ACCURACY, TYPES, SUMMARY = "held_out_scores.tsv", "accuracy.tsv", "variant_types.tsv", "summary.txt"
 TRAINING, HELD_OUT, HELD_OUT_FIRST = "training", "held out", "held out first"
 """What somebody was to a model. ``HELD_OUT_FIRST``: held out from the first one, and trained the one that is handed out."""
 SCORE_COLUMNS = ("id", "trait", "score", "score_low", "score_high", "prediction", "observed", "used_as")
@@ -126,12 +127,16 @@ def _score_people(result: Path, store_path: Path, table: Path, output: Path, bes
     (model,), failed = with_fit([load_model(result / MODEL)])
     with DosageStore.open(store_path) as store:
         people = People.read(table, people_of(store), store_path)
-        covariates = people.as_fitted(model.covariate_names)
+        reading = Reading.read(result / COLUMNS)
+        covariates = people.as_fitted(model.covariate_names, reading.groups)
         if gaps := missing_by_name(model.covariate_names, covariates):
             tell("no prediction for " + ", ".join(f"{count:,} people without {name}" for name, count in gaps.items()) + "; their scores don't need it")
         roles, _absent, learned_from = used_by(result, people, model.model_names)
         used_as = {trait: [TRAINING if role == HELD_OUT_FIRST else role for role in own] for trait, own in roles.items()}
-        observed = {trait: people.trait(trait)[0] for trait in model.model_names if trait in people.table and any(people.table[trait])}
+        observed = {
+            trait: people.trait_as_fitted(trait, kind, trait in reading.one_is_no) for trait, kind in zip(model.model_names, model.trait_types)
+            if trait in people.table and any(people.table[trait])
+        }
         model, cost = carried_over(model, result / SITES_FILE, store, store_path / SITES_FILE)
         for line in cost:
             log(line)
@@ -169,15 +174,17 @@ def used_by(result: Path, people: People, traits: Sequence[str]) -> tuple[dict[s
 
 def _request(
     store: DosageStore, people: People, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, budget: ComputeBudget, published: Sequence[Path],
-) -> tuple[FitRequest, People]:
-    """The first fit of ``traits`` on the people of the table (``_with_everybody`` makes the second one of it), and those who count for it: they have every covariate and one of the traits."""
+) -> tuple[FitRequest, People, Reading]:
+    """The first fit of ``traits`` on the people of the table (``_with_everybody`` makes the second one of it), those who count for it, who have every covariate and one of the traits, and how
+    the table was read."""
     if both := sorted(set(traits) & set(covariates)):
         raise InputError(f"{both[0]} is given as a trait and as a covariate; it can only be one of them")
     if len(set(traits)) != len(traits):
         raise InputError("--traits names a trait twice")
     values, kinds = zip(*(people.trait(trait) for trait in traits), strict=True)
     targets = np.column_stack(values)
-    names, design = people.covariates(covariates)
+    names, design, groups = people.covariates(covariates)
+    reading = Reading(groups, frozenset(trait for trait in traits if people.one_is_no(trait)))
     unused = [name for name in people.table if name.lower() not in ("id", "iid", "fid", "family") and name not in (*traits, *covariates, hold_out)]
     if unused:
         tell(f"not used from {people.path.name}: {', '.join(unused)}")
@@ -202,7 +209,7 @@ def _request(
         store=store, store_columns=people.store_columns, covariates=design[kept], covariate_names=tuple(names), covariate_columns=np.ones((len(traits), len(names)), dtype=bool),
         targets=targets[kept], training=known & ~held[:, None], model_names=tuple(traits), trait_types=tuple(kinds), research_ids=tuple(people.names), log_variance_offset=None,
         budget=budget, work_dir=work_folder(folder / FIRST_MODEL), seed=cohort_seed(store, people.names), published=scores,
-    ), people
+    ), people, reading
 
 
 def _with_everybody(first: FitRequest, folder: Path) -> FitRequest:
@@ -244,7 +251,7 @@ def _prevalences(asked: Sequence[str], request: FitRequest) -> dict[str, float]:
 def check_fit(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, prevalence: Sequence[str], budget: ComputeBudget, published: Sequence[Path] = ()) -> None:
     """``sv-pgs fit --check``: read the files as the fit would, say whom it learns from and what memory it needs, and stop."""
     with DosageStore.open(store_path) as store:
-        request, _people = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
+        request, _people, _reading = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
         for name, kind, training, known in zip(request.model_names, request.trait_types, request.training.T, np.isfinite(request.targets).T):
             held = f"; {(known & ~training).sum():,} of them are held out from a first fit, which measures the score" if (known & ~training).any() else ""
             print(f"{name}: {'yes/no' if kind == TraitType.BINARY else 'measured'}, {known.sum():,} people to learn from{held}")
@@ -265,7 +272,7 @@ def fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str
 
 def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, prevalence: Sequence[str], budget: ComputeBudget, published: Sequence[Path] = ()) -> dict[str, str]:
     with DosageStore.open(store_path) as store:
-        first, people = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
+        first, people, reading = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget, published)
         common = _prevalences(prevalence, first)
         everybody, held = _with_everybody(first, folder), np.isfinite(first.targets) & ~first.training
         measured: list[tuple[object, ...]] = []
@@ -287,6 +294,7 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
             if not (folder / MODEL).exists():
                 tell(f"the score is measured, and {folder} has the accuracy. Now the model on everybody")
         whole = _fitted(everybody, folder / MODEL)
+        reading.write(folder / COLUMNS, dict(zip(traits, first.trait_types)), covariates)
         roles = np.where(first.training, TRAINING, np.where(held, HELD_OUT_FIRST, "NA"))
         write_table(folder / PEOPLE, ("id", *traits), zip(people.names, *roles.T.tolist()))
         if (store_path / SITES_FILE).exists():
@@ -445,6 +453,7 @@ def _doubts(model: FittedModel, failed: dict[str, str], unmeasured: Mapping[str,
 def _files(folder: Path) -> list[str]:
     said = {
         MODEL: "the model, for `sv-pgs score`", ACCURACY: "how good the first model is in the people held out from it", SCORES: "their scores under it, for a study on these same people",
-        TYPES: "what each type of variant contributes", PEOPLE: "who trained the model, and who was held out first", FIRST_MODEL: "the first model, which `sv-pgs share` needs", SITES_FILE: "the variants it knows, without genotypes", LOG: "everything the run said",
+        TYPES: "what each type of variant contributes", PEOPLE: "who trained the model, and who was held out first",
+        COLUMNS: "how your table of people was read", FIRST_MODEL: "the first model, which `sv-pgs share` needs", SITES_FILE: "the variants it knows, without genotypes", LOG: "everything the run said",
     }
     return [f"In {folder} ({PAGE} explains every column):"] + [f"  {name}: {what}" for name, what in said.items() if (folder / name).exists()]
