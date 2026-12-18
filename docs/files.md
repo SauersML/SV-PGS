@@ -159,6 +159,9 @@ against SNVs alone, while the ratio itself counts short indels among the small v
 With `left_of_prior` near 1 and `chance_it_matters` near 0.5, the trait said nothing about this number. **`left_of_prior` often makes a trait look more telling than it was:**
 the interval after the data is still too short, which is also why the table doesn't give that interval. A small width alone is no finding either: together with a small chance it says that the number stayed close to where it started. A yes/no trait has no such rows.
 
+**This is about the variants as they were typed.** Where SVs are typed less well than small variants, their true share is probably larger than shown. With today's learned prior the SVs' share
+comes out too low even where they are typed well ([the runs](../benchmarks/results/ranges_by_type/README.md)).
+
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved
 ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the variants' own variances added up to 70% of the truth for single letters,
 66% for indels and 57% for deletions. So the share of deletions comes out too low as well, by about a sixth in these sums. With the true prior given it
