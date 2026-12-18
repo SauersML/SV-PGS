@@ -11,7 +11,8 @@ A row of OUT.tsv is one quantity of one group of records: its truth, how many of
 themselves expect, before the effects are looked at; and of a learned one what it says where effects come from, over all draws of its numbers: ``frequency_power``, of a variant's variance in its effect's expected
 square per allele, and ``structural_factor``, by how much a structural variant's is larger than that of a small one alike in all else. ``--starts`` without a name learns nothing: the true law alone. ``type_coverage`` reads the rows.
 
-``--joint`` adds the chains of ``joint_law``, in which effects and law are drawn in turn, so that nothing is taken from a quadratic: ``joint`` with its rounds and chains.
+``--joint`` adds the chains of ``joint_law``, in which effects and law are drawn in turn, so that nothing is taken from a quadratic: ``joint`` with its rounds and chains, and
+``joint, limited`` where no law expects more variance than a trait can have.
 
 With the cohort's STORE a measured trait also goes through the package itself: ``package`` are the draws that its fit keeps for reports and intervals. The fit samples under the middle of each start's law,
 with an overall size drawn beside. The same two laws then run in the chains here, the first under the one start's and the second under the other's: ``package's middle`` holds them where the fit does, without
@@ -33,7 +34,7 @@ import numpy as np
 from threadpoolctl import threadpool_limits
 
 from benchmarks.averages import joint_law, learn_on_genotypes
-from benchmarks.averages.learn_law import Law, Products, columns_of, each, learn, schedule, swept, true_law
+from benchmarks.averages.learn_law import Law, Products, columns_of, each, learn, schedule, spread_of, swept, true_law
 from benchmarks.averages.yes_no import YesNo
 from benchmarks.law_test import STRUCTURAL, SV_FACTOR, TRAITS, Trait, commit, drawn, own_factors, pieces
 from benchmarks.prior_regions import SEED
@@ -97,6 +98,9 @@ def in_package(cohort: Path, store: Path, name: str, seed: int) -> tuple[law_lea
         def work(engine: learn_on_genotypes.Engine) -> None:
             began, (_design, columns, base) = time.perf_counter(), learn_on_genotypes.columns_of(problem, engine, [])
             learned, draws = law_learning.learn(engine.main, engine.moments[0], columns, base, seed=seed), np.zeros((engine.rows.size, DRAW_COUNT), dtype=np.float32)
+            print("SETTLED", name, json.dumps({
+                "laws": [np.round(one["numbers"][:4], 2).tolist() for one in learned.laws], "away": [one["away"] for one in learned.laws], "near": [one["near"] for one in learned.laws],
+                "rounds": learned.laws[0]["rounds"], **learned.verdict._asdict()}), flush=True)
             learned.chains.hold_at([one["numbers"] for one in learned.laws])
             posterior_chains.sample_further(learned.chains, draws, seed)
             of_starts = np.argsort(np.arange(DRAW_COUNT) % posterior_chains.CHAINS, kind="stable")
@@ -137,7 +141,7 @@ def main() -> None:
     given = parser.parse_args()
     began, held = time.perf_counter(), {name: dict(np.load(given.cohort / f"{name}.npz")) for name in ("records", "spreads", "scores", "traits", "people")}
     records, spread, left, gram = held["records"], held["spreads"]["spread"], held["spreads"]["left"], np.load(given.cohort / "gram.npy")
-    layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread), records["kind"] >= STRUCTURAL
+    layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread_of(gram, int(held["people"]["training"].sum()))), records["kind"] >= STRUCTURAL
     codes, revision, diagonal = np.load(given.cohort / "codes.npy", mmap_mode="r"), commit(), np.diag(gram).astype(np.float64)
     print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     given.out.parent.mkdir(parents=True, exist_ok=True)
@@ -209,16 +213,21 @@ def main() -> None:
                 chosen = learned["draws"][np.linspace(0, len(learned["draws"]) - 1, 2 * given.laws).astype(int)]
                 write(start, rounds, share, learned["seconds"], [[each(numbers, columns, base) for numbers in chosen[copy::2]] for copy in range(2)], numbers=learned["draws"])
             if given.joint is not None:
-                began, (rounds, count) = time.perf_counter(), given.joint
-                found = joint_law.joint(products if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, reading), columns, base, rounds, count, pool)
-                states, numbers = (values.reshape(count, -1, values.shape[1])[np.argsort(np.arange(count) % 2, kind="stable")] for values in (found["states"], found["draws"]))  # one start's, then the other's
-                some = numbers[:, np.linspace(0, numbers.shape[1] - 1, joint_law.STATES).astype(int)]
-                write("joint", rounds, count, time.perf_counter() - began, [[each(own, columns, base) for own in half.reshape(-1, half.shape[2])] for half in np.split(some, 2)],
-                      states.reshape(-1, len(gram)), found["draws"])
+                (rounds, count), its = given.joint, products if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, reading)
+                for way, before in (("joint", None), ("joint, limited", joint_law.limited(its, columns, base))):
+                    began, found = time.perf_counter(), joint_law.joint(its, columns, base, rounds, count, pool, before=before)
+                    # One start's chains, then the other's.
+                    states, numbers = (values.reshape(count, -1, values.shape[1])[np.argsort(np.arange(count) % 2, kind="stable")] for values in (found["states"], found["draws"]))
+                    some = numbers[:, np.linspace(0, numbers.shape[1] - 1, joint_law.STATES).astype(int)]
+                    write(way, rounds, count, time.perf_counter() - began, [[each(own, columns, base) for own in half.reshape(-1, half.shape[2])] for half in np.split(some, 2)],
+                          states.reshape(-1, len(gram)), found["draws"])
             if given.store is not None and trait.cases is None:
-                learned, whole, scale, kept, seconds = in_package(given.cohort, given.store, name, 11)
+                try:
+                    learned, whole, scale, kept, seconds = in_package(given.cohort, given.store, name, 11)
+                except FloatingPointError as error:  # as a call loses this trait and fits the next
+                    print("LOST", name, error, flush=True)
+                    continue
                 rounds, middles = learned.laws[0]["rounds"], [[each(one["numbers"], whole, scale)] for one in learned.laws]
-                print("SETTLED", name, json.dumps(learned.verdict._asdict()), flush=True)
                 write("package", rounds, law_learning.SHARE, seconds, middles, kept)
                 write("package's middle", rounds, law_learning.SHARE, 0.0, [law * given.laws for law in middles])
                 write("package's laws", rounds, law_learning.SHARE, 0.0, [

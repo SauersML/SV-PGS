@@ -268,9 +268,9 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
                 running.wait()
                 end = f"ended after {given.minutes:g} minutes"
         size = [given.people, given.records, count]
-        said = re.findall(r"these fits take up to ([\d.]+) GB", (folder / "fit.log").read_text(errors="replace"))
-        forecast = max(map(float, said), default=0.0)
-        kept = max(map(float, re.findall(r"with ([\d.]+) GB no products are made twice", (folder / "fit.log").read_text(errors="replace"))), default=forecast)
+        said = re.findall(r"these fits take up to ([\d.]+) GB of the [\d.]+ GB that are free(?:, \d+ at a time; with ([\d.]+) GB no .*)?$", (folder / "fit.log").read_text(errors="replace"), re.MULTILINE)
+        forecast = max((float(least) for least, _kept in said), default=0.0)
+        kept = max((float(whole or least) for least, whole in said), default=0.0)
         found = json.loads((folder / "found.json").read_text()) if (folder / "found.json").exists() else {"stages": {}, "seconds": 0.0, "before": 0, "failed": None, "searches": []}
         if found["failed"] is not None:
             end = "; ".join(found["failed"]) or "fitted"

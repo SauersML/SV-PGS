@@ -116,8 +116,8 @@ def _cgroup_memory_headroom_bytes(
     cgroup_root: Path = Path("/sys/fs/cgroup"),
 ) -> int | None:
     """Bytes the process's memory cgroups (v1 or v2) still allow, None where none is limited: the smallest limit - usage over its own
-    and every ancestor, since Slurm limits the job and leaves its step and task unlimited. Inactive file pages are added back, as
-    in MemAvailable: the kernel reclaims them before it lets a cgroup exceed its limit."""
+    and every ancestor, since Slurm limits the job and leaves its step and task unlimited. File pages are added back, as
+    in MemAvailable: the kernel reclaims them before it lets a cgroup exceed its limit. Those of a file that is read again and again are on its active list."""
     if not proc_cgroup_file.exists():
         return None
     headroom: int | None = None
@@ -125,10 +125,10 @@ def _cgroup_memory_headroom_bytes(
         hierarchy_id, controllers, relative_path = line.split(":", 2)
         if hierarchy_id == "0" and controllers == "":
             controller_root = cgroup_root
-            limit_name, usage_name, reclaimable_key = "memory.max", "memory.current", "inactive_file"
+            limit_name, usage_name, reclaimable = "memory.max", "memory.current", ("inactive_file", "active_file")
         elif "memory" in controllers.split(","):
             controller_root = cgroup_root / "memory"
-            limit_name, usage_name, reclaimable_key = "memory.limit_in_bytes", "memory.usage_in_bytes", "total_inactive_file"
+            limit_name, usage_name, reclaimable = "memory.limit_in_bytes", "memory.usage_in_bytes", ("total_inactive_file", "total_active_file")
         else:
             continue
         group = controller_root / relative_path.strip().lstrip("/")
@@ -138,7 +138,7 @@ def _cgroup_memory_headroom_bytes(
                 limit_text = limit_file.read_text(encoding="utf-8").strip()
                 if limit_text != "max" and int(limit_text) != _CGROUP_V1_UNLIMITED:
                     usage_bytes = int(usage_file.read_text(encoding="utf-8").strip())
-                    reclaimable_bytes = _memory_stat_bytes(level / "memory.stat", reclaimable_key)
+                    reclaimable_bytes = _memory_stat_bytes(level / "memory.stat", reclaimable)
                     level_headroom = max(int(limit_text) - (usage_bytes - reclaimable_bytes), 0)
                     headroom = level_headroom if headroom is None else min(headroom, level_headroom)
             if level == controller_root:
@@ -146,13 +146,13 @@ def _cgroup_memory_headroom_bytes(
     return headroom
 
 
-def _memory_stat_bytes(stat_file: Path, key: str) -> int:
-    """One entry of a cgroup's ``memory.stat`` (every limited memory cgroup has the file and the key)."""
-    for line in stat_file.read_text(encoding="utf-8").splitlines():
-        name, value = line.split()
-        if name == key:
-            return int(value)
-    raise RuntimeError(f"{stat_file} has no {key} entry")
+def _memory_stat_bytes(stat_file: Path, keys: tuple[str, ...]) -> int:
+    """These entries of a cgroup's ``memory.stat`` together, as they are at one moment (every limited memory cgroup has the file and the keys)."""
+    entries = dict(line.split() for line in stat_file.read_text(encoding="utf-8").splitlines())
+    for key in keys:
+        if key not in entries:
+            raise RuntimeError(f"{stat_file} has no {key} entry")
+    return sum(int(entries[key]) for key in keys)
 
 
 RUNQ_MEMORY_VARIABLE = "RUNQ_MEM_BYTES"

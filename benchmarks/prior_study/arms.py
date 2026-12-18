@@ -250,7 +250,7 @@ def begun_at(start: Callable[[ScaleMixturePrior, float], MixtureHyperparameters]
 
 
 def true_law(truth: dict) -> GivenLaw:
-    """The law that a measured trait's effects were drawn from, as ``fit_models`` takes one. The first of the truth's nodes is that of a record without an effect."""
+    """The law that a measured trait's effects were drawn from, as ``fit_models`` takes one; the chains still draw one size for all its variances. The first of the truth's nodes is that of a record without an effect."""
     others = truth["weights"][:, 1:]
     chance, used = others.sum(axis=1), others.any(axis=0)
     shares = others[np.argmax(chance), used] / chance.max()

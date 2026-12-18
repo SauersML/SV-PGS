@@ -176,7 +176,6 @@ def test_a_fit_gives_blas_one_thread_and_the_caller_s_setting_back(tmp_path: Pat
         assert set(blas_threads()) == {3}
 
 
-@pytest.mark.xfail(strict=True, reason="the empirical Bayes plans twice from one state and returns this small problem uncertified")
 def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
     generator = np.random.default_rng(9)
     dosage = generator.binomial(2, generator.uniform(0.05, 0.5, 50), size=(160, 50))
@@ -236,26 +235,55 @@ def test_the_covariates_covariance_covers_every_direction_of_their_coefficients(
     np.testing.assert_allclose((fit.spread @ fit.spread.T)[1:, 1:], (inverse @ inverse.T)[1:, 1:], rtol=1e-4)
 
 
-@pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
-@pytest.mark.parametrize("unit", [1e-3, 1.0, 1e3])
-def test_a_covariate_that_hardly_varies_is_worth_what_it_is_in_another_unit(tmp_path: Path, one_fixed_point: None, trait_type: TraitType, unit: float) -> None:
-    """7 + 1e-9 x made C'C and its inverse lose every digit of the target's own square, so the start's variance came out below zero and the fit ended."""
+def _with_a_covariate(root: Path, trait_type: TraitType, unit: float = 1.0):
+    """A trait that a covariate x moves as much as its noise does: its genotypes in codes, its values, x, and a function that fits it with other values in place of x (fit, covariates)."""
     generator = np.random.default_rng(31)
     people, binary = 88, trait_type == TraitType.BINARY
     milli = (generator.binomial(2, 0.3, size=(60, people)) * 1000).astype(np.int64)
-    write_store(tmp_path / "store", [{"chr22": milli}])
+    write_store(root / "store", [{"chr22": milli}])
     covariate, values = generator.standard_normal(people), generator.normal(size=people)
     values += milli[3] / 1000 + covariate
     targets = (values > np.median(values)).astype(float) if binary else unit * values
+
+    def fit_with(name: str, given: np.ndarray):
+        fitted = _fit(DosageStore.open(root / "store"), given, targets[:, None], np.ones((people, 1), dtype=bool), root / name, 1, trait_types=(trait_type,))
+        assert fitted.scoring[0].store_rows.size
+        return fitted, np.column_stack([np.ones(people), given])
+
+    return milli * CODES_PER_DOSAGE / 1000, targets, covariate, fit_with
+
+
+def test_a_yes_no_trait_s_covariate_that_hardly_varies_is_worth_what_it_is_in_another_unit(tmp_path: Path, one_fixed_point: None) -> None:
+    """7 + 1e-9 x made C'C and its inverse lose every digit of the target's own square, so the start's variance came out below zero and the fit ended."""
+    _codes, _targets, covariate, fit_with = _with_a_covariate(tmp_path, TraitType.BINARY)
     found = []
     for name, given in (("plain", covariate), ("narrow", 7.0 + 1e-9 * covariate)):
-        work = tmp_path / name
-        fitted = _fit(DosageStore.open(tmp_path / "store"), given, targets[:, None], np.ones((people, 1), dtype=bool), work, 1, trait_types=(trait_type,))
-        (scoring,), design = fitted.scoring, np.column_stack([np.ones(people), given])
-        assert scoring.store_rows.size
+        fitted, design = fit_with(name, given)
+        (scoring,) = fitted.scoring
         found.append((scoring.coefficients, design @ scoring.alpha, np.sum(np.square(design @ scoring.covariate_spread), axis=1), fitted.noise_variance))
     for plain, narrow in zip(*found, strict=True):
         np.testing.assert_allclose(narrow, plain, rtol=0, atol=1e-4 * np.max(np.abs(plain)))
+
+
+@pytest.mark.parametrize("unit", [1e-3, 1.0, 1e3])
+def test_a_measured_trait_s_covariate_that_hardly_varies_is_worth_what_it_is_in_another_unit(tmp_path: Path, unit: float) -> None:
+    """The two covariates span the same (``test_column_space``), but one rounding that decides a step otherwise shifts all later random numbers: the fits are two draws of one posterior. What
+    they predict lies apart by the error that their chains state, and a fit that has lost the covariate lies further away."""
+    codes, targets, covariate, fit_with = _with_a_covariate(tmp_path, TraitType.QUANTITATIVE, unit)
+    plain_design = np.column_stack([np.ones(covariate.size), covariate])
+    of_covariates = plain_design @ np.linalg.lstsq(plain_design, targets, rcond=None)[0]
+    found = []
+    for name, given in (("plain", covariate), ("narrow", 7.0 + 1e-9 * covariate), ("lost", np.ones(covariate.size))):
+        fitted, design = fit_with(name, given)
+        (scoring,), (noise,), (error,) = fitted.scoring, fitted.noise_variance, fitted.certificate.chains_error
+        own = codes[scoring.store_rows]
+        predicted = scoring.coefficients @ ((own - own.mean(axis=1, keepdims=True)) / scoring.signed_scales[:, None]) + design @ scoring.alpha
+        # What is left of the score beside the covariates is the prediction less theirs, and the chains' error is a share of its square.
+        found.append((predicted, error * np.sum(np.square(predicted - of_covariates)), noise))
+    (plain, error, noise), (narrow, other_error, other_noise), (lost, _error, more_noise) = found
+    assert np.sum(np.square(narrow - plain)) < 9.0 * (error + other_error) < np.sum(np.square(lost - plain))
+    # The 32 chains know the noise to about a fifth each. Without the covariate it is twice as large.
+    assert other_noise == pytest.approx(noise, rel=0.2) and more_noise > 1.2 * noise
 
 
 def _made(path: Path) -> Path:
@@ -282,6 +310,7 @@ def test_a_record_that_varies_only_as_a_covariate_does_has_no_effect(tmp_path: P
         ("monomorphic_store", "no store record carries signal"),
         ("monomorphic_on_training", "no candidate record varies on these training rows"),
         ("covariates_explain_the_target", "explain every training target to working precision"),
+        ("one_value", "all 40 people it learns from have the same value, 3.5"),
     ],
 )
 def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_path: Path, case: str, reason: str) -> None:
@@ -291,7 +320,7 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
     generator = np.random.default_rng(6)
     samples, records = 40, 12
     training = np.ones(samples, dtype=bool)
-    targets = generator.normal(size=samples)
+    targets, covariate = generator.normal(size=samples), None
     if case == "monomorphic_store":
         milli = np.zeros((records, samples), dtype=np.int64)
     elif case == "monomorphic_on_training":
@@ -301,13 +330,16 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
     else:
         milli = (generator.binomial(2, 0.3, size=(records, samples)) * 1000).astype(np.int64)
         targets = np.full(samples, 3.5)
+        if case == "covariates_explain_the_target":
+            covariate = generator.normal(size=samples)
+            targets += 2.0 * covariate
     write_store(tmp_path / "store", [{"chr22": milli}])
     store = DosageStore.open(tmp_path / "store")
-    fitted = _fit(store, None, targets[:, None], training[:, None], tmp_path / "work", 1)
+    fitted = _fit(store, covariate, targets[:, None], training[:, None], tmp_path / "work", 1)
     (scoring,) = fitted.scoring
-    expected = float(np.mean(targets[training]))
+    expected = [float(np.mean(targets[training]))] if covariate is None else [3.5, 2.0]
     assert scoring.store_rows.shape == (0,) and scoring.coefficients.shape == (0,)
-    np.testing.assert_allclose(scoring.alpha, [expected], rtol=0.0, atol=1e-12)
+    np.testing.assert_allclose(scoring.alpha, expected, rtol=0.0, atol=1e-12)
     (refusal,) = fitted.certificate.refusals
     assert refusal.startswith("model 0: ") and reason in refusal
     assert fitted.certificate.outer_criterion_met.tolist() == [True]
@@ -631,13 +663,22 @@ def test_a_fit_says_before_it_begins_what_runs_on_the_cards_and_what_memory_it_t
     one = dataclasses.replace(cuda_budget(80 * 10**9, host_bytes=10**12), cpu_threads=16)
     four = dataclasses.replace(cuda_budget(80 * 10**9, 80 * 10**9, 40 * 10**9, 80 * 10**9, host_bytes=10**12), cpu_threads=16)
     told, shared, alone = (stage2_wiring.forecast(size, 3, 1, budget) for budget in (one, four, cpu_budget(10**12)))
-    assert told[0] == "100,000 people, 1,000,000 records, 3 yes/no traits; genotypes 25.0 GB"
+    assert told[0] == "100,000 people, 1,000,000 records, 3 yes/no traits; genotypes 25.0 GB in the run's folder"
     assert told[1].startswith("on the graphics card: ") and "On 16 processors: " in told[1] and shared[1].startswith("on 4 graphics cards, ") and alone[1].startswith("all of it runs on ")
     needed = float(re.search(r"and (\d+\.\d) GB of the graphics card's memory$", told[2])[1])
     assert "80.0 GB on the card" in told[3] and "at least 40.0 GB on each card" in shared[3] and "card" not in alone[2] + alone[3]
     stage2_wiring.require_memory(size, 1, one)
     with pytest.raises(TooLittleMemory, match=rf"need {needed} GB of the graphics card's memory, and 1\.0 GB are free"):
         stage2_wiring.require_memory(size, 1, dataclasses.replace(one, device_bytes=(10**9,)))
+
+
+def test_a_folder_without_room_for_the_genotypes_is_refused_before_a_fit_begins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    size, folder = FitSize(people=1_000, covariates=2, genotypes=3 * 10**9, table=1 << 20, annotations=9, chromosomes=(1 << 18,), threads=2), tmp_path / "not" / "there yet"
+    monkeypatch.setattr(stage2_wiring, "free_bytes", lambda _folder: 3 * 10**9)
+    stage2_wiring.require_room(size, folder)
+    monkeypatch.setattr(stage2_wiring, "free_bytes", lambda _folder: 10**9)
+    with pytest.raises(TooLittleMemory, match=r"the genotypes take 3\.0 GB on the disk of .*there yet, and 1\.0 GB are free there"):
+        stage2_wiring.require_room(size, folder)
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:

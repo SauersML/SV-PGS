@@ -44,9 +44,9 @@ def test_laws_and_slopes_are_those_of_the_learner(annotations: int) -> None:
     for law, nodes in enumerate(expected):
         np.testing.assert_allclose(prior.acting[:, law].get(), nodes.acting, rtol=1e-6)
         np.testing.assert_allclose(prior.log_scale[:, law].get(), nodes.log_scale, rtol=1e-6, atol=1e-6)
-        for found, own in ((prior.density[law, 0], np.exp(nodes.log_weight)), (prior.node_exp[law], np.exp(nodes.log_variance)), (prior.acts[law], nodes.acts),
-                           (prior.rates[law], nodes.rates), (prior.stretches[law], nodes.stretches)):
-            np.testing.assert_allclose(found.get(), own, rtol=1e-6)
+        for found, exact in ((prior.density[law, 0], np.exp(nodes.log_weight)), (prior.node_exp[law], np.exp(nodes.log_variance)), (prior.acts[law], nodes.acts),
+                             (prior.rates[law], nodes.rates), (prior.stretches[law], nodes.stretches)):
+            np.testing.assert_allclose(found.get(), exact, rtol=1e-6)
 
     each = rng.normal(0.0, 3.0, (len(SUMS) + NUMBERS, owner.size, records))  # by record, in the order of all
     for column, law in enumerate(owner):  # what a draw leaves of a record without an effect

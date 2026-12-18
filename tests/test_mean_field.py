@@ -85,5 +85,8 @@ def test_the_node_sampler_is_the_inverse_cdf_of_the_responsibilities():
         nodes, np.minimum(np.sum(cumulative[:, :, None] < uniform[:, None, :], axis=1), responsibility.shape[1] - 1)
     )
     frequency = np.stack([np.bincount(row, minlength=responsibility.shape[1]) for row in nodes]) / uniform.shape[1]
+    # The last node that has a weight takes what the sum lacks to a draw's uniform.
+    sample_nodes(np.array([[0.0, 0.25, 0.75 - 1e-9, 0.0]]), np.array([[0.1, 0.25 + 1e-12, 1.0 - 1e-10]]), few := np.empty((1, 3), dtype=np.int64))
+    np.testing.assert_array_equal(few, [[1, 2, 2]])
     # Five standard errors of a binomial frequency, at its widest: 77 cells, so no seed of this size fails by chance.
     assert np.max(np.abs(frequency - responsibility)) <= 5.0 * np.sqrt(0.25 / uniform.shape[1])

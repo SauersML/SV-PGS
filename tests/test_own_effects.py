@@ -87,3 +87,34 @@ def test_the_normal_regressions_begin_at_the_shared_fit_and_their_evidence_is_th
     errors = (random - random[0]).std(axis=1, ddof=1) / 8
     assert (np.abs((evidence - evidence[0]) - (np.array(exact) - exact[0])) < 4 * errors + 0.02).all()
     assert exact[0] < max(exact)
+
+
+def test_under_a_normal_prior_the_chain_has_the_exact_means_and_the_exact_slope_of_the_evidence():
+    design, grams, outcome, _ = study(np.random.default_rng(6), 0.2)
+    ratios, size, columns = (0.0, 0.1, 1.0), 0.02, design.reshape(-1, outcome.size).astype(np.float64)
+    means, learned = own_effects.sampled(design, grams, outcome, outcome.size - 1, "test", ratios, (np.array([size]), np.ones(1), 1.0), burn=50, kept=400)
+
+    def exact(ratio):
+        spread = np.tile([size, size * ratio, size * ratio], 40)
+        system = np.eye(outcome.size) + (columns.T * spread) @ columns
+        dual = np.linalg.solve(system, outcome)
+        return spread * (columns @ dual), -0.5 * outcome @ dual - 0.5 * np.linalg.slogdet(system)[1]
+
+    for number, ratio in enumerate(ratios):
+        np.testing.assert_allclose(means[number].ravel(), exact(ratio)[0], atol=0.004)
+        if ratio:
+            slope = (exact(ratio * np.exp(0.01))[1] - exact(ratio * np.exp(-0.01))[1]) / 0.02
+            np.testing.assert_allclose(learned["slopes"][number], slope, atol=0.2)
+
+
+def test_the_chain_finds_effects_that_differ_and_invents_none():
+    combined = np.array([[1.0, 1.0, 0.0], [1.0, 0.0, 1.0]])
+    for size in (0.0, 0.2):
+        design, grams, outcome, effects = study(np.random.default_rng(6), size)
+        solutions, learned = own_effects.fitted("own_sampled", design, grams, outcome, outcome.size - 1, "test")
+        found, shared = np.tensordot(learned["shares"], solutions, 1), solutions[0]
+        np.testing.assert_allclose(found @ combined.T, effects @ combined.T, atol=0.15)
+        np.testing.assert_array_equal(shared, own_effects.fitted("shared_sampled", design, grams, outcome, outcome.size - 1, "test")[0][0])
+        assert learned["ratio"] > 0.2 if size else learned["ratio"] < 0.2
+        if size:
+            assert np.square((found - effects) @ combined.T).sum() < np.square((shared - effects) @ combined.T).sum()

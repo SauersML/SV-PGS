@@ -26,7 +26,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterator
+from typing import Any, Callable, Iterable, Iterator
 
 import numpy as np
 
@@ -504,6 +504,18 @@ def begin(pool: ThreadPoolExecutor, work: Callable[..., Any], *arguments: Any) -
         if "start new thread" not in str(error):  # Python gives this failure no class of its own
             raise
         raise MemoryError(f"no room for another thread: {error}") from error
+
+
+def each(pool: ThreadPoolExecutor, work: Callable[..., Any], *arguments: Iterable[Any]) -> list[Any]:
+    """What ``work`` gives for each set of ``arguments``, as ``pool.map`` does, with every thread started by ``begin``."""
+    running = list[Future[Any]]()
+    try:
+        for own in zip(*arguments, strict=True):
+            running.append(begin(pool, work, *own))
+        return [one.result() for one in running]
+    finally:  # after an error nobody wants the rest
+        for one in running:
+            one.cancel()
 
 
 HOST_PIECE_BYTES = 1 << 25

@@ -94,14 +94,16 @@ def tilted_law(h, omega, row, member, log_density, node_variance, log_node_varia
 @compiled(nogil=True)
 def sample_nodes(responsibility, uniform, nodes):
     """``nodes[j, k]`` is the number of row j's cumulative responsibilities strictly below ``uniform[j, k]``, capped at
-    the last node: the inverse CDF of the row's node law (``draw_laws.ProductMixtureDraws``), by bisection. One row's
+    the last node that adds to them: the inverse CDF of the row's node law (``draw_laws.ProductMixtureDraws``), by bisection. One row's
     cumulative sums live at a time, so nothing of the size (rows x nodes x draws) is formed."""
     row_count, node_count = responsibility.shape
     draw_count = uniform.shape[1]
     cumulative = np.empty(node_count)
     for row in range(row_count):
-        total = 0.0
+        total, last = 0.0, 0
         for node in range(node_count):
+            if total + responsibility[row, node] > total:
+                last = node
             total += responsibility[row, node]
             cumulative[node] = total
         for draw in range(draw_count):
@@ -114,4 +116,4 @@ def sample_nodes(responsibility, uniform, nodes):
                     low = middle + 1
                 else:
                     high = middle
-            nodes[row, draw] = min(low, node_count - 1)
+            nodes[row, draw] = min(low, last)

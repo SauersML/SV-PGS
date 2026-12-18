@@ -27,7 +27,7 @@ from sv_pgs import effect_law
 from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.fit_journal import Apart, Gone, arrived, once, pause
-from sv_pgs.memory_broker import HOST, current_broker, to_host
+from sv_pgs.memory_broker import HOST, current_broker, each, to_host
 from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_of, one_read
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.progress import log
@@ -304,7 +304,7 @@ class _Rounds:
         """The laws after the rounds so far."""
         if not self._found:
             with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-                self._found = list(pool.map(effect_law.Update.found, self._updates))
+                self._found = each(pool, effect_law.Update.found, self._updates)
         return self._found
 
     def _settled(self) -> bool:
@@ -317,6 +317,8 @@ class _Rounds:
     def _go_on(self) -> None:
         """As many rounds follow as there were. Laws and chains go on from where they are, and at the end only the new rounds count: a law is found from the later half of all (``effect_law.Update``)."""
         self._late, self._rounds, self._found = self._rounds, 2 * self._rounds, []
+        for update in self._updates:
+            update.go_on(self._rounds)
         if self._explained is not None:
             self._explained.restart()
         self._starts.means()
@@ -331,8 +333,8 @@ class _Rounds:
         moved = range(len(starts.stretches)) if turn == 0 else self._sets[turn % len(self._sets)]
         starts.read(moved, keep=keep)
         if self._explained is not None and keep:
-            self._explained.add(starts.explained())
-        gains = list(pool.map(lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces)))
+            self._explained.add(starts.explained(), 2 * (turn - self._late) // (self._rounds - self._late))
+        gains = each(pool, lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
             farthest, odds = [None] * len(updates), ""
             if starts.trait.labels is not None:  # a chain that runs away shows here
@@ -340,7 +342,8 @@ class _Rounds:
                 odds = f"; the farthest log odds of each start: {', '.join(map(str, farthest))}"
             for update, gain, noise, far, way in zip(updates, gains, starts.noise, farthest, self.ways, strict=True):
                 way.append({"round": turn, "promised": gain, "noise": float(noise), "farthest": far, "numbers": update.numbers[:NUMBERS].tolist()})
-            log(f"the effects' law, round {turn + 1} of {self._rounds}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most{odds}")
+            log(f"the effects' law, round {turn + 1} of {self._rounds}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most{odds}; "
+                f"{', '.join(effect_law.TRAIT)}: {'; '.join(f'{name} ' + ', '.join(f'{number:.3g}' for number in update.by_round[-1][:NUMBERS]) for name, update in zip(self._names, updates))}")
 
     def journal_state(self) -> _Standing:
         explained = None if self._explained is None else vars(self._explained)
@@ -368,12 +371,12 @@ def learned(
     kept, and until the trait has settled by it, as many ``rounds`` follow again as there were, ``again`` times at most. In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
     if again and explained is None:
         raise ValueError("whether a trait has settled is asked of what its chains explain")
-    updates = [effect_law.Update(name, level, columns, len(starts.stretches), seed) for name, level in zip(names, levels, strict=True)]
+    updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, names, updates, explained, rounds, share, again)
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
     found = on_the_way.found()
     seconds = round(on_the_way.seconds, 1)
-    return [{**own, "way": way, "seconds": seconds, "rounds": len(update.taken)} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
+    return [{**own, "way": way, "seconds": seconds, "rounds": update.turn} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
 
 
 def _begun(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, seed: int) -> Starts | CardStarts:

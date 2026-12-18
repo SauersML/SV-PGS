@@ -421,11 +421,13 @@ def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, sm
     monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
     arms.main()
     record = json.loads((tmp_path / f"{arm}_truth_all_n600" / f"{scenario}_h0.5_s0" / "result.json").read_text())
-    assert not record.get("failed") and record["r2"] > 0.3
+    assert not record.get("failed") and record["r2"] > 0.25
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
     assert arm.startswith("exact") or (names and bool(record["stages"]) != measured)
     if arm == "oracle":
-        assert record["variance"]["learned"] == pytest.approx(record["variance"]["true"], rel=1e-4)
+        # The chains take the given law times one number for all records, which they draw.
+        times = [found["variance"]["learned"] / found["variance"]["true"] for found in record["class"].values()]
+        assert times == pytest.approx([times[0]] * len(times), rel=0.05) and all(found["curve_error"] < 0.05 for found in record["class"].values())
     # Which weights the returned fit never tried is known of every prior that is searched for.
     if measured or arm == "one_gaussian":
         assert record.get("untried") is None
@@ -565,9 +567,10 @@ def test_the_exact_scores_under_each_prior_and_what_each_part_closes_of_the_gap(
     medium_svs.main()
     scores = {folder.parent.name.removesuffix("_truth_all_n600"): np.load(folder / "scores.npy") for folder in fits.glob(f"*/{name}")}
     assert set(scores) == {*methods, "oracle"} - {"exact_under_one_density"}  # that fit wasn't made
-    # Three samplers, one prior: the first keeps exact zeros and knows the noise, the second has the engine's noise, and the third is the engine's own.
+    # Three samplers, one prior: the first keeps exact zeros and knows the noise, the second has the engine's noise, and the third is the engine's own,
+    # which also draws one size for all variances.
     assert np.std(scores["exact"] - scores["exact_under_oracle"]) < 0.05 * np.std(scores["exact"])
-    assert np.std(scores["exact"] - scores["oracle"]) < 0.1 * np.std(scores["exact"])
+    assert np.std(scores["exact"] - scores["oracle"]) < 0.2 * np.std(scores["exact"])
     learned = json.loads((fits / "exact_by_class_truth_all_n600" / name / "result.json").read_text())["learned"]
     assert np.shape(learned) == (2, 2) and all(0.0 < share < 0.2 for share, _size in learned)
     cohort, svs = arms.Cohort.open(small_cohort, "truth", 600), np.flatnonzero(np.load(small_cohort / "variants.npz")["cls"] == 3)

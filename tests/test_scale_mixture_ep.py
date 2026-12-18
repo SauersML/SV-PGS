@@ -3253,7 +3253,8 @@ def test_a_place_is_made_exact_enough_for_the_trial_that_leaves_it(monkeypatch):
     assert first.decrement <= tolerance and first.error > 9.9 * tolerance
     _stub_engine(
         monkeypatch, outer_state=outer_state, hyper_step=planned, newton=newton,
-        gradient=lambda _prior, weights, coefficients, *arguments: tops[weights.tobytes()] - coefficients,
+        # Exactly zero would say that the data no longer see x: at a top a real gradient keeps what rounding leaves.
+        gradient=lambda _prior, weights, coefficients, *arguments: tops[weights.tobytes()] - coefficients + 1e-12,
     )
     (fit,) = fit_hyperparameters(prior, [start], fixed_points, _WORKING_BYTES, tolerance)
     np.testing.assert_array_equal(fit.hyperparameters.log_smoothing, better)

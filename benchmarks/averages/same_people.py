@@ -72,10 +72,10 @@ def main() -> None:
     if given.source:
         same(given.cohort, given.source, given.trait)
     trait, products = Trait(given.cohort, given.trait), np.load(given.cohort / "scores.npz")[given.trait]
-    gram, spreads, people = np.load(given.cohort / "gram.npy"), np.load(given.cohort / "spreads.npz"), int(trait.training.sum())
+    gram, spread, people = np.load(given.cohort / "gram.npy"), np.load(given.cohort / "spreads.npz")["spread"], int(trait.training.sum())
     partners, bounds = partners_of(gram)
     regions = learn_law.Products.of(gram, products, trait.variance * people, people, 1)
-    offset = learn_law.offsets(gram, spreads["spread"], spreads["left"])
+    offset = learn_law.offsets(gram, spread, learn_law.spread_of(gram, people))
     held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~trait.training), axis=1).astype(np.float32)
     print("READ", gram.shape[0], "records", f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
@@ -95,7 +95,7 @@ def main() -> None:
             law = Law(law_file, None, 1.0)
             first, averaged = (scored(one[None]) for one in package)
             row = {"package, first solution": r2_of(first, trait.truth), "package, averaged": r2_of(averaged, trait.truth), "as the fit said": [found["r2_single"], found["r2"]], "noise": noise,
-                   "expected variance": float(law.expected @ spreads["spread"]), "records": int(rows.size)}
+                   "expected variance": float(law.expected @ spread), "records": int(rows.size)}
             print("PACKAGE", given.trait, name, json.dumps(row), flush=True)
             if max(abs(row["package, first solution"] - found["r2_single"]), abs(row["package, averaged"] - found["r2"])) > 5e-4:
                 raise ValueError(f"{name}: the package's own r2 doesn't come out again, so these aren't the same people, trait or records")

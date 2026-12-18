@@ -92,6 +92,9 @@ class PackedGenotypes:
         places = piece.within(piece.room)
         if after is not None and after.room is None:
             self._send(after, piece)
+            beyond = self._pieces[(following + 1) % len(self._pieces)]
+            if beyond.room is None:
+                self._codes.ahead(self._records[beyond.start : beyond.stop])
         return places
 
     def unpack(self, start: int, stop: int, codes: Any) -> bool:

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Sequence
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -92,14 +93,14 @@ class Made:
             return found | self._sampled(learned.chains)
         return found | {"averages": law_learning.averaged(learned.chains, *AVERAGED), "log odds": learned.chains.explained()}
 
-    def given(self, trait: int, source: Any) -> dict[str, np.ndarray]:
+    def given(self, trait: int, source: Any, seed: int = 3) -> dict[str, np.ndarray]:
         """The trait's posterior under a law that is given."""
         law = effect_law.nodes_of(self.numbers(trait)[0], self.columns[trait], self.base)
-        return self._sampled(law_learning.under(self.main(trait, source), self.starting[trait], law, seed=3))
+        return self._sampled(law_learning.under(self.main(trait, source), self.starting[trait], law, seed=seed), seed)
 
-    def _sampled(self, chains: Any) -> dict[str, np.ndarray]:
+    def _sampled(self, chains: Any, seed: int = 3) -> dict[str, np.ndarray]:
         draws = np.full((self.count, 64), np.nan, dtype=np.float32)
-        found = posterior_chains.sample_further(chains, draws, 3)
+        found = posterior_chains.sample_further(chains, draws, seed)
         return {"draws": draws, "noise": np.array(found.noise)} | {name: getattr(found, name) for name in ("mean", "variance", "positive")}
 
     def beside(self, traits: Sequence[int], fitted: Callable[[int, Any], dict[str, np.ndarray]], on: str = "cards") -> dict[int, dict[str, np.ndarray]]:
@@ -130,18 +131,20 @@ def test_a_trait_is_beside_others_the_trait_it_is_alone_and_they_are_read_togeth
 
 @ON_CARDS
 def test_the_posterior_under_a_given_law_is_the_processors_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int) -> None:
+    """By root mean square, no further from it than twice what lies between the processors' own and that with other random numbers."""
     monkeypatch.setattr(posterior_chains, "READS", 128)
     with memory_scope(_cuda_budget(cards)):
         made = Made(tmp_path / "store", cards)
-        found = {on: made.beside(range(3), made.given, on) for on in made.on}
-    for trait, host in found["host"].items():
-        card = found["cards"][trait]
-        apart = np.abs(card["mean"] - host["mean"]) / np.sqrt(host["variance"])
-        print("trait", trait, "means apart", apart.max(), "variances", np.abs(card["variance"] / host["variance"] - 1.0).max(), "noise", card["noise"] / host["noise"])
-        assert apart.max() <= 0.2
-        np.testing.assert_allclose(card["variance"], host["variance"], rtol=0.25)
-        np.testing.assert_allclose(card["positive"], host["positive"], atol=0.1)
-        np.testing.assert_allclose(card["noise"], host["noise"], rtol=0.02)
+        host, card = (made.beside(range(3), made.given, on) for on in ("host", "cards"))
+        again = made.beside(range(3), partial(made.given, seed=4), "host")
+    off, units = [], {"mean": lambda own: np.sqrt(own["variance"]), "variance": lambda own: own["variance"], "positive": lambda own: 1.0}
+    for trait, own in host.items():
+        for name, unit in units.items():
+            apart = [np.abs(other[trait][name] - own[name]) / unit(own) for other in (card, again)]
+            off.append((trait, name, *(float(np.sqrt(np.mean(each**2))) for each in apart), *(float(each.max()) for each in apart)))
+        off.append((trait, "noise", *(abs(float(np.log(other[trait]["noise"] / own["noise"]))) for other in (card, again))))
+    print("trait, what, how far the card's and the processors' second are from their first, and the farthest record of each:", *off, sep="\n")
+    assert all(apart <= (0.02 if name == "noise" else 2.0 * chance) for _trait, name, apart, chance, *_farthest in off), off
 
 
 @pytest.mark.parametrize(("trait", "yes_no"), [(0, False), (2, False), (0, True)])
@@ -170,7 +173,7 @@ def test_the_slopes_on_a_card_are_the_processors_own(tmp_path: Path, trait: int,
 @ON_CARDS
 @YES_NO
 def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int, yes_no: bool) -> None:
-    """While it learns and while it samples, also where the others there are at other reads. What it brings along changes nothing for them."""
+    """While it learns and while it samples, also where the others there are a read behind. What it brings along changes nothing for them."""
     with memory_scope(_cuda_budget(cards)):
         made = Made(tmp_path / "store", cards, yes_no)
         first = made.starts(1, made.on["cards"])
@@ -199,6 +202,8 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
             starts.hold_at(made.numbers(trait))
             if trait == 1:
                 starts.go_on(**learning)
+            else:
+                starts.read(starts.rounds(2)[1], keep=True)
             return ended(starts)
 
         together = made.beside(range(3), beside)

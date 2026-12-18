@@ -11,9 +11,10 @@ from sv_pgs.card_sampler import laid_out_bytes, sampler_bytes, traits_within
 from sv_pgs import fit_memory
 from sv_pgs.annotation_design import annotation_design, frequency_annotation, most_columns
 from sv_pgs.cli import main
-from sv_pgs.fit_memory import GB, FitSize, Learning, kept_bytes, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
+from sv_pgs.fit_memory import GB, FitSize, Learning, coming_bytes, kept_bytes, learned_bytes, learned_within, once_bytes, peak_bytes, places_within, require, require_learned
 from sv_pgs.memory_broker import TooLittleMemory
-from sv_pgs.piece_sweeps import PIECE, table_bytes
+from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
+from sv_pgs.product_statistics import BLOCK_RECORDS
 from sv_pgs.shared_rows import sums_bytes
 from tests.stores import trait_store
 
@@ -35,6 +36,16 @@ def test_more_of_anything_never_takes_less(on_card: bool) -> None:
     # Another set's annotations are made while the first one's models are fitted.
     assert peak_bytes(SIZE._replace(sets=5), 16, on_card=on_card) > least
     assert peak_bytes(SIZE._replace(sets=5), 16, 2, on_card=on_card) > peak_bytes(SIZE, 16, 2, on_card=on_card) > least and peak_bytes(SIZE, 64, 1, 64, on_card) > peak_bytes(SIZE, 64, on_card=on_card)
+
+
+def test_genotypes_take_memory_for_the_blocks_at_work_alone_unless_the_folder_is_memory_itself() -> None:
+    size = SIZE._replace(places=10**8)
+    twice, there = size._replace(genotypes=2 * size.genotypes), size._replace(on_memory=True)
+    assert once_bytes(twice) - once_bytes(size) == pytest.approx(3 * BLOCK_RECORDS / size.records * size.genotypes, rel=1e-3)
+    assert once_bytes(there) - once_bytes(size) == size.genotypes - coming_bytes(size) and coming_bytes(there) == 0
+    assert once_bytes(size) - once_bytes(SIZE) == size.places
+    few = size._replace(chromosomes=(BLOCK_RECORDS,))
+    assert coming_bytes(few) == few.genotypes
 
 
 def test_the_places_are_as_many_as_fit() -> None:
@@ -68,7 +79,7 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
     assert learned_bytes(SIZE, LEARNING._replace(chains=8)) == least
 
 
-def test_a_trait_has_no_products_of_its_own_and_one_piece_s_table_at_a_time() -> None:
+def test_a_trait_has_no_tables_of_its_own_and_one_piece_s_at_a_time() -> None:
     beside_card = SIZE._replace(tables=False)  # one card has all tables
     for traits in (1, 3):
         less = learned_bytes(SIZE, LEARNING.of(traits)) - learned_bytes(beside_card, LEARNING.of(traits))
@@ -92,8 +103,9 @@ def test_as_many_traits_learn_side_by_side_as_fit() -> None:
     assert learned_within(SIZE, 0, fifteen) == LEARNING
 
 
-def test_traits_side_by_side_have_room_for_their_products_and_one_by_itself_makes_them_again() -> None:
-    fifteen, table = LEARNING.of(15), table_bytes(SIZE.records, SIZE.people)
+def test_traits_side_by_side_have_room_for_their_tables_and_one_by_itself_makes_them_again() -> None:
+    fifteen, table = LEARNING.of(15), own_table_bytes(SIZE.records)
+    assert table == SIZE.records * (PIECE + 1)
     assert [kept_bytes(SIZE, fifteen._replace(own=own)) for own in (0, 2, 15)] == [0, 2 * table, 15 * table]
     own = fifteen._replace(own=15)
     roomy = learned_bytes(SIZE, fifteen) + 15 * table
@@ -133,7 +145,7 @@ def test_the_command_says_what_the_fit_asks_for(tmp_path: Path, capsys: pytest.C
     )
     assert main(["memory", str(store.root), str(tmp_path / "cohort.npz")]) == 0
     said = capsys.readouterr().out.splitlines()
-    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 measured traits; genotypes 0\.0 GB", said[0])
+    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 measured traits; genotypes 0\.0 GB in the run's folder", said[0])
     assert re.fullmatch(r"all of it runs on \d+ processors?(, none of it on a graphics card)?", said[1])
     assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])
 

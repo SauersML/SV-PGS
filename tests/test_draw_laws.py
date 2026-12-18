@@ -11,7 +11,7 @@ import pytest
 from scipy import stats
 from scipy.special import ndtr
 
-from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, SampledDraws, _uniforms, tile_rows
+from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, SampledDraws, _by_weight, _uniforms, tile_rows
 from sv_pgs.tilted_laws import _components
 
 
@@ -108,6 +108,10 @@ def test_the_component_counter_stream_is_its_own():
     assert COMPONENT_STREAM != 0
     law = _law(np.random.default_rng(3), rows=5, draws=64, weights=((1.0, 1.0),))
     assert np.all(law.components_of_draws(np.arange(2)) == 0)
+
+
+def test_no_component_without_a_weight_takes_what_rounding_leaves_over():
+    np.testing.assert_array_equal(_by_weight(np.array([0.0, 0.25, 0.75 - 1e-9, 0.0]), np.array([0.0, 0.25, 1.0 - 1e-10])), [1, 2, 2])
 
 
 def test_mixture_effect_summaries_include_rare_components_without_draw_noise():

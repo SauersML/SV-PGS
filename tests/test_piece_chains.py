@@ -16,7 +16,7 @@ from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of, explained_bytes, links
-from sv_pgs.piece_sweeps import Part, Pieces, _Tables
+from sv_pgs.piece_sweeps import Part, Pieces, _Tables, half_bytes
 from sv_pgs.posterior_chains import READS, _factor, _Sampling, rescaled
 from sv_pgs.shared_covariates import Adjusted, shared_covariates
 from sv_pgs.shared_crosses import cross_bytes
@@ -196,9 +196,10 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 
 
 def test_a_chain_never_holds_more_than_counted() -> None:
-    """Neither while it is made nor in its reads. With many people and few records the people are all that matters; what doesn't grow with the chains goes with the difference.
-    The room for a product's sums stays with the genotypes, whoever asked for it first, and is counted there (``fit_memory.once_bytes``)."""
-    samples = 20_000
+    """Neither while it is made nor in its reads. With many people and few records the people are all that matters; what doesn't grow with the chains goes with the difference, as long as both times
+    there are enough of them to make the peak. Each number of chains is measured once before it counts: the room for a product's sums stays with the genotypes, whoever asked for it first, and is counted
+    there (``fit_memory.once_bytes``), and kernels are compiled for some numbers of columns alone."""
+    samples, few, many = 20_000, 80, 160
     problem = linked_problem(1, samples=samples)
     pieces = Pieces(problem["member_blocks"])
     part = part_of(problem, 0, pieces)
@@ -214,9 +215,10 @@ def test_a_chain_never_holds_more_than_counted() -> None:
         finally:
             tracemalloc.stop()
 
-    most(40)
-    counted = chains_bytes(40, 8, samples, 3) - chains_bytes(8, 8, samples, 3)
-    made, whole = np.subtract(most(40), most(8))
+    for count in (few, many):
+        most(count)
+    counted = chains_bytes(many, 8, samples, 3) - chains_bytes(few, 8, samples, 3)
+    made, whole = np.subtract(most(many), most(few))
     assert made <= whole <= 1.001 * counted <= 1.05 * whole
 
 
@@ -358,23 +360,23 @@ def test_a_trait_goes_by_the_links_among_its_own_people() -> None:
     have_their_posteriors(*in_part(codes, outcome, np.column_stack([quarter, np.ones(samples), np.where(quarter, 1.0, 0.02)]), count), count)
 
 
-def test_a_trait_s_chains_have_the_same_bits_whether_its_products_stay_or_are_made_again(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_trait_s_chains_have_the_same_bits_whether_its_tables_stay_or_are_made_again(monkeypatch: pytest.MonkeyPatch) -> None:
     """For a trait that a quarter of the people lack, one that only they have, and one whose people all count by weights of their own, as a yes/no trait's do. And the log says what was made again."""
     rng, samples, again = np.random.default_rng(11), 1_600, list[tuple[str, int]]()
     quarter, codes = np.arange(samples) % 4 == 0, rng.integers(-60, 61, (8, samples)).astype(np.int8)
     codes[1] = np.where(rng.random(samples) < 0.8, codes[0], codes[1])
-    outcome, size = 0.01 * codes[0] + rng.standard_normal(samples), cross_bytes(8, samples)
+    outcome, everybody_s, own = 0.01 * codes[0] + rng.standard_normal(samples), cross_bytes(8, samples), half_bytes(8)
     adjusted, problems, parts = in_part(codes, outcome, np.column_stack([~quarter, quarter, rng.uniform(0.2, 1.0, samples)]), 2)
     monkeypatch.setattr(piece_chains, "timing", lambda phase, _seconds, pieces: again.append((phase, pieces)))
 
     def run(room: int, taken: bool) -> PieceChains:
-        """With room for the products of so many traits beside everybody's, which somebody else may have ``taken`` after the first read."""
-        broker = MemoryBroker({HOST: (1 + room) * size})
+        """With room for the tables of so many traits beside everybody's products, which somebody else may have ``taken`` after the first read."""
+        broker = MemoryBroker({HOST: everybody_s + room * own})
         monkeypatch.setattr(piece_sweeps, "current_broker", lambda: broker)
         chains = chains_over(problems[0], parts, [0, 1, 2], adjusted, sets=range(6), passes=2, seed=3)
         for turn in range(3):
             if taken and turn == 1:
-                broker.reserve(HOST, room * size, "something that a fit can't do without")
+                broker.reserve(HOST, room * own, "something that a fit can't do without")
             read(chains, problems[0], np.ones(6))
         return chains
 
@@ -719,5 +721,25 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(half: float) -> None:
 
 def test_nodes_are_drawn_as_often_as_their_weights_say() -> None:
     weights = np.array([0.1, 0.0, 0.3, 0.05, 0.0, 0.02, 0.03, 0.1, 0.2, 0.05, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
-    drawn = [piece_chains._drawn_node(weights, 11, (at + 0.5) / 20_000) for at in range(20_000)]
+    drawn = [piece_chains._drawn_node(weights, (at + 0.5) / 20_000) for at in range(20_000)]
     np.testing.assert_allclose(np.bincount(drawn, minlength=16) / 20_000, weights, atol=2e-4)
+
+
+def test_no_node_without_a_weight_is_drawn_from_what_rounding_leaves_over() -> None:
+    """A lane whose sum in single precision is above that of its weights, and a number between the two: the walk used to end at the lane's last place, whatever its weight."""
+    weights, tiny = np.zeros(24, dtype=np.float32), np.finfo(np.float32).tiny
+    weights[[0, 8]], weights[16:] = (1.0, 1.5 * 2.0**-24), tiny
+    whole = float(weights[0] + weights[8])
+    between = (1.0 - 2.0**-40) * whole
+    assert between > float(weights[0]) + float(weights[8])
+    for uniform in (1.0 - 2.0**-40, 1.0):
+        assert piece_chains._drawn_node(weights, uniform) == 8
+    assert piece_chains._drawn_node(weights, 0.0) == 0
+    rng = np.random.default_rng(6)
+    for _law in range(2_000):
+        weights = np.where(rng.random(40) < 0.6, tiny, np.exp(rng.normal(0.0, 6.0, 40))).astype(np.float32)
+        lanes = weights.reshape(-1, 8)
+        reached = np.concatenate([before + np.cumsum(lane, dtype=np.float32).astype(np.float64) for lane, before in zip(lanes.T, np.concatenate([[0.0], np.cumsum(lanes.sum(axis=0, dtype=np.float32), dtype=np.float64)]))])
+        for at in reached / reached[-1]:
+            for uniform in (np.nextafter(at, 0.0), min(at, 1.0), min(np.nextafter(at, 2.0), 1.0)):
+                assert weights[piece_chains._drawn_node(weights, uniform)] > tiny

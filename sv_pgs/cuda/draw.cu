@@ -81,6 +81,8 @@ __device__ __forceinline__ void random_words(unsigned* const words, unsigned fir
     }
 }
 
+#define HIDDEN 5.9604645e-8f  // the share of a sum in single precision that rounding hides
+
 // A number above 0 and at most 1.
 __device__ __forceinline__ float unit_of(const unsigned word) { return (float)((word >> 8) + 1u) * 5.9604645e-8f; }
 
@@ -331,7 +333,9 @@ extern "C" __global__ void draw(
                     second += __shfl_xor_sync(0xFFFFFFFFu, second, apart);
                 }
                 #endif
-                // Lane after lane, each with its nodes in order: the running sum, in which the drawn node is the first to reach its chance.
+                // Lane after lane, each with its nodes in order: the running sum, in which the drawn node is the first to reach its chance. Each lane's is rounded in an order of its own, so one without a weight can
+                // seem to reach further than the one before. A lane or a node whose weight rounding hides has none and is never drawn: it can be behind the law's own nodes, or the outermost point. The last of
+                // the others takes what is left over.
                 float reached = whole;
                 #pragma unroll
                 for (int apart = 1; apart < 32; apart *= 2) {
@@ -344,13 +348,15 @@ extern "C" __global__ void draw(
                     two += __shfl_xor_sync(0xFFFFFFFFu, two, apart);
                 }
                 const float all = __shfl_sync(0xFFFFFFFFu, reached, 31), target = chance[place % 256] * all, below = reached - whole;
-                const int chosen = __ffs(__ballot_sync(0xFFFFFFFFu, reached >= target)) - 1;
+                const unsigned weighed = __ballot_sync(0xFFFFFFFFu, whole > all * HIDDEN), there = weighed & __ballot_sync(0xFFFFFFFFu, reached >= target);
+                const int chosen = there ? __ffs(there) - 1 : weighed ? 31 - __clz(weighed) : 0;
                 __syncwarp();  // every lane has read what one of them now writes
                 if (lane == chosen) {
-                    int pick = 0;
+                    int pick = -1;
                     #pragma unroll
                     for (int own = ENTRIES - 1; own >= 0; --own)
-                        if (upto[own] >= whole || below + upto[own] >= target) pick = own;  // at the latest its last with a weight
+                        if (upto[own] - (own ? upto[own - 1] : 0.0f) > whole * HIDDEN && (pick < 0 || below + upto[own] >= target)) pick = own;
+                    pick = max(pick, 0);
                     #if SIZES > 0
                     const int entry = pick - LANE_NODES;
                     const float drawn = (entry < 0 ? steep * share[pick] + sqrtf(share[pick]) * given[place % 256] : entry % 2 ? -points[entry / 2] : points[entry / 2]) / within;

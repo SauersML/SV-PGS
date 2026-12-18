@@ -1,13 +1,13 @@
 """Stage 2's genotype blocks, from the codes the fit holds (``training_codes``).
 
-One read visits every LD block once. On the host a tile's products read them where they lie. A device takes signed
+One read visits every LD block once, and the codes of the next ones come from the disk meanwhile. On the host a tile's products read them where they lie. A device takes signed
 codes: it unpacks a block at a time from its own packed genotypes (``packed_genotypes``), which stay there from the first read on as
 far as it has room."""
 
 from __future__ import annotations
 
 import time
-from typing import Any, Iterator, Sequence
+from typing import Any, Callable, Iterator, Sequence
 
 import numpy as np
 from numpy.typing import NDArray
@@ -143,11 +143,24 @@ class StoreGenotypeBlockSource:
                 "memory, or the codes it was given are at fault"
             )
 
-    def iter_tiles(self) -> Iterator[tuple[int, CodeBlockTile]]:
-        """Yield (block_index, tile) in block order; a device's tile is valid until the next is requested."""
+    def _coming(self, looks_at: Callable[[int], NDArray[np.int64] | None]) -> Iterator[int]:
+        """The blocks in their order. Before one is worked on, those after it are on their way until they have as many columns as the widest block has: so a narrow
+        one between two wide ones doesn't leave the disk too little time."""
+        asked, widest = 0, int(np.diff(self._offsets).max())
+        for block_index, stop in enumerate(self._offsets[1:].tolist()):
+            while asked < len(self._positions) and (asked <= block_index or self._offsets[asked] < stop + widest):
+                columns = looks_at(asked)
+                self._codes.ahead(self._positions[asked] if columns is None else self._positions[asked][columns])
+                asked += 1
+            yield block_index
+
+    def iter_tiles(self, looks_at: Callable[[int], NDArray[np.int64] | None] = lambda _block: None) -> Iterator[tuple[int, CodeBlockTile]]:
+        """Yield (block_index, tile) in block order; a device's tile is valid until the next is requested. ``looks_at`` says which of a block's columns its reader looks at, None for all: the
+        others aren't read ahead."""
         spans = [slice(start, stop) for start, stop in zip(self._offsets[:-1].tolist(), self._offsets[1:].tolist())]
         if self.packed is None:
-            for block_index, (rows, span) in enumerate(zip(self._positions, spans)):
+            for block_index in self._coming(looks_at):
+                rows, span = self._positions[block_index], spans[block_index]
                 yield block_index, CodeBlockTile.from_rows(self._codes, rows, self.means[span], self.scales[span])
             return
         started, came = time.perf_counter(), False

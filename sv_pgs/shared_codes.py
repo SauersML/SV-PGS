@@ -7,12 +7,11 @@ between whole genotypes, and a carrier of a record that hardly anybody carries, 
 Every record has a rule that says what a person has unless a list says otherwise: the nearest whole genotype for a record in a run, its
 commonest code for any other. A record whose lists would take more than a byte a person either way is held as its codes.
 
-A group of records needs no other group. So a store is read a few groups at a time, and none of it is ever held as a byte a code."""
+A group of records needs no other group. So a store is read a few groups at a time, and none of it is ever held as a byte a code. And the codes themselves can lie on
+a disk, from which the groups that a product needs next are read ``ahead``; what says where they are stays in memory."""
 from __future__ import annotations
 
-import mmap
-import sys
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from functools import cached_property
 from typing import Any, NamedTuple
 
@@ -22,6 +21,7 @@ from numpy.typing import NDArray
 
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE, MISSING_CODE
+from sv_pgs.filed_arrays import Disk, Filed, Growing
 
 SIGNED_CODE_OFFSET = 127
 """``s = code - SIGNED_CODE_OFFSET`` lies in [-127, 127] for every stored code."""
@@ -359,25 +359,13 @@ def _share(tile, members, slot, near, split, rows, table, edges, spot, found):
                 length //= 2
 
 
-class _Growing:
-    """An array that grows at its end, and nothing may look at it meanwhile. Linux moves its pages without a second copy."""
+class Held(NamedTuple):
+    """The bytes that some records' codes take."""
 
-    def __init__(self, dtype: Any) -> None:
-        self.array = np.empty(0, dtype=dtype)
-        self._memory: mmap.mmap | None = None
-
-    def extend(self, count: int) -> None:
-        dtype, size = self.array.dtype, self.array.size + count
-        if not count:
-            return
-        if self._memory is not None and sys.platform == "linux":
-            self.array = np.empty(0, dtype=dtype)  # a view of the old size would forbid the new one
-            self._memory.resize(size * dtype.itemsize)
-            self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
-        else:
-            held, self._memory = self.array, mmap.mmap(-1, size * dtype.itemsize, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-            self.array = np.frombuffer(self._memory, dtype=dtype, count=size)
-            self.array[: held.size] = held
+    codes: int
+    """Read a group after another, from memory or a disk."""
+    places: int
+    """What says where they are, always in memory."""
 
 
 class SharedCodes:
@@ -385,15 +373,19 @@ class SharedCodes:
     before any is read. Beside each record are the ``sums`` and ``squares`` of its signed codes and how many people have no whole number of copies
     (``fractions``).
 
-    ``reserve`` is told what all of it takes, in bytes, before it grows."""
+    With a ``disk`` the codes lie there. ``reserve`` is told what all of it takes of the memory, in bytes, before it grows."""
 
-    def __init__(self, records: int, people: int, reserve: Callable[[int], None] = lambda _bytes: None) -> None:
-        self.records, self.people, self._reserve, self._filled = int(records), int(people), reserve, 0
+    def __init__(self, records: int, people: int, reserve: Callable[[int], None] = lambda _bytes: None, disk: Disk | None = None) -> None:
+        self.records, self.people, self._reserve, self._filled, self._disk = int(records), int(people), reserve, 0, disk
+
+        def codes(dtype: Any) -> Growing:
+            return Growing(dtype) if disk is None else Filed(dtype, disk)
+
         blocks, groups = -(-self.people // PEOPLE), -(-self.records // GROUP)
-        self._near, self._split, self._rows, self._table = _Growing(np.uint8), _Growing(np.uint16), _Growing(np.uint16), _Growing(np.int8)
-        self._person, self._code, self._plain = _Growing(np.uint16), _Growing(np.int8), _Growing(np.int8)
-        self._first, self._few = _Growing(np.int64), _Growing(np.int64)
-        self._spot, self._edges, self._slot = _Growing(np.int64), _Growing(np.int64), _Growing(np.int64)
+        self._near, self._split, self._rows, self._table = codes(np.uint8), codes(np.uint16), codes(np.uint16), codes(np.int8)
+        self._person, self._code, self._plain = codes(np.uint16), codes(np.int8), codes(np.int8)
+        self._first, self._few = Growing(np.int64), Growing(np.int64)
+        self._spot, self._edges, self._slot = Growing(np.int64), Growing(np.int64), Growing(np.int64)
         self._first.extend(1)
         self._few.extend(1)
         self._runs, self._begin, self._counts = np.zeros(groups + 1, np.int64), np.empty((groups, blocks + 1), np.int64), np.zeros((groups, blocks, GROUP), np.uint16)
@@ -424,12 +416,25 @@ class SharedCodes:
     @property
     def nbytes(self) -> int:
         """What is held so far, and the arrays with an entry a record."""
-        parts = vars(self).values()
-        return sum(part.array.nbytes for part in parts if isinstance(part, _Growing)) + sum(part.nbytes for part in parts if isinstance(part, np.ndarray))
+        return sum(self.held)
 
-    def _grow(self, *wanted: tuple[_Growing, int]) -> list[NDArray[Any]]:
+    @property
+    def held(self) -> Held:
+        """``nbytes``, those of the codes and those that say where they are."""
+        codes = sum(part.array.nbytes for part in (self._near, self._split, self._rows, self._table, self._person, self._code, self._plain))
+        return Held(codes, sum(part.array.nbytes for part in self._growing) - codes + self._by_record)
+
+    @property
+    def _growing(self) -> list[Growing]:
+        return [part for part in vars(self).values() if isinstance(part, Growing)]
+
+    @property
+    def _by_record(self) -> int:
+        return sum(part.nbytes for part in vars(self).values() if isinstance(part, np.ndarray))
+
+    def _grow(self, *wanted: tuple[Growing, int]) -> list[NDArray[Any]]:
         """The new ends of these arrays, so many entries each."""
-        self._reserve(self.nbytes + sum(int(count) * part.array.itemsize for part, count in wanted))
+        self._reserve(self._by_record + sum(part.takes(part.array.size) for part in self._growing) + sum(part.takes(int(count)) for part, count in wanted))
         for part, count in wanted:
             part.extend(int(count))
         return [part.array[part.array.size - int(count) :] for part, count in wanted]
@@ -495,6 +500,30 @@ class SharedCodes:
             stops = np.cumsum(length)
             for run, piece, size, stop in zip(*made, length, stops):
                 end[stop - size : stop] = part[run, piece].reshape(-1)[:size]
+
+    def ahead(self, records: NDArray[np.int64]) -> None:
+        """A product with ``records`` comes next: the codes of their groups are read from the disk now, beside whatever else runs."""
+        if self._disk is None or self._disk.is_memory:
+            return
+        groups = np.unique(records // GROUP)
+        for own in np.split(groups, np.flatnonzero(np.diff(groups) != 1) + 1):
+            if own.size:
+                self._disk.ahead(self._codes_of(int(own[0]), int(own[-1]) + 1))
+
+    def _codes_of(self, first: int, last: int) -> Iterator[tuple[Any, int, int]]:
+        """Where the codes of the groups from ``first`` to before ``last`` lie: each array and the numbers of its entries."""
+        run, end = self._runs[first], self._runs[last]
+        lines = self._line[first * GROUP : last * GROUP]
+        if end > run:
+            spot = self._spot.array.reshape(-1, self._begin.shape[1])
+            yield self._near, run * self.people, end * self.people
+            yield self._split, self._first.array[run] * PARTS, self._first.array[end] * PARTS
+            yield self._rows, spot[run, 0], spot[end - 1, -1]
+            yield self._table, self._few.array[run] * PART, self._few.array[end] * PART
+        for part in (self._person, self._code):
+            yield part, self._begin[first, 0], self._begin[last - 1, -1]
+        if (whole := lines[lines >= 0]).size:
+            yield self._plain, whole[0] * self.people, (whole[-1] + 1) * self.people
 
     def signed(self, records: NDArray[np.int64], out: NDArray[np.int8] | None = None) -> NDArray[np.int8]:
         """The codes less SIGNED_CODE_OFFSET of ``records``, a row each, in a new array or in the first columns of ``out``."""

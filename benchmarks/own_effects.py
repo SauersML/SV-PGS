@@ -19,6 +19,9 @@ left each variant, which have the same fixed points as the bound. The methods:
   shift h_j and precision w_j that the data and the other variants give it. With these v_j held, the model above is a normal regression at each of ``RATIOS``: at 0 it is the
   shared fit itself, and its evidence needs no bound. The solutions are averaged by their evidence. A record whose effects cancel in the people as a whole has hardly
   any v_j, so its own effects stay hidden.
+- ``own_sampled``: the model above by Gibbs sampling, with the weights and the noise drawn as well. A chain that drew the ratio too would move it slowly, for the own effects it
+  has just drawn hold it. So the ratio is held at each of ``RATIOS`` in turn, and the evidence between two of them is the integral of its slope, which the chain gives.
+- ``shared_sampled``: its first step alone, without own effects.
 
 ``--axes components`` puts the ancestry components among the covariates in the place of p, as a study has them that knows nobody's proportions: less their mean, and in one
 unit for all in which their variances add up to 1. How they are rotated makes no difference. The results' names then end in ``_components``.
@@ -47,13 +50,17 @@ QUIET = 5
 SMALLEST_STEP = 1.05
 """The ratio moves by factors, from 2 down to this one."""
 SWEEPS = 1000
-METHODS = ("shared_effects", "own_effects", "unlinked_effects", "own_after_shared", "own_averaged", "own_normal")
+METHODS = ("shared_effects", "own_effects", "unlinked_effects", "own_after_shared", "own_averaged", "own_normal", "shared_sampled", "own_sampled")
 RATIOS = (0.0, 0.03, 0.1, 0.3, 1.0)
 """Of an ancestry's own effect variance to the shared one, each as likely as the others before the data. 0 is the shared fit itself."""
 DIRECTIONS, PROBES = 600, 16
 """Of a normal regression's log determinant: the strongest directions, whose part is exact, and the random vectors that give the rest."""
 SMALLEST_PULL = 1e-5
 """A variant whose variance times precision is below this stays out of the normal regressions."""
+BURN, KEPT = 60, 60
+"""Sweeps of a chain at each ratio before those that count, and those."""
+SPREAD = 0.2
+"""How many variants the prior of the weights counts as in every node: 5 in all, against 50 that act in the sparsest traits."""
 
 
 @numba.njit(nogil=True, fastmath={"reassoc", "contract"})
@@ -186,6 +193,96 @@ def fit(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int
     return means, expected, learned | {"bounds": bounds}, (weights, variances, noise, means, cavities)
 
 
+@numba.njit(nogil=True, fastmath={"reassoc", "contract"})
+def walk(design, grams, residual, now, noise, variances, log_weights, scales, random, means, counts):
+    """One sweep of a chain: every variant's first ``scales.size`` effects ``now`` are drawn given all others, from the likelihood that ``sweep`` describes. Adds their expected values to
+    ``means`` and the nodes drawn to ``counts``. Returns the expected slope of the log evidence in the log of the ratio of the own effects' variance to the shared one's."""
+    (variants, _, people), effects, nodes = design.shape, scales.size, variances.size
+    slope, root, shift, logs = 0.0, np.sqrt(scales), np.empty(effects), np.empty(nodes)
+    narrowed, centres, drawn = np.empty((nodes, effects)), np.empty((nodes, effects)), np.empty(effects)
+    for variant in range(variants):
+        own = grams[variant, :effects, :effects] / noise
+        for effect in range(effects):
+            along = np.float32(0.0)
+            row = design[variant, effect]
+            for person in range(people):
+                along += row[person] * residual[person]
+            shift[effect] = along / noise
+        information, axes = np.linalg.eigh(root.reshape(-1, 1) * own * root)
+        turned = axes.T @ (root * (shift + own @ now[variant]))
+        for node in range(nodes):
+            logs[node] = log_weights[node]
+            for axis in range(effects):
+                narrowed[node, axis] = variances[node] / (1.0 + variances[node] * information[axis])
+                centres[node, axis] = turned[axis] * narrowed[node, axis]
+                logs[node] += 0.5 * (turned[axis] * centres[node, axis] - np.log1p(variances[node] * information[axis]))
+        share = np.exp(logs - logs.max())
+        share /= share.sum()
+        left, chosen = random.random(), nodes - 1
+        for node in range(nodes):
+            left -= share[node]
+            if left < 0:
+                chosen = node
+                break
+        counts[chosen] += 1
+        mean = np.zeros(effects)
+        for node in range(nodes):
+            for axis in range(effects):
+                mean[axis] += share[node] * centres[node, axis]
+            for effect in range(1, effects):
+                if variances[node] > 0:
+                    square = 0.0
+                    for axis in range(effects):
+                        square += axes[effect, axis] ** 2 * (narrowed[node, axis] + centres[node, axis] ** 2)
+                    slope += 0.5 * share[node] * (square / variances[node] - 1.0)
+        means[variant, :effects] += root * (axes @ mean)
+        for axis in range(effects):
+            drawn[axis] = centres[chosen, axis] + np.sqrt(narrowed[chosen, axis]) * random.standard_normal()
+        new = root * (axes @ drawn)
+        for effect in range(effects):
+            step = np.float32(new[effect] - now[variant, effect])
+            if step != 0:
+                row = design[variant, effect]
+                for person in range(people):
+                    residual[person] -= step * row[person]
+            now[variant, effect] = new[effect]
+    return slope
+
+
+def sampled(design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str, ratios: tuple[float, ...] = RATIOS, given: tuple | None = None,
+            burn: int = BURN, kept: int = KEPT, seed: int = 1) -> tuple[np.ndarray, dict]:
+    """The effects' posterior means at each of the ``ratios`` [ratios, variants, effects], whose first is 0, and what was learned: the evidence of each ratio beyond that of the first and the
+    shares it gives them. ``given``: the nodes' variances and weights and the noise, which are then held."""
+    (variants, effects, _), started, random = design.shape, time.perf_counter(), np.random.default_rng(seed)
+    total = float(outcome @ outcome) / degrees
+    variances, weights, noise = given or (np.concatenate([[0.0], total * degrees / grams[:, 0, 0].mean() * np.logspace(-7, -0.5, NODES - 1)]), np.full(NODES, 1.0 / NODES), total)
+    now, solutions, slopes, acting = np.zeros((variants, effects)), np.zeros((len(ratios), variants, effects)), np.zeros((len(ratios), kept)), []
+    for number, ratio in enumerate(ratios):
+        scales = np.concatenate([[1.0], np.full(effects - 1, ratio)]) if ratio else np.ones(1)
+        residual = outcome.astype(np.float32) - predictor(design, now)
+        for turn in range(burn + kept):
+            means, counts = np.zeros((variants, effects)), np.zeros(variances.size, dtype=np.int64)
+            with np.errstate(divide="ignore"):
+                slope = walk(design, grams, residual, now, noise, variances, np.log(weights), scales, random, means, counts)
+            if given is None:
+                noise = float(np.dot(residual.astype(np.float64), residual)) / random.chisquare(degrees)
+                weights = random.dirichlet(counts + SPREAD)
+            if turn >= burn:
+                solutions[number] += means / kept
+                slopes[number, turn - burn] = slope
+        acting.append(1.0 - weights[0])
+    # Near 0 the slope in the log grows as the ratio itself, so that its integral from 0 to the first ratio is the slope there.
+    mean, evidence = slopes.mean(axis=1), np.zeros(len(ratios))
+    evidence[1:] = mean[1:2].sum() + np.concatenate([[0.0], np.cumsum(0.5 * (mean[2:] + mean[1:-1]) * np.diff(np.log(ratios[1:])))])[: len(ratios) - 1]
+    shares = np.exp(evidence - evidence.max())
+    shares /= shares.sum()
+    halves = slopes.reshape(len(ratios), 2, -1).mean(axis=2)
+    learned = {"seconds": time.perf_counter() - started, "ratio": float(shares @ ratios), "shares": shares.tolist(), "bounds": evidence.tolist(), "slopes": mean.tolist(),
+               "slopes_apart": (halves[:, 1] - halves[:, 0]).tolist(), "acting": acting, "noise": float(noise)}
+    print(f"{name}: {json.dumps(learned)}", flush=True)
+    return solutions, learned
+
+
 def predictor(design: np.ndarray, means: np.ndarray) -> np.ndarray:
     """Every person's sum of the columns times ``means``, whose effects may be the first few only. In parts: one product over all of it would copy the design,
     once in every worker."""
@@ -268,7 +365,7 @@ def normal_solutions(design: np.ndarray, sizes: np.ndarray, outcome: np.ndarray,
 
 
 def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarray, degrees: int, name: str) -> tuple[np.ndarray, dict]:
-    """The posterior means [variants, 1 + ancestries] by one of ``METHODS``; of ``own_averaged`` and ``own_normal`` those at each of ``RATIOS``, which ``shares`` average."""
+    """The posterior means [variants, 1 + ancestries] by one of ``METHODS``; of ``own_averaged``, ``own_normal`` and ``own_sampled`` those at each of ``RATIOS``, which ``shares`` average."""
     variants, effects, people = design.shape
     if method == "own_effects":
         means, _, learned, _ = fit(design, grams, outcome, degrees, name)
@@ -277,6 +374,8 @@ def fitted(method: str, design: np.ndarray, grams: np.ndarray, outcome: np.ndarr
         squares = np.einsum("vaa->va", grams).reshape(-1, 1, 1)
         means, _, learned, _ = fit(design.reshape(-1, 1, people), squares, outcome, degrees, name, classes=np.tile((np.arange(effects) > 0).astype(np.int64), variants))
         return means.reshape(variants, effects), learned
+    if method in ("shared_sampled", "own_sampled"):
+        return sampled(design, grams, outcome, degrees, name, RATIOS[:1] if method == "shared_sampled" else RATIOS)
     shared, expected, learned, last = fit(design[:, :1], grams[:, :1, :1], outcome, degrees, name)
     means = np.concatenate([shared, np.zeros((variants, effects - 1))], axis=1)
     if method == "own_after_shared":

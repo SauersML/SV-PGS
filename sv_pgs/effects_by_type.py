@@ -2,8 +2,8 @@
 of small variants, how few variants hold most of it, and how effects change with frequency and length.
 
 Every quantity is a function of the effects, worked out in each draw of all effects from the fit's posterior law
-(``draw_laws``); ``Finding`` holds its estimate and the draws' 5% and 95% points. The learned prior is not read: its
-variance is no estimate of heritability (docs/model.md). ``benchmarks/results/variant_effects`` has the definitions and says
+(``draw_laws``); ``Finding`` holds its estimate and the draws' 5% and 95% points. No estimate comes from the learned prior: its
+variance is no estimate of heritability (docs/model.md). It only says how much the trait taught it (``taught``). ``benchmarks/results/variant_effects`` has the definitions and says
 how far the intervals can be trusted; until they can, all of this is experimental.
 
 A share, Cov(g_c, g) / Var(g) for g_c the part of the genetic value g from type c, gives half of what two types share through
@@ -27,7 +27,9 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, VariantTable
 from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, tile_rows
+from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.memory_broker import each
 from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
@@ -346,7 +348,7 @@ def drawn(
         tally.add(start, variance, variance * (unit[start:stop] ** 2)[:, None], law.random_weights(start, stop))
 
     with ThreadPoolExecutor(workers) as pool, threadpool_limits(1, user_api="blas"):
-        list(pool.map(add, range(0, law.shape[0], step)))
+        each(pool, add, range(0, law.shape[0], step))
     return tally, values
 
 
@@ -359,7 +361,7 @@ def record_lengths(table: VariantTable) -> F64Array:
     return np.where(np.isfinite(stated), stated, lengths)
 
 
-REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "note")
+REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "left_of_prior", "chance_it_matters", "note")
 STATUS = "experimental, no interval"
 """What every row says of itself until intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives neither
 an interval nor a ``verdict``."""
@@ -367,6 +369,14 @@ LOW = "usually too small in simulated traits, and the part of SVs the most (docs
 FARTHEST = 100.0
 """A ratio whose interval's ends are more than this many times apart is given no number."""
 UNDETERMINED = "not determined by these data (variance_beyond_small says by how much the variance differs)"
+STARTS = {
+    "slope_with_frequency": f"every fit starts from a published slope of {FREQUENCY_SLOPE[0]:g}: a value near it may not come from this trait",
+    "slope_with_length": "every fit starts from 0: a value near it can mean that this trait didn't show a slope",
+    "ratio_to_small": "every fit starts from 1: a value near it can mean that this trait didn't show a difference, not that there is none",
+}
+"""What is said beside a quantity that the learned prior shapes where the data are weak. The draws of the effects come from that prior."""
+LEARNED = {"slope_with_frequency": "frequency", "slope_with_length": "SV length", "ratio_to_small": "SV"}
+"""The column of a learned law (``annotation_design.LawColumns``) that stands for each of these quantities. All types of SVs share theirs, and repeats have none for their ratio."""
 TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
 
 
@@ -375,13 +385,23 @@ def undetermined(ratio: Finding) -> bool:
     return not ratio.high <= FARTHEST * ratio.low
 
 
+def taught(law: object) -> dict[str, tuple[float, float]]:
+    """What a trait taught the ``law`` about each quantity of LEARNED: how wide the 95% interval of its column's factor still is, over all starts together, in units of its width under the prior alone; and
+    the column's chance to matter, the mean over the starts. Nothing for a law that wasn't learned from samples."""
+    if not isinstance(law, SavedLaw) or not law.starts.size:
+        return {}
+    at = [law.columns.tolist().index(column) for column in LEARNED.values()]
+    after, before = law.factors[:, at, 2].max(axis=0) - law.factors[:, at, 1].min(axis=0), law.prior[at, 2] - law.prior[at, 1]
+    return dict(zip(LEARNED, zip((after / before).tolist(), law.matters[:, at].mean(axis=0).tolist())))
+
+
 def effect_report(
-    model_names: Sequence[str], scoring: Sequence[ScoringModel], noise_variance: F64Array, settled: BoolArray, nothing: BoolArray, store: DosageStore, people: I64Array,
-    prevalence: F64Array | None, working_bytes: int, workers: int,
+    model_names: Sequence[str], scoring: Sequence[ScoringModel], laws: Sequence[object], noise_variance: F64Array, settled: BoolArray, nothing: BoolArray, store: DosageStore,
+    people: I64Array, prevalence: F64Array | None, working_bytes: int, workers: int,
 ) -> list[tuple[object, ...]]:
     """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
     covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, neither
-    a variance is given nor are effects above a size counted. A ratio that these data don't determine gets no number. A model whose fit did not settle says so in each line, and one that found
+    a variance is given nor are effects above a size counted. A ratio that these data don't determine gets no number. ``laws`` are the models' own, for ``taught``. A model whose fit did not settle says so in each line, and one that found
     ``nothing`` (``model_acceptance.found_nothing``) gets one line that says so: its shares would be those of its prior."""
     table, reader = store.variant_table, StoreRowReader(store, people)
     classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
@@ -392,7 +412,7 @@ def effect_report(
     for place, (name, model) in enumerate(zip(model_names, scoring)):
         rows, law = model.store_rows, model.posterior_draws
         if nothing[place]:
-            lines.append((name, STATUS, ALL, rows.size, "genetic_variance", np.nan, "the fit found no genetic variance it can measure"))
+            lines.append((name, STATUS, ALL, rows.size, "genetic_variance", np.nan, np.nan, np.nan, "the fit found no genetic variance it can measure"))
             continue
         if laid is None or not np.array_equal(laid[0], rows):
             laid = rows, Layout.of(
@@ -414,11 +434,14 @@ def effect_report(
         else:
             cases, size = np.nan, 1.0 / np.sqrt(np.mean(covariance.sum(axis=(0, 1))) + noise_variance[place])
         counts = {ALL: rows.size} | {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
+        told = taught(laws[place])
         for (group, quantity), draws in quantities(tally, covariance, size).items():
             if quantity.startswith(("above_", "genetic_", "variance_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
                 continue
             found = finding(quantity, draws)
             open_ratio = quantity == "ratio_to_small" and undetermined(found)
-            notes = [UNDETERMINED] * open_ratio + [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled[place])
-            lines.append((name, STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, "; ".join(notes)))
+            notes = [UNDETERMINED] if open_ratio else [STARTS[quantity]] if quantity in STARTS else []
+            notes += [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled[place])
+            left, matters = (np.nan, np.nan) if (group, quantity) == (REPEAT, "ratio_to_small") else told.get(quantity, (np.nan, np.nan))
+            lines.append((name, STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, f"{left:.2g}", f"{matters:.2g}", "; ".join(notes)))
     return lines
