@@ -42,7 +42,9 @@ from sv_pgs.variant_typing import structural_variant_class_from_token, variant_c
 SITES_FILE = "sites.vcf.gz"
 """The store's records with their alleles, one ALT each, in its order and without genotypes."""
 STRETCH_BASES = 10_000_000
+"""How much of a chromosome one worker reads of a VCF with an index, chosen by hand: take it from the reading speed and from what a stopped import may lose."""
 PIECE_RECORDS = 20_000
+"""The most records in one worker's piece of any other file and in one part of it, chosen by hand: replaced as STRETCH_BASES is."""
 _TOLD_EVERY = 60.0
 """Seconds between two lines about how far the import is."""
 _NOT_A_VARIANT = ("*", "<*>", "<NON_REF>")
@@ -89,13 +91,16 @@ Records = Iterator[tuple[int | None, Site | str, U8Array | None]]
 def chromosome_of(name: str) -> int | None:
     """The number of an autosome, however the file writes it; None for every other sequence."""
     plain = name.lower().removeprefix("chr")
+    # The autosomes are 1 to 22.
     return int(plain) if plain.isdigit() and 1 <= int(plain) <= 22 else None
 
 
 def _coded(values: NDArray, where: str) -> tuple[U8Array, float]:
     """ALT dosages, NaN where there is none, as codes, and the share of people who have one. Whoever has none gets the others' mean."""
     called = ~np.isnan(values)
+    # In thousandths of an allele, as the store's encoding takes them.
     milli = np.rint(values[called].astype(np.float64) * 1000.0)
+    # A hundredth of an allele beyond 0 or 2 is rounding in the file, by hand: take it from the digits that the file writes.
     if milli.size and not -10 <= milli.min() <= milli.max() <= MAXIMUM_DOSAGE_MILLI + 10:
         raise InputError(f"{where}: a dosage is {values[called][np.argmax(np.abs(milli - 1000))]:g}; a dosage of an ALT allele lies between 0 and 2")
     codes = np.empty(values.shape[0], dtype=np.uint8)
@@ -127,6 +132,7 @@ def _typed(position: int, ref: str, alt: str, sv_type: str | None, sv_length: fl
 def _named(identifier: str | None, chromosome: int, position: int, ref: str, alt: str, kind: VariantClass, length: float) -> str:
     if identifier and identifier != ".":
         return identifier
+    # Longer alleles would make a name that nobody reads: 60 letters, chosen by hand.
     if len(ref) + len(alt) <= 60:
         return f"chr{chromosome}:{position}:{ref}:{alt}"
     return f"chr{chromosome}:{position}:{kind.value}:{length:g}"
@@ -185,6 +191,7 @@ def _vcf_pieces(path: Path) -> tuple[list[tuple[Any, ...]], str | None]:
         if there and name in lengths:
             pieces += [(f"{name}:{first}-{first + STRETCH_BASES - 1}", first, first + STRETCH_BASES - 1) for first in range(1, lengths[name] + 1, STRETCH_BASES)]
         elif there:
+            # The file doesn't say how long the sequence is; a position has 31 bits in BCF.
             pieces.append((name, 1, 2**31))
     reader.close()
     return pieces, build
@@ -242,6 +249,7 @@ def _vcf_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSv
                     continue
                 if len(alts) == 1:
                     calls = record.gt_types[columns]
+                    # cyvcf2 (gts012) writes 3 for an unknown genotype.
                     values = np.where(calls == 3, np.nan, calls)
                 else:
                     alleles = record.genotype.array()[columns, :-1]
@@ -270,6 +278,7 @@ def _plink_people(path: Path) -> list[str]:
         if not path.with_suffix(ending).exists():
             raise InputError(f"{path} needs {path.with_suffix(ending).name} beside it")
     with open(path, "rb") as handle:
+        # PLINK's description of .bed: three bytes, the last of which says that the file goes record by record.
         if handle.read(3) != b"\x6c\x1b\x01":
             raise InputError(f"{path} is not a PLINK 1 .bed file with one record after the other")
     rows = [line.split() for line in path.with_suffix(".fam").read_text().splitlines() if line.strip()]
@@ -283,7 +292,9 @@ def _plink_pieces(path: Path) -> list[tuple[Any, ...]]:
     ends = np.flatnonzero(text == ord("\n")) + 1
     if text.size and (not ends.size or ends[-1] != text.size):
         ends = np.append(ends, text.size)
+    # A .bed has four genotypes in a byte, and each record begins with a new one.
     records, width = ends.size, -(-len(_plink_people(path)) // 4)
+    # The 3 bytes at the beginning of a .bed, then the records.
     if path.stat().st_size != 3 + records * width:
         raise InputError(f"{path} has {path.stat().st_size:,} bytes, but {records:,} records of {path.with_suffix('.bim').name} and the people of {path.with_suffix('.fam').name} need {3 + records * width:,}")
     edges = np.concatenate([[0], ends]).tolist()
@@ -296,7 +307,9 @@ def _plink_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: Stated
         handle.seek(start)
         lines = handle.read(stop - start).decode().splitlines()
     people = len(_plink_people(path))
+    # Four genotypes in a byte.
     width = -(-people // 4)
+    # The records begin after the 3 bytes that name the format.
     packed = np.memmap(path, dtype=np.uint8, mode="r", offset=3 + first * width, shape=(count, width))
     for line, row in zip(lines, packed, strict=True):
         name, identifier, _morgans, at, alt, ref = line.split()
@@ -329,17 +342,23 @@ class _Bgen(NamedTuple):
 
 def _bgen_header(path: Path) -> _Bgen:
     with open(path, "rb") as handle:
+        # The BGEN specification: where the records begin, then the header block: its length, the records, the people and the name, 4 bytes each, 20 together.
         offset, header, records, people, magic = struct.unpack("<IIII4s", handle.read(20))
         handle.seek(header)
+        # The header block ends with 4 bytes of flags.
         flags, = struct.unpack("<I", handle.read(4))
         if magic not in (b"bgen", b"\0\0\0\0"):
             raise InputError(f"{path} is not a BGEN file")
+        # Flags, bits 2 to 5 (15 is four of them): the layout, of which 2 is the present one.
         if (flags >> 2) & 15 != 2:
             raise InputError(f"{path} is in BGEN's old layout; `plink2 --bgen {path} ref-first --export bgen-1.2 bits=8` writes the present one")
         names: list[str] = []
+        # Flags, bit 31: the people's names follow.
         if flags >> 31:
+            # Two numbers of 4 bytes, 8 together: the block's length and how many names.
             _length, count = struct.unpack("<II", handle.read(8))
             names = [handle.read(struct.unpack("<H", handle.read(2))[0]).decode() for _person in range(count)]
+    # The specification counts the offset from byte 4 on; bits 0 and 1 of the flags (3) say how the genotypes are packed.
     return _Bgen(offset + 4, records, people, flags & 3, names)
 
 
@@ -363,8 +382,10 @@ def _bgen_site(handle: Any) -> tuple[str, str, int, list[str], int]:
         return handle.read(length).decode()
 
     first, second, chromosome = text("<H"), text("<H"), text("<H")
+    # A position of 4 bytes and the number of alleles in 2: 6 together.
     position, count = struct.unpack("<IH", handle.read(6))
     alleles = [text("<I") for _allele in range(count)]
+    # The length of the genotypes, in 4 bytes.
     return chromosome, second or first, position, alleles, struct.unpack("<I", handle.read(4))[0]
 
 
@@ -391,8 +412,10 @@ def _bgen_dosages(block: bytes, where: str) -> F64Array:
     count, _alleles, fewest, most = struct.unpack_from("<IHBB", block)
     if (fewest, most) != (2, 2):
         raise InputError(f"{where}: somebody has {fewest if fewest != 2 else most} copies of an autosome; everybody needs two")
+    # The first 8 bytes were just read: the people in 4, the alleles in 2, and the fewest and most copies.
     states, (phased, bits) = np.frombuffer(block, np.uint8, count, 8), block[8 + count : 10 + count]
     data = block[10 + count :]
+    # numpy has whole numbers of 8, 16 and 32 bits; any other width is put together from single bits.
     if bits in (8, 16, 32):
         whole = np.frombuffer(data, f"<u{bits // 8}", 2 * count).astype(np.float64)
     else:
@@ -634,7 +657,7 @@ def _write_chromosome(root: Path, chromosome: str, sites: Sequence[Site], blocks
     table = VariantTable(
         chromosome=np.full(count, chromosome_of(chromosome), dtype=np.int8),
         position=position,
-        genetic_position_cm=position / 1e6,  # nothing in a fit reads it
+        genetic_position_cm=position / 1e6,  # 1e6 bases for a centimorgan, the genome's average; nothing in a fit reads it
         ref_length=np.array([len(site.ref) for site in sites], dtype=np.int32),
         alt_length=np.array([len(site.alt) for site in sites], dtype=np.int32),
         variant_class=np.array([VARIANT_CLASSES.index(site.kind) for site in sites], dtype=np.uint8),
@@ -714,6 +737,7 @@ def _import(files: Sequence[Path], folder: Path, svs: Path | None, like: Path | 
     """Write the store into ``folder``, where the pieces are kept too."""
     sources = [Source.of(path) for path in files]
     people, stated = _people(sources), stated_svs(svs)
+    # Each worker holds a byte for every person and record. All of them take a quarter (4) of the memory, chosen by hand: count what else a worker holds.
     at_once = max(DEFAULT_INNER_CHUNK_ROWS, min(PIECE_RECORDS, memory_bytes // (4 * threads * len(people))))
     works, read_from = list[_Work](), []
     for number, source in enumerate(sources):
@@ -779,6 +803,7 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
     _finish(root, chromosomes, counts, md5s, identities, people)
     tell(f"{len(people):,} people, {sum(counts):,} records: " + ", ".join(f"{count:,} {kind}" for kind, count in kinds.most_common()))
     if imputed:
+        # The middle half lies between the quartiles, .25 and .75.
         low, middle, high = np.quantile(imputed, [0.25, 0.5, 0.75])
         tell(f"{len(imputed):,} of them are imputed, with an r2 of {middle:.2f} in the middle and {low:.2f} to {high:.2f} for the middle half; the fit counts on each as far as its r2 says")
 
