@@ -87,7 +87,9 @@ def _allele(fields: list[str]) -> Allele:
     _chromosome, position, identifier, ref, alt, _quality, _filter, info = fields
     if not (ref + alt).isalpha():  # <DEL>, or a breakend such as N[chr2:321682[
         end, length, codes = (int(found[1]) if (found := re.search(rf"(?:^|;){name}=(\d+)", info)) else None for name in ("END", "SVLEN", CODES))
-        return Allele(int(position), *("" if allele.isalpha() else allele for allele in (ref, alt)), Facts(end, length, identifier, codes))
+        # A breakend's allele names both of its ends. An insertion ends where it begins, which says no more than its position.
+        facts = Facts(None, None, "", None) if re.search(r"[\[\]]", ref + alt) else Facts(None if end == int(position) else end, length, identifier, codes)
+        return Allele(int(position), *("" if allele.isalpha() else allele for allele in (ref, alt)), facts)
     return Allele(*_shortest(int(position), ref.upper(), alt.upper()), None)
 
 
