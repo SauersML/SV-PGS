@@ -43,39 +43,123 @@ published, start wide	0.05	all	10000	all	all	seconds	products of all records, 60
 published, start wide	0.05	all	10000	all	all	peak_gb	products of all records, 60 rounds	8	1.1	0		36.7		0		fda3bdd7
 published, start wide	0.05	all	10000	all	all	r2	genotypes, 60 rounds - products of all records, 60 rounds	8	0.000335	0.001485				0		fda3bdd7
 published, start wide	0.05	all	10000	all	all	r2	genotypes, 65 rounds of an eighth - products of all records, 60 rounds	8	0.0078975	0.0065043				0		fda3bdd7
-measured, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.7034			69.3		0		f08f85f6
-measured, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	69.3			69.3		0		f08f85f6
-measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.2			69.3		0		f08f85f6
-measured, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last 32	1	0.70018			69.3		0		f08f85f6
-measured, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last 32	1	69.3			69.3		0		f08f85f6
-measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last 32	1	3.2			69.3		0		f08f85f6
-measured, start few	0.05	all	100000	all	all	r2	genotypes, under the true law	1	0.70228					0		f08f85f6
-measured, start few	0.05	all	100000	all	all	seconds	genotypes, under the true law	0						1	1 the same chains as in the row with the learned law	
-measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, under the true law	1	3.2					0		f08f85f6
-measured, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.68851			69.3		0		f08f85f6
-measured, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	69.3			69.3		0		f08f85f6
-measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.2			69.3		0		f08f85f6
-measured, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last 32	1	0.67581			69.3		0		f08f85f6
-measured, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last 32	1	69.3			69.3		0		f08f85f6
-measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last 32	1	3.2			69.3		0		f08f85f6
-measured, start wide	0.05	all	100000	all	all	r2	genotypes, under the true law	1	0.70486					0		f08f85f6
-measured, start wide	0.05	all	100000	all	all	seconds	genotypes, under the true law	0						1	1 the same chains as in the row with the learned law	
-measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, under the true law	1	3.2					0		f08f85f6
-published, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.92534			67.7		0		f08f85f6
-published, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	67.7			67.7		0		f08f85f6
-published, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.4			67.7		0		f08f85f6
-published, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last 32	1	0.92244			67.7		0		f08f85f6
-published, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last 32	1	67.7			67.7		0		f08f85f6
-published, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last 32	1	3.4			67.7		0		f08f85f6
-published, start few	0.05	all	100000	all	all	r2	genotypes, under the true law	1	0.92497					0		f08f85f6
-published, start few	0.05	all	100000	all	all	seconds	genotypes, under the true law	0						1	1 the same chains as in the row with the learned law	
-published, start few	0.05	all	100000	all	all	peak_gb	genotypes, under the true law	1	3.4					0		f08f85f6
-published, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.92254			67.7		0		f08f85f6
-published, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	67.7			67.7		0		f08f85f6
-published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.4			67.7		0		f08f85f6
-published, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last 32	1	0.91579			67.7		0		f08f85f6
-published, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last 32	1	67.7			67.7		0		f08f85f6
-published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last 32	1	3.4			67.7		0		f08f85f6
-published, start wide	0.05	all	100000	all	all	r2	genotypes, under the true law	1	0.92515					0		f08f85f6
-published, start wide	0.05	all	100000	all	all	seconds	genotypes, under the true law	0						1	1 the same chains as in the row with the learned law	
-published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, under the true law	1	3.4					0		f08f85f6
+measured, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.7046			39.7	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	39.7			39.7	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.2			39.7	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last half	1	0.69991			39.7	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last half	1	39.7			39.7	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last half	1	3.2			39.7	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	r2	genotypes, 130 rounds of an eighth	1	0.70608			63.5	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	seconds	genotypes, 130 rounds of an eighth	1	63.5			63.5	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, 130 rounds of an eighth	1	3.2			63.5	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	r2	genotypes, 130 rounds of an eighth, means of the last half	1	0.70657			63.5	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	seconds	genotypes, 130 rounds of an eighth, means of the last half	1	63.5			63.5	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, 130 rounds of an eighth, means of the last half	1	3.2			63.5	0	0		17d09b91
+measured, start few	0.05	all	100000	all	all	r2	genotypes, 260 rounds of an eighth	1	0.70384			125.1	1	0		17d09b91
+measured, start few	0.05	all	100000	all	all	seconds	genotypes, 260 rounds of an eighth	1	125.1			125.1	1	0		17d09b91
+measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, 260 rounds of an eighth	1	3.2			125.1	1	0		17d09b91
+measured, start few	0.05	all	100000	all	all	r2	genotypes, 260 rounds of an eighth, means of the last half	1	0.70578			125.1	1	0		17d09b91
+measured, start few	0.05	all	100000	all	all	seconds	genotypes, 260 rounds of an eighth, means of the last half	1	125.1			125.1	1	0		17d09b91
+measured, start few	0.05	all	100000	all	all	peak_gb	genotypes, 260 rounds of an eighth, means of the last half	1	3.2			125.1	1	0		17d09b91
+measured, start few	0.05	all	100000	all	converged	r2	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	seconds	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	peak_gb	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	r2	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	seconds	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	peak_gb	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	r2	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	seconds	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	peak_gb	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	r2	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	seconds	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start few	0.05	all	100000	all	converged	peak_gb	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.69722			39.7	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	39.7			39.7	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.2			39.7	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last half	1	0.6893			39.7	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last half	1	39.7			39.7	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last half	1	3.2			39.7	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	r2	genotypes, 130 rounds of an eighth	1	0.7018			63.5	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	seconds	genotypes, 130 rounds of an eighth	1	63.5			63.5	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 130 rounds of an eighth	1	3.2			63.5	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	r2	genotypes, 130 rounds of an eighth, means of the last half	1	0.6969			63.5	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	seconds	genotypes, 130 rounds of an eighth, means of the last half	1	63.5			63.5	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 130 rounds of an eighth, means of the last half	1	3.2			63.5	0	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	r2	genotypes, 260 rounds of an eighth	1	0.70598			125.1	1	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	seconds	genotypes, 260 rounds of an eighth	1	125.1			125.1	1	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 260 rounds of an eighth	1	3.2			125.1	1	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	r2	genotypes, 260 rounds of an eighth, means of the last half	1	0.70484			125.1	1	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	seconds	genotypes, 260 rounds of an eighth, means of the last half	1	125.1			125.1	1	0		17d09b91
+measured, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 260 rounds of an eighth, means of the last half	1	3.2			125.1	1	0		17d09b91
+measured, start wide	0.05	all	100000	all	converged	r2	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	seconds	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	peak_gb	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	r2	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	seconds	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	peak_gb	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	r2	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	seconds	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	peak_gb	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	r2	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	seconds	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+measured, start wide	0.05	all	100000	all	converged	peak_gb	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.92193			39.1	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	39.1			39.1	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.3			39.1	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last half	1	0.92389			39.1	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last half	1	39.1			39.1	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last half	1	3.3			39.1	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	r2	genotypes, 130 rounds of an eighth	1	0.9245			63.9	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	seconds	genotypes, 130 rounds of an eighth	1	63.9			63.9	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	peak_gb	genotypes, 130 rounds of an eighth	1	3.3			63.9	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	r2	genotypes, 130 rounds of an eighth, means of the last half	1	0.92091			63.9	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	seconds	genotypes, 130 rounds of an eighth, means of the last half	1	63.9			63.9	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	peak_gb	genotypes, 130 rounds of an eighth, means of the last half	1	3.3			63.9	0	0		17d09b91
+published, start few	0.05	all	100000	all	all	r2	genotypes, 260 rounds of an eighth	1	0.92135			108.7	1	0		17d09b91
+published, start few	0.05	all	100000	all	all	seconds	genotypes, 260 rounds of an eighth	1	108.7			108.7	1	0		17d09b91
+published, start few	0.05	all	100000	all	all	peak_gb	genotypes, 260 rounds of an eighth	1	3.3			108.7	1	0		17d09b91
+published, start few	0.05	all	100000	all	all	r2	genotypes, 260 rounds of an eighth, means of the last half	1	0.92101			108.7	1	0		17d09b91
+published, start few	0.05	all	100000	all	all	seconds	genotypes, 260 rounds of an eighth, means of the last half	1	108.7			108.7	1	0		17d09b91
+published, start few	0.05	all	100000	all	all	peak_gb	genotypes, 260 rounds of an eighth, means of the last half	1	3.3			108.7	1	0		17d09b91
+published, start few	0.05	all	100000	all	converged	r2	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	seconds	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	peak_gb	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	r2	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	seconds	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	peak_gb	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	r2	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	seconds	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	peak_gb	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	r2	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	seconds	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start few	0.05	all	100000	all	converged	peak_gb	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth	1	0.92562			39.1	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth	1	39.1			39.1	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth	1	3.3			39.1	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	r2	genotypes, 65 rounds of an eighth, means of the last half	1	0.92245			39.1	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	seconds	genotypes, 65 rounds of an eighth, means of the last half	1	39.1			39.1	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 65 rounds of an eighth, means of the last half	1	3.3			39.1	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	r2	genotypes, 130 rounds of an eighth	1	0.92358			63.9	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	seconds	genotypes, 130 rounds of an eighth	1	63.9			63.9	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 130 rounds of an eighth	1	3.3			63.9	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	r2	genotypes, 130 rounds of an eighth, means of the last half	1	0.91945			63.9	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	seconds	genotypes, 130 rounds of an eighth, means of the last half	1	63.9			63.9	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 130 rounds of an eighth, means of the last half	1	3.3			63.9	0	0		17d09b91
+published, start wide	0.05	all	100000	all	all	r2	genotypes, 260 rounds of an eighth	1	0.92464			108.7	1	0		17d09b91
+published, start wide	0.05	all	100000	all	all	seconds	genotypes, 260 rounds of an eighth	1	108.7			108.7	1	0		17d09b91
+published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 260 rounds of an eighth	1	3.3			108.7	1	0		17d09b91
+published, start wide	0.05	all	100000	all	all	r2	genotypes, 260 rounds of an eighth, means of the last half	1	0.9235			108.7	1	0		17d09b91
+published, start wide	0.05	all	100000	all	all	seconds	genotypes, 260 rounds of an eighth, means of the last half	1	108.7			108.7	1	0		17d09b91
+published, start wide	0.05	all	100000	all	all	peak_gb	genotypes, 260 rounds of an eighth, means of the last half	1	3.3			108.7	1	0		17d09b91
+published, start wide	0.05	all	100000	all	converged	r2	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	seconds	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	peak_gb	genotypes, 65 rounds of an eighth	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	r2	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	seconds	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	peak_gb	genotypes, 65 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	r2	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	seconds	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	peak_gb	genotypes, 130 rounds of an eighth	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	r2	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	seconds	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
+published, start wide	0.05	all	100000	all	converged	peak_gb	genotypes, 130 rounds of an eighth, means of the last half	0						1	1 not converged	
