@@ -1,7 +1,7 @@
 # At 10,000, 30,000 and 100,000 people, is SV-PGS more accurate than the best other tools?
 
 <!-- version -->
-*Made with 307f6956 (2026-12-17), the newest of 6 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 6424fcc7 (2026-12-18), the newest of 7 versions here.*
 <!-- /version -->
 
 **Answer.** Not by the bar set here. The one version fitted, `0c139f4c`, misses it at 10,000 and at 30,000 people; at 100,000 only one seed of six is complete, too few for a verdict. It is
