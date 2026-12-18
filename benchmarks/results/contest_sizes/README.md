@@ -1,7 +1,7 @@
 # At 10,000, 30,000 and 100,000 people, is SV-PGS more accurate than the best other tools?
 
 <!-- version -->
-*Made with 6424fcc7 (2026-12-18), the newest of 7 versions here.*
+*Made with 6424fcc7 (2026-12-18), the newest of 5 versions here.*
 <!-- /version -->
 
 **Answer.** Not everywhere. For measured traits (`6424fcc7`) it is surely ahead of the best other tool that ran where few variants act, from 30,000 people on: by 0.011 in r2 with 30,000 and 0.025 with 99,999 (MegaPRS lacks two of 12 seeds and five of 6 there).
@@ -89,11 +89,11 @@ One version and one setting each, for all sizes and traits. No setting is chosen
 | Tool | Version | Setting |
 |---|---|---|
 | LDpred2-auto | bigsnpr 1.12.21 | its tutorial's: 3 cM windows, 30 chains, the chain filter; records from 1% frequency; yes/no traits on the log odds with the effective number of people |
-| BayesR | GMRM f561d2c4 | one group, two chains of 5,000 iterations, the last 2,000 averaged, records pruned at r2 0.8 |
+| BayesR | GMRM [f561d2c4](https://github.com/medical-genomics-group/gmrm/commit/f561d2c47534cff71bf829e2b9c6fb97bf58cf61) | one group, two chains of 5,000 iterations, the last 2,000 averaged, records pruned at r2 0.8 |
 | Elastic net | LDAK 7.01 | defaults, all records |
 | MegaPRS | LDAK 7.01 | default BayesR prior, Gibbs sampler, one of each pair above r2 0.98, scale estimated, records from 0.5% frequency; with more than 10,000 people correlations from 5,000 random ones, as LDAK advises |
 | Lasso | bigstatsr 1.6.2 | defaults, all records; logistic for yes/no traits |
-| gVAMP | 44117e98 | its README's, 23 Gaussians, 2 inner steps, the same pruned records as BayesR |
+| gVAMP | [44117e98](https://github.com/medical-genomics-group/gVAMP/commit/44117e9829d86b4408185939af95bfbfc9b10f6c) | its README's, 23 Gaussians, 2 inner steps, the same pruned records as BayesR |
 | Ridge, logistic ridge | this repository | one prior variance per allele, by restricted likelihood, all records |
 | GBLUP | this repository | ridge regression with one prior variance per standard deviation, records from 1% frequency |
 
