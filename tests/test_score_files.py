@@ -11,7 +11,7 @@ from sv_pgs.config import InputError
 from sv_pgs.finished import NOT_STATED
 from sv_pgs.score_files import PublishedScore, read_score
 
-SITES = (("chr1", 100, "A", "G"), ("chr1", 200, "C", "T"), ("chr1", 300, "G", "GAT"), ("chr2", 50, "T", "C"), ("chr2", 90, "A", "C"))
+SITES = (("chr1", 100, "A", "G"), ("chr1", 200, "C", "T"), ("chr1", 300, "G", "GAT"), ("chr2", 50, "T", "C"), ("chr2", 90, "A", "C"), ("chr2", 120, "A", "T"), ("chr2", 150, "A", "C"), ("chr2", 150, "A", "G"))
 COLUMNS = ("chr_name", "chr_position", "effect_allele", "other_allele", "effect_weight")
 
 
@@ -44,7 +44,8 @@ def test_an_effect_is_that_of_the_allele_which_the_store_counts(tmp_path: Path, 
     assert score.carried == pytest.approx(0.30 / 2.04)
     said = score.said()
     assert said[0] == "PGS000001: 4 of its 8 variants are in the store, with 14% of the sum of its squared weights"
-    assert "most of the score isn't in the store" in said[1]
+    assert "2 lines are left out, because they have no place on chromosomes 1 to 22" in said[1]
+    assert "most of the score isn't in the store" in said[2]
 
 
 def test_the_places_are_those_on_the_store_s_build(tmp_path: Path) -> None:
@@ -87,11 +88,34 @@ def test_weights_that_are_no_logarithms_are_refused(tmp_path: Path) -> None:
 
 def test_lines_that_say_too_little_are_left_out_and_counted(tmp_path: Path) -> None:
     score = _score(tmp_path, [
-        (1, 100, "G", "A", 0.1, "False", ""), (1, 200, "T", "", 0.2, "False", "C"), (2, 50, "C", "", 0.3, "False", "A/T"), (2, 90, "C", "A", 0.4, "True", ""),
+        (1, 100, "G", "A", 0.1, "False", ""), (1, 300, "GAT", "", 0.2, "False", "G"), (1, 300, "GA", "", 0.3, "False", "G/GAT"), (2, 90, "C", "A", 0.4, "True", ""),
+        ("", "", "C", "", 0.5, "False", ""), ("14_GL000009v2_random", 7, "C", "T", 0.6, "False", ""), (6, 32_600_000, "HLA-DR3/X", "", 0.7, "False", ""),
     ], (*COLUMNS, "is_dominant", "hm_inferOtherAllele"))
-    assert score.rows.tolist() == [0, 1]
-    assert (score.not_per_copy, score.without_other) == (1, 1)
-    assert len(score.said()) == 4
+    assert score.rows.tolist() == [0, 2]
+    assert (score.not_per_copy, score.without_other, score.without_place, score.either_strand) == (1, 1, 3, 0)
+    assert len(score.said()) == 5
+
+
+@pytest.mark.parametrize("inferred", ["", "NA", "A/C/G/T"])
+def test_the_store_tells_an_other_allele_that_the_file_does_not(tmp_path: Path, inferred: str) -> None:
+    score = _score(tmp_path, [
+        (1, 100, "G", 0.1, inferred), (1, 200, "C", 0.2, inferred), (2, 50, "G", 0.3, inferred), (2, 90, "T", 0.4, inferred),
+        # The first could be beside C or G. The store has only one that goes with the second, and none for the third.
+        (2, 150, "A", 0.5, inferred), (2, 150, "G", 0.6, inferred), (2, 160, "A", 0.7, inferred),
+    ], ("chr_name", "chr_position", "effect_allele", "effect_weight", "hm_inferOtherAllele"))
+    assert score.rows.tolist() == [0, 1, 3, 4, 7]
+    # The third and the fourth name the other strand: G there is C here, and T is A.
+    np.testing.assert_allclose(score.effects, [0.1, -0.2, 0.3, -0.4, 0.6])
+    assert score.without_other == 2 and score.other_strand == pytest.approx(0.4)
+
+
+@pytest.mark.parametrize(("turned", "counts"), [(0, 1.0), (1, 0.5), (2, 0.0), (4, -1.0)])
+def test_a_variant_that_does_not_show_its_strand_counts_for_what_is_to_be_expected(tmp_path: Path, turned: int, counts: float) -> None:
+    ways = [((1, 100, "G", "A"), (1, 100, "C", "T")), ((1, 200, "T", "C"), (1, 200, "A", "G")), ((2, 50, "C", "T"), (2, 50, "G", "A")), ((2, 90, "C", "A"), (2, 90, "G", "T"))]
+    score = _score(tmp_path, [(*way[number < turned], 0.1) for number, way in enumerate(ways)] + [(2, 120, "T", "A", 0.8)])
+    assert score.other_strand == turned / 4
+    np.testing.assert_allclose(score.effects, [0.1] * 4 + [0.8 * counts] * (counts != 0.0))
+    assert [line.endswith("% of their weight" + ", turned round" * (counts < 0.0)) for line in score.said() if "name the other strand" in line] == [True] * (counts not in (0.0, 1.0))
 
 
 def test_a_weight_that_is_no_number_is_told_with_its_line(tmp_path: Path) -> None:
