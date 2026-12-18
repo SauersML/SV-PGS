@@ -21,13 +21,16 @@ for _ref, _alt in product("ACGTacgt", repeat=2):
     _CODES[ord(_ref), ord(_alt)] = replaced_bases([_ref], [_alt])[0]
 
 
+_ENDING = ":A:C"
+"""How an ID ends that names two alleles of one base each."""
+
+
 def named_replaced_bases(table: VariantTable, rows: I64Array) -> U8Array:
     """``replaced_bases`` of the records at ``rows`` whose IDs end in :REF:ALT, as the store names a plain file's record that has no ID, and 0 of the others."""
     codes = np.zeros(rows.size, dtype=np.uint8)
     ends = np.asarray(table.id_offsets)[rows + 1]
-    # Four bytes at the end: two colons, each with a base behind it.
-    single = np.flatnonzero((np.asarray(table.ref_length)[rows] == 1) & (np.asarray(table.alt_length)[rows] == 1) & (ends - np.asarray(table.id_offsets)[rows] >= 4))
-    before_ref, ref, before_alt, alt = (table.id_bytes[ends[single] - back] for back in (4, 3, 2, 1))
+    single = np.flatnonzero((np.asarray(table.ref_length)[rows] == 1) & (np.asarray(table.alt_length)[rows] == 1) & (ends - np.asarray(table.id_offsets)[rows] >= len(_ENDING)))
+    before_ref, ref, before_alt, alt = (table.id_bytes[ends[single] - back] for back in range(len(_ENDING), 0, -1))
     codes[single] = np.where((before_ref == ord(":")) & (before_alt == ord(":")), _CODES[ref, alt], 0)
     return codes
 
