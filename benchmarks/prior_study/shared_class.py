@@ -227,15 +227,15 @@ def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, m
     ``start`` [traits, 2, 2] is where the numbers begin, and ``wide`` the distance's spread, which stays unless ``column``; for the rest see ``learn``."""
     np.random.seed(seed)
     traits, records = scores.shape
-    beta, field, mean, present = np.zeros((traits, records)), scores.copy(), np.zeros((traits, records)), np.zeros(records)
-    conditional, offset, causal, variance = np.zeros((traits, records)), np.full((traits, records), -np.inf), np.empty(records), np.empty(records)
+    beta, which, field, tally = np.zeros((traits, records)), np.zeros((traits, records), dtype=np.int64), scores.copy(), np.zeros((traits, 3, records))
+    conditional, offset, causal, variance = np.zeros((traits, 1, records)), np.full((traits, 1, records), -np.inf), np.empty(records), np.empty(records)
     place, sums, middle, spread, reach = start.copy(), np.zeros((traits, 2, 3)), np.array([[CENTRE, 0.0], [0.0, 0.0]]), np.array([ODDS_SPREAD, wide]), np.array([ODDS_SPREAD, 1.0])
     learned, odd, chance = np.zeros((traits, 2, 2)), np.zeros(traits, dtype=np.bool_), np.zeros(traits)
     room = int(np.diff(starts).max())
     here, there = np.empty(room), np.empty(room)
     for sweep in range(-1, burn + sweeps):
         for t in range(traits if sweep >= 0 else 0):
-            sweep_once(field[t], gram, noise, offset[t], conditional[t], beta[t], starts, partners, here, there, mean[t], present, sweep >= burn)
+            sweep_once(field[t], gram, noise, offset[t], conditional[t], beta[t], which[t], starts, partners, here, there, tally[t], sweep >= burn)
             for _again in range(2):
                 rescale(beta[t], field[t], scores[t], gram, noise, group, place[t], middle, spread, odd[t], False)
                 if np.isfinite(wide):
@@ -254,7 +254,7 @@ def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, m
             share, times = np.minimum(1.0 / (1.0 + np.exp(-both[:, 0])), 1.0 - 1e-12), np.exp(both[:, 1])
             for j in range(records):
                 causal[j], variance[j] = share[group[j]], times[group[j]] * level[j]
-            conditional_terms(gram, noise, causal, variance, conditional[t], offset[t])
+            conditional_terms(gram, noise, causal, variance, conditional[t, 0], offset[t, 0])
         if sweep >= burn:
             learned += place
             chance += odd
@@ -265,7 +265,7 @@ def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, m
         for j in range(records):
             if not abs(rest[j] - field[t, j]) <= 1e-3 * np.sqrt(noise * gram[j, j]) + 1e-9:
                 raise FloatingPointError("the field no longer belongs to the effects")
-    return mean / sweeps, learned / sweeps, chance / sweeps
+    return tally[:, 0] / sweeps, learned / sweeps, chance / sweeps
 
 
 def drawn(world: str, size: int, cohort: int, structural: np.ndarray, spread: np.ndarray, frequency: np.ndarray, heritability: float) -> dict[str, np.ndarray]:
