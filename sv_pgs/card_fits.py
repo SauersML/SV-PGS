@@ -317,7 +317,7 @@ class _Shared:
             residuals = self._residuals(self._learns(own))
             if not self._yes_no:
                 return residuals
-            predictor, _chance, weights, pull = self._about(own)
+            predictor, weights, pull = self._about(own)
             return predictor + np.divide(pull - residuals, weights, out=np.zeros_like(residuals), where=weights > 0.0)
 
         return [told(own) for own in places]
@@ -343,7 +343,7 @@ class _Shared:
             parts = self._on_each(lambda card, _share: card.sampling.held(self._samples(own)) if samples else card.learning.held(self._learns(own)))
             whole = {"residuals": np.concatenate([part["residuals"] for part in parts], axis=1)}
             if (told := self._cards[0].likelihoods) is not None:
-                whole |= {"about": self._about(own), "farthest": np.array([told.reach[own * self._count], told.gain[own * self._count]])}
+                whole |= {"about": self._about(own), "variance": self._cards[0].about.variance[[own]], "farthest": np.array([told.reach[own * self._count], told.gain[own * self._count]])}
             return parts[0] | whole | ({"sums": self.laid.together([part["sums"] for part in parts])} if "sums" in parts[0] else {})
 
         return [of(own, samples) for own, samples in zip(places, sampling, strict=True)]
@@ -354,7 +354,7 @@ class _Shared:
             for own, (samples, chains, means) in zip(places, held, strict=True):
                 if card.about is not None:
                     traits, laws = slice(own, own + 1), slice(own * self._count, (own + 1) * self._count)
-                    card.about.only(traits).go_on(chains["about"])
+                    card.about.only(traits).go_on(chains["about"], chains["variance"])
                     self._written(card, traits, (card.learning or card.sampling).effect[:, :0])
                     card.likelihoods.reach[laws], card.likelihoods.gain[laws] = chains["farthest"]
                 if samples:
