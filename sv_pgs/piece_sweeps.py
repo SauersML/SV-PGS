@@ -26,7 +26,7 @@ import hashlib
 import time
 from dataclasses import dataclass, fields, replace
 from functools import cached_property
-from typing import Any, Iterator, NamedTuple, Sequence
+from typing import Any, NamedTuple, Sequence
 
 import numba
 import numpy as np
@@ -550,6 +550,20 @@ def _move(image, carried, weights, covariates, shared, owns, counts, factors, ac
             sums[k] += parts[task, 1, k]
 
 
+def move(
+    genotypes: _Genotypes, signs: np.ndarray, steps: np.ndarray, image: np.ndarray, carried: np.ndarray, weights: np.ndarray, covariates: np.ndarray, owns: np.ndarray, counts: np.ndarray,
+    factors: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """``carried`` [n, models], the weighted residuals, after the ``steps`` [models, members] of a piece's members, whose ``signs`` these are. Returns each model's d'X'W X d and the new sum of its
+    column. ``image`` [n, models] is 0 before and after; the others are as for ``_move``."""
+    genotypes.codes.accumulate(row_sums(genotypes.record, signs, np.ascontiguousarray(steps.T), genotypes.codes.place.shape[0]), image)
+    tasks, models = -(-image.shape[0] // _SAMPLES), image.shape[1]
+    curvature, sums, across, parts = np.empty(models), np.empty(models), np.empty((tasks, owns.shape[1], models)), np.empty((tasks, 2, models))
+    shared = np.where((owns == owns[0]).all(axis=0), owns[0], -1)
+    launch(_move, image, carried, weights, covariates, shared, owns, counts, factors, across, parts, curvature, sums)
+    return curvature, sums
+
+
 @dataclass(frozen=True)
 class Part:
     """Some models between two sweeps, on the first axis of every array: ``masks`` W^1/2 and ``residuals`` W^1/2 (z - X m - C g) [M, n], ``log_density`` and
@@ -640,9 +654,6 @@ class PieceSweeps:
     ``device_sweep.PanelSweeps``' calls. ``group``, ``sign``: each member's column and its sign there. ``covariates`` [n, columns]: those of all models that
     ever share these genotypes."""
 
-    _KEPT_IN: type = np.float64
-    """What the models' weights and images over the people are."""
-
     def __init__(self, source: Any, group: np.ndarray, sign: np.ndarray, covariates: np.ndarray, parts: Sequence[Part]) -> None:
         self._pieces = parts[0].pieces[0]
         if any(own.key != self._pieces.key for part in parts for own in part.pieces):
@@ -657,9 +668,9 @@ class PieceSweeps:
         self._owns, self._factors = np.full(shape, -1, dtype=np.int64), np.zeros((*shape, shape[1]))
         for model, (own, factor) in enumerate(zip(self._models.columns, self._models.factors)):
             self._owns[model, : own.shape[0]], self._factors[model, : own.shape[0], : own.shape[0]] = own, factor
-        self._image = np.zeros(self._models.masks.shape[::-1], dtype=self._KEPT_IN)
+        self._image = np.zeros(self._models.masks.shape[::-1])
         # Straight into their place: here every mask and residual is held twice already, by ``parts`` too.
-        self._weights = np.square(self._models.masks.T, out=np.empty_like(self._image), casting="same_kind")
+        self._weights = np.square(self._models.masks.T, out=np.empty_like(self._image))
 
     @property
     def model_count(self) -> int:
@@ -667,12 +678,8 @@ class PieceSweeps:
 
     @cached_property
     def _tables(self) -> _Tables:
-        """Of all people alike. Chains whose people all count by weights of their own never ask for them."""
+        """Of all people alike."""
         return _tables(self._source, self._pieces)
-
-    def _genotypes(self, number: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
-        """Those of the piece ``number``, whose members have the ``rows`` of ``codes``."""
-        return self._tables.of(number, codes, rows)
 
     def part(self, models: Any = slice(None)) -> Part:
         """``models`` as they stand after a sweep, to go on beside others and no longer here."""
@@ -685,8 +692,10 @@ class PieceSweeps:
     def begin(self, noise: np.ndarray) -> None:
         """One sweep of each model at its ``noise`` begins: ``step`` with every block in order, then ``end``. It begins from the residuals as ``end`` gives them,
         so a model that goes on elsewhere (``part``) goes on to the bit."""
-        self._open(noise)
         state = self._models
+        self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0
+        self._carried = np.ascontiguousarray((state.masks * state.residuals).T)
+        self._sums = column_sums(self._carried)
         for model, held in enumerate(state.held):
             if np.isnan(held[_VARIANCE]).all():
                 own = slice(model, model + 1)
@@ -695,60 +704,25 @@ class PieceSweeps:
                     state.log_density[own], state.grid[own], state.node_counts[own], self._noise[own], held[None],
                 )
 
-    def _open(self, noise: np.ndarray, pieces: Sequence[int] | None = None) -> None:
-        """Before the first block: each model's weighted residuals beside each other. ``pieces``: those that the sweep moves, where not all."""
-        self._moving = frozenset(range(len(self._pieces.bounds) - 1) if pieces is None else pieces)
-        self._noise, self._ahead, self._next = np.array(noise, dtype=np.float64), iter(self._pieces.of_block), 0
-        self._carried = np.ascontiguousarray((self._models.masks * self._models.residuals).T)
-        self._sums = column_sums(self._carried)
-
-    def _close(self) -> None:
-        """After the last block: the residuals as the blocks have left them."""
-        if next(self._ahead, None) is not None:
-            raise ValueError("a sweep ends before its last block")
-        masks = self._models.masks
-        np.divide(self._carried.T, masks, out=self._models.residuals, where=masks > 0.0)
-
-    def looks_at(self, number: int) -> np.ndarray | None:
-        """The columns of block ``number`` that this read's pieces have, None where all of them move (``BlockWork``)."""
-        if len(self._moving) == len(self._pieces.bounds) - 1:
-            return None
-        first = sum(self._pieces.of_block[:number])
-        here = [piece for piece in range(first, first + self._pieces.of_block[number]) if piece in self._moving]
-        rows = [self._rows[slice(*self._pieces.bounds[piece : piece + 2])] for piece in here]
-        return np.concatenate([np.zeros(0, dtype=np.int64), *rows]) - self._source.block_bounds[number][0]
-
     def step(self, start: int, tile: Any) -> None:
         """The next block, whose first column is ``start``."""
-        for _number in self.through(start, tile):
-            pass
-
-    def through(self, start: int, tile: Any) -> Iterator[int]:
-        """``step`` piece by piece: the number of each, moved or not, when it is done."""
-        for number in self._of_block():
-            if number in self._moving:
-                self._sweep_piece(number, *self._there(number, start, tile))
-            yield number
-
-    def _of_block(self) -> range:
-        """The numbers of the next block's pieces."""
         count = next(self._ahead, None)
         if count is None:
             raise ValueError("a sweep has no block left")
         self._next += count
-        return range(self._next - count, self._next)
-
-    def _there(self, number: int, start: int, tile: Any) -> tuple[slice, _Genotypes]:
-        """Where the members of the piece ``number`` are, and their genotypes in the block's ``tile``, whose first column is ``start``."""
-        here = slice(*self._pieces.bounds[number : number + 2])
-        rows = self._rows[here] - start
-        if rows.min() < 0 or rows.max() >= tile.host_codes.place.shape[0]:
-            raise ValueError("a block's tile is not where the sweep's pieces place it")
-        return here, self._genotypes(number, tile.host_codes, rows)
+        for number in range(self._next - count, self._next):
+            here = slice(*self._pieces.bounds[number : number + 2])
+            rows = self._rows[here] - start
+            if rows.min() < 0 or rows.max() >= tile.host_codes.place.shape[0]:
+                raise ValueError("a block's tile is not where the sweep's pieces place it")
+            self._sweep_piece(number, here, self._tables.of(number, tile.host_codes, rows))
 
     def end(self) -> tuple[np.ndarray, np.ndarray]:
         """After the last block: (the residuals [M, n], the totals [M, ``PIECE_COLUMNS``] of the ELBO's pieces)."""
-        self._close()
+        if next(self._ahead, None) is not None:
+            raise ValueError("a sweep ends before its last block")
+        masks = self._models.masks
+        np.divide(self._carried.T, masks, out=self._models.residuals, where=masks > 0.0)
         totals = np.empty((self.model_count, PIECE_COLUMNS))
         for model, (held, squares) in enumerate(zip(self._models.held, self._models.squares)):
             totals[model] = held[_KL].sum(), (squares * held[_VARIANCE]).sum(), held[_SIZE].sum()
@@ -814,13 +788,9 @@ class PieceSweeps:
             (self._image, self._carried, self._weights) if whole
             else (np.zeros((self._image.shape[0], models.size), self._image.dtype), np.ascontiguousarray(self._carried[:, models]), np.ascontiguousarray(self._weights[:, models]))
         )
-        genotypes.codes.accumulate(row_sums(genotypes.record, self._signs[here], np.ascontiguousarray(steps.T), genotypes.codes.place.shape[0]), image)
-        tasks, sums, curvature = -(-image.shape[0] // _SAMPLES), np.empty(models.size), np.empty(models.size)
-        owns = self._owns[models]
-        across, parts = np.empty((tasks, owns.shape[1], models.size)), np.empty((tasks, 2, models.size))
-        shared = np.where((owns == owns[0]).all(axis=0), owns[0], -1)
-        launch(_move, image, carried, weights, self._covariates, shared, owns, self._counts[models], self._factors[models], across, parts, curvature, sums)
-        self._sums[models] = sums
+        curvature, self._sums[models] = move(
+            genotypes, self._signs[here], steps, image, carried, weights, self._covariates, self._owns[models], self._counts[models], self._factors[models],
+        )
         if not whole:
             self._carried[:, models] = carried
         return curvature
