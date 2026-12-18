@@ -117,9 +117,9 @@ def other_steps(store: DosageStore, records: int, threads: int, folder: Path) ->
         TrainingCodes(store, rows, people, unit)
 
     codes = TrainingCodes(store, rows, people, unit)
-    writer = next(thread for thread in threading.enumerate() if thread.name == "keeping-genotypes")
+    writing = [thread for thread in threading.enumerate() if thread.name == "keeping-genotypes"]  # none where so few are there already
     steps: dict[str, Callable[[], Any]] = {
-        "written for a restart": writer.join,
+        "written for a restart": lambda: [writer.join() for writer in writing],
         "read back after a stop": read_back,
         "the store's fingerprint": lambda: tree_digest(store.root),
         "the size judged": lambda: held_bytes(store, rows, people),
