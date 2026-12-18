@@ -485,19 +485,21 @@ def on_memory(folder: Path, mounts: Path = Path("/proc/self/mountinfo")) -> bool
 
 
 class Growing:
-    """An array that grows at its end, and nothing may look at it meanwhile. Linux moves its pages without a second copy."""
+    """An array that grows at its end. Nobody is given a view of it meanwhile: one that somebody still holds, such as the frames of an exception that
+    the compiler caught, would keep it from growing. Linux moves its pages without a second copy."""
 
     def __init__(self, dtype: Any) -> None:
-        self.dtype, self._array = np.dtype(dtype), np.empty(0, dtype=dtype)
+        self.dtype, self._size = np.dtype(dtype), 0
         self._memory: mmap.mmap | None = None
 
     @property
     def array(self) -> NDArray[Any]:
-        return self._array
+        """All of it, for those who read it once it is whole."""
+        return np.empty(0, self.dtype) if self._memory is None else np.frombuffer(self._memory, self.dtype, self._size)
 
     @property
     def size(self) -> int:
-        return self._array.size
+        return self._size
 
     @property
     def nbytes(self) -> int:
@@ -507,22 +509,25 @@ class Growing:
         """The bytes of memory that nobody can take away again, of ``count`` entries."""
         return count * self.dtype.itemsize
 
-    def room(self, count: int) -> NDArray[Any]:
-        """Where its next ``count`` entries are to be written. It has them once ``has`` was told so."""
-        held, size = self._array, self._array.size + count
+    def grow(self, count: int) -> None:
+        """It has ``count`` entries more, all zero."""
         if not count:
-            return held[size:]
-        if self._memory is not None and sys.platform == "linux":
-            self._array = held = np.empty(0, dtype=self.dtype)  # a view of the old size would forbid the new one
-            self._memory.resize(size * self.dtype.itemsize)
+            return
+        before, held, after = self.nbytes, self._memory, (self._size + count) * self.dtype.itemsize
+        if held is not None and sys.platform == "linux":
+            held.resize(after)
         else:
-            self._memory = mmap.mmap(-1, size * self.dtype.itemsize, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-        self._array = np.frombuffer(self._memory, dtype=self.dtype, count=size)
-        self._array[: held.size] = held
-        return self._array[size - count :]
+            self._memory = mmap.mmap(-1, after, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+            if held is not None:
+                self._memory[:before] = held
+        self._size += count
 
     def has(self, entries: NDArray[Any]) -> None:
-        """``entries``, which ``room`` gave, are written."""
+        """It has ``entries`` too, at its end."""
+        before = self.nbytes
+        self.grow(entries.size)
+        if self._memory is not None:
+            self._memory[before:] = entries
 
 
 def _head(dtype: np.dtype[Any], size: int) -> bytes:
@@ -538,6 +543,7 @@ class Filed(Growing):
 
     def __init__(self, dtype: Any, disk: Disk, name: str) -> None:
         super().__init__(dtype)
+        self._array = np.empty(0, self.dtype)
         # Neither emptied nor needed to be there; with the rights that any new file has.
         self._file = open(disk.folder / f"{name}.npy", "r+b", buffering=0, opener=lambda path, flags: os.open(path, flags | os.O_CREAT, 0o666))
         self._disk, self._begin = disk, len(_head(self.dtype, 0))
@@ -550,15 +556,8 @@ class Filed(Growing):
             self._array = np.frombuffer(self._memory, dtype=self.dtype, count=self._size, offset=self._begin)
         return self._array
 
-    @property
-    def size(self) -> int:
-        return self._size
-
     def takes(self, count: int) -> int:
         return super().takes(count) if self._disk.is_memory else 0
-
-    def room(self, count: int) -> NDArray[Any]:
-        return np.empty(count, dtype=self.dtype)
 
     def has(self, entries: NDArray[Any]) -> None:
         self._disk.write(self._file.fileno(), self._begin + self.nbytes, entries)
@@ -655,8 +654,8 @@ class SharedCodes:
         self._person, self._code, self._plain = codes("_person", np.uint16), codes("_code", np.int8), codes("_plain", np.int8)
         self._first, self._few = Growing(np.int64), Growing(np.int64)
         self._spot, self._edges, self._slot = Growing(np.int64), Growing(np.int64), Growing(np.int64)
-        self._first.room(1)
-        self._few.room(1)
+        self._first.has(np.zeros(1, np.int64))
+        self._few.has(np.zeros(1, np.int64))
         self._runs, self._begin, self._counts = np.zeros(groups + 1, np.int64), np.empty((groups, blocks + 1), np.int64), np.zeros((groups, blocks, GROUP), np.uint16)
         self._in_run, self._seat, self._line = np.empty(self.records, np.bool_), np.full(self.records, -1), np.full(self.records, -1)
         self._base, self.fractions = np.empty(self.records, np.int64), np.empty(self.records, np.int64)
@@ -703,9 +702,9 @@ class SharedCodes:
 
     @contextmanager
     def _more(self, *wanted: tuple[Growing, int]) -> Iterator[list[NDArray[Any]]]:
-        """Room for so many entries more of each of these arrays, which have them once they are written there."""
+        """A buffer for so many entries more of each of these arrays, which have them once they are written there."""
         self._reserve(self._by_record + sum(part.takes(part.size) for part in self._growing) + sum(part.takes(int(count)) for part, count in wanted))
-        ends = [part.room(int(count)) for part, count in wanted]
+        ends = [np.empty(int(count), part.dtype) for part, count in wanted]
         yield ends
         for (part, _count), end in zip(wanted, ends):
             part.has(end)
@@ -1003,7 +1002,7 @@ class TrainingCodes(SharedCodes):
             reads: list[Future[None]] = []
             for name, part in parts.items():
                 if isinstance(part, Growing):
-                    part.room(saved[name].size - part.size)
+                    part.grow(saved[name].size - part.size)
                 whole, path, first = memoryview(_bytes_of(part)), place / f"{name}.npy", saved[name].offset
                 reads += [pool.submit(_read, path, first + start, whole[start : start + _AT_ONCE]) for start in range(0, len(whole), _AT_ONCE)]
             finish(reads)
