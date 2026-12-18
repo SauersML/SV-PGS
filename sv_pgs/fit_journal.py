@@ -19,6 +19,7 @@ from __future__ import annotations
 import contextlib
 import functools
 import gc
+import math
 import threading
 import time
 import weakref
@@ -45,6 +46,9 @@ the way there."""
 
 SHARE = 0.01
 """The most of a fit's time in which it may wait for its saves."""
+
+_ASKED = -math.inf
+"""When somebody last asked for a save at once (``save_soon``)."""
 
 _COPY = threading.Lock()
 """Whoever saves has it until the save is written: the fits of a process take turns, so that their memory holds one copy at a time."""
@@ -316,7 +320,7 @@ class Journal(_Course):
 
     def _is_time(self) -> bool:
         # Where writing takes long, every other fit of the process has its turn before this one's next.
-        return time.monotonic() - self._saved >= max(EVERY, self._waited / SHARE, len(_OPEN) * self._wrote)
+        return self._saved < _ASKED or time.monotonic() - self._saved >= max(EVERY, self._waited / SHARE, len(_OPEN) * self._wrote)
 
     def save(self, waits: bool = False) -> None:
         """Without ``waits`` nothing is saved while this fit's last save is written, or the copy of another's."""
@@ -402,6 +406,12 @@ _OPEN: weakref.WeakSet[Journal] = weakref.WeakSet()
 """The journals that are kept now."""
 
 _CURRENT: ContextVar[Any] = ContextVar("fit_journal", default=None)
+
+
+def save_soon() -> None:
+    """Every fit of this process is saved where it next can be: the machine is about to be taken away. It may be too late for that, so nothing depends on it."""
+    global _ASKED
+    _ASKED = time.monotonic()
 
 
 def _nothing() -> None:

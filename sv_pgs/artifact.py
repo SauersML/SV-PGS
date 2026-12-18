@@ -36,7 +36,6 @@ from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore, read_manifest
 from sv_pgs.draw_laws import LEVEL, SampledDraws, range_of
 from sv_pgs.effect_law import SavedLaw
-from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.fast_scoring import (
     BatchReducer,
     GeneticScores,
@@ -383,6 +382,8 @@ def save_model(path: str | Path, model: FittedModel) -> None:
         "predictive_intercept_shifts": [scoring.predictive_intercept_shift for scoring in model.scoring],
         "genetic_variances": [scoring.genetic_variance for scoring in model.scoring],
         "draw_spreads": [scoring.draw_spread for scoring in model.scoring],
+        # Only a version to give away (``share``) lacks records that its scores would need.
+        **({"missing_variances": missing} if any(missing := [scoring.missing_variance for scoring in model.scoring]) else {}),
         "fit_counts": {name: int(count) for name, count in model.fit_counts.items()},
         "refusals": list(model.refusals),
         "provenance": asdict(model.provenance),
@@ -450,9 +451,11 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             predictive_intercept_shift=float(shift),
             genetic_variance=float(genetic),
             draw_spread=None if spread is None else float(spread),
+            missing_variance=float(missing),
         )
-        for index, (trait_type, shift, genetic, spread) in enumerate(zip(
-            metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["genetic_variances"], metadata["draw_spreads"], strict=True,
+        for index, (trait_type, shift, genetic, spread, missing) in enumerate(zip(
+            metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["genetic_variances"], metadata["draw_spreads"],
+            metadata.get("missing_variances", [0.0] * len(metadata["trait_types"])), strict=True,
         ))
     )
     return FittedModel(
@@ -623,34 +626,6 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
         genetic=GeneticScores(genetic.means[given], genetic.variances[given]), genetic_range=ends[:, given], linear_predictor=linear_predictor[given],
         predictive_mean=predictive_mean[given], predictive_variance=predictive_variance[given],
     )
-
-
-def write_effects(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
-    """What the model says about each type of variant (``effects_by_type``), as a table, over the people of an NPZ file
-    holding ``sample_indices`` [n], their store columns, and, for effects of yes/no traits on the liability scale, the ``prevalence`` [models] of
-    each trait in the population, NaN for the others. Returns the models without a fit, which have no line, each with the reason. An
-    existing output is never overwritten."""
-    output = Path(output_path)
-    if output.exists():
-        raise FileExistsError(f"{output} exists; a report is never overwritten.")
-    model = load_model(model_path)
-    model.warn_endings()
-    # The file of the people to score will do: their covariates count for nothing here.
-    given = read_arrays(people_path, ("sample_indices",), ("prevalence", "covariates", "covariate_names"))
-    people, prevalence = np.unique(np.asarray(given["sample_indices"], dtype=np.int64)), given.get("prevalence")
-    if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
-        raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
-    by_name = {} if prevalence is None else dict(zip(model.model_names, np.asarray(prevalence, dtype=np.float64).tolist()))
-    (model,), failed = with_fit([model])
-    with DosageStore.open(store_path) as store:
-        _checked_store([model], store)
-        if people.size < 2 or people[0] < 0 or people[-1] >= store.n_samples:
-            raise InputError(f"{people_path}: sample_indices must be two or more columns of the store's {store.n_samples}.")
-        lines, = effect_report([model], store, people, by_name, budget.host_bytes // 2, budget.cpu_threads)
-    with _staging(output) as staging:
-        (staging / output.name).write_text("".join("\t".join(f"{cell:.6g}" if isinstance(cell, float) else str(cell) for cell in line) + "\n" for line in [REPORT, *lines]), encoding="utf-8")
-        os.rename(staging / output.name, output)
-    return failed
 
 
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> dict[str, str]:

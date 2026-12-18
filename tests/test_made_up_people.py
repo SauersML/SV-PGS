@@ -19,12 +19,12 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from benchmarks.run_commit import made_up_alleles
 from sv_pgs.artifact import FittedModel, Prediction, load_model, predict
 from sv_pgs.code_arrays import code_sums
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, encode_dosage_milli, write_dosage_store
-from sv_pgs.example import made_up_alleles
 from sv_pgs.fit_model import write_model
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes

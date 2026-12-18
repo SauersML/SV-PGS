@@ -6,8 +6,8 @@ model, SNVs and short indels as well as structural variants and copy numbers, an
 **Worth it** if you have structural variants for the same people, called or imputed, and thousands of people. In simulations an SV adds its full effect to a score once the number of
 people times the share of the trait's variance that it explains is about 30: with 100,000 people, an SV that explains 0.03% ([when SVs help](docs/when_svs_help.md)).
 
-**Not worth it** if your SVs act no more often and no more strongly than other variants: then not even the best possible score gains from them. Where every variant has a small effect, ridge
-regression was slightly better in our [comparisons](benchmarks/README.md#results).
+**Not worth it** if your SVs act no more often and no more strongly than other variants: then not even the best possible score gains from them. For traits in which very many variants have a small effect,
+LDpred2 explained 0.014 more of the variance in our [comparison](benchmarks/results/yardstick/README.md), which was made with an earlier version.
 
 **Not finished:** yes/no traits with few cases, where ridge regression finds more today, and every statement of how sure a score or an effect is. Both are being repaired. How long a fit of 100,000 people
 with millions of variants takes hasn't been measured yet.
@@ -17,6 +17,7 @@ with millions of variants takes hasn't been measured yet.
 On Linux with Python 3.12 or later. For an NVIDIA card, put `sv-pgs[gpu] @ ` before the address.
 
 ```bash
+python3 -m venv sv && source sv/bin/activate
 pip install "git+https://github.com/SauersML/SV-PGS"
 ```
 
@@ -34,10 +35,10 @@ sv-pgs score demo/result demo/store demo/people.tsv demo/scores.tsv
 On four processors that took about six minutes, five of them because a machine compiles the fit's loops the first time. `fit` ends with what it found:
 
 ```
-height, in 405 people who weren't in the fit:
-  the genetic score alone: share of the variance explained 0.318, 95% range 0.244 to 0.393
-  only age, sex: share of the variance explained 0.467, 95% range 0.395 to 0.536
-  both together: share of the variance explained 0.637, 95% range 0.577 to 0.690
+height, in 405 people who weren't in the fit: share of the variance explained
+  age, sex alone: 0.467 (95% range 0.395 to 0.536)
+  with the genetic score: 0.637 (95% range 0.577 to 0.690)
+Of what age, sex leave, the genetic score explains: 0.318 (95% range 0.244 to 0.393)
 
 height, share of the genetic variance by type of variant (experimental, an estimate without a range):
   deletion: 40.3% from 57 variants, 9.5% of all
@@ -47,17 +48,20 @@ height, share of the genetic variance by type of variant (experimental, an estim
 In these data the truth is known: genes make half of what age and sex leave of height, so no score could explain more than 0.5, and the deletions make 40% of that half. The fit also said that it
 did not settle, which happens often at the moment: go by the accuracy in the people held out.
 
-**What it means.** One in five people was held out of the fit, and the first lines say how well their height was predicted: that is how good the score is for people like yours. `demo/result` holds these
+**What it means.** One in five people was held out of the fit, and the first lines say how well their height was predicted: that is how good the score is for people like yours. For people of other
+ancestries it can be much worse: in simulations a score from 10,000 Europeans explained 0.290 of a trait in admixed Africans, and one from as many people of five groups 0.565
+([what drives accuracy](docs/what_drives_accuracy.md)). `demo/result` holds these
 numbers, the scores and the model as tables that open in any spreadsheet, and `demo/scores.tsv` has a line for each person. [Every column is explained here](docs/files.md).
 
 ## Your own files
 
 - **Genotypes:** VCF, BCF, PLINK 1 (`.bed`) or BGEN; several files at once if you have one for each chromosome. Imputed genotypes must be dosages, not best guesses.
 - **SVs** in a VCF are recognised by themselves. For PLINK and BGEN, `--svs` takes a table with the columns `id`, `type` and `length`, and `--build GRCh38` says that the positions are of that genome build, for which a fit knows what each variant does to genes.
-- **People:** a table with a column `id`, the traits and the covariates, and `NA` where a value isn't known. A yes/no trait is 1 or 0. Always give age, sex and the first principal components of the genotypes as covariates.
+- **People:** a table with a column `id`, the traits and the covariates, and `NA` where a value isn't known. A yes/no trait is 1 or 0. Always give age, sex and the first principal components of the genotypes (`plink2 --pca` makes them) as covariates.
 - **Relatives:** give them the same value in a column `family`, so that they are held out together. Otherwise the score looks better than it is.
 - **New people:** `sv-pgs import new.vcf.gz new_store` reads them like the others, and `score` takes `new_store` in place of `store`. It finds the variants by position and alleles, and says how much of the score
   their files carry at least.
+- **To pass a model on:** the full one holds rare variants, so first make a version without them, `sv-pgs share demo/result demo/store demo/people.tsv demo/shared --carriers 20`. It says what that costs.
 
 `sv-pgs fit ... --check` says who would be used and how much memory it needs, and stops. A run that was stopped goes on when you give the same command again. [More on running it](docs/running.md).
 

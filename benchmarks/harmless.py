@@ -144,12 +144,12 @@ def as_drawn(draw: correctness.Draw) -> Given:
 def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
     """The other people's scores and their posterior standard deviations by the public fit, and what the fit says of itself."""
     from benchmarks import fitting
+    from benchmarks.run_commit import made_up_alleles
     from sv_pgs.artifact import load_model, save_model
     from sv_pgs.compute_budget import ComputeBudget
     from sv_pgs.config import VariantClass
     from sv_pgs.code_arrays import code_sums
     from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, write_dosage_store
-    from sv_pgs.example import made_up_alleles
     from sv_pgs.fit_model import fit
 
     trained, (records, people) = correctness.TRAINED, given.dosage.shape

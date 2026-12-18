@@ -32,7 +32,23 @@ for trait in $FIT_FIRST; do fit_first+=(--fit-first "$trait"); done
 refit=()
 [ "$REFIT" != 1 ] || refit=(--refit)
 mark() { mkdir -p "$MARKERS" && : > "$MARKERS/$(date -u +%Y%m%dT%H%M%SZ)_task_${tag}$1"; }
-trap 'mark "terminated"; exit 75' TERM
+# Google gives a machine that it takes away about 30 seconds. The fits are then saved where they next can be (USR2), and what is on this disk is sent
+# as often as there is time. It may not be enough, so nothing depends on it: without it the machine costs what was done since the last save.
+NOTICE_SECONDS=25
+driver=""
+notice() {
+  local until=$((SECONDS + NOTICE_SECONDS))
+  trap '' TERM
+  mark "terminated"
+  if [ -n "$driver" ]; then
+    kill -USR2 "$driver" 2>/dev/null
+    stop "$pusher"; stop "$progressor"
+    while (( SECONDS < until )); do PUSH_LIMIT=$((until - SECONDS)) push; sleep 1; done
+    kill -KILL "$driver" 2>/dev/null
+  fi
+  exit 75
+}
+trap notice TERM
 mark started
 # The environment runs from this task's own copy of the source: the editable build writes sv_pgs.egg-info into it, and 22 tasks writing
 # that on the bucket's mount failed with "Stale file handle".
@@ -164,7 +180,6 @@ push_loop() {
   done
 }
 stuck=""
-driver=""
 # A driver told to stop (TERM) that has not ended in DRIVER_GRACE seconds is killed; the watch ends with the driver.
 DRIVER_GRACE=300
 halt() {

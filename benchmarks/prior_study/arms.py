@@ -57,7 +57,7 @@ from benchmarks import fitting, gibbs, judge
 from benchmarks.machine import provenance
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
-from benchmarks.run_commit import overlap_group_first
+from benchmarks.run_commit import made_up_alleles, overlap_group_first
 from sv_pgs import full_data_fit, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
 from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS
@@ -66,7 +66,6 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, write_dosage_store
 from sv_pgs.effect_law import TRAIT, Nodes
-from sv_pgs.example import made_up_alleles
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.learned_fit import GivenLaw

@@ -112,7 +112,7 @@ trait in which the fit found no genetic variance it can measure gets a single ro
 size: they need its share in the population, which the people in the table don't tell where cases were collected on purpose.
 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published
-slope with frequency of -0.5, flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and
+slope with frequency of -0.5, for yes/no traits flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and
 long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
 say so. For a measured trait two columns tell how much it learned about the ratio and the slopes:
 
@@ -133,7 +133,7 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 | File | |
 |---|---|
 | `people.tsv` | for each trait who trained the model (`training`), who was `held out`, and `NA` for who lacks the trait |
-| `model/` | the model for `sv-pgs score`. It names nobody, so it can be given away without the people's data. One of another version of the package is refused: fit it again |
+| `model/` | the model for `sv-pgs score`, with every variant. One of another version of the package is refused: fit it again |
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
 | `log.txt` | everything the run said, with times and memory |
 
@@ -151,6 +151,18 @@ model's variants among theirs and says how many are there, and how much of the s
 - **The range** grows by what the missing variants could change. Their neighbours in the file carry part of that already, so it's rather too wide than too narrow.
 
 Impute an array's genotypes before you import them: that brings most small variants back.
+
+## A version to give away: `sv-pgs share RESULT STORE PEOPLE OUTPUT --carriers N`
+
+The full model holds rare variants, so make this version before you pass it on. `STORE` and `PEOPLE` are those of the fit, whose result stays as it is.
+
+- **A variant stays** for a trait if at least `N` of the people who trained it carry the rarer allele. A dosage counts as the nearest number of copies, and of a copy number those count who
+  have another one than most.
+- **A trait is left out** if fewer than `N` people trained it, are its cases or aren't, or tell the effect of one of its covariates, such as a small centre. The command says which.
+- **`OUTPUT` holds** `model/` and `sites.vcf.gz` with what stays, `accuracy.tsv`, measured again in the people held out, and `summary.txt`: how many variants went, and the accuracy beside that
+  of the full model. No table there counts fewer than `N` people, none lists anybody, and the model has no fingerprints of the data.
+
+`sv-pgs score OUTPUT ...` takes it like the result of a fit. What the rare variants would add is missing for everybody, so the range is wider.
 
 ## When a fit did not settle
 
