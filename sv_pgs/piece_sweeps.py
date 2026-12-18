@@ -102,15 +102,17 @@ class Pieces:
 
     def __init__(self, member_blocks: Sequence[np.ndarray], first: int | None = None, origin: Pieces | None = None) -> None:
         self.origin, first = origin, PIECE if first is None else first
-        visits = [
-            np.split(members, range(first if members.shape[0] > PIECE else PIECE, members.shape[0], PIECE)) if members.shape[0] else [] for members in member_blocks
-        ]
-        own = [np.sort(run) for runs in visits for run in runs]
-        self.of_block = [len(runs) for runs in visits]
-        self.bounds = np.concatenate([[0], np.cumsum([run.shape[0] for run in own], dtype=np.int64)]).astype(np.int64)
-        self.members = np.concatenate(own) if own else np.zeros(0, dtype=np.int64)
-        self.turns = np.concatenate([np.searchsorted(sorted_run, run) for sorted_run, run in zip(own, (run for runs in visits for run in runs))] or [self.members]).astype(np.int64)
-        self.key = hashlib.blake2b(b"".join(run.tobytes() + b"|" for run in own)).digest()
+        sizes = [members.shape[0] for members in member_blocks]
+        ends = [np.append(np.arange(first if size > PIECE else PIECE, size, PIECE), size) if size else np.zeros(0, dtype=np.int64) for size in sizes]
+        self.of_block = [own.size for own in ends]
+        self.bounds = np.concatenate([[0], *(start + own for start, own in zip(np.cumsum([0, *sizes]), ends))]).astype(np.int64)
+        visited = np.concatenate([np.zeros(0, dtype=np.int64), *member_blocks])
+        piece = np.repeat(np.arange(self.bounds.size - 1), np.diff(self.bounds))
+        # One sort of everything: a sort for each piece gives Python's lock away thousands of times, and each time another thread may keep it for a while.
+        order = np.argsort(piece * (1 + visited.max(initial=0)) + visited, kind="stable")
+        self.members, self.turns = visited[order], np.empty(visited.size, dtype=np.int64)
+        self.turns[order] = np.arange(visited.size) - self.bounds[piece]
+        self.key = hashlib.blake2b(self.bounds.tobytes() + self.members.tobytes()).digest()
 
     def moved(self, first: int) -> Pieces:
         """The same members in the same order, cut so that a block begins with a piece of ``first``: what has an entry for each member stands for both."""
