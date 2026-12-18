@@ -21,7 +21,9 @@ from all_of_us.held_out import write_baseline_scores
 from all_of_us.mirror import push
 from all_of_us.output_tables import check_exportable, read_table
 from all_of_us.people import read_cohort
-from all_of_us.phenotypes import disease_named, phenotype_fingerprint, prepare_sample_table, trait_named
+from all_of_us.phenotypes import prepare_sample_table
+from all_of_us.trait_definitions import disease_named, trait_named
+from all_of_us.trait_queries import phenotype_fingerprint
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES, read_config
 from all_of_us.traits import phenotype_inputs, phenotypes_step

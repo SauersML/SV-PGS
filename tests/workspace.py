@@ -24,7 +24,8 @@ import pytest
 
 from all_of_us import measurement_model
 from all_of_us.config import WorkspaceBindings, WorkspaceConfig
-from all_of_us.phenotypes import MEASUREMENT_EXCLUSION_REASONS, diagnosis_codes_sql, measurement_sql
+from all_of_us.trait_definitions import MEASUREMENT_EXCLUSION_REASONS
+from all_of_us.trait_queries import diagnosis_codes_sql, measurement_sql
 from all_of_us.pipeline import run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, STEP_NAMES
 from all_of_us.store_converter import refalt_digest

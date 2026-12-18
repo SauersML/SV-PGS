@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from all_of_us import output_tables, phenotypes
+from all_of_us import output_tables, small_counts
 from all_of_us.held_out import HeldOutCell, held_out_cells, partition_hidden
 from all_of_us.output_tables import check_exportable
 from all_of_us.pipeline import _export_step
@@ -66,10 +66,10 @@ def test_report_cells_hide_the_levels_from_which_a_small_count_would_follow() ->
 
 def test_a_grouping_hides_the_levels_the_all_cell_would_give_back() -> None:
     # A level of 15 is hidden, and the next smallest with it, so the total less the shown levels is 0 or at least 21.
-    assert phenotypes.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}
-    assert phenotypes.suppressed_levels({"eur": (1000,), "amr": (0,), "afr": (385,)}) == set()
+    assert small_counts.suppressed_levels({"eur": (1000,), "amr": (15,), "afr": (385,)}) == {"amr", "afr"}
+    assert small_counts.suppressed_levels({"eur": (1000,), "amr": (0,), "afr": (385,)}) == set()
     # A disease's cases are a partition of their own: 10 cases hide a level of 100 people.
-    assert phenotypes.suppressed_levels({"eur": (500, 200, 300), "afr": (100, 10, 90), "sas": (400, 150, 250)}) == {"afr", "sas"}
+    assert small_counts.suppressed_levels({"eur": (500, 200, 300), "afr": (100, 10, 90), "sas": (400, 150, 250)}) == {"afr", "sas"}
     observed = np.ones(1000, dtype=bool)
     ancestry = np.array(["eur"] * 600 + ["afr"] * 385 + ["amr"] * 15)
     cells = held_out_cells(observed, np.zeros(1000, dtype=np.int64), (0,), {"ancestry": ancestry})

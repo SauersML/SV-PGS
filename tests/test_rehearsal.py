@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from cyvcf2 import VCF
 
-from all_of_us import phenotypes
+from all_of_us import phenotypes, trait_definitions, trait_queries
 from benchmarks import bcf, made_up_records
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
@@ -31,7 +31,7 @@ def test_a_batch_reads_back_as_it_was_written(tmp_path):
 def test_the_pipelines_query_finds_the_made_up_cases(tmp_path, monkeypatch):
     rng, people = np.random.default_rng(1), 500
     ids, has_it = 1_000_000 + np.arange(people), rng.random(people) < 0.3
-    disease = phenotypes.disease_of({"name": "made_up_disease", "snomed_codes": ["999000010", "999000011"]})
+    disease = trait_definitions.disease_of({"name": "made_up_disease", "snomed_codes": ["999000010", "999000011"]})
     levels = {name: rng.normal(size=people) for name in made_up_records.LEVELS}
     made_up_records.write_records(tmp_path / "omop.duckdb", ids, rng.integers(0, 2, people), rng.uniform(20, 80, people), [(disease, has_it)], levels, rng)
     monkeypatch.setattr(made_up_records, "PAGE", 60)  # so that the client has to turn pages
@@ -41,7 +41,7 @@ def test_the_pipelines_query_finds_the_made_up_cases(tmp_path, monkeypatch):
         for name, value in (("BIGQUERY_EMULATOR_HOST", f"http://localhost:{server.server_port}"), ("GOOGLE_APPLICATION_CREDENTIALS", str(tmp_path / "account.json")),
                             ("GOOGLE_PROJECT", "rehearsal"), ("WORKSPACE_CDR", made_up_records.DATASET)):
             monkeypatch.setenv(name, value)
-        phenotypes.prepare_sample_table(disease, tmp_path / "table.tsv", phenotypes.workspace_client())
+        phenotypes.prepare_sample_table(disease, tmp_path / "table.tsv", trait_queries.workspace_client())
     finally:
         server.shutdown()
         server.server_close()

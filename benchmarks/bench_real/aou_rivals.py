@@ -56,7 +56,7 @@ from all_of_us.held_out_comparison import partial_r2s, residualized, weighted_su
 from all_of_us.mirror import mirrors
 from all_of_us.output_tables import cases_text, values_shown
 from all_of_us.people import read_cohort
-from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS
+from all_of_us.small_counts import MINIMUM_REPORTED_PARTICIPANTS
 from all_of_us.run import Run, STEP_NAMES, read_config
 from benchmarks import methods
 from sv_pgs.compute_budget import detect_compute_budget
