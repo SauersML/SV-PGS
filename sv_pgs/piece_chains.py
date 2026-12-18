@@ -99,7 +99,7 @@ def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: i
     single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
     of_people = single * len(("weight", "image", "carried")) + double * len(("residual", "weighted by person"))
     at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect"))) + single * BLOCK
-    once = ("middle", "start", "own", "per", "acting", "resting", "drawn", "least", "moved", *SUMS, *LOTS), ("unit", "precise", "at rest", "to act", "node", "linked")
+    once = ("middle", "start", "own", "per", "acting", "resting", "drawn", "least", "moved", "step", *SUMS, *LOTS), ("unit", "precise", "at rest", "to act", "node", "linked")
     on_processor = max(single * ((KINDS + 2) * (nodes + LANES) + len(once[0])) + double * len(once[1]), single * own_numbers(nodes, numbers))
     return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, all_workers()) * on_processor * piece
 
