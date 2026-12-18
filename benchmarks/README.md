@@ -104,6 +104,7 @@ quotes a number, which script, commits, seeds and data it rests on, how long it 
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
 | Does adding up scores of relatives work with the package's own fits? | Not known yet. | [`related_traits`](results/related_traits) |
 | Do structural variants make a score of a real trait better? 241 growth traits of wild yeast | Not known yet. | [`yeast_strains`](results/yeast_strains) |
+| How good can a score of a yes/no trait be with 100,000 people, and how much of that does logistic ridge reach? | With the law of the effects known, the best possible score has an r2 of .76, .65, .39 and .15 with the true liability at 20, 5, 1 and .1 % of cases, on average over ten made-up traits each. Logistic ridge reaches .37, .28, .10 and .05. So a method that learns the effects' law well has much to win, most where cases are common. How much of it SV-PGS reaches isn't on this page yet. | [`yes_no_judge`](results/yes_no_judge) |
 <!-- /results -->
 
 ## Where things are
