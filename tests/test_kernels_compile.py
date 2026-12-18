@@ -23,6 +23,7 @@ CONSTANTS: dict[str, list[dict[str, int]]] = {
     "genotypes": [dict(COVARIATES=1), dict(COVARIATES=40)],
     "log_odds": [dict(COVARIATES=1), dict(COVARIATES=40)],
     "law": [dict(LAWS=4, NUMBERS=4, COLUMNS=1, PARTS=1), dict(LAWS=4, NUMBERS=4, COLUMNS=40, PARTS=6)],
+    "shared": [{}],
     "spread": [dict(COVARIATES=1), dict(COVARIATES=40)],
     "tables": [dict(WIDTH=1024, COVARIATES=1), dict(WIDTH=256, COVARIATES=40)],
     "yes_no": [dict(SIZES=64, NODES=136, ACTING=0, NUMBERS=0), dict(SIZES=32, NODES=20, ACTING=1, NUMBERS=4)],

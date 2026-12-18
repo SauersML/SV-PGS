@@ -3,7 +3,7 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs.shared_codes import GROUP, WARP, WORD, Places, SharedCodes, stretch
+from sv_pgs.shared_codes import GROUP, PART, PEOPLE, SharedCodes, stretch
 from tests.test_shared_rows import _cohort
 
 
@@ -79,24 +79,25 @@ def test_any_stretch_of_people_is_read():
             np.testing.assert_array_equal(stretch(held.arrays, record, start, stop, np.empty(3000, np.int8)), codes[record, start:stop])
 
 
-@pytest.mark.parametrize("people, start", [(1, 0), (700, 0), (1024, 0), (2_333, 0), (2_333, 512), (2_333, 1_536)])
+@pytest.mark.parametrize("people, start", [(1, 0), (700, 0), (1024, 0), (2_333, 0), (2_333, 1_024), (2_333, 2_048)])
 def test_a_card_s_form_holds_every_code(people, start):
-    """Of records in any order, in runs and in none, the commonest code a fraction among them, for all people or those from ``start`` on. What was in the arrays before is gone."""
+    """Of records in runs and in none, the commonest code a fraction among them, for all people or those from ``start`` on."""
     rng = np.random.default_rng(3)
     codes = _cohort(0.02, True)[:, :people]
     codes[5:40:7], codes[6] = 13, np.where(rng.random(people) < 0.01, 127, -100)
-    held, order = SharedCodes.of(codes), rng.permutation(len(codes))
-    signed, side, here = codes[order, start:].astype(np.int64), WARP * WORD, range(start, people)
-    others, groups = signed % 127 != 0, -(-len(here) // side)
-    np.testing.assert_array_equal(held.fractions_among(order, here), others.sum(axis=1))
-    np.testing.assert_array_equal(held.sums_among(order, here), signed.sum(axis=1))
-    out = Places(
-        np.concatenate([[0], np.cumsum(others.sum(axis=1))]), np.full((order.size, groups, WARP), 7, np.uint32), np.full((order.size, groups), 7, np.uint32), np.full(int(others.sum()), 7, np.int8),
-    )
-    held.places(order, out, here)
-    found = (out.words[..., None] >> np.arange(0, 2 * WORD, 2, dtype=np.uint32) & 3).reshape(order.size, -1).astype(np.int64)[:, : len(here)]
-    np.testing.assert_array_equal(found == 3, others)
-    np.testing.assert_array_equal(found[~others] * 127 - 127, signed[~others])
-    np.testing.assert_array_equal(out.others, signed[others])
-    for group in range(groups):
-        np.testing.assert_array_equal(out.ahead[:, group], others[:, : group * side].sum(axis=1))
+    held = SharedCodes.of(codes)
+    here = range(start, people)
+    for group, own in enumerate(np.split(codes[:, start:], range(GROUP, len(codes), GROUP))):
+        piece, made, block = held.piece(group, here), np.full((GROUP, len(here)), 99), np.arange(len(here)) // PEOPLE
+        number, commonest, line = piece.alone.T
+        made[number] = commonest[:, None]
+        made[number[line >= 0]] = piece.plain[line[line >= 0]]
+        for near, spot, records, (rows, tables) in zip(piece.near, piece.spot, piece.slot, piece.heads):
+            parts = piece.split[rows + piece.rows[spot[block] + near].astype(np.int64)].astype(np.int64)
+            for part in range(parts.shape[1]):
+                eight = records[part * PART : (part + 1) * PART]
+                made[eight[eight >= 0]] = piece.table[tables + parts[:, part]][:, eight >= 0].T
+        entry = np.repeat(np.arange(piece.counts.size), piece.counts.ravel())
+        made[entry % GROUP, entry // GROUP * PEOPLE + piece.person] = piece.code
+        np.testing.assert_array_equal(piece.begin, np.concatenate([[0], np.cumsum(piece.counts.sum(axis=1, dtype=np.int64))]))
+        np.testing.assert_array_equal(made[: len(own)], own)

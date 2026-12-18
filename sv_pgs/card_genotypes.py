@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import functools
-import math
 from copy import copy
 from dataclasses import dataclass
 from itertools import pairwise
@@ -13,8 +12,8 @@ import numpy as np
 from sv_pgs.card_shares import CHUNK, Share, alone, by_chunk
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import to_host
-from sv_pgs.packed_genotypes import GROUP
-from sv_pgs.packed_genotypes import PackedGenotypes
+from sv_pgs.packed_genotypes import GROUP, PackedGenotypes
+from sv_pgs.shared_codes import GROUP as RECORDS
 
 # A launch's threads: eight warps of 32, a power of two as the kernels' sums over a block need; no result depends on it.
 _THREADS = 256
@@ -179,19 +178,22 @@ class CardGenotypes:
         or its negation where ``signs`` [i] is -1."""
         cupy, packed = self.cupy, self.packed
         ends = np.cumsum([0, *(count for group in groups for count in group)])
-        block, piece = np.repeat(np.arange(ends.size - 1), np.diff(ends)), np.searchsorted(packed.starts, variants, side="right") - 1
+        block, (piece, within) = np.repeat(np.arange(ends.size - 1), np.diff(ends)), packed.where[variants].T
         means, dosage = signs * self._means[variants], packed.fractions[variants] > 0
         # The usual genotype is 0 in the tile: of three equally spaced ones, the one nearest to the mean.
         # 127, 128, 4: the signed code of a homozygote, whose dosages 0, 1, 2 are -127, 0, 127; the power of two next to it, by which other codes are divided
-        # exactly; and the shift's place in a record's way (cuda/genotypes.cu).
+        # exactly; and the shift's place in a record's way (cuda/tile.h).
         shifts, unit = -np.rint(means / 127.0), np.where(dosage, 128.0, 127.0)
-        order = np.lexsort((variants, piece, block))
-        self._records, self._rows, self._ways = (
-            cupy.asarray(values[order], dtype=np.int32)
-            for values in (variants - packed.starts[piece], np.arange(variants.size) - ends[block], 4 * (shifts + 1) + 2 * (signs < 0) + dosage)
-        )
-        begins = np.flatnonzero((np.diff(block, prepend=-1) != 0) | (np.diff(piece[order], prepend=-1) != 0))
-        self._parts = [(int(piece[order[start]]), slice(start, stop)) for start, stop in zip(begins.tolist(), [*begins[1:].tolist(), variants.size])]
+        # A part is what a block has of one piece, each record once: one that stands there again is in a part of its own.
+        order, again = np.lexsort((within, piece, block)), np.zeros(variants.size, dtype=np.int64)
+        begins = np.flatnonzero(np.any([np.diff(values[order], prepend=-1) != 0 for values in (block, piece, within)], axis=0))
+        again[order] = np.arange(variants.size) - np.repeat(begins, np.diff(begins, append=variants.size))
+        order = np.lexsort((piece, again, block))
+        begins = np.flatnonzero(np.any([np.diff(values[order], prepend=-1) != 0 for values in (block, again, piece)], axis=0))
+        rows, ways = np.full((begins.size, RECORDS), -1, dtype=np.int16), np.zeros((begins.size, RECORDS), dtype=np.int8)
+        at = np.repeat(np.arange(begins.size), np.diff(begins, append=variants.size)), within[order]
+        rows[at], ways[at] = (np.arange(variants.size) - ends[block])[order], (4 * (shifts + 1) + 2 * (signs < 0) + dosage)[order]
+        self._parts, self._rows, self._ways = piece[order[begins]].tolist(), cupy.asarray(rows), cupy.asarray(ways)
         parts = np.searchsorted(begins, ends).tolist()
         in_tile = [cupy.asarray(values, dtype=np.float32) for values in ((means + 127.0 * shifts) / unit, self._scales[variants] / unit)]
         self.blocks = [
@@ -214,17 +216,17 @@ class CardGenotypes:
     def open(self, block: CardBlock, what: int = _VALUES, start: int = 0) -> None:
         """``block`` into the tile from row ``start`` on: its values, a part of their squares, or a higher power."""
         for part in block.parts:
-            records, words, given = self._brought(part, part + 1)
-            kernel("genotypes", "decode", COVARIATES=1)((-(-records * words // _THREADS),), (_THREADS,), (
-                *given, self.tile[start:], np.int64(records * words), np.int32(words), np.int32(self.counted), np.int32(what),
-            ))
-
-    def _brought(self, part: int, following: int) -> tuple[int, int, tuple[Any, ...]]:
-        """A part's records and the words of each, and what a kernel reads of it, on the card until the next call: ``following`` is the part needed then."""
-        piece, here = self._parts[part]
-        places = self.packed.brought(piece, self._parts[following % len(self._parts)][0])
-        arrays = places.words, places.ahead, places.first, places.others, self._records[here], self._rows[here], self._ways[here]
-        return here.stop - here.start, math.prod(places.words.shape[1:]), arrays
+            piece = self.packed.brought(self._parts[part], self._parts[(part + 1) % len(self._parts)])
+            blocks, asked, tile = len(piece.counts), (self._rows[part], self._ways[part]), self.tile[start:]
+            people, power = (np.int32(self.people), np.int32(self.counted)), np.int32(what)
+            if len(piece.near):
+                kernel("shared", "runs")((blocks, len(piece.near)), (_THREADS,), (
+                    piece.near, piece.split, piece.rows, piece.table, piece.heads, piece.spot, piece.slot, *asked, tile, np.int32(blocks), *people, power,
+                ))
+            if len(piece.alone):
+                kernel("shared", "alone")((blocks, len(piece.alone)), (_THREADS,), (piece.alone, piece.plain, *asked, tile, *people, power))
+            if piece.code.size:
+                kernel("shared", "lists")((blocks,), (_THREADS,), (piece.person, piece.code, piece.counts, piece.begin, *asked, tile, people[0], power))
 
     def _product(self, right: Any, columns: int, records: int, back: bool, first: int, last: int, left: Any = None) -> None:
         """sums [column][.] = right [column][.] times the open block, or what is ``left`` of it, both in float16: over the people from ``first`` to ``last`` (``back``), or over the records
