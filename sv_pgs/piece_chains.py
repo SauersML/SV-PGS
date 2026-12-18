@@ -229,16 +229,13 @@ def _drawn(
         own.at(number, here, genotypes, tables[among])
         load[:, : own.lanes] = own.load[here]
     linked, partners = zip(*(own.links[number] for own in common.weighed))
-    laws, members, first_class = [law for fit in fits for law in fit.laws.values()], first._pieces.members[here], np.zeros(width, dtype=np.uint8)
+    members = first._pieces.members[here]
     for fit in fits:
         for trait, told in fit._told.items():
             if not told[here].all():
                 fit._tell(trait, here, genotypes)
     terms = {place: fit._own[trait][:, members] for place, (fit, trait) in enumerate((fit, trait) for fit in fits for trait in fit.laws) if trait in fit._own}
-    laws_here = Laws(
-        *common.laid, np.stack([first_class if law.classes is None else law.classes[members] for law in laws]), np.stack([law.log_scale[members] for law in laws]),
-        np.stack([np.ones(members.size) if law.acting is None else law.acting[members] for law in laws]),
-    )
+    laws_here = Laws(*common.laid, *map(np.stack, zip(*(law.at(members) for fit in fits for law in fit.laws.values()))))
     effect, squares = np.concatenate([fit.effect.take(members, axis=1) for fit in fits]), np.stack([values[members] for fit in fits for values in fit._squares])[common.owner]
     steps, found = effect.astype(np.float64), np.empty((len(effect), len(SUMS) + first._numbers, members.size))
     keys = np.concatenate([_keys(fit._streams, number) for fit in fits])
