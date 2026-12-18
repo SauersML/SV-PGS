@@ -20,7 +20,8 @@ each such line at a stage's highest moment, ``OUT/fits.tsv`` one for each stage 
 also holds what was freed between other arrays, and ``counted`` what the fit's own ledger knew of at that moment. Of several traits on
 processors each has a process for its search (``own_process``): ``resident`` is all of them together, ``live`` and ``counted`` the fit's own.
 ``planned`` is what the package itself took ``resident`` for at that moment (``progress.process_bytes``), by which it decides how many traits go on.
-``forecast`` is what the fit said before it began that it would take at the most: it must not be below any ``resident``.
+``forecast`` is what the fit said before it began that it would take at the most, and ``kept`` the same with the products among each trait's own people, which stay while there is room.
+No ``resident`` may be above ``kept``, or above ``forecast`` where everybody has every trait.
 With ``--plain`` ``OUT/traits_N/course.tsv`` has both at every look: a difference may come with a curvature and has to go with it.
 ``OUT/searches.tsv`` has a row for each such process: what it holds that no other maps, before its first search and at its highest.
 
@@ -269,6 +270,7 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
         size = [given.people, given.records, count]
         said = re.findall(r"these fits take up to ([\d.]+) GB", (folder / "fit.log").read_text(errors="replace"))
         forecast = max(map(float, said), default=0.0)
+        kept = max(map(float, re.findall(r"with ([\d.]+) GB no products are made twice", (folder / "fit.log").read_text(errors="replace"))), default=forecast)
         found = json.loads((folder / "found.json").read_text()) if (folder / "found.json").exists() else {"stages": {}, "seconds": 0.0, "before": 0, "failed": None, "searches": []}
         if found["failed"] is not None:
             end = "; ".join(found["failed"]) or "fitted"
@@ -276,14 +278,14 @@ def rows(cohort: Path, out: Path, given: argparse.Namespace) -> None:
         each = given.records * count * np.dtype(np.float64).itemsize
         for stage, highest in found["stages"].items() or [("none", vars(Highest()))]:
             sums = highest["live"], highest["missed"], highest["resident"], highest["planned"], sum(highest["leases"].values()), found["before"]
-            fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), forecast, f"{found['seconds']:.0f}", end])
+            fits.append([commit, *size, given.orders, given.told, stage, *(f"{nbytes / GB:.3f}" for nbytes in sums), forecast, kept, f"{found['seconds']:.0f}", end])
             for kind in ("arrays", "leases"):
                 for name, nbytes in sorted(highest[kind].items(), key=lambda entry: -entry[1])[:40]:
                     file, _, line = name.split(" < ")[0].partition(":")
                     source = linecache.getline(str(Path("sv_pgs") / file), int(line)).strip()[:110] if kind == "arrays" and line.isdigit() else ""
                     held.append([*size, stage, kind, f"{nbytes / GB:.4f}", f"{nbytes / each:.2f}", name, source.replace("\t", " ")])
         # After every fit: a job that ends early keeps the fits before.
-        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb forecast_gb seconds end".split()
+        header = "commit people records traits orders told_gb stage live_gb highest_gb resident_gb planned_gb counted_gb before_gb forecast_gb kept_gb seconds end".split()
         (out / "fits.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *fits]) + "\n")
         header = "commit people records traits before_gb highest_gb".split()
         (out / "searches.tsv").write_text("\n".join("\t".join(map(str, row)) for row in [header, *searches]) + "\n")

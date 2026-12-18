@@ -1,6 +1,6 @@
 """What the learner's samples say about types of variants, beside the truth: ``sv_pgs.effects_by_type``'s quantities from effects drawn under the learned law.
 
-    python -m benchmarks.averages.type_findings COHORT OUT.tsv TRAIT... [--starts [few wide]] [--rounds 65/8 60] [--laws 40] [--store STORE]
+    python -m benchmarks.averages.type_findings COHORT OUT.tsv TRAIT... [--starts [few wide]] [--rounds 65/8 60] [--laws 40] [--joint 300/16] [--store STORE]
 
 COHORT is one of ``law_test``, with its products. A trait's law is learned as ``learn_law`` does it, from each start and with each schedule. Two chains of all effects then run under laws drawn from the
 posterior of its numbers, so what they say has both in it, what the law leaves open and what the data do. Every quantity is worked out in each draw of all effects, as the package's report does it. Beside it
@@ -10,6 +10,8 @@ come from that of the law which gave them. Variances are what the covariates lea
 A row of OUT.tsv is one quantity of one group of records: its truth, how many of the group's records truly act, its mean, standard deviation and points over the draws of both chains, and each chain's own mean. ``law`` in place of a group: what the drawn laws
 themselves expect, before the effects are looked at; and of a learned one what it says where effects come from, over all draws of its numbers: ``frequency_power``, of a variant's variance in its effect's expected
 square per allele, and ``structural_factor``, by how much a structural variant's is larger than that of a small one alike in all else. ``--starts`` without a name learns nothing: the true law alone. ``type_coverage`` reads the rows.
+
+``--joint`` adds the chains of ``joint_law``, in which effects and law are drawn in turn, so that nothing is taken from a quadratic: ``joint`` with its rounds and chains.
 
 With the cohort's STORE a measured trait also goes through the package itself: ``package`` are the draws that its fit keeps for reports and intervals. The fit samples under the middle of each start's law,
 with an overall size drawn beside. The same two laws then run in the chains here, the first under the one start's and the second under the other's: ``package's middle`` holds them where the fit does, without
@@ -30,7 +32,7 @@ from pathlib import Path
 import numpy as np
 from threadpoolctl import threadpool_limits
 
-from benchmarks.averages import learn_on_genotypes
+from benchmarks.averages import joint_law, learn_on_genotypes
 from benchmarks.averages.learn_law import Law, Products, columns_of, each, learn, schedule, swept, true_law
 from benchmarks.averages.yes_no import YesNo
 from benchmarks.law_test import STRUCTURAL, SV_FACTOR, TRAITS, Trait, commit, drawn, own_factors, pieces
@@ -100,7 +102,7 @@ def in_package(cohort: Path, store: Path, name: str, seed: int) -> tuple[law_lea
             of_starts = np.argsort(np.arange(DRAW_COUNT) % posterior_chains.CHAINS, kind="stable")
             # A record that is not in the fit has no effect.
             whole, scale, effects = np.zeros((records, columns.shape[1])), np.full(records, -100.0), np.zeros((DRAW_COUNT, records), dtype=np.float32)
-            whole[engine.rows], scale[engine.rows], effects[:, engine.rows] = columns, base, draws.T[of_starts] / engine.scales
+            whole[engine.rows], scale[engine.rows], effects[:, engine.rows] = columns[:], base, draws.T[of_starts] / engine.scales
             found.append((learned, whole, scale, effects, round(time.perf_counter() - began, 1)))
 
         learn_on_genotypes.on_genotypes(problem, SEED, work)
@@ -130,6 +132,7 @@ def main() -> None:
     parser.add_argument("--rounds", type=schedule, nargs="+", default=[(65, 8)], help="``learn_law``'s")
     parser.add_argument("--sweeps", type=int, default=40)
     parser.add_argument("--laws", type=int, default=40, help="drawn for each of the two chains")
+    parser.add_argument("--joint", type=schedule, help="rounds and chains of ``joint_law``, as 300/16: effects and laws drawn in turn")
     parser.add_argument("--store", type=Path, help="the cohort's genotypes, for the package's own fit of the measured traits")
     given = parser.parse_args()
     began, held = time.perf_counter(), {name: dict(np.load(given.cohort / f"{name}.npz")) for name in ("records", "spreads", "scores", "traits", "people")}
@@ -138,7 +141,8 @@ def main() -> None:
     codes, revision, diagonal = np.load(given.cohort / "codes.npy", mmap_mode="r"), commit(), np.diag(gram).astype(np.float64)
     print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     given.out.parent.mkdir(parents=True, exist_ok=True)
-    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool, given.out.open("w", newline="", encoding="utf-8") as file:
+    # A joint chain of a yes/no trait reads the genotypes on its way, which takes threads that no chain has.
+    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool, ThreadPoolExecutor(4) as reading, given.out.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, delimiter="\t", lineterminator="\n")
         writer.writerow(COLUMNS)
 
@@ -167,7 +171,7 @@ def main() -> None:
             own = size if trait.cases is None else 1.0
             true = found_in((effects / CODES_PER_ALLELE)[None].astype(np.float32), np.ones((len(gram), 1)), people, own)
             chance, variance = laws["true"]
-            source = known(layout, chance * variance * diagonal / CODES_PER_ALLELE**2 / people, chance * variance, np.eye(len(layout.types)))
+            source = known(layout, chance * variance * diagonal / CODES_PER_ALLELE**2 / people, chance * variance, np.eye(len(layout.types)), own)
             truths = {key: source[key] if key[1] in SOURCE else float(values[0]) for key, values in true.items()}
             law = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
             truths |= {("law", quantity): value * (size**2 if quantity == "genetic_variance" else 1.0) for quantity, value in expected(law, structural).items()}
@@ -204,6 +208,13 @@ def main() -> None:
                 learned = learn(products, columns, base, start, rounds, given.sweeps, pool, 11, share, ACTING)
                 chosen = learned["draws"][np.linspace(0, len(learned["draws"]) - 1, 2 * given.laws).astype(int)]
                 write(start, rounds, share, learned["seconds"], [[each(numbers, columns, base) for numbers in chosen[copy::2]] for copy in range(2)], numbers=learned["draws"])
+            if given.joint is not None:
+                began, (rounds, count) = time.perf_counter(), given.joint
+                found = joint_law.joint(products if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, reading), columns, base, rounds, count, pool)
+                states, numbers = (values.reshape(count, -1, values.shape[1])[np.argsort(np.arange(count) % 2, kind="stable")] for values in (found["states"], found["draws"]))  # one start's, then the other's
+                some = numbers[:, np.linspace(0, numbers.shape[1] - 1, joint_law.STATES).astype(int)]
+                write("joint", rounds, count, time.perf_counter() - began, [[each(own, columns, base) for own in half.reshape(-1, half.shape[2])] for half in np.split(some, 2)],
+                      states.reshape(-1, len(gram)), found["draws"])
             if given.store is not None and trait.cases is None:
                 learned, whole, scale, kept, seconds = in_package(given.cohort, given.store, name, 11)
                 rounds, middles = learned.laws[0]["rounds"], [[each(one["numbers"], whole, scale)] for one in learned.laws]

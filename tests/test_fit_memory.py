@@ -11,7 +11,7 @@ from sv_pgs.card_sampler import laid_out_bytes, sampler_bytes, traits_within
 from sv_pgs import fit_memory
 from sv_pgs.annotation_design import annotation_design, frequency_annotation, most_columns
 from sv_pgs.cli import main
-from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
+from sv_pgs.fit_memory import GB, FitSize, Learning, kept_bytes, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import PIECE, table_bytes
 from sv_pgs.shared_rows import sums_bytes
@@ -90,6 +90,19 @@ def test_as_many_traits_learn_side_by_side_as_fit() -> None:
     fewer = learned_within(SIZE, roomy - 1, fifteen)
     assert fewer == fifteen.of(14) and learned_bytes(SIZE, fewer) < roomy
     assert learned_within(SIZE, 0, fifteen) == LEARNING
+
+
+def test_traits_side_by_side_have_room_for_their_products_and_one_by_itself_makes_them_again() -> None:
+    fifteen, table = LEARNING.of(15), table_bytes(SIZE.records, SIZE.people)
+    assert [kept_bytes(SIZE, fifteen._replace(own=own)) for own in (0, 2, 15)] == [0, 2 * table, 15 * table]
+    own = fifteen._replace(own=15)
+    roomy = learned_bytes(SIZE, fifteen) + 15 * table
+    assert learned_bytes(SIZE, own) == learned_bytes(SIZE, fifteen)
+    assert learned_within(SIZE, roomy, own) == own and learned_within(SIZE, roomy - 1, own) == own.of(14)
+    # Two would have room, but not for what is among their own people.
+    alone = learned_within(SIZE, learned_bytes(SIZE, own.of(2)), own)
+    assert alone == own.of(1)
+    require_learned(SIZE, alone, learned_bytes(SIZE, LEARNING))
 
 
 def test_a_law_that_has_no_room_is_refused_with_a_machine_that_fits() -> None:

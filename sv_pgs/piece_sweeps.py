@@ -23,6 +23,7 @@ and however many threads there are.
 from __future__ import annotations
 
 import hashlib
+import time
 from dataclasses import dataclass, fields, replace
 from functools import cached_property
 from typing import Any, Callable, NamedTuple, Sequence
@@ -161,7 +162,8 @@ class _Tables:
             self._shares = WHOLE - shares
         self.made: dict[int, _Genotypes] = {} if everybody is None else everybody.made
         self._records: dict[int, np.ndarray] = {} if everybody is None else everybody._records
-        self._crosses = dict[int, Crosses]()
+        self._crosses, self._before = dict[int, Crosses](), set[int]()
+        self._again, self._seconds = 0, 0.0
 
     def of(self, piece: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
         """``piece``, whose members have the ``rows`` of ``codes``."""
@@ -190,7 +192,7 @@ class _Tables:
 
     def _make(self, piece: int, part: SharedRows) -> Crosses:
         """The products of ``piece``, whose different records are those of ``part``."""
-        broker = current_broker()
+        broker, began = current_broker(), time.perf_counter()
         if self._shares is None and self._lease is None and broker is not None:
             self._lease = broker.reserve(HOST, sum(cross_bytes(int(width), part.samples) for width in self._widths), "the products within pieces of records")
             self._lease.release_with(self)
@@ -200,6 +202,15 @@ class _Tables:
         self._crosses[piece] = found
         if self._shares is not None and broker is not None and not self._stays(broker, cross_bytes(found.sums.size, part.samples)):
             self._crosses.pop(piece, None)
+        if piece in self._before:
+            self._again, self._seconds = self._again + 1, self._seconds + time.perf_counter() - began
+        self._before.add(piece)
+        return found
+
+    def made_again(self) -> tuple[int, float]:
+        """How many pieces' products were made once more for want of room since this was last asked, and the seconds it took."""
+        found = self._again, self._seconds
+        self._again, self._seconds = 0, 0.0
         return found
 
     def _stays(self, broker: MemoryBroker, size: int) -> bool:
