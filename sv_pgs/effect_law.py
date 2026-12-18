@@ -86,11 +86,18 @@ class OwnColumns:
         return self.frequency * numbers[0] + self.others @ numbers[1:]
 
 
+def by_record(numbers: np.ndarray, columns: np.ndarray | OwnColumns) -> tuple[np.ndarray, np.ndarray]:
+    """Each record's chance to act, and what its columns add to its log scale [records], from a law's ``numbers``; or under several laws [records, laws], from theirs [numbers, laws]."""
+    own = columns.shape[1]
+    odds = numbers[0] + columns @ numbers[4 : 4 + own]
+    return np.clip(1.0 / (1.0 + np.exp(-odds)), 1e-12, 1.0 - 1e-12), columns @ numbers[4 + own :]
+
+
 def nodes_of(numbers: np.ndarray, columns: np.ndarray | OwnColumns, base: np.ndarray) -> Nodes:
     """``base``: what of a record's log scale is not learned."""
-    own, acts, along = columns.shape[1], np.arange(1 + SPREAD.size) > 0, np.concatenate([[0.0], np.exp(numbers[2]) * SPREAD])
-    odds, none = numbers[0] + columns @ numbers[4 : 4 + own], np.zeros(acts.size)
-    return Nodes(np.clip(1.0 / (1.0 + np.exp(-odds)), 1e-12, 1.0 - 1e-12), base + columns @ numbers[4 + own :], acts, np.log(np.concatenate([[1.0], SHARES])), np.where(acts, numbers[1], numbers[3]) + along,
+    acts, along = np.arange(1 + SPREAD.size) > 0, np.concatenate([[0.0], np.exp(numbers[2]) * SPREAD])
+    (acting, added), none = by_record(numbers, columns), np.zeros(acts.size)
+    return Nodes(acting, base + added, acts, np.log(np.concatenate([[1.0], SHARES])), np.where(acts, numbers[1], numbers[3]) + along,
                  np.stack([acts, none, none, none]), np.stack([none, acts, along, ~acts]))
 
 

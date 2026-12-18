@@ -169,9 +169,10 @@ class Starts:
             sets=sets, passes=passes, before=before, numbers=numbers, seed=self._seed, yes_no=None if alone is None else dict.fromkeys(range(count), alone),
         )
 
-    def copied(self, chains: int, passes: int) -> PieceChains:
-        """So many ``chains`` that go on from where these stand, under the same laws: as many copies of each, with random numbers of their own. Their sums are in two sets, one for each half of the
-        chains of every start, so that no chain has copies in both. The ones here go before those are made: nothing is read or learned here any more, and the laws and the noise stay."""
+    def copied(self, chains: int, passes: int, numbers: F64Array | None = None) -> PieceChains:
+        """So many ``chains`` that go on from where these stand, each under the law of its own ``numbers`` [chains, numbers], or without them under that of its start: as many copies of each, with random
+        numbers of their own. Their sums are in two sets, one for each half of the chains of every start, so that no chain has copies in both. The ones here go before those are made: nothing is read
+        or learned here any more, and the laws and the noise stay."""
         if "moving" not in vars(self):
             raise RuntimeError("the chains that learned this law have gone on elsewhere already, which they do once")
         copies, rest = divmod(chains, self.count * self._each)
@@ -192,7 +193,20 @@ class Starts:
             moving.go_on(held["residuals"][origin], 0, held.get("about"))
             for into, stood in zip(moving.effect, origin):
                 into[:] = held["effect"][stood]
-            return moving
+        if numbers is not None:
+            of_law, nobody = np.asarray(numbers).T, (np.zeros((0, self._columns.shape[1])), np.zeros(0))
+            lattices = [effect_law.nodes_of(own, *nobody) for own in of_law.T]
+
+            def by_record(rows: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+                acting, added = effect_law.by_record(of_law, self._columns[rows])
+                return np.where(self.trait.own[rows], self._base[rows] - np.log(self.trait.left[rows]) + added.T, NO_EFFECT), acting.T
+
+            moving.part_ways([Law(own.log_weight[None], own.log_variance[None], own.log_scale, acts=own.acts) for own in lattices], by_record)
+        return moving
+
+    def law_at(self, numbers: np.ndarray) -> effect_law.Nodes:
+        """The law of these ``numbers``, of all records."""
+        return effect_law.nodes_of(numbers, self._columns, self._base)
 
     def _about(self, score: np.ndarray) -> Reference:
         return about(self.trait.labels, self.trait.main.gaussian.adjusted.own, score, self._counted)
@@ -216,7 +230,7 @@ class Starts:
 
     def hold_at(self, numbers: Sequence[np.ndarray]) -> None:
         """``hold`` at the laws of these numbers."""
-        self.hold([effect_law.nodes_of(own, self._columns, self._base) for own in numbers])
+        self.hold([self.law_at(own) for own in numbers])
 
     def rounds(self, share: int) -> list[range]:
         """The stretches in ``share`` sets, or as many as there are stretches, each spread over the whole genome, for rounds in which only one of them moves."""
@@ -428,6 +442,11 @@ class Learned(NamedTuple):
     """Where the chains stopped, with the laws of the last round."""
     verdict: Verdict
     """Whether the trait has settled."""
+
+    def drawn(self, chains: int) -> F64Array:
+        """The numbers of a law for each of so many ``chains``, as many of every start and one start's after the other's: draws of what its rounds leave open, spread over all that ``found`` made."""
+        each = chains // len(self.laws)
+        return np.concatenate([own["draws"][(2 * np.arange(each) + 1) * len(own["draws"]) // (2 * each)] for own in self.laws])
 
 
 def learn(

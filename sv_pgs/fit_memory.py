@@ -183,7 +183,7 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     starts, chains, nodes = learning.starts, learning.starts * learning.chains, 1 + SPREAD.size
     learned = chains_bytes(chains, records, people, nodes, NUMBERS) + laws_bytes(starts, records, learning=True)
     # The chains that learned are gone when the others are made. Where they stood is held until these have it, and their sums come later.
-    beside = max(standing_bytes(chains, records, people), summing_bytes(starts, records))
+    beside = max(standing_bytes(chains, records, people), summing_bytes(records))
     sampled = chains_bytes(learning.sampling, records, people, nodes) + laws_bytes(starts, records, learning=False) + beside
     # While a piece is drawn each trait can have a table of its own people's correlations.
     drawn = np.dtype(np.int16).itemsize * min(PIECE, records) ** 2 if size.tables else 0

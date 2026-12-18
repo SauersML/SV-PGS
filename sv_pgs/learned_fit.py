@@ -19,7 +19,7 @@ from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, _FullDataM
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.phase_timer import timing
-from sv_pgs.posterior_chains import sample_further
+from sv_pgs.posterior_chains import CHAINS, sample_further
 from sv_pgs.progress import log
 
 GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
@@ -37,19 +37,18 @@ def fit_from_samples(
     began, before = time.perf_counter(), gaussian.count.passes
     if given is None:
         learned = law_learning.learn(main, moment, columns, scale, places=places, seed=seed)
-        saved, verdict, chains = _saved(law, learned), learned.verdict, learned.chains
+        saved, verdict, chains, numbers = _saved(law, learned), learned.verdict, learned.chains, learned.drawn(CHAINS)
         del learned  # with the effects' means, which nobody here asks for
-        chains.hold_at(saved.numbers)
         settled, notes = verdict.settled, (*verdict.reasons, *([SIZE_OPEN + verdict.remark] if verdict.remark else []))
         timing("law_learning", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
     else:
         left = main.member_squares[:, 0] / float(main.training_counts[0])
         held = given(np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), left)
         chains = law_learning.under(main, moment, held, places, seed=seed)
-        saved, verdict, settled, notes = SavedLaw.none(), None, True, ("its law of effects was given, not learned",)
+        saved, verdict, numbers, settled, notes = SavedLaw.none(), None, None, True, ("its law of effects was given, not learned",)
     began, before = time.perf_counter(), gaussian.count.passes
     draws = _filed((statistics.ties.member_count, draw_count), np.float32, folder)
-    posterior = sample_further(chains, draws, seed)
+    posterior = sample_further(chains, draws, seed, numbers)
     timing("posterior_chains", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
     alpha = main.covariate_coefficients(0, posterior.mean)
     return FullDataFit(

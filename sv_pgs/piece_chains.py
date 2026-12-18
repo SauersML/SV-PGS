@@ -130,7 +130,7 @@ class Law(NamedTuple):
 
 
 class _Laws(NamedTuple):
-    """All traits' laws beside each other as the loop takes them, those of the members of one piece: [trait, ...], ``counts`` the nodes that are a trait's own."""
+    """All laws beside each other as the loop takes them, those of the members of one piece: [law, ...], ``counts`` the nodes that are a law's own."""
 
     log_density: np.ndarray
     grid: np.ndarray
@@ -168,8 +168,6 @@ def laid(laws: Sequence[Law], numbers: int = 0) -> tuple[np.ndarray, ...]:
     for trait, law in enumerate(laws):
         own = slice(int(counts[trait]))
         log_density[trait, : law.grid.shape[0], own], grid[trait, : law.grid.shape[0], own] = law.log_density, law.grid
-        if (law.acting is None) != (law.acts is None):
-            raise ValueError("a law with chances to act needs the nodes that do, and the other way round")
         if law.acts is not None:
             acts[trait, own] = law.acts
         if numbers:
@@ -460,8 +458,8 @@ def _own_passes(
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _draw(products, record, signs, tables, among, loads, lanes, left, linked, ends, partners, laws, own, owner, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
-    """``before`` and ``passes`` Gibbs passes of every chain over a piece, trades after each, under the law of the chain's ``owner`` with its ``sizes`` added to all log
+def _draw(products, record, signs, tables, among, loads, lanes, left, linked, ends, partners, laws, own, owner, under, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
+    """``before`` and ``passes`` Gibbs passes of every chain over a piece, trades after each, for the trait ``owner`` [chains] and the law ``under`` [chains], with its ``sizes`` added to all log
     variances: ``effect`` [chains, members] in place, the ``steps`` from what stands there, and in ``found`` [chains, ``SUMS`` and then the law's numbers, members]
     the sums of the ``passes``. ``loads`` with their ``lanes``, what is ``left`` (``_loads``) and who may trade (``links``) are by set of people's weights and covariates, and ``covered`` [traits] says
     which is a trait's. ``among`` [sets]: which of the ``tables`` [sets of weights, members, members] is that of its weights. ``own``: the likelihoods of the yes/no traits' records."""
@@ -470,19 +468,19 @@ def _draw(products, record, signs, tables, among, loads, lanes, left, linked, en
     for one in numba.prange(effect.shape[0]):
         k = np.int64(one)
         np.random.seed(keys[k])
-        t, s, members = owner[k], noise[k], record.shape[0]
+        t, law, s, members = owner[k], under[k], noise[k], record.shape[0]
         table = tables[among[covered[t]]]
-        count = laws.counts[t]
+        count = laws.counts[law]
         mine, sums, load, root = effect[k], found[k], loads[covered[t]], signs * np.sqrt(squares[k] / left[covered[t]])
         moved, way = np.zeros(members, dtype=np.float32), np.zeros(lanes[covered[t]], dtype=np.float32)
-        classes, log_density, grid, acts, log_scale = laws.classes[t], laws.log_density[t], laws.grid[t], laws.acts[t], laws.log_scale[t] + sizes[k]
-        acting, resting = np.log(laws.acting[t]), np.log1p(-laws.acting[t])
+        classes, log_density, grid, acts, log_scale = laws.classes[law], laws.log_density[law], laws.grid[law], laws.acts[law], laws.log_scale[law] + sizes[k]
+        acting, resting = np.log(laws.acting[law]), np.log1p(-laws.acting[law])
         able, mates = linked[ends[covered[t]] : ends[covered[t] + 1]], partners[covered[t]]
         sums[:] = 0.0
         if own.which[t] >= 0:
             _own_passes(
                 products, k, record, signs, table, load, able, mates, squares[k], own.terms[own.which[t]], classes, log_density[:, :count], grid[:, :count], acts, log_scale, acting,
-                resting, laws.rates[t], laws.stretches[t], before, passes, root, mine, moved, way, sums,
+                resting, laws.rates[law], laws.stretches[law], before, passes, root, mine, moved, way, sums,
             )
         else:
             node, nodes, least = np.zeros(members, dtype=np.int32), -(-count // _LANES) * _LANES, np.empty(members)
@@ -630,7 +628,8 @@ class PieceChains(PieceSweeps):
 
     ``names`` [chains, 2]: each one's trait and its number among the trait's chains. With the ``seed`` they alone decide its random numbers, so a trait's chains are the same to
     the bit whatever stands beside them. ``adjusted``: each trait's covariates, the traits in rising order. All that is told of members is in the fit's own order, whichever pieces they are in. ``sets``: the set of sums that each adds to. At a visit a chain goes ``before`` times through a piece's members and then ``passes`` times
-    more, which count. ``laws`` [trait]: at first the ``Part``'s, with an entry for the slope in each of ``numbers`` once a law has rates; they may be others at every read.
+    more, which count. ``laws`` [trait]: at first the ``Part``'s, with an entry for the slope in each of ``numbers`` once a law has rates; they may be others at every read. After ``part_ways`` each
+    chain has its own.
 
     ``yes_no`` [trait]: what the likelihood of each yes/no trait is written about at first. Its ``Part`` has the weights, factors and residuals of this ``Reference``. Its squares come from the reads.
 
@@ -662,6 +661,7 @@ class PieceChains(PieceSweeps):
         for own, into in zip(state.held, self.effect, strict=True):
             into[:] = own[_MEAN, place]
         self.sizes = np.zeros(self.model_count)
+        self._under, self._by_record = self._owner, self._of_held
         self.visits = np.zeros((int(self._sets.max()) + 1, len(self._pieces.bounds) - 1), dtype=np.int64)
         self._gather: Callable[[int, np.ndarray, np.ndarray], None] | None = None
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
@@ -676,6 +676,20 @@ class PieceChains(PieceSweeps):
         self._own = {trait: np.zeros((len(_OWN), members), dtype=np.float32) for trait in self._about}
         squares = {trait: np.zeros(members) for trait in self._about}
         self._models = replace(state, squares=tuple(squares.get(trait, given) for trait, given in zip(self._names[:, 0].tolist(), state.squares, strict=True)))
+
+    def part_ways(self, laws: Sequence[Law], by_record: Callable[[np.ndarray], tuple[np.ndarray, np.ndarray]]) -> None:
+        """From now on every chain draws under its own of the ``laws`` [chains]. What these say of members comes from ``by_record``, their log scales and chances to act [chains, members], piece by piece:
+        for all members at once it would be most of what the chains hold."""
+        if len(laws) != self.model_count:
+            raise ValueError(f"{self.model_count} chains need a law each, not {len(laws)}")
+        self.laws, self._under, self._by_record = dict(enumerate(laws)), np.arange(self.model_count), by_record
+
+    def _of_held(self, members: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+        """The ``by_record`` of laws that say it themselves."""
+        laws = self.laws.values()
+        if any((law.acting is None) != (law.acts is None) for law in laws):
+            raise ValueError("a law with chances to act needs the nodes that do, and the other way round")
+        return np.stack([law.log_scale[members] for law in laws]), np.stack([np.ones(members.size) if law.acting is None else law.acting[members] for law in laws])
 
     def predictors(self, trait: int) -> np.ndarray:
         """The log odds of everybody in each chain of a yes/no ``trait`` as it stands [chains, n], with the covariates' best part."""
@@ -868,21 +882,19 @@ class PieceChains(PieceSweeps):
         for trait, told in self._told.items():
             if number not in told:
                 self._tell(trait, number, here, genotypes)
-        state, laws, members = self._models, self.laws.values(), self._pieces.members[here]
-        likelihoods = all_measured(len(self.laws), members.size)
+        state, members, traits = self._models, self._pieces.members[here], self._names[self._first, 0].tolist()
+        likelihoods = all_measured(len(traits), members.size)
         if self._own:
             rows = {trait: row for row, trait in enumerate(self._own)}
-            likelihoods = _Own(np.array([rows.get(trait, -1) for trait in self.laws], dtype=np.int64), np.stack([values[:, here] for values in self._own.values()]))
-        laws_here = _Laws(
-            *self._laid, np.stack([state.classes[one][here] for one in self._first]), np.stack([law.log_scale[members] for law in laws]),
-            np.stack([np.ones(members.size) if law.acting is None else law.acting[members] for law in laws]),
-        )
+            likelihoods = _Own(np.array([rows.get(trait, -1) for trait in traits], dtype=np.int64), np.stack([values[:, here] for values in self._own.values()]))
+        first = np.unique(self._under, return_index=True)[1]  # of each law's chains
+        laws_here = _Laws(*self._laid, np.stack([state.classes[one][here] for one in first]), *self._by_record(members))
         effect, squares = self.effect.take(members, axis=1), np.stack([values[here] for values in state.squares])
         steps, found = effect.astype(np.float64), np.empty((self.model_count, len(SUMS) + self._numbers, members.size))
         keys = np.array([np.random.SeedSequence([self._seed, trait, chain, self.reads, number]).generate_state(1)[0] for trait, chain in self._names.tolist()], dtype=np.int64)
         launch(
             _draw, products, genotypes.record, self._signs[here], tables, self._among, loads, self._lanes,
-            np.stack([own.left[here] for own in self._weighed]), np.concatenate(linked), np.cumsum([0, *map(len, linked)]), np.concatenate(partners), laws_here, likelihoods, self._owner, self._covered, self.sizes, squares, self._noise, self._before, self._passes, keys, effect, steps, found,
+            np.stack([own.left[here] for own in self._weighed]), np.concatenate(linked), np.cumsum([0, *map(len, linked)]), np.concatenate(partners), laws_here, likelihoods, self._owner, self._under, self._covered, self.sizes, squares, self._noise, self._before, self._passes, keys, effect, steps, found,
         )
         self.effect[:, members] = effect
         if self._gather is None:

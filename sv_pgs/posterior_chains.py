@@ -36,10 +36,9 @@ _HALVES = 2
 """The chains add up in two halves: how far these lie apart is the average's error."""
 
 
-def summing_bytes(laws: int, members: int) -> int:
-    """The host's bytes that a model's sampling holds beside its chains: their halves' sums, one sum of their signs, and each effect's variance expected under each of the ``laws``. The draws lie in a
-    file."""
-    return averaging_bytes(_HALVES, members) + np.dtype(np.float64).itemsize * (1 + laws) * members
+def summing_bytes(members: int) -> int:
+    """The host's bytes that a model's sampling holds beside its chains: their halves' sums and one sum of their signs. The draws lie in a file."""
+    return averaging_bytes(_HALVES, members) + np.dtype(np.float64).itemsize * members
 
 
 def chains_from(main: Any, part: Part, chains: int, groups: int, passes: int, seed: int, kind: type[PieceChains] = PieceChains) -> PieceChains:
@@ -111,35 +110,49 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
         part = main._part({model: hyperparameters})
         return _Beginning(
             chains=lambda: chains_from(main, part, CHAINS, _HALVES, PASSES, seed), noise=np.full(CHAINS, float(main.noise[model])),
-            priors=[size_prior(expected_heritability(main.prior, hyperparameters.coefficients, own))] * CHAINS, expected=prior_second_moment(main.prior, hyperparameters)[None],
+            priors=[size_prior(expected_heritability(main.prior, hyperparameters.coefficients, own))] * CHAINS, expected=[lambda: prior_second_moment(main.prior, hyperparameters)],
         )
 
     return _Sampling(main, model, draws, seed, BURN).posterior(begun)
 
 
-def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN) -> Posterior:
-    """The posterior of a measured trait under the laws that the chains of ``starts`` hold (``law_learning.Starts``), each law with the same number of chains and with any overall size. They go on from
-    where those stand, and their first ``burn`` reads don't count. ``draws`` as in ``sample_posterior``."""
+def sample_further(starts: Any, draws: F32Array, seed: int, numbers: F64Array | None = None, burn: int = BURN) -> Posterior:
+    """The posterior of a measured trait whose law the chains of ``starts`` have learned (``law_learning.Starts``), each start with the same number of chains and each chain with any overall size. They go
+    on from where those stand, and their first ``burn`` reads don't count. ``draws`` as in ``sample_posterior``.
+
+    ``numbers`` [``CHAINS``, numbers]: the law of each chain, drawn from what its start leaves open (``law_learning.Learned.drawn``). So the posterior is uncertain of the law, too, and not only of
+    the effects under one. A chain begins at the size at which its law expects as much of all effects together as the one it comes from: what it changes is how that is shared out. Without
+    ``numbers`` the laws are those that the starts hold, as when they were given."""
 
     def begun() -> _Beginning:
-        trait, count = starts.trait, len(starts.laws)
-        priors, of_law = [size_prior(law_heritability(law, trait.own)) for law in starts.laws], np.repeat(np.arange(count), CHAINS // count)
+        trait, of_start = starts.trait, np.repeat(np.arange(starts.count), CHAINS // starts.count)
+        laws = [partial(starts.laws.__getitem__, start) for start in range(starts.count)] if numbers is None else [partial(starts.law_at, own) for own in numbers]
+        # One after the other: a law of all records is large, and nothing needs two of them.
+        priors, levels = zip(*((size_prior(law_heritability(law, trait.own)), np.log(second_moment(law)[trait.own].sum())) for law in (law() for law in laws)))
+        before, each = np.array([np.log(second_moment(law)[trait.own].sum()) for law in starts.laws]), CHAINS // len(laws)
+
+        def moving() -> Any:
+            found = starts.copied(CHAINS, PASSES, numbers)
+            found.sizes[:] = before[of_start] - np.repeat(levels, each)
+            return found
+
         return _Beginning(
-            chains=lambda: starts.copied(CHAINS, PASSES), noise=starts.noise[of_law], priors=[priors[law] for law in of_law],
-            expected=np.stack([np.where(trait.own, second_moment(law) / trait.left, 0.0) for law in starts.laws]),
+            chains=moving, noise=starts.noise[of_start], priors=[prior for prior in priors for _chain in range(each)],
+            expected=[lambda law=law: np.where(trait.own, second_moment(law()) / trait.left, 0.0) for law in laws], starts=starts.count,
         )
 
     return _Sampling(starts.trait.main, 0, draws, seed, burn).posterior(begun)
 
 
 class _Beginning(NamedTuple):
-    """What a walk begins with: how its ``chains`` are made, each chain's ``noise`` variance and prior of its size, and each effect's variance ``expected`` at
-    a size of 0 under each law that as many of the chains have, one after the other [laws, members]."""
+    """What a walk begins with: how its ``chains`` are made, each chain's ``noise`` variance and prior of its size, and how each effect's variance ``expected`` at a size of 0 is made [members], for each
+    law that as many of the chains have, one after the other. ``starts``: how many models the chains take for different ones, each with a target of its own."""
 
     chains: Callable[[], PieceChains]
     noise: F64Array
     priors: Sequence[Callable[[float], float]]
-    expected: F64Array
+    expected: Sequence[Callable[[], F64Array]]
+    starts: int = 1
 
 
 class _Walk(NamedTuple):
@@ -174,8 +187,8 @@ class _Sampling:
         main, model, draws, broker = self._main, self._model, self._draws, current_broker()
         # The chains that learned a law go before these are made, so nothing is asked for that they still have.
         self._noise, self._moving = beginning.noise, beginning.chains()
-        with broker.reserve(HOST, summing_bytes(len(beginning.expected), draws.shape[0]), "a posterior's sums") if broker is not None else nullcontext():
-            self._walk(self._moving, [np.asarray(main.projected_targets[model], dtype=np.float64)] * len(beginning.expected), beginning.priors)
+        with broker.reserve(HOST, summing_bytes(draws.shape[0]), "a posterior's sums") if broker is not None else nullcontext():
+            self._walk(self._moving, [np.asarray(main.projected_targets[model], dtype=np.float64)] * beginning.starts, beginning.priors)
             # The chains are most of what this holds, and they go with the walk.
             averages, self._moving = self._moving.last_averages(), None
             return _ended(main, model, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes)), beginning.expected, draws)
@@ -239,8 +252,8 @@ class _Sampling:
         }
 
 
-def _ended(main: Any, model: int, walk: _Walk, expected: F64Array, draws: F32Array) -> Posterior:
-    """The posterior that the chains' ``walk`` found. ``expected`` [laws, members]: each effect's variance at a size of 0 under each law that as many of the chains had, one after the other."""
+def _ended(main: Any, model: int, walk: _Walk, expected: Sequence[Callable[[], F64Array]], draws: F32Array) -> Posterior:
+    """The posterior that the chains' ``walk`` found. ``expected``: ``_Beginning``'s."""
     averages, noises, sizes, chains = walk.averages, walk.noises, walk.sizes, walk.sizes.shape[1]
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
@@ -254,6 +267,6 @@ def _ended(main: Any, model: int, walk: _Walk, expected: F64Array, draws: F32Arr
     )
     of_law = np.exp(sizes).mean(axis=0).reshape(len(expected), -1).mean(axis=1)
     return Posterior(
-        mean=mean, variance=spread, positive=positive, prior_variance=of_law @ expected / len(expected), draws=draws, noise=float(np.mean(noises)),
+        mean=mean, variance=spread, positive=positive, prior_variance=sum(size * own() for size, own in zip(of_law, expected)) / len(expected), draws=draws, noise=float(np.mean(noises)),
         error=error,
     )
