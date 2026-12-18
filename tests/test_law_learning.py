@@ -160,6 +160,16 @@ def test_the_time_left_leaves_out_what_only_the_first_read_and_the_first_step_ta
     assert told[0].startswith("learning how large effects are: round 1 of 8, ") and f"about {spelled(3.5 * count)} left" in told[0]
 
 
+def test_a_measured_trait_s_law_begins_on_the_whole_genome_and_a_yes_no_one_s_on_a_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    monkeypatch.setattr(law_learning, "FIRST", 1)
+    made = Made(tmp_path / "store", "")
+    for yes_no in (False, True):
+        found = made.learnt(yes_no)
+        count = len(found.chains.stretches)
+        assert count >= 2 and [law["parts"] for law in found.laws] == [[(1, 8), (count, 4)] if yes_no else [(count, 8)]] * len(STARTS)
+
+
 @pytest.mark.parametrize("yes_no", [False, True])
 def test_a_law_goes_on_from_a_part_with_all_pieces_and_only_these_say_what_it_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool) -> None:
     monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)

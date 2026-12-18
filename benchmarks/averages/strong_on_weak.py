@@ -3,8 +3,8 @@
     python -m benchmarks.averages.strong_on_weak COHORT STORE OUT
 
 COHORT is a folder of ``law_test`` or of ``panel_cohort``, STORE its genotypes. OUT is a new folder that ``learn_on_genotypes`` takes for COHORT: links to its people and records, and the traits
-``away`` and ``within``. A law is learned on a first part of the genome before it sees the rest (``law_learning.growing``). No strong record of ``away`` is near that part, so the first law knows of none.
-All those of ``within`` are in it, so the first law takes the whole genome to be full of them. The weak records are the same in both. A genetic value is that of the dosages.
+``away`` and ``within``. A law may be learned on a first part of the genome before it sees the rest (``law_learning.growing``, ``--first``). No strong record of ``away`` is near that part, so the first
+law knows of none. All those of ``within`` are in it, so the first law takes the whole genome to be full of them. The weak records are the same in both. A genetic value is that of the dosages.
 """
 from __future__ import annotations
 
