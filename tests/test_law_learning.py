@@ -233,8 +233,30 @@ def test_the_slopes_of_a_piece_are_those_of_the_trait_s_own_records(tmp_path: Pa
         mine = rows[~made.foreign[rows]]
         own = (sums[:, len(SUMS) :, ~made.foreign[rows]] / (PASSES * CHAINS // 2)).reshape(len(STARTS), 2, NUMBERS, mine.size)
         for start, found in enumerate(own):
-            found[:, 0] -= starts.moving.laws[start].acting[mine]
+            found[:, 0] -= starts.laws[start].acting[mine]
             np.testing.assert_array_equal(starts._slopes[piece][start], effect_law.slopes_of(found, made.columns[mine], parts))
+
+
+def test_a_law_says_the_same_of_some_records_as_of_them_among_all() -> None:
+    """To the bit: the chains have it piece by piece, and what comes after them at all records."""
+    generator, records = np.random.default_rng(9), 5_003
+    columns, base = effect_law.OwnColumns(generator.standard_normal(records), generator.standard_normal((records, 11))), generator.standard_normal(records)
+    numbers = np.concatenate([effect_law.start("few", 1e-3, 0), generator.normal(0.0, 0.3, 24)])
+    whole = effect_law.nodes_of(numbers, columns, base)
+    for rows in (np.arange(1), np.arange(17, 1_041), np.sort(generator.choice(records, 999, replace=False))):
+        own = effect_law.nodes_of(numbers, columns.at(rows), base[rows])
+        np.testing.assert_array_equal(own.acting, whole.acting[rows])
+        np.testing.assert_array_equal(own.log_scale, whole.log_scale[rows])
+
+
+def test_a_round_works_out_its_laws_only_for_the_piece_that_moves(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    made, asked, nodes_of = Made(tmp_path / "store", "among the others"), [], effect_law.nodes_of
+    starts = Starts(made.trait(), made.columns, made.base, len(STARTS), CHAINS, PASSES, 3)
+    monkeypatch.setattr(effect_law, "nodes_of", lambda numbers, columns, base: asked.append(len(base)) or nodes_of(numbers, columns, base))
+    starts.hold_at([effect_law.start(name, 0.5 / sum(OWN.values()), 1) for name in STARTS])
+    starts.read([0])
+    assert 0 < max(asked) <= np.diff(starts.trait.pieces.bounds).max() < made.foreign.size
 
 
 def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_their_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -283,5 +305,5 @@ def test_the_chains_that_learned_a_law_are_gone_before_others_go_on_from_there(t
     people, records, nodes = SAMPLES, made.foreign.size, 1 + effect_law.SPREAD.size
     assert now == {
         "the chains of effects": [chains_bytes(copies * len(STARTS) * CHAINS, records, people, nodes)],
-        "the laws that are learned": [law_learning.laws_bytes(len(STARTS), records, learning=False)],
+        "the laws that are learned": [],
     }

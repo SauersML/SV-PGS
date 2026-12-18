@@ -26,8 +26,9 @@ import threading
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Sequence, cast
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, cast
 
 import numpy as np
 
@@ -45,7 +46,7 @@ from sv_pgs.code_arrays import (
 )
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
-from sv_pgs.finished import IDENTITY_FILE, chromosome_identity
+from sv_pgs.finished import IDENTITY_FILE, chromosome_identity, tree_digest
 from sv_pgs.memory_broker import HOST, begin, broker_for, current_broker
 
 MANIFEST_FILE = "MANIFEST.json"
@@ -431,10 +432,11 @@ class DosageStore:
     """An svpgs-store v1 opened for reading.
 
     The variant axis concatenates the chromosomes in manifest order and the sample axis the
-    selected halves (all halves unless ``half_indices`` names a subset).
+    selected halves (all halves unless ``half_indices`` names a subset). The files of codes, nearly all of a store, may come
+    later: one that isn't there when it is first read is asked for with ``bring`` (``CodeArray``).
     """
 
-    def __init__(self, root: Path, half_indices: Sequence[int] | None = None) -> None:
+    def __init__(self, root: Path, half_indices: Sequence[int] | None = None, bring: Callable[[Path], None] | None = None) -> None:
         self.root = Path(root)
         manifest = read_manifest(self.root)
         self.chromosomes: tuple[str, ...] = tuple(manifest["chromosomes"])
@@ -450,7 +452,7 @@ class DosageStore:
         self.half_sample_starts = np.concatenate([[0], np.cumsum(half_counts)]).astype(np.int64)
         self._arrays: list[list[CodeArray]] = []
         for half, sample_count in zip(selected, half_counts):
-            arrays = [CodeArray(dosage_array_directory(self.root, half, chromosome)) for chromosome in self.chromosomes]
+            arrays = [CodeArray(dosage_array_directory(self.root, half, chromosome), bring) for chromosome in self.chromosomes]
             for array, record_count in zip(arrays, self.record_counts):
                 if (array.layout.row_count, array.layout.sample_count) != (record_count, sample_count):
                     raise ValueError(f"{array.directory} does not match the manifest's {record_count} x {sample_count}.")
@@ -464,12 +466,17 @@ class DosageStore:
         self._pool = ThreadPoolExecutor(max_workers=self.reader_threads, thread_name_prefix="dosage-store")
 
     @classmethod
-    def open(cls, path: str | Path, half_indices: Sequence[int] | None = None) -> DosageStore:
-        return cls(Path(path), half_indices)
+    def open(cls, path: str | Path, half_indices: Sequence[int] | None = None, bring: Callable[[Path], None] | None = None) -> DosageStore:
+        return cls(Path(path), half_indices, bring)
 
     @property
     def n_variants(self) -> int:
         return int(self.chromosome_starts[-1])
+
+    @cached_property
+    def digest(self) -> str:
+        """The SHA-256 of the whole store (``tree_digest``), whose files stay as they are while it is open, so every byte is read once."""
+        return tree_digest(self.root)
 
     def half_samples(self) -> tuple[HalfSamples, ...]:
         """Each selected half's sample manifest, in store column order.

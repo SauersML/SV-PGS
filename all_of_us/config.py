@@ -12,7 +12,8 @@ import numpy as np
 
 from all_of_us import measurement_model
 from all_of_us.cohort import CALLED_SOURCE, LONG_READ_SOURCE
-from all_of_us.phenotypes import DiseaseDefinition, disease_of, trait_named, workspace_client
+from all_of_us.trait_definitions import DiseaseDefinition, disease_of, trait_named
+from all_of_us.trait_queries import workspace_client
 from sv_pgs import artifact, fit_model
 from sv_pgs.code_arrays import Codec
 from sv_pgs.dosage_store import chromosome_number

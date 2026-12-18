@@ -191,7 +191,7 @@ def _request(store: DosageStore, people: People, folder: Path, traits: Sequence[
     return FitRequest(
         store=store, store_columns=people.store_columns, covariates=design[kept], covariate_names=tuple(names), covariate_columns=np.ones((len(traits), len(names)), dtype=bool),
         targets=targets[kept], training=known & ~held[:, None], model_names=tuple(traits), trait_types=tuple(kinds), research_ids=tuple(people.names), log_variance_offset=None,
-        budget=budget, work_dir=work_folder(folder / FIRST_MODEL), seed=cohort_seed(store.root, people.names),
+        budget=budget, work_dir=work_folder(folder / FIRST_MODEL), seed=cohort_seed(store, people.names),
     ), people
 
 
@@ -207,34 +207,56 @@ def _fitted(request: FitRequest, target: Path) -> FittedModel:
     model = load_model(target)
     if model.provenance.problem_digest != request_problem(request):
         raise InputError(f"{target.parent} has a model of other people, traits or covariates than this command asks for. Choose another name, or delete it")
-    if model.provenance.code_digest != code_digest():
+    # A finished result stands as it is, whoever fitted it, and only its tables are made anew.
+    if model.provenance.code_digest != code_digest() and not (target.parent / SUMMARY).exists():
         raise InputError(f"{target} was fitted by another version of this package. Delete that folder and it is fitted again, or choose another name for the result")
     return model
 
 
-def check_fit(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, budget: ComputeBudget) -> None:
+def _prevalences(asked: Sequence[str], request: FitRequest) -> dict[str, float]:
+    """How common yes/no traits are in the population, from what was ``asked``, each TRAIT=SHARE."""
+    kinds, found = dict(zip(request.model_names, request.trait_types)), dict[str, float]()
+    for given in asked:
+        trait, _is, share = given.rpartition("=")
+        if trait not in kinds:
+            raise InputError(f"--prevalence {given}: it takes TRAIT=SHARE, and {trait or given!r} is none of the traits {', '.join(kinds)}")
+        if kinds[trait] != TraitType.BINARY:
+            raise InputError(f"--prevalence {given}: {trait} is a measured trait; only a yes/no trait has a prevalence")
+        try:
+            found[trait] = float(share)
+        except ValueError:
+            found[trait] = np.nan
+        if not 0.0 < found[trait] < 1.0:
+            raise InputError(f"--prevalence {given}: the share of the population that has {trait} is a number between 0 and 1, such as 0.1 for one in ten")
+    return found
+
+
+def check_fit(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, prevalence: Sequence[str], budget: ComputeBudget) -> None:
     """``sv-pgs fit --check``: read the files as the fit would, say whom it learns from and what memory it needs, and stop."""
     with DosageStore.open(store_path) as store:
         request, _people = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget)
         for name, kind, training, known in zip(request.model_names, request.trait_types, request.training.T, np.isfinite(request.targets).T):
             held = f"; {(known & ~training).sum():,} of them are held out from a first fit, which measures the score" if (known & ~training).any() else ""
             print(f"{name}: {'yes/no' if kind == TraitType.BINARY else 'measured'}, {known.sum():,} people to learn from{held}")
+        _prevalences(prevalence, request)
         print(memory_report(_with_everybody(request, folder)))
 
 
-def fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, budget: ComputeBudget) -> dict[str, str]:
-    """``sv-pgs fit``: fit the traits without the people held out, measure them on these, fit them on everybody, and write the result. Returns the traits without a fit, each with the reason."""
-    if (folder / SUMMARY).exists():
+def fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, prevalence: Sequence[str], budget: ComputeBudget) -> dict[str, str]:
+    """``sv-pgs fit``: fit the traits without the people held out, measure them on these, fit them on everybody, and write the result. Returns the traits without a fit, each with the reason.
+    With a ``prevalence`` a finished result is taken up again: its models stay, and what each type of variant contributes is worked out anew."""
+    if (folder / SUMMARY).exists() and not prevalence:
         raise FileExistsError(f"{folder} holds a finished result. Choose another name, or delete it")
     folder.mkdir(parents=True, exist_ok=True)
     with kept_in(folder / LOG):
         log(f"this machine: {budget.describe()}")
-        return _fit_people(store_path, table, folder, traits, covariates, hold_out, budget)
+        return _fit_people(store_path, table, folder, traits, covariates, hold_out, prevalence, budget)
 
 
-def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, budget: ComputeBudget) -> dict[str, str]:
+def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, prevalence: Sequence[str], budget: ComputeBudget) -> dict[str, str]:
     with DosageStore.open(store_path) as store:
         first, people = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget)
+        common = _prevalences(prevalence, first)
         everybody, held = _with_everybody(first, folder), np.isfinite(first.targets) & ~first.training
         measured: list[tuple[object, ...]] = []
         unmeasured: dict[str, str] = {}
@@ -261,11 +283,16 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
         (model,), failed = with_fit([whole])
         _write_accuracy(folder, first, measured, unmeasured | failed)
         tell("what each type of variant contributes")
-        types, = effect_report([model], store, _some(people, everybody.training.any(axis=1)), {}, budget.host_bytes // 2, budget.cpu_threads)
+        types, = effect_report([model], store, _some(people, everybody.training.any(axis=1)), common, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
     good = _said_of_accuracy(measured, model, first=True) if measured else ["Nobody was measured, so nothing here says how good the score is.", ""]
     doubts = _doubts(model, failed, {trait: reason for trait, reason in unmeasured.items() if trait not in failed}, first=bool(measured))
-    summary = "\n".join([*good, *_said_of_types(types), *doubts, *_files(folder)]) + "\n"
+    unknown = [trait for trait, kind in zip(model.model_names, model.trait_types) if kind == TraitType.BINARY and trait not in common]
+    more = [
+        f"How much variance each type of variant has in {', '.join(unknown)} depends on how common that is in the population. If you know it, give the same command with --prevalence {unknown[0]}=SHARE: "
+        f"the models stay, and {TYPES} gets those numbers.", "",
+    ] if unknown else []
+    summary = "\n".join([*good, *_said_of_types(types), *more, *doubts, *_files(folder)]) + "\n"
     aside = folder / f".{SUMMARY}"
     aside.write_text(summary, encoding="utf-8")
     os.replace(aside, folder / SUMMARY)
@@ -367,11 +394,14 @@ def _doubts(model: FittedModel, failed: dict[str, str], unmeasured: Mapping[str,
     lines = [f"{trait}: NO FIT, so it has no scores: {reason}" for trait, reason in failed.items()]
     lines += [f"{trait}: its accuracy isn't measured, because the first model has no fit for it: {reason}" for trait, reason in (unmeasured or {}).items()]
     accuracy = "The accuracy above is the first model's and need not hold for this one" if first else "Go by the accuracy in people who weren't in the fit"
-    for trait, kind, settled in zip(model.model_names, model.trait_types, model.converged):
+    for index, (trait, kind, settled) in enumerate(zip(model.model_names, model.trait_types, model.converged)):
         if trait in failed:
             continue
         if not settled:
-            lines.append(f"{trait}: the fit did not settle (its {LOG} says what was left). {accuracy}; what the score's range and the types of variants say is less sure.")
+            left = f"its {LOG} says what was left"
+            if kind != TraitType.BINARY and np.isfinite(change := float(model.certificate["law_change"][index])):
+                left = f"over its last passes through the genome the score still changed, by about {change:.2g} of r2"
+            lines.append(f"{trait}: the fit did not settle: {left}. {accuracy}; what the score's range and the types of variants say is less sure.")
         if kind == TraitType.BINARY:
             lines.append(f"{trait}: the range from score_low to score_high is usually too narrow for a yes/no trait.")
     return [*lines, ""] if lines else []

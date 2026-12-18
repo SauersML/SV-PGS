@@ -21,7 +21,9 @@ from all_of_us.held_out import write_baseline_scores
 from all_of_us.mirror import push
 from all_of_us.output_tables import check_exportable, read_table
 from all_of_us.people import read_cohort
-from all_of_us.phenotypes import disease_named, phenotype_fingerprint, prepare_sample_table, trait_named
+from all_of_us.phenotypes import prepare_sample_table
+from all_of_us.trait_definitions import disease_named, trait_named
+from all_of_us.trait_queries import phenotype_fingerprint
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES, read_config
 from all_of_us.traits import phenotype_inputs, phenotypes_step
@@ -229,6 +231,10 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     # beta' Sigma beta, Sigma the covariance of the standardized genotypes the all-rows model scores, LD terms included.
     variance = pd.read_csv(run / "effects" / "genetic_variance.tsv", sep="\t")
     assert list(variance.columns) == list(output_tables.GENETIC_VARIANCE.columns)
+    # What the carriers of the largest structural effects gain is read on the same held-out people as the accuracy.
+    carriers = read_table(run / "effects" / "sv_carriers.tsv")
+    counted = {row["trait"]: row["n"] for row in read_table(run / "report" / "accuracy.tsv") if row["cell"] == "all" and row["metric"] == "pgs_partial_r2"}
+    assert {row["trait"]: row["n"] for row in carriers if row["cell"] == "all"} == counted and set(counted) == set(traits)
     with DosageStore.open(run / "store" / "store") as store:
         for trait_index, trait in enumerate(traits):
             observed = np.isfinite(cohort["targets"][:, trait_index])
@@ -820,7 +826,7 @@ def test_two_arms_fitted_apart_reach_the_report_with_a_flagged_one_and_a_reorder
     assert bool(failed) == (flagged == "quarantined")
     cohort = read_cohort(Run(config, resumed, BUDGET, {}))
     run = Run(config, resumed, BUDGET, {})
-    with DosageStore.open(final_store(run)) as store:
+    with final_store(run) as store:
         signed = store.read_codes(0, store.n_variants, cohort.store_columns).astype(np.float64) - 127.0
     with np.load(config.run_directory / "score" / "predictions.npz") as scores:
         for arm_index, arm in enumerate(ARMS):

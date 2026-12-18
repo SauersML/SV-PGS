@@ -169,7 +169,7 @@ def opened_store(run: Run) -> DosageStore:
     """The final store (``final_store``), opened once a driver for the score and effects steps, and closed with the run
     (``run_pipeline``)."""
     if run.store is None:
-        run.store = DosageStore.open(final_store(run))
+        run.store = final_store(run)
     return run.store
 
 

@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from all_of_us import effects as effects_step
-from all_of_us import output_tables, phenotypes
+from all_of_us import output_tables, small_counts
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.direct_sv import final_store
 from all_of_us.effects import variant_effects
@@ -17,7 +17,6 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import Run
 from sv_pgs import artifact, fit_model, stage2_wiring
 from sv_pgs.config import TraitType
-from sv_pgs.dosage_store import DosageStore
 from sv_pgs.effects_by_type import ALL_SMALL, ALL_STRUCTURAL, effect_report
 from sv_pgs.scale_mixture import prior_second_moment
 from tests.oracles import normal_law
@@ -29,7 +28,7 @@ def test_the_effects_step_reads_what_a_full_data_fit_learned(fitting, monkeypatc
     saved and read back by ``artifact``: what a yes/no model's prior expects of a record goes with what the fit's own prior expects at
     its fitted hyperparameters, a measured trait's law expects something of every record, and the effects step has rows from every model. A single split, as the All of Us
     runs are: each trait's one model is the one read. The export rule's threshold is 1, so every value shows."""
-    for module in (effects_step, output_tables, phenotypes):
+    for module in (effects_step, output_tables, small_counts):
         monkeypatch.setattr(module, "MINIMUM_REPORTED_PARTICIPANTS", 1)
     # What each model's prior expects of each record, keyed by its posterior means.
     learned: list[tuple[np.ndarray, np.ndarray]] = []
@@ -66,7 +65,7 @@ def test_the_effects_step_reads_what_a_full_data_fit_learned(fitting, monkeypatc
     # Each line is what the package says of that model alone, over the people the step draws for all of them.
     whole = Run(config, bindings, BUDGET, {})
     cohort = read_cohort(whole)
-    with DosageStore.open(final_store(whole)) as store:
+    with final_store(whole) as store:
         for arm, trait in ((arm, trait) for arm in ARMS for trait in reported):
             model = artifact.load_model(run / "fit" / "models" / arm / trait)
             (alone,) = effect_report([model], store, np.sort(cohort.store_columns), {}, BUDGET.host_bytes // 2, 1)

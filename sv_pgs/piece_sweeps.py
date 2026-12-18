@@ -36,7 +36,7 @@ from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import launch, row_sums
 from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker
-from sv_pgs.shared_crosses import WHOLE, Crosses, all_or_nothing, between_bytes, covariance, cross_bytes, crosses, products_between, without
+from sv_pgs.shared_crosses import WHOLE, Crosses, all_or_nothing, covariance, crosses, products_between, without
 from sv_pgs.shared_rows import SharedRows, column_sums
 
 # The records with one correlation for all orders and traits: 2 kB a record, which stays in a core's share of the third-level cache. The solution does not
@@ -242,11 +242,6 @@ def table_bytes(members: int, layouts: int = 1) -> int:
     return _by_piece(members, lambda piece: half_bytes(piece) + (layouts - 1) * np.dtype(np.int16).itemsize * (-(-piece // 2)) ** 2)
 
 
-def products_bytes(members: int, people: int, layouts: int = 1) -> int:
-    """The host's bytes that everybody's products take at the most, which stay where traits lack some of the ``people``."""
-    return _by_piece(members, lambda piece: cross_bytes(piece, people) + (layouts - 1) * between_bytes(-(-piece // 2), -(-piece // 2), people))
-
-
 def half_bytes(records: int) -> int:
     """The bytes of a table of so many ``records`` as it is kept (``_Tables``)."""
     return np.dtype(np.int16).itemsize * (records * (records + 1) // 2) + np.dtype(np.float64).itemsize * len(_Alone._fields) * records
@@ -316,14 +311,15 @@ class _Tables:
     the same to the bit.
 
     ``everybody``: the tables of all people alike, for ``shares`` that are all or nothing. Then only the products among the fewer are made, those with a share or those without, whose products come off
-    everybody's, which stay for that. All of it is whole numbers, so both ways give the same."""
+    everybody's. All of it is whole numbers, so both ways give the same."""
 
     def __init__(self, seen: dict[int, _Genotypes], pieces: Pieces, shares: np.ndarray | None = None, everybody: _Tables | None = None) -> None:
-        self._seen, self._pieces, self._shares, self._everybody, self._lease, self._products_lease = seen, pieces, shares, everybody, None, None
+        self._seen, self._pieces, self._shares, self._everybody, self._lease = seen, pieces, shares, everybody, None
         self._off = shares is not None and everybody is not None and 2 * np.count_nonzero(shares) > shares.size
         if self._off:
             self._shares = WHOLE - shares
-        self._products, self._stay, self._before = dict[int, Any](), dict[int, tuple[np.ndarray, ...]](), set[int]()
+        self._stay, self._before = dict[int, tuple[np.ndarray, ...]](), set[int]()
+        self._at_work: tuple[int, Any] | None = None
         self._again, self._seconds = 0, 0.0
 
     def table(self, piece: int) -> np.ndarray:
@@ -338,20 +334,14 @@ class _Tables:
         launch(_lay, self.kept(piece)[0], self._seen[piece].record, table, 0)
 
     def products(self, piece: int) -> Any:
-        """Everybody's products of the records of ``piece``, where all people count alike. They stay."""
-        if piece not in self._products:
-            broker = current_broker()
-            if self._products_lease is None and broker is not None:
-                self._products_lease = broker.reserve(HOST, self._products_bytes(self._seen[piece].codes.samples), "the products within pieces of records")
-                self._products_lease.release_with(self)
-            self._products[piece] = self._multiplied(piece, None)
-        return self._products[piece]
+        """Everybody's products of the records of ``piece``, where all people count alike. They stay until another piece's are asked for: all traits of a read are at a piece before the next one comes, and
+        each of them has its table from these once in a fit."""
+        if self._at_work is None or self._at_work[0] != piece:
+            self._at_work = piece, self._multiplied(piece, None)
+        return self._at_work[1]
 
     def _tables_bytes(self) -> int:
         return sum(half_bytes(int(width)) for width in np.diff(self._pieces.bounds))
-
-    def _products_bytes(self, people: int) -> int:
-        return sum(cross_bytes(int(width), people) for width in np.diff(self._pieces.bounds))
 
     def _multiplied(self, piece: int, shares: np.ndarray | None) -> Any:
         return crosses(self._seen[piece].codes, shares)
@@ -359,8 +349,7 @@ class _Tables:
     def _counted(self, piece: int) -> Any:
         """The products among the people who count, by their shares."""
         if self._shares is None:
-            stands = self._products.get(piece)
-            return self._multiplied(piece, None) if stands is None else stands
+            return self.products(piece)
         found = self._multiplied(piece, self._shares)
         return self._less(self._everybody.products(piece), found) if self._off else found
 
@@ -431,9 +420,6 @@ class _MovedTables(_Tables):
 
     def _tables_bytes(self) -> int:
         return sum(np.dtype(np.int16).itemsize * left * right for left, right in self._across())
-
-    def _products_bytes(self, people: int) -> int:
-        return sum(between_bytes(left, right, people) for left, right in self._across())
 
     def _multiplied(self, piece: int, shares: np.ndarray | None) -> np.ndarray:
         left, right = (_those(self._first._seen[own.piece].codes, own.records) for own in self._seen[piece].lying)

@@ -18,6 +18,7 @@ import gc
 import json
 import time
 from collections.abc import Callable
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -31,7 +32,7 @@ from benchmarks.prior_regions import SEED, Problem
 from benchmarks.prior_study.arms import replaced
 from sv_pgs import law_learning
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.piece_sweeps import _UNIT, _folded, _Tables, _tables, correlations
+from sv_pgs.piece_sweeps import _UNIT, _MovedTables, _Tables, _tables
 
 GROUPS, TURNS = 2, 2
 """Groups of chains a run, as a trait's law has starts, and how often its likelihood is written anew before the reads that ``law_learning.averaged`` takes."""
@@ -42,20 +43,29 @@ class Mixed:
     """Tables with a trait's own correlations in one of the ways, and else everybody's; ``far`` counts the pairs by the carriers of the rarer record and by ``FAR``, as the last tables had them."""
 
     def __init__(self, engine: Engine, way: str) -> None:
-        self.way, self.people, self.everybody = way.partition(":"), engine.people, _tables(engine.trait.gaussian.source, engine.trait.pieces)
+        self.way, self.people, self.source = way.partition(":"), engine.people, engine.trait.gaussian.source
         self.far: dict[int, np.ndarray] = {}
 
-    def make(self, own: _Tables, piece: int, part: object) -> np.ndarray:
-        found = _make_own(own, piece, part)
-        self.everybody.made.setdefault(piece, own.made[piece])
-        shared = correlations(self.everybody.crosses(piece))
-        distance, carriers = np.abs(found.astype(np.int32) - shared), self.people * np.square(part.scales / CODES_PER_DOSAGE)
-        rarer = np.minimum.outer(carriers, carriers)
-        self.far[piece] = self._counted(distance, rarer)
-        mixed = np.where(self._keeps(distance, rarer), found, shared)
-        if piece in own._halves:
-            own._halves[piece] = _folded(mixed)
-        return mixed
+    def made(self, make: Callable[[_Tables, int], tuple[np.ndarray, ...]], own: _Tables, piece: int) -> tuple[np.ndarray, ...]:
+        """What ``make`` leaves of ``piece`` for a trait: the triangle of its table or, where the piece was moved, what lies across the border in it. Everybody's own stays as it is."""
+        found, *beside = make(own, piece)
+        everybody = _tables(self.source, own._pieces)
+        if own is everybody:
+            return found, *beside
+        everybody.table(piece)
+        distance = np.abs(found.astype(np.int32) - everybody.kept(piece)[0])
+        if isinstance(own, _MovedTables):
+            left, right = (self._carriers(own._first._seen[there.piece].codes.scales[there.records]) for there in own._seen[piece].lying)
+            rarer = np.minimum.outer(left, right).reshape(found.shape)
+        else:
+            carriers = self._carriers(own._seen[piece].codes.scales)
+            rarer = np.minimum.outer(carriers, carriers)[np.tril_indices(carriers.size)]
+            self.far[piece] = self._counted(distance, rarer)
+        return np.where(self._keeps(distance, rarer), found, everybody.kept(piece)[0]), *beside
+
+    def _carriers(self, scales: np.ndarray) -> np.ndarray:
+        """About how many people carry records of these standard deviations."""
+        return self.people * np.square(scales / CODES_PER_DOSAGE)
 
     def _keeps(self, distance: np.ndarray, rarer: np.ndarray) -> np.ndarray:
         """Which pairs have the trait's own correlation."""
@@ -72,12 +82,8 @@ class Mixed:
 
     def _counted(self, distance: np.ndarray, rarer: np.ndarray) -> np.ndarray:
         """[classes of carriers, pairs and those beyond each of ``FAR``]"""
-        pairs = np.tril_indices(len(distance), -1)
-        rarer, far = np.searchsorted(CARRIERS, rarer[pairs], side="right"), distance[pairs]
-        return np.stack([np.bincount(rarer[far > least / _UNIT] if least else rarer, minlength=len(CARRIERS) + 1) for least in (0.0, *FAR)], axis=1)
-
-
-_make_own = _Tables._make_own
+        classes = np.searchsorted(CARRIERS, rarer, side="right")
+        return np.stack([np.bincount(classes[distance > least / _UNIT] if least else classes, minlength=len(CARRIERS) + 1) for least in (0.0, *FAR)], axis=1)
 
 
 def apart(first: np.ndarray, second: np.ndarray) -> float:
@@ -111,7 +117,7 @@ def compared(problem: Problem, engine: Engine, given: argparse.Namespace, trait:
 
     def run(way: str, number: int) -> None:
         began, mixed = time.perf_counter(), Mixed(engine, way)
-        with replaced(_Tables, _make_own=lambda own, piece, part: mixed.make(own, piece, part)):
+        with replaced(_Tables, _made=partial(mixed.made, _Tables._made)), replaced(_MovedTables, required=False, _made=partial(mixed.made, _MovedTables._made)):
             starts = law_learning.Starts(engine.trait, columns, base, GROUPS, given.chains, law_learning.PASSES, given.seed + 100 * number + given.ways.index(way))
             starts.hold([law] * GROUPS)
             for _turn in range(TURNS):

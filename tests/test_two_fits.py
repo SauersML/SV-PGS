@@ -35,7 +35,7 @@ def test_a_stop_in_the_second_fit_costs_neither_the_first_nor_what_it_measured(t
     monkeypatch.setattr(results, "scored", lambda *given: measured.append(1) or scored(*given))
     monkeypatch.setattr(results, "effect_report", lambda *_given: ([],))
     folder, model = tmp_path / "twice", _model(np.random.default_rng(0), store)
-    asked = store, table, folder, model.model_names, model.covariate_names, "0.3", cpu_budget()
+    asked = store, table, folder, model.model_names, model.covariate_names, "0.3", (), cpu_budget()
     with pytest.raises(KeyboardInterrupt):
         fit_people(*asked)
     before = (folder / ACCURACY).read_text(), (folder / SCORES).read_text()
@@ -61,7 +61,7 @@ def test_a_stop_in_the_second_fit_costs_neither_the_first_nor_what_it_measured(t
         fit_people(*asked)
 
 
-def test_with_nobody_held_out_there_is_one_fit_and_no_accuracy(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_with_nobody_held_out_there_is_one_fit_and_a_prevalence_needs_no_other(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _records, store, _finished, table = _result(tmp_path)
     model, fits = _model(np.random.default_rng(1), store), []
 
@@ -70,7 +70,20 @@ def test_with_nobody_held_out_there_is_one_fit_and_no_accuracy(tmp_path: Path, m
         save_model(target, replace(model, provenance=replace(model.provenance, problem_digest=request_problem(request))))
 
     monkeypatch.setattr(results, "save_fit", save)
-    monkeypatch.setattr(results, "effect_report", lambda *_given: ([],))
-    fit_people(store, table, tmp_path / "once", model.model_names, model.covariate_names, "0", cpu_budget())
+    prevalences = []
+    monkeypatch.setattr(results, "effect_report", lambda *given: prevalences.append(given[3]) or ([],))
+    measured, yes_no = model.model_names
+    asked = store, table, tmp_path / "once", model.model_names, model.covariate_names, "0"
+    fit_people(*asked, (), cpu_budget())
     assert fits == [(MODEL, True)] and not (tmp_path / "once" / ACCURACY).exists() and not (tmp_path / "once" / FIRST_MODEL).exists()
-    assert "nothing here says how good the score is" in (tmp_path / "once" / SUMMARY).read_text()
+    said = (tmp_path / "once" / SUMMARY).read_text()
+    assert "nothing here says how good the score is" in said and f"--prevalence {yes_no}=SHARE" in said
+
+    # A finished result takes it up, with the models that it has.
+    with pytest.raises(FileExistsError):
+        fit_people(*asked, (), cpu_budget())
+    fit_people(*asked, (f"{yes_no}=0.1",), cpu_budget())
+    assert len(fits) == 1 and prevalences == [{}, {yes_no: 0.1}] and "--prevalence" not in (tmp_path / "once" / SUMMARY).read_text()
+    for wrong, why in ((f"{measured}=0.1", "is a measured trait"), ("height=0.1", "is none of the traits"), ("0.1", "it takes TRAIT=SHARE"), (f"{yes_no}=10", "between 0 and 1"), (f"{yes_no}=10%", "between 0 and 1")):
+        with pytest.raises(InputError, match=why):
+            fit_people(*asked, (wrong,), cpu_budget())

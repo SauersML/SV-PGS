@@ -96,7 +96,7 @@ matters more than another, and its numbers don't support any yet.
 |---|---|
 | `trait`, `status` | |
 | `type`, `variants` | the type of variant, and how many of them the fit used |
-| `quantity`, `estimate` | what is estimated, from the table below. Effects are in standard deviations of what the covariates leave of the trait |
+| `quantity`, `estimate` | what is estimated, from the table below. Effects are in standard deviations of what the covariates leave of the trait; with `--prevalence`, in those of a yes/no trait's liability |
 | `left_of_prior`, `chance_it_matters` | how much the trait said about it, see below |
 | `note` | what to know about this number |
 
@@ -113,8 +113,9 @@ matters more than another, and its numbers don't support any yet.
 
 A variance or a share is the mean over draws of all effects, so the shares of all types add up to 1; a ratio, a slope or a count is the median.
 All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the fit did not settle, and a
-trait in which the fit found no genetic variance it can measure gets a single row. A yes/no trait has no variances and no counts of effects above a
-size: they need its share in the population, which the people in the table don't tell where cases were collected on purpose.
+trait in which the fit found no genetic variance it can measure gets a single row. The variances of a yes/no trait and its counts of effects above a
+size need its share in the population, which the people in the table don't tell where cases were collected on purpose. If you know it, say so with `--prevalence TRAIT=SHARE`, such as
+`--prevalence diabetes=0.1`. A finished result takes it too: the same command with this option keeps the models and makes only this table and `summary.txt` anew. Without it these rows are missing.
 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published
 slope with frequency of -0.5, for yes/no traits flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and
@@ -172,10 +173,10 @@ The full model holds rare variants, so make this version before you pass it on. 
 
 ## When a fit did not settle
 
-A measured trait is learned twice, from starts far from each other. The fit has settled where both give the same scores, or the trait can't tell
-their two laws apart, and what they learned no longer moves. For a yes/no trait it has settled where the search for its prior met its own
-criterion. Otherwise `summary.txt` says so, and `log.txt` says what was left. The scores are then those of the state the fit reached, and can be far from
-the best ones. The accuracy in the people held out is true of the first model as it is. Where the final
+A trait is learned twice, from starts far from each other, and its score is the average. The fit of a measured trait has settled where that score hardly
+changes any more in the last passes over the genome. `log.txt` says for every trait by how much it did, and how well the two scores correlate. A
+yes/no trait has settled where both starts give the same scores, or the trait can't tell their two laws apart, and neither still moves. Otherwise
+`summary.txt` says so. The scores are then those of the state the fit reached, and can be far from the best ones. The accuracy in the people held out is true of the first model as it is. Where the final
 model didn't settle, it need not be as good.
 
 A trait can also have **no fit** at all, for example with fewer people than covariates. It has no scores, the tables give the reason, the other traits

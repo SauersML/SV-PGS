@@ -31,7 +31,7 @@ from sv_pgs.finished import RECORD
 from sv_pgs.fit_model import fit
 from sv_pgs.stage2_wiring import UNIT_VERSIONS
 from tests.budgets import cpu_budget
-from tests.stores import trait_request, trait_store
+from tests.stores import genotypes_written, trait_request, trait_store
 from tests.workspace import BUDGET, _Recorder, _bindings, make_workspace
 from tests.test_workspace_plain_vcf import split_glimpse2
 
@@ -110,9 +110,14 @@ def _units(directory: Path) -> dict[str, dict[str, list[Any]]]:
         )
         for trait_type, target in ((TraitType.QUANTITATIVE, targets), (TraitType.BINARY, (targets > np.median(targets)).astype(np.float64)))
     }
+
+    def interrupted(*_arguments: Any, **_options: Any) -> None:
+        genotypes_written()
+        raise InterruptedError
+
     with store, pytest.MonkeyPatch.context() as patch:
         for engine in ("fit_from_samples", "fit_empirical_bayes"):
-            patch.setattr(stage2_wiring, engine, lambda *arguments, **options: (_ for _ in ()).throw(InterruptedError))
+            patch.setattr(stage2_wiring, engine, interrupted)
         for request in requests.values():
             with pytest.raises(InterruptedError):
                 fit(request)

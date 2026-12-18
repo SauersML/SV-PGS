@@ -6,7 +6,7 @@ import re
 from pathlib import Path
 
 from all_of_us.config import WorkspaceConfig
-from all_of_us.phenotypes import DISEASE_DEFINITIONS
+from all_of_us.trait_definitions import DISEASE_DEFINITIONS
 
 
 LAUNCHER = Path(__file__).resolve().parents[1] / "launcher" / "workspace"

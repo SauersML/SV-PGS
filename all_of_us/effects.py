@@ -16,11 +16,13 @@ import pandas as pd
 from all_of_us.config import ARMS
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES
 from all_of_us.fit import checked_trait_model, saved_model, structural_records
+from all_of_us.held_out import held_out_rows
 from all_of_us.output_tables import (
     EFFECTS_BY_CLASS,
     EFFECTS_BY_TYPE,
     GENETIC_VARIANCE,
     LOCUS_VARIANCE,
+    SV_CARRIERS,
     Rows,
     hidden_nodes,
     hidden_records,
@@ -28,14 +30,15 @@ from all_of_us.output_tables import (
     write_tables,
 )
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS, is_small, suppressed_levels
+from all_of_us.small_counts import MINIMUM_REPORTED_PARTICIPANTS, is_small, suppressed_levels
 from all_of_us.run import ARM_DONE, BATCHES, Run, write_json
-from all_of_us.score import batch_unit, opened_store, read_scores, reported_traits, score_batches
+from all_of_us.score import Scores, batch_unit, opened_store, read_scores, reported_traits, score_batches
+from all_of_us.sv_carriers import carrier_rows, own_fold_carriers
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.artifact import FittedModel, model_subset
 from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import TraitType, VariantClass
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, record_lengths
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable, record_lengths
 from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPEAT, REPORT, REPORT_PEOPLE, SMALL, effect_report, variant_types
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import Unit, facts
@@ -49,6 +52,9 @@ SHORT_RECORDS = "<50"
 """The length bin of every record shorter than a structural variant."""
 UNKNOWN_LENGTH = "unknown"
 """The length bin of a record whose length the call set does not state."""
+CARRIERS_FILE = "carriers.npz"
+"""Beside a ``with_sv`` model's tables: who carries one of its chosen structural records (``own_fold_carriers``). It tells of single people and stays
+in the workspace."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -332,6 +338,34 @@ def _write_effects(
     write_json(folder / "summary.json", tables)
 
 
+def _write_carriers(folder: Path, run: Run, cohort: Cohort, trait: int, store: DosageStore) -> None:
+    """The people who carry one of the structural records with the largest effects in the trait's ``with_sv`` models, into ``folder``."""
+    table, order = store.variant_table, np.argsort(cohort.store_columns)
+    reader, place = StoreRowReader(store, cohort.store_columns[order]), np.argsort(order)
+    fitted = checked_trait_model(run, cohort, "with_sv", trait, saved_model(run, "with_sv", cohort.trait_names[trait]).place)
+    models = (
+        (effects.store_rows, effects.mean, cohort.training[:, model], cohort.held_out[:, model])
+        for model, scoring in zip(cohort.trait_models(trait), fitted.scoring, strict=True) if cohort.held_out[:, model].any()
+        for effects in (variant_effects(scoring, table.codes_per_unit),)
+    )
+    carriers, numbers = own_fold_carriers(
+        models, order.size, structural_records(table), np.asarray(table.codes_per_unit), lambda rows: reader.read(rows)[:, place]
+    )
+    np.savez(folder / CARRIERS_FILE, carriers=carriers, numbers=numbers)
+
+
+def _rows_of_carriers(run: Run, cohort: Cohort, scores: Scores, trait: int, unit: Unit) -> Rows:
+    """The trait's rows of SV_CARRIERS, from the arms' held-out predictions and what its ``with_sv`` ``unit`` keeps."""
+    binary = cohort.trait_types[trait] == TraitType.BINARY
+    predicted = scores.held_out_calibrated_logits if binary else scores.held_out_linear_predictor
+    with np.load(unit.place / CARRIERS_FILE) as kept:
+        return carrier_rows(
+            cohort.trait_names[trait], np.where(held_out_rows(cohort, trait), cohort.targets[:, trait], np.nan),
+            cohort.covariates[:, cohort.covariate_columns[trait]], cohort.families, cohort.folds, cohort.evaluated_folds(trait, run.config.fold_count),
+            predicted[:, :, trait], binary, kept["carriers"], kept["numbers"].tolist(),
+        )
+
+
 def _make_arm(
     run: Run, cohort: Cohort, loci: Sequence[Mapping[str, Any]], read_records: Callable[[], _StoreRecords], arm: str, units: Mapping[int, Unit],
 ) -> None:
@@ -350,11 +384,13 @@ def _make_arm(
         for (trait, model), report in zip(models.items(), reports, strict=True):
             with units[trait].make() as folder:
                 _write_effects(folder, records, cohort, loci, arm, trait, model, report)
+                if arm == "with_sv":
+                    _write_carriers(folder, run, cohort, trait, store)
 
 
 def effects_step(run: Run, directory: Path) -> dict[str, Any] | None:
     """Both arms' all-rows model of each reported trait: a table of every record's effect, which stays in the workspace, summaries by class and
-    length, by type and by locus, and the structural records' share of the score's variance. A run of some arms makes their tables, and then says
+    length, by type and by locus, the structural records' share of the score's variance, and what those with the largest effects do for their carriers. A run of some arms makes their tables, and then says
     that all of the arm's parts are made (``arm_done``)."""
     step_key = run.keys["effects"]
     cohort = read_cohort(run)
@@ -376,7 +412,8 @@ def effects_step(run: Run, directory: Path) -> dict[str, Any] | None:
     quarantined = run.summary("score")["quarantined"]
     reported = [trait for trait, name in enumerate(cohort.trait_names) if name not in quarantined]
     summaries: dict[str, Rows] = {
-        table.name: [] for table in (EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, *(() if run.config.locus_panel is None else (LOCUS_VARIANCE,)), GENETIC_VARIANCE)
+        table.name: []
+        for table in (EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, *(() if run.config.locus_panel is None else (LOCUS_VARIANCE,)), GENETIC_VARIANCE, SV_CARRIERS)
     }
     for trait in reported:
         observed = np.flatnonzero(np.isfinite(cohort.targets[:, trait]))
@@ -388,6 +425,8 @@ def effects_step(run: Run, directory: Path) -> dict[str, Any] | None:
         for trait, unit in made(arm, reported).items():
             for name, lines in json.loads((unit.place / "summary.json").read_text(encoding="utf-8")).items():
                 summaries[name].extend(lines)
+            if arm == "with_sv":
+                summaries[SV_CARRIERS.name].extend(_rows_of_carriers(run, cohort, scores, trait, unit))
             output = directory / f"{cohort.trait_names[trait]}.{arm}.tsv.gz"
             output.unlink(missing_ok=True)
             os.link(unit.place / output.name, output)
