@@ -79,7 +79,7 @@ from benchmarks.normal_effects import ENOUGH, MOST_STEPS, Measured, YesNo, power
 TRAITS = {"measured, h2 .2": (0.2, None), "measured, h2 .05": (0.05, None), "measured, h2 .02": (0.02, None), "300 cases": (0.2, 0.3), "50 cases": (0.2, 0.05)}
 LEVELS = np.arange(np.log(1e-4), np.log(2.0), 0.4)  # log of the effects' variance over the noise variance; its share g / (1 + g) is uniform
 GRIDS = {"sv": np.arange(-4.0, 6.1, 0.5), "slope": np.arange(-2.0, 1.3, 0.125), "turned": np.arange(-2.0, 1.3, 0.125)}
-RARE_VARIANCE = 0.012  # as in the package, sv_pgs/annotation_design.py
+RARE_VARIANCE = 0.012  # the rarer allele at .6 %, below which size hardly depends on frequency in the simulations of Schoech et al. 2019
 PRIORS = {
     "sv": ((0.0, 1.5), (0.0, 1.0), (0.0, 0.8), (1.1, 1.5), (3.0, 0.5), (3.0, 1.5), ((3.0, 0.5), (0.0, 1.5))),  # the last: either of two, equally likely
     "slope": ((0.0, 1.0), (0.0, 0.5), (0.0, 0.35), (0.0, 0.25), (0.0, 0.15), (-0.38, 0.5), (-0.38, 0.2), (-0.48, 0.3), (-0.5, 0.15), (-0.35, 0.15)),

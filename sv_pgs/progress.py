@@ -17,10 +17,9 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
-from contextlib import contextmanager, suppress
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
 
 # One minute without a progress line; only the log reads it.
 _QUIET_SECONDS = 60.0
@@ -34,38 +33,17 @@ _last_line: float = _start_time
 _watch: threading.Thread | None = None
 
 
-def began() -> float:
-    """When the run began, on the clock that every process of the machine reads (``time.monotonic``)."""
-    return _start_time
-
-
-def begin_at(moment: float) -> None:
-    """This process belongs to a run that ``began`` at ``moment``."""
-    global _start_time
-    _start_time = moment
-
-
-helpers: dict[int, Callable[[], int]] = {}
-"""The processes that compute for this one (``own_process``), by their numbers, each with what says how many bytes of shared memory it has and this one
-hasn't any more."""
-
-
-def _sizes(*names: str, process: int | str = "self") -> list[int]:
-    """A process's sizes in bytes by their names in /proc/<process>/status."""
-    with open(f"/proc/{process}/status", encoding="ascii") as status:
+def _sizes(*names: str) -> list[int]:
+    """This process's sizes in bytes by their names in /proc/self/status."""
+    with open("/proc/self/status", encoding="ascii") as status:
         sizes = dict(line.split(":", 1) for line in status)
     # Bytes in the kB of /proc/self/status (proc(5)).
     return [1024 * int(sizes[name].split()[0]) for name in names]
 
 
 def process_bytes() -> int:
-    """What this process and its ``helpers`` hold now: its anonymous and shared pages, their anonymous ones, and the shared ones that only they have. The
-    kernel can drop a mapped file's pages, so they are left out."""
-    held = sum(_sizes("RssAnon", "RssShmem"))
-    for helper, alone in list(helpers.items()):
-        with suppress(FileNotFoundError, ProcessLookupError, KeyError):  # it has just ended
-            held += _sizes("RssAnon", process=helper)[0] + alone()
-    return held
+    """What this process holds now, its anonymous and its shared pages. The kernel can drop a mapped file's pages, so they are left out."""
+    return sum(_sizes("RssAnon", "RssShmem"))
 
 
 def mem() -> str:
@@ -206,57 +184,10 @@ def part(name: str) -> Iterator[None]:
 
 @contextmanager
 def parts_apart() -> Iterator[dict[str, float]]:
-    """The parts within, for the round of another process that waits for this one (``take_in``), and none of this thread's own round."""
+    """The parts within by themselves: this thread's own round has none of them."""
     seconds, within = _PARTS.seconds, _PARTS.within
     _PARTS.seconds = own = dict[str, float]()
     try:
         yield own
     finally:
         _PARTS.seconds, _PARTS.within = seconds, within
-
-
-def take_in(parts: dict[str, float]) -> None:
-    """Counts what another process spent in ``parts`` while this thread waited for it as this thread's."""
-    for name, seconds in parts.items():
-        _PARTS.seconds[name] = _PARTS.seconds.get(name, 0.0) + seconds
-    _PARTS.within += sum(parts.values())
-
-
-class TimedOracle:
-    """The empirical Bayes oracle that ``prior_search.fit_hyperparameters`` calls once per round, timed: a round lasts from one
-    call's start to the next, its ``solve`` is the call itself, and ``other`` is the rest, its curvature and steps. Both are divided once more
-    into every ``part`` that ran and what is ``unnamed``. A round's line is written at the next call; ``close`` writes the last one's and the whole
-    loop's. The answers pass through unchanged."""
-
-    def __init__(self, oracle: Callable[[Sequence[Any]], Sequence[Any]]) -> None:
-        self._oracle = oracle
-        self._opened = time.perf_counter()
-        self._round_start: float | None = None
-        self._solve = 0.0
-        self._solves = 0.0
-        self.rounds = 0
-
-    def __call__(self, hyperparameters: Sequence[Any]) -> Sequence[Any]:
-        called = time.perf_counter()
-        self._close_round(called)
-        self._round_start, _PARTS.seconds = called, {}
-        try:
-            return self._oracle(hyperparameters)
-        finally:
-            self._solve = time.perf_counter() - called
-            self._solves += self._solve
-
-    def _close_round(self, now: float) -> None:
-        if self._round_start is None:
-            return
-        self.rounds += 1
-        seconds = now - self._round_start
-        parts = _PARTS.seconds
-        timing("eb_iteration", seconds, round=self.rounds, solve=self._solve, other=seconds - self._solve, **parts, unnamed=seconds - sum(parts.values()))
-        self._round_start = None
-
-    def close(self) -> None:
-        """The last round's line and the loop's: its wall time from this wrapper's making, its rounds and their solves."""
-        now = time.perf_counter()
-        self._close_round(now)
-        timing("eb", now - self._opened, rounds=self.rounds, solve=self._solves)

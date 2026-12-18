@@ -130,11 +130,11 @@ class Trait:
 
 @dataclass(frozen=True)
 class MomentStart:
-    """Where EB starts on a trait: its phenotypic variance split into genetic and noise parts.
+    """Where a fit starts on a trait: its phenotypic variance split into genetic and noise parts.
 
     ``heritability`` is the share of y's residual variance (after the covariates) the start gives the genotypes,
     ``genetic_variance`` and ``noise`` its two parts per sample, and ``mean_variance`` the start's mean of e^t, so
-    that every E[beta_j^2] starts at mean_variance u_j (``scale_mixture.initial_hyperparameters``); ``resolution`` is the moment
+    that every E[beta_j^2] starts at mean_variance u_j; ``resolution`` is the moment
     estimate's standard error under no signal.
     """
 
@@ -179,13 +179,13 @@ def moment_start(
 
 
 def moment_starts(statistics: GenotypeSufficientStatistics, offsets: F64Array, rows: I64Array | None = None) -> list[MomentStart]:
-    """Each target's EB start (``moment_start``) from Stage 0's statistics, with u_j = e^(o_j), o the ``offsets``, the
+    """Each target's start (``moment_start``) from Stage 0's statistics, with u_j = e^(o_j), o the ``offsets``, the
     start's relative prior variances. With G = X'PX: y'Py, ||X'Py||^2, tr G and sum_j u_j G_jj are exact, sum_j u_j ||G e_j||^2 and
     ||G||_F^2 come from Stage 0's estimates of the columns' sizes.
 
     ``rows``: how many of Stage 0's rows count for each target, all where None. Of a share s of the rows, taken at random, a Gram
     entry G_jk is s G_jk on average, and its square s^2 G_jk^2 + s (1 - s) G_jj G_kk / n."""
-    # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
+    # A group's prior variance is its members' sum: u_g = sum_j u_j.
     ties = statistics.ties
     weights = np.zeros(ties.group_count)
     np.add.at(weights, ties.group, np.exp(offsets))

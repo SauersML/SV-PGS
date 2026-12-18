@@ -320,15 +320,15 @@ class _Rounds:
         while True:
             if not first:
                 self._arrive()
-                once("the way to the first laws", self._way, whole=True)
+                once("the way to the first laws", self._way)
                 pause()
             for turn in range(first, self._rounds):
                 self._arrive()
-                once("round", partial(self._round, turn, pool), whole=True)
+                once("round", partial(self._round, turn, pool))
                 pause()
             self._arrive()
             # An answer of its own: a fit that goes on later in its rounds doesn't have the laws of these.
-            if not again or once("whether the trait has settled", self._settled, whole=True):
+            if not again or once("whether the trait has settled", self._settled):
                 self.took.append((len(self._part), self._rounds))
                 return
             first, again = self._rounds, again - 1
@@ -438,7 +438,7 @@ def learned(
         raise ValueError("whether a trait has settled is asked of what its chains explain")
     updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, names, updates, explained, rounds, share, again, starts.parts(first))
-    once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
+    once("the law's rounds", on_the_way.run, owner=on_the_way)
     found = on_the_way.found()
     seconds = round(on_the_way.seconds, 1)
     return [{**own, "way": way, "seconds": seconds, "rounds": len(update.by_round), "parts": on_the_way.took} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()

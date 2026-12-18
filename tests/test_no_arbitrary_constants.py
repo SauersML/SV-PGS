@@ -20,7 +20,6 @@ from pathlib import Path
 
 import pytest
 
-from tests.search_constants import BY_HAND, REASONS
 from tests.sources import SOURCES
 
 EXEMPT_VALUES = frozenset({0, 1, -1, 2, 0.5, -0.5})
@@ -61,8 +60,7 @@ def _named(text: str) -> set[float]:
 
 
 def _reasons(path: Path) -> Iterator[tuple[str, complex, str]]:
-    """(place, value, its reason or "") of every number of a file that isn't exempt. The search for the prior leaves the package: the reasons of its numbers stand in
-    tests/search_constants.py and go with it."""
+    """(place, value, its reason or "") of every number of a file that isn't exempt."""
     source = path.read_text()
     tree, lines = ast.parse(source), source.split("\n")
     comments = {token.start[0]: token.string.lstrip("# ") for token in tokenize.generate_tokens(io.StringIO(source).readline) if token.type == tokenize.COMMENT}
@@ -91,7 +89,7 @@ def _reasons(path: Path) -> Iterator[tuple[str, complex, str]]:
         elif either & _named(text):
             reason = "named further off"
         else:
-            reason = "by hand" if value in BY_HAND.get(path.name, ()) else "one of the search" if value in REASONS.get(path.name, ()) else ""
+            reason = ""
         yield f"{path.name}:{line}", value, reason
 
 

@@ -124,7 +124,7 @@ def best(cohort: Path, out: Path, workers: int) -> None:
         list(pool.map(one, [name for name in traits.files if not name.startswith("genetic")]))
 
 
-PRIORS = {"true_prior": "oracle", "one_variance": "one_gaussian", "one_density": "one_density"}
+PRIORS = {"true_prior": "oracle"}
 """What ``priors`` fits with, and its name in ``prior_study/arms.py``."""
 
 

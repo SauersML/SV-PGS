@@ -14,7 +14,6 @@ from dataclasses import dataclass, fields
 from pathlib import Path
 from typing import Any
 
-import numba
 import numpy as np
 from numpy.typing import NDArray
 
@@ -25,30 +24,11 @@ from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.covariates import column_space
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.host_kernels import cross, launch, product, row_sums
+from sv_pgs.host_kernels import cross, product, row_sums
 from sv_pgs.memory_broker import MemoryBroker, current_broker, device_pool, meter_device, to_host
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.progress import GB, log, timing
 from sv_pgs.shared_codes import HeldRecords, SharedCodes, TrainingCodes, stretch
-
-
-@compiled(parallel=True, nogil=True)
-def _gather(weight, group, kept, values):
-    """The leading rows of ``values`` = the groups' weighted sums of its rows. A group's own member never stands before the group's place, so no row is
-    written over before it has moved."""
-    for member in numba.prange(values.shape[0]):
-        for column in range(values.shape[1]):
-            values[member, column] *= weight[member]
-    if kept.shape[0] == values.shape[0]:
-        return
-    for member in range(values.shape[0]):
-        own = kept[group[member]]
-        if own != member:
-            for column in range(values.shape[1]):
-                values[own, column] += values[member, column]
-    for place in range(kept.shape[0]):
-        for column in range(values.shape[1]):
-            values[place, column] = values[kept[place], column]
 
 
 @dataclass(frozen=True)
@@ -78,20 +58,10 @@ class TieGroups:
     def member_count(self) -> int:
         return int(self.group.shape[0])
 
-    @property
-    def tied(self) -> np.ndarray:
-        """Whether each member shares its group with another."""
-        return np.bincount(self.group, minlength=self.group_count)[self.group] > 1
-
     def sums(self, weight: F64Array, values: F64Array) -> F64Array:
         """sum_j weight_j values_j over each group's members, for values (p_members, ...)."""
         rest = values.shape[1:]
         return row_sums(self.group, weight, values.reshape(values.shape[0], int(np.prod(rest))), self.group_count).reshape((self.group_count, *rest))
-
-    def gathered(self, weight: F64Array, values: F64Array) -> F64Array:
-        """``sums`` for values (p_members, columns) that are written over, in their own room."""
-        launch(_gather, weight, self.group, self.kept, values)
-        return values[: self.group_count]
 
 
 STATISTICS = "statistics.npz"

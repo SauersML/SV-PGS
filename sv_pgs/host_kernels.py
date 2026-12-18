@@ -4,8 +4,6 @@ from __future__ import annotations
 
 import math
 import os
-import threading
-import time
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
 from functools import cache
@@ -14,50 +12,10 @@ from typing import Any
 
 import numba
 import numpy as np
-import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, loaded before _blas looks for it)
 from numpy.typing import NDArray
 from threadpoolctl import ThreadpoolController
 
 from sv_pgs.compiled import LAUNCH, compiled, launch
-
-
-class _Schedules(threading.local):
-    def __init__(self):
-        self.choices = {}
-
-
-_schedules = _Schedules()
-
-
-def _one_worker(start, kernel, workers, arguments):
-    numba.set_num_threads(1)
-    try:
-        return start(kernel, *arguments)
-    finally:
-        numba.set_num_threads(workers)
-
-
-def row_kernel(kernel, node_visits: int, *arguments, blas: bool = False):
-    """``kernel(*arguments)`` on one worker or on the caller's pool, whichever ran faster for this shape of work: the kernel, the
-    worker count, and the octave of ``node_visits`` and of every array extent. A shape's first call warms up and times both, so a
-    kernel must overwrite its outputs completely. The results are the same either way. ``blas``: its workers call BLAS."""
-    start, workers = _launch_blas if blas else launch, numba.get_num_threads()
-    if workers == 1:
-        return start(kernel, *arguments)
-    shapes = tuple((tuple(int(extent).bit_length() for extent in argument.shape), argument.dtype.str) for argument in arguments if hasattr(argument, "shape"))
-    key = (kernel, workers, int(node_visits).bit_length(), shapes)
-    single = _schedules.choices.get(key)
-    if single is None:
-        start(kernel, *arguments)  # compilation and pool initialization are not timed
-        started = time.perf_counter()
-        _one_worker(start, kernel, workers, arguments)
-        single_seconds = time.perf_counter() - started
-        started = time.perf_counter()
-        result = start(kernel, *arguments)
-        parallel_seconds = time.perf_counter() - started
-        _schedules.choices[key] = single_seconds < parallel_seconds
-        return result
-    return _one_worker(start, kernel, workers, arguments) if single else start(kernel, *arguments)
 
 
 @cache

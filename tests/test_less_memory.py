@@ -9,7 +9,6 @@ import pytest
 from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.fit_memory import FitSize
-from sv_pgs.full_data_fit import MODE_ORDERS
 from tests.budgets import cpu_budget
 from tests.stores import trait_store
 from tests.test_stage2_wiring import _fit
@@ -21,8 +20,6 @@ from tests.test_stage2_wiring import _fit
         pytest.param(TraitType.QUANTITATIVE, 1, (1024, 512, 0), id="quantitative"),
         pytest.param(TraitType.BINARY, 1, (1024, 512, 0), id="yes/no"),
         pytest.param(TraitType.QUANTITATIVE, 3, (1024, 0), id="three quantitative, side by side where they fit"),
-        pytest.param(TraitType.QUANTITATIVE, 9, (4096, 0), id="more quantitative than sweep straight from the codes"),
-        pytest.param(TraitType.BINARY, 5, (1024, 0), id="five yes/no, side by side where they fit"),
     ],
 )
 def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, traits: int, amounts: tuple[int, ...], capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
@@ -38,8 +35,7 @@ def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, tra
     fits, seats, least = [], [], 1 << 31
     for megabytes in amounts:
         fits.append(_fit(store, covariate, targets, training, tmp_path / f"{megabytes}", 3, trait_types=(kind,) * traits, budget=cpu_budget(least + (megabytes << 20))))
-        learning = stage2_wiring._learning(store) if kind == TraitType.QUANTITATIVE else None
-        least = stage2_wiring.least_bytes(sizes[0], stage2_wiring.kept_orders(MODE_ORDERS), cpu_budget(), learning)
+        least = stage2_wiring.least_bytes(sizes[0], stage2_wiring._learning(store))
         said = "".join(capfd.readouterr()).splitlines()
         seats += [int(line.split(" models to fit, ")[1].split()[0]) for line in said if " models to fit, " in line]
         assert np.all(fits[-1].noise_variance > 0.0), "\n".join(line for line in said if ": its fit " in line or "GB" in line)

@@ -9,43 +9,24 @@ import pytest
 
 from sv_pgs import fit_memory
 from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, peak_bytes, require
+from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, require_learned
 from sv_pgs.fit_model import cohort_request, memory_report
 from sv_pgs.memory_broker import TooLittleMemory
-from sv_pgs.piece_sweeps import table_bytes
 from tests.stores import trait_store
 
-SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
+SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, chromosomes=(300_000, 200_000), threads=16)
 LEARNING = Learning(starts=2, chains=4, columns=12, sampling=32)
 
 
-@pytest.mark.parametrize("on_card", [False, True])
-def test_more_of_anything_never_takes_less(on_card: bool) -> None:
-    least = peak_bytes(SIZE, 16, on_card=on_card)
-    larger = [
-        SIZE._replace(people=40_000), SIZE._replace(genotypes=6 * 10**9), SIZE._replace(table=2 * 10**9), SIZE._replace(annotations=30),
-        SIZE._replace(chromosomes=(300_000, 200_000, 100_000)), SIZE._replace(threads=32), SIZE._replace(traits=100),
-        # The processors keep no regressions on the covariates, and a card has the curvature's solve.
-        *([SIZE._replace(covariates=20)] if on_card else [SIZE._replace(columns=2 * SIZE.columns), SIZE._replace(strong=2 * SIZE.strong), SIZE._replace(products=2 * SIZE.products)]),
-    ]
-    assert all(peak_bytes(size, 16, on_card=on_card) > least for size in larger)
-    assert peak_bytes(SIZE._replace(tables=False), 16, on_card=on_card) == least - table_bytes(SIZE.records, SIZE.people)
-    # Another set's annotations are made while the first one's models are fitted.
-    assert peak_bytes(SIZE._replace(sets=5), 16, on_card=on_card) > least
-    assert peak_bytes(SIZE._replace(sets=5), 16, 2, on_card=on_card) > peak_bytes(SIZE, 16, 2, on_card=on_card) > least and peak_bytes(SIZE, 64, 1, 64, on_card) > peak_bytes(SIZE, 64, on_card=on_card)
-
-
-@pytest.mark.parametrize("on_card", [False, True])
-def test_the_refusal_names_a_machine_that_fits(on_card: bool) -> None:
-    needed = peak_bytes(SIZE, 64, on_card=on_card)
-    require(SIZE, 64, needed, on_card)
+def test_a_machine_that_is_too_small_is_told_what_would_fit() -> None:
+    needed = learned_bytes(SIZE, LEARNING)
+    require_learned(SIZE, LEARNING, needed)
     with pytest.raises(TooLittleMemory, match=r"What would fit: a machine with \d+ GB free$") as refusal:
-        require(SIZE, 64, needed - 1, on_card)
-    assert ("beside the card" in str(refusal.value)) == on_card
-    require(SIZE, 64, int(re.search(r"(\d+) GB free$", str(refusal.value))[1]) * GB, on_card)
+        require_learned(SIZE, LEARNING, needed - 1)
+    require_learned(SIZE, LEARNING, int(re.search(r"(\d+) GB free$", str(refusal.value))[1]) * GB)
 
 
-def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_search() -> None:
+def test_the_memory_grows_with_all_that_a_fit_holds() -> None:
     least = learned_bytes(SIZE, LEARNING)
     sizes = [
         SIZE._replace(people=40_000), SIZE._replace(genotypes=6 * 10**9), SIZE._replace(table=2 * 10**9), SIZE._replace(covariates=20), SIZE._replace(threads=32),
@@ -53,7 +34,7 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
     ]
     more = [LEARNING._replace(starts=3), LEARNING._replace(chains=32), LEARNING._replace(columns=20), LEARNING._replace(sampling=64), LEARNING.of(2)]
     assert all(learned_bytes(size, LEARNING) > least for size in sizes) and all(learned_bytes(SIZE, own) > least for own in more)
-    assert learned_bytes(SIZE._replace(annotations=100, columns=2 * SIZE.columns), LEARNING) == least < peak_bytes(SIZE, 16)
+    assert learned_bytes(SIZE._replace(tables=False), LEARNING) < least
     # The chains that learn are gone before those that sample stand, so twice as few of them take nothing more.
     assert learned_bytes(SIZE, LEARNING._replace(chains=8)) == least
 

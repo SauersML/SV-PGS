@@ -108,7 +108,7 @@ class Prior:
 
 
 def limit(columns: np.ndarray, base: np.ndarray, unexplained: float) -> Callable[[np.ndarray], float]:
-    """No law expects much more variance than a trait can have: the upper half of the package's prior of the heritability (``prior_average.heritability_prior``) for the one that a law expects, and even
+    """No law expects much more variance than a trait can have: the upper half of the package's prior of the heritability (``prior_average.HERITABILITY_MEDIAN_ODDS``) for the one that a law expects, and even
     below its median, for a trait may well have none. ``unexplained``: the variance that nothing explains, in the unit of the law's variances."""
     own, middle = np.ones(len(base), dtype=bool), np.log(HERITABILITY_MEDIAN_ODDS)
 

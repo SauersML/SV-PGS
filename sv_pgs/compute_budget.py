@@ -197,13 +197,6 @@ def usable_host_bytes() -> int:
     return min(limits)
 
 
-# A third of the 645 MB outside the pool with which three fits side by side ran out of their count on an H100; it decides how many traits go side by side and
-# nothing else.
-LIBRARIES_BYTES = 215_000_000
-"""What cuBLAS and cuSOLVER are taken to keep on a card for each thread that calls them, for as long as it lives. Three fits side by side on an H100 had 645 MB
-or more outside CuPy's pool. A product and a factorization in float64 alone took 46 to 50 MB a thread on an A100 (CuPy 13.6, driver 580)."""
-
-
 def _initialize_device_libraries(cupy: Any) -> None:
     """Create the cuBLAS and cuSOLVER handles and run one call of each, so their workspaces are
     allocated before free memory is measured."""

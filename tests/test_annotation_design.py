@@ -1,158 +1,20 @@
 """The prior's annotation design from a variant table's annotation columns."""
 
 import numpy as np
-from scipy.interpolate import BSpline
-from scipy.integrate import quad
+import pytest
 
-from sv_pgs.annotation_design import LawColumns, annotation_design, most_law_columns, small_kinds, spline_basis, structural_records
+from sv_pgs.annotation_design import checked_log_reliability, LawColumns, most_law_columns, small_kinds, structural_records
 from sv_pgs.effect_law import FREQUENCY_SLOPE
 from sv_pgs.effects_by_type import REPEAT, SHORT_INDEL, variant_types
-from sv_pgs.scale_mixture import class_log_density, initial_hyperparameters, scale_mixture_prior
-
-
-def _table(rng: np.random.Generator, count: int):
-    classes = rng.choice(3, size=count).astype(np.int64)
-    annotations = {
-        "quality": rng.uniform(0.2, 1.0, count),
-        "in_gene": (rng.random(count) < 0.3).astype(np.float64),
-        "log_length": np.where((classes > 0) & (rng.random(count) < 0.9), rng.normal(3.0, 1.0, count), np.nan),
-        "distance": rng.exponential(1.0, count),
-        "constant": np.ones(count),
-        "kind": rng.choice(3, size=count).astype(np.int32),
-    }
-    legends = {"kind": ("a", "b", "c")}
-    return classes, annotations, legends
-
-
-def _prior(classes, design):
-    nodes = np.linspace(np.log(1e-5), np.log(0.5), 24)
-    return scale_mixture_prior(
-        class_index=classes, log_variance_offset=np.zeros(classes.shape[0]), annotation_design=design.design,
-        annotation_groups=design.groups, nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-
-
-def test_each_annotation_becomes_one_named_group_of_a_full_rank_class_centred_design() -> None:
-    rng = np.random.default_rng(11)
-    classes, annotations, legends = _table(rng, 400)
-    result = annotation_design(annotations, legends, class_index=classes, exclude=("quality",))
-    assert result.design.shape == (400, len(result.names))
-    # the reliability column and the constant one leave no column; the rest are there
-    assert not any(name.startswith("quality") or name.startswith("constant") for name in result.names)
-    assert sum(name.startswith("in_gene:contrast") for name in result.names) == 1
-    assert "log_length:linear" in result.names and "log_length:missing" in result.names
-    assert any(name.startswith("distance:spline") for name in result.names)
-    assert sum(name.startswith("kind:contrast") for name in result.names) == 2
-    # one named group per annotation, covering every column once, with a penalty per column
-    covered = np.concatenate([group.columns for group in result.groups])
-    assert np.array_equal(np.sort(covered), np.arange(result.design.shape[1]))
-    assert [group.name for group in result.groups] == ["distance", "in_gene", "kind", "log_length"]
-    for group in result.groups:
-        assert group.penalty.shape == (group.columns.shape[0],) * 2
-    # a smooth's linear term and missing state are free; its spline directions and a factor's contrasts are penalised
-    for group in result.groups:
-        for column, weight in zip(group.columns, np.diag(group.penalty)):
-            name = result.names[column]
-            assert (weight > 0.0) == ("spline" in name or "contrast" in name), name
-    # the prior accepts it, and names each annotation's smoothing weight after it
-    prior = _prior(classes, result)
-    assert prior.scale_design.shape == result.design.shape
-    assert any("(distance)" in block.name for block in prior.smoothing_blocks)
-    start = initial_hyperparameters(prior)
-    assert np.all(np.isfinite(class_log_density(prior, start.coefficients)))
-
-
-def test_a_column_constant_within_every_class_and_a_dependent_column_are_dropped() -> None:
-    rng = np.random.default_rng(3)
-    classes = np.repeat(np.arange(2), 50)
-    values = rng.normal(size=100)
-    annotations = {"per_class": classes.astype(np.float64), "x": values, "twice_x": 2.0 * values + 1.0}
-    result = annotation_design(annotations, {}, class_index=classes)
-    assert not any(name.startswith("per_class") for name in result.names)
-    # x and 2x + 1 share every column after standardizing (the same knots on the same standardized values): whichever
-    # comes first in name order keeps its columns, and the other's are all dependent on them and dropped
-    kept = {source: sum(name.split(":")[0] == source for name in result.names) for source in ("twice_x", "x")}
-    assert kept["twice_x"] >= 2 and kept["x"] == 0
-
-
-def test_a_nearly_dependent_column_is_dropped_by_the_priors_own_rank_test() -> None:
-    # A signed length change that is zero for almost every record: its spline directions on the handful of positive
-    # records are numerically dependent at the prior's tolerance, and the prior accepts what is kept.
-    rng = np.random.default_rng(12)
-    count = 200_000
-    classes = (rng.random(count) < 0.1).astype(np.int64)
-    change = np.where((classes == 1) & (rng.random(count) < 0.02), rng.integers(1, 3, count).astype(np.float64), 0.0)
-    result = annotation_design({"len_change": change, "gene": (rng.random(count) < 0.3).astype(np.float64)}, {}, class_index=classes)
-    _prior(classes, result)
-    covered = np.concatenate([group.columns for group in result.groups])
-    assert np.array_equal(np.sort(covered), np.arange(result.design.shape[1]))
 
 
 # ------------------------------------------------------------------ missingness (review F19)
 
 
-def test_an_annotation_constant_where_observed_keeps_its_missing_state() -> None:
-    """The audit's first failure case: constant on its observed rows, missing elsewhere, within one class. The numeric
-    basis has nothing to fit, but observed-versus-missing is a real distinction the prior must keep."""
-    rng = np.random.default_rng(21)
-    classes = np.zeros(300, dtype=np.int64)
-    values = np.where(rng.random(300) < 0.6, 5.0, np.nan)
-    result = annotation_design({"length": values}, {}, class_index=classes)
-    assert result.names == ("length:missing",)
-    np.testing.assert_array_equal(result.design[:, 0], np.isnan(values).astype(np.float64))
-    prior = _prior(classes, result)
-    # theta on the missing state moves exactly the missing rows' log prior variance against the observed ones'
-    np.testing.assert_allclose(np.ptp(prior.scale_design[np.isnan(values), 0]), 0.0)
-    assert prior.scale_design[np.isnan(values), 0][0] != prior.scale_design[~np.isnan(values), 0][0]
-
-
-def test_a_binary_annotation_keeps_unknown_apart_from_false() -> None:
-    """The audit's second failure case: 0/1 with missing values. Unknown is a third level, never filled as 0."""
-    rng = np.random.default_rng(22)
-    count = 600
-    classes = rng.choice(2, size=count).astype(np.int64)
-    values = np.where(rng.random(count) < 0.2, np.nan, (rng.random(count) < 0.4).astype(np.float64))
-    result = annotation_design({"in_exon": values}, {}, class_index=classes)
-    assert len(result.names) == 2 and all(name.startswith("in_exon:contrast") for name in result.names)
-    # three levels, rows of one level share one row of the design, and the three rows differ
-    levels = np.where(np.isnan(values), 2, values).astype(int)
-    rows = [result.design[levels == level][0] for level in range(3)]
-    for level in range(3):
-        np.testing.assert_allclose(result.design[levels == level], np.broadcast_to(rows[level], (int(np.sum(levels == level)), 2)))
-    assert not np.allclose(rows[0], rows[2]) and not np.allclose(rows[1], rows[2])
-
-
 # ------------------------------------------------------------------ the roughness penalty (review F20)
 
 
-def test_the_spline_penalty_is_the_exact_integrated_squared_second_derivative() -> None:
-    rng = np.random.default_rng(31)
-    values = rng.normal(size=500)
-    knots, basis, penalty = spline_basis(values)
-    coefficients = rng.normal(size=basis.shape[1])
-    second = BSpline(knots, coefficients, 3).derivative(2)
-    interior = np.unique(knots)
-    integral = sum(quad(lambda x: second(x) ** 2, left, right)[0] for left, right in zip(interior[:-1], interior[1:]))
-    np.testing.assert_allclose(coefficients @ penalty @ coefficients, integral, rtol=1e-10)
-    # a local-support basis: at most degree + 1 nonzero values per row, summing to one
-    assert np.max(np.count_nonzero(basis, axis=1)) <= 4
-    np.testing.assert_allclose(basis.sum(axis=1), 1.0)
-
-
 # ------------------------------------------------------------------ the frequency function and the level bases
-
-
-def test_a_factor_prior_does_not_depend_on_which_level_comes_first() -> None:
-    """Exchangeable levels: relabelling the levels leaves the design's column space and the penalty's induced prior on
-    the level effects, (I - 11'/L) / lambda, unchanged."""
-    rng = np.random.default_rng(42)
-    codes = rng.choice(4, size=400).astype(np.int32)
-    first = annotation_design({"kind": codes}, {"kind": ("a", "b", "c", "d")}, class_index=np.zeros(400, dtype=np.int64))
-    permutation = np.array([2, 0, 3, 1])
-    second = annotation_design({"kind": permutation[codes].astype(np.int32)}, {"kind": ("c", "a", "d", "b")}, class_index=np.zeros(400, dtype=np.int64))
-    # the prior covariance of the per-variant contributions D theta, theta ~ N(0, P^-1), is the same
-    covariances = [design.design @ np.linalg.inv(design.groups[0].penalty) @ design.design.T for design in (first, second)]
-    np.testing.assert_allclose(covariances[0], covariances[1], atol=1e-12)
 
 
 def test_structural_records_are_long_or_symbolic_and_never_repeats() -> None:
@@ -270,3 +132,8 @@ def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
     # A cohort without structural variants has their two columns all the same, so that a number stands at the same place in every law.
     law = LawColumns.of(variance, 1000, np.zeros(count), np.zeros(count, dtype=bool), lengths, {}, {}, {})
     assert law.names == ("frequency", "SV", "SV length") and not law.others.any()
+
+
+def test_a_reliability_above_one_is_refused():
+    with pytest.raises(ValueError, match="log reliability"):
+        checked_log_reliability(np.array([0.1, 0.0]), "a source")

@@ -135,8 +135,6 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
     ("{host, card}, two positive numbers of GB, or null",
      lambda value: value is None or isinstance(value, Mapping) and set(value) == {"host", "card"} and all(_is_number(gb) and 0 < gb < np.inf for gb in value.values()),
      lambda value: None if value is None else (float(value["host"]), float(value["card"])), ("fit_memory_gb",)),
-    (f"a count of random orders in [0, {fit_model.DRAW_COUNT}], or null for a fit's own number of them",
-     lambda value: value is None or _is_integer(value) and 0 <= value <= fit_model.DRAW_COUNT, _unchanged, ("mode_orders",)),
 )
 """What the run config's plain values must be: how an error says it, its check, what the value becomes, and its keys."""
 
@@ -278,9 +276,6 @@ class WorkspaceConfig:
     locus_panel: str | None = None
     """A panel of genome windows (benchmarks/bench_real/locus_panel.json's format) whose genetic variance the effects step reports
     per trait, arm and class (``locus_variance``), or None."""
-    mode_orders: int | None = None
-    """The random orders of every yes/no fit's mode search after the ridge start, 0 to fit_model.DRAW_COUNT.
-    None: as many as ``full_data_fit.MODE_ORDERS``. In the fit's key."""
     called_genotypes: HalfInput | None = None
     """The genotypes of a run without imputation: calls (FORMAT/GT) of biallelic records, the same in every batch of people, who are
     named by research ID. ``imputed_halves`` is then empty."""
