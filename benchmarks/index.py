@@ -58,6 +58,8 @@ MODULE = re.compile(r"python3? (?:-\S+ )*-m (benchmarks[\w.]*)|\b(benchmarks/[\w
 TIME = re.compile(r"\b(?:\d[\d,.]*(?: to | or |-))?\d[\d,.]* (?:seconds|minutes|hours|days|core hours)\b|\b(?:an|one|two|three|four|five|half an) (?:hours?|minutes?|days?)\b")
 SEVERAL_LINES = re.compile(r"```.*?```|(?:(?<=\n\n)|(?<=^))(?: {4}[^\n]*\n)+", re.DOTALL)
 """Code: between two fences, or indented after an empty line."""
+CHECKOUT = re.compile(r"git checkout ([0-9a-f]{8,40})\b(?! --)")
+"""Where a page's scripts stand. With ``-- sv_pgs`` behind it the line brings that version's package, and then it is one that made a number."""
 COMMAND_AT = re.compile(r"`[^`\n]*\bpython3? -m benchmarks[^`\n]*` at `?[0-9a-f]{8,40}\b")
 """A command within a sentence, with its commit."""
 MEASURED = re.compile(r"r2|r\^2|AUC|±|standard error|interval|seconds|minutes|hours|\bGB\b|faster|slower|percent|%|times (?:as|the|more|less)|better by|worse by")
@@ -161,7 +163,7 @@ def scripts_of(name: str, page: str, steps: Sequence[Mapping[str, str]], history
                  and re.search(rf"results/{name}\b", (REPOSITORY / path).read_text(encoding="utf-8"))]
     helpers = {"benchmarks/summarize.py", "benchmarks/simulate.py", "benchmarks/fetch.py"}
     files = [file for file in files if file not in helpers] or files
-    commits = list(dict.fromkeys([*COMMIT.findall(page), *(step["commit"] for step in steps if "commit" in step)]))
+    commits = list(dict.fromkeys([*CHECKOUT.findall(page), *COMMIT.findall(page), *(step["commit"] for step in steps if "commit" in step)]))
     shown, problems = [], []
     for file in files:
         short = file.removeprefix("benchmarks/")
@@ -191,6 +193,11 @@ def of_rows_elsewhere(name: str, page: str) -> set[str]:
     return {word[:8] for word in COMMIT.findall(re.sub(r"git show [0-9a-f]{8,40}:|experiment/[\w/]+", "", page))}
 
 
+def versions_named(page: str) -> set[str]:
+    """The versions of a page without a table of fits: all commits it names, without those it only checks out for their scripts, unless it names no others."""
+    return {word[:8] for word in COMMIT.findall(CHECKOUT.sub("", page)) or COMMIT.findall(page)}
+
+
 def read_result(folder: Path, history: History) -> Result:
     page = VERSION.sub("", (folder / "README.md").read_text(encoding="utf-8"))
     page = without_departed(page, (REPOSITORY / "benchmarks" / "ANSWERED.md").read_text(encoding="utf-8"))
@@ -198,7 +205,7 @@ def read_result(folder: Path, history: History) -> Result:
     recipe = tomllib.loads((folder / "run.toml").read_text(encoding="utf-8")) if (folder / "run.toml").exists() else {}
     scripts, problems = scripts_of(folder.name, page, recipe.get("step", ()), history)
     fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if re.fullmatch("[0-9a-f]{8,40}", word)}
-    known = {commit: history.full(commit) for commit in (fitted | of_rows_elsewhere(folder.name, page) if fitted else {word[:8] for word in COMMIT.findall(page)})}
+    known = {commit: history.full(commit) for commit in (fitted | of_rows_elsewhere(folder.name, page) if fitted else versions_named(page))}
     age = {commit: number for number, commit in enumerate(history.day)}
     commits = sorted(known, key=lambda commit: (age.get(known[commit] or "", len(age)), commit))
     if not commits:
@@ -330,8 +337,15 @@ One row for each section with measured numbers: the results it links to, and how
 {table(("Page", "Section", "With numbers", "Rests on"), ([f"[{quote.page}](../{quote.page})", quote.section, str(quote.numbers), standing(quote)] for quote in quotes))}"""
 
 
+def tags_missing(pages: Iterable[str], history: History) -> list[str]:
+    """The tags that ``pages`` name and this copy of the repository hasn't fetched. What stands at one of them the index can't say."""
+    return sorted(tag for tag in {found for page in pages for found in re.findall(r"experiment/\w+/[0-9a-f]{8}", page)} if not history.full(tag))
+
+
 def main() -> None:
     history = History()
+    if missing := tags_missing((path.read_text(encoding="utf-8") for path in RESULTS.glob("*/README.md")), history):
+        raise SystemExit("The index would lack what stands at tags that aren't here. Fetch them first:\n  git fetch origin " + " ".join(f"tag {tag}" for tag in missing))
     results = [read_result(path.parent, history) for path in sorted(RESULTS.glob("*/README.md"))]
     quotes = [quote for page in PAGES for quote in quotes_of(page, (REPOSITORY / page).read_text(encoding="utf-8"))]
     lines = {RESULTS / result.name / "README.md": version_of(result) for result in results}
