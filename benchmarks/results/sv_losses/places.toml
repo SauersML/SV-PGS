@@ -46,7 +46,7 @@ found = "eight measured traits, 100,000 people, 35 Mb, heritability .01: the SVs
 source = "a run whose table isn't here yet"
 commit = "0100921d"
 file = "sv_pgs/law_learning.py"
-next = "one common law won back .019 (.009) of the whole score, .007 (.003) without the two weakest traits, but only because all eight follow the same true law. Real traits need a law of their own around a common one (`benchmarks/averages/join_laws.py`), which is being tested; .0015 to .003 of the whole score is calculated for it. At 1% cases the loss is being measured"
+next = "one common law won back .019 (.009) of the whole score, .007 (.003) without the two weakest traits, but only because all eight follow the same true law. Real traits need a law of their own around a common one (`benchmarks/averages/join_laws.py`), which is being tested; .0015 to .003 of the whole score is calculated for it. At 1% cases the loss is measured once the fits of yes/no traits are repaired"
 
 [[place]]
 place = "The same for the whole score, all variants"
@@ -59,7 +59,7 @@ found = "of the .19, .05, .024 and .008 that the true law reaches on a whole gen
 source = "a run whose table isn't here yet"
 commit = "40738e99"
 file = "sv_pgs/law_learning.py"
-next = "for measured traits it isn't worth more than .001. At 5 and 1% cases it is open until yes/no traits have been run"
+next = "for measured traits it isn't worth more than .001. At 5 and 1% cases it is open until the fits of yes/no traits are repaired and have been run"
 
 [[place]]
 place = "SVs called in only some of the people"
