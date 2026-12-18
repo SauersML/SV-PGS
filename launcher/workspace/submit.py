@@ -70,6 +70,7 @@ JOB = {
                   "of the same STAGED_SOURCE, keeps them and fits the others"),
     "SPEND_ROUND": ("|[a-z][a-z0-9-]*", "", "the name of the round whose jobs share SPEND_CAP_USD; the job's own when empty"),
     "SPEND_CAP_USD": (r"|[0-9]+(\.[0-9]+)?", "", "the most in dollars that they, or this job and those that go on from it, can cost together; what this job alone can when empty"),
+    "OWN_CAP": ("|1", "", "1 where the job counts against its run's own cap, at most $50 (budget_guard.py cap --run RUN_ID), and not against the study's"),
     "REFIT": ("|1", "", "1 where the job may set a finished fit aside and fit again: a person is asked"),
     "AFTER_SCRIPT": (r"|(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh", "", "a .sh file of the staged source, run once the run is finished, such as benchmarks/bench_real/aou_rivals.sh"),
 }
@@ -317,7 +318,8 @@ def main() -> None:
     try:
         settings = settings_of(job, os.environ)
         spec = job_spec(job, settings)
-        budget_guard.read()  # a ledger that cannot be read is named before a person is asked anything
+        own = settings["RUN_ID"] if settings["OWN_CAP"] else ""
+        budget_guard.read(own)  # a ledger that cannot be read is named before a person is asked anything
         refuse_a_second_job(settings, jobs := budget_guard.jobs())
         print(f"{job} job {settings['BUDGET_SLOT']} of {settings['RUN_ID']}, through {settings['THROUGH']}: {settings['TASK_COUNT']} task(s), "
               f"at most {int(settings['MAX_RETRIES']) + 1} attempts of {settings['MAX_RUN_HOURS']} hours")
@@ -334,7 +336,7 @@ def main() -> None:
             script, described = Path(folder) / "run_step.sh", Path(folder) / "job.json"
             script.write_text(task_script(job, settings), encoding="utf-8")
             described.write_text(json.dumps(spec), encoding="utf-8")
-            budget_guard.submit(name, described, (str(script), f"gs://{settings['OPS_BUCKET']}/{launcher_of(settings)}/run_step.sh"), settings["SPEND_ROUND"], float(settings["SPEND_CAP_USD"]))
+            budget_guard.submit(name, described, (str(script), f"gs://{settings['OPS_BUCKET']}/{launcher_of(settings)}/run_step.sh"), settings["SPEND_ROUND"], float(settings["SPEND_CAP_USD"]), own)
         print(f"To have it go on by itself when its machines are taken away: {HERE / 'follow.sh'} start {record(settings)}")
     except (RoundError, budget_guard.BudgetError, budget_guard.GcloudError) as error:
         sys.exit(f"submit: {error}")
