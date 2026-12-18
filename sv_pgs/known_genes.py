@@ -172,7 +172,7 @@ def add_gene_columns(store: DosageStore, file: Path | None = None) -> None:
     log(f"what the records do to genes, by the package's table for {BUILD}: " + ", ".join(f"{count:,} {name}" for name, count in zip(LEGENDS["gene_change"], counts.tolist()) if count))
 
 
-_HOW_TO_STATE = f" If it is {BUILD} (hg38), importing the files into a new store with --build {BUILD} would add that."
+_HOW_TO_STATE = f". If it is {BUILD} (hg38), import them into a new store with --build {BUILD}"
 
 
 def add_where_known(store: DosageStore) -> None:
@@ -181,7 +181,8 @@ def add_where_known(store: DosageStore) -> None:
     if build == BUILD:
         add_gene_columns(store)
     else:
-        tell(f"the genome build of the genotypes is {build}, not {BUILD}, so the fit isn't told which genes each variant changes. The scores work without it." + _HOW_TO_STATE * (build == NOT_STATED))
+        said = f"the files of the genotypes don't say their genome build{_HOW_TO_STATE}" if build == NOT_STATED else f"the genotypes are on {build}, and the genes are known on {BUILD}"
+        tell(f"the fit isn't told which genes each variant changes, and works without it: {said}")
 
 
 if __name__ == "__main__":

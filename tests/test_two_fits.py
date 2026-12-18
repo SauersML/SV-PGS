@@ -87,3 +87,11 @@ def test_with_nobody_held_out_there_is_one_fit_and_a_prevalence_needs_no_other(t
     for wrong, why in ((f"{measured}=0.1", "is a measured trait"), ("height=0.1", "is none of the traits"), ("0.1", "it takes TRAIT=SHARE"), (f"{yes_no}=10", "between 0 and 1"), (f"{yes_no}=10%", "between 0 and 1")):
         with pytest.raises(InputError, match=why):
             fit_people(*asked, (wrong,), cpu_budget())
+
+
+def test_a_trait_that_is_the_same_for_everybody_is_refused_before_a_fit(tmp_path: Path) -> None:
+    _records, store, _finished, table = _result(tmp_path)
+    lines = table.read_text().splitlines()
+    table.write_text("\n".join([f"{lines[0]}\tshoes\thats", *(f"{line}\t2\t1" for line in lines[1:])]) + "\n")
+    with pytest.raises(InputError, match="nothing can be learned about shoes, hats: everybody who counts has the same value"):
+        fit_people(store, table, tmp_path / "alike", ["shoes", "hats"], (), "0.3", (), cpu_budget())
