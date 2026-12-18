@@ -90,7 +90,8 @@ extern "C" __global__ void sums(
     out[((long long)chunk * traits + trait) * ENTRIES + entry] = sum;
 }
 
-// Every chain's r becomes its log odds, score their mean over each trait's chains, and ``apart`` their variance.
+// Every chain's r becomes its log odds, score their mean over each trait's chains, and ``apart`` their variance. Its squares are counted about the mean so far, so none is below 0: as a difference of sums they
+// would be rounding where all chains stand at one place, and a variance below 0 has no root.
 extern "C" __global__ void odds(
     const float* const predictor, const float* const weights, const float* const pull, const int people, const int chains, float* const residuals, float* const score,
     float* const apart)
@@ -99,16 +100,16 @@ extern "C" __global__ void odds(
     if (person >= people) return;
     const long long at = (long long)trait * people + person;
     const double weight = weights[at];
-    double sum = 0.0, squares = 0.0;  // of how far each is from the old ones
+    double mean = 0.0, squares = 0.0;  // of how far each is from the old ones
     for (int chain = 0; chain < chains; ++chain) {
         float* const own = residuals + ((long long)trait * chains + chain) * people + person;
-        const double from = weight > 0.0 ? ((double)pull[at] - (double)*own) / weight : 0.0;
+        const double from = weight > 0.0 ? ((double)pull[at] - (double)*own) / weight : 0.0, off = from - mean;
         *own = (float)((double)predictor[at] + from);
-        sum += from;
-        squares += from * from;
+        mean += off / (chain + 1);
+        squares += off * (from - mean);
     }
-    score[at] = (float)((double)predictor[at] + sum / chains);
-    apart[at] = (float)((squares - sum * sum / chains) / (chains - 1));
+    score[at] = (float)((double)predictor[at] + mean);
+    apart[at] = (float)(squares / (chains - 1));
 }
 
 // out [chunk][trait]: the sum of ``apart`` over people. A thread a trait.
