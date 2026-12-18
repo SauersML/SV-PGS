@@ -362,12 +362,27 @@ def cohort_request(store_path: str | Path, cohort_path: str | Path, work_dir: Pa
     )
 
 
+def _tell(request: FitRequest) -> None:
+    """For the person who runs the fit: which trait each model of the log is, whom it learns from, and which of its covariates it can't learn about."""
+    for index, (name, kind) in enumerate(zip(request.model_names, request.trait_types)):
+        counted, adjusted = request.training[:, index], np.flatnonzero(request.covariate_columns[index])
+        cases = f", {int(request.targets[counted, index].sum()):,} of them cases" if kind == TraitType.BINARY else ""
+        log(f"fit: model {index} is {name}, with {int(counted.sum()):,} people to learn from{cases}")
+        alike = (np.ptp(request.covariates[np.ix_(counted, adjusted)], axis=0) == 0.0) & (np.ptp(request.covariates[:, adjusted], axis=0) > 0.0)
+        for covariate in adjusted[alike]:
+            log(
+                f"fit: {name} learns nothing about the covariate {request.covariate_names[covariate]}, which is the same for all of them. For somebody with another "
+                "value of it take genetic_mean, not linear_predictor or predictive_mean"
+            )
+
+
 def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
     """``sv-pgs fit``: fit the cohort file's models (docs/formats.md) and save them in the new directory ``model_path``. Returns the
     models without a fit, each with the reason (``FittedModel.failed``).
 
     Each record's reliability is the store's ``quality`` column. The fit works in ``.<model name>.work`` beside the model and
-    deletes it at the end. A fit that stopped leaves it, and the same command goes on from its finished models. One command
+    deletes it at the end. A fit that stopped leaves it, and the same command goes on from its finished models and what the others had
+    saved (``fit_journal``). One command
     at a time fits a model path."""
     target = Path(model_path)
     if target.exists():
@@ -375,13 +390,14 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
     work_dir = target.with_name(f".{target.name}.work")
     request = cohort_request(store_path, cohort_path, work_dir, budget)
     work_dir.mkdir(parents=True, exist_ok=True)
-    log(f"fit: working in {work_dir}; if it stops, the same command keeps the finished models and starts the others again")
+    log(f"fit: working in {work_dir}; if it stops, the same command goes on from there")
+    _tell(request)
     try:
         fitted = fit(request)
         save_model(target, fitted)
         failed = fitted.failed
     except BaseException:
-        log(f"fit: stopped; the same command goes on from {work_dir}: finished models are kept, the others start again")
+        log(f"fit: stopped; the same command goes on from {work_dir}")
         raise
     del fitted  # its arrays are files in there
     remove_tree(work_dir)

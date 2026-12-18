@@ -81,7 +81,9 @@ def log(message: str) -> None:
     """Print a timestamped progress line to stderr. The first one starts the watch over long steps (``_name_long_steps``)."""
     global _last_line, _watch
     timestamp = time.strftime("%Y-%m-%d %H:%M:%S")
-    print(f"[{timestamp} | {elapsed()} | {mem()}] {message}", file=sys.stderr, flush=True)
+    # In one write, so that lines of several threads don't run into each other.
+    sys.stderr.write(f"[{timestamp} | {elapsed()} | {mem()}] {message}\n")
+    sys.stderr.flush()
     _last_line = time.monotonic()
     if _watch is None or not _watch.is_alive():
         _watch = threading.Thread(target=_name_long_steps, name="long-steps", daemon=True)
