@@ -11,6 +11,7 @@ from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.cuda import kernel
 from sv_pgs.yes_no_terms import CURVE, NARROW, Asked, _lost, _peak, _points, _wide_masses, about, in_units, terms_of
+from tests.halves import in_halves, weighing
 from tests.packed import packed_genotypes
 from tests.test_card_sampler_cuda import PADDED, PEOPLE, _problem
 
@@ -71,7 +72,8 @@ def test_the_terms_of_records_are_those_of_the_processors() -> None:
             labels[codes[-1] != np.bincount(codes[-1] + 127).argmax() - 127] = 1.0
         everybody.append(labels)
         scores.append(own @ design)
-        references.append(about(labels, covariates.T, scores[-1], np.ones(PEOPLE, dtype=bool), variance))
+        reference = about(labels, covariates.T, scores[-1], np.ones(PEOPLE, dtype=bool), variance)
+        references.append(weighing(reference, covariates.T, in_halves(reference.weights)))
         terms, curve = terms_of(tile.host_codes, Asked.about(references[-1], covariates.T)).of(group, sign), np.empty((len(CURVE), group.size))
         in_units(np.stack([terms.pull, terms.bend, terms.share]), curve)
         exact.append(terms.square)

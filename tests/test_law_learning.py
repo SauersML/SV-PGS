@@ -88,16 +88,17 @@ def test_a_law_is_the_same_to_the_bit_beside_pieces_that_only_other_people_carry
             np.testing.assert_array_equal(law[name], same[name], err_msg=name)
 
 
-def test_a_measured_and_a_yes_no_trait_drawn_as_one_set_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    made, beside, sets, one_set = Made(tmp_path / "store", ""), dict[bool, Learned](), list[int](), piece_chains._OneSet
+def test_a_measured_and_a_yes_no_trait_in_the_same_reads_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each in a set of its own."""
+    made, beside, sets, alike = Made(tmp_path / "store", ""), dict[bool, Learned](), list[list[int]](), piece_chains._alike
     alone = {yes_no: made.learnt(yes_no) for yes_no in (False, True)}
-    monkeypatch.setattr(piece_chains, "_OneSet", lambda fits: sets.append(len(fits)) or one_set(fits))
+    monkeypatch.setattr(piece_chains, "_alike", lambda wanted: sets.append([len(own) for own in alike(wanted)]) or alike(wanted))
 
     def fit(yes_no: bool, seat: Any) -> None:
         beside[yes_no] = made.learnt(yes_no, seat=seat)
 
     side_by_side(made.source, (False, True), 2, fit)
-    assert 2 in sets
+    assert [1, 1] in sets and all(set(own) == {1} for own in sets)
     for yes_no, own in alone.items():
         np.testing.assert_array_equal(own.noise, beside[yes_no].noise)
         np.testing.assert_array_equal(own.means, beside[yes_no].means)

@@ -8,6 +8,7 @@ from sv_pgs.card_genotypes import Covariates
 from sv_pgs.card_log_odds import LogOdds
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.yes_no_terms import about
+from tests.halves import in_halves, weighing
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
@@ -28,7 +29,15 @@ def test_log_odds_and_residuals_are_those_of_the_processors() -> None:
         return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
 
     card = LogOdds(cupy, [Covariates(cupy, single(covariates))] * 3, labels)
-    host = [about(own, covariates.T, np.zeros(PEOPLE), here) for own, here in zip(zeros, counted, strict=True)]
+
+    def weighed(references: list) -> list:
+        """With the card's weights: they are the processors' but for the rounding of their roots to float16."""
+        found = card.weights.get()[:, :PEOPLE].astype(np.float64)
+        np.testing.assert_array_equal(in_halves(found), found)
+        np.testing.assert_allclose(found, np.stack([own.weights for own in references]), rtol=1e-3)
+        return [weighing(own, covariates.T, weights) for own, weights in zip(references, found, strict=True)]
+
+    host = weighed([about(own, covariates.T, np.zeros(PEOPLE), here) for own, here in zip(zeros, counted, strict=True)])
     odds = np.stack([own.predictor + rng.normal(0.0, deviation, (CHAINS, PEOPLE)) for own, deviation in zip(host, (1.0, 0.4, 1.7), strict=True)]) * counted[:, None]
 
     def kept(references: list) -> np.ndarray:
@@ -55,7 +64,7 @@ def test_log_odds_and_residuals_are_those_of_the_processors() -> None:
             odds = np.stack([own.predictors(np.divide(each, np.sqrt(own.weights), out=np.zeros_like(each), where=own.weights > 0.0)) for own, each in zip(host, kept(host).reshape(3, CHAINS, PEOPLE), strict=True)])
             variances = [each[:, here].var(axis=0, ddof=1).mean() for each, here in zip(odds, counted, strict=True)]
             np.testing.assert_allclose(card.variance, variances, rtol=1e-4)
-            host = [about(own, covariates.T, each.mean(axis=0), here, variance) for own, each, here, variance in zip(zeros, odds, counted, variances, strict=True)]
+            host = weighed([about(own, covariates.T, each.mean(axis=0), here, variance) for own, each, here, variance in zip(zeros, odds, counted, variances, strict=True)])
     # One of them turns alone, from what was held, as it does beside the others, who stay as they are.
     again, (held, variance, own) = LogOdds(cupy, [Covariates(cupy, single(covariates))] * 3, labels), before
     again.go_on(held, [0.0, variance[0], 0.0])
@@ -64,3 +73,18 @@ def test_log_odds_and_residuals_are_those_of_the_processors() -> None:
     np.testing.assert_array_equal(again.held()[:, 1], card.held()[:, 1])
     np.testing.assert_array_equal(again.held()[:, others], held[:, others])
     np.testing.assert_array_equal(own.get()[alone], residuals.get()[alone])
+
+
+def test_chains_at_one_place_have_no_variance() -> None:
+    """Where a trait's effects are next to nothing its chains all have the same log odds. What rounding leaves of their spread must not be below 0, or the likelihood about them is no number."""
+    rng, chains = np.random.default_rng(8), 16
+
+    def single(values: np.ndarray) -> object:
+        return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
+
+    card = LogOdds(cupy, [Covariates(cupy, single(np.ones((1, PEOPLE))))] * 3, (rng.random((3, PEOPLE)) < 0.2).astype(np.float64))
+    residuals = cupy.repeat(card.pull + card.weights * single(rng.normal(0.0, 1e-3, (3, PEOPLE))), chains, axis=0)
+    for _turn in range(2):
+        card.turn(residuals)
+        np.testing.assert_array_equal(card.variance, 0.0)
+        assert np.isfinite(card.held()).all() and np.isfinite(residuals.get()).all()

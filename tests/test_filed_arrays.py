@@ -72,7 +72,7 @@ def test_a_read_brings_every_byte_and_one_that_fails_is_an_error_at_the_next(tmp
     held.has(np.zeros(5_000, np.uint16))
     monkeypatch.setattr(held, "read", lambda start, count: read.append((start, count)))
     disk.ahead([(held, 100, 1_350)])
-    disk._pool.submit(int).result()  # the only thread has done what came before
+    disk.pool.submit(int).result()  # the only thread has done what came before
     assert read == [(200, 1_000), (1_200, 1_000), (2_200, 500)]
 
     def broken(_start: int, _count: int) -> None:
@@ -80,12 +80,12 @@ def test_a_read_brings_every_byte_and_one_that_fails_is_an_error_at_the_next(tmp
 
     monkeypatch.setattr(held, "read", broken)
     disk.ahead([(held, 0, 10)])
-    disk._pool.submit(int).result()
+    disk.pool.submit(int).result()
     with pytest.raises(OSError, match="a sector is gone"):
         disk.ahead([])
     monkeypatch.setattr(held, "settle", lambda: broken(0, 0))
     disk.settle([held])
-    disk._pool.submit(int).result()
+    disk.pool.submit(int).result()
     with pytest.raises(OSError, match="a sector is gone"):
         disk.ahead([])
 

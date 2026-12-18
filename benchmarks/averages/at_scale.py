@@ -1,10 +1,10 @@
 """The package's whole fit of a measured trait at real size: seconds and memory of every read, r2 after each of the sampler's, and whether the intervals hold.
 
-    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT LAW [--first PIECES] [--chains 32] [--burn 2] [--reads 8] [--people N]
+    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT LAW [--first PIECES] [--chains 16] [--burn 0] [--reads 4] [--people N]
 
 FOLDER is a cohort as ``prior_regions`` reads it. LAW is ``learned``, as in any fit, or a start of ``effect_law``: then the law is held there, at the level that the learner would begin with and without
 a slope for any column, and as many reads as learn a law go before the sampler. ``--first``, how many pieces of the genome a law begins on (from all at once where that is more than half of them), ``--chains``,
-``--burn`` and ``--reads`` take the place of the package's numbers.
+``--burn`` and ``--reads`` take the place of the package's numbers: the reads after the law is learned that don't count, by itself none, and those that do.
 
 ``LAW``: the numbers with which the rounds with the whole genome begin, those that are learned, and each column's factor in an effect's expected variance, with its 95 % interval.
 ``READ`` is one read of the genotypes: how many ``chains`` and ``pieces`` moved, the seconds in all and in each part, and for the sampler's ``spread between chains``, the variance of a person's score
@@ -30,8 +30,8 @@ from benchmarks.averages.learn_on_genotypes import begun
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
-from sv_pgs import effect_law, law_learning, learned_fit, piece_chains, posterior_chains, stage2_wiring
-from sv_pgs.piece_chains import PieceChains, _drawn, _OneSet
+from sv_pgs import effect_law, law_learning, learned_fit, posterior_chains, stage2_wiring
+from sv_pgs.piece_chains import PieceChains, _OneSet
 from sv_pgs.trait_data import moment_starts
 from sv_pgs.trait_fit import FullDataFit
 from sv_pgs.visits import SUMS
@@ -54,23 +54,22 @@ class WatchedSet(_OneSet):
         super()._sweep_those(*arguments)
         seconds["products"] += time.perf_counter() - began - (seconds["draws"] - drawing)
 
+    def _drawn(self, *arguments: Any) -> tuple[np.ndarray, ...]:
+        began = time.perf_counter()
+        found = super()._drawn(*arguments)
+        self._fits[0].seconds["draws"] += time.perf_counter() - began
+        return found
+
 
 class Watched(PieceChains):
     """The package's chains, with the seconds in each part of a read. ``means``: of the chains made last, every counted read's own means [2, members], one for each half of the chains."""
 
     means: list[np.ndarray] = []
+    _set_of = staticmethod(WatchedSet)
 
     def __init__(self, *arguments: Any, **options: Any) -> None:
         super().__init__(*arguments, **options)
         self.seconds, self._summed, Watched.means = dict.fromkeys(_PARTS, 0.0), np.zeros(()), []
-
-    @staticmethod
-    def drawn(fits: list[Any], *arguments: Any) -> tuple[np.ndarray, ...]:
-        """The package's ``_drawn``: one trait is fitted here, so one fit's chains move."""
-        (own,), began = fits, time.perf_counter()
-        found = _drawn(fits, *arguments)
-        own.seconds["draws"] += time.perf_counter() - began
-        return found
 
     def restart(self) -> None:
         super().restart()
@@ -101,8 +100,8 @@ def main() -> None:
     parser.add_argument("work", type=Path)
     parser.add_argument("trait")
     parser.add_argument("law", choices=(LEARNED, "few", "many", "wide"))
-    for name in ("chains", "burn", "reads"):
-        parser.add_argument(f"--{name}", type=int, default=getattr(posterior_chains, name.upper()))
+    for name, number in (("chains", posterior_chains.CHAINS), ("burn", 0), ("reads", posterior_chains.READS_ON)):
+        parser.add_argument(f"--{name}", type=int, default=number)
     parser.add_argument("--first", type=int)
     parser.add_argument("--people", type=int)
     given = parser.parse_args()
@@ -134,7 +133,7 @@ def main() -> None:
 
     with (
         prior_regions.Problem.open(given.folder, given.work, given.trait, given.people) as problem,
-        patch.multiple(posterior_chains, CHAINS=given.chains, READS_ON=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn), patch.object(piece_chains, "_OneSet", WatchedSet),
+        patch.multiple(posterior_chains, CHAINS=given.chains, READS_ON=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched),
         patch.object(learned_fit, "sample_further", sampled), patch.object(stage2_wiring, "fit_from_samples", watched),
     ):
         fitted = problem.fitted(prior_regions.SEED)

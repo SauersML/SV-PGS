@@ -48,10 +48,9 @@ from sv_pgs.full_data_fit import MODE_ORDERS
 from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
 from sv_pgs.trait_fit import FitCertificate
 
-# The scorer's K posterior draws, which also set every certificate tolerance (1/(2K) nats).
-# Chosen by hand: the scorer fixes K = 64 posterior draws, which also sets every certificate tolerance at 1/(2K): derive K from the Monte Carlo accuracy the
-# scorer needs.
+# Chosen by hand: derive it from the Monte Carlo accuracy that the scores need.
 DRAW_COUNT = 64
+"""The posterior draws of a model's effects, K. Every tolerance of the certificate is 1/(2K) nats."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -123,7 +122,7 @@ class FitRequest:
     # True: the store's annotations enter the prior, each as a learned smooth or level. False: only the variant classes, the
     # frequency and the reliability do.
     annotated_prior: bool = True
-    # Where the finished work is kept that a stopped fit goes on from (``units``). None: ``work_dir``/restart.
+    # Where the finished work is kept that a stopped fit goes on from (``finished``). None: ``work_dir``/restart.
     restart_dir: Path | None = None
     # The random orders that a yes/no model's mode search tries, 0 to DRAW_COUNT. None: ``full_data_fit.MODE_ORDERS``.
     mode_orders: int | None = None
@@ -144,6 +143,11 @@ class FitRequest:
         found = WithGenes(self.store, store_log_reliability(self.store, self.log_variance_offset))
         timing("genes' own records", time.perf_counter() - began, genes=len(found.names), of_variants=np.unique(found.member_row).size, beside=self.store.n_variants)
         return found
+
+    @property
+    def fitted_store(self) -> DosageStore | WithGenes:
+        """The records that the effects are learned of: ``with_genes``, or the store where no gene has one of its own."""
+        return self.store if self.with_genes is None else self.with_genes
 
     def __post_init__(self) -> None:
         """Check every field before any is converted: a float array of store columns is refused, not truncated, and a mask of
@@ -259,7 +263,7 @@ def request_problem(request: FitRequest) -> str:
 
 
 def fit_identity(request: FitRequest, store_key: str) -> dict[str, str]:
-    """The facts of a finished model's unit (``units``), as named digests: the package's source, the store, the records'
+    """The facts of a finished model's unit (``finished``), as named digests: the package's source, the store, the records'
     offsets, the whole problem (a model's group and seed depend on the request's other models), the prior's form and, where
     there is one, the problem of the earlier fit that it goes on from."""
     identity = {
@@ -283,13 +287,13 @@ def _restart(request: FitRequest) -> Path:
 def _memory(request: FitRequest) -> Iterable[Needed]:
     """What decides the memory of ``request``'s fits. The store's digest, for which all of it is read, is needed only where a fit has begun before."""
     restart = _restart(request)
-    genes = request.with_genes
-    store_key = (request.store if genes is None else genes).digest if restart.is_dir() else None
+    store, genes = request.fitted_store, request.with_genes
+    store_key = store.digest if restart.is_dir() else None
     groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones((request.model_count, 1 + len(request.published)), dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset) if genes is None else genes.log_reliability
     return request_needs(
-        request.store if genes is None else genes, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
+        store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
         reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, restart, store_key,
     ).values()
 
@@ -320,13 +324,13 @@ def fit(request: FitRequest) -> FittedModel | None:
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key, sites = request.store.digest, sites_digest(request.store.root)
     genes = request.with_genes
-    identity = fit_identity(request, store_key if genes is None else genes.digest)
+    identity = fit_identity(request, request.fitted_store.digest)
     published = parts_of(request.published, request.store, request.store_columns, request.budget) if request.published else []
     covariates = np.column_stack([np.ones(row_count), request.covariates, *(part.values for part in published)])
     adjusted = np.column_stack([request.covariate_columns, np.ones((model_count, len(published)), dtype=bool)])
     earlier = None if request.begun is None else load_model(request.begun)
     fitted = fit_models(
-        store=request.store if genes is None else genes,
+        store=request.fitted_store,
         store_columns=request.store_columns,
         covariates=covariates,
         covariate_columns=np.column_stack([np.ones(model_count, dtype=bool), adjusted]),
@@ -443,7 +447,7 @@ def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str
 
 
 def work_folder(target: Path) -> Path:
-    """Where the fit of the model ``target`` works."""
+    """The hidden folder in which ``target`` is made."""
     return target.with_name(f".{target.name}.work")
 
 

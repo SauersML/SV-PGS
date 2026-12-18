@@ -21,6 +21,7 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, StoreRowReader
 from sv_pgs.finished import remove_tree
+from sv_pgs.fit_model import work_folder
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.neighbours import NEIGHBOURS, Neighbours
 from sv_pgs.other_records import Found, moved
@@ -151,7 +152,7 @@ def share_model(result: Path, store_path: Path, table: Path, output: Path, carri
         kept = np.zeros(store.n_variants, dtype=bool)
         kept[np.concatenate([scoring.store_rows for scoring in shared.scoring])] = True
     number = np.cumsum(kept) - 1
-    work = output.with_name(f".{output.name}.work")
+    work = work_folder(output)
     if work.exists():
         remove_tree(work)
     work.mkdir(parents=True)

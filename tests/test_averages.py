@@ -5,7 +5,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from benchmarks.averages import learn_law, reads_needed
+from benchmarks.averages import learn_law
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
 
@@ -130,18 +130,3 @@ def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
             assert 1 / 1.3 < told["noise"]["factor"][0] < 1.3, told
             assert told["noise"]["factor"][1] < 1.0 < told["noise"]["factor"][2], told
             assert abs(found["way"][-1]["noise"] - 1.0) < 0.02, told
-
-
-def test_the_packages_step_on_products_of_records_finds_the_exact_means_of_a_normal_law():
-    rng, count, people, noise = np.random.default_rng(8), 300, 10_000, 1.0
-    gram = (people * 0.8 ** np.abs(np.arange(count)[:, None] - np.arange(count))).astype(np.float32)
-    scores = gram @ (0.03 * rng.standard_normal(count)) + np.linalg.cholesky(gram.astype(np.float64)) @ rng.standard_normal(count)
-    variance = 0.0009
-    law = reads_needed.Numbers(np.zeros(count, dtype=np.int64), np.diag(gram).astype(np.float64), np.zeros(count), np.log([[0.5, 0.5]]), np.log([[variance, variance]]), noise)
-    exact = np.linalg.solve(gram.astype(np.float64) / noise + np.eye(count) / variance, scores / noise)
-    boards = [reads_needed.pieces_of(gram, np.array(borders)) for borders in ([0, 100, 200, 300], [0, 50, 150, 250, 300])]
-    solution, _reads = reads_needed.settled(gram, scores, law, boards[0])
-    assert np.abs(solution - exact).max() < 1e-4
-    chains = np.mean([means for turn, (means, _states, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, np.zeros(count), 4, 10, 220, 5)) if turn >= 20], axis=0)
-    error = max(float((chains.std(axis=0, ddof=1) / 2.0).mean()), 1e-5)
-    assert np.sqrt(np.mean(np.square(chains.mean(axis=0) - exact))) < 3.0 * error

@@ -16,7 +16,7 @@ Occasion j of person i is a positive reading y_ij in the trait's canonical unit,
   which every share e^u / (1 + e^u) of the two is as likely as another, and the targets are averaged over its posterior (``_averaged``), for
   every trait alike: with many repeated readings that is the fit at its maximum, with none the prior speaks.
 
-A noise variance is s_k = n_k + LEAST_NOISE t with n_k = r + e^(a_k), and r is the readings' rounding. Recorded values are rounded to a resolution delta (the smallest
+A noise variance is s_k = n_k + LEAST_NOISE t with n_k = r e^(a_k), a_k at least 0, and r is the readings' rounding. Recorded values are rounded to a resolution delta (the smallest
 gap between distinct recorded values), on the transformed scale to a width w = (y / m)^(lambda - 1) |c| delta, c the
 reading's derivative in its recorded value (1 for a reading that is one; an eGFR is computed from recorded creatinine).
 A rounded reading's likelihood is a probability, so together their densities are at most prod 1 / w. So r is the mean of w^2 over 2 pi:
@@ -259,6 +259,7 @@ class _Point(NamedTuple):
     gradient: F64Array
     level_variance: float
     log_shares: F64Array
+    log_sizes: F64Array
     variances: F64Array
     rounding: float
     posterior: LevelPosterior
@@ -293,8 +294,8 @@ class _Model:
         fixed = self.basis.T @ transformed / transformed.size
         residuals = transformed - self.basis @ fixed
         middle = float(np.median(residuals))
-        spread = max(float(np.median(np.square(residuals - middle))) / float(chi2.median(1)), float(np.mean(self._rounding(log_slopes))))
-        return np.concatenate([fixed + middle * np.mean(self.basis, axis=0), [exponent, 0.0, np.log(0.5 * spread)]])
+        spread = float(np.median(np.square(residuals - middle))) / float(chi2.median(1)) / float(np.mean(self._rounding(log_slopes)))
+        return np.concatenate([fixed + middle * np.mean(self.basis, axis=0), [exponent, 0.0, np.log(max(0.5 * spread, 1.0))]])
 
     def fixed_effects(self, parameters: F64Array) -> F64Array:
         """gamma for the design's own columns."""
@@ -303,49 +304,50 @@ class _Model:
     def at(self, parameters: F64Array) -> _Point:
         """The likelihood at ``parameters``. With n_k and t on the logarithm's scale, log t = u + sum_k p_k log n_k."""
         fixed, (exponent, log_ratio), noise = np.split(parameters, [self.exponent_place, self.ratio_place + 1])
-        logits, own = np.append(0.0, noise[1::2]), np.exp(noise[::2])
         transformed, log_slopes, bend = box_cox(self.occasions.values, exponent)
         roundings = self._rounding(log_slopes)
         rounding = float(roundings.mean())
-        log_shares = scipy.special.log_softmax(logits)
-        shares, log_sizes = np.exp(log_shares), np.log(rounding + own)
+        log_shares = scipy.special.log_softmax(np.append(0.0, noise[1::2]))
+        shares, log_sizes = np.exp(log_shares), np.log(rounding) + noise[::2]
         centre = float(shares @ log_sizes)
         level_variance = float(np.exp(log_ratio + centre))
-        variances = rounding + own + LEAST_NOISE * level_variance
+        variances = np.exp(log_sizes) + LEAST_NOISE * level_variance
         posterior = level_posterior(transformed - self.basis @ fixed, self.first, level_variance, log_shares, variances)
         readings = posterior.shares.sum(axis=1)
-        # The derivatives in every s_k, in log t and in every n_k.
+        # The derivatives in every s_k, in log t and in every log n_k.
         by_variance = 0.5 * (posterior.squares.sum(axis=1) / variances - readings) / variances
         by_level = 0.5 * (posterior.level_second_moment.sum() / level_variance - self.occasions.person_count) + LEAST_NOISE * level_variance * by_variance.sum()
-        by_size = by_variance + by_level * shares / np.exp(log_sizes)
+        by_size = by_variance * np.exp(log_sizes) + by_level * shares
         gradient = np.empty(parameters.size)
         gradient[: self.exponent_place] = self.basis.T @ posterior.pull
-        gradient[self.exponent_place] = by_size.sum() * 2.0 * np.mean(roundings * self.log_ratios) - posterior.pull @ bend
+        gradient[self.exponent_place] = by_size.sum() * 2.0 * np.mean(roundings * self.log_ratios) / rounding - posterior.pull @ bend
         gradient[self.ratio_place] = by_level - np.tanh(0.5 * log_ratio)
-        gradient[self.ratio_place + 1 :: 2] = by_size * own
+        gradient[self.ratio_place + 1 :: 2] = by_size
         gradient[self.ratio_place + 2 :: 2] = (readings - self.log_ratios.size * shares + by_level * shares * (log_sizes - centre))[1:]
         value = float(posterior.log_likelihood.sum()) + _log_share_prior(log_ratio)
-        return _Point(parameters, value, gradient, level_variance, log_shares, variances, rounding, posterior)
+        return _Point(parameters, value, gradient, level_variance, log_shares, log_sizes, variances, rounding, posterior)
 
     def climb(self, parameters: F64Array, held: tuple[int, ...] = ()) -> _Point:
         """The maximum above ``parameters``, those of ``held`` where they are. L-BFGS learns the curvature as it goes, so it begins again
         where it ended, until that gains nothing."""
+        reached = self.at(parameters)
         units = np.ones(parameters.size)
-        units[: self.exponent_place] = np.exp(0.5 * parameters[self.ratio_place + 1])
+        units[: self.exponent_place] = np.exp(0.5 * reached.log_sizes[0])
         reach = np.append(np.full(self.exponent_place, np.inf), np.full(parameters.size - self.exponent_place, _LARGEST))
         reach[self.exponent_place] /= np.abs(self.log_ratios).max()
+        least = -reach
+        least[self.ratio_place + 1 :: 2] = 0.0
         fixed = np.isin(np.arange(parameters.size), (*self.held, *held))
 
         def loss(scaled: F64Array) -> tuple[float, F64Array]:
             point = self.at(scaled * units)
             return -point.value, -point.gradient * units
 
-        reached = self.at(parameters)
         while True:
             before, begun = reached.value, reached.parameters / units
             ended = scipy.optimize.minimize(
                 loss, begun, jac=True, method="L-BFGS-B",
-                bounds=np.column_stack([np.where(fixed, begun, -reach / units), np.where(fixed, begun, reach / units)]),
+                bounds=np.column_stack([np.where(fixed, begun, least / units), np.where(fixed, begun, reach / units)]),
                 options={"ftol": FIT_TOLERANCE**2 / max(abs(before), 1.0), "gtol": 0.0},
             )
             reached = self.at(ended.x * units)
@@ -376,10 +378,9 @@ class _Model:
         gains = np.logaddexp(np.log1p(-shares)[:, None, None], np.log(shares)[:, None, None] + excess) @ counts
         which, size = np.unravel_index(int(np.argmax(gains)), gains.shape)
         share, variance = float(shares[which]), float(variances[size])
-        moved = np.append(point.parameters, [np.log(share) - np.log1p(-share) - point.log_shares[0], np.log(variance - point.rounding)])
+        moved = np.append(point.parameters, [np.log(share) - np.log1p(-share) - point.log_shares[0], np.log(variance / point.rounding)])
         # The level's variance stays.
-        present_sizes = np.log(point.variances - LEAST_NOISE * point.level_variance)
-        centre = (1.0 - share) * float(np.exp(point.log_shares) @ present_sizes) + share * float(np.log(variance))
+        centre = (1.0 - share) * float(np.exp(point.log_shares) @ point.log_sizes) + share * float(np.log(variance))
         moved[self.ratio_place] = np.log(point.level_variance) - centre
         return moved
 

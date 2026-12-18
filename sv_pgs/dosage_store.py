@@ -95,7 +95,7 @@ def statistic_column_directory(root: Path, half_index: int, chromosome: str, col
 
 
 CHROMOSOMES = {**{f"chr{number}": number for number in range(1, 23)}, "chrX": 23}
-"""The chromosomes that a store can have, and their numbers: people have 22 pairs of autosomes, and X comes after them, as PLINK counts."""
+"""The chromosomes' numbers: people have 22 pairs of autosomes, and X comes after them, as PLINK counts. The tables of genes and of known places have X; an import reads 1 to 22."""
 
 
 def chromosome_number(chromosome: str) -> int:

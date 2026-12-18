@@ -84,6 +84,10 @@ _COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliabilit
 _SWEPT_ARRAYS = ("its divergence", "its mean", "its variance", "its shift")
 """What a save of a search copies once a record (``piece_sweeps.PieceSweeps.standing``)."""
 
+# Chosen by hand: 400. With a million records each further trait took .29 to .39 GB more than all its arrays that are counted here; to be replaced by the arrays or the allocator's share that it is.
+_NOT_FOUND_YET = 400
+"""The bytes a record that a trait whose law is learned holds beside what is counted by name. Whether they grow with the records isn't known yet, so they are taken to."""
+
 
 
 class FitSize(NamedTuple):
@@ -229,7 +233,7 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     # While a piece is drawn each trait can have a table of its own people's correlations.
     drawn = drawing_bytes(records) if size.tables else 0
     # Each fit has a thread of its own, which works by pieces as the others do.
-    traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
+    traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + drawn + _NOT_FOUND_YET * records)
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(own) + explained_bytes(records, size.covariates, people))

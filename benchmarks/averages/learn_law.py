@@ -36,7 +36,7 @@ from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
 from sv_pgs.annotation_design import LawColumns, standardized_terms
 from sv_pgs.compiled import compiled
-from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors, level_of, nodes_of, slopes_of
+from sv_pgs.effect_law import FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors, level_of, nodes_of, slopes_of
 
 REGION = 1500
 SIDE_BY_SIDE = 4
@@ -248,10 +248,10 @@ def means_of(products: Products, laws: Sequence[Law | Mixture], rounds: int, see
 
 
 def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int, share: int = 1,
-          acting: float = ACTING, known: np.ndarray | None = None, first_numbers: np.ndarray | None = None) -> dict:
+          known: np.ndarray | None = None, first_numbers: np.ndarray | None = None) -> dict:
     """What ``Update`` has found with the slopes from the draws of the effects, and the way there. After the first round one stretch in ``share`` moves a round. ``first_numbers`` stand in for the start's."""
     began, stretches = time.perf_counter(), len(products.stretches)
-    update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed, acting, known)
+    update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed, known)
     update.numbers = update.numbers if first_numbers is None else first_numbers
     (effect, explained), way, promised = products.start(), [], []
     for turn in range(rounds):
@@ -438,7 +438,6 @@ def main() -> None:
     parser.add_argument("--laws", type=int, default=20, help="drawn from the numbers' posterior for the averaged means, for each of two chains; 0: no such means")
     parser.add_argument("--starts", nargs="*", default=["few", "many", "wide"], help="none: only the effects' means under the laws of --held")
     parser.add_argument("--held", nargs="+", default=["true"], help="laws of the cohort, laws/TRAIT.LABEL.npz, each held while the effects are sampled, before any is learned; a yes/no trait's may have any parts")
-    parser.add_argument("--acting", type=float, default=ACTING, help="the prior's middle for the share of records that act")
     parser.add_argument("--known", type=Path, help="priors from other traits, for each trait (``known_of``)")
     parser.add_argument("--first", type=Path, help="a folder of laws that this program wrote for the same traits and starts: go on from their numbers")
     parser.add_argument("--walk", nargs="+", help="learn nothing: the exact log evidence of all records together along each walk, there and back, less that of its first law. A walk is laws with commas: PLACE@WIDTH, a log-normal "
@@ -468,7 +467,7 @@ def main() -> None:
                 middle = np.where(offset == STILL, STILL - 20.0, truth[1])
                 truth = truth[0], middle, 0.05, middle - 16.0
                 expected = float((truth[0] * np.exp(truth[1])).sum())
-                centre = Update("few", products.level(), columns.shape[1], 1, 1, 0, given.acting).centre
+                centre = Update("few", products.level(), columns.shape[1], 1, 1, 0).centre
                 for number, path in enumerate(given.walk):
                     words, stops = path.split(","), []
                     for word in words:
@@ -513,7 +512,7 @@ def main() -> None:
             for begin, (rounds, share) in product(given.starts, given.rounds):
                 kept = given.out / (f"{name}.{begin}.npz" if len(given.rounds) == 1 else f"{name}.{begin}.{rounds}of{share}.npz")
                 with said(f"trait {name}, start {begin}"):
-                    found = learn(learned_on, columns, base, begin, rounds, given.sweeps, pool, 11, share, given.acting, known_of(given.known, name, design.names), np.load(given.first / kept.name)["numbers"] if given.first else None)
+                    found = learn(learned_on, columns, base, begin, rounds, given.sweeps, pool, 11, share, known_of(given.known, name, design.names), np.load(given.first / kept.name)["numbers"] if given.first else None)
                 one, passes = [each(found["numbers"], columns, base)], round(1 + (rounds - 1) / share, 1)
                 drawn = [each(numbers, columns, base) for numbers in found["draws"][np.linspace(0, len(found["draws"]) - 1, 2 * given.laws).astype(int)]]
                 (own, alone), middle = judged(one, one), time.perf_counter()
@@ -521,7 +520,7 @@ def main() -> None:
                 lasted = round(time.perf_counter() - middle, 1)
                 np.savez(given.out / "scores" / kept.name, genetic_mean=score, genetic_mean_of_one_law=alone, commit=commit(), seconds=found["seconds"] + lasted,
                          peak_gb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9, 1), cores=len(os.sched_getaffinity(0)), processor=processor())
-                write(kept, found, design, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", acting {given.acting:g}" if given.acting != ACTING else "") + (", priors from other traits" if given.known else ""), own[0])
+                write(kept, found, design, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (", priors from other traits" if given.known else ""), own[0])
                 print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5) if averaged else None, "seconds": found["seconds"], "seconds of the averaged means": lasted,
                                                           **told(found, design.names), "way": found["way"], "promised": found["promised"], "near": found["near"], "away": found["away"], "drops": found["drops"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
