@@ -262,16 +262,24 @@ def _cross(form, part, place, column, first, shared, shares, parts, half, sums):
         for task in range(tasks):
             total += np.int64(wholes[task, column[variant] // WIDE, column[variant] % WIDE])
         sums[variant] = np.float64(total)
-    # A short row and a long one together are the same work for every task.
-    for pair in numba.prange((count + 1) // 2):
-        for j in (np.int64(pair), count - 1 - np.int64(pair)):
-            for k in range(j + 1):
-                left, right, total = j, k, np.int64(0)
-                if column[j] > column[k]:
-                    left, right = k, j
-                for task in range(tasks):
-                    total += np.int64(parts[task, column[right] // WIDE, column[left], column[right] % WIDE])
-                half[j * (j + 1) // 2 + k] = total
+    record = np.full(slices * WIDE, -1)
+    for variant in range(count):
+        record[column[variant]] = variant
+    # The tasks' parts are far larger than a cache, so they are read as they lie: a row of a slice at a time.
+    for spot in numba.prange(WIDE * (slices * (slices + 1) // 2)):
+        s, row = 0, np.int64(spot)
+        while row >= (s + 1) * WIDE:
+            s, row = s + 1, row - (s + 1) * WIDE
+        left, added = record[row], np.zeros(WIDE, np.int64)
+        if left >= 0:
+            for task in range(tasks):
+                for k in range(WIDE):
+                    added[k] += np.int64(parts[task, s, row, k])
+            for k in range(max(row - s * WIDE, 0), WIDE):
+                right = record[s * WIDE + k]
+                if right >= 0:
+                    low, high = min(left, right), max(left, right)
+                    half[high * (high + 1) // 2 + low] = added[k]
 
 
 class Crosses(NamedTuple):
