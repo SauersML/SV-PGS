@@ -109,11 +109,8 @@ ancestries, for whom the right variant matters more than a good tag.
 
 ## Make it again
 
-    uv run python -m benchmarks.function_prior describe --help
-    uv run python -m benchmarks.function_prior limit --cohort COHORT --function FUNCTION --people 10000 --heritability 0.05 --out LIMIT.tsv
-
-`describe` writes FUNCTION from the cohort and the public tables. `limit` takes about 5 minutes on 16 cores and 7.2 GB. `--european` trains on Europeans alone.
-The rows here come from a173cbb7, whose sampler also holds an effect that is certain.
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names the commits that hold it. The limit takes about 5 minutes
+on 16 cores and 7.2 GB for each set of people. The rows here come from a sampler that also holds an effect that is certain.
 
 ## What this can't show
 
