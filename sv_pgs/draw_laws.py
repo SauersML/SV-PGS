@@ -76,6 +76,12 @@ def _uniforms(ids: np.ndarray, draws: np.ndarray, stream: int, key: tuple[int, i
     return node, normal
 
 
+def _by_weight(weights: F64Array, uniform: F64Array) -> I64Array:
+    """The inverse CDF of these ``weights`` at each ``uniform``. The last of them that adds to their sum takes what rounding leaves over."""
+    reached = np.cumsum(weights)
+    return np.minimum(np.searchsorted(reached, uniform, side="right"), np.searchsorted(reached, reached[-1])).astype(np.int64)
+
+
 def seed_key(*keys: int) -> tuple[int, int]:
     """A Philox key (two 32-bit words) from integers, by ``SeedSequence``."""
     words = np.random.SeedSequence([int(key) for key in keys]).generate_state(2, dtype=np.uint32)
@@ -165,16 +171,13 @@ class ProductMixtureDraws:
         if self.shares is None:
             return np.zeros(int(self.draw_count), dtype=np.int64)
         uniform = _uniforms(np.zeros(1, dtype=np.uint64), np.arange(int(self.draw_count), dtype=np.uint64), PRIOR_STREAM, self.key)[0][0]
-        return np.minimum(np.searchsorted(np.cumsum(self.shares), uniform, side="right"), len(self.shares) - 1).astype(np.int64)
+        return _by_weight(np.asarray(self.shares, dtype=np.float64), uniform)
 
     def components_of_draws(self, places: I64Array) -> I64Array:
         """c_bk ~ Categorical(w_b) for each of ``places`` and each draw k (places x draws), by inverse CDF of its counter's uniform."""
         draws = np.arange(int(self.draw_count), dtype=np.uint64)
         uniform = _uniforms(np.asarray(places, dtype=np.uint64), draws, COMPONENT_STREAM, self.key)[0]
-        cumulative = np.cumsum(np.asarray(self.weights, dtype=np.float64)[:, places], axis=0)
-        return np.stack([
-            np.minimum(np.searchsorted(cumulative[:, index], uniform[index], side="right"), cumulative.shape[0] - 1) for index in range(len(places))
-        ]).astype(np.int64)
+        return np.stack([_by_weight(weights, own) for weights, own in zip(np.asarray(self.weights, dtype=np.float64)[:, places].T, uniform, strict=True)])
 
     def _law(self, component: int, members: I64Array) -> tuple[F64Array, F64Array]:
         """The shift and omega of these members at ``component``."""

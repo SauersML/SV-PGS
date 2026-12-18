@@ -88,8 +88,9 @@ def _weigh(half, level, loss, share, root, weights, powers):
 
 
 @compiled(nogil=True)
-def _drawn_node(weights, count, uniform):
-    """A node by its weight: first which of the ``_LANES`` lanes, whose sums a processor makes at once, then which of its nodes."""
+def _drawn_node(weights, uniform):
+    """A node by its weight: first which of the ``_LANES`` lanes, whose sums a processor makes at once, then which of its nodes. One whose weight rounding hides in the sum has none and is never drawn: it can
+    be a place behind the law's own nodes, or the outermost point of a line. The last of the others takes what rounding leaves over."""
     a = b = c = d = e = f = g = h = np.float32(0.0)
     for at in range(0, weights.shape[0], _LANES):
         a += weights[at]
@@ -101,18 +102,24 @@ def _drawn_node(weights, count, uniform):
         g += weights[at + 6]
         h += weights[at + 7]
     lanes = (np.float64(a), np.float64(b), np.float64(c), np.float64(d), np.float64(e), np.float64(f), np.float64(g), np.float64(h))
-    left, lane = 0.0, 0
+    total = 0.0
     for own in lanes:
-        left += own
-    left *= uniform
-    while lane < _LANES - 1 and left >= lanes[lane]:
-        left -= lanes[lane]
-        lane += 1
-    node = lane
-    while node + _LANES < weights.shape[0] and left >= weights[node]:
-        left -= np.float64(weights[node])
-        node += _LANES
-    return min(node, count - 1)
+        total += own
+    target, reached, left, lane = uniform * total, 0.0, 0.0, 0
+    for one in range(_LANES):
+        if total + lanes[one] > total:
+            lane, left = one, target - reached
+            reached += lanes[one]
+            if reached > target:
+                break
+    node, whole, within = lane, np.float32(lanes[lane]), np.float32(0.0)
+    for at in range(lane, weights.shape[0], _LANES):
+        if whole + weights[at] > whole:
+            node = at
+            within += weights[at]
+            if within > left:
+                break
+    return node
 
 
 class Law(NamedTuple):
@@ -652,7 +659,7 @@ def _draw(chains, products, record, signs, tables, among, loads, lanes, left, li
                         sums[3, j] += h
                         if numbers:
                             _count_in(weights, np.float32(1.0 / total), np.float32(pull / total), seen[j])
-                    chosen = _drawn_node(weights, count, np.random.random())
+                    chosen = _drawn_node(weights, np.random.random())
                     variance = unit * np.float64(terms[j, 2, chosen])
                     mine[j], node[j] = h * variance + np.sqrt(variance) * np.random.standard_normal(), chosen
                     _step(j, np.float64(mine[j]) - held, root, table, load, moved, way)

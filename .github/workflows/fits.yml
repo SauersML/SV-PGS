@@ -69,7 +69,7 @@ jobs:
         if: ${{ !cancelled() }}
         run: |
           uv sync --locked
-          uv run pytest -q -x -rf --durations=0 tests/test_smallest_fits.py
+          uv run pytest -v -x -rf --durations=0 -o faulthandler_timeout=360 -o faulthandler_exit_on_timeout=true tests/test_smallest_fits.py
 
       - name: Fit a measured and a yes/no trait
         if: ${{ !cancelled() && steps.smallest.outcome == 'success' }}
