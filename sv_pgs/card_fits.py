@@ -114,7 +114,7 @@ class _Laws(NamedTuple):
 
 
 class _Read(NamedTuple):
-    """A read under a fit's ``laws`` at its ``noise`` [law]. The first layout's ``groups`` move, and the effects' means count if it ``keeps`` them."""
+    """A read under a fit's ``laws`` at its ``noise`` [law]. These ``groups`` move, and the effects' means count if it ``keeps`` them."""
 
     laws: _Laws
     noise: F64Array
@@ -158,7 +158,7 @@ class _Shared:
         bases = by_law(lambda one: np.where(one.trait.own, one.base - np.log(one.trait.left), NO_EFFECT))
 
         def seated(share: Share) -> _OnCard:
-            of_everybody, layouts = self.laid.on_card[share.number]
+            of_everybody, layout = self.laid.on_card[share.number]
             placed = {id(own): of_everybody if own is everybody else Covariates(cupy, share.placed(cupy, own.T)) for own in adjusted}
             covariates = [placed[id(own)] for own in adjusted for _start in range(count)]
 
@@ -175,11 +175,11 @@ class _Shared:
                 without = targets[cupy.asarray(self._law)]
                 weighed = cupy.repeat(cupy.asarray(np.stack([one.trait.squares for one in asked], axis=1), dtype=np.float32), count, axis=1)
             learning = CardSampler(
-                cupy, layouts, People(cupy, covariates, weights, without, self._law, share), None, cupy.zeros((records, self._law.size), dtype=np.float32),
+                cupy, layout, People(cupy, covariates, weights, without, self._law, share), None, cupy.zeros((records, self._law.size), dtype=np.float32),
                 names=np.column_stack([self._law % count, chain]), sets=sets, passes=first.passes, seed=first.seed, before=first.before, numbers=NUMBERS,
             )
-            of_laws = CardLaws(cupy, first.columns.others, frequencies, bases, own_records, layouts[0], self._law, sets, first.passes)
-            card = _OnCard(targets, weighed, of_laws, learning, cupy.zeros((1, layouts[0].kept.size, sets[-1] + 1), dtype=np.float32), about, told)
+            of_laws = CardLaws(cupy, first.columns.others, frequencies, bases, own_records, layout, self._law, sets, first.passes)
+            card = _OnCard(targets, weighed, of_laws, learning, cupy.zeros((1, layout.kept.size, sets[-1] + 1), dtype=np.float32), about, told)
             if about is not None:
                 self._written(card, slice(0, len(asked)), learning.effect[:, :0])
             return card
@@ -188,8 +188,8 @@ class _Shared:
 
     @cached_property
     def pieces(self) -> list[I64Array]:
-        """The members of each piece of the first layout, by its number."""
-        layout = self.laid.on_card[0][1][0]
+        """The members of each piece, by its number."""
+        layout = self.laid.on_card[0][1]
         within = {
             piece: members[start:stop]
             for pieces, members, group in zip(layout.pieces, layout.numbers, layout.genotypes.groups, strict=True)
@@ -200,7 +200,7 @@ class _Shared:
     @property
     def groups(self) -> list[list[int]]:
         """The numbers of the pieces in each group that is drawn at once."""
-        return [list(group) for group in self.laid.on_card[0][1][0].pieces]
+        return [list(group) for group in self.laid.on_card[0][1].pieces]
 
     def rounds(self, share: int) -> list[range]:
         return self._cards[0].learning.rounds(share)
@@ -226,9 +226,9 @@ class _Shared:
         state.weights[laws] = cupy.repeat(about.weights, count, axis=0)
         state.weigh(cupy, laws)
         people = state.only(cupy, range(laws.start, laws.stop, count))
-        found = squares(cupy, sampler.layouts[0], people)
+        found = squares(cupy, sampler.layout, people)
         card.squares[:, laws] = cupy.repeat(found, count, axis=1)
-        card.likelihoods.tell(cupy, sampler.layouts[0], people, found, about, effects, laws)
+        card.likelihoods.tell(cupy, sampler.layout, people, found, about, effects, laws)
         for own in filter(None, (card.learning, card.sampling)):
             own.weighed()
 
@@ -257,14 +257,14 @@ class _Shared:
         learns = bool(self._learning[places[0]].numbers)
 
         def read(card: _OnCard, share: Share) -> tuple[np.ndarray | None, dict[int, list[list[F64Array]]]]:
-            sampler, layout = card.learning, card.learning.layouts[0]
+            sampler, layout = card.learning, card.learning.layout
             sampler.prior = self._prior(card, self._learning)
 
-            def gather(_layout: Any, group: int, laws: Any) -> None:
+            def gather(group: int, laws: Any) -> None:
                 if learns:
-                    card.laws.gather(layout, group, laws)
+                    card.laws.gather(group, laws)
                 if keeps:
-                    sampler.add_up(layout, group, laws, card.means)
+                    sampler.add_up(group, laws, card.means)
 
             sampler.read(noise, groups, gather, moves)
             drawn = [piece for group in groups for piece in layout.pieces[group][layout.own[group]]]
@@ -383,7 +383,7 @@ class _Shared:
             if card.sampling is None:
                 state = learning.state.beside(cupy, count * place + start)
                 card.sampling = CardSampler(
-                    cupy, learning.layouts, state, None, cupy.zeros((learning.effect.shape[0], place.size), dtype=np.float32), names=names, sets=2 * place + 2 * number // each,
+                    cupy, learning.layout, state, None, cupy.zeros((learning.effect.shape[0], place.size), dtype=np.float32), names=names, sets=2 * place + 2 * number // each,
                     passes=asked[0][1], seed=self._asked[0].seed,
                 )
             for own in places:
@@ -406,15 +406,13 @@ class _Shared:
         noise = np.ones(len(self._asked) * CHAINS)
         for own, values in zip(places, noises, strict=True):
             noise[self._samples(own).columns] = values
-        turns = [int(self._cards[0].sampling.reads[own * CHAINS]) % 2 for own in places]
-        for turn in dict.fromkeys(turns):
-            moves = self._moving([own for own, at in zip(places, turns, strict=True) if at == turn], CHAINS)
+        moves = self._moving(places, CHAINS)
 
-            def read(card: _OnCard, _share: Share) -> None:
-                card.sampling.prior = self._prior(card, self._sampling)
-                card.sampling.read(noise, moves=moves)
+        def read(card: _OnCard, _share: Share) -> None:
+            card.sampling.prior = self._prior(card, self._sampling)
+            card.sampling.read(noise, moves=moves)
 
-            self._on_each(read)
+        self._on_each(read)
         return [None] * len(places)
 
     def measured(self, places: Sequence[int], _nothing: Sequence[None]) -> list[np.ndarray]:
@@ -494,7 +492,7 @@ class _Fit:
 
 
 class CardStarts(_Fit):
-    """``law_learning.Starts`` of a trait whose genotypes are on cards. Its stretches are the pieces of the cards' first layout, and only that one is read."""
+    """``law_learning.Starts`` of a trait whose genotypes are on cards. Its stretches are the cards' pieces."""
 
     def __init__(self, trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, before: int, seed: int) -> None:
         source = trait.gaussian.source

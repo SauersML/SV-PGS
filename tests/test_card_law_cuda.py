@@ -53,7 +53,7 @@ def test_laws_and_slopes_are_those_of_the_learner(annotations: int) -> None:
         each[len(SUMS) :, column, ~own[law]] = 0.0
         each[len(SUMS), column, ~own[law]] = PASSES * expected[law].acting[~own[law]]
     for number, group in enumerate(GROUPS):
-        laws.gather(layout, number, cupy.asarray(each[:, :, np.concatenate([members[piece] for piece in group])], dtype=np.float32).ravel())
+        laws.gather(number, cupy.asarray(each[:, :, np.concatenate([members[piece] for piece in group])], dtype=np.float32).ravel())
     halves = each[len(SUMS) :].reshape(NUMBERS, LAWS, 2, CHAINS // 2, records).mean(axis=3) / PASSES
     halves[0] -= np.stack([nodes.acting for nodes in expected])[:, None]
     moved = [2, 1, 0]
