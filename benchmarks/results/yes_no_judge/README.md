@@ -41,7 +41,11 @@ It is the exact posterior mean under the true law, by sampling with the likeliho
 
 One prior variance per dosage, that of Laplace's highest evidence between 1e-6 and .05. At 20 and 5 % of cases its scores have the right size (slopes 1.02 and 1.06).
 
-**Six traits end at the lowest variance allowed:** 07_weak (slope 130), 20_harsh (slope 31), 22_harsh (slope 285), 31_sparse (slope 63), 35_middle (slope 33), 37_harsh (slope 8). Their scores are far too small, so the mean slope is given with them and without. Whether Laplace's evidence is right with so few cases is being checked apart. If it isn't, ridge is repaired and all forty are made again; r2 needs only the direction of the score and has moved by at most .003 between two versions so far.
+**Six traits end at the lowest variance allowed:** 07_weak (slope 130), 20_harsh (slope 31), 22_harsh (slope 285), 31_sparse (slope 63), 35_middle (slope 33), 37_harsh (slope 8). Their scores are far too small, so the mean slope is given with them and without. r2 needs only the direction of the score and has moved by at most .003 between two versions of ridge.
+
+**At .1 % of cases a mean slope says little.** The ten single ones: .07 (23_harsh), .81 (15_middle), .90 (06_weak), 3.0 (38_sparse), 5.6 (30_sparse), 7.9 (37_harsh), 8.6 (14_middle), 63 (31_sparse), 130 (07_weak), 285 (22_harsh).
+
+**Is Laplace's evidence right with so few cases?** So far one of the six was checked. On judged35 (1,001 cases) ridge regression's evidence falls as soon as effects are allowed: its slope at no effects is negative (exact). At four variances from 1e-6 to 9.5e-6 the slope was also sampled from ridge's exact posterior. It is negative at all four, each within 1.6 standard errors of zero, and about one standard error from Laplace's. Ridge's r2 stays between .0253 and .0255 there. Above 9.5e-6 nothing was sampled, so that check doesn't rule out a higher peak further up; the search with Laplace's evidence found none. For the other five it is open. If one of them shows a fault, ridge is repaired and all forty are made again.
 
 ## What to know before using this
 
