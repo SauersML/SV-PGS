@@ -850,6 +850,16 @@ def test_chains_go_on_elsewhere_in_the_layout_whose_turn_it_is() -> None:
     assert np.all(here.effect[:, PIECE:] != before[:, PIECE:])
 
 
+def test_a_read_by_the_tables_of_another_layout_stops_before_it_lays_them_out() -> None:
+    problem = long_problem(24)
+    chains = chains_over(problem, {0: (model_of(problem), 2)}, sets=range(2), passes=1, seed=8, layouts=2)
+    read(chains, problem, np.ones(2))
+    first, second = chains._layouts
+    second.by_trait[:] = first.by_trait
+    with pytest.raises(RuntimeError, match="those of other pieces"):
+        read(chains, problem, np.ones(2))
+
+
 def test_a_layout_is_made_once_and_only_where_a_block_is_longer_than_a_piece() -> None:
     problem, source, options = long_problem(23), Source(), {"sets": range(2), "passes": 1, "seed": 7}
     one, two = (chains_over(problem, {0: (model_of(problem), 2)}, source, layouts=layouts, **options) for layouts in (1, 2))
