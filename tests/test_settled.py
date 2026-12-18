@@ -82,6 +82,12 @@ def test_what_a_start_moved_is_what_new_people_lose_though_both_starts_agree(sha
     assert abs(change.mean() - lost.mean()) < 0.1 * lost.mean() + 3.0 * np.sqrt(np.mean(change_error**2) / len(found))
 
 
+def test_a_start_that_is_stuck_is_seen_though_nothing_moves() -> None:
+    told = Known(1, 0.5).judged(0.8, 0.05, told=2.0 * NATS)
+    print(told)
+    assert told.change - ERRORS * told.change_error <= CHANGE and not told.settled and len(told.reasons) == 1 and "stuck" in told.reasons[0] and "few and wide" in told.reasons[0]
+
+
 def test_two_starts_that_go_towards_each_other_leave_their_average_where_it_is() -> None:
     """Each start has the other's law in the second half: both moved a lot, and the score that is handed out didn't."""
     trait = Known(3, 0.5)
