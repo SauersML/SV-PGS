@@ -87,7 +87,7 @@ def test_a_comparison_pairs_by_seed_and_names_what_it_leaves_out(tmp_path: Path)
 
 @pytest.mark.parametrize(("fits", "message"), [
     ([_fit(0, "with", 0.5), _fit(0, "with", 0.6)], "twice"),
-    ([_fit(0, "with", 0.5, converged="maybe")], "yes, no or empty"),
+    ([_fit(0, "with", 0.5, converged="maybe")], "yes, no, failed or empty"),
 ])
 def test_a_row_that_cannot_be_right_is_refused(tmp_path: Path, fits: list[dict[str, object]], message: str) -> None:
     _write(tmp_path, "fits.tsv", summarize.FITS, fits)

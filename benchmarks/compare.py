@@ -142,11 +142,10 @@ def fit(studies: Sequence[Study], held: Fits, trees: Mapping[str, str], level: L
             return
         order = missing if study[1] % 2 else missing[::-1]  # neither version is always the second one on a warm machine
         task = json.dumps([study, {commit: trees[commit] for commit in order}, level.limit])
-        with places.place() as place:
-            ended = subprocess.run([sys.executable, "-m", "benchmarks.compare", "one", task], cwd=REPOSITORY, capture_output=True, **place)
-        if ended.returncode:
-            raise SystemExit(f"{study}: {ended.stderr[-2000:]}")
-        side_by_side.add(out, json.loads(ended.stdout.splitlines()[-1]) | about)
+        line, *_ = places.told("compare", "one", task)
+        if "status" in line:
+            raise SystemExit("\n".join([f"{study}:", *line["last"]]))
+        side_by_side.add(out, line | about)
 
     places.each(run, studies)
     for commit, lines in stored([out] if out.exists() else []).items():
@@ -334,7 +333,7 @@ def main() -> None:
         return
     if sys.argv[1:2] == ["one"]:
         study, trees, limit = json.loads(sys.argv[2])
-        print(json.dumps(one(tuple(study), trees, limit)))
+        side_by_side.telling()(one(tuple(study), trees, limit))
         return
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("store", type=Path, help="where the fits of all runs are")

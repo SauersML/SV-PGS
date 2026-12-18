@@ -400,13 +400,10 @@ class Runner:
 
     def __call__(self, knobs: Knobs, seed: int, more: Mapping[str, object], keep: bool = True, others: Mapping[str, list] | None = None) -> None:
         task = json.dumps({"knobs": knobs, "seed": seed, "engines": dict(self.engines), "threads": self.threads, "limit": self.limit, "ladder": self.ladder, "others": others, "laws": dict(self.laws)})
-        with self.workers.place() as place:
-            ended = subprocess.run([sys.executable, "-m", "benchmarks.hunt", "one", task], capture_output=True, **place)
-        lines = ended.stdout.splitlines()
-        if ended.returncode or not lines:
-            print("no result:", dict(more), seed, *ended.stderr.splitlines()[-3:], flush=True)
+        row, *_ = self.workers.told("hunt", "one", task)
+        if "status" in row:
+            print("no result:", dict(more), seed, *row["last"][-3:], flush=True)
             return
-        row = json.loads(lines[-1])
         if keep:
             side_by_side.add(self.out, dict(more) | row | self.about)
         told = {name: [round(fit["r2"], 3) for fit in row[name]] for name in RIVALS} | {name: ["no end" if not scored(fit) else "failed" if fit["converged"] == "failed" else round(fit["r2"], 3) for fit in fits] for name, fits in row["engines"].items()}
@@ -544,7 +541,7 @@ def main() -> None:
     commands.choices["engine"].add_argument("--law", choices=drivers.LAWS, default="learned")
     arguments = parser.parse_args()
     if arguments.command == "one":
-        print(json.dumps(one(**arguments.task)))
+        side_by_side.telling()(one(**arguments.task))
     elif arguments.command == "engine":
         engine(arguments.study, arguments.limit, arguments.law)
     elif arguments.command == "fits":
