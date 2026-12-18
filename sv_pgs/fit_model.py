@@ -295,6 +295,7 @@ def _memory(request: FitRequest) -> Iterable[Needed]:
     return request_needs(
         store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
         reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, restart, store_key,
+        filed=stage2_wiring.filed_draws(DRAW_COUNT, request.work_dir, restart),
     ).values()
 
 

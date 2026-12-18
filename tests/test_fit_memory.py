@@ -1,19 +1,26 @@
 """The count of a fit's memory: against the arrays it counts, and what it says and does on a machine that is too small."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import os
 import re
+import threading
+import weakref
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
-from sv_pgs import fit_memory, stage2_wiring
+from sv_pgs import fit_memory, stage2_wiring, trait_fit
 from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.config import TraitType
 from sv_pgs.fit_memory import GB, SPARE, FitSize, Learning, held_genotypes_bytes, kept_bytes, learned_bytes, learned_within, peak_bytes, placed, require
 from sv_pgs.fit_model import cohort_request, fit, memory_report, needed_memory
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import table_bytes
+from tests.engine_support import patch_engine
 from tests.stores import trait_request, trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
@@ -123,6 +130,53 @@ def test_a_fit_says_beforehand_what_it_asks_for(tmp_path: Path, monkeypatch: pyt
     for in_memory, place in ((False, "a file, for memory has no room for them beside a trait; that takes about a tenth longer"), (True, "memory")):
         monkeypatch.setattr(stage2_wiring, "on_memory", lambda _folder, answer=in_memory: answer)
         assert [line.split(" GB in ")[1] for line in memory_report(tight).splitlines() if "genotypes" in line] == [place, place]
+
+
+def test_a_folder_in_memory_is_counted_with_all_that_a_fit_writes_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The folder lies on a disk here, where its files can be told from the fit's own memory. A nameless one counts for as long as its array is there."""
+    store, covariate, trait, genetic = trait_store(tmp_path / "store", 7, counts=(2_000, 1_000))
+    work, nameless, counted, held, ended = tmp_path / "work", dict[int, int](), [0], [0], threading.Event()
+    real, count = trait_fit._filed, fit_memory.folder_bytes
+
+    def filed(*asked: Any) -> np.ndarray:
+        array = real(*asked)
+        file = array.base  # what every view of it holds
+        nameless[id(file)] = array.nbytes
+        weakref.finalize(file, nameless.pop, id(file))
+        return array
+
+    def written() -> int:
+        total = sum(list(nameless.values()))
+        for place, _folders, files in os.walk(work):
+            for name in files:
+                with contextlib.suppress(FileNotFoundError):
+                    total += os.stat(Path(place) / name).st_size
+        return total
+
+    def watch() -> None:
+        while not ended.wait(0.002):
+            held.append(max(held.pop(), written()))
+
+    patch_engine(monkeypatch, "_filed", filed)
+    monkeypatch.setattr(stage2_wiring, "on_memory", lambda _folder: True)
+    monkeypatch.setattr(fit_memory, "folder_bytes", lambda *asked: counted.append(max(counted.pop(), count(*asked))) or count(*asked))
+    everybody = np.ones(store.n_samples, dtype=bool)
+    values = np.column_stack([trait, genetic + np.random.default_rng(1).permutation(trait - genetic)])
+    request = trait_request(
+        store, covariate, trait, everybody, work, targets=values, training=np.ones(values.shape, dtype=bool), covariate_columns=np.ones((2, 1), dtype=bool), model_names=("a", "b"),
+        trait_types=(TraitType.QUANTITATIVE,) * 2,
+    )
+    watching = threading.Thread(target=watch)
+    watching.start()
+    try:
+        assert fit(request) is not None
+    finally:
+        ended.set()
+        watching.join()
+    assert "GB with the result's folder on a disk, for here that lies in memory" in capsys.readouterr().err
+    print(f"in the folder at most {held[0]:,} bytes, counted {counted[0]:,}")
+    assert 0 < held[0] <= counted[0]
+    store.close()
 
 
 def test_a_fit_from_the_file_is_the_one_from_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
