@@ -25,7 +25,7 @@ import numba
 import numpy as np
 
 from sv_pgs.compiled import compiled
-from sv_pgs.dual_solve import BlockWork
+from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.phase_timer import timing
@@ -611,7 +611,7 @@ def one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> Block
         for sweeps, _noise in wanted:
             sweeps.step(start, tile)
 
-    return BlockWork(block=block, answers=lambda: [sweeps.end() for sweeps, _noise in wanted], in_order=True)
+    return BlockWork(block=block, answers=lambda: [sweeps.end() for sweeps, _noise in wanted], in_order=True, looks_at=looking([sweeps.looks_at for sweeps, _noise in wanted]))
 
 
 class _Weighed:

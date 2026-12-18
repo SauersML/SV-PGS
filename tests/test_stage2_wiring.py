@@ -663,13 +663,22 @@ def test_a_fit_says_before_it_begins_what_runs_on_the_cards_and_what_memory_it_t
     one = dataclasses.replace(cuda_budget(80 * 10**9, host_bytes=10**12), cpu_threads=16)
     four = dataclasses.replace(cuda_budget(80 * 10**9, 80 * 10**9, 40 * 10**9, 80 * 10**9, host_bytes=10**12), cpu_threads=16)
     told, shared, alone = (stage2_wiring.forecast(size, 3, 1, budget) for budget in (one, four, cpu_budget(10**12)))
-    assert told[0] == "100,000 people, 1,000,000 records, 3 yes/no traits; genotypes 25.0 GB"
+    assert told[0] == "100,000 people, 1,000,000 records, 3 yes/no traits; genotypes 25.0 GB in the run's folder"
     assert told[1].startswith("on the graphics card: ") and "On 16 processors: " in told[1] and shared[1].startswith("on 4 graphics cards, ") and alone[1].startswith("all of it runs on ")
     needed = float(re.search(r"and (\d+\.\d) GB of the graphics card's memory$", told[2])[1])
     assert "80.0 GB on the card" in told[3] and "at least 40.0 GB on each card" in shared[3] and "card" not in alone[2] + alone[3]
     stage2_wiring.require_memory(size, 1, one)
     with pytest.raises(TooLittleMemory, match=rf"need {needed} GB of the graphics card's memory, and 1\.0 GB are free"):
         stage2_wiring.require_memory(size, 1, dataclasses.replace(one, device_bytes=(10**9,)))
+
+
+def test_a_folder_without_room_for_the_genotypes_is_refused_before_a_fit_begins(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    size, folder = FitSize(people=1_000, covariates=2, genotypes=3 * 10**9, table=1 << 20, annotations=9, chromosomes=(1 << 18,), threads=2), tmp_path / "not" / "there yet"
+    monkeypatch.setattr(stage2_wiring, "free_bytes", lambda _folder: 3 * 10**9)
+    stage2_wiring.require_room(size, folder)
+    monkeypatch.setattr(stage2_wiring, "free_bytes", lambda _folder: 10**9)
+    with pytest.raises(TooLittleMemory, match=r"the genotypes take 3\.0 GB on the disk of .*there yet, and 1\.0 GB are free there"):
+        stage2_wiring.require_room(size, folder)
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:

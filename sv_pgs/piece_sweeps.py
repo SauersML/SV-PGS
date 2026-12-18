@@ -715,6 +715,15 @@ class PieceSweeps:
         masks = self._models.masks
         np.divide(self._carried.T, masks, out=self._models.residuals, where=masks > 0.0)
 
+    def looks_at(self, number: int) -> np.ndarray | None:
+        """The columns of block ``number`` that this read's pieces have, None where all of them move (``BlockWork``)."""
+        if len(self._moving) == len(self._pieces.bounds) - 1:
+            return None
+        first = sum(self._pieces.of_block[:number])
+        here = [piece for piece in range(first, first + self._pieces.of_block[number]) if piece in self._moving]
+        rows = [self._rows[slice(*self._pieces.bounds[piece : piece + 2])] for piece in here]
+        return np.concatenate([np.zeros(0, dtype=np.int64), *rows]) - self._source.block_bounds[number][0]
+
     def step(self, start: int, tile: Any) -> None:
         """The next block, whose first column is ``start``."""
         count = next(self._ahead, None)

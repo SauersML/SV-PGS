@@ -11,9 +11,10 @@ from sv_pgs.card_sampler import laid_out_bytes, sampler_bytes, traits_within
 from sv_pgs import fit_memory
 from sv_pgs.annotation_design import annotation_design, frequency_annotation, most_columns
 from sv_pgs.cli import main
-from sv_pgs.fit_memory import GB, FitSize, Learning, kept_bytes, learned_bytes, learned_within, peak_bytes, places_within, require, require_learned
+from sv_pgs.fit_memory import GB, FitSize, Learning, coming_bytes, kept_bytes, learned_bytes, learned_within, once_bytes, peak_bytes, places_within, require, require_learned
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
+from sv_pgs.product_statistics import BLOCK_RECORDS
 from sv_pgs.shared_rows import sums_bytes
 from tests.stores import trait_store
 
@@ -35,6 +36,16 @@ def test_more_of_anything_never_takes_less(on_card: bool) -> None:
     # Another set's annotations are made while the first one's models are fitted.
     assert peak_bytes(SIZE._replace(sets=5), 16, on_card=on_card) > least
     assert peak_bytes(SIZE._replace(sets=5), 16, 2, on_card=on_card) > peak_bytes(SIZE, 16, 2, on_card=on_card) > least and peak_bytes(SIZE, 64, 1, 64, on_card) > peak_bytes(SIZE, 64, on_card=on_card)
+
+
+def test_genotypes_take_memory_for_the_blocks_at_work_alone_unless_the_folder_is_memory_itself() -> None:
+    size = SIZE._replace(places=10**8)
+    twice, there = size._replace(genotypes=2 * size.genotypes), size._replace(on_memory=True)
+    assert once_bytes(twice) - once_bytes(size) == pytest.approx(3 * BLOCK_RECORDS / size.records * size.genotypes, rel=1e-3)
+    assert once_bytes(there) - once_bytes(size) == size.genotypes - coming_bytes(size) and coming_bytes(there) == 0
+    assert once_bytes(size) - once_bytes(SIZE) == size.places
+    few = size._replace(chromosomes=(BLOCK_RECORDS,))
+    assert coming_bytes(few) == few.genotypes
 
 
 def test_the_places_are_as_many_as_fit() -> None:
@@ -134,7 +145,7 @@ def test_the_command_says_what_the_fit_asks_for(tmp_path: Path, capsys: pytest.C
     )
     assert main(["memory", str(store.root), str(tmp_path / "cohort.npz")]) == 0
     said = capsys.readouterr().out.splitlines()
-    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 measured traits; genotypes 0\.0 GB", said[0])
+    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 measured traits; genotypes 0\.0 GB in the run's folder", said[0])
     assert re.fullmatch(r"all of it runs on \d+ processors?(, none of it on a graphics card)?", said[1])
     assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])
 

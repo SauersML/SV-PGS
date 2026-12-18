@@ -246,7 +246,7 @@ class _CodeTileSource:
             for start, stop in bounds
         ]
 
-    def iter_tiles(self):
+    def iter_tiles(self, looks_at=None):
         yield from enumerate(self._tiles)
 
 
