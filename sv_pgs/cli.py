@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import logging
 import os
 import subprocess
@@ -9,8 +10,7 @@ import sys
 import traceback
 from collections.abc import Callable, Sequence
 from errno import EDQUOT, ENOSPC
-from importlib.metadata import PackageNotFoundError
-from importlib.metadata import version as package_version
+from importlib.metadata import PackageNotFoundError, distribution
 from pathlib import Path
 
 from sv_pgs.compute_budget import detect_compute_budget
@@ -18,7 +18,7 @@ from sv_pgs.config import InputError
 from sv_pgs.function_annotations import TABLES, annotate_store
 from sv_pgs.genotype_files import SITES_FILE, import_genotypes
 from sv_pgs.gpu_guard import is_cuda_error
-from sv_pgs.progress import log, tell
+from sv_pgs.progress import kept_in, log, tell
 
 # The first exit status that is free: 0 is success, 1 an uncaught error, 2 a usage error (argparse).
 FAILED_FITS = 3
@@ -88,15 +88,17 @@ def _names(given: str) -> list[str]:
 
 
 def _resolve_version_info() -> tuple[str, str]:
-    """The installed package version and the source checkout's commit, each "unknown" where there is none: a source
-    tree never installed has no package metadata, and an installed wheel no git checkout (or no git on PATH) beside it."""
+    """The installed package's version and its commit, each "unknown" where nothing tells it. Of a package that pip took from git, pip keeps the commit; a checkout asks git."""
     try:
-        pkg_ver = package_version("sv-pgs")
+        package = distribution("sv-pgs")
+        pkg_ver, origin = package.version, json.loads(package.read_text("direct_url.json") or "{}")
     except PackageNotFoundError:
-        pkg_ver = "unknown"
+        pkg_ver, origin = "unknown", {}
+    if commit := origin.get("vcs_info", {}).get("commit_id"):
+        return pkg_ver, commit
     try:
         result = subprocess.run(
-            ["git", "rev-parse", "--short", "HEAD"],
+            ["git", "rev-parse", "HEAD"],
             cwd=Path(__file__).parent.parent,
             capture_output=True,
             text=True,
@@ -145,7 +147,9 @@ def _main_impl(argv: list[str] | None = None) -> int:
         sys.stderr.write("sv-pgs runs on Linux only: it takes the memory and the processors it may use from there\n")
         return 1
     try:
-        failed = _do(args, argv is None)
+        # The screen shows what is told. What is only logged has no file until a result has one of its own.
+        with kept_in(Path(os.devnull)):
+            failed = _do(args, argv is None)
     except (InputError, OSError, MemoryError) as error:
         full = isinstance(error, OSError) and error.errno in (ENOSPC, EDQUOT)
         sys.stderr.write(f"sv-pgs {args.command}: {error}\n" + "The disk is full. Make room and run the same command again; it goes on from there.\n" * full)
@@ -168,10 +172,10 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
 
 class _ToProgress(logging.Handler):
-    """Python's log records among the progress lines: a warning is for the person at the screen, the rest for the log."""
+    """Python's log records among the lines of the log."""
 
     def emit(self, record: logging.LogRecord) -> None:
-        (tell if record.levelno >= logging.WARNING else log)(self.format(record))
+        log(self.format(record))
 
 
 def run(command: Callable[[list[str] | None], int], argv: list[str] | None, packages: Sequence[str] = ("sv_pgs",)) -> int:

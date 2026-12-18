@@ -230,10 +230,16 @@ def _moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[Sco
 
 def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Path) -> tuple[FittedModel, list[str]]:
     """``model``, fitted on the store with these ``sites``, on the records of ``store``, whose own are ``other``; and what a person should know about it. The model as it is where both
-    stores have the same records, or one of them has no list of its sites; ``artifact.predict`` then says whether it can score that store."""
+    stores have the same records; ``artifact.predict`` then says whether they are the same alleles."""
     layout = sites_digest(store.root)
-    if layout == model.provenance.sites_digest or not (sites.exists() and other.exists()):
+    if layout == model.provenance.sites_digest:
         return model, []
+    for listed in (sites, other):
+        if not listed.exists():
+            raise InputError(
+                f"{listed.parent} has no {listed.name}, the list of its variants with their alleles, so nobody can tell which variants {store.root} shares with the store of the fit. "
+                "`sv-pgs import` writes it: import both stores' files with it, and fit again if the fit's store has none."
+            )
     found = find(sites, other)
     frequency = np.full(found.row.size, np.nan)
     for scoring in model.scoring:

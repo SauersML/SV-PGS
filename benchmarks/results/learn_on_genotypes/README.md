@@ -67,8 +67,9 @@ no longer if a number of its law does. The bars, from before the run: settled af
 - **With another step from law to law it failed.** At commit 810c95fe neither trait settled within 520 rounds, and r2 fell to .16 and .22 for `measured_0` (true law .71) and to .32 and
   .28 for `published_0` (.91). The verdict said "no" every time. That step is withdrawn; the table has the one from before it.
 - **The step has changed once more since,** in commit 591f4350. It isn't measured against these bars.
-- **The seconds aren't a fair measure of the learner.** What comes before the chains took 176 and 223 seconds in this run and 10 to 26 in the others here, and a round took twice as long as at 810c95fe on the same type of
-  processor. We don't know the cause yet.
+- **The seconds aren't a fair measure of the learner.** What comes before the chains took 176 and 223 seconds in this run and 10 to 26 in the others here. The cause was a file that a fit wrote its genotypes into, on a network disk. It
+  came with commit 1b7b3fea and is gone since 6d79247e.
+- **Whether the rounds were slower too isn't settled.** They took .47 seconds each, against .23 at 810c95fe on the same type of processor. But that run had 520 rounds and this one 130, so the slow first one weighs four times as much here.
 
 ### Does the slope fall as far as the law's information says?
 

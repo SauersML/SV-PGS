@@ -335,10 +335,10 @@ class LawColumns:
 
     @classmethod
     def of(
-        cls, variance: F64Array, log_reliability: F64Array, structural: BoolArray, lengths: np.ndarray, kinds: Mapping[str, BoolArray],
+        cls, variance: F64Array, people: int, log_reliability: F64Array, structural: BoolArray, lengths: np.ndarray, kinds: Mapping[str, BoolArray],
         annotations: Mapping[str, np.ndarray], legends: Mapping[str, Sequence[str]],
     ) -> LawColumns:
-        """``variance`` is Var(D), the stored dosage's in units of an allele or a copy, and Var(G) = Var(D) / r^2 the true genotype's
+        """``variance`` is Var(D), the stored dosage's among the ``people`` in units of an allele or a copy, and Var(G) = Var(D) / r^2 the true genotype's
         (``standardized_terms``)."""
         length, known = np.log(np.maximum(np.asarray(lengths, dtype=np.float64), 1.0)), structural & np.isfinite(lengths)
         middle = float(length[known].sum() / max(np.count_nonzero(known), 1))
@@ -353,7 +353,7 @@ class LawColumns:
         means, spreads = (np.array([getattr(column, what) for column in columns]) for what in ("mean", "spread"))
         others -= means
         others /= spreads
-        frequency, scale = _frequency_and_scale(variance, log_reliability)
+        frequency, scale = _frequency_and_scale(variance, people, log_reliability)
         return cls(
             names=(_ALWAYS[0], *(column.name for column in columns)), means=np.append(frequency.mean(), means), spreads=np.append(1.0, spreads),
             level=float(np.log(np.exp(scale).mean())), others=others, _log_reliability=log_reliability,
@@ -364,20 +364,22 @@ class LawColumns:
         """Names what all traits have in common."""
         return named_digest({"names": np.array(self.names), "others": self.others})
 
-    def at(self, rows: I64Array | slice, variance: F64Array) -> tuple[OwnColumns, F64Array]:
+    def at(self, rows: I64Array | slice, variance: F64Array, people: int) -> tuple[OwnColumns, F64Array]:
         """A trait's columns and every record's log scale where all their numbers are 0. ``rows``: the places of its records among all, for another one has 0 as its frequency and its scale;
-        ``variance``: Var(D) of each among its own people.
+        ``variance``: Var(D) of each among its own ``people``.
 
         The scale is that of the standardized dosage's effect and so has Var(D): with r^2 in it as well an imputed record would be shrunk twice. A column that is
         the same in all of a trait's records only adds to the numbers that every record has, and the trait tells no more than their sum."""
-        (frequency, scale), found = _frequency_and_scale(variance, self._log_reliability[rows]), np.zeros((2, len(self.others)))
+        (frequency, scale), found = _frequency_and_scale(variance, people, self._log_reliability[rows]), np.zeros((2, len(self.others)))
         found[0, rows], found[1, rows] = frequency - self.means[0], scale - self.level
         return OwnColumns(found[0], self.others), found[1]
 
 
-def _frequency_and_scale(variance: F64Array, log_reliability: F64Array) -> tuple[F64Array, F64Array]:
+def _frequency_and_scale(variance: F64Array, people: int, log_reliability: F64Array) -> tuple[F64Array, F64Array]:
+    """No record counts as rarer than with one allele among the ``people``, for they can't say how much rarer it is. A faint dosage in one of them would lie so far outside on the straight line in
+    the logarithms that a law a little steeper than the true one gives it any effect at all."""
     stored = np.log(variance)
-    frequency = stored - log_reliability
+    frequency = np.maximum(stored - log_reliability, np.log1p(-1.0 / people) - np.log(people))
     return frequency, stored + FREQUENCY_SLOPE[0] * frequency
 
 

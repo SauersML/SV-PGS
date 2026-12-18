@@ -107,7 +107,8 @@ without covariates needs no names.
 
 A model scores another store only when both have the same genome build, variants and alleles in the same order and
 dosage units. Anything else is refused. `sv_pgs.other_records.carried_over` makes the model for a store with other
-records, as `sv-pgs score` does, if both have their `sites.vcf.gz`.
+records, as `sv-pgs score` does, if both have their `sites.vcf.gz`. A store without recorded alleles can be fitted, and its
+model scores that store and no other.
 
 ## The scores
 
