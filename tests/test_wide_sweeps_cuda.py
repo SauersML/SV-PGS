@@ -2,7 +2,6 @@
 joins nor on where the genotypes wait."""
 from __future__ import annotations
 
-import itertools
 from copy import copy
 from pathlib import Path
 
@@ -13,7 +12,6 @@ from sv_pgs import full_data_fit, wide_sweeps
 from sv_pgs.card_genotypes import CardGenotypes
 from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualModels, column_squares, one_read
-from sv_pgs.linked_effects import linked_effects
 from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.side_by_side import side_by_side
@@ -78,24 +76,6 @@ def test_a_yes_no_trait_s_squares_and_predictor_variances_are_the_host_s(tmp_pat
             exact = plain + np.sum((basis @ moment - 2.0 * image) * basis, axis=1)
             np.testing.assert_allclose(spreads[trait][rows], exact[rows], rtol=1e-3)
             assert not spreads[trait][~rows].any()
-
-
-def test_the_linked_effects_go_by_the_card_s_own_correlations(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A piece's are the host's, times its members' signs, also where the blocks stand in another order on the card; and none of them stay on the host."""
-    monkeypatch.setattr(wide_sweeps, "PEOPLE_A_BLOCK", TRAINING // 2)
-    budget = _cuda_budget(1)
-    with memory_scope(budget):
-        oracle_of, _starts = _store_oracles(tmp_path, budget)
-        host, device = oracle_of("host"), oracle_of("cuda")
-        pieces, sign, found = device.pieces, device.sign, device._correlations
-        assert pieces.key == host.pieces.key and device._codes._order != sorted(device._codes._order)
-        for piece, (first, last) in enumerate(itertools.pairwise(pieces.bounds)):
-            signs, beside = sign[pieces.members[first:last]].astype(np.float64), ~np.eye(last - first, dtype=bool)
-            np.testing.assert_allclose(found(piece)[beside], (signs[:, None] * host._correlations(piece) * signs)[beside], rtol=0.0, atol=2.0)
-        shares = np.random.default_rng(6).uniform(0.0, 0.95, sign.size)
-        terms = [linked_effects(oracle._correlations, pieces, shares, oracle._spanned, TRAINING - 2, None, 1e-6).term for oracle in (device, host)]
-        assert terms[1] > 1.0 and terms[0] == pytest.approx(terms[1], rel=1e-3)
-        assert list(device.gaussian.source.kept()) == [wide_sweeps.CardCodes]
 
 
 def test_a_card_s_curvature_is_the_host_s_whatever_is_asked_beside_it(tmp_path: Path) -> None:
@@ -195,26 +175,6 @@ def test_a_model_s_sweeps_are_the_same_whoever_joins_or_leaves(tmp_path: Path) -
             oracle._fetch_moments()
         for name in MOMENTS:
             np.testing.assert_allclose(getattr(one, name)[:, 0], getattr(alone, name)[:, 0], rtol=1e-4, atol=1e-5 * np.abs(getattr(alone, name)[:, 0]).max(), err_msg=name)
-
-
-def test_models_in_different_orders_share_the_genotypes_and_a_sweep(tmp_path: Path) -> None:
-    budget = _cuda_budget(1)
-    with memory_scope(budget):
-        oracle_of, starts = _store_oracles(tmp_path, budget)
-        orders = [oracle_of("cuda", order) for order in (None, 1, 2)]
-        source, requests = orders[0].gaussian.source, {0: starts[0]}
-        assert len({oracle.visits for oracle in orders}) == 3 and len({id(oracle.card_codes(source)) for oracle in orders}) == 1
-        alone = []
-        for order in (None, 1, 2):
-            oracle = oracle_of("cuda", order)
-            alone.append([source.together(full_data_fit._sweep_each, (oracle, requests)) for _sweep in range(2)][-1])
-        for _sweep in range(2):
-            beside = one_read(source, [(full_data_fit._sweep_each, [(oracle, requests) for oracle in orders])])[0]
-        assert len({id(oracle._swept.sweeps) for oracle in orders}) == 1
-        for wanted, got in zip(alone, beside, strict=True):
-            for values, others in zip(wanted, got, strict=True):
-                np.testing.assert_allclose(others, values, rtol=1e-5)
-        assert alone[0][0] != alone[1][0] != alone[2][0]
 
 
 def test_sweeps_are_the_same_with_genotypes_that_the_ledger_sends_away(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

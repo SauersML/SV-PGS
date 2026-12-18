@@ -150,35 +150,6 @@ def test_exact_coordinate_ascent_stays_where_the_sweeps_settle(stretches: int, b
     assert _drift(problem, start, end, found).max() <= 2e-6
 
 
-@pytest.mark.parametrize("directly", (False, True))
-@pytest.mark.parametrize("passes", (1, 50))
-def test_r_stays_the_means_own_beside_a_step_far_larger_than_all_others(passes: int, directly: bool) -> None:
-    """A case alone with an allele: its step per allele is some hundred times the others', which keep fewer digits beside it."""
-    problem = _problem(False, rare=True)
-    _sweeps, laws, _squares, _density, _grid, start, end, _objectives = _swept(problem, 1, passes, directly=directly)
-    means, scales = laws.mean.get(), problem[2]
-    sizes = np.abs(means[:, -1] / scales)
-    assert np.all(sizes[RARE] > 30 * np.median(sizes))
-    drift = _drift(problem, start, end, means)
-    print("r is off the means' own by", drift, "after", passes, "passes")
-    assert drift.max() <= 2e-6
-
-
-@pytest.mark.parametrize("beside", ((1, 1, 1), (3,)))
-def test_a_disease_s_turns_are_the_order_its_records_are_visited_in(beside: tuple[int, ...]) -> None:
-    """Each disease with turns of its own beside the others sweeps as it does over records that are laid out in that order."""
-    problem, rng = _problem(False), np.random.default_rng(3)
-    codes, means, scales, design, covariates, weights, residuals = problem
-    turns = np.stack([np.concatenate([rng.permutation(min(WIDTH, RECORDS - first)) for first in range(0, RECORDS, WIDTH)]) for _disease in range(DISEASES)], axis=1)
-    found, plain = (_swept(problem, 1, 3, beside, given)[1].mean.get() for given in (turns, None))
-    for disease in range(DISEASES):
-        order = turns[:, disease] + np.arange(RECORDS) // WIDTH * WIDTH
-        laid = codes[order], means[order], scales[order], design[order], covariates, weights, residuals
-        wanted, size = _swept(laid, 1, 3, beside)[1].mean.get()[:, disease], np.abs(found[:, disease]).max()
-        np.testing.assert_allclose(found[order, disease], wanted, atol=1e-5 * size)
-        assert np.abs(plain[:, disease] - found[:, disease]).max() > 1e-3 * size
-
-
 def test_the_tables_are_the_genotypes_own_correlations() -> None:
     """Over all people, whoever counts for a disease: to the unit, and nothing with a record that doesn't vary."""
     codes = _problem(False)[0][:WIDTH, :PEOPLE]

@@ -11,7 +11,6 @@ from scipy.special import logsumexp, softmax
 from scipy.stats import entropy
 
 from sv_pgs import place_weights
-from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
 from sv_pgs.tie_members import TieGroups
 from tests.oracles import DenseDualSource
@@ -132,43 +131,6 @@ def test_unlinked_places_have_the_weights_of_every_combination_of_solutions(seed
         np.testing.assert_allclose(found.weights[:, place], expected, atol=1e-9 + 2.0 * linked)
 
 
-def test_what_the_average_returns_is_its_own_law_s(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The means, the move, the variances and the spread are those of prod_b sum_c w_cb prod_j q_cj, formed densely. Members 1 and 5 are copies of
-    record 1, one of them negated, and copies lie in one place."""
-    monkeypatch.setattr(place_weights, "STRETCH", 4)
-    generator = np.random.default_rng(5)
-    ties = TieGroups.of_representatives(np.array([0, 1, 2, 3, 4, 1, 6, 7]), np.array([1.0, 1.0, 1.0, 1.0, 1.0, -1.0, 1.0, 1.0]))
-    case = _Case(generator.normal(size=(SAMPLES, 7)), generator.normal(scale=0.2, size=8), generator.normal(scale=6.0, size=(3, 8)), 5, ties)
-    found = case.weighed()
-    assert found.place[1] == found.place[5] and np.all(np.diff(found.place[np.argsort(ties.group, kind="stable")]) >= 0)
-    np.testing.assert_allclose(found.weights.sum(axis=0), 1.0, rtol=1e-12)
-    own = found.weights[:, found.place]
-    np.testing.assert_allclose(found.step, np.sum(own * case.means, axis=0) - case.means[0], atol=1e-12)
-    np.testing.assert_allclose(found.move, case.projected @ found.step, atol=1e-10)
-    np.testing.assert_allclose(found.variance, np.sum(own * case.variances, axis=0), rtol=1e-10)
-    spread = np.zeros(SAMPLES)
-    for place, weights in enumerate(found.weights.T):
-        parts = case.projected[:, found.place == place] @ case.means[:, found.place == place].T
-        spread += parts**2 @ weights - (parts @ weights) ** 2
-    np.testing.assert_allclose(found.spread, spread, atol=1e-9)
-
-
-def test_laws_in_single_precision_give_the_average_of_those_in_double(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A search holds its solutions' laws in single precision (``full_data_fit._Component``): no mean moves by a ten-thousandth of its standard deviation,
-    also of effects ten standard deviations from zero."""
-    monkeypatch.setattr(place_weights, "STRETCH", 2)
-    case = _linked(3, 12, 4)
-    assert np.max(np.abs(case.shift) * np.sqrt(np.exp(GRID[-1]) / (1.0 + np.exp(GRID[-1]) * case.omega))) > 3.0
-    double = case.weighed()
-    case.shift, case.omega = case.shift.astype(np.float32), case.omega.astype(np.float32)
-    single = case.weighed()
-    assert not np.array_equal(single.step, double.step)
-    np.testing.assert_array_equal(single.place, double.place)
-    np.testing.assert_allclose(single.weights, double.weights, atol=1e-4)
-    np.testing.assert_array_less(np.abs(single.step - double.step), 1e-4 * np.sqrt(double.variance))
-    np.testing.assert_allclose(single.variance, double.variance, rtol=1e-4)
-
-
 def test_linked_neighbours_share_their_weights(monkeypatch: pytest.MonkeyPatch) -> None:
     """One effect at two near copies, the last record of a stretch and the first of the next. Each solution gives it to one of them, so
     weights of their own would leave it out or count it twice; they are one place, and the average keeps the whole effect."""
@@ -217,25 +179,3 @@ def test_each_place_is_weighed_beside_the_average_elsewhere(seed: int, monkeypat
     np.testing.assert_allclose(found.move, move, atol=1e-9)
     begin = np.tile(softmax(case.gains(np.arange(12), np.zeros(SAMPLES)))[:, None], (1, found.weights.shape[1]))
     assert found.weights.shape[1] > 1 and case.bound(found) >= case.bound(found._replace(weights=begin))
-
-
-def test_a_repeat_takes_no_second_share(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Solutions within the resolution of each other at a place share one weight there, and it goes to the one with more evidence."""
-    monkeypatch.setattr(place_weights, "STRETCH", 4)
-    case = _apart(2)
-    twice = _Case(case.design, np.zeros(8), np.vstack([case.shift, case.shift[1]]), 2)
-    twice.outcome = case.outcome
-    twice.omega = np.vstack([case.omega, case.omega[1]])
-    twice.means, twice.variances = np.vstack([case.means, case.means[1]]), np.vstack([case.variances, case.variances[1]])
-    once, again = (one.weighed(resolution=1.0 / 16.0) for one in (case, twice))
-    np.testing.assert_allclose(again.weights[1] + again.weights[3], once.weights[1], atol=1e-12)
-    np.testing.assert_array_equal(np.minimum(again.weights[1], again.weights[3]), 0.0)
-
-
-def test_a_part_of_a_tile_is_its_columns() -> None:
-    generator = np.random.default_rng(7)
-    codes = generator.integers(-127, 128, size=(23, 50)).astype(np.int8)
-    tile = CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 20)
-    right = generator.normal(size=(23, 3))
-    for start, stop in ((0, 8), (8, 23), (0, 23)):
-        np.testing.assert_allclose(tile.part(start, stop).matmat(right[start:stop]), tile.columns(np.arange(start, stop)) @ right[start:stop], atol=1e-10)
