@@ -4,7 +4,7 @@ A model is one trait on one training set (a fold's training rows, or all of a tr
 ``targets`` and ``training``. A request may hold several. Each learns its own prior; those with the same
 likelihood are fitted as one group, which reads the genotypes once for all of them (``stage2_wiring.model_groups``).
 
-``FitRequest`` is a fit's whole input and checks itself, ``fit`` takes nothing else, and ``write_model`` is ``sv-pgs fit``."""
+``FitRequest`` is a fit's whole input and checks itself, ``fit`` takes nothing else, and ``save_fit`` writes its model."""
 
 from __future__ import annotations
 

@@ -1,16 +1,17 @@
-"""From the files to new people's scores: which allele is counted, what a unit is worth and who trains, in one fit through the command line."""
+"""From the files to new people's scores: which allele is counted, what a unit is worth and who trains, in one fit."""
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
 
-from sv_pgs.artifact import load_model
-from sv_pgs.cli import main
+from sv_pgs.artifact import load_model, write_predictions
 from sv_pgs.code_arrays import code_sums
+from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import VariantClass
 from sv_pgs.copy_number import allele_count_decode, copy_number_codes_per_unit, modal_copy_numbers
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, VariantTable, write_dosage_store
+from sv_pgs.fit_model import write_model
 
 PEOPLE, TRAINED, SILENT = 300, 240, 60
 SNV, MIRRORED, ABSENT, IMPUTED, COPIES = range(5)
@@ -72,9 +73,9 @@ def test_a_new_person_s_prediction_is_the_trait_that_the_genotypes_say_in_its_ow
     )
     new = rng.permutation(np.flatnonzero(~trained))
     np.savez(tmp_path / "people.npz", sample_indices=new, covariates=age[new, None], covariate_names=np.array(["age"]))
-    store, model, scores = (str(tmp_path / name) for name in ("store", "model", "scores.npz"))
-    assert main(["fit", store, str(tmp_path / "cohort.npz"), model]) == 0
-    assert main(["score", model, store, str(tmp_path / "people.npz"), scores]) == 0
+    store, model, scores = (tmp_path / name for name in ("store", "model", "scores.npz"))
+    assert write_model(store, tmp_path / "cohort.npz", model, detect_compute_budget()) == {}
+    assert write_predictions(model, store, tmp_path / "people.npz", scores, detect_compute_budget()) == {}
 
     # What a record is centred on and divided by comes from the people in training alone; one that they all have alike has no effect.
     scoring = load_model(model).scoring[0]
