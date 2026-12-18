@@ -8,8 +8,9 @@ A variant is found by its place and both alleles, as a model's records are in an
 name the effect allele alone. Then the store tells the other one of an SNV, if it has only one there that has the effect allele, on either strand. What the Catalog itself infers is a list of all known
 alleles, or nothing where a study named the other strand.
 
-Whether an SNV with the alleles A and T or C and G is named by the other strand doesn't show. The others tell how many are, a share p of those that are there. The effect of such a variant is what the file
-says with the chance 1 - p, and its opposite with p. So it counts for what is to be expected of it, 1 - 2p of its weight.
+Whether an SNV with the alleles A and T or C and G is named by the other strand doesn't show. The others tell how likely that is: the chance p is their share that is, with one more
+counted as the file writes it, so that a single one doesn't turn all the rest. The effect of such a variant is what the file says with the chance 1 - p, and its opposite with p. So it counts for what is to
+be expected of it, 1 - 2p of its weight.
 
 What isn't there, has no place, or isn't an effect of each copy adds nothing, and ``PublishedScore.said`` tells how many these are."""
 from __future__ import annotations
@@ -30,7 +31,7 @@ from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.config import InputError
 from sv_pgs.finished import NOT_STATED
 from sv_pgs.genotype_files import chromosome_of
-from sv_pgs.other_records import COMPLEMENT, MIRRORED, Allele, chromosomes, shortest, ways
+from sv_pgs.other_records import COMPLEMENT, MIRRORED, SNV, Allele, chromosomes, shortest, ways
 from sv_pgs.tables import MISSING
 
 _BUILDS = {"grch38": "GRCh38", "hg38": "GRCh38", "grch37": "GRCh37", "hg19": "GRCh37"}
@@ -73,7 +74,9 @@ class PublishedScore:
     other_strand: float = 0.0
     """The share of its SNVs that names the other strand, of those that show it."""
     either_strand: int = 0
-    """How many of the ``rows`` don't show it while others do, so that they count for less."""
+    """How many that are in the store don't show it while others name the other strand, so that they count for less, or for nothing."""
+    either_counts: float = 1.0
+    """The part of their weight that these count for, below zero if they are turned round."""
 
     def said(self) -> list[str]:
         """What a person should know about it."""
@@ -85,10 +88,9 @@ class PublishedScore:
         if self.without_other:
             lines.append(f"{self.name}: {self.without_other:,} lines are left out, because they don't name the variant's other allele, and the store doesn't tell it")
         if self.either_strand:
-            counts = 1.0 - 2.0 * self.other_strand
             lines.append(
                 f"{self.name}: {100.0 * self.other_strand:.1f}% of its variants name the other strand. For the {self.either_strand:,} with A and T or C and G that doesn't show, so they count for "
-                f"{100.0 * abs(counts):.0f}% of their weight" + (", turned round" if counts < 0.0 else "")
+                f"{100.0 * abs(self.either_counts):.0f}% of their weight" + (", turned round" if self.either_counts < 0.0 else "")
             )
         if self.carried < _HALF:
             lines.append(f"{self.name}: most of the score isn't in the store, so it says less here than it could. Imputing the genotypes first, on a public panel, brings most small variants back")
@@ -223,7 +225,9 @@ def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
     certain = found.found().row >= 0
     # Where no SNV is turned round, one with A and T or C and G that is may be named by the other strand, and nothing says how likely that is.
     either = (found.row >= 0) & (found.kind == MIRRORED) & ~certain & ~(found.turned & found.in_order)
-    counts = np.where(certain, 1.0, np.where(either, 1.0 - 2.0 * found.other_strand, 0.0))
+    shown = np.count_nonzero((found.row >= 0) & (found.kind == SNV))
+    either_counts = 1.0 - 2.0 * found.other_strand * shown / (shown + 1)
+    counts = np.where(certain, 1.0, np.where(either, either_counts, 0.0))
     there = np.flatnonzero(counts)
     if not there.size or not found.one_build:
         raise InputError(f"{path} has {len(weights):,} variants, and {there.size:,} of them are in {sites.parent}. They are found by chromosome, position and both alleles: are its places really on {build}?")
@@ -235,5 +239,5 @@ def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
     return PublishedScore(
         name=facts.get("pgs_id") or path.name.split(".")[0], digest=digest, rows=found.row[there], effects=np.where(found.turned[there], -effects, effects), listed=len(weights),
         not_per_copy=not_per_copy, without_other=without_other, carried=float(np.square(effects).sum()) / whole if whole else 0.0,
-        without_place=without_place, other_strand=found.other_strand, either_strand=int(np.count_nonzero(either[there])),
+        without_place=without_place, other_strand=found.other_strand, either_strand=int(np.count_nonzero(either)), either_counts=either_counts,
     )
