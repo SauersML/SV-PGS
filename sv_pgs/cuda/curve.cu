@@ -20,6 +20,7 @@
 
 #define CHUNK 8192  // the people whose terms are added together, as in genotypes.cu
 #define LANES 32  // traits side by side, a thread of a warp each
+#define INFINITY __int_as_float(0x7F800000)  // there is no <math.h> here, as in nodes.h
 #define SIDES (1 + COVARIATES)
 #define PAIRS (SIDES * (SIDES + 1) / 2)
 #define POWERS 6

@@ -22,7 +22,7 @@ def _sides(covariates: int) -> tuple[int, int, int]:
     """What a person has beside the genotype, how many pairs of these there are, and the sums over the people for each pair (SIDES, PAIRS and ENTRIES in ``cuda/curve.cu``)."""
     sides = 1 + covariates
     pairs = sides * (sides + 1) // 2
-    return sides, pairs, 7 + sides + pairs
+    return sides, pairs, 7 + sides + pairs  # the slope and six powers of the chance come first
 
 
 class _Together(NamedTuple):
