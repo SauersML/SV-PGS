@@ -1,0 +1,173 @@
+"""A published score's file, and what it says of a store's records.
+
+The file is one of the PGS Catalog, as it is downloaded, or a table with the same columns: chr_name, chr_position, effect_allele, other_allele and effect_weight, above them lines such as #genome_build=GRCh38.
+The Catalog has each score twice, on the build of its study and with harmonized places, hm_chr and hm_pos, on the build that #HmPOS_build names. Those are taken that are on the store's build. Places are
+never moved from one build to another here.
+
+A variant is found by its place and both alleles, as a model's records are in another store (``other_records``): the effect of one that the store counts by its other allele changes its sign. One that the
+file names without its other allele, whose effect isn't a number for each copy, or that isn't there adds nothing, and ``PublishedScore.said`` tells how many these are."""
+from __future__ import annotations
+
+import csv
+import gzip
+import hashlib
+import itertools
+import math
+from collections.abc import Iterator
+from dataclasses import dataclass
+from pathlib import Path
+from typing import TextIO
+
+import numpy as np
+
+from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.config import InputError
+from sv_pgs.other_records import Allele, chromosomes, matched, shortest
+from sv_pgs.tables import MISSING
+
+_BUILDS = {"grch38": "GRCh38", "hg38": "GRCh38", "grch37": "GRCh37", "hg19": "GRCh37"}
+"""The builds of the Catalog's harmonized files, by the names that files give them."""
+_PLACES = (("hmpos_build", "hm_chr", "hm_pos"), ("genome_build", "chr_name", "chr_position"), ("original_genome_build", "chr_name", "chr_position"))
+"""Where a file says on which build two of its columns are, the last as the Catalog's first format has it."""
+_NOT_STATED = frozenset({"", "nr", "na"})
+"""What stands in place of a build where the Catalog has none."""
+_NEEDED = ("effect_allele", "effect_weight")
+_OTHER = ("other_allele", "reference_allele", "hm_inferotherallele")
+"""The columns with the other allele: today's, the first format's, and what the Catalog infers where the study didn't say."""
+_NOT_PER_COPY = ("is_interaction", "is_haplotype", "is_diplotype", "is_dominant", "is_recessive")
+"""Columns that say of a line that its weight isn't that of each copy of an allele."""
+_RESULTS = frozenset({"beta", "odds_ratio", "or", "standard_error", "se", "p_value", "p", "pval"})
+"""Columns that association results have, and a score doesn't."""
+_RATIOS = frozenset({"or", "hr", "or/hr", "odds ratio", "hazard ratio"})
+_YES = frozenset({"true", "1", "yes"})
+_HALF = 0.5
+"""By hand: a score of which less than this is found is told with a warning. Nothing else depends on it."""
+
+
+@dataclass(frozen=True)
+class PublishedScore:
+    """What the file of a score says of a store."""
+
+    name: str
+    digest: str
+    """That of the file's bytes."""
+    rows: I64Array
+    """The store's records that it has, in ascending order."""
+    effects: F64Array
+    """Theirs, for each copy of the allele that the store counts."""
+    listed: int
+    """How many lines the file has."""
+    not_per_copy: int
+    without_other: int
+    carried: float
+    """The part of all lines' squared weights that these records have."""
+
+    def said(self) -> list[str]:
+        """What a person should know about it."""
+        lines = [f"{self.name}: {self.rows.size:,} of its {self.listed:,} variants are in the store, with {math.floor(100.0 * self.carried)}% of the sum of its squared weights"]
+        if self.not_per_copy:
+            lines.append(f"{self.name}: {self.not_per_copy:,} lines are left out, because their weights aren't those of each copy of an allele")
+        if self.without_other:
+            lines.append(f"{self.name}: {self.without_other:,} lines are left out, because they don't name the variant's other allele")
+        if self.carried < _HALF:
+            lines.append(f"{self.name}: most of the score isn't in the store, so it says less here than it could. Imputing the genotypes first, on a public panel, brings most small variants back")
+        return lines
+
+
+def _opened(path: Path) -> TextIO:
+    with open(path, "rb") as handle:
+        packed = handle.read(2) == b"\x1f\x8b"  # how every gzipped file begins (RFC 1952)
+    return gzip.open(path, "rt", encoding="utf-8-sig", newline="") if packed else open(path, encoding="utf-8-sig", newline="")
+
+
+def _lines(path: Path) -> tuple[dict[str, str], dict[str, int], Iterator[tuple[int, list[str]]]]:
+    """What the lines with # say, the columns' places by their names, both in small letters, and the lines below with their numbers."""
+    facts = dict[str, str]()
+
+    def rows() -> Iterator[tuple[int, list[str]]]:
+        with _opened(path) as lines:
+            numbered = enumerate(lines, 1)
+            for number, line in numbered:
+                if not line.startswith("#"):
+                    break
+                key, is_one, value = line.lstrip("#").partition("=")
+                if is_one:
+                    facts[key.strip().lower().replace(" ", "_")] = value.strip()
+            else:
+                return
+            apart = "\t" if "\t" in line else ","
+            yield number, [name.strip().lower() for name in line.rstrip("\r\n").split(apart)]
+            for number, line in numbered:
+                if line.strip():
+                    yield number, next(csv.reader([line.rstrip("\r\n")], delimiter=apart))
+
+    found = rows()
+    _number, names = next(found, (0, []))
+    return facts, {name: place for place, name in enumerate(names)}, found
+
+
+def _where(path: Path, facts: dict[str, str], columns: dict[str, int], build: str) -> tuple[int, int]:
+    """The columns with each variant's chromosome and position on the store's ``build``."""
+    stated = {(chromosome, position): _BUILDS.get(facts[key].lower(), facts[key]) for key, chromosome, position in _PLACES
+              if facts.get(key, "").lower() not in _NOT_STATED and chromosome in columns and position in columns}
+    for (chromosome, position), own in stated.items():
+        if own == build:
+            return columns[chromosome], columns[position]
+    says = f"has places on {' and '.join(sorted(set(stated.values())))}" if stated else "doesn't say on which genome build its places are"
+    where = f"the PGS Catalog has the same score with places on {build}, in the file that ends with _hmPOS_{build}.txt.gz" if build in _BUILDS.values() else "give a file on that build"
+    raise InputError(f"{path} {says}, and the genotypes are on {build}: {where}")
+
+
+def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
+    """The score in the file at ``path`` for the store with these ``sites`` (``genotype_files.SITES_FILE``), whose positions are on this ``build``."""
+    try:
+        facts, columns, lines = _lines(path)
+        if lacking := [name for name in _NEEDED if name not in columns]:
+            if _RESULTS & set(columns):
+                raise InputError(f"{path} has association results, not a score. Give a score that was made from them, such as one from the PGS Catalog")
+            raise InputError(f"{path} has no column {lacking[0]}. A score's file has the columns chr_name, chr_position, effect_allele, other_allele and effect_weight, as those of the PGS Catalog have")
+        chromosome_at, position_at = _where(path, facts, columns, build)
+        others, flags = [columns[name] for name in _OTHER if name in columns], [columns[name] for name in _NOT_PER_COPY if name in columns]
+        placed: list[tuple[int, Allele, float]] = []
+        weights, not_per_copy, without_other = list[float](), 0, 0
+        for number, line in lines:
+            if len(line) != len(columns):
+                raise InputError(f"{path}, line {number}: {len(line)} values, but there are {len(columns)} columns")
+            try:
+                weight = float(line[columns["effect_weight"]])
+            except ValueError:
+                weight = math.nan
+            if not math.isfinite(weight):
+                raise InputError(f"{path}, line {number}: the effect_weight {line[columns['effect_weight']]!r} isn't a number")
+            weights.append(weight)
+            if any(line[at].strip().lower() in _YES for at in flags):
+                not_per_copy += 1
+                continue
+            effect = line[columns["effect_allele"]].strip().upper()
+            other = next((own for at in others if (own := line[at].strip().upper()).lower() not in MISSING), "")
+            if not other.isalpha():  # none, or several that it could be, such as A/T
+                without_other += 1
+                continue
+            chromosome, position = line[chromosome_at].strip().lower().removeprefix("chr"), line[position_at].strip()
+            if chromosome.isdecimal() and position.isdecimal() and effect.isalpha():
+                placed.append((int(chromosome), Allele(*shortest(int(position), other, effect), None), weight))
+    except (OSError, EOFError, UnicodeDecodeError, csv.Error) as error:
+        raise InputError(f"{path} can't be read as the file of a score: {error}") from error
+    if not weights:
+        raise InputError(f"{path} has no variants")
+    if facts.get("weight_type", "").lower() in _RATIOS and min(weights) > 0.0:
+        raise InputError(f"{path} says that its weights are ratios ({facts['weight_type']}). A score adds up their logarithms: give a file that has those")
+    placed.sort(key=lambda one: one[0])
+    found, same_build = matched(((str(chromosome), [allele for _chromosome, allele, _weight in own]) for chromosome, own in itertools.groupby(placed, lambda one: one[0])), chromosomes(sites))
+    there = np.flatnonzero(found.row >= 0)
+    if not there.size or not same_build:
+        raise InputError(f"{path} has {len(weights):,} variants, and {there.size:,} of them are in {sites.parent}. They are found by chromosome, position and both alleles: are its places really on {build}?")
+    there = there[np.argsort(found.row[there])]
+    effects = np.array([weight for _chromosome, _allele, weight in placed])[there]
+    whole = float(np.square(weights).sum())
+    with open(path, "rb") as handle:
+        digest = hashlib.file_digest(handle, "sha256").hexdigest()
+    return PublishedScore(
+        name=facts.get("pgs_id") or path.name.split(".")[0], digest=digest, rows=found.row[there], effects=np.where(found.turned[there], -effects, effects), listed=len(weights),
+        not_per_copy=not_per_copy, without_other=without_other, carried=float(np.square(effects).sum()) / whole if whole else 0.0,
+    )
