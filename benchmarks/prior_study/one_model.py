@@ -612,6 +612,7 @@ class Chain:
         middle, precision = self.prior()
         for t in range(traits):
             whole = self.seen[t] / self.times + np.diag(precision[t])
+            whole[np.diag_indices(len(whole))] *= 1.0 + 1e-9  # one steep record must not drown the rest in rounding
             self.taken += moved(self.numbers[t], columns, new[t], parts[t], middle[t], precision[t], whole, np.linalg.cholesky(whole))
 
     def draw_crowds(self) -> None:

@@ -56,10 +56,10 @@ These come from the fit's own log and its saved model. `benchmarks.profile_log.r
 | `seconds_whole` | The length of the fit's log. The parts below add up to it, to about a second. |
 | `seconds_data` | Reading the genotypes and making their LD, outside the parts below. |
 | `seconds_curvature`, `seconds_means`, `seconds_prior` | The rounds of the fit: solving for the prior's curvature, solving for the effects' means, and the rest, which is the prior's own work. The average over the prior's overall variance, after the search, counts as the prior's. |
-| `seconds_modes` | The search for other solutions. A log from before 62c9cb66 names only its solves, and they are counted; empty there if the fit was stopped. |
+| `seconds_modes` | The search for other solutions or, where the posterior is sampled (`posterior_chains` in the log), the sampling. A log from before 62c9cb66 names only its solves, and they are counted; empty there if the fit was stopped. |
 | `seconds_closing` | Building the scoring models after the search. Empty before 62c9cb66. |
-| `seconds_unnamed` | The rest, for which no line speaks. In a fit that was stopped, this includes all the time since its last finished round. |
-| `rounds`, `sweeps`, `products` | How often the objective was evaluated, the sweeps over the records in all solves for the means, and the products with the genotypes. `products` is empty before 62c9cb66. |
+| `seconds_unnamed` | The rest, for which none of the columns before speaks. Where the law is learned from samples, as a measured trait's is since 3148e3c1, the learning is in here (`law_learning` in the log). In a fit that was stopped, this includes all the time since its last finished round. |
+| `rounds`, `sweeps`, `products` | How often the objective was evaluated, the sweeps over the records in all solves for the means, and the products with the genotypes. `products` is empty before 62c9cb66. A fit that learns its law from samples has none of the three: `rounds` and `sweeps` are 0. |
 | `open_gain` | What the last check still saw to gain, in nats. Empty for a law learned from samples: it has no search, and `converged` says whether its starts agree. |
 | `best_other` | How far the best other solution that the search found lies above the fit's own, in nats. Above 0 the prior was learned at a solution that isn't the best one found. That doesn't have to mean a worse score. Empty if it found no other. |
 | `residual_off` | How far the carried residual is from one formed anew, relative to the trait. Empty before 62c9cb66. |

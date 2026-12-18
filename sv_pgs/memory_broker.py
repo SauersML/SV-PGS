@@ -61,7 +61,6 @@ class Lease:
     purpose: str
     evict: Callable[[], None] | None = None
     live: bool = True
-    outlives_eviction: bool = False
 
     @property
     def cache(self) -> bool:
@@ -83,13 +82,6 @@ class Lease:
         every cache by its ``evict``, which often leads back to ``owner``, so a finalizer that held the lease would keep them all for
         good. A live lease is held by its ledger."""
         weakref.finalize(owner, _release_held, weakref.ref(self))
-
-    def keep(self, evict: Callable[[], None]) -> None:
-        """A cache now holds the owner of this mandatory lease (``release_with``), and ``evict`` drops it there. The bytes are charged
-        once: evicted, they stay charged until the last reader lets the owner go."""
-        with self.broker._lock:
-            self.evict = evict
-            self.outlives_eviction = True
 
     def __enter__(self) -> "Lease":
         return self
@@ -241,11 +233,8 @@ class MemoryBroker:
     def _evict(self, lease: Lease) -> None:
         evict = lease.evict
         assert evict is not None
-        if lease.outlives_eviction:
-            lease.evict = None
-        else:
-            self.leases.remove(lease)
-            lease.live = False
+        self.leases.remove(lease)
+        lease.live = False
         evict()
 
     # the leases

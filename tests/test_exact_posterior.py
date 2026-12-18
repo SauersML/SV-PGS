@@ -14,11 +14,11 @@ from sv_pgs.full_data_fit import _FullDataMeanField
 from sv_pgs.scale_mixture import class_log_density, initial_hyperparameters, scale_mixture_prior
 from sv_pgs.shared_codes import TrainingCodes
 from sv_pgs.side_by_side import StreamedDualSource
-from sv_pgs.store_block_source import StoreGenotypeBlockSource, compute_product_statistics
+from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.trait_data import DualGaussian
 from tests.budgets import cpu_budget
 from tests.test_binary_likelihood import _dense_step, _weak_prior
-from tests.stores import all_codes, write_store
+from tests.stores import all_codes, statistics_of, write_store
 
 _NODES = np.linspace(np.log(1e-5), np.log(0.2), 9)
 _DRAWS = 100_000  # the fixed points stop within 1 / (2 K) nats
@@ -70,7 +70,7 @@ def _problem(root, linked: bool):
     phenotype = 0.15 * dosage[:, 1] + 0.5 * covariates[:, 1] + rng.standard_normal(320)
     write_store(root / "store", [{"chr22": 1000 * dosage.T}])
     store = DosageStore.open(root / "store")
-    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(4), np.arange(320)), covariates, phenotype[:, None], 1, cpu_budget(), 1 << 28)
+    statistics = statistics_of(store, TrainingCodes(store, np.arange(4), np.arange(320)), covariates, phenotype[:, None], 1, cpu_budget(), 1 << 28)
     np.testing.assert_array_equal(statistics.active_rows, np.arange(4))
     prior = scale_mixture_prior(
         class_index=np.zeros(4, dtype=np.int64), log_variance_offset=np.zeros(4), annotation_design=np.zeros((4, 0)), annotation_groups=(),

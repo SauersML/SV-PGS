@@ -29,6 +29,7 @@ from sv_pgs import finished
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, VariantTable
 from sv_pgs.finished import AWAY, away, tree_digest
+from sv_pgs.function_annotations import GENE_CHANGES
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import (  # noqa: F401 (fixtures)
     BUDGET,
@@ -245,7 +246,7 @@ def test_fit_keeps_listed_substitutions_and_every_structural_record(tmp_path: Pa
         ref_length=np.array(ref_length, dtype=np.int32), alt_length=np.array(alt_length, dtype=np.int32),
         variant_class=np.full(count, VARIANT_CLASSES.index(VariantClass.SNV), dtype=np.uint8), codes_per_unit=np.full(count, 254, dtype=np.uint8),
         value_origin=np.zeros(count, dtype=np.int64), group_first=np.arange(count, dtype=np.int64), sum_code=np.full(count, 254 * 40, dtype=np.uint64),
-        sum_code2=np.zeros(count, dtype=np.uint64), annotations={"sv_length": np.array(sv_length)}, annotation_legends={},
+        sum_code2=np.zeros(count, dtype=np.uint64), annotations={"sv_length": np.array(sv_length), "gene_change": np.zeros(count, dtype=np.uint8)}, annotation_legends={},
         id_bytes=np.frombuffer("".join(ids).encode(), dtype=np.uint8), id_offsets=np.concatenate([[0], np.cumsum([len(name) for name in ids])]).astype(np.int64),
     )
     sites = tmp_path / "sites.tsv"
@@ -392,3 +393,21 @@ def test_structural_variants_have_floors_of_their_own() -> None:
     reliability = np.log([0.9, 0.2, 0.2, 0.05, 0.2])
     assert np.isfinite(fit_filtered(table, 1000, reliability, (0.01, 0.3), (0.0001, 0.1))).tolist() == [False, False, True, False, True]
     assert np.isfinite(fit_filtered(table, 1000, reliability, NO_FLOOR, (0.01, 0.3))).tolist() == [True, True, False, False, False]
+
+
+def test_a_small_variant_that_breaks_a_gene_is_read_from_the_svs_frequency_on() -> None:
+    """Of two small variants with one frequency, .008, only the one that costs a gene a copy is under the SVs' floor, and it keeps the small variants'
+    floor of r^2. A copy number that costs one stays structural."""
+    rare = np.repeat([1, 0], [16, 984])
+    _codes, table = _two_counts_and_three_copy_numbers([rare, rare, rare + 2, rare + 2, rare + 2], np.array([127, 127, 84, 84, 84]))
+    lost = GENE_CHANGES.index("copy lost")
+    table = dataclasses.replace(table, annotations=table.annotations | {"gene_change": np.array([0, lost, 0, lost, 0], dtype=np.uint8)})
+
+    def kept(r2: float, small: tuple[float, float], structural: tuple[float, float]) -> list[bool]:
+        return np.isfinite(fit_filtered(table, 1000, np.full(5, np.log(r2)), small, structural)).tolist()
+
+    assert kept(0.9, (0.01, 0.3), (0.0001, 0.1)) == [False, True, True, True, True]
+    assert kept(0.2, (0.01, 0.3), (0.0001, 0.1)) == [False, False, True, True, True]
+    assert kept(0.9, (0.01, 0.3), (0.009, 0.1)) == [False] * 5
+    # The SVs' floor never takes out a small variant that its own would keep.
+    assert kept(0.9, NO_FLOOR, (0.009, 0.1)) == [True, True, False, False, False]

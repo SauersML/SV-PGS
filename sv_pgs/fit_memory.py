@@ -84,6 +84,9 @@ _COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliabilit
 _SWEPT_ARRAYS = ("its divergence", "its mean", "its variance", "its shift")
 """What a save of a search copies once a record (``piece_sweeps.PieceSweeps.standing``)."""
 
+_MODEL_ARRAYS = ("its row in the store", "its mean", "its scale", "its coefficient", "its posterior mean", "its variance", "how often it is above 0", "its prior variance")
+"""What a finished model has in its file once a record, beside its draws (``fast_scoring.ScoringModel``)."""
+
 # Chosen by hand: 400. With a million records each further trait took .29 to .39 GB more than all its arrays that are counted here; to be replaced by the arrays or the allocator's share that it is.
 _NOT_FOUND_YET = 400
 """The bytes a record that a trait whose law is learned holds beside what is counted by name. Whether they grow with the records isn't known yet, so they are taken to."""
@@ -94,7 +97,8 @@ class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``on_memory`` or in the run's folder (``placed``), and ``places`` those that say where each
     record's are (``shared_codes.Held``), ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
-    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does without a card.
+    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does without a card. ``filed``: how many draws a model has in the
+    run's folder where that lies in memory itself, and 0 where it is on a disk; and ``models`` how many the folder has in the end.
     A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
 
     people: int
@@ -109,6 +113,8 @@ class FitSize(NamedTuple):
     tables: bool = True
     places: int = 0
     on_memory: bool = False
+    filed: int = 0
+    models: int = 0
     columns: int = CURVATURE_COLUMNS
     strong: int = CURVATURE_STRONG
     products: int = CURVATURE_PRODUCTS
@@ -185,6 +191,15 @@ def once_bytes(size: FitSize, columns: int = 1) -> int:
     return unasked_bytes(size) + held_genotypes_bytes(size) + sums_bytes(size.people, columns) + (table_bytes(size.records) if size.tables else 0)
 
 
+def folder_bytes(size: FitSize, seats: int, saved: int) -> int:
+    """What the files of the run's folder take of the memory where they lie in it: the genotypes once more and Stage 0 of the group and of each set, for a fit that is taken up again; every model once it is
+    finished; and of each of ``seats`` fits its draws, twice where some records are none of its own, and two saves of so many bytes with the draws in them, for one is whole before the last one goes."""
+    if not size.filed:
+        return 0
+    draws, stage0 = np.dtype(np.float32).itemsize * size.filed * size.records, _FLOAT_BYTES * len(_STAGE0_ARRAYS) * size.records
+    return size.genotypes + size.places + (1 + size.sets) * stage0 + size.models * (draws + _FLOAT_BYTES * len(_MODEL_ARRAYS) * size.records) + 2 * seats * (draws + saved + draws)
+
+
 def _covariates(size: FitSize, on_card: bool) -> int:
     """Those that a model keeps regressions on: the processors keep none."""
     return size.covariates if on_card else 0
@@ -216,9 +231,10 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
     # Beside others on the processors each has a process, for as long as the group runs.
     processes = seats if seats > 1 and not on_card else 0
     searching = seats * search_bytes(size, on_card) + curvature_bytes(size, on_card)
-    saved = 0 if on_card else _FLOAT_BYTES * (len(_SWEPT_ARRAYS) * size.records + size.people)  # one fit's at a time (``fit_journal``)
+    saved = _FLOAT_BYTES * (len(_SWEPT_ARRAYS) * size.records + size.people)
+    copied = 0 if on_card else saved  # one fit's at a time (``fit_journal``)
     # A set's models come after each other, so no more sets are held than there are fits side by side.
-    return once_bytes(size) + saved + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
+    return once_bytes(size) + folder_bytes(size, seats, saved) + copied + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
 
 
 def learned_bytes(size: FitSize, learning: Learning) -> int:
@@ -240,7 +256,7 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     saved = max(learning_save_bytes(chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
     together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
     # A group's only set has its columns before the first law is learned.
-    return once_bytes(size, together) + saved + known + sets + (made + traits if size.sets > 1 else max(made, traits))
+    return once_bytes(size, together) + folder_bytes(size, learning.traits, saved) + saved + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
 
 def kept_bytes(size: FitSize, learning: Learning) -> int:

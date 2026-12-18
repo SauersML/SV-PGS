@@ -77,9 +77,9 @@ def test_allele_count_records_decode_as_today() -> None:
 def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_path) -> None:
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.shared_codes import TrainingCodes
-    from sv_pgs.store_block_source import compute_product_statistics
     from tests.budgets import cpu_budget
     from tests.phenotype_bounds import rounding_gamma
+    from tests.stores import statistics_of
     from tests.stage0_support import mosaic_codes
     from tests.stores import write_store
 
@@ -94,7 +94,7 @@ def test_a_copy_number_column_passes_stage_0_as_its_decoded_copy_numbers(tmp_pat
     np.testing.assert_array_equal(store.read_codes(row, row + 1)[0], codes[row])
     covariates = np.column_stack([np.ones(samples), rng.normal(size=samples)])
     targets = rng.normal(size=(samples, 1))
-    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(records), np.arange(samples)), covariates, targets, 1, cpu_budget(), 1 << 28)
+    statistics = statistics_of(store, TrainingCodes(store, np.arange(records), np.arange(samples)), covariates, targets, 1, cpu_budget(), 1 << 28)
     active = {int(record): index for index, record in enumerate(statistics.active_rows.tolist())}
     reduced = statistics.ties.group[active[row]]
 

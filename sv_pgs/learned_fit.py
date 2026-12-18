@@ -45,7 +45,7 @@ def fit_from_samples(
         stood["stood"] = begun.stood(np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64))
         saved, verdict, settled, notes = known, None, True, ()
     elif given is None:
-        learned = law_learning.learn(trait, columns, scale, seed=seed)
+        learned = law_learning.learn(trait, columns, scale, seed=seed, known=law.known)
         saved, verdict, chains = _saved(law, learned), learned.verdict, learned.chains
         chains.hold_at(saved.numbers)
         settled, notes = verdict.settled, (*verdict.reasons, *([SIZE_OPEN + verdict.remark] if verdict.remark else []))
@@ -69,9 +69,13 @@ def fit_from_samples(
 
 
 def _saved(law: LawColumns, learned: law_learning.Learned) -> SavedLaw:
+    # A column with a published prior always counts as one that matters, whatever the trait says of it.
+    published = ~np.isnan(law.known[0, len(TRAIT) : len(TRAIT) + len(law.names)])
+    if published.any():
+        log(f"the effects' law has a published prior for {', '.join(np.array(law.names)[published])}")
     for start, own in zip(law_learning.STARTS, learned.laws, strict=True):
         log(f"the effects' law from the start {start}: {', '.join(f'{name} {number:.3g}' for name, number in zip(TRAIT, own['numbers']))}; "
-            f"columns that matter: {', '.join(f'{name} ({chance:.0%})' for name, chance in zip(law.names, own['matters']) if chance > 0.5) or 'none'}")
+            f"columns that matter: {', '.join(f'{name} ({chance:.0%})' for name, chance in zip(law.names, np.where(published, 0.0, own['matters'])) if chance > 0.5) or 'none'}")
     told = learned.verdict
     log(f"the effects' law {'has settled' if told.settled else 'has not settled: ' + '; '.join(told.reasons)}; from the first to the second half of the counted reads the score changed by {told.change:.2g} "
         f"of r2 ({told.change_error:.1g} either way; correlation {told.alike:.3f}) and that of one start by {told.moved:.2g} at most; the starts are {told.apart:.2g} of r2 apart, a law lies {told.away:.2g} "

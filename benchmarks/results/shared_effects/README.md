@@ -76,13 +76,13 @@ And of three more frequent kinds, 20 / 6.2 / 1.9 % cases:
 3. *Of what is possible:* **passed in `share_90`** (63 to 65 %), **missed in `share_50`** (43 to 49 %, where half was asked for).
 4. *Honest scores:* passed in all families of ten (.92 to 1.06). **Missed in `all_50`:** 1.16 at .18 % cases and 1.24 at .1 %. These scores are too small, not too large.
 
-`pooled` was never run. [`data_first`](../reported_relations#the-data-first), which also adds up the data before anything is shrunk, took its place.
+`pooled` was never run.
 
 ### Repair
 
 Why were the scores too small where all hundred are related? Each relative's weight was shrunk to 0 by itself. A hundred relatives that all say the same are then all taken for weak, and their sum comes out too
 small. Now the weights are shrunk to a middle that is learned from all traits. A second mistake showed in a test with people: a relatives' part that was shrunk to almost nothing still took away from the
-trait's own score. Its overlap is now scaled down with it. The first was found on the thirty parts here, so they are no test of it; [`reported_relations`](../reported_relations) is one.
+trait's own score. Its overlap is now scaled down with it. The first was found on the thirty parts here, so they are no test of it.
 
 r2 at .58 / .32 / .18 / .1 % cases, and the slope at .1 %, as the mean of the parts' own slopes and over the whole score:
 
@@ -107,6 +107,52 @@ What else the runs say:
 - **Time:** the weights take 2 to 9 s. The products with the LD before them were measured in [`related_diseases`](../related_diseases): 234 s once for a hundred traits and 10 million records on 16
   processors, on top of the fits.
 - `told` gains .013 at 20 % cases even in `share_0`. It knows that the traits occur together, and so it knows a part of each one's chance errors from the others.
+
+### Chance likenesses
+
+In a small group a few pairs look alike by chance. The step above learned one number of relatives and one size of their weights, and such pairs were enough to raise both, so traits without any relative took from
+strangers. Since 18 December 2026 both are drawn along with the weights, and beforehand it is most likely (.9) that nobody in the group has a relative.
+
+Judged at `a50cfaa2`: 80 new groups of 20 traits with 2,000 people and 400 records, half with 4 % cases and half with 40 %; 40 groups share nothing, and in the others one pair shares half (.5) or nearly all (.9) of its effects. Change of r2 against
+each trait's own fit:
+
+| Version | Traits in groups that share nothing | Of these 800, more than .002 below | Worst one, of its own r2 | Rare trait with a relative, .5 | .9 | All 20 traits together |
+|---|---|---|---|---|---|---|
+| one learned number | -.0005 (.0001) | 62 (7.8 %) | -.040 of .304 | +.032 | +.240 | +.0569 (.0032) |
+| averaged, nobody .5 | -.0002 (.0001) | 25 (3.1 %) | -.016 of .304 | +.027 | +.240 | +.0610 (.0031) |
+| **averaged, nobody .9** | -.0001 (.0001) | 16 (2.0 %) | -.008 of .573 | +.025 | +.240 | +.0618 (.0031) |
+| averaged, one weight for both directions | -.0006 (.0002) | 106 (13.2 %) | -.035 of .304 | +.032 | +.236 | +.0476 (.0043) |
+
+- **The rule, set before these numbers:** traits in groups that share nothing lose at most .0003 on average, at most 3 % of them lose more than .002, and among the versions that keep both the largest sum wins. The last column is
+  that sum: groups that share nothing count twice, the two others once.
+- **It costs a weak relative something:** a rare trait that shares half with a frequent one gains .007 less.
+- **In a group that has a pair the other traits aren't as safe:** 32 of 360 are more than .002 below their own fit at .5, and 17 of 360 at .9. Before it was 57 and 28.
+- One weight for both directions looked best on paper, where the heritabilities are known. Here it is the worst: it finds 9 to 19 pairs in groups that have none.
+- The tables above are from the step before this.
+
+### A published way on the same people
+
+MTAG ([Turley and others 2018](https://doi.org/10.1038/s41588-017-0009-4)) adds up the traits' associations record by record, and each sum is then fitted like one trait. **It beats `relatives` for eight of the
+ten kinds and falls behind at .18 and .1 % cases.** `share_50`, the thirteen parts on which both have run; the last column is the mean difference between them part by part, with its standard error.
+
+| Cases | own fit | `relatives` | MTAG | MTAG, strict | MTAG, told | `told` (ceiling) | MTAG less `relatives` |
+|---|---|---|---|---|---|---|---|
+| 20 % | .318 | .329 | .339 | .335 | .348 | .405 | +.010 (.003) |
+| 11 % | .241 | .268 | .285 | .280 | .298 | .364 | +.017 (.002) |
+| 6.2 % | .162 | .217 | .239 | .233 | .267 | .329 | +.022 (.005) |
+| 3.4 % | .094 | .175 | .217 | .197 | .250 | .295 | +.042 (.004) |
+| 1.9 % | .050 | .151 | .193 | .126 | .243 | .272 | +.042 (.003) |
+| 1.1 % | .027 | .136 | .157 | .081 | .234 | .256 | +.021 (.004) |
+| .58 % | .012 | .134 | .164 | .055 | .243 | .261 | +.029 (.003) |
+| .32 % | .007 | .125 | .140 | .015 | .241 | .258 | +.016 (.003) |
+| .18 % | .004 | .122 | .062 | .004 | .239 | .254 | -.060 (.006) |
+| .1 % | .003 | .114 | .055 | .006 | .239 | .253 | -.060 (.003) |
+
+- **Written from the published formulas, not run with the authors' program.** It gets more than it would have in practice: the true heritability and the exact tagging of every record.
+- The genetic correlations come from LD score regression in the training people, those above two standard errors, or above four (*strict*). *Told* has the true ones, which nobody has.
+- **Its scores are too large,** the more so the rarer the trait: slopes .95 at 20 % cases, .72 at 1.1 % and .56 at .1 %. `relatives` has 1.00, 1.03 and 1.1 there. The sum counts the relatives' own effects as noise, but they lie in the LD like effects.
+- **What it says:** adding up the data before anything is shrunk is the better road, as soon as it is known who is related. Told that, it comes close to the ceiling at .1 % cases. The chains below take this road too; with
+  private effects they have .410 at 20 % and .251 at .1 % cases in this scenario, over all thirty parts.
 
 ## Chains side by side
 
@@ -235,6 +281,26 @@ others get .95 to .99 of the possible gain. Without private effects all ten have
 begin. That isn't tested yet; the test of the start above had weak traits only.
 
 **What the standard errors leave out.** The thirty parts of a scenario have one set of relations together, so all errors here are for these relations. Which families are found is chance too, and with ten families in one run that chance isn't in them.
+
+**Nothing shared: no trait loses, with either odds.** Thirty parts; 058afbc8.
+
+| Cases | own fit | even odds | gain | slope | inside | learned odds, gain | ceiling |
+|---|---|---|---|---|---|---|---|
+| 20 % | .3218 | .3341 | +.0123 (.0010) | 1.00 | .900 | +.0119 (.0010) | .3352 |
+| 11 % | .2389 | .2518 | +.0129 (.0009) | .99 | .898 | +.0124 (.0009) | .2521 |
+| 6.2 % | .1614 | .1701 | +.0087 (.0008) | .99 | .898 | +.0085 (.0008) | .1703 |
+| 3.4 % | .0996 | .1035 | +.0039 (.0007) | .98 | .899 | +.0037 (.0007) | .1035 |
+| 1.9 % | .0528 | .0553 | +.0025 (.0007) | .98 | .900 | +.0026 (.0007) | .0555 |
+| 1.1 % | .0253 | .0260 | +.0008 (.0003) | 1.02 | .899 | +.0008 (.0003) | .0261 |
+| .58 % | .0115 | .0115 | +.0001 (.0001) | .94 | .900 | +.0001 (.0001) | .0116 |
+| .32 % | .0074 | .0073 | .0000 (.0001) | .97 | .900 | .0000 (.0001) | .0073 |
+| .18 % | .0042 | .0043 | +.0001 (.0000) | .99 | .900 | +.0001 (.0000) | .0043 |
+| .1 % | .0026 | .0026 | .0000 (.0000) | 1.00 | .902 | +.0001 (.0001) | .0026 |
+
+- **The gain here isn't from shared effects, for there are none.** The ten traits of a family have three tenths of the rest of their liability in common, so their chance errors go together, and the chains are told how much. Knowing one trait's
+  error says something about the other's. A part of the frequent traits' gain in `share_25` and `share_50` must be of this kind too. What the chains do without being told is the next question; until then none of this says that a program
+  that doesn't know it loses nothing.
+- By point 4, *switched on* would be even odds: in `share_0` and `share_25` no kind is below its own fit. Against it stand the missed families, the missed line in point 2, and the question above.
 
 ### An open beginning
 

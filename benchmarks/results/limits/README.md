@@ -71,6 +71,8 @@ a million records, and .5127 and .5113 for 100,000 with the first two. A million
 - **Other programs make every part slower,** though they take no processors: while the fit learned and sampled, its threads waited 13 seconds in all for one. 2d45d552 takes 481 seconds at a load of 43 to 76,
   549 at 60 to 67 and 593 at 82 to 97. So a time counts only with the processor and the load beside it, and a gain only from two versions in turns on one machine.
 - **6cd1f14a samples with four reads in place of ten.** That is most of its gain over a4d992b6. Its r2 is .0006 lower, in one trait with the same random numbers, which doesn't tell whether four reads predict worse.
+- **The same threads in the draws and in the pass over the people saved nothing.** OpenMP ends a thread when a loop has fewer than the one before and makes it anew later. fdf71517 starts all 16 in both loops and leaves the pass's last one without a task;
+  a3ad08e2 is the same version without that. In turns on one EPYC 9534 at a load of 57 to 59 the learning and the sampling took 130 and 138 seconds with it, 129 and 121 without. The numbers of the fits are the same. It is gone again.
 - **The learning reads more since 8508695d:** 65 rounds on the whole genome in place of 16, each through an eighth of it. The sampling has 16 chains over two layouts of the pieces in place of 32 over one.
 - It is one simulated trait and one draw of it.
 
@@ -138,7 +140,7 @@ The products of a piece of 1,024 records and the steps of the piece before it ar
 | **The whole pass** | **381** | **190** | **154** | **140** | **95** |
 
 The tables of the parts were gone through for each of 48 stretches of people, though most of their entries are a record's commonest code and add nothing. Now the others are noted once a piece. On an EPYC 7763 at a load of 40, a pass took
-6.95 ms on 15 threads before and 4.63 after (medians of four runs at two places of the genome), and 67 and 40 ms on one thread. All 11 million numbers of these passes are the same to the last bit. A whole fit has not been timed with it yet.
+6.95 ms on 15 threads before and 4.63 after (medians of four runs at two places of the genome), and 67 and 40 ms on one thread. All 11 million numbers of these passes are the same to the last bit.
 
 Then what an entry of a list adds was looked up in a table, where it had been worked out with two branches and a loop, and a person went to the rows of four runs at once. On the same type of processor, now at a load of
 96, a pass took 5.94 ms on 15 threads before and 3.86 after (medians of four runs), and 42 and 33 ms on one thread, again with the same numbers to the last bit.
@@ -155,6 +157,18 @@ these haplotypes. The product back does the same, and no kernel is told a power 
 
 In the single pass all root mean squares fell too. The largest one fell or stayed but in one case, uncertain genotypes of records not held as codes: 3.7e-7 before, 4.5e-7 after. A product back in double with 8 columns took 8.0 and 7.6 ms before and 5.3
 and 5.1 after (certain genotypes, 60,000 people, 1,024 records, 3 threads of a Xeon 8370C, two runs each in turn), one with half of the codes uncertain 34.7 and 33.8 ms before and 13.6 and 14.6 after.
+
+Whole fits of a measured trait of 100,000 people with a million records, with the notes alone (a5c1a0d0) and with lists looked up and sums in registers too (52df082f), two pairs one after the other on 16 processors of an
+EPYC 9534 that others used as well, at loads of 33 to 44. All four converged; r2 is .3268 before and .3270 after:
+
+| Seconds | Times in a fit | With the notes | Lists and registers |
+|---|---|---|---|
+| Passes over the people in the learning, 8 chains | 9,990 | 24.3, 21.5 | 19.7, 18.5 |
+| Passes over the people in the sampling, 16 chains | 3,924 | 14.4, 10.5 | 9.7, 9.0 |
+| Products back in the learning | 2,940 | 4.3, 4.0 | 2.8, 2.8 |
+| **The whole fit** |  | **179, 160** | **157, 147** |
+
+Threads that wait for the last one of a pass now take up to about a fifth of the processors' time in the passes of the learning.
 
 ## Eight traits together, 100,000 records
 

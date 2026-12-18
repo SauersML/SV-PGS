@@ -312,10 +312,9 @@ def pairs(covariance: np.ndarray, cross: np.ndarray, overlap: np.ndarray, errors
     return Pairs(covariance, (cross - shared * chance[:, None]) / curvature[None, :], 1.0 / (1.0 / (curvature * slope**2) + np.mean(overlap / own)))
 
 
-def combined(seen: Pairs, targets: int, asked: np.ndarray | None = None, sweeps: int = 4000, middle: bool = True) -> tuple[np.ndarray, np.ndarray]:
+def combined(seen: Pairs, targets: int, sweeps: int = 4000) -> tuple[np.ndarray, np.ndarray]:
     """The weights [targets, traits] that turn finished effects into better ones, and how likely each trait is a relative. The first
-    ``targets`` of the traits are the diseases that a score is wanted for. ``asked`` [traits] says who may be a relative, by default everybody. Without ``middle`` the
-    relatives' weights are spread around 0, as they were at first; ``reported_relations`` compares the two.
+    ``targets`` of the traits are the diseases that a score is wanted for.
 
     The regression of d's true effects on all other b_e gives m, what the others say about d. b_d and m overlap, because the relatives' effects lie
     where d's own do and because of shared chance errors. The two are added with the weights that solve their normal
@@ -327,7 +326,7 @@ def combined(seen: Pairs, targets: int, asked: np.ndarray | None = None, sweeps:
     # The other traits stand for the variants: a few of them are relatives, with weights N(centre, square). All three numbers are learned from all targets;
     # the start counts as one relative with a weight of .5 for every target. Without the centre, many relatives that all say the same would each be
     # shrunk to 0, and their sum with them.
-    often, centre, square, others = 1.0 / count, 0.0, 0.25, (1.0 - np.eye(targets, count)) * (1.0 if asked is None else asked)
+    often, centre, square, others = 1.0 / count, 0.0, 0.25, 1.0 - np.eye(targets, count)
     for step in range(30):
         last = step == 29
         mean, squares, chances = _sample(unit.astype(np.float32), field.astype(np.float32), np.arange(targets + 1), seen.information[:targets],
@@ -335,7 +334,7 @@ def combined(seen: Pairs, targets: int, asked: np.ndarray | None = None, sweeps:
         found = chances[0].sum()
         often = (found + 1.0) / (others.sum() + count)
         total = np.sum(mean[0] / size)
-        centre = total / (found + 1.0) if middle else 0.0
+        centre = total / (found + 1.0)
         square = (np.sum(squares[0] / own) - 2.0 * centre * total + centre**2 * found + 0.25) / (found + 1.0)
     said, mine = mean[0], own[:targets]
     strength, both = np.einsum("de,ef,df->d", said, unit, said), size[:targets] * np.einsum("de,de->d", unit[:targets], said)

@@ -429,7 +429,7 @@ class CardSampler:
         genotypes, columns, turns, laws = layout.genotypes, self.sizes.size, self._before + self._passes, len(SUMS) + self._numbers
         noises, sizes = self._cupy.asarray(noise, dtype=np.float64), self._cupy.asarray(self.sizes)
         first_pass, counted = self._cupy.asarray(np.where(moving, self.reads * turns, -1), dtype=np.int32), np.bincount(to_host(self._sets), moving, self._chains.size) > 0.0
-        nowhere = np.uint64(0)
+        moved, nowhere = None if moves is None else self._cupy.asarray(moving[:, None], dtype=np.float32), np.uint64(0)
         more = [nowhere if values is None else values for values in (prior.acting, prior.acts, prior.rates, prior.stretches)]  # an address, or none
         points, told = (0, (nowhere, nowhere, nowhere, nowhere)), None
         if (likelihoods := prior.likelihoods) is not None:
@@ -446,6 +446,8 @@ class CardSampler:
             products, steps = (held[: columns * members.size].reshape(columns, members.size) for held in (self._products, self._steps))
             drawn = self._laws[: laws * columns * members.size].reshape(laws, columns, members.size)
             genotypes.open_group(group)
+            if moved is not None:
+                state.steps *= moved  # what the covariates still find in the others is rounding, and would change them
             genotypes.back(group, state, products, spans=spans)
             tables, links, own_tables = self._tables_of(number, moving)
             if state.share.count > 1:
@@ -471,5 +473,7 @@ class CardSampler:
             state.share.hand_round(steps, spans)
             self._launch("take")((columns,), (_THREADS,), (members, group.scales, self.effect, steps, count, np.int32(columns)))
             genotypes.there(group, steps, state)
+        if moved is not None:
+            state.steps *= moved
         genotypes.settle(state, 0)
         self.reads[moving] += 1

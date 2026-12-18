@@ -76,7 +76,7 @@ from sv_pgs.scale_mixture import (
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.store_block_source import (
-    GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
+    GenotypeSufficientStatistics, StoreGenotypeBlockSource, TrainingSet, compute_product_statistics, load_statistics, save_statistics,
 )
 from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, reading_bytes
 from sv_pgs.trait_data import DualGaussian
@@ -291,6 +291,11 @@ def _room(restart: Path) -> int:
     return free_bytes(restart) + max(written, default=0)
 
 
+def filed_draws(draw_count: int, *folders: Path) -> int:
+    """``FitSize.filed`` of a run whose files lie in these ``folders``."""
+    return draw_count if any(on_memory(folder) for folder in folders) else 0
+
+
 def _genotypes(units: Path, store_key: str, candidates: I64Array, columns: I64Array) -> Unit:
     """The unit of a group's genotypes (``TrainingCodes``) among its ``units``."""
     return Unit(units / "genotypes", facts({"store": store_key, "candidates": candidates, "columns": columns, "version": UNIT_VERSIONS["genotypes"]}))
@@ -382,6 +387,7 @@ class Needed(NamedTuple):
 def request_needs(
     store: DosageStore, store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, held: BoolArray, groups: Sequence[I64Array], asked: BoolArray,
     trait_types: Sequence[TraitType], log_reliability: F64Array, orders: int, budget: ComputeBudget, restart: Path, store_key: str | None = None, *, keep: bool = False,
+    filed: int = 0,
 ) -> dict[TraitType, Needed]:
     """What the ``asked`` models of each type take, the measured ones first; nothing for a type of which no record can be fitted. Where their genotypes lie is settled here for the packing too, anew each time
     that a fit begins or goes on: in memory, or in a file in ``restart`` (``placed``). The fits are taken up again from there, where only one that has begun may ``keep`` something."""
@@ -390,7 +396,7 @@ def request_needs(
         left = [group for group in groups if trait_types[int(group[0])] == kind and np.any(asked[group])]
         size = request_size(store, store_columns, covariate_columns, training, held, left, log_reliability, _device(budget, kind), restart, store_key, keep=keep) if left else None
         if size is not None:
-            learning = None
+            size, learning = size._replace(filed=filed, models=len(trait_types)), None
             if kind == TraitType.QUANTITATIVE:
                 # A trait that some of the group's people lack has tables of its own.
                 learning = _learning(store, own=int(any(not training[np.ix_(~held[:, group].any(axis=1), group)].all() for group in left)))
@@ -438,6 +444,9 @@ def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, lea
     and find, by the counts that ``require_memory`` asks."""
     cards, processors = 0 if learning is not None else len(budget.device_ids), f"{budget.cpu_threads} processor{'' if budget.cpu_threads == 1 else 's'}"
     needed, free = f"{least_bytes(size, orders, budget, learning) / GB:.1f} GB", f"{budget.host_bytes / GB:.1f} GB"
+    if size.filed:
+        on_a_disk = least_bytes(size._replace(filed=0), orders, budget, learning)
+        needed = f"{needed}; {on_a_disk / GB:.1f} GB with the result's folder on a disk, for here that lies in memory"
     where, more = f"all of it runs on {processors}{', none of it on a graphics card' if len(budget.device_ids) > cards else ''}", "What is free beyond that goes to more traits side by side, which is faster."
     if cards == 1:
         where = f"on the graphics card: the products with the genotypes and the effects' updates. On {processors}: the rest, such as learning how large effects tend to be"
@@ -480,24 +489,30 @@ def _share(budget: ComputeBudget, size: FitSize) -> int:
 
 
 def _stage0(
-    store: DosageStore, codes: TrainingCodes, covariates: F64Array, targets: F64Array, counted: BoolArray, place: Path, store_key: str, seed: int,
-    budget: ComputeBudget, workspace_bytes: int,
-) -> Unit:
-    """The Stage 0 unit at ``place`` of the group's people who are ``counted`` (``_fit_group``), made (``compute_product_statistics``) where there is none of these
-    inputs. Its facts are the store's content, the candidate records, the group's rows and who of them counts, their covariates and targets in their order, the
+    store: DosageStore, codes: TrainingCodes, sets: Mapping[Path, TrainingSet], store_key: str, budget: ComputeBudget, workspace_bytes: int,
+) -> list[Unit]:
+    """The Stage 0 unit of each of the group's ``sets`` of people (``_fit_group``) at its place, those made together (``compute_product_statistics``) for which there is none of these
+    inputs. A unit's facts are the store's content, the candidate records, the group's rows and who of them counts, their covariates and targets in their order, the
     random columns' ``seed`` and Stage 0's version. The products' last digits go by the machine that made them, which is no fact: a fit that goes on elsewhere
     keeps those it began with."""
-    unit = Unit(place, facts({
-        "store": store_key, "candidates": codes.candidates, "training": codes.columns, "counted": counted, "covariates": covariates[counted], "targets": targets[counted],
-        "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
-    }))
-    if unit.record() is not None:
-        log(f"stage2 wiring: Stage 0 reused from its restart unit {place.name}")
-        return unit
-    log(f"stage2 wiring: making Stage 0 of {int(np.count_nonzero(counted)):,} people in {place.name}: {unit.changed()}")
-    with unit.make() as folder:
-        save_statistics(folder, compute_product_statistics(store, codes, covariates, targets, seed, budget, workspace_bytes, counted))
-    return unit
+    units, missing = [], {}
+    for place, own in sets.items():
+        unit = Unit(place, facts({
+            "store": store_key, "candidates": codes.candidates, "training": codes.columns, "counted": own.counted, "covariates": own.covariates[own.counted],
+            "targets": own.targets[own.counted], "seed": str(own.seed), "version": UNIT_VERSIONS["stage0"],
+        }))
+        units.append(unit)
+        if unit.record() is not None:
+            log(f"stage2 wiring: Stage 0 reused from its restart unit {place.name}")
+            continue
+        log(f"stage2 wiring: making Stage 0 of {int(np.count_nonzero(own.counted)):,} people in {place.name}: {unit.changed()}")
+        missing[place] = unit
+    if missing:
+        made = compute_product_statistics(store, codes, [sets[place] for place in missing], budget, workspace_bytes)
+        for unit, statistics in zip(missing.values(), made, strict=True):
+            with unit.make() as folder:
+                save_statistics(folder, statistics)
+    return units
 
 
 @dataclass(frozen=True)
@@ -726,6 +741,7 @@ def _fit_group(
         kinds.setdefault(own_set, []).append(column)
     kind_of = {column: (kind, columns.index(column)) for kind, columns in enumerate(kinds.values()) for column in columns}
     size = _fit_size(store, candidates, training_columns.shape[0], max(widths), Counter({own_set: len(columns) for own_set, columns in kinds.items()}), codes.held, in_memory, budget)
+    size = size._replace(filed=filed_draws(draw_count, work_dir, units), models=len(models))
     broker = current_broker()
     if broker is not None and budget.device_kind == "cpu":
         broker.reserve(HOST, unasked_bytes(size), "the process, the store's table and the records' columns").release_with(codes)
@@ -736,17 +752,14 @@ def _fit_group(
     # Those of a set one after another, so that no more sets are held than fits run side by side.
     missing = sorted((column for column in lacking if now is None or now[genetic[column]]), key=lambda column: kind_of[column])
     # Which records the group has, with their means, scales and copies: a matter of its people alone.
-    group_stage0 = _stage0(
-        store, codes, np.ones((training.shape[0], 1)), np.zeros((training.shape[0], 0)), np.ones(training.shape[0], dtype=bool), units / "stage0", store_key,
-        _seed(seed, _STAGE0_KEY), budget, share,
-    )
-    own_stage0 = {
-        kind: _stage0(
-            store, codes, adjusted[genetic[columns[0]]].own, store_targets[:, columns], training[:, genetic[columns[0]]],
-            units / f"stage0-{int(models[genetic[columns[0]]])}", store_key, _seed(seed, _STAGE0_KEY), budget, share,
-        )
-        for kind, columns in enumerate(kinds.values()) if not set(columns).isdisjoint(missing)
-    }
+    everybody = TrainingSet(np.ones(training.shape[0], dtype=bool), np.ones((training.shape[0], 1)), np.zeros((training.shape[0], 0)), _seed(seed, _STAGE0_KEY))
+    own_sets = {kind: columns for kind, columns in enumerate(kinds.values()) if not set(columns).isdisjoint(missing)}
+    group_stage0, *made = _stage0(store, codes, {units / "stage0": everybody} | {
+        units / f"stage0-{int(models[genetic[columns[0]]])}": TrainingSet(
+            training[:, genetic[columns[0]]], adjusted[genetic[columns[0]]].own, store_targets[:, columns], _seed(seed, _STAGE0_KEY),
+        ) for columns in own_sets.values()
+    }, store_key, budget, share)
+    own_stage0 = dict(zip(own_sets, made, strict=True))
     statistics = load_statistics(group_stage0.place)
     if np.asarray(statistics.active_rows).shape[0] == 0:
         return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
@@ -1083,7 +1096,7 @@ def fit_models(
     # Before anything is made that takes long: whether the machine holds the fits that are left, those with the most people first.
     there = np.array([Unit(restart / "models" / str(model), identity).record() is not None for model in range(training.shape[1])])
     orders = kept_orders(MODE_ORDERS if mode_orders is None else mode_orders)
-    needed = request_needs(store, store_columns, covariate_columns, training, held, groups, now & ~there, trait_types, log_reliability, orders, budget, restart, store_key, keep=True)
+    needed = request_needs(store, store_columns, covariate_columns, training, held, groups, now & ~there, trait_types, log_reliability, orders, budget, restart, store_key, keep=True, filed=filed_draws(draw_count, Path(work_dir), restart))
     for own in needed.values():
         for line in forecast(*own):
             log(f"fit: {line}")

@@ -426,10 +426,11 @@ class _Rounds:
 
 def learned(
     starts: Starts, names: Sequence[str], levels: Sequence[float], columns: int, rounds: int, share: int, seed: int, explained: Explained | None = None, first: int = FIRST, later: int = LATER,
+    known: np.ndarray | None = None,
 ) -> list[dict]:
     """What ``effect_law.Update.found`` gives of each law, with the ``way`` there, the ``seconds``, the number of ``rounds`` and the ``parts`` that they were with (``_Rounds.parts``). Each law begins at a start of
     ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read in the last half of the rounds. ``first``: how many stretches it begins on (``Starts.parts``), and ``later`` how many rounds it gets with each further part. In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
-    updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
+    updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed, known) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, names, updates, explained, rounds, share, starts.parts(first), later)
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
@@ -486,10 +487,12 @@ class Learned(NamedTuple):
 def learn(
     trait: Trait, columns: effect_law.OwnColumns, base: F64Array, starts: Sequence[str] = STARTS, *, seed: int,
     rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, first: int | None = None, later: int = LATER,
+    known: np.ndarray | None = None,
 ) -> Learned:
     """The law of the ``trait`` from each of the ``starts``. ``columns`` and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); what they say of
     a record that isn't the trait's own changes nothing. ``rounds`` is how many it gets, ``first`` how many pieces of the genome it begins on, by itself all
-    for a measured trait and ``FIRST`` for a yes/no one, and ``later`` how many rounds it gets with each further part."""
+    for a measured trait and ``FIRST`` for a yes/no one, and ``later`` how many rounds it gets with each further part. ``known``: what is known of its numbers
+    before (``effect_law.Update``)."""
     side = _begun(trait, columns, base, len(starts), chains, passes, seed)
     if trait.labels is None:
         explained, usual = Explained(trait.target, len(starts), chains), len(side.stretches)
@@ -497,5 +500,5 @@ def learn(
         explained, usual = OnLogOdds(trait.labels, trait.gaussian.adjusted.own, trait.counted, len(starts), chains), FIRST
     # The moment's variance is the mean over the trait's own records, a law's level that of a record whose log scale is 0.
     level = trait.expected / float(np.exp(base[trait.own]).mean())
-    laws = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, usual if first is None else first, later)
+    laws = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, usual if first is None else first, later, known)
     return Learned(laws, side.noise, side, verdict(starts, explained, laws))

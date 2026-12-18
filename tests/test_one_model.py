@@ -109,6 +109,14 @@ def test_a_step_leaves_the_posterior_as_it_is(step: str, relations: bool) -> Non
     assert np.abs(apart).max() < 4.5
 
 
+def test_one_steep_record_does_not_stop_the_laws() -> None:
+    chain = Chain(_data(np.random.default_rng(6)), np.arange(TRAITS), False, 3, wide=WIDE)
+    steep = np.array([1.0, -0.7, 0.3, 0.9, -0.4])
+    chain.seen[:], chain.times = 1e20 * np.outer(steep, steep), 1.0  # one effect far too large for its law
+    chain.draw_laws()
+    assert np.isfinite(chain.numbers).all()
+
+
 def test_what_rounding_left_does_not_grow_with_the_effects() -> None:
     chain = Chain(_data(np.random.default_rng(6)), np.arange(TRAITS), False, 3, wide=WIDE)
     chain.effect[0] = 1e-18

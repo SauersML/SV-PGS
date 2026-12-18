@@ -85,8 +85,29 @@ the first part took of the learning (967ab1c5). The r2 are from a53f83ef with th
 
 ## How many reads after the law is learned?
 
-**Four, all of which count.** Until now a measured trait's chains had ten reads of the genotypes under the learned law, and the first two didn't count. The chains have
-settled under that law while they learned it, so nothing has to be left out.
+**As many as the chains need: four, then eight, sixteen and at most 32 more, of which only the last stretch counts.** After each stretch a fit looks at what its chains explain of the trait. It ends when that
+is off by no more than 2.5 % or a quarter of its own posterior deviation, whichever is more. Two things make it off: how far the pairs of chains lie apart, and how far all of them have come since the stretch
+began, for then they may still be on their way. It's the same rule for every size of study.
+
+Fixed numbers don't do. Four reads are enough for 100,000 people (below), but with 1,000 people and the true law the chains start far from the size that the data ask for. Made-up traits, 1,000 people, how far
+the score's slope lies from the exact one (true law) or from that after 60 + 64 reads (learned law), as a root mean square:
+
+| Traits | 0 + 4 | 2 + 8 | By the rule | Off by more than .05: 0 + 4, 2 + 8, rule | Reads by the rule, mean |
+|---|---|---|---|---|---|
+| 48, true law, heritability .2 | .050 | .021 | **.017** | 8, 1, 1 | 12.7 |
+| 32, learned law, the same traits | .008 | .009 | **.008** | 0, 0, 0 | 10.0 |
+| 16, learned law, one record in 20 acting | .014 | .015 | **.015** | 0, 0, 0 | 7.0 |
+
+The first row is a second count of the same 48 on the commit that brought the rule (47579ae8); the count before it, on the main of that morning, gave .014 and none off by more than .05, and the reads are from
+that one. The other rows are from it too. **Not measured yet:** how many reads the rule takes at 12,000 and at 100,000 people.
+
+r2 is the same to .0004 in all of them. At a heritability of .05 the data hardly say how large the score should be: the slope then differs by more than .05 in 2 and 9 of 16 traits by the rule, 3 and 8 with
+2 + 8 reads, and longer reading changes r2 by less than .002.
+
+### Four reads at 100,000 people
+
+A measured trait's chains used to have ten reads of the genotypes under the learned law, and the first two didn't count. With so many people they have settled under that law while they learned it,
+so nothing has to be left out.
 
 The bar was fixed before the numbers: r2 at most .001 lower than with 2 + 8 reads on average, .0015 at the end of the mean's 90% interval and .005 in any trait, and at
 most .01 fewer people with their true score in the 90% intervals. 100,000 people, 16 chains in pairs, measured traits. Left: eight traits that no earlier trial had

@@ -61,8 +61,11 @@ score counts for each of your traits, and their own effects beside it. Give the 
 - **One of your own** has the same form: a line `#genome_build=GRCh38`, then a table with the columns `chr_name`, `chr_position`, `effect_allele`, `other_allele` and `effect_weight`, the weight for each copy
   of the effect allele. For a yes/no trait these are logarithms of odds ratios.
 - **Association results are no score.** A table with `beta` and `p_value` counts what linked variants share many times over. Give a score that was made from it.
-- **Nobody of your people may have been in the study behind the score.** Then the score knows them already: the accuracy comes out too high, and the score counts for too much in new people as well. No
-  file says who was in a study, so the program can't see it.
+- **Nobody of your people may have been in the study behind the score.** Then the score knows them already: the accuracy comes out too high, and the score counts for too much in new people as well. With made-up
+  people an r2 of .27 looked like .29 when a tenth of those held out had been in the study, and like .56 when all of them had. No file says who was in a study, so the program can't see it.
+- **What to expect:** about the accuracy of the score itself, in your trait's own unit, as long as the study behind it is much larger than your cohort. With 1,000 made-up people and a study of
+  10,000, a measured trait had an r2 with the true genetic value of .08 without the score and .55 with it, and the score alone had .55 too. **The ranges were too narrow there:** those of 90 % held the
+  true value of 72 % of new people. For yes/no traits neither is measured yet ([the study](../benchmarks/results/published_gain)).
 - **The variants** are found by position and both alleles. The command says how many are there and how much of the score they carry. One that your genotypes lack is missing for new people too.
 - **Files that say less are fine too.** If a file names only the effect allele of a single letter, your genotypes tell the other one. If some of its variants name the other strand, they are turned, and those where
   that can't be seen, with A and T or C and G, count for less, by how often it happens in this file. The command says how many lines it left out and why.
@@ -161,8 +164,13 @@ against SNVs alone, while the ratio itself counts short indels among the small v
 With `left_of_prior` near 1 and `chance_it_matters` near 0.5, the trait said nothing about this number. **`left_of_prior` often makes a trait look more telling than it was:**
 the interval after the data is still too short, which is also why the table doesn't give that interval. A small width alone is no finding either: together with a small chance it says that the number stayed close to where it started. A yes/no trait has no such rows.
 
-**This is about the variants as they were typed.** Where SVs are typed less well than small variants, their true share is probably larger than shown. With today's learned prior the SVs' share
-comes out too low even where they are typed well ([the runs](../benchmarks/results/ranges_by_type/README.md)).
+**The table shows too little for SVs that are typed with errors.** An SV typed with an r2 of 0.9 gives on average about half of its variance to the small variants that are inherited with it, and
+the table counts that part for them: 62% of a deletion's variance, 58% of an insertion's, 36% of that of an SV in a tandem repeat. The common SVs make this average. The typical SV is rare and gives away 12%.
+The row `all_structural` has the SVs outside of repeats, which give away 59%: if they hold 5% of the genetic variance (assumed) and are typed with an r2 of 0.9 (assumed), it shows 1.9%.
+Of what is booked on small variants, about 2.5% belongs to SVs, if all SVs, those in repeats included, hold 5% (assumed): about 1.0% to deletions, 0.6% to insertions and 0.8% to SVs in tandem repeats.
+With 10% in place of 5% (assumed) all of this is about twice as much. How well your SVs are typed, the fit doesn't know. These numbers are
+[calculated from public genomes](../benchmarks/results/sv_neighbours/README.md) for very many people, not measured in a fit. With today's learned prior the SVs' share comes out too low even where they are
+typed well ([the runs](../benchmarks/results/ranges_by_type/README.md)).
 
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved
 ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the variants' own variances added up to 70% of the truth for single letters,

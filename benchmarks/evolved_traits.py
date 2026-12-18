@@ -44,7 +44,7 @@ from scipy.stats import norm
 
 from benchmarks import judge, profile_log, side_by_side
 from benchmarks.best_score import walk
-from benchmarks.evolve import GROUPS, LENGTH, SAMPLE, SEED, STRENGTHS, TRAITS
+from benchmarks.evolve import GROUPS, SAMPLE, SEED, STRENGTHS, TRAITS
 from benchmarks.machine import peak_gb, provenance
 from benchmarks.prior_study.ceiling import linked
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
@@ -635,14 +635,6 @@ PLANS: dict[str, dict[str, object]] = {
 }
 
 
-FAIR = ("weak_2 many", "weak_20 many", "middle_0 many", "middle_19 many", "strong_18 many", "strong_21 many",
-        "middle_13 few", "middle_16 few", "middle_20 few", "middle_21 some", "strong_12 some", "strong_13 few")
-LOST = ("weak_14 many", "middle_4 many", "middle_9 some", "middle_12 some", "middle_14 few", "middle_16 many", "middle_17 few", "middle_17 some", "middle_20 many",
-        "middle_21 many", "strong_1 some", "strong_3 few", "strong_6 some", "strong_6 many", "strong_7 few", "strong_12 many", "strong_18 few")
-"""The traits on which two versions are compared (``results/evolved_traits/README.md``). In ``LOST`` the learned prior had failed, and they were taken for that,
-so nearly any change looks good there. ``FAIR`` weren't taken for a failure: the first six have the mean loss of traits on which many variants act."""
-
-
 def finished(files: Sequence[Path], plan: str, region: str) -> set[tuple[str, str]]:
     """The pairs of trait and method that ``files`` have for this plan and region. A fit that failed counts, because it would fail again."""
     lines = (json.loads(text) for path in files for text in path.read_text().splitlines())
@@ -680,53 +672,6 @@ def fit(arguments: argparse.Namespace) -> None:
     workers.each(one, [name for name in names if wanted - finished(arguments.done, arguments.plan, name)])
     if crashed:
         raise SystemExit(f"these regions' programs crashed, and what they hadn't fitted has no line: {', '.join(sorted(crashed))}")
-
-
-def cohort(arguments: argparse.Namespace) -> None:
-    """Several regions side by side on one chromosome as a cohort of ``prior_study``, Europeans only, with one trait over all of them."""
-    from benchmarks.prior_study import traits as study
-
-    folders = [arguments.genomes / f"{arguments.strength}_{seed}" for seed in range(*arguments.seeds)]
-    others = sorted(folder for folder in arguments.genomes.glob(f"{arguments.strength}_*") if folder not in folders and (folder / "sites.npz").exists())
-    relation, name = Relation.of(others, arguments.trait, True), f"{arguments.trait}_evolved"
-    codes, tables, raw, value = [], [], [], 0.0
-    for place, (seed, folder) in enumerate(zip(range(*arguments.seeds), folders)):
-        people = region(folder, seed, {HOME: arguments.people}, 1.0)
-        mine, records, kind = people.group == GROUPS.index(HOME), people.records, people.records["kind"]
-        test = np.arange(people.group.size)[mine] >= people.training
-        codes.append(people.genotypes[:, mine] * np.uint8(CODES_PER_ALLELE))
-        tables.append({
-            "pos": records["position"] + 2 * LENGTH * place, "cm": records["centimorgans"] + 100.0 * place, "ref_len": records["ref_length"], "alt_len": records["alt_length"],
-            "len_change": records["alt_length"] - records["ref_length"], "cls": np.select([kind == 0, kind < SVS], [0, 1], 3), "svtype": np.array([".", ".", ".", ".", "DEL", "INS", "DUP"])[kind],
-            "in_exon": records["in_exon"] > 0, "in_gene": records["in_gene"] > 0, "log_tss_distance": records["log_tss_distance"] * np.log(10), "group": relation.at(records),
-        })
-        if name in people.genetic:  # back to the simulation's scale, so that regions keep their own shares
-            value = value + people.genetic[name][mine].sum(axis=1) / people.scale[name]
-            raw.append(people.effects[name] / people.scale[name])
-        else:
-            raw.append(np.zeros(kind.size))
-        print(folder.name, kind.size, "records", int(np.sum(kind >= SVS)), "structural", flush=True)
-    codes, records, scale = np.concatenate(codes), {key: np.concatenate([one[key] for one in tables]) for key in tables[0]}, np.sqrt(arguments.heritability / np.var(value))
-    group, effects, rng = records.pop("group"), scale * np.concatenate(raw), np.random.default_rng([SEED, *arguments.seeds, 4])
-    samples = {
-        "is_test": test, "sex": rng.integers(0, 2, test.size), "age": rng.uniform(20, 80, test.size), "batch": rng.integers(0, 2, test.size), "group": np.zeros(test.size, dtype=np.int64),
-        "group_names": np.array(["EUR"]), "realized_proportions": np.tile(np.eye(5)[3], (test.size, 1)),
-    }
-    causal, training = np.flatnonzero(effects), codes[:, ~test]
-    frequency = training.mean(axis=1, dtype=np.float64) / (2 * CODES_PER_ALLELE)
-    folder = arguments.out / "study" / f"evolved_{arguments.strength}_{arguments.trait}_h{arguments.heritability}_s{arguments.seeds[0]}"
-    folder.mkdir(parents=True)
-    np.save(arguments.out / "observed_truth.npy", codes)
-    np.save(arguments.out / "frequency.npy", frequency)
-    np.savez(arguments.out / "variants.npz", **records)
-    np.savez(arguments.out / "samples.npz", **samples)
-    np.savez(arguments.out / "pcs_truth.npz", pcs=0.03 * rng.standard_normal((test.size, 4)))
-    np.savez(arguments.out / "study_table.npz", **study.study_table(records, frequency))
-    np.savez(
-        folder / "truth.npz", genetic_value=scale * value, phenotype=scale * value + study.covariate_part(samples) + np.sqrt(1 - arguments.heritability) * rng.standard_normal(test.size), causal=causal,
-        per_allele=effects[causal], genotype_means=2 * frequency[causal], **as_truth(relation.weights, group, relation.variances(scale)),
-    )
-    print(folder.name, causal.size, "causal records,", int(np.sum(records["cls"][causal] == 3)), "structural")
 
 
 LABELS = {"African": "AFR", "European": "EUR", "East Asian": "EAS", "admixed": "admixed"}
@@ -900,31 +845,6 @@ def table(arguments: argparse.Namespace) -> None:
     (arguments.out / "bar.tsv").write_text(table_text(BAR_COLUMNS, bar_rows(chosen)))
 
 
-def compare(arguments: argparse.Namespace) -> None:
-    """The learned prior's r2 at two commits, trait by trait, beside the true prior's that ``results/evolved_traits/scores.tsv`` has. A fit that failed has 0."""
-    with open(Path(__file__).parent / "results" / "evolved_traits" / "scores.tsv") as handle:
-        true = {(f"{row['strength']}_{row['seed']}", row["trait"]): float(row["r2"]) for row in csv.DictReader(handle, delimiter="\t") if (row["plan"], row["method"], row["prior"], row["variants"]) == ("main", "svpgs", "true", "all") and row["r2"]}
-    lines = [json.loads(text) for path in arguments.fits for text in path.read_text().splitlines()]
-    found = {(arguments.commits[0] if line["commit"].startswith(arguments.commits[0]) else arguments.commits[1], line["region"], line["trait"]): line for line in lines if line["method"] == "svpgs" and line["commit"].startswith(tuple(arguments.commits))}
-    r2 = {key: line["scored"][HOME]["r2"] if "scored" in line else 0.0 for key, line in found.items()}
-    print("| trait | " + " | ".join(arguments.commits) + " | true prior | seconds | evaluations | converged |\n|---|---|---|---|---|---|---|")
-    for title, names in (("not taken for a failure", FAIR), ("taken because the prior had failed", LOST)):
-        pairs = []
-        for name in names:
-            region, trait = name.split()
-            keys = [(commit, region, f"{trait}_evolved") for commit in arguments.commits]
-            if not all(key in found for key in keys):
-                print(f"| {name} | " + " | ".join(f"{r2[key]:.3f}" if key in r2 else "-" for key in keys) + " | | | | |")
-                continue
-            pairs.append([*(r2[key] for key in keys), true[keys[0][1:]]])
-            told = [" / ".join(str(found[key].get(part, "")) if part != "seconds" else f"{found[key]['seconds']:.0f}" for key in keys) for part in ("seconds", "rounds", "converged")]
-            print(f"| {name} | " + " | ".join(f"{value:.3f}" for value in pairs[-1]) + " | " + " | ".join(told) + " |")
-        if len(pairs) > 1:
-            values = np.array(pairs)
-            change = values[:, 1] - values[:, 0]
-            print(f"| **{title}, {len(pairs)}** | " + " | ".join(f"**{mean:.3f}**" for mean in values.mean(axis=0)) + f" | change {change.mean():+.4f} (error {change.std(ddof=1) / np.sqrt(change.size):.4f}) | | |")
-
-
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(required=True)
@@ -951,19 +871,6 @@ def main() -> None:
     command.add_argument("fits", type=Path, nargs="+")
     command.add_argument("--out", type=Path, required=True, help="the table")
     command.set_defaults(run=intervals)
-    command = commands.add_parser("cohort", help="regions as a cohort of prior_study, with one trait")
-    command.add_argument("--genomes", type=Path, required=True)
-    command.add_argument("--strength", choices=STRENGTHS, required=True)
-    command.add_argument("--seeds", type=int, nargs=2, metavar=("FIRST", "END"), required=True)
-    command.add_argument("--trait", choices=TRAITS, required=True)
-    command.add_argument("--heritability", type=float, required=True, help="of all these regions together")
-    command.add_argument("--people", type=int, default=12_000, help="in training")
-    command.add_argument("--out", type=Path, required=True, help="a folder that isn't there yet")
-    command.set_defaults(run=cohort)
-    command = commands.add_parser("compare", help="the learned prior at two commits, beside the true one")
-    command.add_argument("commits", nargs=2, help="at least eight digits each")
-    command.add_argument("fits", type=Path, nargs="+")
-    command.set_defaults(run=compare)
     command = commands.add_parser("law_cohort", help="one region as a cohort of law_test, with its three traits")
     command.add_argument("--genomes", type=Path, required=True)
     command.add_argument("--region", required=True)

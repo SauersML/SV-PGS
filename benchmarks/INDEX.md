@@ -3,12 +3,12 @@
 Made by `python -m benchmarks.index` from the pages, the results' folders and git's history. Don't edit it. **Nothing here was run again for it:** a
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
-- **22 of 57 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
-- **2 have no answer, no fits and name no version.** 6 more have no answer and no fits here, but name versions, so numbers may stand
+- **23 of 57 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
+- **2 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
-- **19 of the 34 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
+- **19 of the 35 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
-- **39 of 83 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
+- **39 of 88 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
 
 ## Results
@@ -59,7 +59,6 @@ the fits that stored theirs, each on the cores it had.
 | [rehearsal](results/rehearsal) |  |  |  |  | traits made up on public 1000 Genomes haplotypes | the page says 200 to 6,000 seconds | names no script; names no commit |
 | [related_diseases](results/related_diseases) | `prior_study/related_diseases.py` | ce4e83f8 | 2026-12-17 | 0 to 59 | traits made up on public 1000 Genomes haplotypes | the page says 22 minutes |  |
 | [related_traits](results/related_traits) | `related_traits.py` | 5ef85e73, c9738320, 2b6e0da2 | 2026-12-17 |  | made up |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
-| [reported_relations](results/reported_relations) | `prior_study/reported_relations.py` | f95e3299 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
 | [shared_class](results/shared_class) | `prior_study/shared_class.py` | 4d134c08 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes | the page says 1.9 hours | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
 | [shared_effects](results/shared_effects) | `prior_study/chains_together.py`, `prior_study/shared_effects.py` | ce4e83f8 | 2026-12-17 | 0 to 29 | traits made up on public 1000 Genomes haplotypes | the page says 4 to 10 minutes |  |
 | [simulated_ld](results/simulated_ld) | `ld_reach.py` |  |  |  | traits made up on public 1000 Genomes haplotypes | the page says 2 minutes | names no commit |
@@ -68,7 +67,8 @@ the fits that stored theirs, each on the cores it had.
 | [sv_gain](results/sv_gain) | `prior_study/sv_gain.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py`, `prior_study/tagging.py` | 13864218 | 2026-12-16 | 0 to 17 | traits made up on public 1000 Genomes haplotypes | 113 h in 1008 fits |  |
 | [sv_gain_all_records](results/sv_gain_all_records) |  | cd0941b2, a941fb4e, c38a9884 and 1 more | 2026-12-16 | 200 to 215 |  | 146 h in 1536 fits | names no script; doesn't say what the data are |
 | [sv_grid](results/sv_grid) | `sv_grid_theory.py` at 64977a38, `sv_grid.py` at c22111b7 | c22111b7 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes | 46 h in 116 fits |  |
-| [sv_losses](results/sv_losses) | `averages/join_laws.py`, `averages/planted_svs.py` at 752d5423, `gene_ceiling.py` at 752d5423, `repeat_length.py` at 752d5423, `sv_sites.py` at 752d5423, `averages/sv_in_law.py` at 752d5423, `sv_losses.py`, `gene_limits.py` at b4d9c4bb, `called_twice.py` at 4eb96730 | 536c2f70, b3506cd7, 1ff43f65 and 7 more | 2026-12-18 |  | made up |  | f908de81: a measured trait's learned law had too much variance where covariates explain a record; 536c2f70, b3506cd7, 1ff43f65, 41ce36a2, f908de81, 0100921d, 40738e99: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count; b3506cd7, 1ff43f65: fits on processors took the tables of the wrong pieces, so their numbers don't count; b3506cd7, 1ff43f65: fits with more than about 16,000 records began from a wrong guess of the genetic variance; doesn't say how long it takes |
+| [sv_losses](results/sv_losses) | `averages/join_laws.py`, `averages/planted_svs.py` at 752d5423, `gene_ceiling.py` at 752d5423, `repeat_length.py` at 752d5423, `sv_sites.py` at 752d5423, `averages/sv_in_law.py` at 752d5423, `sv_losses.py`, `gene_limits.py` at b4d9c4bb, `called_twice.py` at 4eb96730, `repeat_length_scores.py` at 1c0169e4, `estimated_genotypes.py` | 536c2f70, b3506cd7, 1ff43f65 and 7 more | 2026-12-18 |  | made up |  | f908de81: a measured trait's learned law had too much variance where covariates explain a record; 536c2f70, b3506cd7, 1ff43f65, 41ce36a2, f908de81, 0100921d, 40738e99: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count; b3506cd7, 1ff43f65: fits on processors took the tables of the wrong pieces, so their numbers don't count; b3506cd7, 1ff43f65: fits with more than about 16,000 records began from a wrong guess of the genetic variance; doesn't say how long it takes |
+| [sv_neighbours](results/sv_neighbours) | `as_typed.py`, `sv_neighbours.py` at 6de40804 | 6de40804 | 2026-12-18 |  | traits made up on public 1000 Genomes haplotypes | the page says 42 minutes |  |
 | [sv_pays](results/sv_pays) | `prior_study/altered.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 125a8730, `sv_pays.py` at 125a8730, `prior_study/arms.py` | a6be28f8, c03e1396, b69653a6 and 1 more | 2026-12-16 | 0 to 17 | made-up traits on public 1000 Genomes haplotypes | 21 h on 8 cores |  |
 | [traits_in_one_read](results/traits_in_one_read) | `averages/traits_beside.py` at 6eeda0b6 | 73a17071, 5568d390 | 2026-12-17 | 0 |  | 1.15 h in 27 fits | 5568d390: a measured trait's learned law had too much variance where covariates explain a record; 5568d390: a law learned outside the package took its scale from everybody, not from the people of the fit; 73a17071, 5568d390: a sampled yes/no fit can run away, as its likelihood is written about no effects, not repaired yet, so those numbers don't count; doesn't say what the data are |
 | [variant_effects](results/variant_effects) | `run.py`, `variant_effects.py`, `panel_people.py`, `evolve.py`, `evolved_traits.py`, `sv_links.py` at 6e511b4a | d74448e6, b2fd9e43, 6e511b4a | 2026-12-17 |  | made up | the page says 4 minutes |  |
@@ -82,13 +82,14 @@ One row for each section with measured numbers: the results it links to, and how
 
 | Page | Section | With numbers | Rests on |
 | --- | --- | --- | --- |
-| [README.md](../README.md) | SV-PGS | 1 | yardstick: 2 open; [when_svs_help.md](../docs/when_svs_help.md) |
+| [README.md](../README.md) | SV-PGS | 1 | yardstick: 2 open; ranges_by_type: 1 open; [when_svs_help.md](../docs/when_svs_help.md) |
+| [README.md](../README.md) | What has been measured | 2 | yardstick: 2 open; drivers; yeast_crosses; speed_100k: 3 open; ranges_of_scores |
 | [README.md](../README.md) | Try it | 1 | [files.md](../docs/files.md); [what_drives_accuracy.md](../docs/what_drives_accuracy.md); its own commands |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What drives accuracy | 2 | ceilings |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 1. It matters most whom the score was trained on | 1 | sv_gain |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 2. A variant counts once it is strong enough to be found | 3 | ceilings |
-| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 3. SVs help if their effects are larger than other variants', and then with every method | 5 | sv_gain; contest; ceilings; called_svs; sv_gain_all_records: 2 open; expression |
-| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 4. In a small study, a measured trait loses most by what the fit has to learn | 3 | correctness: 5 open; learn_on_genotypes: 4 open |
+| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 3. SVs help if their effects are larger than other variants', and then with every method | 6 | sv_gain; contest; ceilings; called_svs; sv_gain_all_records: 2 open; expression; drivers |
+| [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 4. In a small study, a measured trait loses most by what the fit has to learn | 4 | drivers; correctness: 5 open; ranges_of_scores; learn_on_genotypes: 4 open |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 5. For yes/no traits the fit learns too little, and ridge regression can be better | 1 | binary; forty_cases; correctness: 5 open |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What we had expected, wrongly | 1 | sv_gain; ceilings |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | The rule | 2 | sv_gain |
@@ -99,7 +100,7 @@ One row for each section with measured numbers: the results it links to, and how
 | [docs/files.md](../docs/files.md) | A published score: `--published-score FILE` | 1 | no source: “- In the model the score is part of …” |
 | [docs/files.md](../docs/files.md) | `accuracy.tsv`: how good the first model is in the people held out from it | 1 | no source: “Column --- --- trait , kind the trait, and …” |
 | [docs/files.md](../docs/files.md) | `held_out_scores.tsv`, and the table that `sv-pgs score` writes | 2 | ranges_of_scores; correctness: 5 open |
-| [docs/files.md](../docs/files.md) | `variant_types.tsv`: what each type of variant contributes | 5 | variant_effects; ranges_by_type: 1 open; evolved_traits: 1 open |
+| [docs/files.md](../docs/files.md) | `variant_types.tsv`: what each type of variant contributes | 6 | variant_effects; sv_neighbours; ranges_by_type: 1 open; evolved_traits: 1 open |
 | [docs/running.md](../docs/running.md) | Memory and disk | 1 | no source: “sv-pgs fit ... --check reads the files, says whom …” |
 | [docs/running.md](../docs/running.md) | Graphics cards | 1 | no source: “There is nothing to choose: the commands use every …” |
 | [docs/running.md](../docs/running.md) | What each variant does to genes | 1 | no source: “sv-pgs annotate STORE TABLES before the fit adds more: …” |

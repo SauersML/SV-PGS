@@ -770,7 +770,7 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
     ]
     # Every variant of the store is counted once, and without limits the fit reads them all.
     counted = {row["kind"]: row for row in read_table(run / "report" / "variants.tsv")}
-    assert set(counted) == {"small", "structural"} and all(row["in_the_store"] == row["in_the_fit"] and row["minimum_r2"] == "0.0" for row in counted.values())
+    assert set(counted) == {"small", "gene_breaking", "structural"} and all(row["in_the_store"] == row["in_the_fit"] and row["minimum_r2"] == "0.0" for row in counted.values())
     for name in summaries["report"]["files"]:
         check_exportable(run / "report" / name)
     # The cross-fitting default keeps its cohort key, so its runs are not redone.
