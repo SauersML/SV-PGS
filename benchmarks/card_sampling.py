@@ -26,7 +26,7 @@ from typing import Any
 
 import numpy as np
 
-from sv_pgs import card_genotypes, card_sampler, card_tables
+from sv_pgs import card_genotypes, card_sampler, card_tables, effect_law
 from sv_pgs.card_genotypes import CardGenotypes, Covariates, People
 from sv_pgs.card_sampler import CardSampler, Layout, Prior, squares
 from sv_pgs.card_shares import Share, Shares
@@ -37,7 +37,7 @@ from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.shared_codes import SharedCodes
 
 BLOCK, BASE, RUN = 8_192, 32_768, 50
-COVARIATES, CLASSES, NODES = 8, 7, 136
+COVARIATES, CLASSES = 8, 7
 CASES = 0.5, 0.1, 0.02, 0.2
 
 
@@ -132,6 +132,7 @@ def main() -> None:
     parser.add_argument("--chains", type=int, default=1, help="of each trait")
     parser.add_argument("--beside", type=int, nargs="+", default=[1, 4], help="pieces from far apart that are drawn at once")
     parser.add_argument("--passes", type=int, nargs="+", default=[1, 10], help="inside a piece, for each read of the genotypes")
+    parser.add_argument("--nodes", type=int, default=1 + effect_law.SPREAD.size, help="of the law, by default as many as a learned one has")
     parser.add_argument("--learning", action="store_true", help="with a chance to act for each record and trait, and the slopes in four numbers of the law")
     parser.add_argument("--lacked", type=float, help="the share of the people who lack a trait")
     parser.add_argument("--reads", type=int, default=4)
@@ -142,7 +143,7 @@ def main() -> None:
     made = simulated(cupy, people, max(given.traits), given.fractions)
     name = cupy.cuda.runtime.getDeviceProperties(0)["name"].decode()
 
-    grid = np.linspace(-18.0, -2.0, NODES)
+    grid = np.linspace(-18.0, -2.0, given.nodes)
     density = np.exp(-0.5 * ((grid + 11.0) / 1.5) ** 2) + 0.03 * np.exp(-0.5 * (grid + 7.5) ** 2)
     print("card\tcards\trecords\ttraits\tchains\tbeside\tpasses\tlacked\twhat\trepeat\tseconds", flush=True)
 
@@ -193,9 +194,9 @@ def main() -> None:
                 owner = np.repeat(np.arange(traits), given.chains)
                 state = People(cupy, [adjusting] * traits, share.placed(cupy, weights[:traits]), share.placed(cupy, (np.sqrt(weights) * made.residuals)[owner]), owner, share)
                 prior = Prior(
-                    squares(cupy, layout, state), cupy.zeros((records, traits), dtype=np.float32), classes, cupy.asarray(np.broadcast_to(density / density.sum(), (traits, CLASSES, NODES)), dtype=np.float32),
-                    cupy.asarray(np.broadcast_to(np.exp(grid), (traits, NODES)), dtype=np.float32),
-                    *((cupy.full((records, traits), 0.02, dtype=np.float32), cupy.asarray(np.tile(grid > -11.0, (traits, 1)), dtype=np.float32), *(2 * [cupy.ones((traits, 4, NODES), dtype=np.float32)]))
+                    squares(cupy, layout, state), cupy.zeros((records, traits), dtype=np.float32), classes, cupy.asarray(np.broadcast_to(density / density.sum(), (traits, CLASSES, given.nodes)), dtype=np.float32),
+                    cupy.asarray(np.broadcast_to(np.exp(grid), (traits, given.nodes)), dtype=np.float32),
+                    *((cupy.full((records, traits), 0.02, dtype=np.float32), cupy.asarray(np.tile(grid > -11.0, (traits, 1)), dtype=np.float32), *(2 * [cupy.ones((traits, 4, given.nodes), dtype=np.float32)]))
                       if given.learning else ()),
                 )
                 sampler = CardSampler(cupy, layout, state, prior, cupy.zeros((records, columns), dtype=np.float32), names=np.column_stack([owner, np.tile(np.arange(given.chains), traits)]), sets=owner, passes=passes, seed=1, numbers=4 * given.learning)
