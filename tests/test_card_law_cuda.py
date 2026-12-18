@@ -19,15 +19,17 @@ LENGTHS, GROUPS = np.array([1024, 1024, 110, 300]), [[0, 2], [1, 3]]
 LAWS, CHAINS, PASSES = 3, 4, 10
 
 
-@pytest.mark.parametrize("annotations", [0, 5])
+@pytest.mark.parametrize("annotations", [1, 6])
 def test_laws_and_slopes_are_those_of_the_learner(annotations: int) -> None:
-    """Two laws of one trait and one of another, which has other annotations and no more than 40 records of the third piece and none of the first."""
+    """Two laws of one trait and one of another, which has other frequencies and no more than 40 records of the third piece and none of the first. The other annotations say something of
+    those that it lacks as well."""
     rng, records = np.random.default_rng(3), int(LENGTHS.sum())
     members = np.split(rng.permutation(records), np.cumsum(LENGTHS)[:-1])
     every, some = np.ones(records, dtype=bool), rng.random(records) < 0.7
     some[members[0]] = some[members[2][40:]] = False
+    others = rng.standard_normal((records, annotations - 1)) * (rng.random((records, annotations - 1)) < 0.4)
     first, second = (
-        (own[:, None] * rng.standard_normal((records, annotations)) * (rng.random((records, annotations)) < 0.4), np.where(own, rng.normal(-1.0, 0.5, records), NO_EFFECT), own) for own in (every, some)
+        (effect_law.OwnColumns(own * rng.standard_normal(records), others), np.where(own, rng.normal(-1.0, 0.5, records), NO_EFFECT), own) for own in (every, some)
     )
     columns, bases, own = zip(first, first, second)
     owner, chain = np.divmod(np.arange(LAWS * CHAINS), CHAINS)
@@ -35,7 +37,7 @@ def test_laws_and_slopes_are_those_of_the_learner(annotations: int) -> None:
         pieces=GROUPS, own=[slice(0, 2)] * 2, numbers=[np.concatenate([members[piece] for piece in group]) for group in GROUPS], members=[cupy.asarray(np.concatenate([members[piece] for piece in group]), dtype=np.int32) for group in GROUPS],
         genotypes=SimpleNamespace(groups=[SimpleNamespace(starts=[0, *np.cumsum(LENGTHS[group]).tolist()]) for group in GROUPS]),
     )
-    laws = CardLaws(cupy, columns, bases, own, layout, owner, 2 * owner + 2 * chain // CHAINS, PASSES)
+    laws = CardLaws(cupy, others, [one.frequency for one in columns], bases, own, layout, owner, 2 * owner + 2 * chain // CHAINS, PASSES)
     numbers = np.stack([effect_law.start(name, 1e-5, annotations) for name in ("few", "many", "wide")])
     numbers[:, NUMBERS:] = rng.normal(0.0, 0.7, (LAWS, 2 * annotations))
     prior, expected = laws.at(numbers, cupy.ones((records, LAWS), dtype=np.float32)), [effect_law.nodes_of(*law) for law in zip(numbers, columns, bases, strict=True)]

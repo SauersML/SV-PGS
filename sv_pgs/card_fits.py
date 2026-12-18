@@ -67,7 +67,7 @@ class _Asked(NamedTuple):
     """A place for a ``trait`` (``law_learning.Trait``) and what else ``CardStarts`` takes."""
 
     trait: Any
-    columns: F64Array
+    columns: effect_law.OwnColumns
     base: F64Array
     count: int
     chains: int
@@ -76,16 +76,16 @@ class _Asked(NamedTuple):
     seed: int
 
     def beside(self, other: _Asked) -> bool:
-        """Whether one sampler can have both: two measured traits or two yes/no ones, with the same members and covariates, as many columns, and all else but the trait. Its people may be others, if as many pieces are drawn at once. The
+        """Whether one sampler can have both: two measured traits or two yes/no ones, with the same members, covariates and columns but for the frequency, and all else but the trait. Its people may be others, if as many pieces are drawn at once. The
         covariates are compared as everybody has them, for each trait's own are in the basis of its people."""
         def told(own: _Asked) -> tuple[Any, ...]:
             main = own.trait.main
-            return main.ties.group, main.sign, to_host(main.gaussian.adjusted.everybody)
+            return main.ties.group, main.sign, own.columns.others, to_host(main.gaussian.adjusted.everybody)
 
         def at_once(own: _Asked) -> int:
             return drawn_at_once(len(own.base), int(own.trait.main.training_counts[0]))
 
-        alike = self[3:] == other[3:] and self.columns.shape == other.columns.shape and (self.trait.labels is None) == (other.trait.labels is None) and at_once(self) == at_once(other)
+        alike = self[3:] == other[3:] and (self.trait.labels is None) == (other.trait.labels is None) and at_once(self) == at_once(other)
         return alike and all(map(_equal, told(self), told(other)))
 
 
@@ -153,7 +153,7 @@ class _Shared:
         records, laws = first.base.size, len(asked) * count
         self._yes_no = first.trait.labels is not None
         labels = np.stack([np.where(one.trait.counted, one.trait.labels, np.nan) for one in asked]) if self._yes_no else None
-        columns, own_records = by_law(lambda one: one.columns), by_law(lambda one: one.trait.own)
+        frequencies, own_records = by_law(lambda one: one.columns.frequency), by_law(lambda one: one.trait.own)
         bases = by_law(lambda one: np.where(one.trait.own, one.base - np.log(one.trait.left), NO_EFFECT))
 
         def seated(share: Share) -> _OnCard:
@@ -177,7 +177,7 @@ class _Shared:
                 cupy, layouts, People(cupy, covariates, weights, without, self._law, share), None, cupy.zeros((records, self._law.size), dtype=np.float32),
                 names=np.column_stack([self._law % count, chain]), sets=sets, passes=first.passes, seed=first.seed, before=first.before, numbers=NUMBERS,
             )
-            of_laws = CardLaws(cupy, columns, bases, own_records, layouts[0], self._law, sets, first.passes)
+            of_laws = CardLaws(cupy, first.columns.others, frequencies, bases, own_records, layouts[0], self._law, sets, first.passes)
             card = _OnCard(targets, weighed, of_laws, learning, cupy.zeros((1, layouts[0].kept.size, sets[-1] + 1), dtype=np.float32), about, told)
             if about is not None:
                 self._written(card, slice(0, len(asked)), learning.effect[:, :0])
@@ -493,7 +493,7 @@ class _Fit:
 class CardStarts(_Fit):
     """``law_learning.Starts`` of a trait whose genotypes are on cards. Its stretches are the pieces of the cards' first layout, and only that one is read."""
 
-    def __init__(self, trait: Any, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, before: int, seed: int) -> None:
+    def __init__(self, trait: Any, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, before: int, seed: int) -> None:
         source = trait.main.gaussian.source
         super().__init__(source, *source.together(_seated, _Asked(trait, columns, base, count, chains, passes, before, seed), last=True))
         self.trait, self.count, self._columns, self._base, self._laws = trait, count, columns, base, _Laws()

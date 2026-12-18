@@ -145,7 +145,7 @@ class Starts:
     What the chains add up at a piece becomes slopes there, so no start holds sums by record. A stretch is what a piece has of the trait's own records: the others say nothing about its law, and a
     piece without any own is no stretch."""
 
-    def __init__(self, trait: Trait, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, seed: int) -> None:
+    def __init__(self, trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, seed: int) -> None:
         start, chain = np.divmod(np.arange(count * chains), chains)
         self.trait, self.count, self._each, self._columns, self._base, self._seed = trait, count, chains, columns, base, seed
         self.laws: list[effect_law.Nodes] = []
@@ -386,7 +386,7 @@ def learned(
     return [{**own, "way": way, "seconds": seconds, "rounds": len(update.taken)} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
 
 
-def _begun(trait: Trait, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, seed: int) -> Starts | CardStarts:
+def _begun(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, seed: int) -> Starts | CardStarts:
     """``Starts`` where the fit has its genotypes."""
     if trait.main.gaussian.array_module is np:
         return Starts(trait, columns, base, count, chains, passes, seed)
@@ -395,7 +395,8 @@ def _begun(trait: Trait, columns: F64Array, base: F64Array, count: int, chains: 
 
 def under(main: Any, moment: MomentStart, law: effect_law.Nodes, places: I64Array | None = None, *, seed: int) -> Starts | CardStarts:
     """The chains of a measured trait whose law is given: as many as learn one, after as many reads of all genotypes. ``main``, ``moment`` and ``places``: ``learn``'s."""
-    side = _begun(Trait.of(main, moment.noise, places), np.zeros((law.acting.size, 0)), law.log_scale, 1, len(STARTS) * CHAINS, PASSES, seed)
+    nothing = effect_law.OwnColumns(np.zeros(law.acting.size), np.zeros((law.acting.size, 0)))  # no number of a law is asked for
+    side = _begun(Trait.of(main, moment.noise, places), nothing, law.log_scale, 1, len(STARTS) * CHAINS, PASSES, seed)
     side.hold([law])
     for _read in range(ROUNDS // SHARE + 1):
         side.read()
@@ -425,12 +426,12 @@ class Learned(NamedTuple):
 
 
 def learn(
-    main: Any, moment: MomentStart, columns: F64Array, base: F64Array, places: I64Array | None = None, labels: F64Array | None = None, starts: Sequence[str] = STARTS, *, seed: int,
+    main: Any, moment: MomentStart, columns: effect_law.OwnColumns, base: F64Array, places: I64Array | None = None, labels: F64Array | None = None, starts: Sequence[str] = STARTS, *, seed: int,
     rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, again: int = AGAIN,
 ) -> Learned:
     """The law of one trait from each of the ``starts``. ``main``, ``places`` and ``labels``: ``Trait``'s. ``moment``: what Stage 0 says of the trait's noise and an effect's expected variance, for a yes/no
-    trait on the log odds. ``columns`` [records, columns] and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); a record outside ``places`` has a
-    row of zeros, and its ``base`` isn't read. ``rounds`` is how many it gets at first, and ``again`` how often at most as many follow again (``learned``)."""
+    trait on the log odds. ``columns`` and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); what they say of a record outside ``places``
+    changes nothing. ``rounds`` is how many it gets at first, and ``again`` how often at most as many follow again (``learned``)."""
     side = _begun(Trait.of(main, moment.noise, places, labels), columns, base, len(starts), chains, passes, seed)
     if labels is None:
         explained = Explained(main.projected_targets[0], len(starts), chains)

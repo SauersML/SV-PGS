@@ -179,17 +179,17 @@ def judged(problem: Problem, engine: Engine, means: np.ndarray) -> list[dict[str
     return [{"r2": round(r2_of(own, truth), 5), "endless": round(noiseless(own, truth), 5)} for own in of_starts]
 
 
-def columns_of(problem: Problem, engine: Engine, more: list[str]) -> tuple[LawColumns, np.ndarray, np.ndarray]:
+def columns_of(problem: Problem, engine: Engine, more: list[str]) -> tuple[LawColumns, effect_law.OwnColumns, np.ndarray]:
     """``learn_law.columns_of`` over the records of the fit; ``more``: annotations beside those that the cohort names."""
     names = [*problem.records.get("annotation_names", np.array([], dtype=str)).tolist(), *more]
     own = {name: problem.records[name][engine.rows] for name in ("kind", "sv_length", *names)}
     return learn_law.columns_of(own | {"annotation_names": np.array(names, dtype=str)}, np.square(engine.scales / CODES_PER_ALLELE))
 
 
-def write(path: Path, engine: Engine, records: int, found: dict, design: LawColumns, columns: np.ndarray, base: np.ndarray, label: str, r2: float) -> None:
+def write(path: Path, engine: Engine, records: int, found: dict, design: LawColumns, columns: effect_law.OwnColumns, base: np.ndarray, label: str, r2: float) -> None:
     """``learn_law.write`` over every record of the store, for effects on the trait's own values; one that is not in the fit has no effect."""
     whole, scale, diagonal = np.zeros((records, columns.shape[1])), np.zeros(records), np.zeros(records)
-    whole[engine.rows], scale[engine.rows], diagonal[engine.rows] = columns, base + 2.0 * np.log(engine.unit), engine.left * engine.people * np.square(engine.scales)
+    whole[engine.rows], scale[engine.rows], diagonal[engine.rows] = columns[:], base + 2.0 * np.log(engine.unit), engine.left * engine.people * np.square(engine.scales)
     learn_law.write(path, found, design, whole, scale, engine.people, diagonal, label, r2)
 
 
