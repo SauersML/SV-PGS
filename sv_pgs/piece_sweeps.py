@@ -202,6 +202,7 @@ def _folded(table: np.ndarray) -> np.ndarray:
 @compiled(nogil=True)
 def _runs(numbers):
     """The stretches of ``numbers`` one after the other, as [start, end, 1 where each number is one more than the last]. Shorter runs than ``_LINE`` count together with their neighbours as one stretch without order."""
+    # 3 numbers a stretch: its start, its end and whether it has an order.
     found, many, start = np.empty((numbers.shape[0], 3), np.int64), 0, 0
     while start < numbers.shape[0]:
         end = start + 1
