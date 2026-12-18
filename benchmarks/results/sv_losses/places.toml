@@ -30,11 +30,11 @@ place = "Rare variants that hit the same gene"
 what = "Every variant has an effect of its own, though SVs that break the same gene share .87 of their effect on its expression"
 calculated = "same_gene"
 on_main = "no"
-found = "exact posterior means for 40,000 genes as strong as published for measured traits, and taken to be as strong for diseases, .7 of the effect shared; 20 and 5% cases are read between the signals that were calculated. At most: it counts all of the SVs' variance as lying in such rare SVs. With 12,000 people it is .0006. For a trait with few, ten times stronger genes it is .021, and .006 at 1% cases"
+found = "exact posterior means for 200,000 genes as strong as published for measured traits, and taken to be as strong for diseases, .7 of the effect shared. At most: it counts all of the SVs' variance as lying in such rare SVs. With 12,000 people it is .0006. For a trait with few, ten times stronger genes it is .021, and .007 at 1% cases"
 source = "`benchmarks/gene_ceiling.py`"
 commit = "1ff43f65"
 file = "sv_pgs/gene_changes.py"
-next = "small variants that break the gene have to share too, SVs alone bring a quarter of it; being calculated with five times the genes, an error, and 20 and 5% cases of their own"
+next = "small variants that break the gene have to share too, SVs alone bring a fifth of it; being built"
 
 [[place]]
 place = "The law of the effects, learned from one trait alone"
@@ -102,17 +102,38 @@ next = "not worth building"
 [[place]]
 place = "Repeats"
 what = "The alleles of a repeat are records of their own, each with its own effect; the length isn't used as one number"
+calculated = "repeat_length"
+at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
+found = "5,269 repeats on chromosome 22 in public phased haplotypes, 417 of them with an SV, .41 of all SVs there. At medium strength their alleles hold .08 of an effect that goes by length, where one number for the length holds .42. At most: every repeat is taken to act by its length in a straight line, and no neighbour to help. Where each allele acts in its own way nothing is lost. Among the SVs that long reads find, .73 lie in a tandem repeat"
+source = "`repeat_length.tsv`"
+commit = "b3506cd7"
 file = "sv_pgs/annotation_design.py"
-next = "minutes of calculation on public repeats (`benchmarks/repeat_length.py`), waiting for a machine. Could reach the top three"
+next = "nobody knows how many repeats act by their length. Fits where half of them do, with and without the length as one more record beside the alleles, would say what it brings and what it costs"
 
 [[place]]
-place = "SVs that never reach the fit"
-what = "Records that fail a filter of the call set, breakends and records with several alleles"
+place = "Calls that fail the call set's filters"
+what = "Common SVs that long reads found and for which a list of short-read calls has only one that fails. A call that passes reaches the fit, but for X and two records with more than 254 copies"
+calculated = "only_failed_calls"
+at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
-found = "public call sets, by the reader's own rules"
+found = "98,024 deletions and insertions in 32 unrelated people (HGSVC2) against the 2.15 million records of gnomAD v4.1: .038 of what they could bring has only a failed call at its place, .008 by chance alone. At most: it takes such a call for a perfect one, and nothing beside it to tell of the SV"
+source = "`long_reads.tsv`, `failed_calls.tsv` and `dropped.tsv`"
+commit = "b3506cd7"
 file = "all_of_us/gatksv_source.py"
-next = "a count in public call sets (`benchmarks/sv_sites.py`), waiting for a machine. Reaches the top three if about a tenth of the SVs' variance is dropped"
+next = "not worth building. Failed deletions are hardly ever real; insertions that fail because too many people have no genotype are in about half of the cases"
+
+[[place]]
+place = "SVs without a call"
+what = "Short reads have no call, or only a loose end, for half of the common SVs that long reads find. Most of these lie in tandem repeats"
+calculated = "no_call"
+at_most = ["measured", "20% cases", "5% cases", "1% cases"]
+on_main = "no"
+found = "the same comparison: .526 of what they could bring. At most: small variants beside such an SV tell part of it, and that part isn't lost"
+source = "`long_reads.tsv`"
+commit = "b3506cd7"
+file = "all_of_us/gatksv_source.py"
+next = "nothing in the fit can bring them back. It takes calls from long reads, or imputing them from people who have some"
 
 [[place]]
 place = "People from other files"
@@ -120,7 +141,7 @@ what = "An SV is found again only if its position is the same to the base and so
 on_main = "no"
 found = "a model of one public call set, scored in another"
 file = "sv_pgs/other_records.py"
-next = "the same 3,202 people called twice (`benchmarks/sv_sites.py`), an hour, waiting for a machine. Could reach the top three, but only for people outside the study"
+next = "the same 3,202 people called twice (`benchmarks/sv_sites.py`); a first run failed because the files came too slowly. Could reach the top three, but only for people outside the study"
 
 [[place]]
 place = "One strong rare SV in a trait with few cases"
@@ -140,7 +161,7 @@ found = "a signal as in a real trait, effects that follow function as strongly a
 source = "function_annotations"
 commit = "a173cbb7"
 file = "sv_pgs/known_genes.py"
-next = "what the learned law gains from it is being measured. Alleles that replace other bases got the wrong stretch in b3506cd7; repaired in 9380c77e, whose tests aren't back yet"
+next = "what the learned law gains from it is being measured. Alleles that replace other bases got the wrong stretch in b3506cd7; repaired in 9380c77e, whose tests pass"
 
 [[place]]
 place = "Scores in another ancestry"
