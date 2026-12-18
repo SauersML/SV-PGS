@@ -26,7 +26,7 @@ LOGGER = logging.getLogger(__name__)
 
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
-    "samples": 2, "store": 3, "store of truth_calls": 2, "store of called_genotypes": 1, "phenotypes of diseases": 3, "phenotypes of traits": 14,
+    "samples": 2, "store": 3, "store of truth_calls": 2, "store of called_genotypes": 1, "phenotypes of diseases": 3, "phenotypes of traits": 15,
     "phenotypes of trait_tables": 1,
     "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 173, "score": 2, "report": 17, "effects": 10, "export": 2,
 }

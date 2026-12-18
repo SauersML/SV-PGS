@@ -217,6 +217,31 @@ def test_a_fit_that_ends_short_of_its_maximum_says_so(monkeypatch, caplog):
     monkeypatch.setattr(phenotype_measurement.scipy.optimize, "minimize", lambda *given, **named: minimize(*given, **{**named, "options": named["options"] | {"maxiter": 1}}))
     model.climb(model.start(1.0))
     assert "may end short of its maximum" in caplog.text
+    caplog.clear()
+
+    def stuck(*given, **named):
+        """At the maximum, where a line search finds nothing better."""
+        ended = minimize(*given, **named)
+        ended.success, ended.status, ended.message = False, 2, "ABNORMAL: "
+        return ended
+
+    monkeypatch.setattr(phenotype_measurement.scipy.optimize, "minimize", stuck)
+    model.climb(model.start(1.0))
+    assert "may end short of its maximum" not in caplog.text
+
+
+@pytest.mark.parametrize(
+    "shares, variances, ordinary",
+    [
+        ([1.0], [81.0], [True]),
+        ([0.43, 0.57], [172.0, 124.0], [True, True]),  # heavier tails than a normal's
+        ([0.005, 0.535, 0.46], [3500.0, 6.5, 65.0], [False, True, True]),
+        ([0.973, 0.0002, 0.0268], [132.0, 1.8e9, 2.9e4], [True, False, False]),  # another unit, and typos
+        ([0.2, 0.79, 0.01], [1.0, 1e6, 1e12], [True, True, False]),  # the most exact readings aren't most
+    ],
+)
+def test_gross_errors_are_the_sizes_behind_a_valley(shares, variances, ordinary):
+    assert phenotype_measurement._ordinary(np.log(shares), np.array(variances)).tolist() == ordinary
 
 
 @pytest.mark.parametrize("oddity", ["ten million", "exact copies", "one person with most readings", "one reading each"])
@@ -332,8 +357,9 @@ def test_gross_errors_hardly_move_the_levels():
     # ... is within one posterior standard deviation of their level with them: the noise sizes downweight them.
     np.testing.assert_array_less(np.abs(fit.level_mean[affected] - without_mean[affected]), without_sd[affected])
     residuals = gross_values - design @ fit.fixed_effects
-    # The noise reported is that of the errors made, gross ones included, however the sizes share them.
-    errors = np.square(residuals - fit.level_mean[person_index])
+    np.testing.assert_array_equal(fit.gross_error > 0.5, gross)
+    # The noise reported is that of the ordinary readings' errors.
+    errors = np.square(residuals - fit.level_mean[person_index])[~gross]
     assert errors.mean() < fit.noise_second_moment < errors.mean() + fit.level_posterior_variance.max()
     # Gaussian noise of the simulated variance (the dense Henderson solution) moves every one of them by more.
     counts = np.bincount(person_index, minlength=persons)
