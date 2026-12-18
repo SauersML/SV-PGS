@@ -2,7 +2,8 @@
 
     uv run --extra gpu python -m benchmarks.card_sampling > sampling.tsv
 
-People, genotypes and traits are those of ``benchmarks.card_sweeps``: every record is on the card, each a copy of one of ``BASE`` different ones. A row is the
+The people and genotypes are simulated: runs of records that are nearly copies of each other, minor alleles from .5 to 50 % frequent, and a share of the codes between whole
+genotypes, as imputation leaves them. Every record is on the card, each a copy of one of ``BASE`` different ones. A row is the
 seconds of one read of the genotypes, which draws every effect ``passes`` times, or, where the card is waited for after every launch, the seconds that one
 kernel took in a read. ``to the card`` are the seconds until every record is packed and there. ``layouts`` are those that two layouts with other borders take after that, tables of
 correlations and partners for trades included, waited for after every launch, with the kernels' own beside them as ``laying out``. ``size and noise`` are those between two reads. With several ``cards`` each has some of the people, and ``crossing`` are the seconds that a read spends on what they give
@@ -17,18 +18,103 @@ import sys
 import time
 from collections import defaultdict
 from collections.abc import Iterator
+from types import SimpleNamespace
 from typing import Any
 
 import numpy as np
 
-from benchmarks.card_sweeps import CLASSES, NODES, Room, clocked, simulated
-from sv_pgs import card_sampler, card_tables
-from sv_pgs.card_genotypes import Covariates, People
+from sv_pgs import card_genotypes, card_sampler, card_tables
+from sv_pgs.card_genotypes import CardGenotypes, Covariates, People
 from sv_pgs.card_sampler import CardSampler, Prior, squares, two_layouts
 from sv_pgs.card_shares import Share, Shares
 from sv_pgs.compute_budget import _cupy
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_sweeps import PIECE
+from sv_pgs.shared_codes import SharedCodes
+
+BLOCK, BASE, RUN = 8_192, 32_768, 50
+COVARIATES, CLASSES, NODES = 8, 7, 136
+CASES = 0.5, 0.1, 0.02, 0.2
+
+
+class Room:
+    """A ledger that has room for everything, and a lease of it."""
+
+    def reserve(self, *_wanted: Any) -> Room:
+        return self
+
+    admit = reserve
+
+    def release_with(self, _owner: Any) -> None:
+        pass
+
+    def release(self) -> None:
+        pass
+
+
+def genotypes(cupy: Any, rng: Any, people: int, fractions: float) -> Any:
+    """``BLOCK`` records' int8 codes [record][person], each nine tenths a copy of the one before in its run."""
+    codes, alleles = cupy.empty((BLOCK, people), dtype=cupy.int8), None
+    rates = np.exp(np.random.default_rng(int(rng.integers(1 << 30))).uniform(np.log(0.005), np.log(0.5), BLOCK // RUN + 1))
+    for record in range(BLOCK):
+        fresh = rng.random(2 * people, dtype=cupy.float32) < rates[record // RUN]
+        alleles = fresh if record % RUN == 0 else cupy.where(rng.random(2 * people, dtype=cupy.float32) < 0.9, alleles, fresh)
+        copies, off = alleles[::2].astype(cupy.int8) + alleles[1::2], rng.integers(1, 41, people)
+        codes[record] = 127 * (copies - 1) + cupy.where(rng.random(people, dtype=cupy.float32) < fractions, cupy.where(copies == 2, -off, off), 0)
+    return codes
+
+
+def clocked(cupy: Any, spent: dict[str, float], *others: Any) -> list[tuple[Any, str, Any]]:
+    """Every launch of a sweep, and of the ``others`` among the modules that launch kernels, waits for its end from now on, and ``spent`` has the seconds by kernel. Returns what undoes it."""
+    stream = cupy.cuda.get_current_stream()
+
+    def timed(name: str, launch: Any) -> Any:
+        def run(*given: Any) -> None:
+            stream.synchronize()
+            started = time.perf_counter()
+            launch(*given)
+            stream.synchronize()
+            spent[name] += time.perf_counter() - started
+
+        return run
+
+    before = [(module, "kernel", module.kernel) for module in (card_genotypes, *others)] + [(CardGenotypes, "_product", CardGenotypes._product)]
+    for module, name, kernel in before[:-1]:
+        setattr(module, name, lambda file, launched, kernel=kernel, **constants: timed(launched, kernel(file, launched, **constants)))
+    product = CardGenotypes._product
+    CardGenotypes._product = lambda self, right, columns, records, back, *people: timed("tables by the library" if len(people) > 2 else "X'r by the library" if back else "X d by the library", product)(
+        self, right, columns, records, back, *people)
+    return before
+
+
+def simulated(cupy: Any, people: int, most: int, fractions: float) -> SimpleNamespace:
+    """``BASE`` records' codes with their means and scales, and ``most`` yes/no traits: covariates [person][.], weights and residuals [trait][person] at a fit's
+    beginning. ``host`` and ``rng`` are the generators, for what follows."""
+    host, rng = np.random.default_rng(1), cupy.random.default_rng(2)
+    codes, means, scales = SharedCodes(BASE, people), np.empty(BASE), np.empty(BASE)
+    effects = np.where(host.random((BASE, most)) < 0.01, host.normal(0.0, np.sqrt(50.0 / BASE), (BASE, most)), 0.0)
+    genetic = cupy.zeros((most, people))
+    for first in range(0, BASE, BLOCK):
+        made = genotypes(cupy, rng, people, fractions)
+        for start in range(0, BLOCK, PIECE):
+            part, here = made[start : start + PIECE].astype(cupy.float32), slice(first + start, first + start + PIECE)
+            mean, scale = part.mean(axis=1, dtype=np.float64), part.std(axis=1, dtype=np.float64)
+            means[here], scales[here] = mean.get(), scale.get()
+            genetic += cupy.asarray(effects[here] / scales[here, None], dtype=np.float32).T @ (part - mean[:, None].astype(cupy.float32))
+        codes.put(first, (made.view(cupy.uint8) + cupy.uint8(127)).get(), np.arange(people))
+    del made, part
+    cupy.get_default_memory_pool().free_all_blocks()
+
+    covariates = np.column_stack([np.ones(people), host.normal(size=(people, COVARIATES - 1))])
+    share = np.resize(CASES, most)[:, None]
+    chance = 1.0 / (1.0 + np.exp(-(np.log(share / (1.0 - share)) + 0.5 * covariates[:, 1])))
+    weights = chance * (1.0 - chance)
+    residuals = np.sqrt(weights) * genetic.get() + host.normal(size=(most, people))
+    for trait in range(most):
+        basis = np.linalg.qr(np.sqrt(weights[trait])[:, None] * covariates)[0]
+        residuals[trait] -= basis @ (basis.T @ residuals[trait])
+    del genetic
+    return SimpleNamespace(codes=codes, means=means, scales=scales, covariates=covariates, weights=weights, residuals=residuals, host=host, rng=rng)
 
 
 def main() -> None:

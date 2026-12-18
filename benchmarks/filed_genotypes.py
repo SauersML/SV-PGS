@@ -22,7 +22,7 @@ from pathlib import Path
 import numba
 import numpy as np
 
-from benchmarks.card_sweeps import CLASSES, COVARIATES, NODES
+from benchmarks.card_sampling import CLASSES, COVARIATES, NODES
 from benchmarks.machine import processor
 from sv_pgs.compute_budget import usable_host_bytes
 from sv_pgs.covariates import Adjusted
