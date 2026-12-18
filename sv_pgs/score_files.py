@@ -143,11 +143,15 @@ def _where(path: Path, facts: dict[str, str], columns: dict[str, int], build: st
 
 
 def _beside(effect: str, there: list[tuple[str, str]]) -> str:
-    """The other allele of the only SNV ``there`` that has the ``effect`` allele, named by the same strand as this, or "" if there is none or several."""
-    for named, back in ((effect, str), (effect.translate(COMPLEMENT), lambda allele: allele.translate(COMPLEMENT))):
-        if found := {alt if named == ref else ref for ref, alt in there if named in (ref, alt)}:
-            return back(found.pop()) if len(found) == 1 else ""
-    return ""
+    """The other allele of the only SNV ``there`` that has the ``effect`` allele on either strand, named by the same strand as this, or "" if there is none or several."""
+    opposite = effect.translate(COMPLEMENT)
+    fitting = {alleles for alleles in there if effect in alleles or opposite in alleles}
+    if len(fitting) != 1:
+        return ""
+    (ref, alt), = fitting
+    if effect in (ref, alt):
+        return alt if effect == ref else ref
+    return (alt if opposite == ref else ref).translate(COMPLEMENT)
 
 
 def _snvs(sites: Path, wanted: set[tuple[int, int]]) -> dict[tuple[int, int], list[tuple[str, str]]]:
