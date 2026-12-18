@@ -8,6 +8,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from benchmarks import law_test
 from benchmarks.averages import learn_crowd, learn_law
 from benchmarks.averages.shared_step import SPREAD, gathered, moved, shared
 from sv_pgs.effect_law import PRIOR_SPREAD, TRAIT, posterior
@@ -77,6 +78,30 @@ def test_no_number_of_a_trait_moves_by_more_than_one_and_the_others_shrink_with_
     mean = np.stack([np.full(SIZE, 0.5), np.linspace(0.0, 4.0, SIZE)])
     np.testing.assert_allclose(moved(numbers, mean, late=False), [mean[0], mean[1] / 4.0])
     np.testing.assert_allclose(moved(numbers, mean, late=True), [mean[0] / 2.0, mean[1] / 4.0])
+
+
+def test_the_program_goes_from_a_cohort_s_files_to_laws_that_the_test_of_laws_reads(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]):
+    rng, records, people, names = np.random.default_rng(9), 300, 1200, ["weak_0", "weak_1", "weak_2"]
+    training, covariates = np.arange(people) < 1000, np.column_stack([np.ones(people), rng.standard_normal(people)])
+    codes = 127.0 * rng.binomial(2, rng.uniform(0.05, 0.5, records), (people, records))
+    traits = {name: codes @ (rng.normal(0.0, 0.002, records) * (rng.random(records) < 0.1)) + rng.standard_normal(people) for name in names}
+    inside = covariates[training]
+    beyond = codes[training] - inside @ np.linalg.lstsq(inside, codes[training], rcond=None)[0]
+    np.savez(tmp_path / "records.npz", kind=np.zeros(records, dtype=np.int64), sv_length=np.zeros(records), annotation_names=np.array(["exon", "useless"]), exon=rng.random(records) < 0.2, useless=rng.standard_normal(records))
+    np.savez(tmp_path / "people.npz", training=training, covariates=covariates)
+    np.savez(tmp_path / "traits.npz", **traits)
+    np.savez(tmp_path / "scores.npz", **{name: beyond.T @ trait[training] for name, trait in traits.items()})
+    np.save(tmp_path / "gram.npy", (beyond.T @ beyond).astype(np.float32))
+    monkeypatch.setattr("sys.argv", ["learn_crowd", str(tmp_path), str(tmp_path / "laws"), "--crowd", *names[:2], "--crowd", names[2], "--copies", "2", "--rounds", "4", "--sweeps", "8"])
+    learn_crowd.main()
+    assert capsys.readouterr().out.count("LEARNED") == 8
+    for name in names:
+        for start in learn_crowd.STARTS:
+            for copy in range(2):
+                law = law_test.Law(tmp_path / "laws" / f"{name}.{start}.{copy}.npz", None, 1.0)
+                assert law.expected.shape == (records,) and np.all(np.isfinite(law.expected)) and law.expected.min() > 0.0
+    rounds = np.load(tmp_path / "laws" / "weak_0.many.1.rounds.npz")
+    assert rounds["traits"].tolist() == names[:2] and rounds["numbers"].shape[:2] == (4, 2) and rounds["common"].shape == (4, 2 * rounds["names"].size)
 
 
 def test_a_crowd_of_weak_traits_finds_the_useful_column_and_leaves_the_other(tmp_path: Path):

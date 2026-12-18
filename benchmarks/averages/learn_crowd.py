@@ -158,12 +158,12 @@ def main() -> None:
     given.out.mkdir(parents=True, exist_ok=True)
     for run in runs:
         own = [names[trait] for trait in run.traits]
+        print("LEARNED", own[0], "of", len(own), run.start, run.copy, "common part, chance and variance and whether it matters:",
+              {name: [round(float(value), 2) for value in three] for name, *three in zip(design.names, *run.late("common").reshape(2, -1), run.late("matters"))}, flush=True)
         np.savez(given.out / f"{own[0]}.{run.start}.{run.copy}.rounds.npz", traits=own, names=design.names, commit=commit(), **{name: np.stack([one[name] for one in run.rounds]) for name in run.rounds[0]})
         # What ``Update.found`` hands out too: the mean of the laws that the second half of the rounds ran with.
         for name, numbers in zip(own, np.mean([one["numbers"] for one in run.rounds[given.rounds // 2 :]], axis=0), strict=True):
-            written(given.out / f"{name}.{run.start}.{run.copy}.npz", numbers, columns, base, products[0], columns=np.array(design.names), label=f"a crowd of {len(own)}, start {run.start}, copy {run.copy}")
-        print("LEARNED", own[0], "of", len(own), run.start, run.copy, "common part, chance and variance and whether it matters:",
-              {name: [round(float(value), 2) for value in three] for name, *three in zip(design.names, *run.late("common").reshape(2, -1), run.late("matters"))}, flush=True)
+            written(given.out / f"{name}.{run.start}.{run.copy}.npz", numbers, columns, base, products[0], learned_from=np.array(design.names), label=f"a crowd of {len(own)}, start {run.start}, copy {run.copy}")
     print(f"DONE [{time.perf_counter() - began:.0f} s]", flush=True)
 
 
