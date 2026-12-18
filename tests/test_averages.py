@@ -226,6 +226,30 @@ def test_an_answer_says_how_wide_the_prior_alone_leaves_each_factor():
     np.testing.assert_allclose(np.stack([low[:2], high[:2]], axis=1), np.tile(expected, (2, 1)), rtol=0.2)
 
 
+def far_from_a_strong_trait_s_law(update: effect_law.Update, stretches: int, rounds: int) -> tuple[dict, float]:
+    """What ``update`` finds in rounds of an eighth, and how much less evidence it has than the right law, in nats. The log evidence is a quadratic, worth 1 to 100,000 nats a step by direction, and the
+    pieces' slopes scatter as each one's share of the information says."""
+    rng, size = np.random.default_rng(4), update.numbers.size
+    turned = np.linalg.qr(rng.normal(size=(size, size)))[0]
+    whole, count = (turned * np.geomspace(1.0, 1e5, size)) @ turned.T, stretches * update.pieces
+    top = update.numbers + np.concatenate([[1.0, -2.0, -0.5, -1.0], rng.normal(0.0, 0.5, size - 4)])
+    root = np.linalg.cholesky(whole / count).T
+    own, sets = rng.normal(size=(stretches, 1, update.pieces, size)) @ root, np.array_split(rng.permutation(stretches), 8)
+    for turn in range(rounds):
+        moved, slope = range(stretches) if turn == 0 else sets[turn % 8], whole @ (top - update.numbers) / count
+        update.take(moved, [own[at] + slope + 0.5 * rng.normal(size=(2, update.pieces, size)) @ root for at in moved])
+    found = update.found()
+    away = found["numbers"] - effect_law.posterior(whole, whole @ top + own.sum(axis=(0, 1, 2)), update.centre, 2000, 1).mean
+    return found, 0.5 * float(away @ whole @ away)
+
+
+def test_rounds_of_an_eighth_come_to_a_strong_trait_s_law():
+    # An eighth of the pieces alone leaves some of 28 numbers without information, and a step that believes it runs off,
+    # as that of 8e8ae72e did on measured traits of 100,000 people.
+    found, less = far_from_a_strong_trait_s_law(effect_law.Update("few", 4e-7, 12, 96, 130, 1), 96, 130)
+    assert found["away"] < 1.0 and less < found["numbers"].size
+
+
 def test_the_level_is_the_mean_of_what_the_products_allow():
     error = np.sqrt(2.0 * 5000.0)
     grid = np.linspace(0.0, 4000.0, 400_001)
