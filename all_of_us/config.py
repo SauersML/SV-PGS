@@ -130,7 +130,7 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
     ("a genome build's name", _is_text, _unchanged, ("genome_build",)),
     ("a boolean", lambda value: isinstance(value, bool), _unchanged, ("annotated_prior", "cross_fit")),
     ("a number in [0, 1)", lambda value: _is_number(value) and 0 <= value < 1, float,
-     ("calibration_fraction", "fit_minimum_minor_allele_frequency", "fit_minimum_r2")),
+     ("calibration_fraction", "fit_minimum_minor_allele_frequency", "fit_minimum_r2", "fit_minimum_sv_minor_allele_frequency", "fit_minimum_sv_r2")),
     ("an integer of at least 2, never rounded or coerced", lambda value: _is_integer(value) and value >= 2, _unchanged, ("fold_count",)),
     ("an integer of at least 0, never rounded or coerced", lambda value: _is_integer(value) and value >= 0, _unchanged, ("seed",)),
     ("{host, card}, two positive numbers of GB, or null",
@@ -267,8 +267,10 @@ class WorkspaceConfig:
     trained on every fold but the test fold (the panel's primary fold, else fold 0), scored on that one, and released."""
     fit_minimum_minor_allele_frequency: float = 0.0
     fit_minimum_r2: float = 0.0
-    """The fit leaves out records below these floors: the minor allele frequency over the store's samples (of a copy number the
-    variance, ``fit_filtered``) and the measurement model's r^2."""
+    fit_minimum_sv_minor_allele_frequency: float = 0.0
+    fit_minimum_sv_r2: float = 0.0
+    """The fit leaves out records below these floors, the first two for small variants and the others for structural ones: the minor allele
+    frequency over the store's samples (of a copy number the variance, ``fit_filtered``) and the measurement model's r^2."""
     fit_variant_sites: str | None = None
     """A site list (``listed_sites``), such as HapMap3's: of the records above the floors, the fit keeps the single-base
     substitutions at its sites and every structural record. None keeps them all."""
@@ -372,6 +374,12 @@ class WorkspaceConfig:
         """Each trait's models by the fold they leave out, in model order: every fold then fold_count (the all-rows
         model, which leaves out no one) when cross-fitting; the test fold alone for a single split."""
         return tuple(range(self.fold_count + 1)) if self.cross_fit else (self.test_fold(),)
+
+    def fit_floors(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        """The least minor allele frequency and r^2 of the small variants that the fit reads, and of the structural ones."""
+        return (
+            (self.fit_minimum_minor_allele_frequency, self.fit_minimum_r2), (self.fit_minimum_sv_minor_allele_frequency, self.fit_minimum_sv_r2),
+        )
 
     def test_fold(self) -> int:
         """The fold a single split tests, and the one the main number is read on when cross-fitting too: the panel's primary fold, 0 without one."""

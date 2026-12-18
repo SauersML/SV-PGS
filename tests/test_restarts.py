@@ -76,7 +76,8 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
     with monkeypatch.context() as patched, pytest.raises(RuntimeError, match="preempted mid-EB"):
         patched.setattr(Journal, "_is_time", lambda _journal: True)  # it is stopped after seconds, and a save comes every few minutes
         fit(tmp_path / "first", "work")
-    assert there(tmp_path / "first")[:4] == ["model0/genotypes", "model0/size_of_genotypes", "model0/stage0", "model0/stage0-0"]  # the group's three and the trait's own
+    # The group's four, and the trait's own Stage 0.
+    assert {"covariates", "genotypes", "size_of_genotypes", "stage0", "stage0-0"} <= {unit.split("/")[1] for unit in there(tmp_path / "first")}
     assert any(unit.startswith("model0/underway/0/course") for unit in there(tmp_path / "first"))
     remote = DirectoryRemote(tmp_path / "mirror")
     push(tmp_path / "first", remote)

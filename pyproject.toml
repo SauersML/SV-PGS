@@ -57,7 +57,7 @@ all-of-us = "all_of_us.cli:main"
 include = ["sv_pgs*", "all_of_us*", "benchmarks*"]
 
 [tool.setuptools.package-data]
-sv_pgs = ["cuda/*.cu", "cuda/*.h", "known_genes.npz"]
+sv_pgs = ["cuda/*.cu", "cuda/*.h", "known_genes.npz", "loops.json"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

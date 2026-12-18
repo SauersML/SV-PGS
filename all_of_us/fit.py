@@ -96,38 +96,38 @@ def region_records(table: VariantTable, region: tuple[int, int, int]) -> BoolArr
 
 
 def fit_filtered(
-    table: VariantTable, sample_count: int, log_reliability: F64Array, minimum_frequency: float, minimum_r2: float, variant_sites: str | Path | None = None,
-    region: tuple[int, int, int] | None = None,
+    table: VariantTable, sample_count: int, log_reliability: F64Array, small: tuple[float, float], structural: tuple[float, float],
+    variant_sites: str | Path | None = None, region: tuple[int, int, int] | None = None,
 ) -> F64Array:
-    """``log_reliability`` with -inf on every record the fit leaves out: one below the floor of minor allele frequency (from its
-    code sums) or of reliability, one that is neither structural nor at a site of ``variant_sites``, and one outside ``region``. A
+    """``log_reliability`` with -inf on every record the fit leaves out: one below the floors of minor allele frequency (from its
+    code sums) and of r^2, which are ``small`` or, of a structural record, ``structural``, one that is neither structural nor at a site of
+    ``variant_sites``, and one outside ``region``. A
     copy number has no allele frequency: it is kept where its variance in copies reaches 2f(1 - f), an allele's at the floor f
     under Hardy-Weinberg. A region's kept records are logged by class."""
-    kept = np.ones(np.asarray(table.sum_code).shape[0], dtype=bool)
-    if minimum_frequency > 0.0:
-        sums = np.asarray(table.sum_code).astype(np.int64)
-        frequency = sums / (2.0 * CODES_PER_DOSAGE * sample_count)
-        common = np.minimum(frequency, 1.0 - frequency) >= minimum_frequency
-        copies = np.asarray(table.variant_class) == VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
-        codes = sample_count * np.asarray(table.codes_per_unit)[copies].astype(np.int64)
-        variance = (sample_count * np.asarray(table.sum_code2)[copies].astype(np.int64) - sums[copies] * sums[copies]) / (codes * codes)
-        common[copies] = variance >= 2.0 * minimum_frequency * (1.0 - minimum_frequency)
-        kept &= common
-    if minimum_r2 > 0.0:
-        kept &= np.asarray(log_reliability, dtype=np.float64) >= np.log(minimum_r2)
+    of_svs, sums = structural_records(table), np.asarray(table.sum_code).astype(np.int64)
+    minimum_frequency = np.where(of_svs, structural[0], small[0])
+    frequency = sums / (2.0 * CODES_PER_DOSAGE * sample_count)
+    kept = np.minimum(frequency, 1.0 - frequency) >= minimum_frequency
+    copies = np.asarray(table.variant_class) == VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
+    codes = sample_count * np.asarray(table.codes_per_unit)[copies].astype(np.int64)
+    variance = (sample_count * np.asarray(table.sum_code2)[copies].astype(np.int64) - sums[copies] * sums[copies]) / (codes * codes)
+    kept[copies] = variance >= 2.0 * minimum_frequency[copies] * (1.0 - minimum_frequency[copies])
+    with np.errstate(divide="ignore"):  # a floor of 0 is -inf, which every record reaches
+        kept &= np.asarray(log_reliability, dtype=np.float64) >= np.log(np.where(of_svs, structural[1], small[1]))
     if variant_sites is not None:
-        kept &= structural_records(table) | listed_sites(table, variant_sites)
+        kept &= of_svs | listed_sites(table, variant_sites)
     if region is not None:
         kept &= region_records(table, region)
     LOGGER.info(
-        "workspace pipeline: the fit keeps %d of %d records (minor allele frequency >= %g, r^2 >= %g, sites %s, region %s)",
-        int(kept.sum()), kept.shape[0], minimum_frequency, minimum_r2, "all" if variant_sites is None else variant_sites,
+        "workspace pipeline: the fit keeps %d of %d small variants (minor allele frequency >= %g, r^2 >= %g, sites %s) and %d of %d structural ones "
+        "(frequency >= %g, r^2 >= %g), region %s",
+        int((kept & ~of_svs).sum()), int((~of_svs).sum()), *small, "all" if variant_sites is None else variant_sites, int((kept & of_svs).sum()), int(of_svs.sum()), *structural,
         "none" if region is None else "chr{}:{}-{}".format(*region),
     )
     if region is not None:
         classes = Counter(
-            f"{VARIANT_CLASS_LEGEND[code]} {'structural' if structural else 'short'}"
-            for code, structural in zip(np.asarray(table.variant_class)[kept].tolist(), structural_records(table)[kept].tolist())
+            f"{VARIANT_CLASS_LEGEND[code]} {'structural' if of_sv else 'short'}"
+            for code, of_sv in zip(np.asarray(table.variant_class)[kept].tolist(), of_svs[kept].tolist())
         )
         LOGGER.info(
             "workspace pipeline: the fit region chr%d:%d-%d keeps %s", *region, ", ".join(f"{count} {name}" for name, count in sorted(classes.items())),
@@ -212,8 +212,7 @@ def _fitted_reliability(run: Run, store: DosageStore) -> F64Array:
     it has no term for the residual variances."""
     config, measurement = run.config, run.bindings.load_measurement_model(final_measurement_model(run))
     return fit_filtered(
-        store.variant_table, store.n_samples, measurement.log_reliability, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
-        config.fit_variant_sites, config.fit_region,
+        store.variant_table, store.n_samples, measurement.log_reliability, *config.fit_floors(), config.fit_variant_sites, config.fit_region,
     )
 
 

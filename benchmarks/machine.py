@@ -19,7 +19,7 @@ def provenance() -> dict[str, str]:
 
 
 def peak_gb(start: bool = False) -> float:
-    """This process's peak memory since the last call with ``start``."""
+    """This process's peak memory since the last call with ``start``, mapped files included."""
     if start:
         Path("/proc/self/clear_refs").write_text("5")
-    return int(re.search(r"VmHWM:\s+(\d+)", Path("/proc/self/status").read_text())[1]) / 1e6
+    return int(re.search(r"VmHWM:\s+(\d+)", Path("/proc/self/status").read_text())[1]) * 1024 / 1e9

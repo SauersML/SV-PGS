@@ -1,19 +1,20 @@
 """The count of a fit's memory: against the arrays it counts, and what it says and does on a machine that is too small."""
 from __future__ import annotations
 
+import dataclasses
 import re
 from pathlib import Path
 
 import numpy as np
 import pytest
 
-from sv_pgs import fit_memory
+from sv_pgs import fit_memory, stage2_wiring
 from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.fit_memory import GB, FitSize, Learning, learned_bytes, learned_within, peak_bytes, require
-from sv_pgs.fit_model import cohort_request, memory_report
+from sv_pgs.fit_memory import GB, SPARE, FitSize, Learning, held_genotypes_bytes, kept_bytes, learned_bytes, learned_within, peak_bytes, placed, require
+from sv_pgs.fit_model import cohort_request, fit, memory_report, needed_memory
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.piece_sweeps import table_bytes
-from tests.stores import trait_store
+from tests.stores import trait_request, trait_store
 
 SIZE = FitSize(people=20_000, covariates=12, genotypes=5 * 10**9, table=10**9, annotations=20, chromosomes=(300_000, 200_000), threads=16)
 LEARNING = Learning(starts=2, chains=4, columns=12, sampling=32)
@@ -67,7 +68,26 @@ def test_as_many_traits_learn_side_by_side_as_fit() -> None:
     assert learned_within(SIZE, 0, fifteen) == LEARNING
 
 
-def test_a_fit_says_beforehand_what_it_asks_for(tmp_path: Path) -> None:
+def test_the_genotypes_leave_the_memory_only_where_no_trait_has_room_beside_them() -> None:
+    size = FitSize(people=100_000, covariates=16, genotypes=60 * 10**9, table=2 * 10**9, annotations=20, chromosomes=(6_000_000, 4_000_000), threads=16)
+
+    def needed(size: FitSize, learning: Learning) -> int:
+        return learned_bytes(size, learning) + kept_bytes(size, learning)
+
+    for learning in (LEARNING, LEARNING._replace(own=1)):  # a trait that everybody has, and one with tables of its own people
+        found = {limit: placed(size, lambda size, learning=learning: needed(size, learning), limit * GB, 100 * GB) for limit in (64, 128, 240)}
+        assert [found[limit].on_memory for limit in found] == [False, True, True]
+        assert all(own._replace(on_memory=False) == size for own in found.values())
+        assert needed(found[128], learning) * (1.0 + SPARE) <= 128 * GB < 2 * needed(found[128], learning)
+        # What the file takes off the memory are the genotypes, but for those at work.
+        assert 0.9 * size.genotypes < needed(found[128], learning) - needed(found[64], learning) < held_genotypes_bytes(found[128])
+    least = needed(size._replace(on_memory=True), LEARNING)
+    # A disk without room leaves them in memory as long as that holds them.
+    for room, places in ((size.genotypes, [False, False, True]), (size.genotypes - 1, [False, True, True])):
+        assert [placed(size, lambda size: needed(size, LEARNING), free, room).on_memory for free in (least - 1, least, round((1.0 + SPARE) * least) + 1)] == places
+
+
+def test_a_fit_says_beforehand_what_it_asks_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     people = np.array([f"p{person}" for person in range(store.n_samples)])
     np.savez(
@@ -75,8 +95,29 @@ def test_a_fit_says_beforehand_what_it_asks_for(tmp_path: Path) -> None:
         covariate_columns=np.ones((3, 1), dtype=bool), targets=np.column_stack([trait, trait, trait > np.median(trait)]), training=np.ones((store.n_samples, 3), dtype=bool),
         model_names=np.array(["a", "b", "c"]), trait_types=np.array(["quantitative", "quantitative", "binary"]),
     )
-    said = memory_report(cohort_request(store.root, tmp_path / "cohort.npz", tmp_path / "work", detect_compute_budget())).splitlines()
+    request = cohort_request(store.root, tmp_path / "cohort.npz", tmp_path / "work", dataclasses.replace(detect_compute_budget(), host_bytes=64 * GB))
+    said = memory_report(request).splitlines()
     assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 2 measured traits; genotypes 0\.0 GB in memory", said[0])
     assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 1 yes/no trait; genotypes 0\.0 GB in memory", said[4])
     assert re.fullmatch(r"all of it runs on \d+ processors?(, none of it on a graphics card)?", said[1])
     assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])
+    # With less than a tenth to spare the genotypes go to a file, but not where that would lie in memory too.
+    least = needed_memory(request)
+    assert least is not None
+    tight = dataclasses.replace(request, budget=dataclasses.replace(request.budget, host_bytes=least))
+    for in_memory, place in ((False, "a file, for memory has no room for them beside a trait; that takes about a tenth longer"), (True, "memory")):
+        monkeypatch.setattr(stage2_wiring, "on_memory", lambda _folder, answer=in_memory: answer)
+        assert [line.split(" GB in ")[1] for line in memory_report(tight).splitlines() if "genotypes" in line] == [place, place]
+
+
+def test_a_fit_from_the_file_is_the_one_from_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    training, found = np.arange(store.n_samples) % 5 != 0, {}
+    for in_memory in (True, False):
+        monkeypatch.setattr(stage2_wiring, "placed", lambda size, *_others, answer=in_memory: size._replace(on_memory=answer))
+        monkeypatch.setattr(stage2_wiring, "on_memory", lambda _folder: False)
+        found[in_memory] = fit(trait_request(store, covariate, trait, training, tmp_path / f"work{in_memory}"))
+        assert ("genotypes 0.0 GB in memory" in capsys.readouterr().err) == in_memory
+    np.testing.assert_array_equal(found[True].scoring[0].coefficients, found[False].scoring[0].coefficients)
+    np.testing.assert_array_equal(found[True].noise_variance, found[False].noise_variance)
+    store.close()

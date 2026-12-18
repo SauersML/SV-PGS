@@ -470,7 +470,7 @@ class PieceChains:
         self._by_trait = self._layouts[0].by_trait
         self._about = {trait: model.reference for trait, model in zip(self.laws, self.models) if model.reference is not None}
         self._told = {trait: np.zeros(members, dtype=bool) for trait in self._about}  # the members whose records have said what they have to about it, in the pieces' order
-        self._asked = dict[int, Asked]()  # while there are others
+        self._asked = dict[int, tuple[Asked, list[int]]]()  # and who is told with it, while there are others
         if broker is not None and self._about:
             of_member = np.dtype(np.float32).itemsize * len(OWN_TERMS) + np.dtype(np.float64).itemsize + np.dtype(bool).itemsize
             broker.reserve(HOST, len(self._about) * members * of_member, "the likelihoods that a yes/no trait's records have by themselves").release_with(self)
@@ -495,7 +495,7 @@ class PieceChains:
         self._residuals[chains] = reference.residuals(covariates, self.predictors(trait))
         self.models[place] = self.models[place]._replace(root=np.sqrt(reference.weights), factor=reference.factor)
         self._about[trait], self._told[trait][:] = reference, False
-        self._asked.pop(trait, None)
+        self._asked.clear()
 
     @cached_property
     def sums(self) -> np.ndarray:
@@ -716,16 +716,23 @@ class PieceChains:
         return self.residuals()
 
     def _tell(self, trait: int, here: slice, genotypes: _Genotypes) -> None:
-        """What the records of a piece say of a yes/no ``trait`` about its reference."""
-        (place, _chains), members = self._chains_of(trait), self._pieces.members[here]
+        """What the records of a piece say of a yes/no ``trait`` about its reference, and so of all that have the same one, as the starts of a law do."""
+        members = self._pieces.members[here]
         if trait not in self._asked:
-            self._asked[trait] = Asked.about(self._about[trait], self._covariates[:, self.models[place].adjusted.columns])
-        found = terms_of(genotypes.codes, self._asked[trait]).of(genotypes.record, self._sign[members])
-        self._squares[place][members] = found.square
-        for into, name in zip(self._own[trait], OWN_TERMS, strict=True):
-            into[members] = getattr(found, name)
-        self._told[trait][here] = True
-        if self._told[trait].all():
+            columns, reference = self.models[self._chains_of(trait)[0]].adjusted.columns, self._about[trait]
+            alike = [
+                own for own, other in self._about.items()
+                if np.array_equal(self.models[self._chains_of(own)[0]].adjusted.columns, columns) and all(map(np.array_equal, other, reference))
+            ]
+            self._asked[trait] = Asked.about(reference, self._covariates[:, columns]), alike
+        asked, alike = self._asked[trait]
+        found = terms_of(genotypes.codes, asked).of(genotypes.record, self._sign[members])
+        for own in alike:
+            self._squares[self._chains_of(own)[0]][members] = found.square
+            for into, name in zip(self._own[own], OWN_TERMS, strict=True):
+                into[members] = getattr(found, name)
+            self._told[own][here] = True
+        if all(self._told[own].all() for own in alike):
             del self._asked[trait]
 
     def _take(self, number: int, members: np.ndarray, effect: np.ndarray, found: np.ndarray) -> None:

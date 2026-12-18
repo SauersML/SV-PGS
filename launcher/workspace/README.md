@@ -30,7 +30,7 @@ Some settings have to be right before these steps start. None of them makes a fi
 
 | A later change of | makes again, before the fit |
 | --- | --- |
-| `disease_likelihood`, `annotated_prior`, `fit_memory_gb`, `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` | nothing |
+| `disease_likelihood`, `annotated_prior`, `fit_memory_gb`, `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` and the same two for SVs | nothing |
 | `calibration_fraction`, `cross_fit` | `cohort`, `measurement`, `direct_sv` |
 | `fold_count`, `seed` | `samples`, `cohort`, `measurement`, `direct_sv` |
 | `diseases`, `traits` | `phenotypes`, `cohort`, `measurement`, `direct_sv` |
@@ -92,7 +92,7 @@ Calculated from the list prices in `spend.py`, with a run disk of 2,000 GB:
 Twenty lost machines at 30 minutes each would turn 10 hours into 20, and $12 into $24 on c3d-highmem-60. That is still less than the normal price.
 
 **Keep the same `MACHINE_TYPE` until a fit of yes/no traits has finished.** On another type of processor such a fit stops at its start and says so. All C3D machines have
-[the same processor](https://docs.cloud.google.com/compute/docs/cpu-platforms), so a new C3D machine always fits. A fit of measured traits also continues on another processor. Going on from a machine with
+the same processor, by Google's page "CPU platforms", so a new C3D machine always fits. A fit of measured traits also continues on another processor. Going on from a machine with
 GPUs to one without, or back, isn't tested. A machine with less free memory than `fit_memory_gb` is refused before the fit begins.
 
 ## One disease first

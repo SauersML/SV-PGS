@@ -2,7 +2,10 @@
 its own, on the host and on a device."""
 from __future__ import annotations
 
+import errno
+import os
 import threading
+from contextlib import ExitStack
 from pathlib import Path
 from types import SimpleNamespace
 from typing import cast
@@ -14,7 +17,8 @@ from sv_pgs import shared_codes
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import Unit
-from sv_pgs.shared_codes import GROUP, Held, TrainingCodes
+from sv_pgs.memory_broker import TooLittleMemory
+from sv_pgs.shared_codes import GROUP, Filed, Held, TrainingCodes
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cuda_budget
 from tests.stores import TRAINING, genotypes_written, trait_request, trait_store, training_statistics, write_store
@@ -67,14 +71,26 @@ def test_ambiguous_or_invalid_people_and_records_are_refused(store: DosageStore,
             TrainingCodes(store, np.asarray(candidates, dtype=np.int64), np.asarray(people, dtype=np.int64))
 
 
-def test_the_genotypes_come_back_from_the_copy_beside_the_fit(store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("again_on_memory", [True, False])
+@pytest.mark.parametrize("on_memory", [True, False])
+def test_the_genotypes_come_back_from_the_unit_beside_the_fit(
+    store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, on_memory: bool, again_on_memory: bool,
+) -> None:
+    """Held in memory or in the unit's own files, and taken up again either way. The files are the same."""
     rows, people, unit = np.flatnonzero(np.arange(store.n_variants) % 5 != 2), np.arange(1, store.n_samples, 2), Unit(tmp_path / "genotypes", {"of": "these"})
-    codes = TrainingCodes(store, rows, people, unit)
+    codes = TrainingCodes(store, rows, people, unit, on_memory)
     genotypes_written()
+    other = Unit(tmp_path / "others", unit.facts)
+    beside = TrainingCodes(store, rows, people, other, not on_memory)
+    genotypes_written()
+    for name, size in unit.record()["files"].items():
+        assert (unit.place / name).read_bytes() == (other.place / name).read_bytes() and size == other.record()["files"][name]
+    assert beside.held == codes.held
     monkeypatch.setattr(DosageStore, "read_codes", lambda *_arguments, **_keywords: pytest.fail("read the store again"))
     found = shared_codes.held_bytes(store, rows, people, unit)
     assert 0 < sum(found) - sum(codes.held) < 4096  # the heads of the files
-    again = TrainingCodes(store, rows, people, unit)
+    again = TrainingCodes(store, rows, people, unit, again_on_memory)
+    assert isinstance(again._near, Filed) != again_on_memory
     assert again.held == codes.held
     for mine, theirs in zip((*again.arrays, again.sums, again.squares, again.fractions), (*codes.arrays, codes.sums, codes.squares, codes.fractions), strict=True):
         np.testing.assert_array_equal(mine, theirs)
@@ -115,12 +131,27 @@ def test_a_fit_goes_on_without_a_copy(store: DosageStore, tmp_path: Path, monkey
     """Where the disk has no room for it, and where the fit ends before it is written. Nothing of it stays."""
     unit, stopped = Unit(tmp_path / "genotypes", {"of": "these"}), threading.Event()
     stopped.set()
-    shared_codes._keep(unit, {"codes": np.zeros(3, np.uint8)}, stopped)
+    shared_codes._keep(unit, ExitStack(), None, {"codes": np.zeros(3, np.uint8)}, stopped)
     monkeypatch.setattr(shared_codes, "free_bytes", lambda _folder: 5)
     codes = TrainingCodes(store, np.arange(4), np.arange(store.n_samples), unit)
     genotypes_written()
     assert unit.record() is None and not list(tmp_path.glob("*genotypes*"))
     np.testing.assert_array_equal(codes.signed(np.arange(4)).astype(np.int64) + 127, store.read_codes(0, 4))
+
+
+def test_genotypes_on_a_full_disk_are_refused_and_leave_nothing(store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Those that lie nowhere else, unlike a copy. And without a unit they have no place at all."""
+
+    def full(*_arguments: object) -> int:
+        raise OSError(errno.ENOSPC, "no space left")
+
+    rows, people = np.arange(store.n_variants), np.arange(store.n_samples)
+    with pytest.raises(ValueError, match="need a unit to lie in"):
+        TrainingCodes(store, rows, people, on_memory=False)
+    monkeypatch.setattr(os, "pwrite", full)
+    with pytest.raises(TooLittleMemory, match="is full"):
+        TrainingCodes(store, rows, people, Unit(tmp_path / "genotypes", {"of": "these"}), on_memory=False)
+    assert [path.name for path in tmp_path.iterdir()] == ["store"]
 
 
 def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

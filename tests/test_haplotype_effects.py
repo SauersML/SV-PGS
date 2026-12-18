@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
 
-from benchmarks.haplotype_effects import by_haplotypes, by_records, copied, explained
+from benchmarks.haplotype_effects import alleles_at_repeats, by_haplotypes, by_records, copied, explained
 
 
 def from_whole_tables(typed, hidden, seen, change, slot, weight, error):
@@ -56,3 +56,11 @@ def test_what_each_can_tell():
     assert explained(truth[0], copying[:, 0], groups, fold) > 0.97
     assert explained(truth[0], np.concatenate([linear[:, 0], copying[:, 0]]), groups, fold) > 0.97
     assert explained(truth[1], linear[:, 1], groups, fold) > 0.99
+
+
+def test_alleles_are_counted_by_repeat():
+    """Two repeats that overlap are one place; a SNV in it isn't counted, and a record beside it isn't in it."""
+    starts, ends = np.array([500, 100, 150]), np.array([520, 160, 200])
+    first, last = np.array([110, 155, 199, 200, 505, 90]), np.array([111, 158, 230, 201, 506, 100])
+    changes = np.array([True, True, True, True, False, True])
+    assert alleles_at_repeats(starts, ends, first, last, changes).tolist() == [3, 3, 3, 0, 0, 0]

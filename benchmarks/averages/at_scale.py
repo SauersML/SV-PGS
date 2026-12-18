@@ -31,9 +31,9 @@ from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from sv_pgs import effect_law, law_learning, learned_fit, piece_chains, posterior_chains, stage2_wiring
-from sv_pgs.full_data_fit import FullDataFit
 from sv_pgs.piece_chains import PieceChains, _drawn, _OneSet
 from sv_pgs.trait_data import moment_starts
+from sv_pgs.trait_fit import FullDataFit
 from sv_pgs.visits import SUMS
 
 LEARNED = "learned"
@@ -48,12 +48,11 @@ def peak() -> float:
 class WatchedSet(_OneSet):
     """The package's set of the one fit whose chains move here."""
 
-    def _sweep_those(self, *arguments: Any) -> np.ndarray | None:
+    def _sweep_those(self, *arguments: Any) -> None:
         seconds = self._fits[0].seconds
         began, drawing = time.perf_counter(), seconds["draws"]
-        products = super()._sweep_those(*arguments)
+        super()._sweep_those(*arguments)
         seconds["products"] += time.perf_counter() - began - (seconds["draws"] - drawing)
-        return products
 
 
 class Watched(PieceChains):
