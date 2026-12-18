@@ -1,0 +1,129 @@
+65 passed, 1 skipped in 6.14s
+Fri Dec 18 08:55:31 UTC 2026
+[2026-12-18 08:55:35 | 3.7s | peak 98 MB | 71 MB] /home/runner/work/_temp/tmp/users/demo: 2,000 made-up people with 600 variants, 57 of them deletions. 50% of what age and sex leave of their height is genetic, and the deletions hold 40% of that
+[2026-12-18 08:55:35 | 3.7s | peak 98 MB | 71 MB] genotypes.vcf.gz and people.tsv are for a fit; new_genotypes.vcf.gz and new_people.tsv are 200 others, whose height isn't known
+import 0 0.5585353970000142 0 0.4936438009990525
+## as it comes: exit 0, 3 s, r2 0.791 in 200
+     Of what age, sex leave, the genetic score explains: 0.358 (95% range 0.283 to 0.432)
+     In /home/runner/work/_temp/tmp/users/r0 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r0/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r0/.model.work. You can stop it at any time; the same command goes on from there
+## one line twice: exit 0, 3 s, r2 0.791 in 200
+     Of what age, sex leave, the genetic score explains: 0.358 (95% range 0.283 to 0.432)
+     In /home/runner/work/_temp/tmp/users/r1 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r1/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r1/.model.work. You can stop it at any time; the same command goes on from there
+## three people measured twice, other values: exit 0, 3 s, r2 0.808 in 200
+     Of what age, sex leave, the genetic score explains: 0.360 (95% range 0.285 to 0.434)
+     In /home/runner/work/_temp/tmp/users/r2 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r2/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r2/.model.work. You can stop it at any time; the same command goes on from there
+## ten different values: exit 0, 3 s, r2 0.774 in 200
+     Of what age, sex leave, the genetic score explains: 0.322 (95% range 0.247 to 0.397)
+     In /home/runner/work/_temp/tmp/users/r3 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r3/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r3/.model.work. You can stop it at any time; the same command goes on from there
+## 0 for 97 of 100: exit 0, 3 s, r2 0.274 in 200
+     Of what age, sex leave, the genetic score explains: 0.010 (95% range 0.000 to 0.038)
+     In /home/runner/work/_temp/tmp/users/r4 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r4/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r4/.model.work. You can stop it at any time; the same command goes on from there
+## a covariate that is nearly the trait: exit 0, 3 s, r2 0.000 in 200
+     Of what age, sex, arm leave, the genetic score explains: 0.000 (95% range -0.006 to 0.014)
+     In /home/runner/work/_temp/tmp/users/r5 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r5/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.0s] fit: working in /home/runner/work/_temp/tmp/users/r5/.model.work. You can stop it at any time; the same command goes on from there
+## the trait itself in inches as a covariate: exit 0, 1 s, r2 0.000 in 200
+     Of what age, sex, inches leave, the genetic score explains: can't be measured, it is the same for everybody or there are too few people
+     In /home/runner/work/_temp/tmp/users/r6 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r6/.first_model.work. You can stop it at any time; the same command goes on from there
+     [1.0s] fit: working in /home/runner/work/_temp/tmp/users/r6/.model.work. You can stop it at any time; the same command goes on from there
+## 30 % have no value: exit 0, 3 s, r2 0.727 in 200
+     Of what age, sex leave, the genetic score explains: 0.315 (95% range 0.229 to 0.403)
+     In /home/runner/work/_temp/tmp/users/r7 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r7/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r7/.model.work. You can stop it at any time; the same command goes on from there
+## 30 % have no age: exit 0, 3 s, r2 0.779 in 200
+     In /home/runner/work/_temp/tmp/users/r8 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.6s] left out: 580 people without age
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r8/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.0s] fit: working in /home/runner/work/_temp/tmp/users/r8/.model.work. You can stop it at any time; the same command goes on from there
+## -9 where there is no value: exit 0, 3 s, r2 0.792 in 200
+     Of what age, sex leave, the genetic score explains: 0.366 (95% range 0.286 to 0.444)
+     In /home/runner/work/_temp/tmp/users/r9 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r9/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r9/.model.work. You can stop it at any time; the same command goes on from there
+## one age of 999: exit 0, 3 s, r2 0.803 in 200
+     Of what age, sex leave, the genetic score explains: 0.349 (95% range 0.274 to 0.423)
+     In /home/runner/work/_temp/tmp/users/r10 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r10/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r10/.model.work. You can stop it at any time; the same command goes on from there
+## one height of 1,750,000: exit 0, 3 s, r2 0.000 in 200
+     Of what age, sex leave, the genetic score explains: -0.000 (95% range -0.011 to 0.008)
+     In /home/runner/work/_temp/tmp/users/r11 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r11/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r11/.model.work. You can stop it at any time; the same command goes on from there
+## a trait that is the same for all beside a good one: exit 3, 3 s, r2 0.791 in 200
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.7s] flat is left out: it is 5.0 for everybody who counts, so nothing can be learned about it
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r12/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r12/.model.work. You can stop it at any time; the same command goes on from there
+     sv-pgs fit: flat FAILED, it has no scores: it is 5.0 for everybody who counts, so nothing can be learned about it
+## a trait that nobody has beside a good one: exit 3, 3 s, r2 0.791 in 200
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.7s] empty is left out: nobody with genotypes and every covariate has a value of it
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r13/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.2s] fit: working in /home/runner/work/_temp/tmp/users/r13/.model.work. You can stop it at any time; the same command goes on from there
+     sv-pgs fit: empty FAILED, it has no scores: nobody with genotypes and every covariate has a value of it
+## age three times: years, months, squared: exit 0, 3 s, r2 0.809 in 200
+     Of what age, months, squared, sex leave, the genetic score explains: 0.359 (95% range 0.284 to 0.433)
+     In /home/runner/work/_temp/tmp/users/r14 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r14/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r14/.model.work. You can stop it at any time; the same command goes on from there
+## decimal commas between semicolons: exit 0, 3 s, r2 0.791 in 200
+     Of what age, sex leave, the genetic score explains: 0.358 (95% range 0.283 to 0.432)
+     In /home/runner/work/_temp/tmp/users/r15 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r15/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r15/.model.work. You can stop it at any time; the same command goes on from there
+## measured in 40 people: exit 0, 3 s, r2 0.009 in 200
+     Of what age, sex leave, the genetic score explains: 0.327 (95% range -0.050 to 0.828)
+     In /home/runner/work/_temp/tmp/users/r16 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r16/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.0s] fit: working in /home/runner/work/_temp/tmp/users/r16/.model.work. You can stop it at any time; the same command goes on from there
+import half 0 0.5618140320002567
+import missing 0 0.5580850530004682
+import twins 0 0.5705215430007229
+## nobody in one half carries an SV: exit 0, 3 s, r2 0.804 in 200
+     Of what age, sex leave, the genetic score explains: 0.270 (95% range 0.198 to 0.345)
+     In /home/runner/work/_temp/tmp/users/r17 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r17/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r17/.model.work. You can stop it at any time; the same command goes on from there
+## a third of the records unknown in one half: exit 0, 3 s, r2 0.751 in 200
+     Of what age, sex leave, the genetic score explains: 0.310 (95% range 0.236 to 0.385)
+     In /home/runner/work/_temp/tmp/users/r18 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r18/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r18/.model.work. You can stop it at any time; the same command goes on from there
+## 60 people twice under other names: exit 0, 3 s, r2 0.798 in 200
+     Of what age, sex leave, the genetic score explains: 0.379 (95% range 0.305 to 0.451)
+     In /home/runner/work/_temp/tmp/users/r19 (https://github.com/SauersML/SV-PGS/blob/main/docs/files.md explains every column):
+       held_out_scores.tsv: their scores under it, for a study on these same people
+     [0.8s] fit: working in /home/runner/work/_temp/tmp/users/r19/.first_model.work. You can stop it at any time; the same command goes on from there
+     [2.1s] fit: working in /home/runner/work/_temp/tmp/users/r19/.model.work. You can stop it at any time; the same command goes on from there
+Fri Dec 18 08:57:10 UTC 2026

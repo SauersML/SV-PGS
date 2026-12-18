@@ -1,1 +1,1 @@
-{"name": "peoplethree-people", "run": "50235503085", "time": 1797584122, "state": "started", "sha": "e6197df7ad322a43e2e1b97d1c4f31168031fcb5", "minutes": 13, "waited": 668}
+{"name": "peoplethree-people", "run": "50235503085", "time": 1797584124, "state": "answered", "sha": "e6197df7ad322a43e2e1b97d1c4f31168031fcb5", "minutes": 13, "waited": 668, "machine": "4 x Intel(R) Xeon(R) 6975P-C", "exit": 0, "seconds": 109, "prepared": 1, "out": 0, "free": 92899745792}
