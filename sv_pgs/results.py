@@ -499,7 +499,10 @@ def _said_of_types(types: Sequence[tuple[object, ...]]) -> list[str]:
             continue
         total = sum(count for _share, count in shares.values())
         lines += [f"{trait}, share of the genetic variance by type of variant (experimental, an estimate without a range):"]
-        lines += [f"  {kind}: {share:.1%} from {count:,} variants, {count / total:.1%} of all" for kind, (share, count) in shares.items()] + [""]
+        lines += [f"  {kind}: {share:.1%} from {count:,} variants, {count / total:.1%} of all" for kind, (share, count) in shares.items()]
+        if any(row[2] == ALL_STRUCTURAL for row in own):
+            lines.append(f"  SVs that are typed with errors show too little here: a part of theirs counts for the small variants beside them ({PAGE})")
+        lines.append("")
     return lines
 
 
