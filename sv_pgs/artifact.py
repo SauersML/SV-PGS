@@ -174,11 +174,12 @@ def problem_digest(
     training: np.ndarray,
     draw_count: int,
     seed: int,
+    published: Sequence[str] = (),
 ) -> str:
     """SHA-256 of the fitting problem beyond the code and the store: each cohort row's (research ID, store column) in row order,
     the covariate values, and every model's name, trait type, covariate columns, training mask and targets. Outside its training set
     a target only says whether the person is held out or has none, NaN: the genotypes of those without one count in the fit
-    (``stage2_wiring.model_groups``)."""
+    (``stage2_wiring.model_groups``). ``published``: the digests of the published scores' files, in their order."""
     mask, values = np.asarray(training, dtype=bool), np.asarray(targets, dtype="<f8")
     return named_digest(
         {
@@ -193,7 +194,7 @@ def problem_digest(
             "held_out": np.isfinite(values) & ~mask,
             "draw_count": str(int(draw_count)),
             "seed": str(int(seed)),
-        }
+        } | ({"published": np.array(list(published))} if published else {})
     )
 
 

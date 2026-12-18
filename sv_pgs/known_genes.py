@@ -27,7 +27,7 @@ import numpy as np
 from sv_pgs._typing import F64Array, I64Array, NDArray
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
-from sv_pgs.finished import IDENTITY_FILE
+from sv_pgs.finished import NOT_STATED, stated_build
 from sv_pgs.function_annotations import ENDS_ONLY, LEGENDS, SV_KINDS, TABLES, Reference, around, changed_spans, touched
 from sv_pgs.gene_changes import GeneChange, Transcript, Variant, gene_table
 from sv_pgs.progress import log, tell
@@ -167,12 +167,11 @@ _HOW_TO_STATE = f". If it is {BUILD} (hg38), import the files again with --build
 
 def add_where_known(store: DosageStore) -> None:
     """``add_gene_columns`` where the store's files said that their positions are of build GRCh38, and else a line that says why not."""
-    file = store.root / IDENTITY_FILE
-    build = next(iter(json.loads(file.read_text()).values()))["genome_build"] if file.exists() else "not stated"
+    build = stated_build(store.root)
     if build == BUILD:
         add_gene_columns(store)
     else:
-        tell(f"the genome build of the genotypes is {build}, not {BUILD}, so the fit isn't told which genes each variant changes" + _HOW_TO_STATE * (build == "not stated"))
+        tell(f"the genome build of the genotypes is {build}, not {BUILD}, so the fit isn't told which genes each variant changes" + _HOW_TO_STATE * (build == NOT_STATED))
 
 
 if __name__ == "__main__":

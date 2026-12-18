@@ -22,6 +22,7 @@ import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.config import InputError
+from sv_pgs.finished import NOT_STATED
 from sv_pgs.other_records import Allele, chromosomes, matched, shortest
 from sv_pgs.tables import MISSING
 
@@ -108,6 +109,8 @@ def _lines(path: Path) -> tuple[dict[str, str], dict[str, int], Iterator[tuple[i
 
 def _where(path: Path, facts: dict[str, str], columns: dict[str, int], build: str) -> tuple[int, int]:
     """The columns with each variant's chromosome and position on the store's ``build``."""
+    if build == NOT_STATED:
+        raise InputError(f"the variants of {path} are found by their places, and the store doesn't say on which genome build its own are. Import the genotypes again with --build")
     stated = {(chromosome, position): _BUILDS.get(facts[key].lower(), facts[key]) for key, chromosome, position in _PLACES
               if facts.get(key, "").lower() not in _NOT_STATED and chromosome in columns and position in columns}
     for (chromosome, position), own in stated.items():

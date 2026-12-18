@@ -7,8 +7,10 @@ such covariate does. So that is what is saved (``folded``): the genetic score ha
 The weight can't be 0, so a score that says nothing about a trait costs as much as one more covariate does."""
 from __future__ import annotations
 
-from collections.abc import Sequence
+import tempfile
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 import numpy as np
 
@@ -20,6 +22,8 @@ from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel, ScoringPlan, score_genetic
 from sv_pgs.score_files import PublishedScore
 
+WEIGHT, ERROR = "published_weight", "published_error"
+"""The certificate's terms [models, scores] that a model with published scores has."""
 _AT_ONCE = 65_536
 """By hand: the records whose draws are moved at once. Nothing depends on it but the memory that this takes, half a megabyte for each draw."""
 
@@ -67,65 +71,81 @@ def parts_of(scores: Sequence[PublishedScore], store: DosageStore, people: I64Ar
     return parts
 
 
-def folded(scoring: ScoringModel, parts: Sequence[PublishedPart]) -> ScoringModel:
-    """``scoring``, whose last covariates are the ``parts``, without them: what it predicts is the same, but their part is in the effects, and in the draws of these."""
-    count, draws = len(parts), scoring.posterior_draws
+def with_published(scoring: Sequence[ScoringModel], parts: Sequence[PublishedPart], terms: Mapping[str, np.ndarray], folder: Path) -> tuple[tuple[ScoringModel, ...], Mapping[str, np.ndarray]]:
+    """The models ``scoring``, whose last covariates are the ``parts``, with these in their effects (``folded``), and the certificate's ``terms`` with each weight and its error [models, parts], for
+    each standard deviation of the score. A weight counts as one more effect that the data determine: its prior is flat."""
+    if not parts:
+        return tuple(scoring), terms
+    weight = np.stack([own.alpha[-len(parts):] for own in scoring])
+    drawn = np.stack([np.square(own.covariate_draws[-len(parts):] - own.alpha[-len(parts):, None]).mean(axis=1) for own in scoring])
+    error = np.sqrt(drawn + np.stack([np.square(own.covariate_spread[-len(parts):]).sum(axis=1) for own in scoring]))
+    determined = np.count_nonzero((weight != 0.0) | (error > 0.0), axis=1)  # none where the fit failed
+    return tuple(folded(own, parts, folder) for own in scoring), {**terms, "effective_effects": np.asarray(terms["effective_effects"]) + determined, WEIGHT: weight, ERROR: error}
+
+
+def folded(scoring: ScoringModel, parts: Sequence[PublishedPart], folder: Path) -> ScoringModel:
+    """``scoring``, whose last covariates are the ``parts``, without them: what it predicts is the same, but their part is in the effects, and in the draws of these, which are a file in ``folder``."""
+    count, draws, stretch = len(parts), scoring.posterior_draws, scoring.draw_spread
     first = scoring.alpha.size - count
+    if not (scoring.alpha[first:].any() or scoring.covariate_draws[first:].any() or scoring.covariate_spread[first:].any()):
+        return replace(scoring, alpha=scoring.alpha[:first], covariate_draws=scoring.covariate_draws[:first], covariate_spread=scoring.covariate_spread[:first])
     # What is unknown of the weights given the trait's own effects is drawn once for each draw, together with what goes along with it in the other covariates. These keep the rest.
     along = np.linalg.qr(scoring.covariate_spread[first:].T)[0]
-    random = np.random.default_rng(np.array(draws.key, dtype=np.uint64)).standard_normal((along.shape[1], scoring.draw_count))
+    random = np.random.default_rng(np.array(draws.key, dtype=np.uint64)).standard_normal((along.shape[1], draws.draw_count))
+    if stretch is not None:  # such draws are taken around their own mean (``related_traits``)
+        random = (random - random.mean(axis=1, keepdims=True)) * np.sqrt(draws.draw_count / (draws.draw_count - 1))
     by_direction = scoring.covariate_spread @ along
     covariate_draws, spread = scoring.covariate_draws + by_direction @ random, scoring.covariate_spread - by_direction @ along.T
     weight, weights = scoring.alpha[first:], covariate_draws[first:]
     away = weights - weight[:, None]
     # ``draw_spread`` times a draw's distance from the draws' mean is its distance from the effects, so the weights' own goes in as much larger.
-    stretched = away if scoring.draw_spread is None else away / scoring.draw_spread if scoring.draw_spread > 0.0 else np.zeros_like(away)
+    stretched = away if stretch is None else away / stretch if stretch > 0.0 else np.zeros_like(away)
     rows = np.unique(np.concatenate([scoring.store_rows, *(part.rows for part in parts)]))
     own, places = np.searchsorted(rows, scoring.store_rows), [np.searchsorted(rows, part.rows) for part in parts]
-
-    def over_all(name: str) -> F64Array:
-        """The parts' codes' ``name`` at all rows, and the trait's own where it has them."""
-        values = np.empty(rows.size)
-        for part, place in zip(parts, places, strict=True):
-            values[place] = getattr(part, name)
-        values[own] = getattr(scoring, f"signed_{name}")
-        return values
-
-    means, scales = over_all("means"), over_all("scales")
-    moved = np.zeros((rows.size, count))
+    means, scales, moved = np.empty(rows.size), np.empty(rows.size), np.zeros((rows.size, count))
+    for part, place in zip(parts, places, strict=True):
+        means[place], scales[place] = part.means, part.scales
+    means[own], scales[own] = scoring.signed_means, scoring.signed_scales
     for number, (part, place) in enumerate(zip(parts, places, strict=True)):
         moved[place, number] = part.effects * scales[place]
     # The covariate is 0 at its own means and ``above``; the effects are 0 at the model's.
     apart = np.array([part.effects @ (means[place] - part.means) - part.above for part, place in zip(parts, places, strict=True)])
 
-    def laid(values: np.ndarray) -> np.ndarray:
-        whole = np.zeros((rows.size, *values.shape[1:]), dtype=values.dtype)
+    def laid(values: np.ndarray) -> F64Array:
+        whole = np.zeros(rows.size)
         whole[own] = values
         return whole
 
-    effects = laid(np.asarray(draws.effects))
+    shift, unsure = moved @ weight, np.empty(rows.size)
+    coefficients, positive = laid(scoring.coefficients) + shift, laid(draws.positive)
+    with tempfile.TemporaryFile(dir=folder) as file:
+        effects = np.memmap(file, dtype=np.float32, mode="w+", shape=(rows.size, draws.draw_count))
     for start in range(0, rows.size, _AT_ONCE):
-        here = slice(start, start + _AT_ONCE)
-        effects[here] += (moved[here] @ (weight[:, None] + stretched)).astype(np.float32)
-    touched, shift = np.any(moved != 0.0, axis=1), moved @ weight
-    about = np.atleast_2d(np.cov(away, bias=True)) if scoring.draw_count else np.zeros((count, count))
-    unsure = np.einsum("js,st,jt->j", moved, about, moved)
+        here = slice(start, min(start + _AT_ONCE, rows.size))
+        mine = slice(*np.searchsorted(own, (here.start, here.stop)).tolist())
+        by_part = moved[here] @ stretched
+        values = by_part + shift[here, None]
+        values[own[mine] - here.start] += draws.tile(mine.start, mine.stop)
+        effects[here], unsure[here] = values, np.square(by_part).mean(axis=1)
+        if stretch is not None:
+            values = coefficients[here, None] + stretch * (values - values.mean(axis=1, keepdims=True))
+        positive[here] = np.where(moved[here].any(axis=1), np.mean(values > 0.0, axis=1), positive[here])
     # A row's number for its random weights stays; those that only a published score has come after all others.
     numbers = np.arange(scoring.store_rows.size, dtype=np.int64) if draws.row_ids is None else np.asarray(draws.row_ids, dtype=np.int64)
     row_ids = np.full(rows.size, -1, dtype=np.int64)
     row_ids[own] = numbers
     row_ids[row_ids < 0] = int(numbers.max(initial=-1)) + 1 + np.arange(rows.size - numbers.size)
     law = replace(
-        draws, effects=effects, mean=laid(np.asarray(draws.mean)) + shift, variance=laid(np.asarray(draws.variance)) + unsure, prior_variance=laid(np.asarray(draws.prior_variance)) + shift**2 + unsure,
-        positive=np.where(touched, np.mean(effects > 0.0, axis=1), laid(np.asarray(draws.positive))) if scoring.draw_count else laid(np.asarray(draws.positive)), row_ids=row_ids,
+        draws, effects=np.asarray(effects), mean=laid(draws.mean) + shift, variance=laid(draws.variance) + unsure, positive=positive, prior_variance=laid(draws.prior_variance) + shift**2 + unsure, row_ids=row_ids,
     )
     alpha, covariate_draws = scoring.alpha[:first].copy(), covariate_draws[:first].copy()
     alpha[0] += weight @ apart
     covariate_draws[0] += apart @ weights
-    # What was unknown of the covariates' part, beyond the effects', is now of the genetic one.
-    alike = np.atleast_2d(np.corrcoef(np.stack([part.values for part in parts])))
-    more = float(np.einsum("st,st->", by_direction[first:] @ by_direction[first:].T, alike)) if scoring.trait_type == TraitType.BINARY else 0.0
+    more = 0.0
+    if scoring.trait_type == TraitType.BINARY:  # what was unknown of the covariates' part is now of the genetic one, everybody's mean of it
+        values = np.stack([part.values for part in parts])
+        more = float(np.square(by_direction[first:].T @ values).sum(axis=0).mean())
     return replace(
-        scoring, store_rows=rows, signed_means=means, signed_scales=scales, coefficients=laid(scoring.coefficients) + shift, posterior_draws=law, alpha=alpha,
-        covariate_draws=covariate_draws, covariate_spread=spread[:first], genetic_variance=scoring.genetic_variance + max(more, 0.0),
+        scoring, store_rows=rows, signed_means=means, signed_scales=scales, coefficients=coefficients, posterior_draws=law, alpha=alpha, covariate_draws=covariate_draws,
+        covariate_spread=spread[:first], genetic_variance=scoring.genetic_variance + more,
     )
