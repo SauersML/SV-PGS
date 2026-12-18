@@ -16,7 +16,7 @@ from sv_pgs.artifact import FittedModel, Prediction, load_model, predict, with_f
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, effect_report
+from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, REPORT_PEOPLE, effect_report
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, save_fit, work_folder
 from sv_pgs.progress import kept_in, tell
 from sv_pgs.tables import People, missing_by_name, read_table, write_table
@@ -25,8 +25,6 @@ MODEL, LOG, PEOPLE, SCORES, ACCURACY, TYPES, SUMMARY = "model", "log.txt", "peop
 TRAINING, HELD_OUT = "training", "held out"
 SCORE_COLUMNS = ("id", "trait", "score", "score_sd", "prediction", "observed", "used_as")
 ACCURACY_COLUMNS = ("trait", "kind", "people", "cases", "from", "measure", "value", "low", "high")
-REPORT_PEOPLE = 5_000
-"""The most people over whom the report by variant type takes its variances; more change it little."""
 _NORMAL = stats.norm.ppf(0.975)
 """Standard deviations to each side of a normal law's 95% range."""
 

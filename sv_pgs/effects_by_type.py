@@ -396,6 +396,8 @@ def _read_through(
 
 
 REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "left_of_prior", "chance_it_matters", "note")
+REPORT_PEOPLE = 5_000
+"""The most people over whom the report takes its variances. The variance of a score over so many has a standard error of about 2%, sqrt(2 / 5,000)."""
 STATUS = "experimental, no interval"
 """What every row says of itself until intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives neither
 an interval nor a ``verdict``."""
