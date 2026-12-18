@@ -316,6 +316,11 @@ def level_of(above: float, squares: float, per_variance: float) -> float:
     return float((above + error * np.exp(-0.5 * (above / error) ** 2 - log_ndtr(above / error)) / np.sqrt(2.0 * np.pi)) / (squares * per_variance))
 
 
+def added(second: float, ratio: float) -> float:
+    """The log of how many times as much variance an acting record has on average as one of the first class, where the second has these log odds among them and this log ratio of its variance."""
+    return float(np.logaddexp(0.0, second + ratio) - np.logaddexp(0.0, second))
+
+
 def start(name: str, mean: float, columns: int) -> np.ndarray:
     """``mean``: an effect's expected variance per standard deviation."""
     # 0.03, 0.2, 0.95, 4.2, 0.05: where the learning begins, three laws chosen by hand to lie on different sides of the answer: begin at one that the products'
@@ -323,7 +328,8 @@ def start(name: str, mean: float, columns: int) -> np.ndarray:
     chance, width = {"few": (0.03, 1.0), "many": (0.2, 1.0), "wide": (0.95, 4.2)}[name]
     # -4, 4: of the acting records one in 55, with 55 times the variance, chosen by hand. From "few" and "many" 15 to 500 strong effects on 20,000 weak ones then find the law of highest evidence;
     # with one acting record in 300 for "few", 150 strong ones took the first class and the weak ones were lost.
-    first = np.array([np.log(chance / (1.0 - chance)), np.log(mean / chance) - 0.5 * width**2, np.log(width), np.log(0.05 * mean), -4.0, 4.0])
+    second = -4.0, 4.0
+    first = np.array([np.log(chance / (1.0 - chance)), np.log(mean / chance) - 0.5 * width**2 - added(*second), np.log(width), np.log(0.05 * mean), *second])
     return np.concatenate([first, np.zeros(2 * columns)])
 
 
@@ -349,15 +355,17 @@ class Update:
     def __init__(self, name: str, level: float, columns: int, stretches: int, rounds: int, seed: int, known: np.ndarray | None = None) -> None:
         """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``known``
         [2, numbers]: the middle and the standard deviation of each number's prior, NaN for one that isn't given. Then a column's width is learned around 0, and the first class's log variance has
-        its middle where it has all of the expected variance, at the middles of their share and width."""
+        its middle where both classes together have all of the expected variance, at the middles of the other numbers."""
         self.numbers, self.seed = start(name, level, columns), seed
         # Acting records with a log-normal of width 1 and all of the expected variance: the same for every start.
         given, self.spread = (np.full(self.numbers.size, np.nan), None) if known is None else known
         share, width = ACTING if np.isnan(given[0]) else 1.0 / (1.0 + np.exp(-given[0])), np.nan_to_num(given[2])
         # A number that is held begins where it is held.
-        self.numbers = self.numbers if self.spread is None else np.where(self.spread <= HELD, given, self.numbers)
+        begun, self.numbers = self.numbers, self.numbers if self.spread is None else np.where(self.spread <= HELD, given, self.numbers)
+        self.numbers[1] += added(*begun[4:6]) - added(*self.numbers[4:6])
+        second = np.where(np.isnan(given[4:6]), SECOND, given[4:6])
         # The middle of the prior for the small variance, a twentieth of the expected one, chosen by hand: learn it from the traits of a cohort.
-        middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * level), *SECOND], np.zeros(2 * columns)])
+        middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width) - added(*second), width, np.log(0.05 * level), *second], np.zeros(2 * columns)])
         self.centre = np.where(np.isnan(given), middles, given)
         self.pieces = pieces_of(stretches)
         self.by_round: list[np.ndarray] = []

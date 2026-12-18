@@ -138,6 +138,16 @@ def products_of(effect: np.ndarray, people: int, rng: np.random.Generator) -> le
     return learn_law.Products.of(gram, scores, people + 2.0 * effect @ scores - effect @ (gram @ effect), people, 1)
 
 
+@pytest.mark.parametrize("known", [None, effect_law.one_class(0)])
+def test_a_law_begins_with_the_variance_it_is_given_and_has_its_middle_there(known):
+    for name in ("few", "many"):
+        update = effect_law.Update(name, 2e-6, 0, 40, 5, 1, known)
+        for numbers in (update.numbers, update.centre):
+            expected = effect_law.second_moment(effect_law.nodes_of(numbers, np.zeros((1, 0)), np.zeros(1)))
+            # The records that don't act have a twentieth of it beside.
+            np.testing.assert_allclose(expected / 2e-6, 1.045, atol=0.01)
+
+
 def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
     rng, count = np.random.default_rng(8), 6000
     useful, noise = (rng.random(count) < 0.2 for _column in range(2))
