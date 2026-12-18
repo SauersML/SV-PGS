@@ -1,6 +1,7 @@
 """A fit on everybody goes on from one on most of them: under its law, from where its chains ended."""
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -10,10 +11,12 @@ import pytest
 from sv_pgs import law_learning
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.artifact import load_model, save_model
+from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.effect_law import SavedLaw, nodes_of
 from sv_pgs.first_fit import Ended, moved_law
 from sv_pgs.fit_model import fit
 from sv_pgs.posterior_chains import CHAINS
+from tests.budgets import cpu_budget, detected_cards
 from tests.stores import trait_request, trait_store
 from tests.test_learned_fit import _r2, _scores
 
@@ -48,17 +51,18 @@ def test_a_law_says_the_same_of_every_record_in_the_numbers_of_other_people() ->
         np.testing.assert_allclose(after.log_scale[some, None] + after.log_variance, before.log_scale[:, None] + before.log_variance, atol=1e-9)
 
 
-def test_the_second_fit_learns_no_law_and_is_as_good_as_one_that_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("budget", [cpu_budget, pytest.param(lambda: detected_cards(1), marks=pytest.mark.cuda)], ids=["processors", "card"])
+def test_the_second_fit_learns_no_law_and_is_as_good_as_one_that_does(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, budget: Callable[[], ComputeBudget]) -> None:
     store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
     outside = np.arange(store.n_samples) >= store.n_samples * 4 // 5
     everybody, most = ~outside, ~outside & (np.arange(store.n_samples) % 5 > 0)
-    first = fit(trait_request(store, covariate, trait, most, tmp_path / "first"))
+    first = fit(trait_request(store, covariate, trait, most, tmp_path / "first", budget=budget()))
     first.certificate["prior_settled"][:] = True  # with so few people it may not have
     save_model(tmp_path / "first_model", first)
-    alone = fit(trait_request(store, covariate, trait, everybody, tmp_path / "alone"))
+    alone = fit(trait_request(store, covariate, trait, everybody, tmp_path / "alone", budget=budget()))
 
     monkeypatch.setattr(law_learning, "learn", lambda *_arguments, **_options: pytest.fail("the law was learned again"))
-    second = fit(trait_request(store, covariate, trait, everybody, tmp_path / "second", begun=tmp_path / "first_model"))
+    second = fit(trait_request(store, covariate, trait, everybody, tmp_path / "second", budget=budget(), begun=tmp_path / "first_model"))
     law, before = second.hyperparameters[0], first.hyperparameters[0]
     np.testing.assert_allclose(law.matters, before.matters)
     assert law.numbers.shape == before.numbers.shape and second.converged[0] and second.provenance.problem_digest == alone.provenance.problem_digest
