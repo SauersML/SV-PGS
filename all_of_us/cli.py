@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import signal
 import sys
 
 from all_of_us import mirror
@@ -11,6 +12,7 @@ from all_of_us.pipeline import PART, memory_report, run_pipeline
 from all_of_us.run import STEP_NAMES, read_config
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.fit_journal import save_soon
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -84,6 +86,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
     if args.command == "workspace-run":
         if args.base and args.mirror is None:
             raise SystemExit("workspace-run --base needs --mirror, which names the runs this one is based on.")
+        signal.signal(signal.SIGUSR2, lambda _number, _frame: save_soon())  # the machine is about to be taken away (launcher/workspace/run_step.sh)
         remote, bases = (None, []) if args.mirror is None else mirror.mirrors(args.mirror, args.base or ())
         summaries = run_pipeline(
             read_config(args.config, remote), workspace_bindings(), detect_compute_budget(), through=args.through, store_shard=args.store_shard,

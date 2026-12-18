@@ -91,3 +91,16 @@ def test_each_job_is_priced_by_its_shape_and_time_and_each_run_is_totalled() -> 
     assert "unpriced, not in the total: svpgs-aou-wa3-train-2" in text
     # Durations only: no clock time of any zone.
     assert not re.search(r"\d\d:\d\d", text)
+
+
+def test_every_attempt_of_a_job_whose_machines_were_taken_away_counts() -> None:
+    """Three hours, the machine taken away, an hour in the queue, and running again for half an hour; then the same job once it has ended."""
+    def hours(*parts):
+        return NOW - datetime.timedelta(hours=sum(parts))
+
+    events = [_changed("SCHEDULED", "RUNNING", hours(4.5)), _task_event("FAILED", hours(1.5), 50001), _changed("RUNNING", "QUEUED", hours(1.5)), _changed("SCHEDULED", "RUNNING", hours(0.5))]
+    assert spend.job_hours(_job("j", "c3d-highmem-30", "SPOT", 2000, "RUNNING", events=events), NOW) == (3.5, "")
+    # Batch's own sum counts where it is more, and what it left out of it never lowers the cost.
+    assert spend.job_hours(_job("j", "c3d-highmem-30", "SPOT", 2000, "RUNNING", run_seconds=4 * 3600, events=events), NOW)[0] == 4.0
+    ended = [*events, _changed("RUNNING", "FAILED", hours(0.25))]
+    assert spend.job_hours(_job("j", "c3d-highmem-30", "SPOT", 2000, "FAILED", run_seconds=900, events=ended), NOW)[0] == 3.25
