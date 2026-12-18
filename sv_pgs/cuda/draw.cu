@@ -120,7 +120,7 @@ extern "C" __global__ void draw(
     #else
     const auto masses_of = [&](const int) { return (const float*)0; };
     #endif
-    const Law law = law_of_trait(node_exp, acts, rates, stretches, far, trait, lane);
+    const LaneLaw law = law_of_trait(node_exp, acts, rates, stretches, far, trait, lane);
     for (int pass = 0; pass < before + passes; ++pass) {
         const unsigned count_of = (unsigned)(turn + pass);
         for (int run = 0; run < count; run += RUN) {

@@ -1,6 +1,6 @@
 // One step of a chain in draw.cu: a record's effect drawn given all others, by a warp. And how a warp weighs trades of two linked records.
 //
-// Constants from the caller are those of draw.cu. ``Law`` is what each lane holds of a trait's law while it draws, some of the nodes and some of the points, and ``Ahead`` what it fetches
+// Constants from the caller are those of draw.cu. ``LaneLaw`` is what each lane holds of a trait's law while it draws, some of the nodes and some of the points, and ``Ahead`` what it fetches
 // for one record while the one before steps. A walk takes about 25 NODES operations.
 
 #define EVERY_LANE 0xFFFFFFFFu
@@ -50,7 +50,7 @@ __device__ __forceinline__ Curve from_lane(const Curve& own, const int lane)
     return {from_lane(own.pull, lane), from_lane(own.bend, lane), from_lane(own.share, lane), from_lane(own.square, lane)};
 }
 
-struct Law {
+struct LaneLaw {
     float lattice[LANE_NODES];
     bool acts[LANE_NODES];
     #if NUMBERS > 0
@@ -61,10 +61,10 @@ struct Law {
     #endif
 };
 
-__device__ __forceinline__ Law law_of_trait(
+__device__ __forceinline__ LaneLaw law_of_trait(
     const float* const node_exp, const float* const acts, const float* const rates, const float* const stretches, const float* const far, const int trait, const int lane)
 {
-    Law law;
+    LaneLaw law;
     #pragma unroll
     for (int own = 0; own < LANE_NODES; ++own) {
         const int node = own * 32 + lane;
@@ -138,7 +138,7 @@ __device__ __forceinline__ Place from_lane(const Place& own, const int lane)
 // The drawn effect and its node, and what the record adds to the sums; every lane has the same.
 struct Drawn { float effect, laws[SUMS]; int node; };
 
-__device__ __forceinline__ Drawn step_of(const Place& place, const Law& law, const Ahead& here, const int lane)
+__device__ __forceinline__ Drawn step_of(const Place& place, const LaneLaw& law, const Ahead& here, const int lane)
 {
     const float ratio = place.ratio, z = place.t + place.held;
     float share[LANE_NODES], left[LANE_NODES], root[LANE_NODES], upto[ENTRIES], whole = 0.0f, one = 0.0f, two = 0.0f;
