@@ -134,10 +134,13 @@ class Trait:
     """The zeros and ones of a yes/no trait; only those of people who count are read."""
     outside: F64Array | None
     """What is known of a yes/no trait's log odds before the fit, by person: published scores by their weights. Its effects are those beside it. A measured trait's comes off its values before Stage 0."""
+    known: float
+    """The variance of the trait, in the noise's unit, that published scores among the covariates explain beyond the others. It counts as heritability (``prior_average.size_prior``)."""
 
     @classmethod
     def of(
         cls, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, moment: MomentStart, places: I64Array | None = None, labels: F64Array | None = None, outside: F64Array | None = None,
+        known: float = 0.0,
     ) -> Trait:
         """``gaussian``'s only trait on the records of ``statistics``. ``moment``: what Stage 0 says of its noise and its effects, for a yes/no trait on the log odds. ``places``: the trait's own records,
         all where None. One of which the covariates leave no more than rounding isn't one."""
@@ -160,7 +163,7 @@ class Trait:
         trait = cls(
             gaussian=gaussian, ties=ties, pieces=Pieces(members_by_block(ties, [np.arange(block.start, block.stop) for block in statistics.blocks()])), weights=weights, projector=projector,
             target=_beyond(projector, (np.sqrt(weights) * values)[:, None])[0], degrees=degrees, squares=squares, own=own, left=np.where(own, left, 1.0), noise=moment.noise, expected=moment.mean_variance,
-            labels=labels, outside=np.zeros(labels.size) if labels is not None and outside is None else outside,
+            labels=labels, outside=np.zeros(labels.size) if labels is not None and outside is None else outside, known=known,
         )
         if lease is not None:
             lease.release_with(trait)

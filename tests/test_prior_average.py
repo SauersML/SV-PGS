@@ -95,6 +95,61 @@ def test_a_learned_law_s_size_has_the_density_of_the_heritability_it_expects() -
         assert share[(places > first) & (places <= last)].sum() == pytest.approx(above - below, abs=0.01), (first, last)
 
 
+def _equal_effects(directions: int) -> np.ndarray:
+    """A law under which each of so many effects has the same variance, 1 in all at a size of 0."""
+    return law_heritability(nodes_of(np.array([60.0, 0.0, -40.0, -90.0]), np.zeros((directions, 0)), np.full(directions, -np.log(directions))), np.ones(directions, dtype=bool))
+
+
+def test_what_published_scores_explain_counts_as_heritability() -> None:
+    """The log odds of (P + W) / (P + W + s) are what is normal, whatever the scores' part P and the noise s; without a score it is the density of the own effects' share, to the last bit."""
+    generator, records = np.random.default_rng(10), 400
+    law = law_heritability(nodes_of(np.array([-2.5, -4.0, 0.2, -10.0]), np.zeros((records, 0)), generator.normal(scale=0.5, size=records)), np.ones(records, dtype=bool))
+    alone, middle = size_prior(law), np.log(HERITABILITY_MEDIAN_ODDS)
+    for place in (-6.0, 0.0, 3.0):
+        odds, slope = law.with_slope(place)
+        assert alone(place) == size_prior(law, 0.0)(place) == slope - 0.5 * (0.5 * (odds - middle)) * (0.5 * (odds - middle))
+    assert alone(1.25, 0.7) == alone(1.25 - np.log(0.7))
+    # So many equal effects explain what they are expected to, to a fiftieth.
+    expected, sizes = _equal_effects(6_000), np.linspace(-9.0, 5.0, 1_401)
+    for known, noise in ((0.3, 0.5), (2.0, 0.1), (0.01, 1.0)):
+        density, whole = size_prior(expected, known), np.log((known + np.exp(sizes)) / noise)
+        wanted = -0.125 * np.square(whole - middle) + sizes - np.log(known + np.exp(sizes))
+        found = np.array([density(size, noise) for size in sizes])
+        np.testing.assert_allclose(found - found[700], wanted - wanted[700], atol=0.03)
+
+
+def test_the_ranges_beside_a_good_score_hold_when_the_prior_is_of_the_whole_trait() -> None:
+    """1,000 people, 12,000 directions of the genome, half of the trait's variance genetic and .55 of that in a published score. In the genotypes' own directions what the score leaves is
+    normal, with the eigenvalues of Marchenko and Pastur, so the posterior of the own effects' variance is exact on a grid. A prior of a small heritability for what the score leaves gives too
+    much of it to the noise."""
+    people, directions, traits, known, own, noise = 1_000, 12_000, 600, 0.275, 0.225, 0.5
+    ratio, left = people / directions, own + noise
+    places = (1.0 - np.sqrt(ratio)) ** 2 + 4.0 * np.sqrt(ratio) * (np.arange(20_000) + 0.5) / 20_000
+    mass = np.cumsum(np.sqrt(np.maximum((1.0 + np.sqrt(ratio)) ** 2 - places, 0.0) * (places - places[0] + 1e-12)) / places)
+    eigen = places[np.searchsorted(mass / mass[-1], (np.arange(250) + 0.5) / 250)]  # each for four people
+    squares = (own * eigen + noise) * np.random.default_rng(20261218).chisquare(people // eigen.size, size=(traits, eigen.size))
+    shares, expected = (np.arange(80) + 0.5) / 80, _equal_effects(directions)
+    variances = left * (np.outer(eigen, shares) + 1.0 - shares)
+    likelihood = -0.5 * (people // eigen.size * np.log(variances).sum(axis=0) + squares @ (1.0 / variances))
+
+    def fitted(score: float) -> tuple[float, float]:
+        """The noise on average, and how many people's own part lies in their 90 % range."""
+        density = size_prior(expected, score)
+        logs = likelihood + np.array([density(np.log(left * share), left * (1.0 - share)) for share in shares]) - np.log(shares * (1.0 - shares))
+        weights = np.exp(logs - logs.max(axis=1, keepdims=True))
+        weights /= weights.sum(axis=1, keepdims=True)
+        low, high = np.zeros(traits), np.full(traits, 5.0)
+        for _halving in range(40):
+            middle = 0.5 * (low + high)
+            held = np.sum(weights * (2.0 * ndtr(middle[:, None] / np.sqrt(left * shares)) - 1.0), axis=1)
+            low, high = np.where(held < 0.9, middle, low), np.where(held < 0.9, high, middle)
+        return float(np.mean(weights @ (left * (1.0 - shares)))), float(np.mean(2.0 * ndtr(low / np.sqrt(own)) - 1.0))
+
+    (whole_noise, whole_held), (part_noise, part_held) = fitted(known), fitted(0.0)
+    assert abs(whole_noise - noise) < 0.03 and whole_held > 0.85, (whole_noise, whole_held)
+    assert part_noise > whole_noise + 0.02 and part_held < whole_held - 0.03, (part_noise, part_held)
+
+
 def test_a_law_without_a_record_of_the_trait_s_own_or_with_a_number_missing_expects_no_heritability() -> None:
     """It costs that trait its fit and no other (``stage2_wiring._NO_FIT``)."""
     law = nodes_of(np.array([-2.5, -4.0, 0.2, -10.0]), np.zeros((5, 0)), np.zeros(5))

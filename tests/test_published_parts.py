@@ -7,14 +7,14 @@ from pathlib import Path
 import numpy as np
 import pytest
 
-from sv_pgs import results
+from sv_pgs import learned_fit, results
 from sv_pgs.artifact import FittedModel, predict, save_model
 from sv_pgs.config import InputError
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fit_model import FitRequest, fit, request_problem
 from sv_pgs.genotype_files import import_genotypes
 from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, ending_notes
-from sv_pgs.published_parts import PublishedPart, parts_of, with_published
+from sv_pgs.published_parts import PublishedPart, explained, parts_of, with_published
 from sv_pgs.results import MODEL, SUMMARY, fit_people
 from sv_pgs.score_files import PublishedScore
 from tests.budgets import cpu_budget
@@ -108,17 +108,43 @@ def test_a_trait_without_a_fit_gets_no_effects(tmp_path: Path) -> None:
     assert left.alpha.size == 2
 
 
-def test_a_fit_takes_what_a_published_score_says_and_leaves_one_that_says_nothing(tmp_path: Path) -> None:
+def test_what_scores_explain_is_what_the_other_covariates_leave_to_them() -> None:
+    """Each trait among its own people and with its own covariates, as least squares with and without the scores have it."""
+    rng, people = np.random.default_rng(8), 500
+    age, sex = rng.normal(size=people), (rng.random(people) < 0.5).astype(np.float64)
+    first = rng.normal(size=people) + 0.8 * age  # a score that goes along with a covariate
+    covariates = np.column_stack([np.ones(people), age, sex, first, rng.normal(size=people)])
+    columns = np.array([[True, True, True, True], [False, True, True, True]])
+    training = np.column_stack([rng.random(people) < 0.8, sex > 0.0])  # the second one's people are all of one sex
+    targets = np.where(training, 1e3 + (2.0 * age + first)[:, None] + rng.normal(size=(people, 2)), np.nan)
+    found = explained(2, covariates, columns, targets, training)
+    for model, variance in enumerate(found):
+        rows, own = training[:, model], np.flatnonzero(np.concatenate([[True], columns[model]]))
+        left = [np.linalg.lstsq(covariates[np.ix_(rows, some)], targets[rows, model], rcond=None)[0] for some in (own, own[:-2])]
+        squares = [np.mean(np.square(targets[rows, model] - covariates[np.ix_(rows, some)] @ alpha)) for some, alpha in zip((own, own[:-2]), left)]
+        assert variance == pytest.approx(squares[1] - squares[0], rel=1e-6)
+
+
+def test_a_fit_takes_what_a_published_score_says_and_leaves_one_that_says_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store, covariate, trait, genetic = trait_store(tmp_path / "store", 7)
     rng, records = np.random.default_rng(4), np.arange(store.n_variants)
     dosage = store.read_codes(0, store.n_variants).astype(np.float64).T / CODES_PER_DOSAGE
     true = np.linalg.lstsq(dosage - dosage.mean(axis=0), genetic, rcond=None)[0]
     outside = np.arange(store.n_samples) >= store.n_samples * 4 // 5
     scores = _score(records, true), _score(records, rng.permutation(true), "PGS000002")
+    known, sample_further = [], learned_fit.sample_further
+
+    def watched(starts, *arguments, **named):
+        known.append(starts.trait.known)
+        return sample_further(starts, *arguments, **named)
+
+    monkeypatch.setattr(learned_fit, "sample_further", watched)
     model = fit(trait_request(store, covariate, trait, ~outside, tmp_path / "work", published=scores))
     assert model is not None and model.covariate_names == ("covariate",)
     weight, error = model.certificate[PUBLISHED_WEIGHT][0], model.certificate[PUBLISHED_ERROR][0]
     assert np.all(np.abs(weight - [genetic.std(), 0.0]) < 5.0 * error)
+    # The trait's heritability counts what the scores explain of it: all that is genetic here.
+    assert known == [pytest.approx(genetic[~outside].var(), rel=0.3)]
     new = np.flatnonzero(outside)
     found = predict(model, store, new, covariate[new, None], cpu_budget()).genetic.means[:, 0]
     assert np.corrcoef(found, genetic[new])[0, 1] ** 2 > 0.9
