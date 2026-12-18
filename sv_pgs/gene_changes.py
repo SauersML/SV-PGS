@@ -149,14 +149,14 @@ def small_change(transcript: Transcript, position: int, ref: str, alt: str, sequ
 
 
 def sv_change(transcript: Transcript, kind: str, first: int, stop: int) -> str | None:
-    """What an SV does that takes away, doubles or turns the bases from ``first`` to ``stop``, or puts new ones before ``first``."""
+    """What an SV does that takes away, doubles or turns the bases from ``first`` to ``stop``, or puts new ones in their place, or before ``first`` where there are none."""
     exons, coding = transcript.exons, transcript.coding
     if any(left < first and stop < right for (_, left), (right, _) in pairwise(exons)):
         return IN_INTRON
     whole = first <= exons[0, 0] and stop >= exons[-1, 1]
     touches = bool(np.any((coding[:, 0] < stop) & (coding[:, 1] > first)))
     if kind == "INS":
-        return "insertion" if any(start < first < end for start, end in coding) else None
+        return "insertion" if touches else None
     if kind == "DEL":
         return "whole deletion" if whole else "deletion" if touches else None
     if kind == "DUP":
@@ -172,7 +172,7 @@ def sv_change(transcript: Transcript, kind: str, first: int, stop: int) -> str |
 class Variant:
     """A variant of one chromosome. A small one has its alleles and the place of the first reference base, from 0; an SV has
     its ``kind`` (DEL, DUP, INS or INV) and the reference bases that it takes away, doubles or turns. An SV's insertion stands
-    before ``first``."""
+    in place of these bases, or before ``first`` where it takes none away."""
 
     first: int
     stop: int

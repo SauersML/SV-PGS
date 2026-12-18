@@ -27,6 +27,7 @@ from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, REPOR
 from sv_pgs.finished import stated_build
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, require_memory, save_fit, work_folder
 from sv_pgs.genotype_files import SITES_FILE
+from sv_pgs.known_genes import add_where_known
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.published_parts import ERROR, WEIGHT
@@ -195,6 +196,7 @@ def _request(
         raise InputError(f"everybody would be held out (--hold-out {hold_out}), and nobody is left to learn from. Does the family column say the same for everybody?")
     people = People(people.path, {name: [column[row] for row in kept] for name, column in people.table.items()}, [people.names[row] for row in kept], people.store_columns[kept])
     held, known = held[kept], known[kept]
+    add_where_known(store)
     scores = tuple(read_score(path, store.root / SITES_FILE, stated_build(store.root)) for path in published)
     for line in [line for score in scores for line in score.said()]:
         tell(line)

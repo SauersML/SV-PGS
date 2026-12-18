@@ -258,8 +258,8 @@ def tables(folder: Path) -> dict[str, str]:
     for study, found in studies.items():
         scenario, heritability = study[-2:]
         kind = next(kind for kind in ALIKE if f"_{kind}" in scenario)
-        pairs = [("svpgs", named.get((scenario.replace(f"_{kind}", ""), heritability))), (f"exact_{kind}", "exact_same"),
-                 *((name, "shared_effects") for name in found if name.startswith(("own_", "unlinked_")))]
+        pairs = [("svpgs", named.get((scenario.replace(f"_{kind}", ""), heritability))), ("svpgs", "exact_same"), (f"exact_{kind}", "exact_same"),
+                 *((name, fit) for name in found if name.startswith(("own_", "unlinked_")) for fit in {"shared_effects": 0, name.replace("own_", "shared_"): 0, "svpgs": 0})]
         for first, second in [*((name, None) for name in found), *(pair for pair in pairs if set(pair) <= set(found) and pair[0] != pair[1])]:
             seeds = [seed for seed in found[first] if not second or seed in found[second]]
             numbers = [[value - other for value, other in zip(found[first][seed][0], found[second][seed][0] if second else [0.0] * len(measures))] for seed in seeds]
