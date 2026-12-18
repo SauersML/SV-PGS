@@ -531,7 +531,10 @@ class People:
 
 class Judge:
     """What the ``people`` say of one chain's moves. The chain's own likelihood decides where a move goes; whether it is made is up to theirs, so that what the chain draws from is right whatever its own is.
-    ``missed``: how much further than the chain's own the people's rose, for every move so far. Beyond a few nats either way hardly a move is made, and a chain that stands still looks settled."""
+    ``missed``: how much further than the chain's own the people's rose, for every move so far. Beyond a few nats either way hardly a move is made, and a chain that stands still looks settled.
+
+    A sweep's way back is taken to be as likely as the chain's own rise says. Two small things stand against that. The narrow parts of the law draw by a parabola and are counted by K, which are nearly the same
+    over the short way that they reach. And a wide part draws only the grid's points, while a change of the law leaves an effect between two of them."""
 
     def __init__(self, people: People) -> None:
         self.people, self.score, self.missed = people, np.zeros(len(people.training)), list[float]()
