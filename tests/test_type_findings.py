@@ -6,7 +6,7 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from benchmarks.averages.type_coverage import coverage, moves
-from benchmarks.averages.type_findings import between
+from benchmarks.averages.type_findings import between, said
 from sv_pgs.effects_by_type import covariances
 
 
@@ -20,6 +20,14 @@ def test_the_products_give_the_covariances_that_the_people_have() -> None:
     with ThreadPoolExecutor(3) as pool:
         found = between((codes @ codes.T).astype(np.float32), effects.astype(np.float32), index, types, people, pool)
     np.testing.assert_allclose(found, covariances(values), rtol=1e-4, atol=1e-4 * np.abs(found).max())
+
+
+def test_a_law_says_what_its_columns_do_to_an_effects_expected_square() -> None:
+    names, rare = ("frequency", "SV", "other"), -30.0
+    draws = np.array([[rare, 0.0, 0.0, 0.0, 0.1, 1.0, 5.0, 0.2, 2.0, 7.0], [0.0, 0.0, 0.0, 0.0, 0.1, 1.0, 5.0, 0.2, 2.0, 7.0]])
+    found = said(draws, names)
+    np.testing.assert_allclose(found["frequency_power"], [-0.2, -0.25])
+    np.testing.assert_allclose(found["structural_factor"], np.exp([3.0, 2.5]))
 
 
 def row(trait: str, rounds: int, quantity: str, truth: float, mean: float, half: float, acting: int = 1, group: str = "deletion") -> dict[str, str]:

@@ -8,7 +8,8 @@ stand the same draws under the trait's true law, which no learner can beat on av
 come from that of the law which gave them. Variances are what the covariates leave.
 
 A row of OUT.tsv is one quantity of one group of records: its truth, how many of the group's records truly act, its mean, standard deviation and points over the draws of both chains, and each chain's own mean. ``law`` in place of a group: what the drawn laws
-themselves expect, before the effects are looked at. ``--starts`` without a name learns nothing: the true law alone. ``type_coverage`` reads the rows.
+themselves expect, before the effects are looked at; and of a learned one what it says where effects come from, over all draws of its numbers: ``frequency_power``, of a variant's variance in its effect's expected
+square per allele, and ``structural_factor``, by how much a structural variant's is larger than that of a small one alike in all else. ``--starts`` without a name learns nothing: the true law alone. ``type_coverage`` reads the rows.
 
 With the cohort's STORE a measured trait also goes through the package itself: ``package`` are the draws that its fit keeps for reports and intervals. The fit samples under the middle of each start's law,
 with an overall size drawn beside. The same two laws then run in the chains here, the first under the one start's and the second under the other's: ``package's middle`` holds them where the fit does, without
@@ -32,12 +33,12 @@ from threadpoolctl import threadpool_limits
 from benchmarks.averages import learn_on_genotypes
 from benchmarks.averages.learn_law import Law, Products, columns_of, each, learn, schedule, swept, true_law
 from benchmarks.averages.yes_no import YesNo
-from benchmarks.law_test import STRUCTURAL, Trait, commit, drawn, pieces
+from benchmarks.law_test import STRUCTURAL, SV_FACTOR, TRAITS, Trait, commit, drawn, own_factors, pieces
 from benchmarks.prior_regions import SEED
 from benchmarks.simulate import CODES_PER_ALLELE
 from benchmarks.variant_effects import SOURCE, known
 from sv_pgs import law_learning, posterior_chains
-from sv_pgs.effect_law import ACTING
+from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE
 from sv_pgs.effects_by_type import ALL, Layout, Tally, quantities, variant_types
 from sv_pgs.fit_model import DRAW_COUNT
 
@@ -113,6 +114,13 @@ def expected(law: Law, structural: np.ndarray) -> dict[str, float]:
     return {"acting": float(np.mean(chance)), "genetic_variance": float(variance.sum()), "structural_share": float(variance[structural].sum() / variance.sum())}
 
 
+def said(draws: np.ndarray, names: Sequence[str]) -> dict[str, np.ndarray]:
+    """What ``draws`` [draws, numbers] of a law's numbers say about where effects come from: the logarithm of what a column does to an effect's expected square is ``effect_law.factors``'."""
+    first = draws.shape[1] - 2 * len(names)
+    logs = {name: draws[:, first + names.index(name)] / (1.0 + np.exp(draws[:, 0])) + draws[:, first + len(names) + names.index(name)] for name in ("frequency", "SV")}
+    return {"frequency_power": logs["frequency"] + FREQUENCY_SLOPE[0], "structural_factor": np.exp(logs["SV"])}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("cohort", type=Path)
@@ -126,7 +134,7 @@ def main() -> None:
     given = parser.parse_args()
     began, held = time.perf_counter(), {name: dict(np.load(given.cohort / f"{name}.npz")) for name in ("records", "spreads", "scores", "traits", "people")}
     records, spread, left, gram = held["records"], held["spreads"]["spread"], held["spreads"]["left"], np.load(given.cohort / "gram.npy")
-    layout, (_design, columns, base), structural = layout_of(records), columns_of(records, spread), records["kind"] >= STRUCTURAL
+    layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread), records["kind"] >= STRUCTURAL
     codes, revision, diagonal = np.load(given.cohort / "codes.npy", mmap_mode="r"), commit(), np.diag(gram).astype(np.float64)
     print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     given.out.parent.mkdir(parents=True, exist_ok=True)
@@ -164,10 +172,13 @@ def main() -> None:
             law = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
             truths |= {("law", quantity): value * (size**2 if quantity == "genetic_variance" else 1.0) for quantity, value in expected(law, structural).items()}
 
+            _heritability, _cases, (*_rest, power, factors) = TRAITS[kind]
+            factors = own_factors(factors, records, list(TRAITS).index(kind), int(seed)) if isinstance(factors, str) else factors
+            truths |= {("law", "frequency_power"): power, ("law", "structural_factor"): factors.get("SV", SV_FACTOR)}
             true_counts = {group: int(np.isin(layout.index[acting], places).sum()) for group, places in layout.groups().items()}
 
-            def write(start: str, rounds: int, share: int, seconds: float, chains: list[list[Law]], effects: np.ndarray | None = None) -> None:
-                """The rows of ``effects`` [draws, records], those of a chain under each list of laws where they aren't given; as many of the draws belong to every law."""
+            def write(start: str, rounds: int, share: int, seconds: float, chains: list[list[Law]], effects: np.ndarray | None = None, numbers: np.ndarray | None = None) -> None:
+                """The rows of ``effects`` [draws, records], those of a chain under each list of laws where they aren't given; as many of the draws belong to every law. ``numbers``: all draws of the laws' own."""
                 began = time.perf_counter()
                 if effects is None:
                     effects = np.concatenate([effects_of(products, laws, 7_000_000 * copy, pool) for copy, laws in enumerate(chains, 1)])
@@ -177,6 +188,8 @@ def main() -> None:
                 for quantity in expectations[0]:
                     scale = size**2 if quantity == "genetic_variance" else 1.0
                     found["law", quantity] = np.repeat([scale * one[quantity] for one in expectations], len(effects) // len(expectations))
+                if numbers is not None:
+                    found |= {("law", quantity): values for quantity, values in said(numbers, design.names).items()}
                 for (group, quantity), values in found.items():
                     first, second = np.split(values, 2)
                     writer.writerow([name, start, rounds, share, revision, round(seconds, 1), group, quantity, *(f"{value:.6g}" for value in (
@@ -190,7 +203,7 @@ def main() -> None:
             for start, (rounds, share) in product(given.starts, given.rounds):
                 learned = learn(products, columns, base, start, rounds, given.sweeps, pool, 11, share, ACTING)
                 chosen = learned["draws"][np.linspace(0, len(learned["draws"]) - 1, 2 * given.laws).astype(int)]
-                write(start, rounds, share, learned["seconds"], [[each(numbers, columns, base) for numbers in chosen[copy::2]] for copy in range(2)])
+                write(start, rounds, share, learned["seconds"], [[each(numbers, columns, base) for numbers in chosen[copy::2]] for copy in range(2)], numbers=learned["draws"])
             if given.store is not None and trait.cases is None:
                 learned, whole, scale, kept, seconds = in_package(given.cohort, given.store, name, 11)
                 rounds, middles = learned.laws[0]["rounds"], [[each(one["numbers"], whole, scale)] for one in learned.laws]
@@ -198,7 +211,8 @@ def main() -> None:
                 write("package", rounds, law_learning.SHARE, seconds, middles, kept)
                 write("package's middle", rounds, law_learning.SHARE, 0.0, [law * given.laws for law in middles])
                 write("package's laws", rounds, law_learning.SHARE, 0.0, [
-                    [each(numbers, whole, scale) for numbers in one["draws"][np.linspace(0, len(one["draws"]) - 1, given.laws).astype(int)]] for one in learned.laws])
+                    [each(numbers, whole, scale) for numbers in one["draws"][np.linspace(0, len(one["draws"]) - 1, given.laws).astype(int)]] for one in learned.laws],
+                    numbers=np.concatenate([one["draws"] for one in learned.laws]))
 
 
 if __name__ == "__main__":
