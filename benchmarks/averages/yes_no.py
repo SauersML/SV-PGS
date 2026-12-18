@@ -129,6 +129,9 @@ def together(codes, odds):
     return found
 
 
+_LEAST = np.finfo(np.float64).tiny
+
+
 @compiled(nogil=True, error_model="numpy")
 def standing(sums):
     """Up to three chances, and how many people have each, that stand for a group of people: ``sums`` holds how many these are and the sums of the first five powers of their chances, and these are the
@@ -136,7 +139,7 @@ def standing(sums):
     record's carriers likely cases: with one in seven at .9 and the others at .7 % it puts K at -72 where it is 19."""
     people, mean = sums[0], max(sums[1] / sums[0], 0.0)
     chance, count = np.array([mean, 0.0, 0.0]), np.array([people, 0.0, 0.0])
-    if mean == 0.0:
+    if mean**5 < _LEAST:  # nobody here can be a case, and of the powers nothing is left to divide by
         return chance, count
     second, third, fourth, fifth = sums[2] / people / mean**2, sums[3] / people / mean**3, sums[4] / people / mean**4, sums[5] / people / mean**5
     # The chances' powers about the mean, in units of it. What is left of a sum below 1e-9 of it is rounding.

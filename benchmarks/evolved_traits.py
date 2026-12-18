@@ -399,8 +399,10 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
     return {name: [float(f"{value:.5g}") for value in (*np.quantile(over, (0.05, 0.5, 0.95), method="weibull"), over.mean(), float(np.squeeze(truth[name])))] for name, over in draws.items() if np.all(np.isfinite(over))}
 
 
-def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None, effects: np.ndarray | None = None, seed: int = SEED) -> dict[str, object]:
-    """One fit of the package, its random numbers those of ``seed``. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. With the true
+def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None, effects: np.ndarray | None = None, seed: int = SEED,
+         annotated: bool = True) -> dict[str, object]:
+    """One fit of the package, its random numbers those of ``seed``. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. Not
+    ``annotated``: the law knows the variants' frequencies, types and lengths, and nothing of genes and exons. With the true
     ``effects`` of a measured trait, also what the report on types of variants makes of the fit (``reported``)."""
     from all_of_us.effects import variant_effects
     from benchmarks import fitting
@@ -430,7 +432,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         peak_gb(start=True)
         started = time.perf_counter()
         with DosageStore.open(root / "store") as store, open(written, "w", buffering=1) as log, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
-            model = fit(fitting.request(store, people.covariates, outcome[:, None], training, budget=budget, work_dir=root / "work", seed=seed))
+            model = fit(fitting.request(store, people.covariates, outcome[:, None], training, annotated_prior=annotated, budget=budget, work_dir=root / "work", seed=seed))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predict(model, store, np.flatnonzero(~training)[:10], people.covariates[~training][:10], budget)  # the scores below are from the effects; this only has to work
         save_model(root / "model", model)
@@ -541,9 +543,9 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             if relation is None and method.startswith(("given", "best")):
                 continue
             try:
-                if method in ("svpgs", "without_svs", "given", "given_without_svs", "given_no_frequency"):
+                if method in ("svpgs", "without_svs", "without_annotations", "given", "given_without_svs", "given_no_frequency"):
                     given = None if not method.startswith("given") else (relation.weights, relation.at(people.records), relation.variances(people.scale[name] * factor))
-                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name], job["fit_seed"])
+                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name], job["fit_seed"], method != "without_annotations")
                     per_record = found.pop("effects")
                     effects, line = per_record["mean"], line | found
                 elif method in ("best", "best_without_svs", "best_no_frequency"):
@@ -584,7 +586,7 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
 
 EVERY = [f"{trait}_evolved" for trait in TRAITS]
 OTHERS = ["ridge", "ldpred2", "ldpred2_rare", "megaprs", "megaprs_rare"]
-FULL = ["svpgs", "without_svs", "best", "best_without_svs", "best_no_frequency", *OTHERS]
+FULL = ["svpgs", "without_svs", "without_annotations", "best", "best_without_svs", "best_no_frequency", *OTHERS]
 OF_100_000, OF_500_000 = 0.0034, 0.0172
 """The region's heritability at which 10,000 people know as much about each variant as 100,000 or 500,000 do in a trait of heritability .5
 over 2,900 megabases: .5 x 2 / 2,900 times ten or fifty."""
@@ -704,7 +706,7 @@ def cohort(arguments: argparse.Namespace) -> None:
 
 
 LABELS = {"African": "AFR", "European": "EUR", "East Asian": "EAS", "admixed": "admixed"}
-OWN_COLUMNS = ("cases", "r2_svs", "r2_others", "sv_share", "genetic_variance", "causal", "causal_svs", "svs", "unseen", "open_gain", "best_other", "refusals", *profile_log.ROW)
+OWN_COLUMNS = ("fit_seed", "cases", "r2_svs", "r2_others", "sv_share", "genetic_variance", "causal", "causal_svs", "svs", "unseen", "open_gain", "best_other", "refusals", *profile_log.ROW)
 """Beside ``summarize.FITS``: the score's SV part against the genetic value's SV part, the same for the rest, the SVs' share of the genetic
 variance in these people, that variance, and the share of it in Europeans that is in variants too rare to be records."""
 
@@ -752,8 +754,8 @@ def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
         about = {
             "scenario": " ".join(filter(None, (line["strength"], trait, form))) + (f", {line['cases']} cases" if line["cases"] else ""), "heritability": line["heritability"], "seed": line["seed"],
             "trained": LABELS[next(iter(train))] if len(train) == 1 else "all", "people": sum(train.values()), "records": line["records"], "variants": "without SVs" if str(line["method"]).endswith("without_svs") else "all",
-            "method": {"without_svs": "svpgs", "best_without_svs": "best", "given": "svpgs_given", "given_without_svs": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
-            "note": line.get("failed", ""), "refusals": len(line.get("refusals") or ()), "cases": line["cases"] or None, "causal": facts["causal"], "causal_svs": facts["causal_svs"], "svs": line["svs"], "unseen": facts["unseen"],
+            "method": {"without_svs": "svpgs", "without_annotations": "svpgs_without_annotations", "best_without_svs": "best", "given": "svpgs_given", "given_without_svs": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
+            "note": line.get("failed", ""), "refusals": len(line.get("refusals") or ()), "fit_seed": line.get("fit_seed"), "cases": line["cases"] or None, "causal": facts["causal"], "causal_svs": facts["causal_svs"], "svs": line["svs"], "unseen": facts["unseen"],
             **{name: line.get(name) for name in ("seconds", "peak_gb", "cores", "commit", "python", "processor", "open_gain", "best_other", *profile_log.ROW)},
         }
         for group, label in LABELS.items():
@@ -761,7 +763,7 @@ def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
             yield about | {"scored": label, "sv_share": facts[group]["sv_share"], "genetic_variance": facts[group]["variance"], **{name: scored.get(name) for name in ("r2", "slope", "r2_svs", "r2_others")}}
 
 
-EFFECT_COLUMNS = ("scenario", "heritability", "seed", "trained", "people", "method", "type", "frequency", "records", "true", "square", "prior", "true_variance", "square_variance", "prior_variance")
+EFFECT_COLUMNS = ("scenario", "heritability", "seed", "fit_seed", "trained", "people", "method", "type", "frequency", "records", "true", "square", "prior", "true_variance", "square_variance", "prior_variance")
 
 
 def effect_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
@@ -833,14 +835,16 @@ BAR_COLUMNS = ("plan", "strength", "form", "against", "traits", "regions", "svpg
 def bar_rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
     """SV-PGS beside every other score in held-out Europeans, for each plan, strength and form of trait: the mean r2 of both, the mean difference
     with its standard error over regions (the traits of a region aren't independent), how many traits it loses (``LOSS``) and the seed and trait
-    of the worst. ``megaprs_better`` is the better of MegaPRS' two runs for each trait. A fit that failed has an r2 of 0."""
-    found: dict[tuple, dict[tuple, dict[str, float]]] = {}
+    of the worst. ``megaprs_better`` is the better of MegaPRS' two runs for each trait. A fit that failed has an r2 of 0, and several of one trait, each with a seed of its own
+    (``--fit-seed``), count as their mean."""
+    each: dict[tuple, dict[tuple, dict[str, list[float]]]] = {}
     for line in lines:
         if line["method"] is not None:
             trait, _, form = str(line["trait"]).partition("_")
-            scores = found.setdefault((line["plan"], line["strength"], form or trait), {}).setdefault((line["seed"], trait), {})
-            scores[str(line["method"])] = 0.0 if line.get("failed") else line["scored"][HOME]["r2"]
-    for (plan, strength, form), traits in sorted(found.items()):
+            scores = each.setdefault((line["plan"], line["strength"], form or trait), {}).setdefault((line["seed"], trait), {})
+            scores.setdefault(str(line["method"]), []).append(0.0 if line.get("failed") else line["scored"][HOME]["r2"])
+    for (plan, strength, form), fits in sorted(each.items()):
+        traits = {key: {method: float(np.mean(values)) for method, values in of.items()} for key, of in fits.items()}
         for scores in traits.values():
             if {"megaprs", "megaprs_rare"} <= set(scores):
                 scores["megaprs_better"] = max(scores["megaprs"], scores["megaprs_rare"])
@@ -865,7 +869,7 @@ def table(arguments: argparse.Namespace) -> None:
     for path in arguments.fits:
         for text in path.read_text().splitlines():
             line = json.loads(text)
-            lines[line["plan"], line["region"], line["trait"], line["method"], line["commit"]] = line  # a fit made again at the same commit replaces the first
+            lines[line["plan"], line["region"], line["trait"], line["method"], line["commit"], line.get("fit_seed")] = line  # a fit made again at the same commit with the same seed replaces the first
     chosen = [lines[key] for key in sorted(lines, key=str)]
     (arguments.out / "fits.tsv").write_text(table_text((*FITS, *OWN_COLUMNS), rows(chosen)))
     (arguments.out / "effects.tsv").write_text(table_text(EFFECT_COLUMNS, effect_rows(chosen)))
