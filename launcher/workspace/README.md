@@ -168,5 +168,14 @@ says in one line whether the cap is enough for all jobs side by side. The cap of
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.
 
+**The number for all traits.** Each run's report has its own trait alone. Once the runs are finished, this puts them together:
+
+    all-of-us main-number gs://<ops bucket>/svpgs/<run> gs://<ops bucket>/svpgs/<run> ... --out FOLDER
+
+It starts no fit and writes nothing to the bucket. The tables in `FOLDER` are the ones that a single run of all these traits would
+have (`across_traits.tsv`, `trait_covariance.tsv`, `heterogeneity.tsv`), and the first row's `relative_gain` is the main number. A trait
+whose run isn't finished is named there and counted among those left out. Runs that don't belong together are refused with the
+reason. If the config's `left_out_people` is a path that this machine doesn't have, `--left-out-people` says where the list lies here.
+
 **The form before.** Up to commit `d12f664a6dd2` each arm had a run of its own, and `submit.sh` submitted the jobs. A run that has begun
 is finished with the commit it was begun with. The `samples` and `store` of such a run serve a new one as its base.
