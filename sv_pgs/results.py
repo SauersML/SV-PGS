@@ -3,6 +3,7 @@
 A result is a folder. ``summary.txt`` is written last: with it the result is finished, and without it the same command goes on where the last one stopped."""
 from __future__ import annotations
 
+import hashlib
 import os
 import shutil
 from collections.abc import Sequence
@@ -11,12 +12,12 @@ from pathlib import Path
 import numpy as np
 from scipy import stats
 
-from sv_pgs._typing import F64Array, I64Array
+from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.artifact import FittedModel, Prediction, load_model, predict, with_fit
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, effect_report
+from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, REPORT_PEOPLE, effect_report
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, save_fit, work_folder
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.progress import kept_in, tell
@@ -211,7 +212,7 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
         if measured or failed:
             write_table(folder / ACCURACY, ACCURACY_COLUMNS, [*measured, *_without_fit(request, failed)])
         tell("what each type of variant contributes")
-        types, = effect_report([model], store, np.sort(people.store_columns[request.training.any(axis=1)]), {}, budget.host_bytes // 2, budget.cpu_threads)
+        types, = effect_report([model], store, _some(people, request.training.any(axis=1)), {}, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
     summary = "\n".join([*_said_of_accuracy(measured, model), *_said_of_types(types), *_doubts(model, failed), *_files(folder, bool(measured))]) + "\n"
     aside = folder / f".{SUMMARY}"
@@ -228,6 +229,13 @@ def _without_fit(request: FitRequest, failed: dict[str, str]) -> list[tuple[obje
         tuple((dict.fromkeys(ACCURACY_COLUMNS, "NA") | {"trait": trait, "kind": "yes/no" if kinds[trait] == TraitType.BINARY else "measured", "note": f"no fit: {reason}"}).values())
         for trait, reason in failed.items()
     ]
+
+
+def _some(people: People, trained: BoolArray) -> I64Array:
+    """Up to REPORT_PEOPLE of the people who ``trained``, drawn by their IDs, as columns of the store in its order."""
+    rows = np.flatnonzero(trained).tolist()
+    drawn = sorted(rows, key=lambda row: hashlib.sha256(f"report {people.names[row]}".encode()).digest())[:REPORT_PEOPLE]
+    return np.sort(people.store_columns[drawn])
 
 
 # ---- What is said at the end

@@ -103,9 +103,10 @@ def setting(point: int) -> dict[str, float | None]:
 
 def simulate(knobs: Mapping[str, float | None], seed: int, panel: panel_people.Panel | None = None) -> Study:
     """The people and traits of one setting of ``KNOBS`` (a measured trait has ``cases`` 0), the people from the coalescent or of the
-    haplotypes of ``panel``. A function of the arguments alone."""
+    haplotypes of ``panel``. A function of the arguments alone. Up to the most people in ``KNOBS`` a study with fewer has the first
+    of the same ones; with more than that they are all others."""
     draws = [np.random.default_rng([SEED, seed, stream]) for stream in range(6)]
-    most = int(KNOBS["people"][1]) + TEST
+    most = max(int(KNOBS["people"][1]), int(knobs["people"])) + TEST
     small = round(knobs["minority"] * most / 2)
     counts = {name: count for name, count in (("YRI", small), ("CEU", most - 2 * small), ("CHB", small)) if count}
     length = int(1e6 * knobs["records"] / knobs["density"])
@@ -227,8 +228,8 @@ def laws_at_records() -> Iterator[list[dict[str, list]]]:
     the trait's own evidence about the numbers, -1/2 x'Mx + b'x with the ``matrix`` M and ``linear`` b, before any prior."""
     learn, seen = law_learning.learn, []
 
-    def learning(main: object, moment: object, columns: object, base: np.ndarray, *arguments: object, **options: object) -> object:
-        found = learn(main, moment, columns, base, *arguments, **options)
+    def learning(trait: object, columns: object, base: np.ndarray, *arguments: object, **options: object) -> object:
+        found = learn(trait, columns, base, *arguments, **options)
         own, rows = found.chains.trait.own, []
         for numbers in (law["numbers"] for law in found.laws):
             law = nodes_of(numbers, columns, base)

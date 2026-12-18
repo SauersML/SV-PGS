@@ -13,7 +13,7 @@ the same way. Two settings:
   ``few_cases_sources`` calculates for a study with 10,000 cases.
 - ``region``: all of the heritability, ``DENSE``, is in the cohort's records, where the people's own data have much to say too.
 
-The disease is fitted without a study, with the related one and with the other one. ``r2`` is with the true genetic value of the people outside the fit, beyond the covariates, ``here`` that with the part of it
+The disease is fitted without a study, with the related one, with it and the size of its effects as a column of the law (``size_of``), and with the other one in the same way. ``r2`` is with the true genetic value of the people outside the fit, beyond the covariates, ``here`` that with the part of it
 which the cohort's records have. ``slope``: what the genetic value, on the log odds, goes up by where the score goes up by 1. Beside the fits stand each published score alone, with the weight that the fit's
 people give it; ``line``, the best that any two weights of the related study's score and the finished fit without it can do, which needs the truth; and ``ridge`` with the true heritability, where COHORT has
 the products of all records."""
@@ -69,6 +69,13 @@ def per_allele(engine: Engine, records: int, means: np.ndarray) -> np.ndarray:
     whole = np.zeros(records)
     whole[engine.rows] = means.reshape(-1, engine.rows.size).mean(axis=0) / engine.scales * CODES_PER_ALLELE
     return whole
+
+
+def size_of(effects: np.ndarray, spread: np.ndarray) -> np.ndarray:
+    """How large each published effect is, for the law of what it leaves: the log of its square per standard deviation, above the square of what they are on average. A study says nothing about the
+    effects that it couldn't see, so all of those far below the average are one."""
+    size = np.abs(effects) * np.sqrt(spread)
+    return np.log1p(np.square(size / size.mean()))
 
 
 def published(problem: Problem, effects: np.ndarray, chance: np.ndarray, variance: np.ndarray, study: float, seed: int, rng: np.random.Generator) -> np.ndarray:
@@ -152,7 +159,7 @@ def study(folder: Path, problem: Problem, setting: str, cases: float, draw: int,
         print("ROW", json.dumps(row), flush=True)
 
     fits = {}
-    for name, columns_used in (("nothing", []), ("related", [0]), ("unrelated", [1])):
+    for name, columns_used, sized in (("nothing", [], False), ("related", [0], False), ("related", [0], True), ("unrelated", [1], True)):
         began, known_part, more = time.perf_counter(), None, {}
         if columns_used:
             found = weights_of([said(labels, design, scores[problem.training][:, columns_used], counted, yes_no=True)], scores[problem.training][:, columns_used], DRAW_COUNT, draw)
@@ -160,11 +167,14 @@ def study(folder: Path, problem: Problem, setting: str, cases: float, draw: int,
             # What the weight should be on average: the slope of the genetic value on the score, on the log odds.
             right = odds * float(genetic @ scores[:, columns_used[0]]) / float(np.square(scores[:, columns_used[0]]).sum())
             more = {"weight": round(float(found.mean[0, 0]), 3), "error": round(float(found.draws[0, 0].std()), 3), "right": round(right, 3), "chance": round(float(found.chance[0, 0]), 3)}
-            told(f"{name} study alone", known_part, **more)
-        means, notes = fitted(disease, known_part, columns, draw)
+            if not (name == "related" and sized):
+                told(f"{name} study alone", known_part, **more)
+        given_records = replace(disease, records=disease.records | {"published_size": size_of(of_records[columns_used[0]], spread)}) if sized else disease
+        means, notes = fitted(given_records, known_part, [*columns, *(["published_size"] if sized else [])], draw)
         fits[name] = values_of(problem, means[:, None])[:, 0]
         total = fits[name] if known_part is None else fits[name] + known_part
-        told(f"fit with the {name} study" if columns_used else "fit without a study", total, **more, **notes, seconds=round(time.perf_counter() - began, 1))
+        method = f"fit with the {name} study" + (" and its sizes" if sized else "") if columns_used else "fit without a study"
+        told(method, total, **more, **notes, seconds=round(time.perf_counter() - began, 1))
     pair = np.column_stack([scores[:, 0], fits["nothing"]])
     apart_of = np.column_stack([score_beyond(test, one[outside]) for one in pair.T])
     told("line", pair @ np.linalg.lstsq(apart_of, truth, rcond=None)[0])

@@ -3,8 +3,8 @@
 Made by `python -m benchmarks.index` from the pages, the results' folders and git's history. Don't edit it. **Nothing here was run again for it:** a
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
-- **44 of 93 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
-- **6 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
+- **44 of 94 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
+- **7 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
 - **63 of the 66 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
@@ -86,6 +86,7 @@ the fits that stored theirs, each on the cores it had.
 | [related_traits](results/related_traits) | `related_traits.py` | 5ef85e73, c9738320, 2b6e0da2 | 2026-12-17 |  | made up |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
 | [reported_relations](results/reported_relations) | `prior_study/reported_relations.py` | f95e3299 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
 | [search_orders](results/search_orders) | `many_traits.py`, `search_orders.py` at 32aaeb7b | 32aaeb7b | 2026-12-16 |  |  | 2.07 h in 12 fits | doesn't say what the data are |
+| [shared_class](results/shared_class) | `prior_study/shared_class.py`, `prior_study/shared_class_likelihood.py` |  |  |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet, no fits here, and no version named |
 | [shared_effects](results/shared_effects) | `prior_study/chains_together.py`, `prior_study/shared_effects.py` | ce4e83f8 | 2026-12-17 | 0 to 29 | traits made up on public 1000 Genomes haplotypes | the page says 4 to 10 minutes |  |
 | [shared_places](results/shared_places) | `prior_study/shared_places.py` | fe86a9f5, 94a2b321, caf583d7 | 2026-12-16 | 0 to 9 | traits made up on public 1000 Genomes haplotypes | the page says 20 minutes |  |
 | [silent](results/silent) | `prior_study/cohort.py`, `prior_study/traits.py`, `contest.py`, `silent.py` | d4a9190a, 0c139f4c | 2026-12-17 | 330 to 341 | traits made up on public 1000 Genomes haplotypes | 2.47 h in 81 fits | no answer yet |
