@@ -306,8 +306,10 @@ def test_a_source_has_one_set_of_tables_in_one_lease(monkeypatch: pytest.MonkeyP
     gc.collect()
     assert broker.held(HOST) == 0
     broker.capacities[HOST] = needed - 1
-    with pytest.raises(MemoryError, match="correlations within pieces"):
-        sweeps_of(problem, [part_of(problem, 0, Pieces(problem["member_blocks"]))])
+    calls.clear()
+    with pytest.raises(MemoryError, match="products within pieces"):
+        swept(sweeps_of(problem, [part_of(problem, 0, Pieces(problem["member_blocks"]))]), problem, (0,))
+    assert not calls  # the room for all pieces is asked for before the first is made
 
 
 def test_a_fixed_point_of_the_dense_sweep_is_one_here() -> None:
