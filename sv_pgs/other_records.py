@@ -40,9 +40,11 @@ from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import CHROMOSOMES, CODES_PER_DOSAGE, DosageStore, StoreRowReader
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
-from sv_pgs.genotype_files import CODES, NOT_STATED
+from sv_pgs.genotype_files import CODES, NOT_STATED, X_FILE
 from sv_pgs.neighbours import _APART, GAUGES, Neighbours
+from sv_pgs.tables import read_table
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, structural_variant_class_from_token
+from sv_pgs.x_copies import X, outside_the_ends
 
 ABSENT, SAME, TURNED, OTHER_STRAND, OTHER_STRAND_TURNED = range(5)
 """How the other file has a record."""
@@ -292,11 +294,23 @@ def ways(records: Iterable[tuple[str, list[Allele]]], others: Iterator[tuple[str
     return Ways(*(np.concatenate(part) for part in zip(*parts, strict=True)))
 
 
-def _unlisted(found: Found, frequency: F64Array, nobody: BoolArray, people: int) -> F64Array:
-    """For each record that the other file lacks, the chance that it was looked for there and left out because none of its ``people`` has the ALT allele, whose ``frequency`` is known where the
+def _carried_by(sites: Path, store: DosageStore, build: str | None) -> I64Array:
+    """How many chromosomes the people of ``store`` have at each record of ``sites``: two each, but on X outside its shared ends a man has one."""
+    own = [(CHROMOSOMES[name], np.array([allele.position for allele in alleles], dtype=np.int64)) for name, alleles in chromosomes(sites)]
+    carried = [np.full(places.size, 2 * store.n_samples) for _chromosome, places in own]
+    if build and (store.root / X_FILE).exists():
+        copies = sum(map(int, read_table(store.root / X_FILE)["copies"]))
+        for (chromosome, places), count in zip(own, carried, strict=True):
+            if chromosome == X:
+                count[outside_the_ends(places, build)] = copies
+    return np.concatenate([np.zeros(0, dtype=np.int64), *carried])
+
+
+def _unlisted(found: Found, frequency: F64Array, nobody: BoolArray, carried: I64Array) -> F64Array:
+    """For each record that the other file lacks, the chance that it was looked for there and left out because none of the chromosomes ``carried`` there has the ALT allele, whose ``frequency`` is known where the
     model was fitted, NaN for a record that no model reads. Of each kind of records some part is looked for in a file at all, and some part of what ``nobody`` has is listed all the same. Both
-    follow from the records that are there, those with the allele and those without, beside how many of each are to be expected among so many people."""
-    chance, without = np.zeros(found.row.size), (1.0 - frequency) ** (2 * people)
+    follow from the records that are there, those with the allele and those without, beside how many of each are to be expected among so many chromosomes."""
+    chance, without = np.zeros(found.row.size), (1.0 - frequency) ** carried
     for kinds in ((SNV, MIRRORED), (INDEL,), (LONG, SYMBOLIC)):
         own = np.isin(found.kind, kinds) & np.isfinite(frequency) & ~found.uncertain
         there = own & (found.row >= 0)
@@ -470,7 +484,7 @@ def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Pat
     sums, used = np.asarray(store.variant_table.sum_code), found.row >= 0
     nobody = np.zeros(found.row.size, dtype=bool)
     nobody[used] = sums[found.row[used]] == np.where(found.turned[used], MAXIMUM_CODE * store.n_samples, 0)
-    unlisted = _unlisted(found, frequency, nobody, store.n_samples)
+    unlisted = _unlisted(found, frequency, nobody, _carried_by(sites, store, theirs))
     kept = neighbours or Neighbours.none()
     further = further_off(kept, found, means, scales, store)
     scorings, lost = zip(*(moved(scoring, found, unlisted, kept, further.untold) for scoring in model.scoring), strict=True)

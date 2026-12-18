@@ -1,0 +1,56 @@
+# Nobody has run these steps again yet.
+# The measured traits only: measured_summary.tsv, measured_gaps.tsv and measured_bar.tsv. The yes/no traits' tables aren't made here.
+data = "made-up traits on public 1000 Genomes haplotypes"
+cores = 16
+memory_gb = 9  # of the largest fit
+hours = 15     # from the median seconds of each tool's fits, two at a time up to 30,000 people
+
+[[step]]  # the people, their traits and the three sizes
+commit = "b920653d"
+with = ["h5py", "msprime"]
+run = """
+python -m benchmarks.prior_study.cohort wide $DATA
+mkdir $OUT/drawn
+for name in observed_truth.npy samples.npz variants.npz; do ln -s $DATA/wide/$name $OUT/drawn/$name; done
+python -m benchmarks.prior_study.traits --cohort $OUT/drawn --first 330 --seeds 12 --heritabilities 0.05 0.008 --scenarios sparse infinitesimal {sparse,infinitesimal}_binary_{0.1,1,5,50}
+for people in 10000 30000 99999; do python -m benchmarks.contest prepare --source $OUT/drawn --training $people --out $OUT/size$people; done
+"""
+
+[[step]]  # the other tools
+commit = "4fd4cb9d"
+with = ["h5py", "msprime"]
+run = """
+bash benchmarks/rivals_environment.sh $DATA/rivals
+bash benchmarks/r_environment.sh $DATA/r
+export PATH=$PATH:$DATA/rivals/bin:$DATA/r/bin
+fit() { python -m benchmarks.contest fit --cohort $OUT/size$1 --out $OUT/fits --workers $2 --limit $3 --methods $4 --traits $5; }
+fit 10000 2 7200 "ldpred2 elastic gvamp ridge gblup bayesr lasso megaprs" "$(echo {sparse,infinitesimal}_h{0.05,0.008}_s{330..341})"
+fit 30000 2 14400 "ldpred2 elastic gvamp ridge gblup megaprs" "$(echo {sparse,infinitesimal}_h0.05_s{330..341})"
+fit 99999 1 28800 "ldpred2 elastic gvamp ridge gblup megaprs" "$(echo {sparse,infinitesimal}_h0.05_s{330..335})"
+"""
+
+[[step]]  # SV-PGS
+commit = "6424fcc7"
+with = ["h5py", "msprime"]
+each = {version = ["0c139f4c", "6424fcc7"]}
+run = """
+fit() { python -m benchmarks.contest fit --cohort $OUT/size$1 --out $OUT/fits_{version} --workers $2 --limit $3 --methods svpgs --commit $(git rev-parse {version}) --traits $4; }
+fit 10000 2 7200 "$(echo {sparse,infinitesimal}_h{0.05,0.008}_s{330..341})"
+fit 30000 2 7200 "$(echo {sparse,infinitesimal}_h0.05_s{330..341})"
+fit 99999 1 7200 "$(echo {sparse,infinitesimal}_h0.05_s{330..335})"
+"""
+
+[[step]]  # the tables
+with = ["h5py", "msprime"]
+run = """
+set -f
+for people in 10000 30000 99999; do
+  for fits in fits fits_0c139f4c fits_6424fcc7; do
+    methods=svpgs; [ $fits != fits ] || methods="ldpred2 elastic gvamp ridge gblup megaprs"
+    [ $fits$people != fits10000 ] || methods="$methods bayesr lasso"
+    python -m benchmarks.contest rows --cohort $OUT/size$people --out $OUT/$fits --traits sparse_h* infinitesimal_h* --methods $methods > $OUT/rows_${people}_$fits
+  done
+done
+set +f
+python -m benchmarks.sizes $OUT/rows_* --named benchmarks/results/contest_sizes/named.tsv --version 6424fcc7 --out $OUT/measured_
+"""

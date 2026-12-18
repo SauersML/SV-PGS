@@ -38,9 +38,9 @@ _ASTRAY = 0.01
 it replaces the number."""
 _SURE = np.log(1000.0)
 """The genotypes decide where one answer makes them a thousand times as likely as the other. Elsewhere the people's sex does, and where nobody says it the likelier answer."""
-MOST_UNSURE = 0.01
-"""By hand: the share of the people for whom the likelier answer will do. Among very many some always have too few calls on X; with more of them than this the file or the table of known places is wrong. How often
-the likelier answer is right for them, measured in people whose sex is known, replaces the number."""
+MOST_WRONG = 0.01
+"""By hand: the share of all people for whom the likelier answer may be expected to be wrong. Of 3,202 sequenced people whose sex is known, 1,813 were unsure by 20 SNVs and it was wrong for 22 of them, and by 40
+SNVs 597 were and it was wrong for 4. So how many are unsure says little, and what the genotypes leave open for each says how many are wrong."""
 _ONES, _TWOS, _ONE_COPY, _TWO_COPIES, HAPLOID = range(5)  # 5: one row for each of these names
 _AT_PLACES = HAPLOID + 1
 """The rows of ``counted``: how often a person's value is one ALT allele and how often two; how often a copy number is 1 and how often 2; how many of the genotypes are written with a single allele, which only
@@ -73,8 +73,9 @@ def counted(codes: U8Array, positions: I64Array, units: NDArray, copy_number: Bo
     return found
 
 
-def who_has_one(counts: I64Array, build: str, men: Mapping[int, bool]) -> tuple[BoolArray, BoolArray]:
-    """Who has one copy of X, by all files' ``counted``, and for whom that is only the likelier answer. ``men``: of some people, by their places, whether they are men."""
+def who_has_one(counts: I64Array, build: str, men: Mapping[int, bool]) -> tuple[BoolArray, F64Array]:
+    """Who has one copy of X, by all files' ``counted``, and the chance that this is wrong for those for whom it is only the likelier answer, 0 for the others. ``men``: of some people, by their places, whether
+    they are men."""
     better = np.zeros(counts.shape[1])
     if build in BUILDS:
         once, twice = counts[_AT_PLACES + 2 * BUILDS.index(build) :][:2]
@@ -86,7 +87,8 @@ def who_has_one(counts: I64Array, build: str, men: Mapping[int, bool]) -> tuple[
     for person, man in men.items():
         if unsure[person]:
             one[person], unsure[person] = man, False
-    return one, unsure
+    other = np.exp(-np.abs(better))
+    return one, np.where(unsure, other / (1.0 + other), 0.0)
 
 
 def _written_as_1(ones: I64Array, twos: I64Array) -> BoolArray:
