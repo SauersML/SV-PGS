@@ -39,13 +39,14 @@ def test_the_bar_counts_losses_against_the_better_run_and_a_failed_fit_as_zero()
 
     scores = {0: (0.50, 0.52, 0.10), 1: (0.40, 0.10, 0.44), 2: (0.30, 0.20, 0.10)}
     lines = [line(seed, method, r2) for seed, values in scores.items() for method, r2 in zip(("svpgs", "megaprs", "megaprs_rare"), values)]
-    lines += [line(3, "svpgs", None, failed="ValueError"), line(3, "megaprs", 0.2), line(3, "megaprs_rare", 0.1), line(3, "ridge", 0.1)]
+    lines += [line(3, "svpgs", None, failed="ValueError"), line(3, "megaprs", 0.2), line(3, "megaprs_rare", 0.1), line(3, "ridge", 0.1), line(3, "ridge", 0.3)]
     rows = {row["against"]: row for row in bar_rows(lines)}
     better = rows["megaprs_better"]
     assert (better["traits"], better["regions"], better["losses"]) == (4, 4, 2)  # .02 behind isn't a loss, .04 is, and so is the fit that failed
     assert abs(better["difference"] - (-0.02 - 0.04 + 0.10 - 0.20) / 4) < 1e-12
     assert better["worst"] == "some 3: -0.200"
     assert rows["ridge"]["traits"] == 1 and rows["ridge"]["se"] is None
+    assert abs(rows["ridge"]["difference"] + 0.2) < 1e-12  # two fits of one trait count as their mean
 
 
 def test_the_report_is_judged_on_the_records_and_people_of_the_fit():
