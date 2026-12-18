@@ -554,9 +554,14 @@ def error_of(truth: np.ndarray, one: np.ndarray, other: np.ndarray, groups: int 
     return float(np.sqrt((values.size - 1) * values.var()))
 
 
+def share_inside(truth: np.ndarray, score: np.ndarray, variance: np.ndarray) -> float | None:
+    """``contest.in_interval``, or None if the fit left anybody without a finite variance: such an interval is missing, not missed."""
+    return contest.in_interval(truth, score, variance) if np.isfinite(variance).all() else None
+
+
 def table(folder: Path, out: Path, others: list[str], laws: list[str]) -> None:
     """``traits.tsv``: a row for each trait and score; a method without a score for a trait has r2 0 there and no slope, and ``expects`` is the variance that a learned law expects over the trait's true one.
-    ``shares.tsv``: for each share of cases the mean r2 of each score, and its difference from the ceiling with a standard error over the traits."""
+    ``shares.tsv``: for each share of cases the mean r2 of each score, and its difference from the ceiling with a standard error over the traits. ``in_interval`` is the mean over the ``with_interval`` traits whose fit gave variances."""
     people, kept, ways, laws = np.load(folder / "people.npz"), np.load(folder / "traits.npz"), [other.split("=", 1) for other in others], dict(law.split("=", 1) for law in laws)
     left = np.load(folder / "spreads.npz")["left"]
     outside = ~people["training"]
@@ -580,7 +585,10 @@ def table(folder: Path, out: Path, others: list[str], laws: list[str]) -> None:
                 continue
             stored = np.load(path)
             score = score_beyond(covariates, stored[mean[0] if mean else "genetic_mean"])
-            scores[way] = score, unit, contest.in_interval(sizes[unit], score, stored["genetic_variance"]) if "genetic_variance" in stored and not mean else None
+            inside = share_inside(sizes[unit], score, stored["genetic_variance"]) if "genetic_variance" in stored and not mean else None
+            if "genetic_variance" in stored and not mean and inside is None:
+                print("NO VARIANCE", way, name)
+            scores[way] = score, unit, inside
         for way, (score, unit, inside) in scores.items():
             own, expects = judged(truth, covariates, score), ""
             if way in laws and (path := Path(laws[way].format(trait=name))).exists():
@@ -593,14 +601,14 @@ def table(folder: Path, out: Path, others: list[str], laws: list[str]) -> None:
         for row in rows:
             print(*(f"{value:.4g}" if isinstance(value, float) else value for value in row.values()), sep="\t", file=handle)
     with (out / "shares.tsv").open("w") as handle:
-        print("cases", "score", "traits", "r2", "less_than_ceiling", "error", "below_ceiling", "slope", "in_interval", sep="\t", file=handle)
+        print("cases", "score", "traits", "r2", "less_than_ceiling", "error", "below_ceiling", "slope", "in_interval", "with_interval", sep="\t", file=handle)
         for share in (*SHARES, None):
             for way in dict.fromkeys(row["score"] for row in rows):
                 own = [row for row in rows if row["score"] == way and share in (None, row["cases"])]
                 if own:
                     gaps, inside = np.array([row["less_than_ceiling"] for row in own]), [row["in_interval"] for row in own if row["in_interval"] != ""]
                     print("all" if share is None else share, way, len(own), f"{np.mean([row['r2'] for row in own]):.4f}", f"{gaps.mean():.4f}", f"{gaps.std(ddof=1) / np.sqrt(gaps.size):.4f}" if gaps.size > 1 else "",
-                          sum(row["less_than_ceiling"] > 0.005 + row["error"] for row in own), f"{np.mean([row['slope'] for row in own if row['slope'] != '']):.3f}", f"{np.mean(inside):.3f}" if inside else "", sep="\t", file=handle)
+                          sum(row["less_than_ceiling"] > 0.005 + row["error"] for row in own), f"{np.mean([row['slope'] for row in own if row['slope'] != '']):.3f}", f"{np.mean(inside):.3f}" if inside else "", len(inside), sep="\t", file=handle)
     print((out / "shares.tsv").read_text())
 
 
