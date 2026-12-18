@@ -119,13 +119,13 @@ def test_a_fit_uses_the_genes_only_of_the_build_that_they_are_of(made: dict, tmp
         add_where_known(opened)
         assert set(COLUMNS) <= set(opened.variant_table.annotations)
     identity = store / IDENTITY_FILE
-    for build, advice in (("GRCh37", False), ("not stated", True)):
+    for build, why in (("GRCh37", "the genotypes are on GRCh37, and the genes are known on GRCh38"), ("not stated", "don't say their genome build")):
         identity.write_text(identity.read_text().replace('"GRCh38"', f'"{build}"').replace('"GRCh37"', f'"{build}"'))
         with DosageStore.open(store) as opened:
             add_where_known(opened)
             assert not set(COLUMNS) & set(opened.variant_table.annotations)
         told = "".join(capsys.readouterr())
-        assert f"is {build}, not GRCh38" in told and ("--build GRCh38" in told) == advice
+        assert why in told and ("--build GRCh38" in told) == (build == "not stated")
 
 
 def test_a_file_that_tells_its_build_only_by_a_chromosomes_length_gets_the_genes(tmp_path: Path) -> None:

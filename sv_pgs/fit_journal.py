@@ -304,7 +304,8 @@ class Journal(_Course):
                 self._written, self._saves = set(record["values"]["held"]), int(place.name.removeprefix("course"))
                 self._running = -self._saves in self._written
                 break
-            # The machine was taken away while this one was sent to the mirror, and the one before is whole there.
+            # The machine was taken away while this one was sent to the mirror, and the one before is whole there; or it is of another fit.
+            log(f"fit journal: {self._folder.name} does not go on from {place.name}: {self._unit(place.name).changed() if record is None else 'a value that it names is not there'}")
             discard(place)
         else:
             empty(self._folder)

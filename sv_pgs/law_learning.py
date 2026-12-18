@@ -57,7 +57,8 @@ the genome, so that what LD brings in from pieces without effects comes at few b
 
 # How many rounds a further part gets, chosen by hand: as few as give the law that everything at once gives. Down to ``2 * SHARE`` their last half still moves every piece.
 LATER = ROUNDS
-"""How many rounds a law gets with each further part of the genome, the last one of everything too. It comes from nearby, so fewer may be enough; nobody has measured that."""
+"""How many rounds a law gets with each further part of the genome, the last one of everything too. Fewer aren't enough where the first part misleads: with all 15 strong records of a trait in it, 32 rounds lost
+.0096 of r2 (standard error .0047) and 16 lost .0127 (.0062) against everything at once, and the fit still counted as settled (100,000 people, a million records, one seed, 967ab1c5; ``strong_on_weak``)."""
 
 # How often a round draws the effects that move, chosen by hand: as often as makes the slopes' own error smallest for the time of a read.
 PASSES = 10

@@ -23,16 +23,17 @@ pip install "git+https://github.com/SauersML/SV-PGS"
 
 ## Try it
 
-The first line writes a VCF and a table of 2,000 made-up people, and the other three go from these files to scores:
+The first line writes made-up data: 2,000 people whose height is known, and 200 new ones. The others learn a score from the first and give it to the new ones:
 
 ```bash
 sv-pgs example demo
 sv-pgs import demo/genotypes.vcf.gz demo/store
 sv-pgs fit demo/store demo/people.tsv demo/result --traits height --covariates age,sex
-sv-pgs score demo/result demo/store demo/people.tsv demo/scores.tsv
+sv-pgs import demo/new_genotypes.vcf.gz demo/new_store
+sv-pgs score demo/result demo/new_store demo/new_people.tsv demo/new_scores.tsv
 ```
 
-On four processors that took about three minutes, nearly all of it because a machine compiles the fit's loops the first time. The same `fit` once more took five seconds. It ends with what it found:
+On four processors that took about three minutes, nearly all of it because a machine compiles the fit's loops the first time. The same `fit` once more took five seconds. `fit` ends with what it found:
 
 ```
 height, in 405 people held out from a first model, which learned from 1,595 others: share of the variance explained
@@ -46,8 +47,8 @@ height, share of the genetic variance by type of variant (experimental, an estim
   snv: 70.3% from 543 variants, 90.5% of all
 ```
 
-In these data the truth is known: genes make half of what age and sex leave of height, so no score could explain more than 0.5, and the deletions make 40% of that half, more
-than the 29.7% that the fit found. If a fit did not settle, it says so, and [this is what it means](docs/files.md#when-a-fit-did-not-settle).
+In these data the truth is known: genes make half of what age and sex leave of height, so no score could explain more than 0.5, and the deletions make 40% of that half. The
+fit found 29.7%: [such shares usually come out too small](docs/files.md#variant_typestsv-what-each-type-of-variant-contributes). If a fit did not settle, it says so, and [this is what it means](docs/files.md#when-a-fit-did-not-settle).
 
 **What it means.** `fit` learns twice. A first model learns without one in five people and then predicts their height: the first lines say how well, and that is how good the score is for people like
 yours. The model itself then learns from everybody. **In a study on these same people** use `held_out_scores.tsv`, the first model's scores for the people it didn't see: the final model has seen
@@ -56,7 +57,7 @@ everybody, so its scores for them look too good.
 For people of other ancestries a score can be much worse: in simulations one from 10,000 Europeans explained 0.290 of a trait in admixed Africans, and one from as many people of five groups 0.565
 ([what drives accuracy](docs/what_drives_accuracy.md)).
 
-`demo/result` holds these numbers, the scores and the models, and `demo/scores.tsv` has a line for each person. The tables open in any spreadsheet. [Every column is explained here](docs/files.md).
+`demo/result` holds these numbers and the models, and `demo/new_scores.tsv` has a line for each new person. The tables open in any spreadsheet. [Every column is explained here](docs/files.md).
 
 ## Your own files
 
@@ -64,7 +65,7 @@ For people of other ancestries a score can be much worse: in simulations one fro
 - **SVs** in a VCF are recognised by themselves. For PLINK and BGEN, `--svs` takes a table with the columns `id`, `type` and `length`, and `--build GRCh38` says that the positions are of that genome build, for which a fit knows what each variant does to genes.
 - **People:** a table with a column `id`, the traits and the covariates, and `NA` where a value isn't known. A yes/no trait is 1 or 0. Always give age, sex and the first principal components of the genotypes (`plink2 --pca` makes them) as covariates.
 - **Relatives:** give them the same value in a column `family`, so that they are held out together. Otherwise the score looks better than it is.
-- **New people:** `sv-pgs import new.vcf.gz new_store` reads them like the others, and `score` takes `new_store` in place of `store`. It finds the variants by position and alleles, and says how much of the score
+- **New people:** a store and a table of their own, as in the example, with the covariates written as in the fit's table. `score` finds the variants by position and alleles, and says how much of the score
   their files carry at least.
 - **To pass a model on:** the full one holds rare variants, so first make a version without them, `sv-pgs share demo/result demo/store demo/people.tsv demo/shared --carriers N`. It keeps the variants that at least `N` of the people in
   the fit carry, and says what the others cost. The rules of your data say how large `N` must be: where counts up to 20 may not be shown, it is 21.

@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import numpy as np
 
-from sv_pgs.covariates import Adjusted, shared_covariates
+from sv_pgs.covariates import Adjusted, CovariateBasis, covariate_basis, shared_covariates
 
 
 def _three_traits() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -35,6 +35,23 @@ def test_a_model_s_covariates_have_the_same_bits_alone_and_models_that_agree_hav
         np.testing.assert_array_equal(coefficients, its_coefficients)
     twice = shared_covariates(covariates, chosen[[0, 0]], training[:, [0, 0]])
     assert twice[0][0].values.shape == (60, 3) and np.array_equal(twice[0][0].columns, twice[1][0].columns)
+
+
+def test_a_basis_that_is_kept_is_asked_for_once_for_all_models_that_agree() -> None:
+    covariates, chosen, training = _three_traits()
+    asked: list[np.ndarray] = []
+
+    def turned(own: np.ndarray) -> CovariateBasis:
+        asked.append(own)
+        columns, coefficients = covariate_basis(own)
+        return CovariateBasis(-columns, -coefficients)
+
+    chosen[2], covariates[:, 6:] = chosen[1], 0.0
+    found, turned_round = shared_covariates(covariates, chosen, training), shared_covariates(covariates, chosen, training, turned)
+    assert len(asked) == 2 and np.array_equal(asked[1], covariates[training[:, 1]][:, 3:6])
+    for (own, coefficients), (other, its_coefficients) in zip(found, turned_round, strict=True):
+        np.testing.assert_array_equal(own.own, -other.own)
+        np.testing.assert_array_equal(coefficients, -its_coefficients)
 
 
 def test_the_directions_are_those_of_everybody_whoever_counts_for_the_model() -> None:

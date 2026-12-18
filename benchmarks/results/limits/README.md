@@ -1,7 +1,7 @@
 # How far is each part of a fit from what the hardware can do?
 
 <!-- version -->
-*Made with 906c0c47 (2026-12-17), the newest of 7 versions here.*
+*Made with 2d45d552 (2026-12-17), the newest of 8 versions here.*
 <!-- /version -->
 
 **Answer.** Far. A whole fit of a measured trait takes about 16 times as long as 16 processors need to move its bytes and do its arithmetic, by an estimate that is good to a factor of two.
@@ -33,15 +33,15 @@ between neighbours. The limit of the genotypes from the disk is their unpacking,
 | Genotypes from the disk |  | 7.5 | 0 | 800 | instructions | 10 | 68.1 | 6.8 | 1 | 68 | 68 | unpacking and packing in compiled loops (d4816e2e, 9f010044), not timed yet |
 | Sums with covariates and trait |  | 6.3 | 0 | 24 | instructions | 0.3 | 11.8 | 39 | 2 | 24 | 24 | together with the reading |
 | Tables of the records' products |  | 6.3 | 1.1 | 240 | instructions | 3 | 68 | 23 | 1 | 68 | 68 | count pairs of rows, not people |
-| Learning: way back X'r | 8 | 6.3 | 0.06 | 8 | bytes, memory | 0.12 | 2.48 | 20 | 10 | 25 | 25 | one pass over the people for a piece's steps and the next piece's products, in single precision |
-| Learning: forward X d | 8 | 6.3 | 0 | 8 | bytes, memory | 0.12 | 1.46 | 12 | 10 | 15 | 15 | the same pass |
-| Learning: residuals | 8 | 9.4 | 3.1 | 0.5 | bytes, cache | 0.039 | 1.97 | 50 | 10 | 20 | 20 | the same pass; what covariates explain comes off the products, not the people |
+| Learning: way back X'r | 8 | 6.3 | 0.06 | 8 | bytes, memory | 0.12 | 2.48 | 20 | 10 | 25 | 25 | one pass over the people for these three (`handed_over`), not timed in a fit yet |
+| Learning: forward X d | 8 | 6.3 | 0 | 8 | bytes, memory | 0.12 | 1.46 | 12 | 10 | 15 | 15 | one pass over the people for these three (`handed_over`), not timed in a fit yet |
+| Learning: residuals | 8 | 9.4 | 3.1 | 0.5 | bytes, cache | 0.039 | 1.97 | 50 | 10 | 20 | 20 | one pass over the people for these three (`handed_over`), not timed in a fit yet |
 | Learning: draws | 8 | 207 | 0 | 44 | bytes, cache | 0.65 | 11.25 | 17 | 10 | 112 | 112 | all chains in one instruction; more threads than chains |
 | Learning: around the draws | 8 | 1.3 | 2.3 | 1 | bytes, memory | 0.071 | 6.41 | 91 | 10 | 64 | 64 | no copies, no Python between pieces |
 | Learning: the law's own steps, by difference |  | 0.1 | 0.1 | 10 | instructions | 0.12 | 70.9 | 567 | 1 | 71 | 71 | a profile |
-| Sampling: way back X'r | 32 | 6.3 | 0.25 | 32 | instructions | 0.4 | 5.17 | 13 | 10 | 52 | 22 | one pass over the people for a piece's steps and the next piece's products, in single precision |
-| Sampling: forward X d | 32 | 6.3 | 0 | 32 | instructions | 0.4 | 3.46 | 8.6 | 10 | 35 | 12 | the same pass |
-| Sampling: residuals | 32 | 38 | 12 | 2 | bytes, cache | 0.16 | 3.66 | 23 | 10 | 37 | 20 | the same pass |
+| Sampling: way back X'r | 32 | 6.3 | 0.25 | 32 | instructions | 0.4 | 5.17 | 13 | 10 | 52 | 22 | one pass over the people for these three (`handed_over`), not timed in a fit yet |
+| Sampling: forward X d | 32 | 6.3 | 0 | 32 | instructions | 0.4 | 3.46 | 8.6 | 10 | 35 | 12 | one pass over the people for these three (`handed_over`), not timed in a fit yet |
+| Sampling: residuals | 32 | 38 | 12 | 2 | bytes, cache | 0.16 | 3.66 | 23 | 10 | 37 | 20 | one pass over the people for these three (`handed_over`), not timed in a fit yet |
 | Sampling: draws | 32 | 826 | 0 | 176 | bytes, cache | 2.6 | 29.11 | 11 | 10 | 291 | 93 | all chains in one instruction |
 | Sampling: around the draws | 32 | 4.2 | 5.2 | 4 | bytes, memory | 0.18 | 7.53 | 41 | 10 | 75 | 38 | no copies, no Python between pieces |
 | Digest of the files, journal, results |  | 7.5 | 0 | 8 | bytes, memory | 0.15 | 15.3 | 105 | 1 | 15 | 15 | a profile |
@@ -61,9 +61,9 @@ The whole fit took 81.0 seconds, with 7.7 of the 16 processors at work on averag
 | Genotypes from the disk |  | 0.75 | 0 | 80 | instructions | 1 | 5.8 | 5.8 | 1 | 5.8 | as above |
 | Sums with covariates and trait |  | 0.63 | 0 | 2.4 | instructions | 0.03 | 1.75 | 58 | 2 | 3.5 | together with the reading |
 | Tables of the records' products |  | 0.63 | 0.11 | 24 | instructions | 0.3 | 5.8 | 19 | 1 | 5.8 | count pairs of rows, not people |
-| Way back X'r, all 20 reads | 8, 32 | 13 | 0.3 | 40 | instructions | 0.5 | 13.3 | 27 | 1 | 13 | one pass over the people for a piece's steps and the next piece's products, in single precision |
-| Forward X d, all 20 reads | 8, 32 | 13 | 0 | 40 | instructions | 0.5 | 5.6 | 11 | 1 | 5.6 | the same pass |
-| Residuals, all 20 reads | 8, 32 | 47 | 16 | 2.5 | bytes, cache | 0.2 | 4.1 | 21 | 1 | 4.1 | the same pass |
+| Way back X'r, all 20 reads | 8, 32 | 13 | 0.3 | 40 | instructions | 0.5 | 13.3 | 27 | 1 | 13 | one pass over the people for these three (`handed_over`), not timed in a fit yet |
+| Forward X d, all 20 reads | 8, 32 | 13 | 0 | 40 | instructions | 0.5 | 5.6 | 11 | 1 | 5.6 | one pass over the people for these three (`handed_over`), not timed in a fit yet |
+| Residuals, all 20 reads | 8, 32 | 47 | 16 | 2.5 | bytes, cache | 0.2 | 4.1 | 21 | 1 | 4.1 | one pass over the people for these three (`handed_over`), not timed in a fit yet |
 | Draws, all 20 reads | 8, 32 | 1033 | 0 | 220 | bytes, cache | 3.2 | 23.6 | 7.3 | 1 | 24 | all chains in one instruction |
 | A piece's table from its products, all 20 reads |  | 8.2 | 2.1 | 1 | bytes, cache | 0.032 | 1.0 | 31 | 1 | 1 | keep it, or only its rows that act |
 | Outside the kernels, digest and journal in it |  | 2.4 | 0.1 | 3 | bytes, memory | 0.049 | 18.3 | 373 | 1 | 18 | a profile |

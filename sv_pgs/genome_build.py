@@ -7,15 +7,18 @@ whatever the file holds. On the file's own build nearly all of them have.
 A build is the file's if most of its SNVs at the known places belong there. If just half of them did and the others stood there by chance, three quarters would have the
 right alleles; so more than that have to, by more than chance. A file of a third build has neither, and one with a few variants can't tell.
 
-``python -m sv_pgs.genome_build FOLDER OUT`` makes the table from dbSNP's common variants as UCSC gives them (``SOURCES``), saved in FOLDER as GRCh37.txt.gz and GRCh38.txt.gz.
+``python -m sv_pgs.genome_build OUT PROCESSES CHAIN PANEL...`` makes the table OUT from the 1000 Genomes' panel, a file for each chromosome, and Ensembl's chain from GRCh38 to GRCh37 (``SOURCES``).
 """
 from __future__ import annotations
 
 import functools
 import gzip
 import json
+import multiprocessing
 import sys
 from collections.abc import Sequence
+from concurrent.futures import ProcessPoolExecutor
+from itertools import repeat
 from pathlib import Path
 
 import numpy as np
@@ -28,11 +31,17 @@ from sv_pgs.finished import file_digest
 BUILDS = ("GRCh37", "GRCh38")
 FILE = Path(__file__).with_name("known_places.npz")
 SOURCES = {
-    "GRCh37": "https://hgdownload.soe.ucsc.edu/goldenPath/hg19/database/snp151Common.txt.gz",
-    "GRCh38": "https://hgdownload.soe.ucsc.edu/goldenPath/hg38/database/snp151Common.txt.gz",
+    "panel": {
+        "address": "https://ftp.1000genomes.ebi.ac.uk/vol1/ftp/data_collections/1000G_2504_high_coverage/working/20220422_3202_phased_SNV_INDEL_SV/",
+        "terms": "These data were generated at the New York Genome Center with funds provided by NHGRI Grants 3UM1HG008901-03S1 and 3UM1HG008901-04S2. Byrska-Bishop et al., Cell 2022, "
+        "https://doi.org/10.1016/j.cell.2022.08.004",
+    },
+    "chain": {
+        "address": "https://ftp.ensembl.org/pub/assembly_mapping/homo_sapiens/GRCh38_to_GRCh37.chain.gz",
+        "terms": "Ensembl imposes no restrictions on access to, or use of, the data provided (https://www.ensembl.org/info/about/legal/disclaimer.html)",
+    },
 }
-"""dbSNP's build 151, of April 2018, the same variants on both builds."""
-TERMS = "NCBI places no restrictions on the use or distribution of the data in dbSNP (https://www.ncbi.nlm.nih.gov/home/about/policies/), and UCSC's tables need no license (https://genome.ucsc.edu/license/)"
+"""The frequencies of SNVs in 3,202 people from all over the world with their places on GRCh38, and what each stretch of GRCh38 is on GRCh37."""
 _CHANGES = {frozenset("AG"): 0, frozenset("CT"): 0, frozenset("AC"): 1, frozenset("GT"): 1}
 """The two kinds of SNV, each on both strands. A to T and C to G are the same on both and tell less."""
 _HALF_BELONG = 0.75
@@ -84,56 +93,68 @@ def not_of(counts: I64Array) -> list[str]:
 # ---- The table
 
 
-_COLUMNS = (
-    "bin", "chrom", "chromStart", "chromEnd", "name", "score", "strand", "refNCBI", "refUCSC", "observed", "molType", "class", "valid", "avHet", "avHetSE", "func", "locType", "weight", "exceptions",
-    "submitterCount", "submitters", "alleleFreqCount", "alleles", "alleleNs", "alleleFreqs", "bitfields",
-)
-"""UCSC's, as snp151Common.sql beside each table names them. chromEnd is an SNV's place, counted from 1."""
-_ARRAYS = "ILLUMINA"
-"""Who submitted the markers of the most common genotyping arrays: a file from an array has more of these than of other SNVs."""
 _WINDOW = 100_000
-"""Bases of GRCh38 with one SNV of each kind: some 50,000 in all, of which an array with a tenth of them still has dozens on the smallest chromosome, in a table of about 200 kB."""
+"""Bases of GRCh38 with one SNV of each kind: some 50,000 in all, of which an array with one in twenty still has some 30 on the smallest chromosome, in a table of about 200 kB."""
 
 
-def _common(path: Path) -> dict[int, tuple[int, int, int, float]]:
-    """The chromosome, place, kind of change and minor allele's frequency of each array marker among the SNVs of UCSC's table ``path``, by its number in dbSNP. One with an
-    exception, such as several places in the genome or a third allele, is left out."""
-    found = {}
-    with gzip.open(path, "rt", encoding="utf-8") as lines:
-        for line in lines:
-            if _ARRAYS not in line:  # most are left out by this alone, which takes no time
-                continue
-            fields = dict(zip(_COLUMNS, line.rstrip("\n").split("\t"), strict=True))
-            number, change = CHROMOSOMES.get(fields["chrom"]), _CHANGES.get(frozenset(fields["alleles"].rstrip(",").split(",")))
-            if number is None or change is None or fields["class"] != "single" or fields["exceptions"] or _ARRAYS not in fields["submitters"].split(","):
-                continue
-            frequencies = [float(value) for value in fields["alleleFreqs"].rstrip(",").split(",")]
-            found[int(fields["name"].removeprefix("rs"))] = number, int(fields["chromEnd"]), change, min(frequencies)
-    return found
+def _moved(chain: Path, chromosome: str, places: I64Array) -> tuple[I64Array, BoolArray]:
+    """How far to the left each of a chromosome's ``places`` on GRCh38 lies on GRCh37, and whether it is known: whether just one stretch of the ``chain`` leads from it to the same strand of the same
+    chromosome. A chain's first line says where it begins, and each line below how long a stretch without gaps is and how many bases follow on either build before the next."""
+    first, last, shift = list[int](), list[int](), list[int]()
+    newer = older = 0
+    ours = False
+    with gzip.open(chain, "rt") as lines:
+        for fields in map(str.split, lines):
+            if fields[:1] == ["chain"]:
+                _word, _score, name, _size, strand, start, _end, was_name, _was_size, was_strand, was_start, *_rest = fields
+                ours = name.removeprefix("chr") == was_name.removeprefix("chr") == chromosome.removeprefix("chr") and strand == was_strand
+                newer, older = int(start), int(was_start)
+            elif ours and fields:
+                length, *gaps = map(int, fields)
+                first.append(newer + 1)  # a chain counts from 0
+                last.append(newer + length)
+                shift.append(newer - older)
+                newer, older = (at + length + gap for at, gap in zip((newer, older), gaps or (0, 0)))
+    begun, ended = np.argsort(first), np.argsort(last)
+    before, after = np.searchsorted(np.array(first)[begun], places, side="right"), np.searchsorted(np.array(last)[ended], places)
+    begun_shifts, ended_shifts = (np.concatenate(([0], np.cumsum(np.array(shift, dtype=np.int64)[order]))) for order in (begun, ended))
+    return begun_shifts[before] - ended_shifts[after], before - after == 1  # where one stretch has begun and not ended, the difference is its own
 
 
-def write_known_places(folder: Path, out: Path) -> None:
-    """Make the table ``out`` from the two tables in ``folder``: in each window that has both kinds the most even SNV of each, among those whose place
-    differs between the builds."""
-    paths = {build: folder / f"{build}.txt.gz" for build in BUILDS}
-    older, newer = map(_common, paths.values())
-    best: dict[tuple[int, int, int], tuple[float, int, int]] = {}
-    for name in sorted(newer.keys() & older.keys()):
-        (chromosome, place, change, frequency), (was_on, was, was_change, _frequency) = newer[name], older[name]
-        if (chromosome, change) == (was_on, was_change) and place != was:
-            window = chromosome, place // _WINDOW, change
-            best[window] = max(best.get(window, (0.0, 0, 0)), (frequency, place, was))
-    both = {window: found for window, found in best.items() if (*window[:2], 1 - window[2]) in best}
-    sources = {build: {"address": SOURCES[build], "sha256": file_digest(path), "terms": TERMS} for build, path in paths.items()}
-    arrays = {"sources": np.array(json.dumps(sources))}
-    for chromosome in sorted({chromosome for chromosome, _window, _change in both}):
-        own = np.array(sorted((place, place - was, change) for (on, _window, change), (_frequency, place, was) in both.items() if on == chromosome), dtype=np.int64)
-        arrays |= {
-            f"chr{chromosome}.steps": np.diff(own[:, 0], prepend=0).astype(np.int32), f"chr{chromosome}.moved": own[:, 1].astype(np.int32), f"chr{chromosome}.change": own[:, 2].astype(np.uint8),
-        }
+def _chromosome_s_places(panel: Path, chain: Path) -> tuple[str, I64Array]:
+    """The chromosome of a file of the ``panel``, and [SNVs, (place, how far it has moved, kind of change)]: in each window that has both kinds the most even SNV of each, among those that have moved."""
+    from cyvcf2 import VCF
+
+    rows, name = [], ""
+    for record in VCF(str(panel), samples=[]):
+        change = _CHANGES.get(frozenset((record.REF, *record.ALT)))
+        if change is not None:
+            name = record.CHROM
+            rows.append((record.POS, change, record.INFO["AF"]))
+    table = np.array(rows, dtype=np.float64).reshape(-1, 3)
+    places, change, rarer = table[:, 0].astype(np.int64), table[:, 1].astype(np.int64), np.minimum(table[:, 2], 1.0 - table[:, 2])
+    moved, known = _moved(chain, name, places)
+    slot = 2 * (places // _WINDOW) + change
+    order = np.lexsort((places, -rarer, slot))
+    order = order[(known & (moved != 0))[order]]
+    slots, at = np.unique(slot[order], return_index=True)
+    best = order[at][np.isin(slots ^ 1, slots)]
+    return name, np.stack([places, moved, change], axis=1)[best[np.argsort(places[best])]]
+
+
+def write_known_places(panels: Sequence[Path], chain: Path, out: Path, processes: int) -> None:
+    """Make the table ``out`` from the ``panels``, one for each chromosome, and the ``chain``."""
+    with ProcessPoolExecutor(processes, multiprocessing.get_context("spawn")) as pool:
+        found, sums = pool.map(_chromosome_s_places, panels, repeat(chain)), pool.map(file_digest, (*panels, chain))
+        places, (*panel_sums, chain_sum) = dict(found), sums
+    files = {"panel": dict(zip((panel.name for panel in panels), panel_sums)), "chain": {chain.name: chain_sum}}
+    arrays = {"sources": np.array(json.dumps({name: {**source, "sha256": files[name]} for name, source in SOURCES.items()}))}
+    for name, own in sorted(places.items(), key=lambda item: CHROMOSOMES[item[0]]):
+        number = CHROMOSOMES[name]
+        arrays |= {f"chr{number}.steps": np.diff(own[:, 0], prepend=0).astype(np.int32), f"chr{number}.moved": own[:, 1].astype(np.int32), f"chr{number}.change": own[:, 2].astype(np.uint8)}
     with out.open("wb") as handle:
         np.savez_compressed(handle, **arrays)
 
 
 if __name__ == "__main__":
-    write_known_places(Path(sys.argv[1]), Path(sys.argv[2]))
+    write_known_places([Path(name) for name in sys.argv[4:]], Path(sys.argv[3]), Path(sys.argv[1]), int(sys.argv[2]))

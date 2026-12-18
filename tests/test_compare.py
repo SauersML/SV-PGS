@@ -55,12 +55,12 @@ def test_what_is_stored_is_not_fitted_again(tmp_path, monkeypatch):
     out, tasks = tmp_path / "mine.jsonl", []
     (tmp_path / "theirs.jsonl").write_text(json.dumps({"setting": "middle", "seed": 1, "engines": {"base": [fit(0.4)]}, "run": "theirs"}) + "\n")
 
-    def ended(command, **_):
+    def told(_workers, *command):
         (setting, seed), trees, _limit = json.loads(command[-1])
         tasks.append((seed, sorted(trees)))
-        return type("Ended", (), {"returncode": 0, "stdout": json.dumps({"setting": setting, "seed": seed, "engines": {commit: [fit(0.3)] for commit in trees}})})
+        yield {"setting": setting, "seed": seed, "engines": {commit: [fit(0.3)] for commit in trees}}
 
-    monkeypatch.setattr(compare.subprocess, "run", ended)
+    monkeypatch.setattr(compare.side_by_side.Workers, "told", told)
     monkeypatch.setattr(compare.os, "sched_getaffinity", lambda _: {0, 1}, raising=False)
     monkeypatch.setattr(compare.machine, "processor", lambda: "one")
     level = compare.Level((), 0.02, 1, 60)

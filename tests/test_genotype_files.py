@@ -91,6 +91,21 @@ def test_the_same_genotypes_give_the_same_store_from_vcf_plink_and_bgen(tmp_path
         assert [name for half in store.half_samples() for name in half.names] == PEOPLE and store.half_samples()[0].namespace == "sample_name"
 
 
+def test_a_structural_variant_without_a_length_stays_and_counts_the_changed_allele_in_either_order(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    values = _genotypes()
+    stores = {}
+    for ending, write in (("bed", _plink), ("bgen", _bgen)):
+        for name, (chromosome, position, identifier, ref, alt), row in (("second", SITES[2], values[2]), ("first", (*SITES[2][:3], *SITES[2][:2:-1]), 2.0 - values[2])):
+            sites, own = [*SITES[:2], (chromosome, position, identifier, ref, alt), *SITES[3:]], np.vstack([values[:2], row, values[3:]])
+            found, store = _import([write(tmp_path / f"{name}.{ending}", sites, own, PEOPLE)], tmp_path / f"{ending}_{name}")
+            assert "1 structural variants, such as sv, are stored without a length" in capsys.readouterr().err
+            np.testing.assert_array_equal(found[2], values[2] * CODES_PER_DOSAGE)
+            table = store.variant_table
+            assert table.variant_class[2] == VARIANT_CLASSES.index(VariantClass.DELETION) and np.isnan(table.annotations["sv_length"][2])
+            stores[ending, name] = json.loads((tmp_path / f"{ending}_{name}" / IDENTITY_FILE).read_text())
+    assert all(store == stores["bed", "second"] for store in stores.values())
+
+
 def test_several_files_are_put_together_by_variant_for_the_people_they_share(tmp_path: Path) -> None:
     values, other = _genotypes(), PEOPLE[::-1][:30]
     first = _vcf(tmp_path / "small.vcf", SITES[:2] + SITES[3:], values[[0, 1, 3, 4]], PEOPLE)

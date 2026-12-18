@@ -46,7 +46,7 @@ import numpy as np
 from scipy.special import expit
 
 from sv_pgs._typing import BoolArray, F64Array
-from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.covariates import covariate_whitener
 from sv_pgs.effect_law import TRAIT
 
 LOSS = 0.002

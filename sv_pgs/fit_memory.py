@@ -218,7 +218,7 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
-    sets = min(size.sets, learning.traits) * (set_bytes(own) + LAYOUTS * explained_bytes(records, size.covariates))
+    sets = min(size.sets, learning.traits) * (set_bytes(own) + LAYOUTS * explained_bytes(records, size.covariates, people))
     saved = max(learning_save_bytes(starts, chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
     together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
     further = table_bytes(records, LAYOUTS) - table_bytes(records) if size.tables else 0  # what the moved pieces have beside the others

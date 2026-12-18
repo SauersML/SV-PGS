@@ -14,7 +14,7 @@ import numpy as np
 from scipy import stats
 
 from all_of_us import held_out_comparison, probability_calibration
-from all_of_us.across_traits import CANNOT_BE_SCORED, EVERYBODY, MAIN, TOO_FEW, Tested, UNREAD, across_traits, main_people
+from all_of_us.across_traits import CANNOT_BE_SCORED, EVERYBODY, MAIN, OWN_GAIN_ERROR, TOO_FEW, Tested, UNREAD, across_traits, main_people
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.held_out import (
     HeldOutCell,
@@ -436,6 +436,12 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
             "test, where a run has one, keeps its own table and its own weights."
         ),
         "main_number_people": read.people,
+        "second_number": (
+            "own_gains in the same row: how many traits, and which, gain by a test of their own. A gain that only a few badly predicted traits have is nearly "
+            "always missed by the main number. Each trait's one-sided p-value for its gain in r is corrected for the number of traits (Hommel; own_p), so that "
+            f"a trait without a gain is named in at most {OWN_GAIN_ERROR:.0%} of studies. It stands beside the main number and doesn't replace it. It was chosen on "
+            "made-up data on 18 December 2026."
+        ),
         "inference": (
             "Errors are summed within each family of the held-out people, for every method and trait on the same people. They are conditional "
             "on the fitted models and on each stacked score's weights, which are cross-fitted over "

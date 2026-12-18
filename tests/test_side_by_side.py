@@ -9,11 +9,11 @@ import numpy as np
 import pytest
 
 from sv_pgs import dual_solve, full_data_fit, trait_data
+from sv_pgs.covariates import DualModels, _column_squares
 from sv_pgs.draw_laws import SampledDraws
-from sv_pgs.dual_solve import BlockWork
 from sv_pgs.full_data_fit import _transposed_products, _transposed_times
 from sv_pgs.memory_broker import HOST, memory_scope
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import BlockWork, StreamedDualSource, one_read, side_by_side
 from sv_pgs.store_block_source import TieGroups
 from sv_pgs.trait_data import genotype_products, genotypes_times
 from tests.budgets import cpu_budget
@@ -258,12 +258,12 @@ def _parts(answer) -> list[np.ndarray]:
 
 def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone() -> None:
     _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
-    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
+    source = StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
     generator = np.random.default_rng(6)
     lefts = [generator.normal(size=(source.sample_count, width)) for width in (1, 3, 6)]
     rights = [generator.normal(size=(source.variant_count, width)) for width in (2, 1, 9)]
     # The second fit has one covariate less than the first.
-    models = [dual_solve.DualModels(weights[:, own], variances[:, own], covariates[:, first:]) for first, own in enumerate(([0, 3], [1]))]
+    models = [DualModels(weights[:, own], variances[:, own], covariates[:, first:]) for first, own in enumerate(([0, 3], [1]))]
     widths = [own.covariates.shape[1] for own in models]
     weighted, factor = [generator.normal(size=(source.sample_count, width)) for width in widths], [generator.normal(size=(width, width)) for width in widths]
     records = source.variant_count
@@ -278,27 +278,27 @@ def test_every_read_answers_each_of_several_requests_to_the_bit_as_it_does_alone
         full_data_fit._variance_sums: [(variances[:, model], weighted[model], factor[model], rights[2][:, model]) for model in range(2)],
         full_data_fit._draw_covariates: [(law, ties, rights[2][:, model], weighted[model], 1 << 20) for model, law in enumerate(laws)],
         dual_solve._operator_images: [(lefts[0], np.array([1]), models[0].variances), (lefts[1], np.zeros(3, dtype=np.int64), models[1].variances)],
-        dual_solve._column_squares: [(own, None) for own in models],
+        _column_squares: [(own, None) for own in models],
     }
     for work, requests in wanted.items():
-        together, = dual_solve.one_read(source, [(work, requests)])
+        together, = one_read(source, [(work, requests)])
         for request, answer in zip(requests, together, strict=True):
             alone = source.together(work, request)
             for own, expected in zip(_parts(answer), _parts(alone), strict=True):
                 np.testing.assert_array_equal(own, expected, err_msg=work.__name__)
     together, alone = ([np.empty((source.variant_count, own.model_count, width)) for own, width in zip(models, widths)] for _way in range(2))
-    dual_solve.one_read(source, [(dual_solve._column_squares, list(zip(models, together, strict=True)))])
+    one_read(source, [(_column_squares, list(zip(models, together, strict=True)))])
     for own, regressions, expected in zip(models, together, alone, strict=True):
-        source.together(dual_solve._column_squares, (own, expected))
+        source.together(_column_squares, (own, expected))
         np.testing.assert_array_equal(regressions, expected)
 
 
 def test_a_predictors_variance_sums_are_those_of_regressions_held_for_all_records() -> None:
     _standardized, codes, means, scales, bounds, covariates, weights, variances, _prior_mean, _response = _coded_problem(5)
-    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
-    models = dual_solve.DualModels(weights[:, :1], variances[:, :1], covariates)
+    source = StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, np, 1 << 26))
+    models = DualModels(weights[:, :1], variances[:, :1], covariates)
     held = np.empty((source.variant_count, 1, covariates.shape[1]))
-    source.together(dual_solve._column_squares, (models, held))
+    source.together(_column_squares, (models, held))
     regressions, variance, mean = held[:, 0], variances[:, 0], np.random.default_rng(7).normal(size=source.variant_count)
     request = variance, models.weights * models.covariates, models.covariate_factor[0], mean
     _squares, image, moment, fitted = source.together(full_data_fit._variance_sums, request)

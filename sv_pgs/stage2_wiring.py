@@ -29,29 +29,28 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass
+from functools import cache, partial
 from pathlib import Path
 from typing import Mapping, NamedTuple, Sequence
 
-import numba
 import numpy as np
 from numpy.typing import NDArray
 from threadpoolctl import threadpool_limits
 
 from sv_pgs import THREADS_STARTED_TOO_EARLY, law_learning, posterior_chains
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.finished import UNDER_WAY, Unit, clean, discard, empty, facts, named_digest
+from sv_pgs.finished import UNDER_WAY, Unit, clean, discard, empty, facts, named_digest, read_record
 from sv_pgs.first_fit import Ended
 from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
 from sv_pgs.saved_fit import FittedPeople, ModelFit, prior_schema_digest
 from sv_pgs.saved_values import read, write
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import DualTileSource, StreamedDualSource, side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
 from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
-from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import (
     OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, kept_bytes, learned_bytes, learned_within, modes_bytes, once_bytes, peak_bytes, places_within, require, require_learned,
@@ -65,7 +64,7 @@ from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, checked_log_reliability, frequency_annotation, most_columns,
     most_law_columns, small_kinds, smooth_shift_record, standardized_terms, structural_records,
 )
-from sv_pgs.covariates import shared_covariates
+from sv_pgs.covariates import CovariateBasis, covariate_basis, shared_covariates
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.progress import GB, log, spelled, timing, tell
@@ -78,6 +77,7 @@ from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
 )
 from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, reading_bytes
+from sv_pgs.trait_data import DualGaussian
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -270,7 +270,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 11, "genotypes": 1}
+UNIT_VERSIONS = {"stage0": 11, "genotypes": 1, "covariates": 1}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -284,6 +284,40 @@ def _units(restart: Path, group: I64Array) -> Path:
 def _genotypes(units: Path, store_key: str, candidates: I64Array, columns: I64Array) -> Unit:
     """The unit of a group's genotypes (``TrainingCodes``) among its ``units``."""
     return Unit(units / "genotypes", facts({"store": store_key, "candidates": candidates, "columns": columns, "version": UNIT_VERSIONS["genotypes"]}))
+
+
+def _basis(bases: Path, covariates: F64Array) -> CovariateBasis:
+    """``covariate_basis`` from its unit among a group's ``bases``, made where there is none of these ``covariates``. On another type of processor its columns come out with other signs, and as
+    others altogether where two directions vary alike. Stage 0's products and what a fit has saved are for those it began with."""
+    unit = Unit.named(bases, facts({"covariates": covariates, "version": UNIT_VERSIONS["covariates"]}))
+    if unit.record() is None:
+        with unit.make() as folder:
+            np.savez(folder / "basis.npz", **covariate_basis(covariates)._asdict())
+    with np.load(unit.place / "basis.npz", allow_pickle=False) as basis:
+        return CovariateBasis(**basis)
+
+
+@cache
+def _arithmetic() -> str:
+    """How this processor calculates: the digest of a few results whose last digits go by its type, and not by how many threads there are."""
+    drawn = np.random.default_rng(0).standard_normal((PIECE, PIECE))
+    with threadpool_limits(1):
+        values, vectors = np.linalg.eigh(drawn @ drawn.T)
+    return named_digest({"values": values, "vectors": vectors, "exp": np.exp(drawn), "log": np.log(np.abs(drawn))})
+
+
+def _refuse_another_processor(journals: Path, models: I64Array) -> None:
+    """Ends a fit that the search for a yes/no trait's penalty weights would go on in after another type of processor began it. The search calculates its annotations' columns anew, and there they can
+    have other signs than the coefficients that are saved for them; nothing later would notice."""
+    here = _arithmetic()
+    for model in models.tolist():
+        for place in (journals / str(model)).glob("course*"):
+            record = read_record(place)
+            if record is not None and record["facts"].get("arithmetic", here) != here:
+                raise RuntimeError(
+                    f"The fit of model {model} was begun on another type of processor and can't go on on this one. Keep the same type of machine (MACHINE_TYPE) until a fit of yes/no traits "
+                    f"has finished. Start it again on the earlier type, or remove {journals / str(model)} there and in the run's mirror, and the model begins again."
+                )
 
 
 def _sets(training: BoolArray, covariate_columns: BoolArray) -> list[tuple[bytes, bytes]]:
@@ -387,7 +421,7 @@ def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, lea
     and find, by the counts that ``require_memory`` asks."""
     cards, processors = 0 if learning is not None else len(budget.device_ids), f"{budget.cpu_threads} processor{'' if budget.cpu_threads == 1 else 's'}"
     needed, free = f"{least_bytes(size, orders, budget, learning) / GB:.1f} GB", f"{budget.host_bytes / GB:.1f} GB"
-    where, more = f"all of it runs on {processors}{', none of it on a graphics card' if len(budget.device_ids) > cards else ''}", "With more memory than that, more run side by side, which is faster."
+    where, more = f"all of it runs on {processors}{', none of it on a graphics card' if len(budget.device_ids) > cards else ''}", "What is free beyond that goes to more traits side by side, which is faster."
     if cards == 1:
         where = f"on the graphics card: the products with the genotypes and the effects' updates. On {processors}: the rest, such as learning how large effects tend to be"
         needed, free = f"{needed}, and {sum(_on_card(size)) / GB:.1f} GB of the graphics card's memory", f"{free}, and {budget.working_bytes / GB:.1f} GB on the card"
@@ -434,10 +468,11 @@ def _stage0(
 ) -> Unit:
     """The Stage 0 unit at ``place`` of the group's people who are ``counted`` (``_fit_group``), made (``compute_product_statistics``) where there is none of these
     inputs. Its facts are the store's content, the candidate records, the group's rows and who of them counts, their covariates and targets in their order, the
-    host's threads, since the products' last digits go by them, or 0 for a card's products, the random columns' ``seed`` and Stage 0's version."""
+    random columns' ``seed`` and Stage 0's version. The products' last digits go by the machine that made them, which is no fact: a fit that goes on elsewhere
+    keeps those it began with."""
     unit = Unit(place, facts({
         "store": store_key, "candidates": codes.candidates, "training": codes.columns, "counted": counted, "covariates": covariates[counted], "targets": targets[counted],
-        "threads": numba.get_num_threads() if budget.device_kind == "cpu" else 0, "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
+        "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
     }))
     if unit.record() is not None:
         log(f"stage2 wiring: Stage 0 reused from its restart unit {place.name}")
@@ -610,8 +645,10 @@ def _fit_group(
     units, again = units if units is not None else work_dir / "units", store_key is not None
     store_key = store_key if again else uuid.uuid4().hex
     binary = trait_type == TraitType.BINARY
+    if binary:
+        _refuse_another_processor(units / UNDER_WAY, models)
     labels = targets
-    adjusted, coefficients = zip(*shared_covariates(covariates, covariate_columns, training), strict=True)
+    adjusted, coefficients = zip(*shared_covariates(covariates, covariate_columns, training, partial(_basis, units / "covariates")), strict=True)
     widths = np.count_nonzero(covariate_columns, axis=1).tolist()
     sites: list[BernoulliSites | None] = [None] * models.shape[0]
     results: list[ModelFit | None] = [None] * models.shape[0]
@@ -892,7 +929,9 @@ def _fit_group(
         def journaled() -> ModelFit:
             # What a fit that ran out of memory held can be in cycles.
             gc.collect()
-            with keeping(journal, kept[model].facts) if kept else contextlib.nullcontext():
+            # What a fit has saved is for these columns of its covariates and no others.
+            made_for = facts({"basis": adjusted[model].own}) | ({"arithmetic": _arithmetic()} if binary else {})
+            with keeping(journal, {**kept[model].facts, **made_for}) if kept else contextlib.nullcontext():
                 return fitted(column, seat)
 
         try:
@@ -920,7 +959,7 @@ def _fit_group(
             empty(journal)
         took.append(time.perf_counter() - started)
         if left := len(missing) - len(took):
-            tell(f"fit: {len(took)} of {len(missing)} traits done; at their pace the other {left} take about {spelled(sum(took) / len(took) * left / seats)} more")
+            tell(f"fit: {len(took)} of {len(missing)} traits done; at this pace the rest takes about {spelled(sum(took) / len(took) * left / seats)} more")
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
     side_by_side(source, missing, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)
