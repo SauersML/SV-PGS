@@ -4,6 +4,7 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+import pytest
 
 from benchmarks.averages import learn_law, reads_needed
 from benchmarks.simulate import CODES_PER_ALLELE
@@ -42,6 +43,26 @@ def test_a_record_that_hardly_varies_in_the_fit_has_the_variance_per_allele_of_o
     _chance, middle, _width, _small = products.priors(learn_law.each(numbers, columns, base))(0)
     np.testing.assert_allclose(np.diff(middle[:4]), -2.0 * np.diff(np.log(np.maximum(inside[:4], (1.0 - 1.0 / people) / people))), rtol=1e-5)
     assert middle[4] < middle[:4].min()
+
+
+@pytest.mark.parametrize("at_once", [1, 7, 1000])
+def test_what_the_slopes_say_together_is_what_each_region_says(monkeypatch: pytest.MonkeyPatch, at_once: int) -> None:
+    """Also where regions have fewer pieces than others, or only one."""
+    monkeypatch.setattr(effect_law, "_AT_ONCE", at_once)
+    rng = np.random.default_rng(2)
+    counts = np.array([6, 1, 4, 6, 2, 6])
+    given = np.arange(6) < counts[:, None]
+    slopes = np.where(given[:, None, :, None], rng.normal(0.3, 1.0, (6, 2, 6, 8)), 0.0)
+    own = [slopes[region, :, :count] for region, count in enumerate(counts)]
+    middle, found = sum(one.sum(axis=1) for one in own) / counts.sum(), np.zeros((8, 8))
+    for one in own:
+        first, second = one - middle[:, None]
+        found += first.T @ second + first[1:].T @ second[:-1] + first[:-1].T @ second[1:]
+    apart = np.stack([(one[0] - one[1]).sum(axis=0) for one in own])
+    slope, information, error = effect_law.said(slopes, given)
+    np.testing.assert_allclose(slope, sum(one.sum(axis=1).mean(axis=0) for one in own), rtol=1e-12)
+    np.testing.assert_allclose(information, 0.5 * (found + found.T), rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(error, 0.25 * apart.T @ apart, rtol=1e-12)
 
 
 def far_from_a_strong_trait_s_law(update: effect_law.Update, stretches: int, rounds: int) -> tuple[dict, float]:

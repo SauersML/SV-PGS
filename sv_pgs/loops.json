@@ -52,6 +52,7 @@
 ["sv_pgs.piece_chains._add_up", ["float64 3d C", "int64 1d C", "int64 1d C", "float64 3d C"], ["quantitative"]],
 ["sv_pgs.piece_chains._along", ["float64 2d C", "float64 1d C", "float32 2d C", "float64 1d C", "float64 1d C", "int64 1d C", "float32 2d C"], ["quantitative"]],
 ["sv_pgs.effect_law._add_slopes", ["float64 3d C", "float64 2d C", "int64 1d C", "float64 3d C"], ["quantitative"]],
+["sv_pgs.effect_law._add_regions", ["float64 4d C", "bool 2d C", "int64", "float64 2d C", "float64 2d C", "float64 2d C"], ["quantitative"]],
 ["sv_pgs.shared_codes._write_plain", ["uint8 2d C", "int64 1d C", "int8 2d C"], ["binary", "quantitative"]],
 ["sv_pgs.host_kernels._by_place", ["int64 1d C", "int64"], ["binary", "quantitative"]],
 ["sv_pgs.looked_up_records._beyond", ["float64 2d C", "int64 2d C", "int64 1d C", "int64 1d C", "int64 1d C", "int64 1d C", "int64 1d C"], ["binary"]],
