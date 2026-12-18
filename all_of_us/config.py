@@ -284,7 +284,7 @@ class WorkspaceConfig:
     """The genotypes of a run without imputation: calls (FORMAT/GT) of biallelic records, the same in every batch of people, who are
     named by research ID. ``imputed_halves`` is then empty."""
     fit_memory_gb: tuple[float, float] | None = None
-    """The host's and each card's memory a fit plans with (``fit_budget``); in the fit's key. None: no fit starts, a finished one stands."""
+    """The host's and each card's memory a fit plans with (``fit_budget``). It changes no model, so it isn't in the fit's key. None: no fit starts, a finished one stands."""
 
     @classmethod
     def from_mapping(cls, raw: Mapping[str, Any]) -> WorkspaceConfig:

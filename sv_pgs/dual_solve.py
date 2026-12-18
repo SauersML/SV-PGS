@@ -107,7 +107,9 @@ class BlockWork:
     its own copies and images, and sums the images in a fixed order; what is no such sum a block writes into arrays on the host. Work
     ``in_order`` has no images, and there each block, on its own device, waits for the one before.
 
-    ``answers(*images)`` are the requests' answers, in their order, once every block has run. Work without a ``block`` needs none read for it."""
+    ``answers(*images)`` are the requests' answers, in their order, once every block has run. Work without a ``block`` needs none read for it.
+
+    ``looks_at(number)`` says which of that block's columns it looks at, None for all: the others needn't come from the disk before they are asked for."""
 
     answers: Callable[..., Sequence[Any]]
     block: Callable[..., None] | None = None
@@ -115,6 +117,17 @@ class BlockWork:
     rows: Mapping[Any, Any] = field(default_factory=dict)
     images: tuple[int, ...] = ()
     in_order: bool = False
+    looks_at: Callable[[int], np.ndarray | None] = lambda _number: None
+
+
+def looking(readers: Sequence[Callable[[int], np.ndarray | None]]) -> Callable[[int], np.ndarray | None]:
+    """What ``readers``, each a ``BlockWork.looks_at``, look at in a block together."""
+
+    def looks_at(number: int) -> np.ndarray | None:
+        found = [reader(number) for reader in readers]
+        return None if not found or any(columns is None for columns in found) else np.concatenate(found)
+
+    return looks_at
 
 
 Work = Callable[[Any, list[Any]], BlockWork]
@@ -259,10 +272,13 @@ class StreamedDualSource(DualTileSource):
         self.variant_count = int(indices[-1][-1] + 1)
         self.block_bounds = _checked_bounds([(int(block[0]), int(block[-1]) + 1) for block in indices], self.variant_count)
 
-    def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
-        for block_index, tile in self.source.iter_tiles():
+    def blocks(self, works: Sequence[BlockWork] = ()) -> Iterator[tuple[int, int, DualTile]]:
+        for block_index, tile in self.source.iter_tiles(looking([work.looks_at for work in works])):
             start, stop = self.block_bounds[block_index]
             yield start, stop, tile
+
+    def read(self, works: Sequence[BlockWork]) -> list[Any]:
+        return run_blocks(self.array_module, self.sample_count, works, self.blocks(works), self.array_module.asarray)
 
     def held_records(self) -> HeldRecords:
         return self.source.held_records()

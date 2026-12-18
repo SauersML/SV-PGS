@@ -2,13 +2,11 @@ name: fits
 run-name: "Does ${{ github.sha }} fit at all?"
 
 # Does main fit at all, now? Every module imported, then the smallest fits: if one of them fails, that is the answer and the run ends. Otherwise two
-# larger ones (a measured and a yes/no trait) and tests that take seconds; cpu-tests takes half an hour. One run goes at a time and only the newest push
-# waits. A red one ends with the commits since the last green one. By hand:
+# larger ones (a measured and a yes/no trait) and tests that take seconds; cpu-tests takes half an hour. Started by hand or by a program, for
+# main as it is then; no push starts it, or most runs would be cancelled by the next push. One goes at a time and only the newest waits. A red one ends
+# with the commits since the last green one.
 #   gh workflow run fits.yml
 on:
-  push:
-    branches: [main]
-    paths: ["**.py", pyproject.toml, uv.lock]
   workflow_dispatch:
 
 permissions:
@@ -16,7 +14,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: fits-${{ github.event_name == 'workflow_dispatch' && github.run_id || github.ref }}
+  group: fits-${{ github.ref }}
 
 env:
   UV_PYTHON: "3.12"
@@ -85,7 +83,7 @@ jobs:
 
       - name: Run the tests that take seconds, on the source and on what this check itself uses
         if: ${{ !cancelled() && steps.smallest.outcome == 'success' }}
-        run: uv run pytest -q -rf --durations=15 tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_compiled.py tests/test_correctness.py::test_the_package_with_the_true_prior_is_the_independent_posterior_at_the_true_variance
+        run: uv run pytest -q -rf --durations=15 tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_compiled.py tests/test_correctness.py
 
       # After a red run too, or the next one compiles them again.
       - uses: actions/cache/save@v4

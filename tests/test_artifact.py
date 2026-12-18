@@ -34,6 +34,7 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.content_identity import named_digest
 from sv_pgs.data import InputError
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, open_column, sites_md5, write_column
+from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, what_was_left
@@ -312,7 +313,7 @@ def test_a_model_part_scores_exactly_the_share_of_the_genetic_score_its_records_
     assert np.array_equal(part.scoring[0].store_rows, whole.store_rows[kept[whole.store_rows]])
     of_part = kept[whole.store_rows]
     np.testing.assert_array_equal(part.scoring[0].posterior_draws.tile(0, of_part.sum()), whole.posterior_draws.tile(0, of_part.size)[of_part])
-    assert {term: values.tolist() for term, values in part.certificate.items()} == {term: [values[1]] for term, values in model.certificate.items()}
+    np.testing.assert_equal({term: values.tolist() for term, values in part.certificate.items()}, {term: [values[1]] for term, values in model.certificate.items()})
     covariates = generator.normal(size=(_SAMPLES, _COVARIATES))
     prediction = predict_models((model, part, rest), DosageStore.open(store_root), np.arange(_SAMPLES), covariates, cpu_budget())
     means = prediction.genetic
@@ -547,6 +548,11 @@ def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_score
 def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:
     model = _model(np.random.default_rng(9), store_root)
     model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.zeros(2, dtype=bool), "prior_settled": np.array([True, False])}, refusals=())
+    law = SavedLaw(
+        starts=np.array(["few", "many"]), columns=np.array(["frequency", "SV", "SV length"]), means=np.zeros(3), spreads=np.ones(3), level=np.zeros(1), numbers=np.zeros((2, 10)),
+        matters=np.array([[0.9, 0.5, 0.5], [0.7, 0.5, 0.5]]), factors=np.array([[[0.1, -0.2, 0.3]] * 3, [[0.2, -0.1, 0.4]] * 3]), prior=np.array([[0.0, -3.0, 3.0]] * 3), by_round=np.zeros((2, 5, 10)),
+    )
+    model = replace(model, hyperparameters=(law, model.hyperparameters[1]))
     save_model(tmp_path / "model", model)
     for name, given in (("people", {}), ("cases", {"prevalence": np.array([np.nan, 0.1])})):
         np.savez(tmp_path / f"{name}.npz", sample_indices=np.arange(_SAMPLES), **given)
@@ -558,6 +564,11 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
     settled, other = (shares[name] for name in model.model_names)
     assert (float(settled["estimate"]), settled["note"], other["note"]) == (1.0, "", "the fit did not settle") and not {"low", "high"} & set(header)
+    assert all("published slope of -0.5" in row["note"] for row in rows if row["quantity"] == "slope_with_frequency")
+    # What the trait taught its law stands beside the quantity that this shapes. The second model's law isn't learned from samples.
+    said = {(row["model"], row["quantity"]): (row["left_of_prior"], row["chance_it_matters"]) for row in rows}
+    assert {key for key, values in said.items() if values != ("nan", "nan")} == {(model.model_names[0], "slope_with_frequency")}
+    assert said[model.model_names[0], "slope_with_frequency"] == ("0.1", "0.8")
     # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
     sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
     assert sized == [{model.model_names[0]}, set(model.model_names)]
@@ -566,7 +577,7 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     save_model(tmp_path / "empty", replace(model, certificate={**model.certificate, "effective_effects": np.array([0.0, 1.0])}))
     assert main(["effects", str(tmp_path / "empty"), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / "empty.tsv")]) == 0
     empty = [line.split("\t") for line in (tmp_path / "empty.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[0] + "\t")]
-    assert [line[2:] for line in empty] == [["all", "20", "genetic_variance", "nan", "the fit found no genetic variance it can measure"]]
+    assert [line[2:] for line in empty] == [["all", "20", "genetic_variance", "nan", "nan", "nan", "the fit found no genetic variance it can measure"]]
     # A trait whose fit failed costs the others nothing, and the file of the people to score will do.
     save_model(tmp_path / "part", replace(model, refusals=("model 0: the fit failed: no start",)))
     np.savez(tmp_path / "scored.npz", sample_indices=np.arange(_SAMPLES), covariates=np.zeros((_SAMPLES, _COVARIATES)), covariate_names=np.array(model.covariate_names),

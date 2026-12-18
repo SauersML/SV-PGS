@@ -17,7 +17,7 @@ from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, entering, swept_bytes
+from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, entering, half_bytes, swept_bytes
 from sv_pgs.shared_crosses import WHOLE, cross_bytes, crosses
 from tests.test_sweep_models import host_reference, sweep_problem
 
@@ -306,8 +306,10 @@ def test_a_source_has_one_set_of_tables_in_one_lease(monkeypatch: pytest.MonkeyP
     gc.collect()
     assert broker.held(HOST) == 0
     broker.capacities[HOST] = needed - 1
-    with pytest.raises(MemoryError, match="correlations within pieces"):
-        sweeps_of(problem, [part_of(problem, 0, Pieces(problem["member_blocks"]))])
+    calls.clear()
+    with pytest.raises(MemoryError, match="products within pieces"):
+        swept(sweeps_of(problem, [part_of(problem, 0, Pieces(problem["member_blocks"]))]), problem, (0,))
+    assert not calls  # the room for all pieces is asked for before the first is made
 
 
 def test_a_fixed_point_of_the_dense_sweep_is_one_here() -> None:
@@ -466,10 +468,10 @@ def test_a_model_that_is_not_finite_leaves_the_others_alone() -> None:
 
 
 def test_a_trait_s_own_people_have_one_table_however_it_is_made(monkeypatch: pytest.MonkeyPatch) -> None:
-    """From their products, kept or made again where there is no room for them, and from everybody's less the missing people's."""
+    """Kept, or made again where there is no room for it, and from everybody's products less the missing people's."""
     problem, rng = made(14), np.random.default_rng(3)
     codes, pieces = problem["tiles"][0].host_codes, Pieces([np.arange(40), np.arange(40, 70)])
-    rows, size = [np.array([*range(39), 4]), np.arange(40, 70)], cross_bytes(39, codes.samples)  # two members are one record
+    rows, size = [np.array([*range(39), 4]), np.arange(40, 70)], half_bytes(39)  # two members are one record
 
     def tables_of(own: Any) -> list[np.ndarray]:
         for piece, of_piece in enumerate(rows):
@@ -500,6 +502,10 @@ def test_the_table_has_every_record_s_correlation() -> None:
     expected = np.corrcoef(tile.host_codes.columns(np.arange(70)), rowvar=False)
     table = piece_sweeps.correlations(crosses(tile.host_codes))
     np.testing.assert_allclose(table * piece_sweeps._UNIT, expected, atol=0.5 * piece_sweeps._UNIT + 1e-7)
+    half, whole = piece_sweeps._folded(table), np.empty_like(table)
+    piece_sweeps._unfold(half, whole)
+    np.testing.assert_array_equal(whole, table)
+    assert half.nbytes == half_bytes(70)
     workers = numba.get_num_threads()
     try:
         numba.set_num_threads(1)

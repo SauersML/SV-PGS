@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from benchmarks.averages import law_slopes, learn_law, reads_needed, same_people, solvers
+from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
 from sv_pgs.annotation_design import LawColumns
 
@@ -182,6 +183,18 @@ def test_frequency_moves_the_variance_per_allele_by_a_power():
     np.testing.assert_allclose(np.diff(per_allele), (0.2 - 0.5) * np.diff(np.log(spread)))
 
 
+def test_a_record_that_hardly_varies_in_the_fit_has_the_variance_per_allele_of_its_frequency_there():
+    """What a law gives per code, through ``Products``: a genotype that varies mostly outside the fit isn't let off with an effect as large as chance makes it."""
+    people, inside = 2000, np.array([0.3, 0.1, 3e-6, 0.5])
+    products = learn_law.Products.of(np.diag(inside * people * CODES_PER_ALLELE**2).astype(np.float32), np.zeros(inside.size), float(people), people, 1)
+    spread = learn_law.spread_of(products.gram, people)
+    np.testing.assert_allclose(spread, inside, rtol=1e-6)
+    _design, columns, base = learn_law.columns_of({"annotation_names": np.array([], dtype=str), "kind": np.zeros(inside.size, dtype=np.int64), "sv_length": np.ones(inside.size)}, spread)
+    numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.0, 0.0, 0.0, 0.0, 0.0, 0.0])
+    _chance, middle, _width, _small = products.priors(learn_law.each(numbers, columns, base))(0)
+    np.testing.assert_allclose(np.diff(middle), -0.5 * np.diff(np.log(inside)), rtol=1e-5)
+
+
 def test_only_a_structural_variant_has_a_length():
     records = {"annotation_names": np.array([], dtype=str), "kind": np.array([0, 3, 4, 5, 6]), "sv_length": np.array([1, 5000, 100, 1000, 10000])}
     design, columns, _base = learn_law.columns_of(records, np.full(5, 0.3))
@@ -195,11 +208,11 @@ def test_a_prior_known_from_other_traits_keeps_its_middle_and_spread(tmp_path):
                                            '"frequency": {"odds": [0.0, 0.1], "variance": [0.0, 0.15]}, "in_exon": {"odds": [1.5, 0.5], "variance": [0.0, 0.1]}}}')
     known, no = learn_law.known_of(tmp_path / "known.json", "one", names), np.nan
     np.testing.assert_array_equal(known, [[-6.0, no, 0.5, no, 0.0, 2.0, 1.5, 0.0, 0.1, 0.0], [0.8, no, 0.2, no, 0.1, 0.3, 0.5, 0.15, 0.2, 0.1]])
-    update = effect_law.Update("few", 2e-6, 3, 4, 1, known=known)
+    update = effect_law.Update("few", 2e-6, 3, 4, 8, 1, known=known)
     # The acting records still have all of the expected variance, and a trait without a word about it has the prior of a trait on its own.
     np.testing.assert_allclose(np.exp(update.centre[1] + 0.5 * np.exp(2.0 * 0.5)) / (1.0 + np.exp(6.0)), 2e-6)
-    alone = effect_law.Update("few", 2e-6, 3, 4, 1, known=learn_law.known_of(tmp_path / "known.json", "other", names))
-    np.testing.assert_array_equal(alone.centre, effect_law.Update("few", 2e-6, 3, 4, 1).centre)
+    alone = effect_law.Update("few", 2e-6, 3, 4, 8, 1, known=learn_law.known_of(tmp_path / "known.json", "other", names))
+    np.testing.assert_array_equal(alone.centre, effect_law.Update("few", 2e-6, 3, 4, 8, 1).centre)
     # With every column known the posterior is one normal distribution.
     root = rng.normal(size=(10, 10))
     matrix, linear, centre = root @ root.T, rng.normal(0.0, 5.0, 10), update.centre
@@ -208,6 +221,46 @@ def test_a_prior_known_from_other_traits_keeps_its_middle_and_spread(tmp_path):
     np.testing.assert_allclose(found.mean, np.linalg.solve(matrix + np.diag(precision), linear + precision * centre))
     np.testing.assert_allclose(found.draws.std(axis=0), np.sqrt(np.diag(np.linalg.inv(matrix + np.diag(precision)))), rtol=0.06)
     assert (found.matters == 1.0).all()
+
+
+def test_an_answer_says_how_wide_the_prior_alone_leaves_each_factor():
+    """Of three columns two are learned around 0, and one has a middle and a spread from outside. Nearly no record acts, so a factor is the sum of a column's two numbers."""
+    size, no, rng = 10, np.nan, np.random.default_rng(3)
+    known = np.full((2, size), no)
+    known[:, [0, 6, 9]] = [[-20.0, 1.5, 0.3], [0.1, 0.8, 0.6]]
+    update = effect_law.Update("few", 2e-6, 3, 4, 4, 1, known=known)
+    for _round in range(4):
+        update.take(range(4), [np.zeros((2, update.pieces, size))] * 4)
+    middle, low, high = update.found()["prior"]
+    np.testing.assert_allclose([middle[2], low[2], high[2]], [1.8, 1.8 - 1.96, 1.8 + 1.96], atol=0.15)
+    mattering = np.where(rng.random(400_000) < 0.5, rng.choice(effect_law.WIDTHS[1:], 400_000, p=effect_law.MATTERS), effect_law.WIDTHS[0])
+    expected = np.quantile(mattering * np.sqrt(2.0) * rng.standard_normal(400_000), [0.025, 0.975])
+    np.testing.assert_allclose(middle[:2], 0.0, atol=0.15)
+    np.testing.assert_allclose(np.stack([low[:2], high[:2]], axis=1), np.tile(expected, (2, 1)), rtol=0.2)
+
+
+def far_from_a_strong_trait_s_law(update: effect_law.Update, stretches: int, rounds: int) -> tuple[dict, float]:
+    """What ``update`` finds in rounds of an eighth, and how much less evidence it has than the right law, in nats. The log evidence is a quadratic, worth 1 to 100,000 nats a step by direction, and the
+    pieces' slopes scatter as each one's share of the information says."""
+    rng, size = np.random.default_rng(4), update.numbers.size
+    turned = np.linalg.qr(rng.normal(size=(size, size)))[0]
+    whole, count = (turned * np.geomspace(1.0, 1e5, size)) @ turned.T, stretches * update.pieces
+    top = update.numbers + np.concatenate([[1.0, -2.0, -0.5, -1.0], rng.normal(0.0, 0.5, size - 4)])
+    root = np.linalg.cholesky(whole / count).T
+    own, sets = rng.normal(size=(stretches, 1, update.pieces, size)) @ root, np.array_split(rng.permutation(stretches), 8)
+    for turn in range(rounds):
+        moved, slope = range(stretches) if turn == 0 else sets[turn % 8], whole @ (top - update.numbers) / count
+        update.take(moved, [own[at] + slope + 0.5 * rng.normal(size=(2, update.pieces, size)) @ root for at in moved])
+    found = update.found()
+    away = found["numbers"] - effect_law.posterior(whole, whole @ top + own.sum(axis=(0, 1, 2)), update.centre, 2000, 1).mean
+    return found, 0.5 * float(away @ whole @ away)
+
+
+def test_rounds_of_an_eighth_come_to_a_strong_trait_s_law():
+    # An eighth of the pieces alone leaves some of 28 numbers without information, and a step that believes it runs off,
+    # as that of 8e8ae72e did on measured traits of 100,000 people.
+    found, less = far_from_a_strong_trait_s_law(effect_law.Update("few", 4e-7, 12, 96, 130, 1), 96, 130)
+    assert found["away"] < 1.0 and less < found["numbers"].size
 
 
 def test_the_level_is_the_mean_of_what_the_products_allow():
@@ -285,7 +338,7 @@ def laws_with_and_without_silent_columns(acting: float) -> tuple[dict, np.ndarra
     products = products_of((rng.random(count) < np.where(useful[rows], acting, 0.07 * acting)) * rng.normal(0.0, 0.02, count), 100_000, rng)
     with ThreadPoolExecutor(4) as pool:
         found = learn_law.learn(products, columns, base, "few", 40, 40, pool, 3)
-    centre = effect_law.Update("few", products.level(), len(law.names), len(products.stretches), 3).centre
+    centre = effect_law.Update("few", products.level(), len(law.names), len(products.stretches), 40, 3).centre
     two, laws = columns[[np.argmax(useful[rows]), np.argmin(useful[rows])]], []
     for kept in (np.arange(6), np.array([3])):
         numbers, none = np.concatenate([np.arange(4), 4 + kept, 10 + kept]), np.zeros((2, kept.size))

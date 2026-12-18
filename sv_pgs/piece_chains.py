@@ -26,7 +26,7 @@ import numba
 import numpy as np
 
 from sv_pgs.compiled import compiled
-from sv_pgs.dual_solve import BlockWork
+from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.phase_timer import timing
@@ -758,7 +758,7 @@ def one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> Block
         for sweeps, _noise in wanted:
             sweeps.step(start, tile)
 
-    return BlockWork(block=block, answers=lambda: [sweeps.end() for sweeps, _noise in wanted], in_order=True)
+    return BlockWork(block=block, answers=lambda: [sweeps.end() for sweeps, _noise in wanted], in_order=True, looks_at=looking([sweeps.looks_at for sweeps, _noise in wanted]))
 
 
 class _Weighed:
@@ -978,7 +978,7 @@ class PieceChains(PieceSweeps):
         self._laid = laid(list(self.laws.values()), self._numbers)
 
     def end(self) -> np.ndarray:
-        """After the last block: the residuals [chains, n]. The log has a line where products that traits go by had to be made again."""
+        """After the last block: the residuals [chains, n]. The log has a line where tables that traits go by had to be made again."""
         self._close()
         again, seconds = map(sum, zip(*(tables.made_again() for tables in self._made_from)))
         if again:

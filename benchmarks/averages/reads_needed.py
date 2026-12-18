@@ -237,10 +237,10 @@ def main() -> None:
     for _name, law in cases:
         if law.endswith(".npz") and not Path(law).exists():
             raise FileNotFoundError(law)
-    products, spreads = np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")
+    products, spread = np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
     training, gram = np.load(given.cohort / "people.npz")["training"], np.load(given.cohort / "gram.npy")
     held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
-    count, plain, offset = len(gram), np.diag(gram).astype(np.float64), learn_law.offsets(gram, spreads["spread"], spreads["left"])
+    count, plain, offset = len(gram), np.diag(gram).astype(np.float64), learn_law.offsets(gram, spread, learn_law.spread_of(gram, int(training.sum())))
     borders, further = np.append(np.arange(0, count, PIECE), count), np.concatenate([[0], np.arange(PIECE // 2, count, PIECE), [count]])
     stay, move, linked, others = pieces_of(gram, borders), pieces_of(gram, further), across(gram, borders), across(gram, further)
     print("READ", count, "records", int(training.sum()), "people", held.shape[1], "outside", len(stay), "pieces", int(linked.sum()), "records with a near copy across a border", clock(), flush=True)

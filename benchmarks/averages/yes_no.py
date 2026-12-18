@@ -130,8 +130,36 @@ def together(codes, odds):
 
 
 @compiled(nogil=True, error_model="numpy")
+def standing(sums):
+    """Up to three chances, and how many people have each, that stand for a group of people: ``sums`` holds how many these are and the sums of the first five powers of their chances, and these are the
+    same. As the nodes of a Gauss rule they lie among the people's own chances, so K stays one that people can have. Its expansion about their mean doesn't, where given effects make a few of a rare
+    record's carriers likely cases: with one in seven at .9 and the others at .7 % it puts K at -72 where it is 19."""
+    people, mean = sums[0], max(sums[1] / sums[0], 0.0)
+    chance, count = np.array([mean, 0.0, 0.0]), np.array([people, 0.0, 0.0])
+    if mean == 0.0:
+        return chance, count
+    second, third, fourth, fifth = sums[2] / people / mean**2, sums[3] / people / mean**3, sums[4] / people / mean**4, sums[5] / people / mean**5
+    # The chances' powers about the mean, in units of it. What is left of a sum below 1e-9 of it is rounding.
+    two, three, four = second - 1.0, third - 3.0 * second + 2.0, fourth - 4.0 * third + 6.0 * second - 3.0
+    five = fifth - 5.0 * fourth + 10.0 * third - 10.0 * second + 4.0
+    if two <= 1e-9 * second:
+        return chance, count
+    steps, lean = np.zeros((3, 3)), three / two
+    steps[0, 1] = steps[1, 0] = np.sqrt(two)
+    steps[1, 1] = lean
+    left = four - lean * three - two * two
+    if left > 1e-9 * fourth:
+        steps[1, 2] = steps[2, 1] = np.sqrt(left / two)
+        steps[2, 2] = (five - 2.0 * lean * four + (lean * lean - 2.0 * two) * three + 2.0 * lean * two * two) / left
+    places, axes = np.linalg.eigh(steps)
+    for part in range(3):
+        chance[part], count[part] = min(max(mean * (1.0 + places[part]), 0.0), 1.0), people * axes[0, part] ** 2
+    return chance, count
+
+
+@compiled(nogil=True, error_model="numpy")
 def bends(counts, information):
-    """K over half the square of the distance in ``units``, at every knot. ``information`` is K's curvature at zero beyond the covariates. With r its share of the curvature beyond the constant alone, K is
+    """K over half the square of the distance in ``units``, at every knot, from every code's ``counts`` as ``standing`` takes them. ``information`` is K's curvature at zero beyond the covariates. With r its share of the curvature beyond the constant alone, K is
     K0(r b) / r, where K0 knows only the constant: that has the curvature, and far out the slope of K0, which the score can't pass. With r K0(b) the likelihood would rise without end where all carriers are cases."""
     found = np.zeros((counts.shape[0], 2 * HALF + 1), np.float32)
     for j in range(counts.shape[0]):
@@ -143,6 +171,13 @@ def bends(counts, information):
             continue
         scale, ratio = max(np.sqrt(information[j]), CODES_PER_ALLELE), information[j] / whole
         found[j, HALF] = information[j] / scale**2
+        size, chance_of, people_of, code_of = 0, np.empty(3 * codes.size), np.empty(3 * codes.size), np.empty(3 * codes.size)
+        for code in codes:
+            some, many = standing(counts[j, code])
+            for part in range(3):
+                if some[part] > 0.0 and many[part] > 0.0:  # whoever can't be a case adds nothing
+                    chance_of[size], people_of[size], code_of[size] = some[part], many[part], code
+                    size += 1
         for way in (1, -1):
             constant, lean = 0.0, middle
             for knot in range(1, HALF + 1):
@@ -151,19 +186,19 @@ def bends(counts, information):
                 constant -= way * (PLACES[knot] - PLACES[knot - 1]) * ratio / scale * lean
                 for _step in range(100):
                     total = excess = steep = along = 0.0
-                    for at in range(codes.shape[0]):
-                        people, mean = counts[j, codes[at], 0], counts[j, codes[at], 1] / counts[j, codes[at], 0]
-                        scatter, reach = max(counts[j, codes[at], 2] / people - mean * mean, 0.0), constant + slope * codes[at]
+                    for at in range(size):
+                        people, mean, reach = people_of[at], chance_of[at], constant + slope * code_of[at]
+                        other = max(1.0 - mean, 1e-16)  # nearer to 1 a chance can't be told from it
                         if reach > 50.0:
-                            own, bend, chance = reach + np.log(mean), 1.0 / mean, 1.0
+                            other *= np.exp(-reach)
+                            own, chance = reach + np.log(mean + other), mean / (mean + other)
                         else:
-                            more = np.expm1(reach)
-                            own, bend = np.log1p(mean * more), more / (1.0 + mean * more)
-                            chance = mean * (1.0 + more) / (1.0 + mean * more)
-                        total += people * (own - 0.5 * scatter * bend * bend - mean * reach)
+                            case = mean * np.exp(reach)
+                            own, chance = np.log1p(mean * np.expm1(reach)) if reach > -1.0 else np.log(other + case), case / (other + case)
+                        total += people * (own - mean * reach)
                         excess += people * (chance - mean)
                         steep += people * chance * (1.0 - chance)
-                        along += people * chance * (1.0 - chance) * codes[at]
+                        along += people * chance * (1.0 - chance) * code_of[at]
                     # Where nobody's answer is open any more, the constant can lie anywhere between two limits.
                     if excess * excess < 1e-6 * steep or abs(excess) < 1e-9:
                         lean = along / steep if steep > 0.0 else lean
@@ -280,7 +315,7 @@ def on_points(far, apart, variance, weight, along):
 @compiled(nogil=True, error_model="numpy")
 def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale, chance, along, mass, parts, rest, variance, log_weight, effect, sweeps, burn, seed):
     """``learn_law.sampled`` with each record's own likelihood from ``bend`` and its law from ``laid``; ``scores`` are the products over the noise at the effects that ``bend`` is about. An
-    effect further out than ``most`` units counts as being there, for the other records and for its mean: beyond, a record's own likelihood can't tell, and the law alone would send it anywhere.
+    effect further out than ``most`` units counts as being there, for its own likelihood, for the other records and for its mean: beyond, a record's own likelihood can't tell, and the law alone would send it anywhere.
     A trade between two effects there counts the law's density at the limit and not all its weight beyond, which cancels between copies under one law."""
     np.random.seed(seed)
     count, size, grid = omega.shape[0], variance.shape[1], far.shape[0]
@@ -314,7 +349,7 @@ def sampled(gram, products, scores, noise, pairs, bend, most, far, omega, scale,
             for side in range(2):
                 last, k = 0.0, 1
                 while k < grid and mass[j, k] > 0.0:
-                    place = far[k] if side == 0 else -far[k]
+                    place = min(far[k], most[j]) if side == 0 else -min(far[k], most[j])
                     here = place * pull - lost(bend[j], place + shift) + level
                     if here <= last and here + rest[j, k] < least:
                         break
@@ -423,16 +458,16 @@ class YesNo(Products):
         if odds is not None:
             chance, design = chances(values, covariates, sum(pool.map(lambda here: together(np.asarray(codes[here]), odds[here]), pieces(len(gram), 4096)))[training])
         # People outside the fit have zeros, so that the codes are read where they lie.
-        told = np.zeros((codes.shape[1], 4 + design.shape[1]))
-        told[training] = np.column_stack([np.ones(training.size), chance, chance * chance, values - chance, design * (chance * (1.0 - chance))[:, None]])
+        told = np.zeros((codes.shape[1], 7 + design.shape[1]))
+        told[training] = np.column_stack([chance[:, None] ** np.arange(6), values - chance, design * (chance * (1.0 - chance))[:, None]])
 
         def one(rows: slice) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
             sums, code = counted(np.asarray(codes[rows]), told), np.arange(256.0)
             apart = code - np.rint(sums[:, :, 0] @ code / training.size)[:, None]
-            along = (apart[:, None] @ sums[:, :, 3:])[:, 0]
+            along = (apart[:, None] @ sums[:, :, 6:])[:, 0]
             information = (np.square(apart) * (sums[:, :, 1] - sums[:, :, 2])).sum(axis=1) - np.square(along[:, 1:]).sum(axis=1)
             information[np.diag(gram)[rows] <= 0.0] = 0.0
-            return along[:, 0], information, bends(np.ascontiguousarray(sums[:, :, :3]), information)
+            return along[:, 0], information, bends(np.ascontiguousarray(sums[:, :, :6]), information)
 
         scores, information, bend = (np.concatenate(found) for found in zip(*pool.map(one, rows)))
         there = information > 0.0
@@ -455,9 +490,19 @@ class YesNo(Products):
         return self.mixed(at, *parts_of(*law))
 
     def mixed(self, at: int, variance: np.ndarray, weight: np.ndarray, along: np.ndarray) -> tuple:
-        rows, noise = self.stretches[at], self.noise(np.zeros(1))
+        rows = self.stretches[at]
+        return laid(*self.measures(rows), self.strongest[rows].max() + BEYOND, variance, weight, along)
+
+    def measures(self, rows: np.ndarray | slice) -> tuple[np.ndarray, np.ndarray]:
+        """What some records' products say about an effect of 1, and how many ``units`` it is."""
+        noise = self.noise(np.zeros(1))
         omega, per_odd = np.maximum(np.diag(self.gram)[rows].astype(np.float64), 1e-9) / noise, noise * self.weight[rows]
-        return laid(omega, units(omega * per_odd**2) / per_odd, self.strongest[rows].max() + BEYOND, variance, weight, along)
+        return omega, units(omega * per_odd**2) / per_odd
+
+    def beyond(self, effect: np.ndarray) -> np.ndarray:
+        """Which of ``step``'s effects are at ``most`` [records]. They stand for all of the law's mass from there outwards on their side, not for its density there: whoever learns a law from the effects
+        themselves has to count them so, or it comes out too narrow."""
+        return np.abs(effect) * self.measures(slice(None))[1] >= (1.0 - 1e-9) * self.most
 
     def priors(self, law: Law | Mixture) -> Callable[[int], tuple]:
         if isinstance(law, tuple):

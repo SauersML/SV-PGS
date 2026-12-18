@@ -248,14 +248,15 @@ def _memory(request: FitRequest) -> list[Needed]:
     reliability = store_log_reliability(request.store, request.log_variance_offset)
     return request_needs(
         request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
-        reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget,
+        reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, request.work_dir,
     )
 
 
 def require_memory(request: FitRequest) -> None:
-    """TooLittleMemory where the budget doesn't hold ``request``'s fits, as ``fit`` says it before it begins."""
+    """TooLittleMemory where the budget doesn't hold ``request``'s fits, or their folder the genotypes, as ``fit`` says it before it begins."""
     for needed in _memory(request):
         stage2_wiring.require_memory(needed.size, needed.orders, needed.budget, needed.learning)
+        stage2_wiring.require_room(needed.size, request.work_dir)
 
 
 def needed_memory(request: FitRequest) -> int | None:

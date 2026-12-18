@@ -8,9 +8,10 @@ import pytest
 
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
+from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import (
     ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Finding, Layout, Tally, covariances, drawn, finding,
-    partners, quantities, record_lengths, undetermined, variant_types, verdict, without_trend,
+    partners, quantities, record_lengths, taught, undetermined, variant_types, verdict, without_trend,
 )
 from tests.oracles import draws_of
 
@@ -196,6 +197,20 @@ def test_verdicts() -> None:
     assert [undetermined(Finding(1.0, *ends, "")) for ends in ((0.02, 9105.0), (0.0, 1.0), (np.nan, np.nan), (0.6, 21.0))] == [True, True, True, False]
     assert verdict("variants_with_50%", 10, 41) == UNKNOWN and verdict("variants_with_50%", 10, 39) == "" and verdict("share", 0.1, 0.9) == ""
     assert finding("share", np.array([0.1, np.nan])).verdict == ""
+
+
+def test_what_a_trait_taught_its_law_is_told_by_column() -> None:
+    """Two starts, whose intervals count together; the columns in another order than the quantities, and one that no quantity stands for."""
+    low, high = np.array([[-1.0, -0.1, 0.0, -9.0], [-0.5, -0.3, 0.2, -9.0]]), np.array([[1.0, 0.1, 1.0, 9.0], [1.5, 0.2, 0.9, 9.0]])
+    law = SavedLaw(
+        starts=np.array(["few", "many"]), columns=np.array(["frequency", "SV", "SV length", "coding"]), means=np.zeros(4), spreads=np.ones(4), level=np.zeros(1), numbers=np.zeros((2, 12)),
+        matters=np.array([[0.4, 0.1, 1.0, 0.5], [0.6, 0.3, 0.8, 0.5]]), factors=np.stack([(low + high) / 2.0, low, high], axis=2), prior=np.array([[0.0, -2.5, 2.5]] * 4), by_round=np.zeros((2, 5, 12)),
+    )
+    said = taught(law)
+    assert set(said) == {"slope_with_frequency", "slope_with_length", "ratio_to_small"}
+    for quantity, expected in (("slope_with_frequency", (0.5, 0.5)), ("ratio_to_small", (0.1, 0.2)), ("slope_with_length", (0.2, 0.9))):
+        np.testing.assert_allclose(said[quantity], expected)
+    assert taught(SavedLaw.none()) == {} == taught(None)
 
 
 def test_a_lopsided_share_is_estimated_by_its_mean_and_a_ratio_by_its_median() -> None:

@@ -258,7 +258,7 @@ def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     After a twentieth and after half of the rounds the likelihood is written about the effects' means since it was last: the first read finds the strong ones, whose likelihood is only then as wide
     as their standard error says."""
     began, stretches = time.perf_counter(), len(products.stretches)
-    update = Update(name, products.level(), columns.shape[1], stretches, seed, acting, known)
+    update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed, acting, known)
     update.numbers = update.numbers if first_numbers is None else first_numbers
     effect, explained, way, promised = np.zeros(len(products.gram)), np.zeros(stretches), [], []
     middle, total, times = np.zeros((3, len(products.gram)))
@@ -280,8 +280,15 @@ def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     return {**update.found(), "way": way, "promised": promised, "seconds": round(time.perf_counter() - began, 1)}
 
 
+def spread_of(gram: np.ndarray, people: int) -> np.ndarray:
+    """Every stored genotype's variance per allele among the ``people`` in training, whose products ``gram`` holds, beyond the covariates: the square of the standard deviation that ``Products`` goes by.
+    ``law_test.spreads`` counts the people outside the fit as well. In a small study a record can vary almost only among these, and with their variance the law would let its effect per allele be
+    thousands of times larger than that of others, on what one carrier or none says."""
+    return np.diag(gram).astype(np.float64) / (people * CODES_PER_ALLELE**2)
+
+
 def offsets(gram: np.ndarray, spread: np.ndarray, left: np.ndarray) -> np.ndarray:
-    """What the package adds to every record's log variance per standard deviation, where a standard deviation is what the covariates leave of it."""
+    """What the package adds to every record's log variance per standard deviation, where a standard deviation is what the covariates leave of it, ``left`` (``spread_of``)."""
     offset = placed(np.sqrt(spread)) + np.log(np.maximum(left, 1e-12) / np.maximum(spread, 1e-12))
     offset[np.diag(gram) <= 0.0] = STILL
     return offset
@@ -384,7 +391,7 @@ def told(found: dict, names: Sequence[str]) -> dict:
 
 
 def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> tuple[LawColumns, OwnColumns, np.ndarray]:
-    """``LawColumns``, its columns and the log scale for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: the variance of each stored genotype per allele; one that never varies
+    """``LawColumns``, its columns and the log scale for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: ``spread_of``; a genotype that never varies
     counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
     annotations = {str(name): records[name] for name in records["annotation_names"]}
     variance = np.maximum(spread, 1e-12)
@@ -414,7 +421,7 @@ def write(path: Path, found: dict, design: LawColumns, columns: np.ndarray, base
     variance = np.exp(np.concatenate([[found["numbers"][3]], found["numbers"][1] + width * SPREAD]))
     scale = np.exp(small - found["numbers"][3]) * CODES_PER_ALLELE**2 * people / np.maximum(diagonal, 1.0) * (diagonal > 0.0)
     write_law(path, np.column_stack([1.0 - chance, chance[:, None] * SHARES]), np.arange(chance.size), variance, scale, "trait", label=label, commit=commit(), seconds=found["seconds"], converged=True, r2_fit=round(r2, 5),
-              names=np.array(design.names), means=design.means, spreads=design.spreads, level=design.level, low=ends[0], high=ends[1], numbers=found["numbers"], matrix=found["matrix"], linear=found["linear"], linear_error=found["linear_error"])
+              names=np.array(design.names), means=design.means, spreads=design.spreads, level=design.level, low=ends[0], high=ends[1], numbers=found["numbers"], matrix=found["matrix"], linear=found["linear"], linear_error=found["linear_error"], by_round=found["by_round"])
 
 
 def schedule(asked: str) -> tuple[int, int]:
@@ -434,7 +441,7 @@ def main() -> None:
     parser.add_argument("--rounds", type=schedule, nargs="+", default=[(60, 1)], help="ROUNDS, or ROUNDS/SHARE")
     parser.add_argument("--sweeps", type=int, default=40)
     parser.add_argument("--last", type=int, default=100)
-    parser.add_argument("--laws", type=int, default=20, help="drawn from the numbers' posterior for the averaged means, for each of two chains")
+    parser.add_argument("--laws", type=int, default=20, help="drawn from the numbers' posterior for the averaged means, for each of two chains; 0: no such means")
     parser.add_argument("--starts", nargs="*", default=["few", "many", "wide"], help="none: only the effects' means under the laws of --held")
     parser.add_argument("--held", nargs="+", default=["true"], help="laws of the cohort, laws/TRAIT.LABEL.npz, each held while the effects are sampled, before any is learned; a yes/no trait's may have any parts")
     parser.add_argument("--acting", type=float, default=ACTING, help="the prior's middle for the share of records that act")
@@ -444,11 +451,12 @@ def main() -> None:
                         "placed as the package's prior; @WIDTH, one with the true law's expected variance; true; form, the true law as far as the learner's columns can say it; or a start, for the law that was learned from it and lies in OUT. The last two come with the log density of the learner's prior")
     given = parser.parse_args()
     began = time.perf_counter()
-    records, scores, spread = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "spreads.npz")["spread"]
-    gram, (design, columns, base) = np.load(given.cohort / "gram.npy"), columns_of(records, spread)
-    offset = offsets(gram, spread, np.load(given.cohort / "spreads.npz")["left"])
+    records, scores, training = dict(np.load(given.cohort / "records.npz")), np.load(given.cohort / "scores.npz"), np.load(given.cohort / "people.npz")["training"]
+    gram = np.load(given.cohort / "gram.npy")
+    spread = spread_of(gram, int(training.sum()))
+    (design, columns, base), offset = columns_of(records, spread), offsets(gram, np.load(given.cohort / "spreads.npz")["spread"], spread)
     diagonal = np.diag(gram).astype(np.float64)
-    held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~np.load(given.cohort / "people.npz")["training"]), axis=1).astype(np.float32)
+    held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
     print("READ", gram.shape[0], "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
         for name in given.traits:
@@ -466,7 +474,7 @@ def main() -> None:
                 middle = np.where(offset == STILL, STILL - 20.0, truth[1])
                 truth = truth[0], middle, 0.05, middle - 16.0
                 expected = float((truth[0] * np.exp(truth[1])).sum())
-                centre = Update("few", products.level(), columns.shape[1], 1, 0, given.acting).centre
+                centre = Update("few", products.level(), columns.shape[1], 1, 1, 0, given.acting).centre
                 for number, path in enumerate(given.walk):
                     words, stops = path.split(","), []
                     for word in words:
@@ -515,12 +523,12 @@ def main() -> None:
                 one, passes = [each(found["numbers"], columns, base)], round(1 + (rounds - 1) / share, 1)
                 drawn = [each(numbers, columns, base) for numbers in found["draws"][np.linspace(0, len(found["draws"]) - 1, 2 * given.laws).astype(int)]]
                 (own, alone), middle = judged(one, one), time.perf_counter()
-                averaged, score = judged(drawn[::2], drawn[1::2])
+                averaged, score = judged(drawn[::2], drawn[1::2]) if drawn else (None, alone)
                 lasted = round(time.perf_counter() - middle, 1)
                 np.savez(given.out / "scores" / kept.name, genetic_mean=score, genetic_mean_of_one_law=alone, commit=commit(), seconds=found["seconds"] + lasted,
                          peak_gb=round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss * 1024 / 1e9, 1), cores=len(os.sched_getaffinity(0)), processor=processor())
                 write(kept, found, design, columns, base, people, diagonal, f"samples, start {begin}" + (f", one in {given.take}" if given.take > 1 else "") + (f", acting {given.acting:g}" if given.acting != ACTING else "") + (", priors from other traits" if given.known else ""), own[0])
-                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5), "seconds": found["seconds"], "seconds of the averaged means": lasted,
+                print("LEARNED", name, begin, json.dumps({"rounds": rounds, "share": share, "passes": passes, "r2, lost, chains": own, "less the truth": None if truth is None else round(own[0] - truth[0], 5), "averaged": averaged, "averaged less one": round(averaged[0] - own[0], 5) if averaged else None, "seconds": found["seconds"], "seconds of the averaged means": lasted,
                                                           **told(found, design.names), "way": found["way"], "promised": found["promised"], "near": found["near"], "away": found["away"], "drops": found["drops"]}), f"[{time.perf_counter() - began:.0f} s]", flush=True)
 
 

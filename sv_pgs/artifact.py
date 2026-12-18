@@ -50,7 +50,7 @@ from sv_pgs.scale_mixture import MixtureHyperparameters
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v12"
+MODEL_FORMAT = "svpgs-model v13"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
@@ -558,7 +558,7 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
         _checked_store([model], store)
         if people.size < 2 or people[0] < 0 or people[-1] >= store.n_samples:
             raise InputError(f"{people_path}: sample_indices must be two or more columns of the store's {store.n_samples}.")
-        lines = effect_report(model.model_names, model.scoring, model.noise_variance, np.asarray(model.certificate["prior_settled"], dtype=bool), found_nothing(model.certificate), store, people, prevalence, budget.host_bytes // 2, budget.cpu_threads)
+        lines = effect_report(model.model_names, model.scoring, model.hyperparameters, model.noise_variance, np.asarray(model.certificate["prior_settled"], dtype=bool), found_nothing(model.certificate), store, people, prevalence, budget.host_bytes // 2, budget.cpu_threads)
     with _staging(output) as staging:
         (staging / output.name).write_text("".join("\t".join(f"{cell:.6g}" if isinstance(cell, float) else str(cell) for cell in line) + "\n" for line in [REPORT, *lines]), encoding="utf-8")
         os.rename(staging / output.name, output)

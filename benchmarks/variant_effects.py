@@ -185,7 +185,7 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
         if fit == "best":
             settled, law = ending["apart"] <= drivers.APART, Drawn(kept[f"trait{trait}_effects"].T.astype(np.float64))
             fitted, scales = np.arange(law.shape[0]), np.full(law.shape[0], float(CODES_PER_ALLELE))
-        elif not ending["components"] or ending["found_nothing"] == "yes":
+        elif not kept[f"trait{trait}_store_rows"].size or ending["found_nothing"] == "yes":
             continue
         else:
             fitted, scales, settled = kept[f"trait{trait}_store_rows"], kept[f"trait{trait}_signed_scales"].astype(np.float64), ending["settled"] == "yes"

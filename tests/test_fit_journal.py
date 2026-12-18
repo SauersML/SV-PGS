@@ -5,6 +5,7 @@ import dataclasses
 import functools
 import gc
 import json
+import threading
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
@@ -12,7 +13,8 @@ from typing import Any
 import numpy as np
 import pytest
 
-from sv_pgs import fit_journal, law_learning
+from sv_pgs import fit_journal, law_learning, stage2_wiring
+from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.fit_journal import Gone, Journal, OtherCourse, carried, keeping, kept, named, once, pause, recorded, tell
 from sv_pgs.fit_model import fit
@@ -275,6 +277,44 @@ def test_a_trait_whose_law_is_learned_goes_on_too(tmp_path: Path, monkeypatch: p
     expected = run("undisturbed")
     found, stops = stopped_at_every_save(tmp_path / "around", lambda: run("stopped"), monkeypatch, every=EVERY)
     assert stops * EVERY > 2 * law_learning.ROUNDS and _bits(found) == _bits(expected)
+
+
+def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_may_be_smaller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three traits, of which two have room at once. The machine goes as soon as the first has ended, and the next one has room for one at a time."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    training = np.repeat(np.arange(store.n_samples)[:, None] < TRAINING, 3, axis=1)
+    targets = trait[:, None] + np.random.default_rng(5).standard_normal(training.shape) * [0.0, 0.5, 1.0]
+    begun, keep, learn = [], stage2_wiring._keep, stage2_wiring.fit_from_samples
+
+    def run(folder: str, at_once: int) -> tuple[Any, ...]:
+        begun.clear()
+        monkeypatch.setattr(stage2_wiring, "learned_within", lambda _size, _limit, learning: learning.of(min(at_once, learning.traits)))
+        fitted = fit(trait_request(
+            store, covariate, trait, training[:, 0], tmp_path / folder, targets=np.where(training, targets, 0.0), training=training, covariate_columns=np.ones((3, 1), dtype=bool),
+            model_names=("one/fold0", "two/fold0", "three/fold0"), trait_types=(TraitType.QUANTITATIVE,) * 3,
+        ))
+        return fitted.scoring, fitted.hyperparameters, fitted.certificate
+
+    def learning(*arguments: Any, **named_arguments: Any) -> Any:
+        begun.append(threading.get_ident())
+        return learn(*arguments, **named_arguments)
+
+    def keeping_one(*arguments: Any) -> None:
+        keep(*arguments)
+        raise _Stop
+
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", learning)
+    expected = run("undisturbed", 3)
+    assert len(begun) == 3
+    with monkeypatch.context() as patched:
+        patched.setattr(fit_journal, "SHARE", np.inf)
+        patched.setattr(stage2_wiring, "_keep", keeping_one)
+        with pytest.raises(_Stop):
+            run("stopped", 2)
+    # The other one of the two may have come to its end in the same read.
+    finished = len(list((tmp_path / "stopped" / "restart" / "models").iterdir()))
+    assert len(begun) == 2 and finished in (1, 2)
+    assert _bits(run("stopped", 1)) == _bits(expected) and len(begun) == 3 - finished
 
 
 def test_fits_side_by_side_go_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
