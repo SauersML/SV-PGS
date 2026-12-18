@@ -25,7 +25,8 @@ __device__ __forceinline__ double line_of(const double* const coefficients, cons
 }
 
 // The log odds score + C coefficients, the chance there, the weights and the slope. ``weak`` is the precision of a weak prior of everybody's log odds around ``level``: it keeps them finite where
-// the covariates separate the cases. One block of threads for so many people of a trait.
+// the covariates separate the cases. The root of a weight is rounded to float16's 11 digits, and the weight is its square, exactly: the reads and residuals take the weight and the tables' products
+// its root (``card_tables.py``), so all go by the same numbers. One block of threads for so many people of a trait.
 extern "C" __global__ void about(
     const float* const score, const double* const coefficients, const float* const signs, const float* const* const covariates, const double* const levels, const double* const weaks, const int people,
     float* const predictor, float* const chance, float* const weights, float* const pull)
@@ -42,7 +43,8 @@ extern "C" __global__ void about(
     const double away = 1.0 / (1.0 + exp(sign * eta));  // the chance of the label that this person doesn't have
     predictor[at] = (float)eta;
     chance[at] = (float)(1.0 / (1.0 + exp(-eta)));
-    weights[at] = (float)(away * (1.0 - away) + weak);
+    const float root = __uint_as_float((__float_as_uint((float)sqrt(away * (1.0 - away) + weak)) + 0x1000u) & 0xFFFFE000u);
+    weights[at] = root * root;
     pull[at] = (float)(sign * away - weak * (eta - levels[trait]));
 }
 

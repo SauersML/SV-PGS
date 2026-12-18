@@ -44,14 +44,12 @@ class Table:
 
 
 class Tables:
-    """The tables of some ``traits`` of a ``state``, whose weights are 1 at most, on ``genotypes`` in pieces of at most ``width`` records. The root of a weight is rounded to float16, and all sums
-    here are at its square: so they belong together, and a weight is off by a thousandth of itself at most, 1 and 0 not at all."""
+    """The tables of some ``traits`` of a ``state``, whose weights are 1 at most, on ``genotypes`` in pieces of at most ``width`` records. The roots of the weights are
+    float16 numbers, as ``LogOdds`` makes them and as those of 1 and 0 are: so a product of two records' values, each times the root, is one by the weights that the reads take."""
 
     def __init__(self, genotypes: CardGenotypes, state: People, traits: Sequence[int], width: int) -> None:
         cupy, share, state = genotypes.cupy, state.share, state.only(genotypes.cupy, traits)
         roots = cupy.sqrt(state.weights).astype(cupy.float16)
-        state.weights = cupy.square(roots.astype(cupy.float32))
-        state.weigh(cupy, slice(0, len(roots)))
         uneven = to_host(share.total(cupy.count_nonzero(roots * (1.0 - roots), axis=1))) > 0
         self._genotypes, self._state, self._width = genotypes, state, width
         self._peaks, totals = genotypes.peaks_of(state)

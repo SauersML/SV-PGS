@@ -21,7 +21,7 @@ KEPT = "predictor", "chance", "weights", "pull"
 
 class LogOdds:
     """The log odds that each trait's likelihood is written about, at first the covariates' and what is known from ``outside`` [trait][person]. ``predictor``, ``chance``, ``weights`` and the likelihood's slope ``pull``, all [trait][person] on the
-    card in float32, are ``yes_no_terms.Reference``'s, 0 for people who don't count.
+    card in float32, are ``yes_no_terms.Reference``'s, 0 for people who don't count; the root of a weight is a float16 number.
 
     ``labels`` [trait][person]: zeros and ones, NaN for who doesn't count. ``covariates`` are each trait's, with the intercept in their span. With a ``share`` the arrays on the card have its people."""
 

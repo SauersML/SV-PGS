@@ -22,6 +22,7 @@ from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import LINKED, SUMS, Law
 from sv_pgs.yes_no_terms import CURVE, Asked, about, in_units, terms_of
 from tests.budgets import detected_cards
+from tests.halves import in_halves, weighing
 from tests.packed import packed_genotypes
 from tests.test_piece_chains import read
 from tests.test_piece_sweeps import Source
@@ -56,7 +57,7 @@ def _problem(members: int, seed: int, people: int = PEOPLE, dosages: bool = True
     codes[1::3] *= -1
     codes = codes.astype(np.int8)
     covariates = np.stack([np.ones(people), ancestry + 0.2 * rng.standard_normal(people), rng.standard_normal(people)])
-    weights = np.stack([np.ones(people), 0.25 / np.cosh(0.6 * covariates[1]) ** 2])
+    weights = np.stack([np.ones(people), in_halves(0.25 / np.cosh(0.6 * covariates[1]) ** 2)])
     weights[1, carriers] = 0.0
     means, scales = codes.mean(axis=1), codes.std(axis=1)
     design, rows, residuals = (sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]), [], []
@@ -160,20 +161,23 @@ def _lacked(problem) -> tuple:
 def _yes_no(problem) -> tuple:
     """The problem with the weights of two yes/no traits: one that people of one ancestry have far more often, and one that only the people of ``_lacked``'s second trait can have, by a covariate."""
     chances = 1.0 / (1.0 + np.exp(np.stack([3.0 - 4.0 * problem[5][1], 1.0 - 1.5 * problem[5][2]])))
-    return _weighed(problem, chances * (1.0 - chances) * np.stack([np.ones(chances.shape[1]), _lacked(problem)[6][1]]))
+    return _weighed(problem, in_halves(chances * (1.0 - chances)) * np.stack([np.ones(chances.shape[1]), _lacked(problem)[6][1]]))
 
 
 @pytest.mark.parametrize("devices", [(0,), (0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
 @pytest.mark.parametrize("dosages", (False, True))
 @pytest.mark.parametrize("of", (_lacked, _yes_no))
 def test_a_trait_s_tables_are_those_of_its_own_people(monkeypatch: pytest.MonkeyPatch, of: Callable, dosages: bool, devices: tuple[int, ...]) -> None:
-    """By their weights. A record that nobody of them carries has none. In everybody's tables some of these correlations are far off."""
+    """By their weights, the very numbers that the reads take. A record that nobody of them carries has none. In everybody's tables some of these correlations are far off."""
     monkeypatch.setattr(card_sampler, "PIECE", 256)
     problem = of(_problem(600, 4, MANY, dosages))
 
     def work(share: Share) -> list[tuple[np.ndarray, ...]]:
         sampler, _targets = _chains(problem, np.ones((1, 1)), np.log([1e-3]), np.zeros(600), 1, beside=2, share=share)
         layout, found = sampler.layouts[1], []
+        for few, weights in zip(sampler._tables._few, sampler.state.weights.get(), strict=True):
+            if few.roots is not None:
+                np.testing.assert_array_equal(np.square(few.roots.get().astype(np.float32)), weights[few.places.get()])
         for number, (group, own) in enumerate(zip(layout.genotypes.groups, layout.own, strict=True)):
             layout.genotypes.open_group(group)
             state, (count, size) = sampler._tables, (own.stop - own.start, 256)
@@ -322,6 +326,7 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
         labels = (rng.random(PEOPLE) < 1.0 / (1.0 + np.exp(-odds))).astype(np.float64)
         labels[carriers] = np.arange(12) % 2
         reference = about(labels, covariates.T, np.zeros(PEOPLE), everybody)
+        reference = weighing(reference, covariates.T, in_halves(reference.weights))
         root, curve = np.sqrt(reference.weights), np.empty((len(CURVE), group.size))
         basis, own = np.linalg.qr((covariates * root).T)[0], (sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]) * root
         terms = terms_of(tile.host_codes, Asked.about(reference, covariates.T)).of(group, sign)

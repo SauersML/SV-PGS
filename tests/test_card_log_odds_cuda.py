@@ -8,6 +8,7 @@ from sv_pgs.card_genotypes import Covariates
 from sv_pgs.card_log_odds import LogOdds
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.yes_no_terms import about
+from tests.halves import in_halves, weighing
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
@@ -28,7 +29,15 @@ def test_log_odds_and_residuals_are_those_of_the_processors() -> None:
         return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
 
     card = LogOdds(cupy, [Covariates(cupy, single(covariates))] * 3, labels)
-    host = [about(own, covariates.T, np.zeros(PEOPLE), here) for own, here in zip(zeros, counted, strict=True)]
+
+    def weighed(references: list) -> list:
+        """With the card's weights: they are the processors' but for the rounding of their roots to float16."""
+        found = card.weights.get()[:, :PEOPLE].astype(np.float64)
+        np.testing.assert_array_equal(in_halves(found), found)
+        np.testing.assert_allclose(found, np.stack([own.weights for own in references]), rtol=1e-3)
+        return [weighing(own, covariates.T, weights) for own, weights in zip(references, found, strict=True)]
+
+    host = weighed([about(own, covariates.T, np.zeros(PEOPLE), here) for own, here in zip(zeros, counted, strict=True)])
     odds = np.stack([own.predictor + rng.normal(0.0, 0.4, (CHAINS, PEOPLE)) for own in host]) * counted[:, None]
 
     def kept(references: list) -> np.ndarray:
@@ -49,7 +58,7 @@ def test_log_odds_and_residuals_are_those_of_the_processors() -> None:
             card.turn(residuals)
             # What a chain's residuals say of its log odds has the covariates' best part about the old ones.
             odds = np.stack([own.predictors(np.divide(each, np.sqrt(own.weights), out=np.zeros_like(each), where=own.weights > 0.0)) for own, each in zip(host, kept(host).reshape(3, CHAINS, PEOPLE), strict=True)])
-            host = [about(own, covariates.T, each.mean(axis=0), here) for own, each, here in zip(zeros, odds, counted, strict=True)]
+            host = weighed([about(own, covariates.T, each.mean(axis=0), here) for own, each, here in zip(zeros, odds, counted, strict=True)])
     # One of them turns alone, from what was held, as it does beside the others, who stay as they are.
     again, (held, own) = LogOdds(cupy, [Covariates(cupy, single(covariates))] * 3, labels), before
     again.go_on(held)
