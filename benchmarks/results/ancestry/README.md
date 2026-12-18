@@ -107,6 +107,23 @@ same fit with shared effects, 30,000 people, few acting variants, ten seeds. The
 - With a weak signal the data can't tell whether effects differ, and allowing for it costs a little. A prior that thinks large differences less likely halves that cost, but it was
   chosen on these seeds.
 
+## Next: one model in which the data decide how much effects differ
+
+The package now learns a measured trait's prior from samples of the effects, so own effects have to work in a sampler too. `own_sampled` in `benchmarks/own_effects.py` is that experiment, still
+beside the package:
+
+- A variant's effect in a person is a common part plus deviations times the person's ancestry components. Nobody belongs to a group, so it holds for people of mixed origin as they are.
+- The deviations' variance is the variant's own variance times one ratio for the trait, and all effects of a variant are drawn together. The data say how large the ratio is: at 0 there are no deviations.
+- Nothing is switched on or off. The chain runs at ratios of 0, 0.03, 0.1, 0.3 and 1, the evidence between two of them is the integral of its slope along the chain, and the scores of all five are averaged by it.
+
+**Its bar**, written on 17 December before any of its numbers: 30,000 people of the mixed study, measured traits, seeds 0 to 5, r2 over everybody, against the same sampler without deviations (`shared_sampled`).
+
+1. The experiment says something about the package only if `shared_sampled` is within 0.005 of the package in every cell at heritability 0.05.
+2. It is worth building into the package if it wins at least 0.08 on `sparse_differ` and 0.015 on `infinitesimal_differ`, both at heritability 0.05, and loses at most 0.003 in every cell of `same` and `near`, at
+   both strengths.
+
+The package's own version is then judged by the bar for a repair below, on seeds that nothing was developed on.
+
 ## Design
 
 - **People:** `benchmarks/ancestry.py`, mosaics of public haplotypes with the 10,000 records of the cohort `wide` (5 Mb of chromosome 22, every SV of the panel).

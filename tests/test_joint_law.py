@@ -25,7 +25,7 @@ def test_where_the_data_say_nothing_the_law_goes_where_its_prior_does():
             square = np.exp(place) * np.square(rng.standard_normal(records))
             square *= law.size(0.0, 0.0) ** 2
             if turn < rounds // 10:
-                law.learn_axes(square)
+                law.look(square)
             law.move(square)
             if turn >= rounds // 10:
                 kept.append([*law.numbers, *(law.width > 0), *WIDTHS[law.width]])
