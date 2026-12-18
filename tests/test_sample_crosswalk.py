@@ -13,7 +13,7 @@ from all_of_us.sample_crosswalk import (
     store_research_ids,
 )
 from sv_pgs.dosage_store import HalfSamples
-from sv_pgs.sample_ids import ResearchId, SequencingId
+from sv_pgs.sample_ids import ResearchId, SampleName, SequencingId
 
 
 def test_join_follows_the_crosswalk_and_never_matches_equal_names() -> None:
@@ -92,5 +92,6 @@ def test_a_half_named_by_research_id_is_never_looked_up_among_sequencing_names()
 def test_a_half_types_its_names_by_namespace() -> None:
     assert HalfSamples("dragen_sample", ("1001", "D2")).sample_ids() == (SequencingId("1001"), SequencingId("D2"))
     assert HalfSamples("research_id", ("1001",)).sample_ids() == (ResearchId("1001"),)
+    assert HalfSamples("sample_name", ("1001",)).sample_ids() == (SampleName("1001"),)
     with pytest.raises(TypeError):
         _ = HalfSamples("dragen_sample", ("1001",)).sample_ids()[0] == HalfSamples("research_id", ("1001",)).sample_ids()[0]

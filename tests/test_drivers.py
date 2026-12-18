@@ -1,5 +1,6 @@
 """The map of what drives the package's accuracy (``benchmarks/drivers.py``, ``drivers_map.py``): its settings, people, exact scores and tables."""
 import inspect
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -112,3 +113,14 @@ def test_a_failed_fit_leaves_its_cells_empty_and_its_reason():
     assert [row[column] for column in drivers_map.EXPECTED.values()] == [0.42, 0.31, None, 0.21]
     told = {name: "" if row.get(name) is None else str(row[name]) for name in drivers_map.FITS}
     assert {name: value for name, read in drivers_map.OUTCOMES.items() if (value := read(told)) is not None} == {"settles": 0.0, "seconds": pytest.approx(np.log(1800))}
+
+
+def test_a_limit_that_gets_lost_strikes_again(monkeypatch):
+    monkeypatch.setattr(drivers, "AGAIN", 0.1)
+    with pytest.raises(drivers.Stopped), drivers.at_most(1):
+        try:
+            time.sleep(5)
+        except drivers.Stopped:
+            pass  # as code between the fit and its limit may do
+        time.sleep(5)
+        raise AssertionError("the fit went on")

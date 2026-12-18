@@ -153,7 +153,10 @@ def test_starts_of_the_same_law_are_apart_by_chance_alone_and_the_error_says_how
     moved = np.array([told.moved / told.moved_error for told in found])
     print("from half to half: mean", moved.mean().round(2), "spread", moved.std().round(2), "largest", moved.max().round(2))
     assert abs(moved.mean()) < 1.0 and moved.std() < 1.6  # the larger of two starts' is .56 of a normal error above 0
-    assert all(told.settled and not told.reasons and not told.remark for told in found)
+    # Each of a verdict's three comparisons goes beyond three such errors in one case of 134 (Student's law, nine degrees of freedom): 2.7 are expected here at most, and more than 8 in one run of 500.
+    alarms = [told for told in found if told.reasons or told.remark]
+    print("false alarms:", [(told.apart, told.error, told.moved, told.moved_error) for told in alarms])
+    assert len(alarms) <= 8 and all(told.settled == (not told.reasons) for told in found)
 
 
 def test_far_scores_are_named_and_a_number_that_moves_without_them_is_no_reason() -> None:

@@ -26,7 +26,7 @@ import hashlib
 import time
 from dataclasses import dataclass, fields, replace
 from functools import cached_property
-from typing import Any, Callable, Iterator, NamedTuple, Sequence
+from typing import Any, Iterator, NamedTuple, Sequence
 
 import numba
 import numpy as np
@@ -35,9 +35,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import launch, row_sums
-from sv_pgs.dual_solve import BlockWork
-from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, to_host
-from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker
 from sv_pgs.shared_crosses import WHOLE, Crosses, covariance, cross_bytes, crosses, without
 from sv_pgs.shared_rows import SharedRows, column_sums
 
@@ -190,7 +188,6 @@ class _Tables:
         if self._off:
             self._shares = WHOLE - shares
         self.made: dict[int, _Genotypes] = {} if everybody is None else everybody.made
-        self._records: dict[int, np.ndarray] = {} if everybody is None else everybody._records
         self._crosses, self._halves, self._before = dict[int, Crosses](), dict[int, np.ndarray](), set[int]()
         self._again, self._seconds = 0, 0.0
 
@@ -199,16 +196,7 @@ class _Tables:
         if piece not in self.made:
             own, record = np.unique(rows, return_inverse=True)
             self.made[piece] = _Genotypes(SharedRows(codes.packed, codes.place[own], codes.means[own], codes.scales[own]), record)
-            self._records[piece] = record
         return self.made[piece]
-
-    def beside_card(self, piece: int, tile: Any, rows: np.ndarray, array_module: Any) -> None:
-        """The products of ``piece``, whose members have the ``rows`` of a ``tile`` on one of several cards: its codes come to the host for them and don't stay."""
-        if piece not in self._crosses:
-            own, self._records[piece] = np.unique(rows, return_inverse=True)
-            chosen = array_module.asarray(own)
-            signed = np.ascontiguousarray(to_host(tile.codes_of(chosen)))
-            self._make(piece, SharedRows(SharedCodes.of(signed), np.arange(own.shape[0]), to_host(tile.means[chosen]), to_host(tile.scales[chosen])))
 
     def crosses(self, piece: int) -> Crosses:
         """The products of the different records of ``piece`` with one another, where all people count alike."""
@@ -225,7 +213,7 @@ class _Tables:
         else:
             found = np.empty((self.made[piece].codes.place.size,) * 2, dtype=np.int16)
             launch(_unfold, half, found)
-        return _among_members(found, self._records[piece])
+        return _among_members(found, self.made[piece].record)
 
     def _make(self, piece: int, part: SharedRows) -> Crosses:
         """Everybody's products of ``piece``, whose different records are those of ``part``."""
@@ -279,29 +267,6 @@ def _tables(source: Any, pieces: Pieces) -> _Tables:
     if name not in kept:
         kept[name] = _Tables(pieces)
     return kept[name]
-
-
-def _made_tables(source: Any, wanted: list[tuple[Pieces, np.ndarray]]) -> BlockWork:
-    """``held_tables`` of each of ``wanted``, in one read of the genotypes."""
-    held, begins = [_tables(source, pieces) for pieces, _group in wanted], [np.cumsum([0, *pieces.of_block]) for pieces, _group in wanted]
-    block_of = {start: number for number, (start, _stop) in enumerate(source.block_bounds)}
-
-    def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
-        for tables, (pieces, group), begin in zip(held, wanted, begins):
-            for number in range(*begin[block_of[start] : block_of[start] + 2]):
-                rows = group[pieces.members[slice(*pieces.bounds[number : number + 2])]] - start
-                if tile.host_codes is None:
-                    tables.beside_card(number, tile, rows, source.array_module)
-                else:
-                    tables.of(number, tile.host_codes, rows)
-                    tables.crosses(number)
-
-    return BlockWork(block=block, answers=lambda: [tables.table for tables in held])
-
-
-def held_tables(source: Any, pieces: Pieces, group: np.ndarray) -> Callable[[int], np.ndarray]:
-    """What gives the correlations of a piece's members, on the columns ``group``, in ``_UNIT``: those that sweeps over ``pieces`` go by. The products they are made from come here where none have yet."""
-    return source.together(_made_tables, (pieces, group))
 
 
 @compiled(nogil=True, fastmath={"contract"})
