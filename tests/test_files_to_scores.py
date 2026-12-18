@@ -1,17 +1,16 @@
-"""From the files to new people's scores: which allele is counted, what a unit is worth and who trains, in one fit."""
+"""From the files to new people's scores: which allele is counted, what a unit is worth and who trains, in one fit; and for people whose own files say it otherwise."""
 from __future__ import annotations
 
 from pathlib import Path
 
 import numpy as np
 
-from sv_pgs.artifact import load_model, write_predictions
-from sv_pgs.code_arrays import code_sums
+from sv_pgs.artifact import load_model, predict, write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.config import VariantClass
-from sv_pgs.copy_number import allele_count_decode, copy_number_codes_per_unit, modal_copy_numbers
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, VariantTable, write_dosage_store
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fit_model import write_model
+from sv_pgs.genotype_files import SITES_FILE, import_genotypes
+from sv_pgs.other_records import carried_over
 
 PEOPLE, TRAINED, SILENT = 300, 240, 60
 SNV, MIRRORED, ABSENT, IMPUTED, COPIES = range(5)
@@ -31,22 +30,32 @@ def _genotypes(rng: np.random.Generator, trained: np.ndarray) -> tuple[np.ndarra
     return values, (rng.random((2, PEOPLE)) < chances).sum(axis=0)
 
 
-def _write_store(path: Path, values: np.ndarray, r2: float) -> None:
-    codes_per_unit, value_origin = allele_count_decode(RECORDS)
-    copies = values[[COPIES]].astype(np.int64)
-    codes_per_unit[COPIES] = copy_number_codes_per_unit(copies.max(axis=1))[0]
-    value_origin[COPIES] = -modal_copy_numbers(copies, np.ones_like(copies, dtype=bool))[0]
-    codes = np.rint(values * codes_per_unit[:, None]).astype(np.uint8)
-    classes, lengths, quality = np.full(RECORDS, VARIANT_CLASSES.index(VariantClass.SNV), dtype=np.uint8), np.ones(RECORDS), np.ones(RECORDS)
-    classes[COPIES], lengths[COPIES], quality[IMPUTED] = VARIANT_CLASSES.index(VariantClass.COPY_NUMBER), 5000.0, r2
-    names, (sum_code, sum_code2) = [f"record{record}".encode() for record in range(RECORDS)], code_sums(codes)
-    table = VariantTable(
-        chromosome=np.full(RECORDS, 22, dtype=np.int8), position=20_000_000 + 10_000 * np.arange(RECORDS), genetic_position_cm=0.01 * np.arange(RECORDS),
-        ref_length=np.ones(RECORDS, dtype=np.int32), alt_length=np.ones(RECORDS, dtype=np.int32), variant_class=classes, codes_per_unit=codes_per_unit, value_origin=value_origin,
-        group_first=np.arange(RECORDS), sum_code=sum_code, sum_code2=sum_code2, annotations={"sv_length": lengths, "quality": quality}, annotation_legends={},
-        id_bytes=np.frombuffer(b"".join(names), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, names)]),
-    )
-    write_dosage_store(path, PEOPLE, table, [codes], codec="zstd")
+ALLELES = {SNV: ("A", "G"), MIRRORED: ("A", "C"), IMPUTED: ("N", "<DEL>"), COPIES: ("N", "<CNV>")}
+
+
+def _import(store: Path, values: np.ndarray, people: list[str], r2: float | None, records: list[int], turned: tuple[int, ...] = ()) -> None:
+    """The store of a VCF with these ``records``, those ``turned`` with REF and ALT the other way round. With ``r2`` the imputed one has its dosages and says how well it is imputed;
+    without, everything is a call."""
+    lines = [
+        "##fileformat=VCFv4.2", "##contig=<ID=chr22>", *(f'##INFO=<ID={name},Number=1,Type={kind},Description="{name}">' for name, kind in (("SVTYPE", "String"), ("SVLEN", "Integer"), ("END", "Integer"), ("DR2", "Float"))),
+        *(f'##FORMAT=<ID={name},Number=1,Type={kind},Description="{name}">' for name, kind in (("GT", "String"), ("DS", "Float"), ("CN", "Integer"))),
+        "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *people]),
+    ]
+    for record in records:
+        (ref, alt), own, position = ALLELES.get(record, ("T", "C")), values[record], 20_000_000 + 10_000 * record
+        if record in turned:
+            ref, alt, own = alt, ref, 2.0 - own
+        facts = {IMPUTED: f"SVTYPE=DEL;SVLEN=-900;END={position + 900}", COPIES: f"SVTYPE=CNV;SVLEN=5000;END={position + 5000}"}.get(record, ".")
+        if record == COPIES:
+            form, shown = "CN", [f"{value:.0f}" for value in own]
+        elif record == IMPUTED and r2 is not None:
+            facts, form, shown = f"{facts};DR2={r2}", "DS", [f"{value:.4f}" for value in own]
+        else:
+            form, shown = "GT", [("0/0", "0/1", "1/1")[int(value)] for value in own]
+        lines.append("\t".join(["chr22", str(position), f"record{record}", ref, alt, ".", ".", facts, form, *shown]))
+    vcf = store.with_suffix(".vcf")
+    vcf.write_text("\n".join(lines) + "\n")
+    import_genotypes([vcf], store, None, 1, 1 << 30)
 
 
 def test_a_new_person_s_prediction_is_the_trait_that_the_genotypes_say_in_its_own_units(tmp_path: Path) -> None:
@@ -65,7 +74,7 @@ def test_a_new_person_s_prediction_is_the_trait_that_the_genotypes_say_in_its_ow
 
     expected = trait(values[IMPUTED])
     outcomes = np.where(trained, trait(imputed_truth) + 0.2 * rng.normal(size=PEOPLE), 1000.0)
-    _write_store(tmp_path / "store", values, float(values[IMPUTED].var() / imputed_truth.var()))
+    _import(tmp_path / "store", values, [f"person{person}" for person in range(PEOPLE)], float(values[IMPUTED].var() / imputed_truth.var()), list(range(RECORDS)))
     listed = rng.permutation(PEOPLE)  # the cohort's order is not the store's
     np.savez(
         tmp_path / "cohort.npz", research_ids=np.array([f"person{person}" for person in listed]), store_columns=listed, covariates=age[listed, None], covariate_names=np.array(["age"]),
@@ -90,3 +99,14 @@ def test_a_new_person_s_prediction_is_the_trait_that_the_genotypes_say_in_its_ow
         predicted = found["linear_predictor"][:, 0]
     # The noise and the imputed record's lost part leave about a twentieth of the trait's spread. The weakest record's other allele alone would make it a half.
     assert np.sqrt(np.mean(np.square(predicted - expected[new]))) < 0.2 * expected[new].std()
+
+    # The same people from a laboratory of their own: calls only, the other allele of one record, another order, and some records not there. Who lacks the record that is one with
+    # another in training has half of that one's effect left, and what everybody in training has on average for the other half.
+    calls = np.where(np.arange(RECORDS)[:, None] == IMPUTED, imputed_truth, values)[:, new]
+    _import(tmp_path / "theirs", calls, [f"new{person}" for person in new], None, [*range(RECORDS - 1, 2, -1), SNV][10:], turned=(SNV,))
+    with DosageStore.open(tmp_path / "theirs") as theirs:
+        moved, said = carried_over(load_model(model), store / SITES_FILE, theirs, tmp_path / "theirs" / SITES_FILE)
+        second = predict(moved, theirs, np.arange(new.size), age[new, None], detect_compute_budget())
+    assert said[0].startswith(f"{len(rows) - 11} of the {len(rows)} records") and "2 of its 2 structural" in said[0] and any(line.startswith("1 of them") for line in said)
+    expected = 3.0 + 0.5 * age[new] + 0.5 * (calls[SNV] + values[SNV, trained].mean()) + 0.4 * calls[IMPUTED] - 0.5 * calls[COPIES]
+    assert np.sqrt(np.mean(np.square(second.linear_predictor[:, 0] - expected))) < 0.2 * expected.std()

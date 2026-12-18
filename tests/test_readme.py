@@ -44,8 +44,8 @@ def test_the_readme_s_commands_go_from_files_to_scores(tmp_path: Path) -> None:
     assert [of_all[name][0] for name in held_out["id"]] == pytest.approx([float(score) for score in held_out["score"]], rel=1e-4, abs=1e-4)
     assert {"all", "deletion", "snv"} <= set(read_table(result / TYPES)["type"])
 
-    # New people, with --like as in "Your own files".
-    _run("sv-pgs import demo/new_genotypes.vcf.gz demo/new_store --like demo/store", tmp_path)
+    # New people, as in "Your own files".
+    _run("sv-pgs import demo/new_genotypes.vcf.gz demo/new_store", tmp_path)
     _run("sv-pgs score demo/result demo/new_store demo/new_people.tsv demo/new_scores.tsv", tmp_path)
     new = read_table(tmp_path / "demo" / "new_scores.tsv")
     assert len(new["id"]) == NEW_PEOPLE and set(new["used_as"]) == {"new"} and all(new["prediction"])

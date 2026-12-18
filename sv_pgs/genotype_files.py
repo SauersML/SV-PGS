@@ -6,7 +6,6 @@ so an import that was stopped goes on after its last finished piece. Then each c
 from __future__ import annotations
 
 import contextlib
-import gzip
 import json
 import multiprocessing
 import os
@@ -39,8 +38,8 @@ from sv_pgs.store_converter import REPORTED_R2_FIELDS, declared_header_fields, u
 from sv_pgs.tables import read_table, write_packed
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, alt_is_symbolic_or_breakend, structural_variant_class_from_token, variant_class_and_length
 
-SITES_FILE = "sites.vcf.gz"
-"""The store's records with their alleles, one ALT each, in its order and without genotypes."""
+SITES_FILE, CODES = "sites.vcf.gz", "CODES"
+"""The store's records with their alleles, one ALT each, in its order and without genotypes; and the fact in it that says how many codes a copy number has for each copy."""
 STRETCH_BASES = 10_000_000
 """By hand: the bases of a chromosome that one piece of a VCF or BCF takes. The store is the same for any number: a stop costs each processor the piece it is at, and each piece opens the file anew. What
 opening it costs, measured as the import begins, replaces the number."""
@@ -602,30 +601,23 @@ class _Parts:
         return np.concatenate(rows), low * DEFAULT_INNER_CHUNK_ROWS
 
     def rows(self, wanted: I64Array) -> U8Array:
-        """The codes of the records ``wanted``, by their numbers among all; a row of zeros for -1."""
-        codes = np.zeros((wanted.size, self.people), dtype=np.uint8)
+        """The codes of the records ``wanted``, by their numbers among all."""
+        codes = np.empty((wanted.size, self.people), dtype=np.uint8)
         part_of = np.searchsorted(self._starts, wanted, side="right") - 1
-        for part in np.unique(part_of[wanted >= 0]).tolist():
-            places = np.flatnonzero((part_of == part) & (wanted >= 0))
+        for part in np.unique(part_of).tolist():
+            places = np.flatnonzero(part_of == part)
             inside = wanted[places] - self._starts[part]
             held, first = self._frames(part, int(inside.min()), int(inside.max()))
             codes[places] = held[inside - first]
         return codes
 
 
-def _blocks(parts: _Parts, order: I64Array, factor: F64Array, shift: F64Array, threads: int) -> Iterator[U8Array]:
-    """The store's rows: the record ``order[row]`` of ``parts`` with its codes times ``factor[row]`` plus ``shift[row]``, a chunk after the other, made by ``threads``."""
-    def made(first: int) -> U8Array:
-        rows = slice(first, min(first + DEFAULT_INNER_CHUNK_ROWS, order.size))
-        codes = parts.rows(order[rows])
-        for row in np.flatnonzero((factor[rows] != 1.0) | (shift[rows] != 0.0)).tolist():
-            codes[row] = np.clip(np.rint(codes[row] * factor[first + row] + shift[first + row]), 0, MAXIMUM_CODE)
-        return codes
-
+def _blocks(parts: _Parts, order: I64Array, threads: int) -> Iterator[U8Array]:
+    """The store's rows: the record ``order[row]`` of ``parts``, a chunk after the other, made by ``threads``."""
     ahead: deque[Any] = deque()
     with ThreadPoolExecutor(threads) as pool:
         for first in range(0, order.size, DEFAULT_INNER_CHUNK_ROWS):
-            ahead.append(pool.submit(made, first))
+            ahead.append(pool.submit(parts.rows, order[first : first + DEFAULT_INNER_CHUNK_ROWS]))
             if len(ahead) > 2 * threads:
                 yield ahead.popleft().result()
         while ahead:
@@ -636,13 +628,16 @@ def _vcf_line(chromosome: str, site: Site) -> str:
     facts = [f"SVTYPE={site.sv_type}"] * (site.sv_type is not None) + [f"END={site.end}"] * (site.end is not None)
     if (site.sv_type is not None or site.alt.startswith("<")) and np.isfinite(site.length):
         facts.append(f"SVLEN={site.length:.0f}")
+    if site.kind == VariantClass.COPY_NUMBER:
+        facts.append(f"{CODES}={site.codes_per_unit}")
     return f"{chromosome}\t{site.position}\t{site.identifier}\t{site.ref}\t{site.alt}\t.\t.\t{';'.join(facts) or '.'}\n"
 
 
-_VCF_HEAD = """##fileformat=VCFv4.2
+_VCF_HEAD = f"""##fileformat=VCFv4.2
 ##INFO=<ID=SVTYPE,Number=1,Type=String,Description="Type of the structural variant">
 ##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="Its length">
 ##INFO=<ID=END,Number=1,Type=Integer,Description="Its last base">
+##INFO=<ID={CODES},Number=1,Type=Integer,Description="The codes of the store for each copy">
 """
 
 
@@ -712,13 +707,11 @@ def stated_svs(path: Path | None) -> dict[str, tuple[str, float]]:
     return {name: (kind.upper(), length) for name, kind, length in zip(table["id"], table["type"], lengths)}
 
 
-def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, like: Path | None, threads: int, memory_bytes: int) -> None:
+def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, threads: int, memory_bytes: int) -> None:
     """``sv-pgs import``: write the genotypes of ``files`` as the store ``store``, for the people whom all of them have. ``svs`` is a table of the types and lengths of
-    structural variants, for files that can't say them. With ``like`` the store gets the records of that store instead of its own (``_like``)."""
+    structural variants, for files that can't say them."""
     if store.exists():
         raise FileExistsError(f"{store} exists already. Choose another name, or delete it")
-    if like is not None and not (like / SITES_FILE).exists():
-        raise InputError(f"{like} is not a folder that `sv-pgs import` wrote")
     for path in files:
         if not path.exists():
             raise InputError(f"there is no file {path}")
@@ -726,13 +719,13 @@ def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, like:
     folder.mkdir(parents=True, exist_ok=True)
     with kept_in(folder / "log.txt"):
         tell(f"import: working in {folder}. You can stop it at any time; the same command goes on from there")
-        _import(files, folder, svs, like, threads, memory_bytes)
+        _import(files, folder, svs, threads, memory_bytes)
     os.rename(folder / "store", store)
     remove_tree(folder)
-    tell(f"import: done, {store} is ready for `sv-pgs {'fit' if like is None else 'score'}`")
+    tell(f"import: done, {store} is ready for `sv-pgs fit` and `sv-pgs score`")
 
 
-def _import(files: Sequence[Path], folder: Path, svs: Path | None, like: Path | None, threads: int, memory_bytes: int) -> None:
+def _import(files: Sequence[Path], folder: Path, svs: Path | None, threads: int, memory_bytes: int) -> None:
     """Write the store into ``folder``, where the pieces are kept too."""
     sources = [Source.of(path) for path in files]
     people, stated = _people(sources), stated_svs(svs)
@@ -748,10 +741,10 @@ def _import(files: Sequence[Path], folder: Path, svs: Path | None, like: Path | 
         raise InputError(f"{', '.join(str(path) for path in files)}: no records on chromosomes 1 to 22")
     tell(f"reading {len(people):,} people from {', '.join(path.name for path in files)} on {threads} processors")
     _read_all(works, _Reading(read_from, len(people), stated, at_once), threads)
-    _write_store(works, people, folder / "store", next((source.build for source in sources if source.build), "not stated"), [path.name for path in files], stated, like, threads)
+    _write_store(works, people, folder / "store", next((source.build for source in sources if source.build), "not stated"), [path.name for path in files], stated, threads)
 
 
-def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: str, names: list[str], stated: StatedSvs, like: Path | None, threads: int) -> None:
+def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: str, names: list[str], stated: StatedSvs, threads: int) -> None:
     if root.exists():
         remove_tree(root)
     found: dict[int, list[tuple[Path, int]]] = {}
@@ -772,9 +765,6 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
             parts.add(place, number)
         return parts
 
-    if like is not None:
-        _like(like, root, parts_of, people, threads)
-        return
     kinds: Counter[str] = Counter()
     imputed: list[float] = []
     identities, md5s, counts, matched = {}, [], [], 0
@@ -786,7 +776,7 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
             parts = parts_of(int(chromosome[3:]))
             order = np.argsort([site.position for site in parts.sites], kind="stable")
             sites = [parts.sites[place] for place in order.tolist()]
-            blocks = _blocks(parts, order, np.ones(order.size), np.zeros(order.size), threads)
+            blocks = _blocks(parts, order, threads)
             identities[chromosome], md5 = _write_chromosome(root, chromosome, sites, blocks, len(people), build)
             sites_file.writelines(_vcf_line(chromosome, site) for site in sites)
             kinds.update(site.kind.value for site in sites)
@@ -811,77 +801,3 @@ def _finish(root: Path, chromosomes: Sequence[str], counts: Sequence[int], md5s:
     write_half_samples(root, 0, HalfSamples("sample_name", tuple(people)))
     write_manifest(root, chromosomes=chromosomes, record_counts=counts, half_sample_counts=[len(people)], chromosome_sites_md5=md5s)
     DosageStore.open(root).close()
-
-
-# ---- New people, on the records of another store
-
-
-Key = tuple[int, str, str, int | None]
-
-
-def _like(like: Path, root: Path, parts_of: Callable[[int], _Parts], people: Sequence[str], threads: int) -> None:
-    """Write the store at ``root`` with the records of the store ``like``, in its order, so that a model fitted on that one scores the people of this one. A record is found by its
-    position and alleles, also where the new file has REF and ALT the other way round. One that isn't there gets for everybody the mean of the people in ``like``, so that it adds nothing to a score."""
-    present = turned = 0
-    chromosomes, counts, md5s, identities = [], [], [], json.loads((like / IDENTITY_FILE).read_text())
-    alleles = _alleles(like / SITES_FILE)
-    with DosageStore.open(like) as trained:
-        table = trained.variant_table
-        for chromosome, start, stop in zip(trained.chromosomes, trained.chromosome_starts[:-1].tolist(), trained.chromosome_starts[1:].tolist()):
-            parts, wanted = parts_of(int(chromosome[3:])), next(alleles)
-            places: dict[Key, deque[int]] = {}
-            for place, site in enumerate(parts.sites):
-                places.setdefault((site.position, site.ref, site.alt, round(site.length) if site.alt.startswith("<") else None), deque()).append(place)
-            order, factor, shift = np.full(stop - start, -1, dtype=np.int64), np.zeros(stop - start), np.zeros(stop - start)
-            for row, (position, ref, alt, length) in enumerate(wanted):
-                units, origin = int(table.codes_per_unit[start + row]), int(table.value_origin[start + row])
-                if own := places.get((position, ref, alt, length)):
-                    order[row] = own.popleft()
-                    site = parts.sites[order[row]]
-                    factor[row] = units / site.codes_per_unit
-                    shift[row] = (site.value_origin - origin) * units
-                elif own := places.get((position, alt, ref, length)):
-                    order[row] = own.popleft()
-                    factor[row], shift[row] = -1.0, MAXIMUM_CODE
-                    turned += 1
-                else:
-                    shift[row] = float(table.sum_code[start + row]) / trained.n_samples
-            present += int(np.count_nonzero(order >= 0))
-            write_half_codes(root, 0, chromosome, stop - start, len(people), _blocks(parts, order, factor, shift, threads), codec="zstd")
-            chromosomes.append(chromosome)
-            counts.append(stop - start)
-            md5s.append(sites_md5(table.position[start:stop], table.ref_length[start:stop], table.alt_length[start:stop]))
-            _copy(like / "variants" / chromosome, root / "variants" / chromosome)
-        total = trained.n_variants
-    if not present:
-        raise InputError(f"none of the {total:,} records of {like} is in the new files. Records are found by chromosome, position and alleles: are both on the same genome build?")
-    (root / SITES_FILE).write_bytes((like / SITES_FILE).read_bytes())
-    _finish(root, chromosomes, counts, md5s, identities, people)
-    tell(f"{len(people):,} people; {present:,} of the {total:,} records of {like} ({present / total:.1%}) are in the new files" + (f", {turned:,} of them with REF and ALT the other way round" if turned else ""))
-    if present < total:
-        tell(f"the {total - present:,} others add nothing to a score, so it is less accurate here than where the model was fitted")
-
-
-def _alleles(path: Path) -> Iterator[list[Key]]:
-    """Position, REF, ALT and, for an ALT without a sequence, the length of a store's records, a chromosome after the other."""
-    current, held = "", list[Key]()
-    with gzip.open(path, "rt") as lines:
-        for line in lines:
-            if line.startswith("#"):
-                continue
-            chromosome, position, _identifier, ref, alt, _quality, _filter, facts = line.rstrip("\n").split("\t")
-            if chromosome != current and current:
-                yield held
-                held = []
-            current = chromosome
-            length = re.search(r"(?:^|;)SVLEN=(\d+)", facts) if alt.startswith("<") else None
-            held.append((int(position), ref, alt, int(length[1]) if length else None))
-    yield held
-
-
-def _copy(source: Path, target: Path) -> None:
-    for path in sorted(source.rglob("*")):
-        if path.is_file():
-            place = target / path.relative_to(source)
-            place.parent.mkdir(parents=True, exist_ok=True)
-            place.write_bytes(path.read_bytes())

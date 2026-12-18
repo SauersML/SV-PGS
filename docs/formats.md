@@ -105,7 +105,8 @@ covariates without an intercept; and `covariate_names`, the model's names in the
 without covariates needs no names.
 
 A model scores another store only when both name their genome build, and hold the same
-variants and alleles in the same order and dosage units. Anything else is refused, never scored in part.
+variants and alleles in the same order and dosage units. Anything else is refused. `sv_pgs.other_records.carried_over` makes the model for a store with other records, as `sv-pgs score` does,
+if both have their `sites.vcf.gz`.
 
 ## The scores
 
