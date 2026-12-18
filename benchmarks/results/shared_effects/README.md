@@ -108,6 +108,28 @@ What else the runs say:
   processors, on top of the fits.
 - `told` gains .013 at 20 % cases even in `share_0`. It knows that the traits occur together, and so it knows a part of each one's chance errors from the others.
 
+### Chance likenesses
+
+In a small group a few pairs look alike by chance. The step above learned one number of relatives and one size of their weights, and such pairs were enough to raise both, so traits without any relative took from
+strangers. Since 18 December 2026 both are drawn along with the weights, and beforehand it is most likely (.9) that nobody in the group has a relative.
+
+Judged at `a50cfaa2`: 80 new groups of 20 traits with 2,000 people and 400 records, half with 4 % cases and half with 40 %; 40 groups share nothing, and in the others one pair shares half (.5) or nearly all (.9) of its effects. Change of r2 against
+each trait's own fit:
+
+| Version | Traits in groups that share nothing | Of these 800, more than .002 below | Worst one, of its own r2 | Rare trait with a relative, .5 | .9 | All 20 traits together |
+|---|---|---|---|---|---|---|
+| one learned number | -.0005 (.0001) | 62 (7.8 %) | -.040 of .304 | +.032 | +.240 | +.0569 (.0032) |
+| averaged, nobody .5 | -.0002 (.0001) | 25 (3.1 %) | -.016 of .304 | +.027 | +.240 | +.0610 (.0031) |
+| **averaged, nobody .9** | -.0001 (.0001) | 16 (2.0 %) | -.008 of .573 | +.025 | +.240 | +.0618 (.0031) |
+| averaged, one weight for both directions | -.0006 (.0002) | 106 (13.2 %) | -.035 of .304 | +.032 | +.236 | +.0476 (.0043) |
+
+- **The rule, set before these numbers:** traits in groups that share nothing lose at most .0003 on average, at most 3 % of them lose more than .002, and among the versions that keep both the largest sum wins. The last column is
+  that sum: groups that share nothing count twice, the two others once.
+- **It costs a weak relative something:** a rare trait that shares half with a frequent one gains .007 less.
+- **In a group that has a pair the other traits aren't as safe:** 32 of 360 are more than .002 below their own fit at .5, and 17 of 360 at .9. Before it was 57 and 28.
+- One weight for both directions looked best on paper, where the heritabilities are known. Here it is the worst: it finds 9 to 19 pairs in groups that have none.
+- The tables above are from the step before this.
+
 ### A published way on the same people
 
 MTAG ([Turley and others 2018](https://doi.org/10.1038/s41588-017-0009-4)) adds up the traits' associations record by record, and each sum is then fitted like one trait. **It beats `relatives` for eight of the
