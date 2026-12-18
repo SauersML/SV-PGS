@@ -13,8 +13,7 @@ from scipy import stats
 from sv_pgs import exponentials, lanes, piece_chains, piece_sweeps, visits
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
-from sv_pgs.covariates import Adjusted, shared_covariates
-from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.covariates import Adjusted, covariate_whitener, shared_covariates
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import Model, PieceChains, chains_bytes, explained_bytes
 from sv_pgs.piece_sweeps import PIECE, Pieces, half_bytes

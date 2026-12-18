@@ -27,7 +27,7 @@ from scipy.special import expit
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, logistic_expectations, normal_expectation, training_prevalence
 from sv_pgs.compiled import compiled
-from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.covariates import covariate_whitener
 from sv_pgs.shared_crosses import steps_of
 from sv_pgs.lanes import smaller
 from sv_pgs.exponentials import WIDEST, growth, logarithm

@@ -23,7 +23,6 @@ import numpy as np
 
 from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
-from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.lanes import LANES
 from sv_pgs.fit_journal import midway
 from sv_pgs.host_kernels import all_workers, in_turns, launch
@@ -31,6 +30,7 @@ from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _Tables, _seen, _tables, genotypes_at, shares_of
 from sv_pgs.progress import timing
 from sv_pgs.shared_rows import PEOPLE, SharedRows, handed_over
+from sv_pgs.side_by_side import BlockWork, looking
 from sv_pgs.visits import BLOCK, KINDS, LOTS, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, own_numbers, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, terms_of
 

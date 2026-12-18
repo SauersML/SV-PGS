@@ -48,9 +48,9 @@ from sv_pgs.band_solve import RANK, InverseForm, inverse_form, mean_field_curvat
 from sv_pgs.device_plan import block_devices
 from sv_pgs.device_sweep import PANEL, CudaPanelKernels, PanelGrams, PanelSweeps, SweepLayout
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, BernoulliSites, BinaryComponent, SiteAscent, covariate_evidence, predictive_intercept_shift, shared_genetic_variance
-from sv_pgs.covariates import covariance_root
+from sv_pgs.covariates import DualModels, column_squares, covariance_root, whitened_regressions
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
-from sv_pgs.dual_solve import BlockWork, DualGaussian, DualModels, certified_block_cg, column_squares, joined, likelihood_bytes, mean_right_hand_side, shares, whitened_regressions
+from sv_pgs.dual_solve import certified_block_cg, mean_right_hand_side
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_journal import Apart, Gone, OtherCourse, arrived, branch, kept, named, once, pause, recorded, tell
@@ -65,9 +65,9 @@ from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritabi
 from sv_pgs.progress import TimedOracle, log, part, timing
 from sv_pgs.settled import Verdict
 from sv_pgs.shared_arrays import in_shared, shared
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import BlockWork, joined, shares, side_by_side
 from sv_pgs.tie_members import MemberSplit, group_sites, member_moments
-from sv_pgs.trait_data import MomentStart, genotypes_times, members_by_block, moment_starts, moments_on_log_odds
+from sv_pgs.trait_data import DualGaussian, MomentStart, genotypes_times, likelihood_bytes, members_by_block, moment_starts, moments_on_log_odds
 from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
@@ -891,7 +891,7 @@ class _FullDataMeanField:
 
     def _group_columns(self, model: int, model_sites: BernoulliSites | None) -> tuple[F64Array, F64Array, Any]:
         """||xt_g||^2 per group in the model's metric, the groups' regressions on the covariates X'W C F where a card's sweeps read them (else None), and F,
-        F F' = (C'WC)^+: the mask's from ``gaussian``'s construction, or a binary model's at its sites by one read (``dual_solve.column_squares``), held per sites for as long as anything holds those
+        F F' = (C'WC)^+: the mask's from ``gaussian``'s construction, or a binary model's at its sites by one read (``covariates.column_squares``), held per sites for as long as anything holds those
         sites: the oracle's current and cold-start sites, and every snapshot's (``_ModelState.sites``, by reference),
         each such entry a cache lease of the host's ledger (dropped when a mandatory lease needs its bytes).
 
