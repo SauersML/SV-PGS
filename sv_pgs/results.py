@@ -199,6 +199,9 @@ def _request(
     kept = np.flatnonzero(np.isfinite(design).all(axis=1) & known.any(axis=1))
     if not kept.size:
         raise InputError(f"nobody in {people.path} has genotypes, a trait and every covariate")
+    known_here = [column[np.isfinite(column)] for column in targets[kept].T]
+    if alike := [trait for trait, own in zip(traits, known_here) if own.size and np.ptp(own) == 0.0]:
+        raise InputError(f"{people.path}: nothing can be learned about {', '.join(alike)}: everybody who counts has the same value. Leave that out of --traits")
     if held[kept].all():
         raise InputError(f"everybody would be held out (--hold-out {hold_out}), and nobody is left to learn from. Does the family column say the same for everybody?")
     people = People(people.path, {name: [column[row] for row in kept] for name, column in people.table.items()}, [people.names[row] for row in kept], people.store_columns[kept])

@@ -958,7 +958,7 @@ def _fit_group(
             empty(journal)
         took.append(time.perf_counter() - started)
         if left := len(missing) - len(took):
-            tell(f"fit: {len(took)} of {len(missing)} traits done; at their pace the other {left} take about {spelled(sum(took) / len(took) * left / seats)} more")
+            tell(f"fit: {len(took)} of {len(missing)} traits done; at this pace the rest takes about {spelled(sum(took) / len(took) * left / seats)} more")
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
     side_by_side(source, missing, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)
