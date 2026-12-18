@@ -43,6 +43,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from collections.abc import Iterator, Mapping, Sequence
 from pathlib import Path
@@ -103,7 +104,9 @@ def run(steps: Sequence[Mapping], out: Path, data: Path | None, now: bool, dry: 
             for line in commands(step):
                 print(f"$ {line}", flush=True)
                 environment = os.environ | {"OUT": str(out), "DATA": str(data or "")}
-                environment.pop("VIRTUAL_ENV", None)  # each checkout has its own
+                environment.pop("VIRTUAL_ENV", None)
+                if tree != REPOSITORY:  # another version has packages of its own
+                    environment.pop("UV_PROJECT_ENVIRONMENT", None)
                 subprocess.run(["uv", "run", "-q", *extra, "bash", "-euo", "pipefail", "-c", line], cwd=tree, env=environment, check=True)
 
 
@@ -150,6 +153,8 @@ def compared(old: Sequence[Row], new: Sequence[Row], within: float) -> tuple[boo
 
 
 def expected(expect: Mapping, out: Path) -> tuple[bool, str]:
+    if not (out / expect["table"]).exists():
+        return False, f"the steps made no {expect['table']}"
     rows = [row for row in read(out / expect["table"]) if all(row.get(name) == str(value) for name, value in expect.get("row", {}).items())]
     values = [value for row in rows if (value := number(row[expect["column"]])) is not None]
     what = f"{expect['column']} of {', '.join(map(str, expect.get('row', {}).values())) or 'all rows'}"
@@ -163,9 +168,15 @@ def make(name: str, recipe: Mapping, quick: bool, data: Path | None, now: bool, 
     print(f"\n## {name}", flush=True)
     out = work / name
     out.mkdir(parents=True)
-    run(recipe["quick"] if quick else recipe["step"], out, data, now or quick, dry)
+    started = time.monotonic()
+    try:
+        run(recipe["quick"] if quick else recipe["step"], out, data, now or quick, dry)
+    except subprocess.CalledProcessError as error:
+        print(f"FAILED: a command ended with {error.returncode}", flush=True)
+        return False
     if dry:
         return True
+    print(f"made in {(time.monotonic() - started) / 60:.1f} minutes")
     if quick:
         answers = [expected(expect, out) for expect in recipe["expect"]]
     else:
