@@ -422,10 +422,10 @@ def _law(value, log_weight, variance):
 def _walked(alleles, design, people, cases, log_weight, variance, rates, stretches, reach, pairs, sweeps, seed):
     """Random walks of the effects per allele, of what one of two linked records takes from the other, of trades between them, and of the covariates' slopes, every group of like people looked at in every step.
     ``pairs``: two records, and 1, or -1 where one is like the other's negative.
-    In two halves: the effects' means, and the slopes of the evidence in the numbers of the law."""
+    In two halves: the effects' means, the slopes of the evidence in the numbers of the law, and the effects' mean squares."""
     np.random.seed(seed)
     records, groups = alleles.shape
-    effect, height, burn, found = np.zeros(records), np.zeros(groups), sweeps // 5, np.zeros((2, 1 + rates.shape[0], records))
+    effect, height, burn, found = np.zeros(records), np.zeros(groups), sweeps // 5, np.zeros((2, 2 + rates.shape[0], records))
     height += np.log(cases.sum() / (people.sum() - cases.sum()))
     for turn in range(sweeps):
         for place in range(records + design.shape[0] + 2 * pairs.shape[0]):
@@ -454,6 +454,7 @@ def _walked(alleles, design, people, cases, log_weight, variance, rates, stretch
         if turn >= burn:
             half = 2 * (turn - burn) // (sweeps - burn)
             found[half, 0] += effect
+            found[half, 1 + rates.shape[0]] += effect * effect
             for record in range(records):
                 chances = np.exp(log_weight[record] - 0.5 * effect[record] ** 2 / variance[record])
                 for number in range(rates.shape[0]):
@@ -489,7 +490,7 @@ def _anew(labels: np.ndarray, covariates: np.ndarray, chains: PieceChains) -> Re
 
 
 def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: int = 10) -> dict[str, np.ndarray]:
-    """Of each member: the effect's ``mean`` in standard errors from the chains and from the walk, and the walk's halves, and so its ``slopes`` in two numbers of the law; the chains' effects after every read."""
+    """Of each member: the effect's ``mean`` in standard errors from the chains and from the walk, and the walk's halves, and so its mean ``square`` and its ``slopes`` in two numbers of the law; the chains' effects after every read."""
     alleles, labels, covariates = few_cases()
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
     means, scales, everybody = codes.mean(axis=1), codes.std(axis=1), np.ones(labels.size, dtype=bool)
@@ -527,9 +528,11 @@ def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: in
         np.array([[0, 1, 1], [2, 3, 1], [7, 8, 1], [6, 10, -1]]), sweeps, 5,
     )
     halves[:, 0] /= error
+    halves[:, -1] /= error * error
     return {
         "mean": averages[:, SUMS.index("mean")] / deviation / error, "exact": halves.mean(axis=0)[0], "halves": halves[:, 0],
-        "slopes": averages[:, len(SUMS) :], "exact slopes": halves.mean(axis=0)[1:], "halves of the slopes": halves[:, 1:], "states": np.array(states) / error,
+        "square": (averages[:, SUMS.index("square of the mean")] + averages[:, SUMS.index("variance")]) / np.square(deviation * error), "exact square": halves.mean(axis=0)[-1], "halves of the square": halves[:, -1],
+        "slopes": averages[:, len(SUMS) :], "exact slopes": halves.mean(axis=0)[1:-1], "halves of the slopes": halves[:, 1:-1], "states": np.array(states) / error,
     }
 
 
@@ -697,7 +700,10 @@ def test_a_chain_among_eight_has_the_distribution_of_one_alone() -> None:
 def test_chains_have_the_posterior_of_the_people_s_likelihood() -> None:
     """The worst record counts, not the mean of all: records with 200 cases among 1,000 carriers and with none among 200 at 1 % cases, alone and with a near copy."""
     found = compared()
-    for mean, exact, halves, bar in ((found["mean"], found["exact"], found["halves"], 0.12), (found["slopes"], found["exact slopes"], found["halves of the slopes"], 0.05)):
+    # What is missing in a mean square, over twice its root, is what is missing in the root: in standard errors, as the means are.
+    twice = 2.0 * np.sqrt(found["exact square"])
+    squares = (found["square"] / twice, found["exact square"] / twice, found["halves of the square"] / twice, 0.12)
+    for mean, exact, halves, bar in ((found["mean"], found["exact"], found["halves"], 0.12), squares, (found["slopes"], found["exact slopes"], found["halves of the slopes"], 0.05)):
         apart = np.abs(mean.mean(axis=0) - exact)
         noise = np.sqrt(mean.var(axis=0, ddof=1) / len(mean) + np.square(halves[0] - halves[1]) / 4.0)
         assert np.max(noise) < bar, dict(zip(NAMES, noise.T.round(3).tolist()))

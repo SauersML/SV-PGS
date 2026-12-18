@@ -891,13 +891,19 @@ def _traded(own, other, less, shift_j, shift_i, link_j, link_i, far_j, far_i, ne
 def _trade_own(products, table, load, linked, partners, of_member, law, close, root, less, effect, node, moved, way, row, state, places):
     """``_trade`` for eight chains of a yes/no trait, which all propose the same two members, but each has its own effects there and decides for itself, also by chance whether it takes part in the ``first`` proposal. The densities are those of the effects under their narrow nodes,
     or under all wide ones together. Two effects stay where they are if both lie under narrow nodes, where a trade moves nothing that a visit doesn't, or if one's node is narrow for one of the two members and not
-    for the other. The same goes for the way back."""
-    none, half = every(np.float32(0.0)), every(np.float32(0.5))
+    for the other. The same goes for the way back.
+
+    And they stay where they are if both are below the unit of their curves, whoever has which (``_trade``): a trade changes nothing about that either."""
+    none, half, one = every(np.float32(0.0)), every(np.float32(0.5)), every(np.float32(1.0))
     first = at_most(uniform(state), half)
     for proposal in range(linked.shape[0]):
         write(places, 0, uniform(state))
         j = linked[np.int64(places[0] * np.float32(linked.shape[0]))]
         i, accepting = _partner(partners[j], np.int64(places[1] * np.float32(_partner_count(partners[j])))), logarithm(none - uniform(state))
+        own, other, held_j, held_i = of_member[j], of_member[i], read(effect, LANES * j), read(effect, LANES * i)
+        far = at_most(one, larger(size_of(held_j), size_of(held_i)) * max(own[7], other[7]) / less)
+        if largest(far) == 0.0:
+            continue
         a, b, may = read(node, LANES * j), read(node, LANES * i), False
         for lane in range(LANES):
             of_j, of_i = np.int64(node[LANES * j + lane]), np.int64(node[LANES * i + lane])
@@ -906,10 +912,9 @@ def _trade_own(products, table, load, linked, partners, of_member, law, close, r
             may |= free
         if not may:
             continue
-        free, own, other = read(places, 0), of_member[j], of_member[i]
+        free = read(places, 0) * far
         link = root[i] * root[j] * (np.float32(table[j, i]) * _UNIT - _along(load[j], load[i, : way.shape[0] // LANES]))
         sign, link_j, link_i = np.float32(1.0 if link > 0.0 else -1.0), np.float32(link * own[8] / other[7]), np.float32(link * other[8] / own[7])
-        held_j, held_i = read(effect, LANES * j), read(effect, LANES * i)
         to_j, to_i = sign * held_i, sign * held_j
         far_j, far_i, new_j, new_i = held_j * own[7] / less, held_i * other[7] / less, to_j * own[7] / less, to_i * other[7] / less
         shift_j = (own[6] - _own_pull(j, products, root, load, moved, way) * own[8]) / less - far_j - link_j * far_i
