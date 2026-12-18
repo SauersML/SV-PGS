@@ -642,6 +642,36 @@ def test_a_chance_to_act_is_a_weight_of_the_nodes_that_do() -> None:
     np.testing.assert_allclose(chains.effect, other.effect, rtol=1e-4)
 
 
+def test_the_second_chain_of_a_pair_is_the_first_one_with_the_normal_numbers_turned_round() -> None:
+    """The first has the bits that it has without a partner. Where nothing is measured the second is its exact negative, trades between linked records included."""
+    problem, noise = linked_problem(5), np.full(8, 0.9)
+    empty = problem | {"residuals": np.zeros_like(problem["residuals"])}
+    for given in (problem, empty):
+        paired, single = (chains_over(given, {0: (model_of(given), 8)}, sets=np.arange(8) // 2, passes=3, seed=4, paired=own) for own in (True, False))
+        for _turn in range(3):
+            read(paired, given, noise)
+            read(single, given, noise)
+        np.testing.assert_array_equal(paired.effect[::2], single.effect[::2])
+        np.testing.assert_array_equal(paired.residuals()[::2], single.residuals()[::2])
+        assert np.all(np.any(paired.effect[1::2] != single.effect[1::2], axis=1))
+    assert np.all(np.any(paired.effect != 0.0, axis=1))
+    np.testing.assert_array_equal(paired.effect[1::2], -paired.effect[::2])
+
+
+def test_a_pair_stays_together() -> None:
+    """In one set of sums, or the halves would say too little of an average's error. And a yes/no trait's chains come without pairs."""
+    problem = linked_problem(5)
+    model = model_of(problem)
+    for count, sets in ((4, [0, 0, 0, 1]), (3, [0, 0, 1])):
+        with pytest.raises(ValueError, match="a pair is two chains"):
+            chains_over(problem, {0: (model, count)}, sets=sets, passes=1, seed=1, paired=True)
+    with pytest.raises(ValueError, match="without pairs"):
+        chains_over(problem, {0: (model._replace(reference=SimpleNamespace()), 4)}, sets=[0, 0, 1, 1], passes=1, seed=1, paired=True)
+    paired, single = (chains_over(problem, {0: (model, 4)}, sets=[0, 0, 1, 1], passes=1, seed=1, paired=own) for own in (True, False))
+    with pytest.raises(ValueError, match="go on from single ones"):
+        paired.go_on(**single.held())
+
+
 def test_chains_go_on_elsewhere_to_the_bit() -> None:
     """Also after all effects have changed their size, which is then in the law as well as in the chains."""
     problem = made(16)

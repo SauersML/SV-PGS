@@ -741,11 +741,12 @@ def _own_passes(chains, products, record, signs, table, load, lanes, linked, par
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def draw(tasks, products, record, signs, tables, among, loads, lanes, left, linked, ends, partners, laws, own, owner, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
+def draw(tasks, products, record, signs, tables, among, loads, lanes, left, linked, ends, partners, laws, own, owner, covered, sizes, squares, noise, before, passes, keys, sides, effect, steps, found):
     """``before`` and ``passes`` Gibbs passes of the chains of each of the ``tasks`` [tasks, 8] (``_tasks``) over a piece, trades after each, under the law of the chain's ``owner`` with its ``sizes`` added to all log
     variances: ``effect`` [chains, members] in place, the ``steps`` from what stands there, and in ``found`` [chains, ``SUMS`` and then the law's numbers, members]
     the sums of the ``passes``. ``loads`` with their ``lanes``, what is ``left`` (``_loads``) and who may trade (``links``) are by set of people's weights and covariates, and ``covered`` [traits] says
-    which is a trait's. ``among`` [sets]: which of the ``tables`` [sets of weights, members, members] is that of its weights. ``own``: the likelihoods of the yes/no traits' records."""
+    which is a trait's. ``among`` [sets]: which of the ``tables`` [sets of weights, members, members] is that of its weights. ``own``: the likelihoods of the yes/no traits' records.
+    Each chain takes the random numbers of its key, a measured trait's the normal ones times its side, 1 or -1 (``keys``, ``sides``)."""
     numbers = laws.rates.shape[1]
     summed = found.shape[1] - numbers
     for one in numba.prange(tasks.shape[0]):
@@ -787,7 +788,7 @@ def draw(tasks, products, record, signs, tables, among, loads, lanes, left, link
                             _count_in(weights, np.float32(1.0 / total), np.float32(pull / total), seen[j])
                     chosen = _drawn_node(weights, np.random.random())
                     variance = unit * np.float64(terms[j, 2, chosen])
-                    mine[j], node[j] = h * variance + np.sqrt(variance) * np.random.standard_normal(), chosen
+                    mine[j], node[j] = h * variance + sides[k] * np.sqrt(variance) * np.random.standard_normal(), chosen
                     _step(j, np.float64(mine[j]) - held, root, table, load, moved, way)
                 _trade(
                     products, k, record, signs, table, load, able, mates, classes, squares[k], log_scale, log_density, grid, acts, acting, resting, s, root, mine, node, moved,

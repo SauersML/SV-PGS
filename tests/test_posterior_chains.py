@@ -68,8 +68,8 @@ def exact(trait: SimpleNamespace) -> dict[str, np.ndarray]:
     return {"mean": mean, "variance": np.diagonal(covariance), "scores": np.einsum("ij,jk,ik->i", trait.scored, covariance, trait.scored), "noise": share @ noises}
 
 
-def sampled(traits: list[SimpleNamespace], reads: int, seed: int) -> list[Posterior]:
-    """Each trait's, all in the same reads."""
+def sampled(traits: list[SimpleNamespace], reads: int, seed: int, paired: int) -> list[Posterior]:
+    """Each trait's, all in the same reads. The one of number ``paired`` has its chains in pairs."""
     found: dict[int, Posterior] = {}
 
     def run(number: int, seat) -> None:
@@ -80,7 +80,7 @@ def sampled(traits: list[SimpleNamespace], reads: int, seed: int) -> list[Poster
 
         def begun() -> _Beginning:
             return _Beginning(
-                chains=lambda: chains_over(trait.problem, {0: (trait.model, CHAINS)}, source=seat, sets=sets, passes=2, seed=seed),
+                chains=lambda: chains_over(trait.problem, {0: (trait.model, CHAINS)}, source=seat, sets=sets, passes=2, seed=seed, paired=number == paired),
                 noise=np.ones(CHAINS), priors=[size_prior] * CHAINS, expected=np.ones((1, 6)),
             )
 
@@ -101,9 +101,10 @@ def away(trait: SimpleNamespace, found: Posterior) -> dict[str, float]:
     }
 
 
-def test_two_traits_sampled_in_the_same_reads_have_their_exact_posteriors() -> None:
-    """Each in its own people, with its noise and the overall size of its effects drawn."""
+@pytest.mark.parametrize("paired", [0, 1])
+def test_two_traits_sampled_in_the_same_reads_have_their_exact_posteriors(paired: int) -> None:
+    """Each in its own people, with its noise and the overall size of its effects drawn, one with chains in pairs and the other with single ones."""
     traits = two_traits(1)
-    for number, (trait, found) in enumerate(zip(traits, sampled(traits, 3_000, 5), strict=True)):
+    for number, (trait, found) in enumerate(zip(traits, sampled(traits, 3_000, 5, paired), strict=True)):
         off = away(trait, found)
         assert off["mean"] < 0.06 and off["variance"] < 0.1 and off["scores"] < 0.15 and off["noise"] < 0.01, (number, off)
