@@ -194,7 +194,7 @@ def uniform(_context, state):
     """The next random number of each lane, from 0 up to the last of 24 bits before 1. ``state`` [``STATE``] is each lane's own, so what a lane draws goes by its own beginning (``begin``)."""
 
     def code(context, builder, kinds, values):
-        places = [_place(context, builder, kinds.args[0], values[0], context.get_constant(types.intp, LANES * part), WORDS) for part in range(4)]
+        places = [_place(context, builder, kinds.args[0], values[0], context.get_constant(types.intp, LANES * part), WORDS) for part in range(STATE // LANES)]
         size = np.dtype(np.uint32).itemsize
         a, b, c, d = (builder.load(place, align=size) for place in places)
         digits = np.finfo(np.float32).nmant + 1
