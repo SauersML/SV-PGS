@@ -106,12 +106,11 @@ def test_where_the_people_decide_the_means_are_right_even_if_the_chain_s_own_lik
 
         def one(seed):
             effect, total, rng = np.zeros(len(products.gram)), np.zeros(len(products.gram)), np.random.default_rng(seed)
-            judge, taken = yes_no.Judge(wrong.asked()), np.zeros(2)
+            judge, taken = yes_no.Judge(wrong.asked()), 0.0
             for turn in range(3300):
-                taken += joint_law.judged(wrong, wrong.priors(law), effect, judge, rng, 10_000_000 * seed + 100 * turn)
+                taken += joint_law.judged(wrong, wrong.priors(law), effect, judge, rng, 10_000_000 * seed + 100 * turn).sum()
                 total += wrong.per_code(effect) * (turn >= 300)
-            assert len(judge.missed) == taken[1]
-            shares.append(taken[0] / taken[1])
+            shares.append(taken / len(judge.missed))
             return total / 3000
 
         right.append(np.mean(list(pool.map(one, range(1, 5))), axis=0))
