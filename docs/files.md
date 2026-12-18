@@ -57,7 +57,8 @@ score counts for each of your traits, and their own effects beside it. Give the 
   file says who was in a study, so the program can't see it.
 - **The variants** are found by position and both alleles. The command says how many are there and how much of the score they carry. One that your genotypes lack is missing for new people too.
 - **In the model** the score is part of the variants' effects, so `sv-pgs score` needs no file. `summary.txt` says how much each score counts for each trait, with the standard error. A score that says
-  nothing about a trait gets a weight near 0 and costs about as much as one more covariate.
+  nothing about a trait gets a weight near 0 and costs about as much as one more covariate. Where your people say nothing beyond the published scores that the fit can measure, the trait still has scores
+  from these, but no range, and `summary.txt` says so.
 
 ## The result: `sv-pgs fit STORE PEOPLE RESULT`
 

@@ -14,7 +14,7 @@ the same way. Two settings:
 - ``region``: all of the heritability, ``DENSE``, is in the cohort's records, where the people's own data have much to say too.
 
 The disease is fitted without a study, with the related one, with it and the size of its effects as a column of the law (``size_of``), and with the other one in the same way; and by what ``sv-pgs fit`` does,
-without a published score and with each of the two. ``r2`` is with the true genetic value of the people outside the fit, beyond the covariates, ``here`` that with the part of it
+without a published score, with each of the two, and with the unrelated one on a trait without genetics (``SILENT``). ``r2`` is with the true genetic value of the people outside the fit, beyond the covariates, ``here`` that with the part of it
 which the cohort's records have. ``slope``: what the genetic value, on the log odds, goes up by where the score goes up by 1. ``covered``: how many of these people have their genetic value within the fit's
 ``RANGE``, ``covered_top`` that among the tenth with the highest scores, and ``width`` how wide it is on average beside the range of the genetic values themselves. The genetic value is there without what no record of the
 fit or the study shows, which a fit can't know of; a draw of the effects and one of the study's weight are put together as if they were independent, so a range can be too wide, and the law is held at its posterior's mean. Beside the fits stand each published score alone, with the weight that the fit's
@@ -43,6 +43,7 @@ from sv_pgs import effect_law, law_learning
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.fit_model import DRAW_COUNT, FitRequest, fit
+from sv_pgs.model_acceptance import found_nothing
 from sv_pgs.published_scores import said, weights_of
 
 WHOLE, DENSE, KNOWN, ACROSS = 0.5, 0.05, 0.44, 0.9
@@ -56,6 +57,8 @@ FITS = {"nothing": ("nothing", [], False), "related": ("related", [0], False), "
 """Of each fit: the study beside it, its column among the published scores, and whether the law has the sizes of its effects."""
 BY_PACKAGE = {"package": ("package without a study", None), "package_related": ("package with the related study", 0), "package_unrelated": ("package with the unrelated study", 1)}
 """The same with what ``sv-pgs fit`` does (``by_package``): the name of each and the study's column among the published scores."""
+SILENT = "package_silent"
+"""``sv-pgs fit`` with the unrelated study's score on a trait without any genetic part, the disease dealt out anew among the people: does it say that it found nothing?"""
 
 
 def values_of(problem: Problem, effects: np.ndarray) -> np.ndarray:
@@ -113,9 +116,14 @@ def sampled(starts: law_learning.Starts) -> tuple[np.ndarray, np.ndarray]:
     return starts.means(), np.concatenate(states)
 
 
+def ends(draws: np.ndarray) -> np.ndarray:
+    """The ``RANGE`` of each person's ``draws`` [people, draws]. Weibull's quantiles have the next draw between them as often as they say, however few there are."""
+    return np.quantile(draws, [0.5 - 0.5 * RANGE, 0.5 + 0.5 * RANGE], axis=1, method="weibull")
+
+
 def held(truth: np.ndarray, score: np.ndarray, draws: np.ndarray) -> dict[str, float]:
-    """How often the ``RANGE`` of each person's ``draws`` [people, draws] has the ``truth``, and its width. Weibull's quantiles have the next draw between them as often as they say, however few there are."""
-    low, high = np.quantile(draws, [0.5 - 0.5 * RANGE, 0.5 + 0.5 * RANGE], axis=1, method="weibull")
+    """How often the range of each person's ``draws`` (``ends``) has the ``truth``, and its width."""
+    low, high = ends(draws)
     inside, top = (low <= truth) & (truth <= high), score >= np.quantile(score, 0.9)
     return {"covered": round(float(inside.mean()), 4), "covered_top": round(float(inside[top].mean()), 4), "width": round(float((high - low).mean() / (2.0 * norm.ppf(0.5 + 0.5 * RANGE) * truth.std())), 4)}
 
@@ -159,7 +167,7 @@ def by_package(problem: Problem, score: np.ndarray | None, seed: int) -> tuple[n
         whole[own.store_rows] = effects
         unsure = np.sqrt(np.square(own.covariate_spread[-1]).sum()) * np.random.default_rng(seed).standard_normal(DRAW_COUNT)
         weights = np.zeros(1 + DRAW_COUNT) if score is None else np.append(own.alpha[-1], own.covariate_draws[-1] + unsure) / score.std()
-        return whole[:, 0], whole[:, 1:], weights, {"settled": bool(model.converged[0]), "failed": model.failed}
+        return whole[:, 0], whole[:, 1:], weights, {"settled": bool(model.converged[0]), "found_nothing": bool(found_nothing(model.certificate)[0]), "failed": model.failed}
 
 
 def ridge(folder: Path, problem: Problem, left: np.ndarray, explained: float) -> np.ndarray:
@@ -247,6 +255,13 @@ def study(folder: Path, problem: Problem, setting: str, cases: float, draw: int,
             more = {"weight": round(float(weights[0]), 3), "error": round(float(weights[1:].std()), 3)}
         ranges = held(odds * beyond(test, shown[outside]), score_beyond(test, total[outside]), beyond(test, each))
         told(method, total, **more, **ranges, **notes, seconds=round(time.perf_counter() - began, 1))
+    if SILENT in wanted:
+        silent = replace(disease, values=np.random.default_rng([SEED, 6, draw]).permutation(disease.values))
+        _means, draws, weights, notes = by_package(silent, scores[:, 1], draw)
+        low, high = ends(beyond(test, values_of(problem, draws)[outside] + np.outer(scores[outside, 1], weights[1:])))
+        # Everybody's genetic value is 0, and so many of the ranges would have it, if the fit gave them.
+        row = {"setting": setting, "cases": int(silent.values[problem.training].sum()), "people": counted.size, "draw": draw, "method": SILENT, "weight": round(float(weights[0]), 3)}
+        print("ROW", json.dumps(row | {"error": round(float(weights[1:].std()), 3), "covered": round(float(np.mean((low <= 0.0) & (0.0 <= high))), 4), **notes}), flush=True)
     if "nothing" in fits:
         pair = np.column_stack([scores[:, 0], fits["nothing"]])
         apart_of = np.column_stack([score_beyond(test, one[outside]) for one in pair.T])
@@ -262,7 +277,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--settings", nargs="+", default=list(FORMS), choices=list(FORMS))
     parser.add_argument("--cases", nargs="+", type=float, default=[0.01, 0.05])
     parser.add_argument("--draws", nargs=2, type=int, default=[0, 2])
-    parser.add_argument("--fits", nargs="+", default=[*FITS, *BY_PACKAGE], choices=[*FITS, *BY_PACKAGE])
+    parser.add_argument("--fits", nargs="+", default=[*FITS, *BY_PACKAGE, SILENT], choices=[*FITS, *BY_PACKAGE, SILENT])
     parser.add_argument("--columns", nargs="*", default=[])
     given = parser.parse_args(arguments)
     print("COMMIT", commit(), flush=True)
