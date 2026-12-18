@@ -511,7 +511,7 @@ class CardStarts(_Fit):
 
     @property
     def laws(self) -> Sequence[effect_law.Nodes]:
-        """On the host, made when they are asked for: while they are learned nobody does."""
+        """On the host, made when they are asked for."""
         self._nodes = self._nodes or self._laws.given or [effect_law.nodes_of(own, self._columns, self._base) for own in self._laws.numbers]
         return self._nodes
 

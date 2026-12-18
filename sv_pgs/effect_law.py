@@ -12,7 +12,7 @@ one round happened to like. The numbers at the end, their intervals and each col
 The prior is the same for every start."""
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 
 import numpy as np
@@ -92,6 +92,13 @@ class OwnColumns:
 
     def __matmul__(self, numbers: np.ndarray) -> np.ndarray:
         return self.frequency * numbers[0] + self.others @ numbers[1:]
+
+    __array_ufunc__ = None
+    """An array times these is ``__rmatmul__``'s."""
+
+    def __rmatmul__(self, values: np.ndarray) -> np.ndarray:
+        """The sum over the records, by column."""
+        return np.concatenate([[values @ self.frequency], values @ self.others])
 
 
 def nodes_of(numbers: np.ndarray, columns: np.ndarray | OwnColumns, base: np.ndarray) -> Nodes:
@@ -248,13 +255,28 @@ def start(name: str, mean: float, columns: int) -> np.ndarray:
     return np.concatenate([first, np.zeros(2 * columns)])
 
 
+Excess = tuple[float, np.ndarray]
+"""How far a law expects too much, in standard deviations of the prior that says so, and the slope of that in the law's numbers (``prior_average.law_excess``)."""
+
+
+def held_back(whole: np.ndarray, linear: np.ndarray, numbers: np.ndarray, excess: Excess | None) -> tuple[np.ndarray, np.ndarray]:
+    """The quadratic -1/2 x'Mx + b'x with -1/2 r^2 beside it, for r and its slope at these ``numbers``."""
+    if excess is None:
+        return whole, linear
+    far, slope = excess
+    return whole + np.outer(slope, slope), linear + slope * (slope @ numbers - far)
+
+
 class Update:
     """The law's numbers from round to round, from slopes alone: it sees neither a genotype nor a product, so every way to sample the effects can use it.
 
     A round runs with the law of ``numbers``. ``take`` gets the slopes of the stretches that moved in it, for each [2, pieces, numbers] (``slopes_of``, with ``pieces``), the two sets free of each
     other's sampling error, and sets the next numbers. Between two visits a stretch counts with its last slopes, as the quadratic carries them to today's numbers, however far these have gone. A step
     that left some out for that and scaled up the rest would take its information from too few pieces, where some directions have none, and which ones it took would hang on what they said. After
-    ``rounds`` of them ``found`` is the posterior."""
+    ``rounds`` of them ``found`` is the posterior.
+
+    Beside the numbers' own priors one is on what the law expects of the trait: ``take`` gets the ``Excess`` of the law that the round ran with, and ``found`` asks for that of the laws it comes to. None
+    says that the law doesn't expect too much, and then nothing is held back."""
 
     def __init__(self, name: str, level: float, columns: int, stretches: int, rounds: int, seed: int, acting: float = ACTING, known: np.ndarray | None = None) -> None:
         """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``acting``: the prior's middle for the share of records that act. ``known``
@@ -284,7 +306,7 @@ class Update:
         """Of each round in the second half: where it was, its slope, its information, the slope's sampling error and how many stretches moved."""
         self.before: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
 
-    def take(self, moved: Iterable[int], slopes: Iterable[np.ndarray]) -> float:
+    def take(self, moved: Iterable[int], slopes: Iterable[np.ndarray], excess: Excess | None = None) -> float:
         """Sets the next numbers and gives the log evidence that the whole step there promises. The first round has to move every stretch."""
         count = 0
         self.by_round.append(self.numbers)
@@ -296,7 +318,7 @@ class Update:
         # own errors, and end the sweeps by theirs.
         self.matrix = fresh if self.matrix is None else 0.7 * self.matrix + 0.3 * fresh
         whole = positive(self.matrix)
-        step = posterior(whole, slope + whole @ place, self.centre, 60, self.seed + self.turn, self.spread).mean - self.numbers
+        step = posterior(*held_back(whole, slope + whole @ place, self.numbers, excess), self.centre, 60, self.seed + self.turn, self.spread).mean - self.numbers
         here, error = slope + whole @ (place - self.numbers), chance_error(self.last)
         gain = float(here @ step - 0.5 * step @ whole @ step)
         if self.before is not None:
@@ -315,7 +337,7 @@ class Update:
         """There will be so many ``rounds`` in all, and those from now on are the second half."""
         self.rounds, self.late = rounds, []
 
-    def found(self) -> dict:
+    def found(self, excess_of: Callable[[np.ndarray], Excess | None] | None = None) -> dict:
         """The numbers' mean, draws of them and each column's chance to matter, from the quadratic averaged over rounds of the second half: the trait's log evidence without any prior is
         -1/2 x'Mx + b'x at the numbers x, with M the ``matrix`` and b ``linear``. A quadratic holds only near the place where its slopes were taken, so a round counts only if the evidence at the
         end wouldn't tell its place from the last one; ``near`` is how many do. ``linear_error`` is the covariance of b's sampling error, and ``chance`` what it does to each number, over the
@@ -330,6 +352,14 @@ class Update:
         linear = slopes[near].mean(axis=0) + whole @ where[near].mean(axis=0)
         # The sweeps over the widths for the posterior at the end, chosen by hand: end them by their own error.
         found, unseen = (posterior(*seen, self.centre, 2000, self.seed, self.spread) for seen in ((whole, linear), (np.zeros_like(whole), np.zeros_like(linear))))
+        moves = np.inf
+        while excess_of is not None and (excess := excess_of(found.mean)) is not None:
+            stood = found.mean
+            found = posterior(*held_back(whole, linear, stood, excess), self.centre, 2000, self.seed, self.spread)
+            # In the draws' own error of a number's mean. A step that isn't shorter than the one before gets no nearer.
+            before, moves = moves, float((np.abs(found.mean - stood) / found.draws.std(axis=0)).max() * np.sqrt(len(found.draws)))
+            if moves <= 1.0 or moves >= before:
+                break
         half = len(where) // 2
         moved = (where[half:].mean(axis=0) - where[:half].mean(axis=0)) / found.draws.std(axis=0)
         error, around = errors[near].mean(axis=0) * len(self.last) / counts[near].sum(), np.cov(found.draws.T)

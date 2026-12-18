@@ -28,12 +28,14 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from sv_pgs import effect_law
+from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.fit_journal import Apart, Gone, arrived, midway, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each
 from sv_pgs.piece_chains import PieceChains, chains_of, one_read
 from sv_pgs.piece_sweeps import Part, entering
+from sv_pgs.prior_average import law_excess
 from sv_pgs.progress import log, spelled, tell
 from sv_pgs.settled import CHAINS, Explained, OnLogOdds, Verdict, verdict
 from sv_pgs.trait_data import Trait
@@ -344,8 +346,14 @@ class _Rounds:
         """The laws after the rounds so far."""
         if not self._found:
             with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-                self._found = each(pool, effect_law.Update.found, self._updates)
+                self._found = each(pool, lambda start, update: update.found(partial(self._excess, start)), range(len(self._updates)), self._updates)
         return self._found
+
+    def _excess(self, start: int, numbers: np.ndarray | None = None) -> effect_law.Excess | None:
+        """Of the law that a start's chains draw from, or of that with these ``numbers``."""
+        starts = self._starts
+        law = starts.laws[start] if numbers is None else effect_law.nodes_of(numbers, starts._columns, starts._base)
+        return law_excess(law, starts.trait.own, starts._columns, float(starts.noise[start]) if starts.trait.labels is None else LOGISTIC_VARIANCE)
 
     def _settled(self) -> bool:
         assert self._explained is not None
@@ -400,7 +408,7 @@ class _Rounds:
         self._moved += len(moved)
         if self._explained is not None and keep:
             self._explained.add(starts.explained(), 2 * (turn - self._late) // (self._rounds - self._late))
-        gains = each(pool, lambda update, slopes: update.take(places, slopes), updates, starts.slopes(moved, updates[0].pieces))
+        gains = each(pool, lambda start, update, slopes: update.take(places, slopes, self._excess(start)), range(len(updates)), updates, starts.slopes(moved, updates[0].pieces))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
             if to_do := (self._rounds - turn - 1) * len(self._part) / len(self._sets):
                 left = (time.perf_counter() - self._clock) * to_do / self._moved
