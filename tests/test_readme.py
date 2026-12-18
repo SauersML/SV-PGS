@@ -1,4 +1,4 @@
-"""The README's example, exactly as it is printed there, from made-up files to scores that open in a spreadsheet; then new people, as the page says."""
+"""The README's example, exactly as it is printed there, from made-up files to scores that open in a spreadsheet; then new people, and a version of the model to give away, as the page says."""
 from __future__ import annotations
 
 import re
@@ -49,3 +49,10 @@ def test_the_readme_s_commands_go_from_files_to_scores(tmp_path: Path) -> None:
     _run("sv-pgs score demo/result demo/new_store demo/new_people.tsv demo/new_scores.tsv", tmp_path)
     new = read_table(tmp_path / "demo" / "new_scores.tsv")
     assert len(new["id"]) == NEW_PEOPLE and set(new["used_as"]) == {"new"} and all(new["prediction"])
+
+    # So many carriers that some of the made-up variants, all common ones, stay behind.
+    said = _run("sv-pgs share demo/result demo/store demo/people.tsv demo/shared --carriers 400", tmp_path)
+    assert (tmp_path / "demo" / "shared" / SUMMARY).read_text() in said and "with all variants" in said
+    _run("sv-pgs score demo/shared demo/new_store demo/new_people.tsv demo/by_shared.tsv", tmp_path)
+    less = read_table(tmp_path / "demo" / "by_shared.tsv")
+    assert less["id"] == new["id"] and less["score"] != new["score"]

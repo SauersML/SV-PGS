@@ -382,6 +382,8 @@ def save_model(path: str | Path, model: FittedModel) -> None:
         "predictive_intercept_shifts": [scoring.predictive_intercept_shift for scoring in model.scoring],
         "genetic_variances": [scoring.genetic_variance for scoring in model.scoring],
         "draw_spreads": [scoring.draw_spread for scoring in model.scoring],
+        # Only a version to give away (``share``) lacks records that its scores would need.
+        **({"missing_variances": missing} if any(missing := [scoring.missing_variance for scoring in model.scoring]) else {}),
         "fit_counts": {name: int(count) for name, count in model.fit_counts.items()},
         "refusals": list(model.refusals),
         "provenance": asdict(model.provenance),
@@ -449,9 +451,11 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
             predictive_intercept_shift=float(shift),
             genetic_variance=float(genetic),
             draw_spread=None if spread is None else float(spread),
+            missing_variance=float(missing),
         )
-        for index, (trait_type, shift, genetic, spread) in enumerate(zip(
-            metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["genetic_variances"], metadata["draw_spreads"], strict=True,
+        for index, (trait_type, shift, genetic, spread, missing) in enumerate(zip(
+            metadata["trait_types"], metadata["predictive_intercept_shifts"], metadata["genetic_variances"], metadata["draw_spreads"],
+            metadata.get("missing_variances", [0.0] * len(metadata["trait_types"])), strict=True,
         ))
     )
     return FittedModel(
