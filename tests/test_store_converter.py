@@ -4,9 +4,18 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
+from sv_pgs.code_arrays import MISSING_CODE, CodeArray, open_column
 from sv_pgs.dosage_store import (
-    CODES_PER_DOSAGE, MISSING_CODE, CodeArray, HalfSamples, DosageStore, VariantTable, dosage_array_directory,
-    encode_dosage_milli, open_column, read_manifest, sites_md5, statistic_column_directory, write_manifest,
+    CODES_PER_DOSAGE,
+    DosageStore,
+    HalfSamples,
+    VariantTable,
+    dosage_array_directory,
+    encode_dosage_milli,
+    read_manifest,
+    sites_md5,
+    statistic_column_directory,
+    write_manifest,
     write_variant_columns,
 )
 from sv_pgs.store_converter import (

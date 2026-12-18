@@ -36,18 +36,14 @@ from cyvcf2 import VCF
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray, U8Array
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE, Codec, write_column
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
-    DEFAULT_INNER_CHUNK_ROWS,
-    MAXIMUM_CODE,
     MAXIMUM_DOSAGE_MILLI,
-    MISSING_CODE,
-    Codec,
     HalfSamples,
     encode_dosage_milli,
     statistic_column_directory,
-    write_column,
     write_half_codes,
     write_half_samples,
     write_manifest,

@@ -29,6 +29,7 @@ from all_of_us.sites import (
     strata_manifest,
 )
 from sv_pgs._typing import F64Array, I64Array
+from sv_pgs.code_arrays import write_column
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.dosage_store import (
@@ -39,7 +40,6 @@ from sv_pgs.dosage_store import (
     dosage_array_directory,
     sites_md5,
     statistic_column_directory,
-    write_column,
     write_variant_columns,
 )
 from sv_pgs.finished import IDENTITY_FILE, bytes_digest, chromosome_identity, sync

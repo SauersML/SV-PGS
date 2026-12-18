@@ -12,8 +12,7 @@ from all_of_us.cohort import (
     resolve_cohort_rows,
 )
 from all_of_us.sample_crosswalk import SampleCrosswalk
-from sv_pgs.dosage_store import HalfSamples
-from sv_pgs.sample_ids import ResearchId, SequencingId
+from sv_pgs.dosage_store import HalfSamples, ResearchId, SequencingId
 
 
 def _write_ancestry(path: Path, rows: list[tuple[str, list[float]]]) -> Path:

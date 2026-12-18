@@ -11,23 +11,25 @@ import time
 import numpy as np
 import pytest
 
+from sv_pgs.code_arrays import (
+    MAXIMUM_CODE,
+    CodeArray,
+    CodeShardWriter,
+    code_sums,
+    create_code_array,
+    open_column,
+    write_column,
+)
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import (
     CODES_PER_DOSAGE,
     MANIFEST_FILE,
-    MAXIMUM_CODE,
     VARIANT_CLASSES,
-    CodeArray,
-    CodeShardWriter,
     DosageStore,
     VariantTable,
-    create_code_array,
     dosage_array_directory,
-    code_sums,
     encode_dosage_milli,
-    open_column,
     variant_column_directory,
-    write_column,
     write_dosage_store,
 )
 from sv_pgs.shared_codes import SIGNED_CODE_OFFSET

@@ -29,11 +29,12 @@ import numpy as np
 from numpy.typing import NDArray
 
 from sv_pgs import host_kernels
+from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.code_products import CodeBlockTile, random_rows
 from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.dosage_store import MAXIMUM_CODE, DosageStore
+from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.memory_broker import to_host
 from sv_pgs.progress import log, timing
