@@ -127,7 +127,7 @@ def simulated(cupy: Any, people: int, most: int, fractions: float) -> SimpleName
     covariates = np.column_stack([np.ones(people), host.normal(size=(people, COVARIATES - 1))])
     share = np.resize(CASES, most)[:, None]
     chance = 1.0 / (1.0 + np.exp(-(np.log(share / (1.0 - share)) + 0.5 * covariates[:, 1])))
-    weights = chance * (1.0 - chance)
+    weights = np.square(np.sqrt(chance * (1.0 - chance)).astype(np.float16).astype(np.float64))  # as a card's yes/no traits have them
     residuals = np.sqrt(weights) * genetic.get() + host.normal(size=(most, people))
     for trait in range(most):
         basis = np.linalg.qr(np.sqrt(weights[trait])[:, None] * covariates)[0]
