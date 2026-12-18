@@ -152,23 +152,6 @@ def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentSta
     return replace(moment, genetic_variance=genetic, noise=1.0, mean_variance=moment.mean_variance * genetic / moment.genetic_variance)
 
 
-def covariate_residual_variance(targets: F64Array, training: F64Array, covariates: F64Array) -> F64Array:
-    """(M,): covariate-only residual variance, over n - rank(C) training directions."""
-    noise = np.empty(int(targets.shape[1]))
-    for model in range(noise.shape[0]):
-        weights = training[:, model]
-        selected = weights != 0.0
-        design = covariates[selected]
-        outcome = targets[selected, model]
-        coefficients, _, rank, _ = np.linalg.lstsq(design, outcome, rcond=None)
-        residual = outcome - design @ coefficients
-        degrees = int(selected.sum()) - rank
-        if degrees <= 0:
-            raise ValueError("residual variance requires training directions outside the covariate span.")
-        noise[model] = float(residual @ residual) / degrees
-    return noise
-
-
 @dataclass(frozen=True)
 class FitCertificate:
     """Why a fit is accepted, per model; recorded in the artifact.
@@ -2129,11 +2112,6 @@ def learned_shift(
     finally:
         # The fit's oracle forms its own.
         oracle._panel_grams.clear()
-
-
-def fit_full_data(**problem: Any) -> FullDataFit:
-    """``fit_empirical_bayes`` and every model's mode search."""
-    return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
 
 
 def fit_empirical_bayes(
