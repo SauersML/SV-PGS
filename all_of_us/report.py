@@ -408,7 +408,7 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
     tested, few_apart = run_tests(run, read)
     variants = run.summary("fit")["variants"]
     tables = {
-        VARIANTS.name: [(kind, *variants[kind].values(), *floors) for kind, floors in zip(("small", "structural"), run.config.fit_floors(), strict=True)],
+        VARIANTS.name: [(kind, variants[kind]["in_the_store"], variants[kind]["in_the_fit"], *floors) for kind, floors in zip(("small", "structural"), run.config.fit_floors(), strict=True)],
         ACCURACY.name: accuracy,
         COMPARISON.name: comparison,
         QUARANTINED.name: [(name, "; ".join(arms)) for name, arms in quarantined.items()],
