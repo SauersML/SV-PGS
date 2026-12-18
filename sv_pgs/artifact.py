@@ -590,6 +590,8 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     design = np.column_stack([np.ones(samples.size), values])
     variances = np.empty((samples.size, len(model.scoring)))
     ends = np.empty((2, *variances.shape))
+    strays = np.column_stack([np.zeros(samples.size) if scoring.strays is None else scoring.strays[samples] for scoring in model.scoring])
+    missing = strays + np.array([scoring.missing_variance for scoring in model.scoring])
 
     def linear_variance(index: int, deviations: F64Array) -> None:
         ends[..., index] = range_of(deviations.T)
@@ -597,7 +599,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
         scoring = model.scoring[index]
         deviations += (scoring.covariate_draws - scoring.alpha[:, None]).T @ design.T
         variances[:, index] = np.einsum("ki,ki->i", deviations, deviations) / deviations.shape[0]
-        variances[:, index] += np.sum(np.square(design @ scoring.covariate_spread), axis=1) + scoring.missing_variance
+        variances[:, index] += np.sum(np.square(design @ scoring.covariate_spread), axis=1) + missing[:, index]
 
     genetic, linear_predictor = _scores([model], store, samples, values, budget, linear_variance)
     if not np.all(np.isfinite(variances)):
@@ -606,12 +608,11 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     for index, scoring in enumerate(model.scoring):
         if scoring.trait_type == TraitType.BINARY:
             of_covariates = np.square(design @ scoring.covariate_spread).sum(axis=1)
-            probability = posterior_predictive_probability(linear_predictor[:, index], of_covariates + scoring.genetic_variance, scoring.predictive_intercept_shift)
+            probability = posterior_predictive_probability(linear_predictor[:, index], of_covariates + scoring.genetic_variance + strays[:, index], scoring.predictive_intercept_shift)
             predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
     known = np.asarray(model.certificate["prior_settled"], dtype=bool) | np.asarray(model.certificate["sampled"], dtype=bool)
-    missing = np.array([scoring.missing_variance for scoring in model.scoring])
     genetic.variances[:] += missing
     # What the people's records lack is a sum over many of them, so nearly normal, and independent of the draws: it lengthens each side of a range as variances add up.
     ends += np.array([-1.0, 1.0])[:, None, None] * (np.hypot(ends, stats.norm.ppf(0.5 * (1.0 + LEVEL)) * np.sqrt(missing)) - np.abs(ends))

@@ -557,33 +557,35 @@ extern "C" __global__ void resize(
     for (int person = threadIdx.x; person < people; person += 256) own[person] = (float)(factor * (double)own[person] + (1.0 - factor) * (double)target[person]);
 }
 
-// r'W^-1 r and r'W^-1 target of every column, as r and the target hold a factor W each, by the CHUNK of people: found [chunk][2][column]. From them come the chain's
-// noise and its size. One block of 256 threads a column and chunk.
+// r'W^-1 r, e'W^-1 e and e'W^-1 target of every column, where e = target - r is what its effects explain, as r and the target hold a factor W each, by the CHUNK of people:
+// found [chunk][3][column]. From them come the chain's noise and its size. e'W^-1 e is added up by itself: as a difference of the others it would be their rounding where the
+// effects are next to nothing, and could lie below 0. One block of 256 threads a column and chunk.
 extern "C" __global__ void measure(
     const float* const residuals, const float* const targets, const float* const weights, const int* const owner, const int people, const int columns,
     double* const found)
 {
-    __shared__ double of_warp[2][8];
+    __shared__ double of_warp[3][8];
     const int column = blockIdx.x, chunk = blockIdx.y, thread = threadIdx.x, last = min((chunk + 1) * CHUNK, people);
     const float *const own = residuals + (long long)column * people, *const target = targets + (long long)owner[column] * people;
     const float* const weight = weights + (long long)owner[column] * people;
-    double sums[2] = {0.0, 0.0};
+    double sums[3] = {0.0, 0.0, 0.0};
     for (int person = chunk * CHUNK + thread; person < last; person += 256) {
         if (!(weight[person] > 0.0f)) continue;
-        const double per_weight = (double)own[person] / (double)weight[person];
-        sums[0] += per_weight * (double)own[person];
-        sums[1] += per_weight * (double)target[person];
+        const double left = (double)own[person], whole = (double)target[person], explained = whole - left, per_weight = explained / (double)weight[person];
+        sums[0] += left / (double)weight[person] * left;
+        sums[1] += per_weight * explained;
+        sums[2] += per_weight * whole;
     }
     #pragma unroll
-    for (int which = 0; which < 2; ++which) {
+    for (int which = 0; which < 3; ++which) {
         #pragma unroll
         for (int apart = 16; apart > 0; apart /= 2) sums[which] += __shfl_xor_sync(0xFFFFFFFFu, sums[which], apart);
         if (thread % 32 == 0) of_warp[which][thread / 32] = sums[which];
     }
     __syncthreads();
-    if (thread >= 2) return;
+    if (thread >= 3) return;
     double sum = 0.0;
     #pragma unroll
     for (int warp = 0; warp < 8; ++warp) sum += of_warp[thread][warp];
-    found[((long long)chunk * 2 + thread) * columns + column] = sum;
+    found[((long long)chunk * 3 + thread) * columns + column] = sum;
 }

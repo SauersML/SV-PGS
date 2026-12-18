@@ -78,7 +78,8 @@ class ScoringModel:
     coefficients have the covariance S S', S = ``covariate_spread``: a covariate that hardly varies has a coefficient so uncertain that the rounding of S S' would
     be more than a person's whole variance. ``draw_spread``: the effects have moved since the draws' law was fitted (``related_traits``), and a draw's distance from the draws' own mean, times this,
     is its distance from the effects; None where they are those of the law. In a model carried over to other people's records (``other_records``), ``constant`` is what those it lacks are
-    expected to add to everybody's score, the mean one's and each draw's, and ``missing_variance`` how much the score would vary with what isn't known of them."""
+    expected to add to everybody's score, the mean one's and each draw's, and ``missing_variance`` how much the score would vary with what isn't known of them, if the people were like those of the fit;
+    ``strays``, for each person of that store, by how much more it does because they aren't (``other_records.further_off``)."""
 
     store_rows: I64Array
     signed_means: F64Array
@@ -94,6 +95,7 @@ class ScoringModel:
     draw_spread: float | None = None
     constant: F64Array | None = None
     missing_variance: float = 0.0
+    strays: F64Array | None = None
 
     def __post_init__(self) -> None:
         rows = np.asarray(self.store_rows)
@@ -127,6 +129,8 @@ class ScoringModel:
             raise ValueError("constant must be finite, one for the mean score and one for each draw's.")
         if not 0.0 <= self.missing_variance < math.inf:
             raise ValueError("missing_variance must be finite and non-negative.")
+        if self.strays is not None and (self.strays.ndim != 1 or not np.all(np.isfinite(self.strays)) or np.any(self.strays < 0.0)):
+            raise ValueError("strays must be finite and non-negative, one for each person of the store.")
 
     @property
     def draw_count(self) -> int:
