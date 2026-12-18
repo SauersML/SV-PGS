@@ -264,9 +264,9 @@ lies at huge effects; the true relation gives 1.8. After the data the sums over 
 
 For insertions and duplications the errors are as large as the numbers.
 
-## The test set on six versions
+## The test set on five versions
 
-The 13 traits near ridge and the 6 others (`versions.tsv`). 65a65b04 judges convergence more strictly, so its count can't be compared.
+The 13 traits near ridge and the 6 others (`versions.tsv`).
 
 | Version | r2 | `few` (7) | `many` (7) | Converged | Evaluations of the evidence |
 |---|---|---|---|---|---|
@@ -275,5 +275,4 @@ The 13 traits near ridge and the 6 others (`versions.tsv`). 65a65b04 judges conv
 | 781b3d2c | .390 | .486 | .226 | 5 | 77 |
 | b430d377 | .377 | .493 | .183 | 5 | 70 |
 | 9258a8a8 | .383 | .484 | .220 | 6 | 89 |
-| 65a65b04 | .354 | .397 | .233 | | 26 |
 | True relation given | .408 | .476 | .263 | | |

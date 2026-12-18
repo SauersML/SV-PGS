@@ -32,3 +32,29 @@ python -m benchmarks.evolved_traits fit --genomes $DATA/evolved --plan main --st
 commit = "e4737871bb37"
 with = ["msprime==1.4.5"]
 run = "python -m benchmarks.evolved_traits table $OUT/fits_1.jsonl $OUT/fits_2.jsonl --out $OUT"
+
+# One region from nothing, in a quarter of an hour on four cores and 5 GB. Its history is a fifteenth of the study's, so it's another region than theirs.
+# With both seeds of the fit r2 was .357 for a trait with many acting variants.
+[[quick]]
+with = ["msprime==1.4.5", "pyslim==1.2.0"]
+run = """
+bash benchmarks/slim_environment.sh $OUT/slim
+python -m benchmarks.fetch $OUT/public maps
+python -m benchmarks.evolve genomes --slim $OUT/slim/bin/slim --maps $OUT/public/plink.GRCh38.map.zip --strength strong --seeds 0 1 --burn-in 5000 --out $OUT/evolved
+python -m benchmarks.evolved_traits fit --genomes $OUT/evolved --plan main --strengths strong --seeds 0 1 --traits many_evolved --methods ridge svpgs --fit-seed 1 --workers 1 --threads 4 --out $OUT/rows.jsonl
+python -m benchmarks.evolved_traits table $OUT/rows.jsonl --out $OUT
+"""
+
+[[expect]]
+table = "fits.tsv"
+row = {scenario = "strong many evolved", method = "ridge", scored = "EUR"}
+column = "r2"
+value = 0.0934
+within = 0.005
+
+[[expect]]
+table = "fits.tsv"
+row = {scenario = "strong many evolved", method = "svpgs", scored = "EUR"}
+column = "r2"
+value = 0.357
+within = 0.03
