@@ -55,7 +55,7 @@ repair = "published spreads for the SVs' and the frequency's number are being tr
 
 [[place]]
 place = "What an SV does to a gene"
-what = "A biobank run knows an SV's length and whether it touches an exon, not whether a copy is lost or gained, nor promoters, enhancers or how much a gene tolerates"
+what = "Until b3506cd7 a biobank run knew an SV's length and whether it touches an exon, not whether a copy is lost or gained, nor promoters, enhancers or how much a gene tolerates. Every fit knows these since"
 setting = "99,999 people, a signal as in a real trait, effects that follow function as strongly as published; the true law with these annotations against their averages. With 10,000 people and a strong signal it is .068 (.014)"
 lost = 0.048
 se = 0.008
@@ -63,8 +63,8 @@ per = "share"
 known_by = "measured"
 source = "function_annotations"
 commit = "a173cbb7"
-file = "sv_pgs/function_annotations.py"
-repair = "`sv-pgs annotate` makes them, the biobank pipeline doesn't call it; what the learned law gets of them isn't known"
+file = "sv_pgs/known_genes.py"
+repair = "on main since b3506cd7. The loss is the one before it, with the true law; how much of it the learned law wins back isn't measured yet"
 
 [[place]]
 place = "Scores in another ancestry"

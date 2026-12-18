@@ -95,10 +95,10 @@ _GOING_ON = (_KL, _MEAN, _VARIANCE, _SHIFT)
 class Pieces:
     """The blocks' members in the order of their visits, cut into pieces of ``PIECE``: a piece's members in their own order, whichever order they are
     visited in, and each piece's ``turns``. Orders with equal ``key`` have the same pieces, so their models can share sweeps and tables. A block longer than a piece begins with one of
-    ``first`` members. ``origin``: the pieces that these were moved from, if they were."""
+    ``first`` members, or a whole piece. ``origin``: the pieces that these were moved from, if they were."""
 
-    def __init__(self, member_blocks: Sequence[np.ndarray], first: int = PIECE, origin: Pieces | None = None) -> None:
-        self.origin = origin
+    def __init__(self, member_blocks: Sequence[np.ndarray], first: int | None = None, origin: Pieces | None = None) -> None:
+        self.origin, first = origin, PIECE if first is None else first
         visits = [
             np.split(members, range(first if members.shape[0] > PIECE else PIECE, members.shape[0], PIECE)) if members.shape[0] else [] for members in member_blocks
         ]
