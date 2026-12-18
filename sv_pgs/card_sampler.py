@@ -392,7 +392,7 @@ class CardSampler:
             filled[:, trait, : own[0].size] = own
         laws, law_of = np.unique(np.column_stack([self._owner, self.sizes]), axis=0, return_inverse=True)
         owner, sizes = cupy.asarray(laws[:, 0], dtype=np.int32), cupy.asarray(laws[:, 1])
-        return _Points(count, *cupy.asarray(filled), len(laws), owner, sizes, cupy.asarray(law_of.ravel(), dtype=np.int32))
+        return _Points(count, *cupy.asarray(filled), laws=len(laws), traits=owner, sizes=sizes, law_of=cupy.asarray(law_of.ravel(), dtype=np.int32))
 
     def resize(self, factors: np.ndarray, targets: Any) -> None:
         """All effects of each chain times its factor, and their variances times its square. ``targets`` [trait][person]: the residuals without any effect."""

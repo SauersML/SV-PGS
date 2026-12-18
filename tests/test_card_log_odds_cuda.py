@@ -1,6 +1,8 @@
 """The log odds that yes/no traits' likelihoods are written about on a card are the processors' (``yes_no_terms.about``), and so are the residuals that chains keep about them."""
 from __future__ import annotations
 
+from typing import Any
+
 import numpy as np
 import pytest
 
@@ -25,7 +27,7 @@ def test_log_odds_and_residuals_are_those_of_the_processors() -> None:
     labels[2, rng.random(PEOPLE) < 0.1] = np.nan
     counted, zeros = ~np.isnan(labels), np.nan_to_num(labels)
 
-    def single(values: np.ndarray) -> object:
+    def single(values: np.ndarray) -> Any:
         return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
 
     card = LogOdds(cupy, [Covariates(cupy, single(covariates))] * 3, labels)

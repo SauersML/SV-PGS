@@ -89,7 +89,8 @@ class Shares:
         self._cupy, self._devices = cupy, list(devices)[:chunks]
         count = len(self._devices)
         borders = [min(people, CHUNK * (number * chunks // count)) for number in range(count + 1)]
-        self._barrier, self._given = threading.Barrier(count), [None] * count
+        self._barrier = threading.Barrier(count)
+        self._given: list[Any] = [None] * count
         self.cards = [Share(number, borders, *([functools.partial(self._swap, number)] if count > 1 else [])) for number in range(count)]
 
     def run(self, work: Callable[[Share], T]) -> list[T]:

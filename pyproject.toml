@@ -78,4 +78,6 @@ dev = [
     "sqlglot>=30",
     # NVIDIA's compiler, without a card or CuPy: tests/test_kernels_compile.py.
     "nvidia-cuda-nvrtc-cu12; sys_platform == 'linux'",
+    # tests/test_card_calls.py reads the code for cards with it, without a card.
+    "mypy>=2.5.0",
 ]
