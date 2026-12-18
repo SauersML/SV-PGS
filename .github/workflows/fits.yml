@@ -83,7 +83,7 @@ jobs:
 
       - name: Run the tests that take seconds, on the source and on what this check itself uses
         if: ${{ !cancelled() && steps.smallest.outcome == 'success' }}
-        run: uv run pytest -q -rf --durations=15 tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_compiled.py tests/test_correctness.py::test_the_package_with_the_true_prior_is_the_independent_posterior_at_the_true_variance
+        run: uv run pytest -q -rf --durations=15 tests/test_no_arbitrary_constants.py tests/test_no_caps.py tests/test_library_imports.py tests/test_runtime_dependencies.py tests/test_profile_log.py tests/test_compare.py tests/test_compiled.py tests/test_correctness.py
 
       # After a red run too, or the next one compiles them again.
       - uses: actions/cache/save@v4
