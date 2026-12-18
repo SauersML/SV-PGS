@@ -32,7 +32,7 @@ A fit without a score, because it failed or took more than 40 minutes, is counte
 | Studies in which the package finds nothing | 1 in 10 | 1 in 3 |
 | Studies worse than the covariates | 1 in 10 | 1 in 4 |
 
-Known before: with 40 cases among 2,000 people ridge regression was ahead of the package ([`forty_cases`](../forty_cases)), and so it was in all three small yes/no studies of a trial of the commands (2,000 people).
+Known before: with 40 cases among 2,000 people ridge regression was ahead of the package ([`forty_cases`](../forty_cases)).
 
 ## What this can't show
 
