@@ -118,6 +118,19 @@ def test_a_size_has_a_density_also_where_the_heritability_it_expects_hardly_move
         assert np.exp(slope) == pytest.approx((expected(place + 1e-3) - expected(place - 1e-3)) / 2e-3, rel=1e-5), place
 
 
+def test_a_size_s_prior_works_out_only_the_places_that_it_is_asked_for() -> None:
+    """A table out to where the prior ends has a place for every factor of e between the law's two variances, and nothing bounds how far learning moves these apart. The slope of the odds is far below the
+    smallest double there, and its log is a number all the same."""
+    records, places = 200, []
+    expected = law_heritability(nodes_of(np.array([-7.0, 3_000.0, 0.0, -3_000.0]), np.zeros((records, 0)), np.zeros(records)), np.ones(records, dtype=bool))
+    with_slope = expected.with_slope
+    expected.with_slope = lambda place: places.append(place) or with_slope(place)
+    density = size_prior(expected)
+    assert np.isfinite([density(place) for place in (0.3, 0.6, 0.9, -1.5, 2.5)]).all()
+    assert sorted(places) == [-2.0, -1.0, 0.0, 1.0, 2.0, 3.0]
+    assert np.isnan(density(np.nan))
+
+
 def test_the_size_s_density_is_that_of_the_heritability_it_expects() -> None:
     """A stretch of sizes has the share of ``heritability_prior`` between the heritabilities at its ends."""
     generator, nodes = np.random.default_rng(9), np.linspace(-20.0, 0.0, 41)
