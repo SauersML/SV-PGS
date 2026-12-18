@@ -276,6 +276,10 @@ class _Common(NamedTuple):
     noise: np.ndarray
     of: list[slice]
     """Each fit's chains among all."""
+    relatives: np.ndarray
+    passed: np.ndarray
+    """``PieceChains.relate``'s of all chains [chains, places]."""
+    partner: np.ndarray
 
     @classmethod
     def each_other(cls, fits: Sequence[PieceChains]) -> _Common:
@@ -283,11 +287,16 @@ class _Common(NamedTuple):
         weighed = list(dict.fromkeys(by_trait))
         tables = list(dict.fromkeys(own.tables for own in weighed))
         traits, ends = np.cumsum([0, *(len(fit.laws) for fit in fits)]), np.cumsum([0, *(fit.model_count for fit in fits)]).tolist()
+        widest = max(fit.relatives.shape[1] for fit in fits)
+        relatives, passed = np.full((ends[-1], widest), -1, dtype=np.int64), np.zeros((ends[-1], widest))
+        for fit, first, last in zip(fits, ends, ends[1:]):
+            places = fit.relatives.shape[1]
+            relatives[first:last, :places], passed[first:last, :places] = np.where(fit.relatives >= 0, fit.relatives + first, -1), fit.passed
         return cls(
             weighed, tables, np.array([weighed.index(own) for own in by_trait], dtype=np.int64), np.array([tables.index(own.tables) for own in weighed], dtype=np.int64),
             np.array([own.lanes for own in weighed], dtype=np.int64), np.concatenate([fit._owner + before for fit, before in zip(fits, traits)]),
             laid([law for fit in fits for law in fit.laws.values()], fits[0]._numbers), np.concatenate([fit.sizes for fit in fits]), np.concatenate([fit._noise for fit in fits]),
-            [slice(first, last) for first, last in zip(ends, ends[1:])],
+            [slice(first, last) for first, last in zip(ends, ends[1:])], relatives, passed, np.concatenate([fit.partner for fit in fits]),
         )
 
 
@@ -311,7 +320,7 @@ def _drawn(
     fits: Sequence[PieceChains], common: _Common, number: int, here: slice, genotypes: _Genotypes, ready: _Ready, products: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The passes of every chain of the ``fits`` over a piece, with their ``products`` [records, chains]: its members' effects and how far each went [chains, members], and the sums over the
-    passes that count (``draw``)."""
+    passes that count (``draw``). The products change where chains are related."""
     width, first = here.stop - here.start, fits[0]
     tables, loads = np.empty((len(common.tables), width, width), dtype=np.int16), np.zeros((len(common.weighed), width, int(common.lanes.max())), dtype=np.float32)
     for source, into in zip(common.tables, tables):
@@ -329,11 +338,11 @@ def _drawn(
     (signs, laws_here, effect, keys), squares = ready, np.stack([values[members] for fit in fits for values in fit._squares])[common.owner]
     steps, found = effect.astype(np.float64), np.empty((len(effect), len(SUMS) + first._numbers, members.size))
     sides, left, ends = np.concatenate([fit._sides for fit in fits]), np.stack([own.left[here] for own in common.weighed]), np.cumsum([0, *map(len, linked)])
-    for tasks, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect):
+    for tasks, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect, common.relatives):
         with in_turns(len(tasks)):
             launch(
                 draw, tasks, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.stack(partners), laws_here, likelihoods, common.owner,
-                common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, sides, effect, steps, found,
+                common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, sides, common.passed, common.partner, effect, steps, found,
             )
         del likelihoods
     return effect, steps, found
@@ -455,6 +464,7 @@ class PieceChains:
             residual[:] = model.residual
             if model.effect is not None:
                 effect[:] = model.effect
+        self.relatives, self.passed, self.partner = np.arange(self.model_count)[:, None], np.ones((self.model_count, 1)), np.full(self.model_count, -1)  # nobody but itself (``relate``)
         self.sizes = np.zeros(self.model_count)
         self._each = np.bincount(self._sets)  # how many chains a set has
         self._gather: Gather | None = None
@@ -497,6 +507,28 @@ class PieceChains:
         self._about[trait], self._told[trait][:] = reference, False
         self._asked.pop(trait, None)
 
+    def relate(self, relatives: np.ndarray, passed: np.ndarray, partner: np.ndarray, residuals: np.ndarray) -> None:
+        """From now on measured chains are related: a step of chain c moves the residual of chain ``relatives`` [c, p] ``passed`` [c, p] times as far as its own. ``relatives`` [chains, places] has the same row for all that
+        belong together, in the order in which they are drawn, and -1 behind them; to itself a chain passes its steps on once. ``partner`` [chains]: the place of the one with which it may exchange effects, or -1; of two that
+        exchange, one names the other. ``residuals`` [chains, n] are those that go with it (``residuals``).
+
+        That is what traits of the same people need whose effects are sums over sources, B = C W', with chance errors of covariance S between them: given all other sources, the source with column w has the likelihood of one
+        measured trait with noise 1 / q, q = w'S^-1 w, and the residuals R S^-1 w / q, R those of the traits. A step of the source f moves them w_f'S^-1 w / q times as far as its own."""
+        relatives, passed = np.asarray(relatives, dtype=np.int64), np.asarray(passed, dtype=np.float64)
+        those, partner = relatives >= 0, np.asarray(partner, dtype=np.int64)
+        place = np.argmax(relatives == np.arange(self.model_count)[:, None], axis=1)
+        if relatives.shape != passed.shape or len(relatives) != self.model_count or np.any(relatives[np.arange(self.model_count), place] != np.arange(self.model_count)):
+            raise ValueError("every chain is one of its own relatives")
+        if np.any(those[:, 1:] > those[:, :-1]) or not np.array_equal(relatives[relatives[:, 0]], relatives) or np.any(passed[np.arange(self.model_count), place] != 1.0):
+            raise ValueError("chains that are related have the same relatives in the same order, and each takes its own steps once")
+        if partner.shape != place.shape or np.any(partner >= those.sum(axis=1)) or np.any(partner == place):
+            raise ValueError("a chain exchanges effects with another one of its relatives")
+        roots, columns = [self.models[own].root for own in self._owner], [self.models[own].adjusted.columns for own in self._owner]
+        for chain in np.flatnonzero(those.sum(axis=1) > 1):
+            if self.models[self._owner[chain]].reference is not None or not np.array_equal(roots[chain], roots[relatives[chain, 0]]) or not np.array_equal(columns[chain], columns[relatives[chain, 0]]):
+                raise ValueError("only measured traits of the same people with the same covariates are drawn together")
+        self.relatives, self.passed, self.partner, self._residuals[:] = relatives, passed, partner, residuals
+
     @cached_property
     def sums(self) -> np.ndarray:
         """[sets, ``SUMS`` and then the law's numbers, members]. Made when a read first adds to them: beside few chains they are most of what a trait holds."""
@@ -531,6 +563,8 @@ class PieceChains:
     def resize(self, factors: np.ndarray, targets: np.ndarray) -> None:
         """Every chain's effects times its factor c, and the variances they are drawn from times c^2. ``targets`` [traits, n], the traits in rising order: W^1/2 (z - C g),
         what the residuals are without any effect. They follow without a read, for their distance from the target goes as the effects do."""
+        if self.relatives.shape[1] > 1:
+            raise ValueError("the size of one of several related chains also changes the residuals of the others")
         factors = np.asarray(factors, dtype=np.float64)
         self.sizes += 2.0 * np.log(factors)
         for effect, residual, factor, trait in zip(self.effect, self._residuals, factors, self._owner, strict=True):
