@@ -5,7 +5,7 @@ from __future__ import annotations
 import dataclasses
 import json
 import shutil
-from dataclasses import replace
+from dataclasses import fields, replace
 from pathlib import Path
 
 import numpy as np
@@ -28,7 +28,6 @@ from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest
 from sv_pgs.fit_model import certificate_parts
 from sv_pgs.model_acceptance import FINITE_TERMS
-from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store
@@ -71,9 +70,7 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             binary,
         ),
         noise_variance=np.array([0.7, 1.0]),
-        hyperparameters=tuple(
-            MixtureHyperparameters(coefficients=generator.normal(size=9), log_smoothing=generator.normal(size=3)) for _model in range(2)
-        ),
+        hyperparameters=tuple(replace(SavedLaw.none(), level=generator.normal(size=1), means=generator.normal(size=3), spreads=generator.normal(size=3)) for _model in range(2)),
         certificate={
             **{name: np.zeros(2) for name in ("unresolved", "budget_unresolved", "restored_best", *FINITE_TERMS)},
             "remaining_gain": np.array([0.01, 0.02]),
@@ -122,8 +119,8 @@ def test_a_saved_model_loads_back_exactly(tmp_path: Path, store_root: Path) -> N
             np.testing.assert_array_equal(getattr(restored, field_name), getattr(original, field_name))
         assert restored.predictive_intercept_shift == original.predictive_intercept_shift and restored.genetic_variance == original.genetic_variance
     for original, restored in zip(model.hyperparameters, loaded.hyperparameters, strict=True):
-        np.testing.assert_array_equal(restored.coefficients, original.coefficients)
-        np.testing.assert_array_equal(restored.log_smoothing, original.log_smoothing)
+        for field in fields(SavedLaw):
+            np.testing.assert_array_equal(getattr(restored, field.name), getattr(original, field.name), err_msg=field.name)
     assert sorted(loaded.certificate) == sorted(model.certificate)
     for name, values in model.certificate.items():
         np.testing.assert_array_equal(loaded.certificate[name], values)

@@ -654,15 +654,20 @@ def test_exponentials_are_right_to_the_last_digits_of_single_precision() -> None
 @pytest.mark.parametrize("pull", [0.0, 1.0, -30.0, 300.0])
 @pytest.mark.parametrize("log_scale", [-9.0, 0.0, 9.0])
 def test_a_law_in_single_precision_is_the_law(omega: float, pull: float, log_scale: float) -> None:
-    grid, density, scratch = np.linspace(-24.0, 2.0, 67), np.log(np.random.default_rng(6).dirichlet(np.ones(67))), np.empty((5, 67))
-    piece_sweeps._nodes(omega, log_scale, density, grid, scratch)
-    h = pull * np.sqrt(omega)
-    _top, mean, variance = piece_sweeps._law(h, omega, scratch)
+    grid, density = np.linspace(-24.0, 2.0, 67), np.log(np.random.default_rng(6).dirichlet(np.ones(67)))
+    h, prior = pull * np.sqrt(omega), np.exp(log_scale + grid)
+    # An effect of a normal prior's variance, seen with the precision omega and the pull h: each node's own normal law, and how likely the node is.
+    own = prior / (1.0 + omega * prior)
+    height = density - 0.5 * np.log1p(omega * prior) + 0.5 * h * h * own
+    chance = np.exp(height - height.max())
+    chance /= chance.sum()
+    mean = h * (chance @ own)
+    variance = chance @ (own + np.square(h * own - mean))
     terms = np.empty((1, len(visits._TERMS), 72), dtype=np.float32)
     visits._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], np.ones(67, dtype=np.bool_), np.zeros(1), np.zeros(1), 67, 1.0, terms, np.empty(1))
     weights = np.empty(72, dtype=np.float32)
     _total, middle, spread = visits._weigh(np.float32(0.5 * pull * pull), *terms[0], weights)
-    np.testing.assert_allclose(weights[:67] / weights.sum(), scratch[3] / scratch[3].sum(), atol=1e-5 + 1e-7 * pull * pull)
+    np.testing.assert_allclose(weights[:67] / weights.sum(), chance, atol=1e-5 + 1e-7 * pull * pull)
     assert not weights[67:].any()
     # A digit of half the squared pull is one of the exponent.
     within = 1e-5 + 1e-7 * pull * pull

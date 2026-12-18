@@ -639,6 +639,26 @@ def test_a_group_fits_each_model_as_it_would_be_fitted_alone(tmp_path: Path, mon
                 last = value
 
 
+def test_a_measured_trait_whose_fit_fails_is_named_and_leaves_the_other_the_bits_it_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    store, covariate, model_targets, training, _held_out = _three_traits(tmp_path / "store")
+    targets, rows = model_targets[:, [0, 2]], training[:, [0, 2]]
+    alone = _fit(store, covariate, targets[:, [0]], rows[:, [0]], tmp_path / "alone", 5)
+    second, sampled = targets[rows[:, 1], 1], stage2_wiring.fit_from_samples
+
+    def failing(gaussian, *arguments, **named):
+        if np.array_equal(np.asarray(gaussian.targets)[:, 0], second):
+            raise np.linalg.LinAlgError("the test's stub")
+        return sampled(gaussian, *arguments, **named)
+
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", failing)
+    together = _fit(store, covariate, targets, rows, tmp_path / "together", 5)
+    first, failed = failures(together.certificate.refusals, 2)
+    assert not first and "the test's stub" in failed and together.scoring[1].store_rows.size == 0
+    for name in ("store_rows", "coefficients", "alpha", "covariate_draws"):
+        np.testing.assert_array_equal(getattr(together.scoring[0], name), getattr(alone.scoring[0], name), err_msg=name)
+    assert together.noise_variance[0] == alone.noise_variance[0]
+
+
 @pytest.mark.parametrize("failing", ["start", "search", "refit"])
 def test_a_failure_in_a_group_ends_no_other_models_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point, failing: str) -> None:
     """The second of two traits on the same people has no certified start, or its search for the prior or its refit on a finer lattice
