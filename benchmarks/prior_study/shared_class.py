@@ -10,8 +10,6 @@ the log variance of one. The ways to learn it:
   around 0, each with a standard deviation that is learned too: one of ``WIDTHS``, as likely before. So a trait keeps what is its own.
 - ``odd_15``: the same, but a trait may also be odd. Its distance is then normal around 0 with standard deviation 1, whatever the others do.
   The share of odd traits is learned, and any share is as likely before.
-- ``all_15``, ``all_60``: the traits also share how many of their other records have an effect, in the same form: a middle and a spread. Both
-  together are what ``benchmarks.averages.join_laws`` shares. How large a trait's effects are always stays its own.
 - ``given``: the distance is known, and nothing else. The trait still has to learn its other two numbers.
 - ``best``: the whole true prior is known. No way can bring more.
 
@@ -333,7 +331,7 @@ def main() -> None:
                 if way in ("together", "given"):
                     start[:, 1] = drawing["distance"][members] if way == "given" else 0.0
                 wide = {"together": HELD, "given": HELD, "own": ANY}.get(way, 1.0)
-                mean, learned, odd = shared_mean(single, score, noise, level, drawing["group"], start, wide, way.startswith("all"), way in GROUPS, way.startswith("odd"), *places, burn, args.sweeps, seed)
+                mean, learned, odd = shared_mean(single, score, noise, level, drawing["group"], start, wide, False, way in GROUPS, way.startswith("odd"), *places, burn, args.sweeps, seed)
                 found.append(np.column_stack([learned.reshape(count, 4), odd]))
             shown.append(mean.astype(np.float32) @ held)
         return shown, np.mean(found, axis=0) if found else np.full((count, 5), np.nan)
