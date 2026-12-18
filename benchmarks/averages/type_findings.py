@@ -35,7 +35,7 @@ import numpy as np
 from threadpoolctl import threadpool_limits
 
 from benchmarks.averages import joint_law, learn_on_genotypes
-from benchmarks.averages.learn_law import Law, Products, columns_of, each, learn, schedule, spread_of, swept, true_law
+from benchmarks.averages.learn_law import Law, Products, columns_of, each, learn, schedule, spread_of, true_law
 from benchmarks.averages.yes_no import YesNo
 from benchmarks.law_test import STRUCTURAL, SV_FACTOR, TRAITS, Trait, commit, drawn, own_factors, pieces
 from benchmarks.prior_regions import SEED
@@ -58,19 +58,15 @@ def layout_of(records: dict[str, np.ndarray]) -> Layout:
 
 
 def effects_of(products: Products, laws: Sequence[Law], seed: int, pool: ThreadPoolExecutor) -> np.ndarray:
-    """Draws of all effects per code, [draws, records], ``OF_A_LAW`` - 1 under each of the ``laws``, from one chain. A yes/no trait's likelihood is written about the effects' means in the rounds
-    before the first draw."""
-    effect, explained, early, square, found = np.zeros(len(products.gram)), np.zeros(len(products.stretches)), np.zeros(len(products.gram)), 0.0, []
+    """Draws of all effects per code, [draws, records], ``OF_A_LAW`` - 1 under each of the ``laws``, from one chain."""
+    (effect, explained), found = products.start(), []
     prior = cache(products.priors(laws[0]))
     for turn in range(-SETTLED, OF_A_LAW * len(laws)):
-        if turn == 0:
-            products, effect = products.about(products.per_code(early / SETTLED), effect, square / SETTLED)
         if turn >= 0 and turn % OF_A_LAW == 0:
             prior = cache(products.priors(laws[turn // OF_A_LAW]))
-        early += swept(products, prior, effect, explained, 0, SWEEPS, seed + 1000 * (turn + SETTLED), pool)[1]
-        square += products.apart(effect, explained).sum() if turn < 0 else 0.0
+        products.swept(prior, effect, explained, 0, SWEEPS, seed + 1000 * (turn + SETTLED), pool)
         if turn >= 0 and turn % OF_A_LAW:
-            found.append(products.per_code(effect).astype(np.float32))
+            found.append(effect.astype(np.float32))
     return np.stack(found)
 
 
@@ -150,8 +146,7 @@ def main() -> None:
     layout = replace(layout, parts=layout.parts.multiply(diagonal > 0.0).tocsr())
     print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     given.out.parent.mkdir(parents=True, exist_ok=True)
-    # A joint chain of a yes/no trait reads the genotypes on its way, which takes threads that no chain has.
-    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool, ThreadPoolExecutor(4) as reading, given.out.open("w", newline="", encoding="utf-8") as file:
+    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool, given.out.open("w", newline="", encoding="utf-8") as file:
         writer = csv.writer(file, delimiter="\t", lineterminator="\n")
         writer.writerow(COLUMNS)
 
@@ -174,7 +169,8 @@ def main() -> None:
             genetic = effects[acting] @ (codes[acting].astype(np.float32) / CODES_PER_ALLELE)
             if not np.allclose(genetic - genetic.mean(), held["traits"][f"genetic_{name}"], atol=1e-4 * genetic.std()):
                 raise ValueError(f"{name}: these aren't the effects that made it")
-            products = Products.of(gram, held["scores"][name], trait.variance * people, people, 1) if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, pool)
+            products = Products.of(gram, held["scores"][name], trait.variance * people, people, 1) if trait.cases is None else YesNo.read(given.cohort, trait, gram)
+            alone = replace(products, chains=1) if isinstance(products, YesNo) else products
             # An effect is counted in standard deviations of what the covariates leave of the trait, a disease's in those of the liability.
             size = 1.0 / np.sqrt(trait.variance) if trait.cases is None else 1.0 / trait.slope
             own = size if trait.cases is None else 1.0
@@ -194,7 +190,7 @@ def main() -> None:
                 """The rows of ``effects`` [draws, records], those of a chain under each list of laws where they aren't given; as many of the draws belong to every law. ``numbers``: all draws of the laws' own."""
                 began = time.perf_counter()
                 if effects is None:
-                    effects = np.concatenate([effects_of(products, laws, 7_000_000 * copy, pool) for copy, laws in enumerate(chains, 1)])
+                    effects = np.concatenate([effects_of(alone, laws, 7_000_000 * copy, pool) for copy, laws in enumerate(chains, 1)])
                 sampled = time.perf_counter()
                 found = found_in(effects, np.random.default_rng(0).exponential(size=(len(gram), len(effects))), people, size)
                 expectations = [expected(law, structural) for laws in chains for law in laws]
@@ -218,9 +214,9 @@ def main() -> None:
                 chosen = learned["draws"][np.linspace(0, len(learned["draws"]) - 1, 2 * given.laws).astype(int)]
                 write(start, rounds, share, learned["seconds"], [[each(numbers, columns, base) for numbers in chosen[copy::2]] for copy in range(2)], numbers=learned["draws"])
             if given.joint is not None:
-                (rounds, count), its = given.joint, products if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, reading)
-                for way, before in (("joint", None), ("joint, limited", joint_law.limited(its, columns, base))):
-                    began, found = time.perf_counter(), joint_law.joint(its, columns, base, rounds, count, pool, before=before)
+                rounds, count = given.joint
+                for way, before in (("joint", None), ("joint, limited", joint_law.limited(alone, columns, base))):
+                    began, found = time.perf_counter(), joint_law.joint(alone, columns, base, rounds, count, pool, before=before)
                     # One start's chains, then the other's.
                     states, numbers = (values.reshape(count, -1, values.shape[1])[np.argsort(np.arange(count) % 2, kind="stable")] for values in (found["states"], found["draws"]))
                     some = numbers[:, np.linspace(0, numbers.shape[1] - 1, joint_law.STATES).astype(int)]

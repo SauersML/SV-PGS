@@ -4,7 +4,7 @@
 
 ``learn_law`` finds one law, and takes how far others are allowed from a quadratic of the log evidence. In a small study that is no quadratic: more variance than the data have is soon ruled out, and less
 of it hardly ever. Here nothing is taken from it. The law and its prior are ``sv_pgs.effect_law``'s, the draws of the effects ``learn_law.sampled``'s, and the target is the exact posterior of both
-together but for the noise, which is what the effects leave of the trait.
+together but for a measured trait's noise, which is what the effects leave of it.
 
 A round draws all effects a few times with the law held, and then the law with the effects held:
 
@@ -34,7 +34,7 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import t as student
 
-from benchmarks.averages.learn_law import Products, columns_of, each, spread_of, swept
+from benchmarks.averages.learn_law import Products, columns_of, each, spread_of
 from benchmarks.averages.same_people import noiseless
 from benchmarks.judge import score_beyond
 from benchmarks.law_test import Trait, commit
@@ -239,15 +239,12 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     update = Update(name, products.level(), columns.shape[1], len(products.stretches), 1, seed, acting)
     varies = np.flatnonzero(np.diag(products.gram) > 0.0)
     law = LawChain(update.numbers if one is None else one, Prior(update.centre) if before is None else before, np.ascontiguousarray(columns[varies]), np.ascontiguousarray(base[varies]), np.random.default_rng(seed))
-    effect, explained, borders, burn = np.zeros(count), np.zeros(len(products.stretches)), [rows[0] for rows in products.stretches], rounds // 3
-    total, early, squares, draws, matters, states = np.zeros(count), np.zeros(count), [], [], np.zeros(columns.shape[1]), []
+    (effect, explained), borders, burn = products.start(), [rows[0] for rows in products.stretches], rounds // 3
+    total, draws, matters, states = np.zeros(count), [], np.zeros(columns.shape[1]), []
     chosen = set(np.linspace(rounds - 1, burn, STATES).astype(int).tolist())
     for turn in range(rounds):
-        if turn in (burn // 5, burn) and not measured:
-            products, effect = products.about(early / max(len(squares), 1), effect, float(np.mean(squares or [0.0])))
-            early, squares = np.zeros(count), []
         try:
-            _slopes, means = swept(products, products.priors(each(law.numbers, columns, base)), effect, explained, 0, SWEEPS, seed + 1000 * turn, Alone())
+            _slopes, means = products.swept(products.priors(each(law.numbers, columns, base)), effect, explained, 0, SWEEPS, seed + 1000 * turn, Alone())
         except ValueError as error:
             raise ValueError(f"round {turn} from {name}, under the law {np.round(law.numbers, 2).tolist()}, the largest effect {np.abs(effect).max():.3g}: {error}") from error
         if measured:
@@ -262,14 +259,11 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
                 law.look(square)
             law.move(square)
         if turn in chosen:
-            states.append(products.per_code(effect).astype(np.float32))
+            states.append(effect.astype(np.float32))
         if turn >= burn:
-            total += products.per_code(means)
+            total += means
             draws.append(law.numbers.copy())
             matters += law.width > 0
-        else:
-            early += products.per_code(means)
-            squares.append(products.apart(effect, explained).sum())
     kept = rounds - burn
     return {"mean": total / kept, "states": np.array(states), "draws": np.array(draws), "matters": matters / kept, "taken": law.taken / max(law.tried, 1), "noise": products.noise(explained)}
 
@@ -317,12 +311,11 @@ def main() -> None:
     gram = np.load(given.cohort / "gram.npy")
     design, columns, base = columns_of(records, spread_of(gram, int(training.sum())), int(training.sum()))
     held = np.take(np.load(given.cohort / "codes.npy", mmap_mode="r"), np.flatnonzero(~training), axis=1).astype(np.float32)
-    # A yes/no chain reads the genotypes on its way, which takes threads that no chain has.
-    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool, ThreadPoolExecutor(4) as reading:
+    with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
         for name in given.traits:
             began, trait = time.perf_counter(), Trait(given.cohort, name)
             people = int(trait.training.sum())
-            products = Products.of(gram, scores[name], trait.variance * people, people, 1) if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, reading)
+            products = Products.of(gram, scores[name], trait.variance * people, people, 1) if trait.cases is None else YesNo.read(given.cohort, trait, gram, chains=1)
             before = limited(products, columns, base, given.acting) if given.limit else None
             found = joint(products, columns, base, given.rounds, given.chains, pool, given.acting, before=before, one=np.load(given.one / f"{name}.few.npz")["numbers"] if given.one else None)
             each_one = np.stack([score_beyond(trait.covariates, one) for one in found["means"].astype(np.float32) @ held])
