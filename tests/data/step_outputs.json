@@ -312,7 +312,7 @@
 "store/variants/chr22/tr_locus": ["054597f13694"],
 "store/variants/chr22/value_origin": ["592491f6f038"],
 "store/variants/chr22/variant_class": ["0d286caa9204"]}},
-"versions": {"cohort": 2, "direct_sv": 5, "effects": 6, "export": 2, "fit": 150, "measurement": 3, "phenotypes of diseases": 3, "phenotypes of traits": 7, "report": 5, "samples": 2, "score": 2, "store": 3, "store of called_genotypes": 1, "store of truth_calls": 2}},
+"versions": {"cohort": 2, "direct_sv": 5, "effects": 6, "export": 2, "fit": 151, "measurement": 3, "phenotypes of diseases": 3, "phenotypes of traits": 7, "report": 5, "samples": 2, "score": 2, "store": 3, "store of called_genotypes": 1, "store of truth_calls": 2}},
 "units": {"held": {"stage0 of a binary trait": {"statistics.npz:active_rows": ["b6827087a5f5"],
 "statistics.npz:block_boundaries": ["13987e1595ae"],
 "statistics.npz:chromosome_starts": ["f01ce563ccf2"],

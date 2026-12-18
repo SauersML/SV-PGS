@@ -367,11 +367,14 @@ def _doubts(model: FittedModel, failed: dict[str, str], unmeasured: Mapping[str,
     lines = [f"{trait}: NO FIT, so it has no scores: {reason}" for trait, reason in failed.items()]
     lines += [f"{trait}: its accuracy isn't measured, because the first model has no fit for it: {reason}" for trait, reason in (unmeasured or {}).items()]
     accuracy = "The accuracy above is the first model's and need not hold for this one" if first else "Go by the accuracy in people who weren't in the fit"
-    for trait, kind, settled in zip(model.model_names, model.trait_types, model.converged):
+    for index, (trait, kind, settled) in enumerate(zip(model.model_names, model.trait_types, model.converged)):
         if trait in failed:
             continue
         if not settled:
-            lines.append(f"{trait}: the fit did not settle (its {LOG} says what was left). {accuracy}; what the score's range and the types of variants say is less sure.")
+            left = f"its {LOG} says what was left"
+            if kind != TraitType.BINARY and np.isfinite(change := float(model.certificate["law_change"][index])):
+                left = f"over its last passes through the genome the score still changed, by about {change:.2g} of r2"
+            lines.append(f"{trait}: the fit did not settle: {left}. {accuracy}; what the score's range and the types of variants say is less sure.")
         if kind == TraitType.BINARY:
             lines.append(f"{trait}: the range from score_low to score_high is usually too narrow for a yes/no trait.")
     return [*lines, ""] if lines else []

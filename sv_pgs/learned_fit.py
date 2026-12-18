@@ -64,8 +64,10 @@ def _saved(law: LawColumns, learned: law_learning.Learned) -> SavedLaw:
     for start, own in zip(law_learning.STARTS, learned.laws, strict=True):
         log(f"the effects' law from the start {start}: {', '.join(f'{name} {number:.3g}' for name, number in zip(TRAIT, own['numbers']))}; "
             f"columns that matter: {', '.join(f'{name} ({chance:.0%})' for name, chance in zip(law.names, own['matters']) if chance > 0.5) or 'none'}")
-    log(f"the effects' law {'has settled' if learned.verdict.settled else 'has not settled: ' + '; '.join(learned.verdict.reasons)}; from the first to the second half of its reads a start lost "
-        f"{learned.verdict.moved:.2g} of r2 at most, and in the last quarter of the rounds a number went {learned.verdict.drift:.2g} standard errors")
+    told = learned.verdict
+    log(f"the effects' law {'has settled' if told.settled else 'has not settled: ' + '; '.join(told.reasons)}; from the first to the second half of the counted reads the score changed by {told.change:.2g} "
+        f"of r2 ({told.change_error:.1g} either way; correlation {told.alike:.3f}) and that of one start by {told.moved:.2g} at most; the starts are {told.apart:.2g} of r2 apart, a law lies {told.away:.2g} "
+        f"steps from its last round at most, and in the last quarter of the rounds a number went {told.drift:.2g} standard errors")
     return SavedLaw(
         starts=np.array(law_learning.STARTS), columns=np.array(law.names), means=law.means, spreads=law.spreads, level=np.array([law.level]),
         numbers=np.stack([own["numbers"] for own in learned.laws]), matters=np.stack([own["matters"] for own in learned.laws]), factors=np.stack([factors(own).T for own in learned.laws]),

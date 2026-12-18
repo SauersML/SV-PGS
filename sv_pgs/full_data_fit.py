@@ -193,6 +193,9 @@ class FitCertificate:
     law_apart_error: F64Array
     law_evidence: F64Array
     law_chance: F64Array
+    law_change: F64Array
+    law_change_error: F64Array
+    law_alike: F64Array
     law_drift: F64Array
 
     @classmethod
@@ -212,7 +215,10 @@ class FitCertificate:
         )
 
 
-LAW_TERMS = {"law_apart": "apart", "law_apart_error": "error", "law_evidence": "evidence", "law_chance": "chance", "law_drift": "drift"}
+LAW_TERMS = {
+    "law_apart": "apart", "law_apart_error": "error", "law_evidence": "evidence", "law_chance": "chance", "law_change": "change", "law_change_error": "change_error", "law_alike": "alike",
+    "law_drift": "drift",
+}
 """The certificate's terms of a learned law, and which numbers of its ``Verdict`` they are."""
 
 
