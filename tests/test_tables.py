@@ -8,7 +8,7 @@ import pytest
 
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.results import accuracy
-from sv_pgs.tables import People, read_table
+from sv_pgs.tables import People, Reading, read_table
 
 STORE = ["007", "p2", "p3", "p4", "p5"]
 
@@ -26,7 +26,7 @@ def test_people_are_found_by_their_ids_as_they_are_written(tmp_path: Path) -> No
     assert kind == TraitType.QUANTITATIVE
 
 
-@pytest.mark.parametrize("separator", ["\t", ",", " "])
+@pytest.mark.parametrize("separator", ["\t", ";", ",", " "])
 def test_columns_may_be_apart_by_tabs_commas_or_spaces(tmp_path: Path, separator: str) -> None:
     (tmp_path / "table").write_text(f"id{separator}x\na{separator}1\nb{separator}NA\n")
     assert read_table(tmp_path / "table") == {"id": ["a", "b"], "x": ["1", ""]}
@@ -49,10 +49,38 @@ def test_a_measured_minus_nine_is_a_value(tmp_path: Path) -> None:
 
 def test_groups_become_columns_that_new_people_get_too(tmp_path: Path) -> None:
     people = _people(tmp_path, "id\tcentre\tage\n007\tnorth\t40\np2\tsouth\t50\np3\tnorth\t60\np4\teast\t\np5\t\t70\n")
-    names, values = people.covariates(["centre", "age"])
+    names, values, groups = people.covariates(["centre", "age"])
     assert names == ["centre=south", "centre=east", "age"]
     np.testing.assert_array_equal(values, [[0, 0, 40], [1, 0, 50], [0, 0, 60], [0, 1, np.nan], [np.nan, np.nan, 70]])
-    np.testing.assert_array_equal(people.as_fitted(names), values)
+    np.testing.assert_array_equal(people.as_fitted(names, groups), values)
+    Reading(groups, frozenset({"ill"})).write(tmp_path / "columns.tsv", {"height": TraitType.QUANTITATIVE, "ill": TraitType.BINARY, "tall": TraitType.BINARY}, ["centre", "age"])
+    assert Reading.read(tmp_path / "columns.tsv") == Reading({"centre": ["north", "south", "east"]}, frozenset({"ill"}))
+
+
+@pytest.mark.parametrize("written, said", [
+    ("male female male", "the covariate sex is 'male' for 2 people, and the fit knows only M, F"),
+    ("m f NA", "is 'm' for 1 people"),
+    ("1 2 1", "is '1' for 2 people"),
+    ("M F X", "is 'X' for 1 people"),
+])
+def test_a_group_that_the_fit_does_not_know_is_refused(tmp_path: Path, written: str, said: str) -> None:
+    """It would count as the group that the others are compared with."""
+    people = _people(tmp_path, "id\tsex\n" + "".join(f"{name}\t{value}\n" for name, value in zip(STORE, written.split())))
+    with pytest.raises(InputError, match=said):
+        people.as_fitted(["sex=F"], {"sex": ["M", "F"]})
+
+
+@pytest.mark.parametrize("written, one_is_no, values", [
+    ("1 1 NA", True, [0, 0, np.nan]), ("1 1 NA", False, [1, 1, np.nan]), ("2 2 NA", True, [1, 1, np.nan]), ("2 1 NA", False, [1, 0, np.nan]), ("yes no NA", True, [1, 0, np.nan]),
+    ("0 1 NA", True, None), ("0 1 2", False, None), ("3 1 0", False, None), ("tall 1 0", False, None),
+])
+def test_a_yes_no_trait_of_new_people_means_what_it_meant_in_the_fit(tmp_path: Path, written: str, one_is_no: bool, values: list[float] | None) -> None:
+    people = _people(tmp_path, "id\till\n" + "".join(f"{name}\t{value}\n" for name, value in zip(STORE, written.split())))
+    if values is None:
+        with pytest.raises(InputError, match="ill has"):
+            people.trait_as_fitted("ill", TraitType.BINARY, one_is_no)
+    else:
+        np.testing.assert_array_equal(people.trait_as_fitted("ill", TraitType.BINARY, one_is_no), values)
 
 
 def test_the_same_people_are_held_out_in_every_run_and_families_stay_together(tmp_path: Path) -> None:
@@ -76,6 +104,8 @@ def test_the_same_people_are_held_out_in_every_run_and_families_stay_together(tm
     ("id\tx\np2\t-9\np3\t-9\np4\t3.5\n", lambda people: people.trait("x"), "is -9 for 2 people"),
     ("id\tx\np2\t1\np3\t2\np4\t-9\n", lambda people: people.trait("x"), "is -9 for 1 people"),
     ("id\tx\np2\t40\np3\t-9\n", lambda people: people.covariates(["x"]), "is -9 for 1 people"),
+    ("id\tx\np2\t0\np3\t1\np4\t2\n", lambda people: people.trait("x"), "write NA instead of 0"),
+    ("id\tx\np2\t40\np3\tinf\n", lambda people: people.covariates(["x"]), "is infinite for 1 people"),
     ("id\tx\np2\t40\np3\t?\n", lambda people: people.covariates(["x"]), "has numbers, such as 40, and texts, such as '?'"),
     ("id\tx\np2\ta\np3\tb\np4\tc\n", lambda people: people.covariates(["x"]), "most people have a text that nobody else has"),
     ("id\tx\np2\t1\n", lambda people: people.held_out("half"), "'half' is neither"),

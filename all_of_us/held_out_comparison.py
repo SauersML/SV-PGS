@@ -212,6 +212,14 @@ def summand(partial_r2: Measured, cases: float | None) -> Measured:
     return weighted_sum((replace(partial_r2, estimate=partial_r2.estimate - excess),), (liability_scale(cases),))
 
 
+def correlation_of(square: Measured) -> Measured:
+    """The correlation, with its sign, whose square is ``square``, also a scaled one or one less its excess (``summand``): what a family adds to the
+    square's error is 2 r times what it adds to the root's. NaN for a score that varies in nobody."""
+    ((weight, root),) = square.squares
+    size = float(root @ root)
+    return Measured(float(square.shares @ root) / (2.0 * weight * size) if size > 0.0 else math.nan, square.families, root)
+
+
 def residualized(values: NDArray, covariates: NDArray) -> NDArray:
     """``values`` less their least-squares projection on ``covariates``."""
     return values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]

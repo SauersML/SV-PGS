@@ -12,9 +12,9 @@ from sv_pgs.artifact import load_model, save_model
 from sv_pgs.config import InputError
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_files import SITES_FILE
-from sv_pgs.results import ACCURACY, FIRST_MODEL, MODEL, PEOPLE, SUMMARY, score_people
+from sv_pgs.results import ACCURACY, COLUMNS, FIRST_MODEL, MODEL, PEOPLE, SUMMARY, score_people
 from sv_pgs.share import carriers_of, share_model
-from sv_pgs.tables import read_table
+from sv_pgs.tables import Reading, read_table
 from tests.budgets import cpu_budget
 from tests.test_other_records import PEOPLE as COUNT
 from tests.test_other_records import Record, _fitted
@@ -40,6 +40,7 @@ def _result(tmp_path: Path) -> tuple[list[Record], Path, Path, Path]:
     save_model(result / FIRST_MODEL, model)
     shutil.copyfile(store / SITES_FILE, result / SITES_FILE)
     (result / SUMMARY).write_text("finished\n")
+    Reading({}, frozenset()).write(result / COLUMNS, dict(zip(model.model_names, model.trait_types)), model.covariate_names)
     rng, traits = np.random.default_rng(7), "\t".join(model.model_names)
     used = ["training" if person < TRAINED else "held out first" for person in range(COUNT)]
     (result / PEOPLE).write_text(f"id\t{traits}\n" + "".join(f"P{person}\t{role}\t{role}\n" for person, role in enumerate(used)))
@@ -76,7 +77,7 @@ def test_the_version_to_give_away_scores_by_what_enough_people_carry(tmp_path: P
     assert all(counted[[record[2] for record in records].index(name)] >= carriers for name in names)
     assert not (tmp_path / "shared" / PEOPLE).exists()
 
-    # The same people from the same store: the sum over what is kept, in a wider range, and nobody is said to have trained it.
+    # The same people from the same store: the sum over what is kept, in a wider range, and who trained it isn't told.
     for name in ("shared", "result"):
         score_people(tmp_path / name, store, table, tmp_path / f"{name}.tsv", cpu_budget())
     ours, full = ({key: values[:COUNT] for key, values in read_table(tmp_path / f"{name}.tsv").items()} for name in ("shared", "result"))  # the first trait's
@@ -85,7 +86,7 @@ def test_the_version_to_give_away_scores_by_what_enough_people_carry(tmp_path: P
     standard = (codes[scoring.store_rows] - scoring.signed_means[:, None]) / scoring.signed_scales[:, None]
     np.testing.assert_allclose([float(value) for value in ours["score"]], np.where(kept, scoring.coefficients, 0.0) @ standard, rtol=1e-4, atol=1e-4)
     wide, narrow = (np.array(of["score_high"], dtype=float) - np.array(of["score_low"], dtype=float) for of in (ours, full))
-    assert wide.mean() > narrow.mean() and set(ours["used_as"]) == {"new"} and set(full["used_as"]) == {"training"}
+    assert wide.mean() > narrow.mean() and set(ours["used_as"]) == {"not told"} and set(full["used_as"]) == {"training"}
 
 
 def test_what_rests_on_few_people_is_left_out_or_refused(tmp_path: Path) -> None:

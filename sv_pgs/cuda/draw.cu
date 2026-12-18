@@ -2,8 +2,8 @@
 // visits.py on a card.
 //
 // A column is a chain of the trait that ``owner`` names. ``draw`` walks through a piece's records in order, one at a time: the products x'r are exact when it
-// begins, and each step is passed on to the later records by the records' correlation without what the covariates explain, times the trait's exact x'Wx. A measured trait
-// has the correlations among its own people (tables.cu). A yes/no one goes by everybody's: what its weights change in them is made good by the next read only. Records
+// begins, and each step is passed on to the later records by the records' correlation without what the covariates explain, times the trait's exact x'Wx. The
+// correlations are those among the trait's own people at their weights (tables.cu): everybody's where all count alike, and a table of its own for any other trait, a yes/no one among them. Records
 // that are linked must never step together, or the draws are no longer the posterior's. So only what isn't linked goes side by side: columns, and pieces from far
 // apart in the genome, which have in common what unrelated records have by chance. ``take`` then rounds the steps to what r can move by, and the caller moves r
 // by the true genotypes.

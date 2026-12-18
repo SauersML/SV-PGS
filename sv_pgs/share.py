@@ -24,8 +24,8 @@ from sv_pgs.finished import remove_tree
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.other_records import Found, moved
 from sv_pgs.progress import tell
-from sv_pgs.results import ACCURACY, ACCURACY_COLUMNS, FIRST_MODEL, HELD_OUT, HELD_OUT_FIRST, MODEL, PEOPLE, SUMMARY, TRAINING, people_of, scored, used_by
-from sv_pgs.tables import People, write_packed, write_table
+from sv_pgs.results import ACCURACY, ACCURACY_COLUMNS, COLUMNS, FIRST_MODEL, HELD_OUT, HELD_OUT_FIRST, MODEL, PEOPLE, SUMMARY, TRAINING, people_of, scored, used_by
+from sv_pgs.tables import People, Reading, read_table, write_packed, write_table
 
 
 def carriers_of(store: DosageStore, columns: I64Array, training: BoolArray, rows: I64Array) -> I64Array:
@@ -118,7 +118,7 @@ def share_model(result: Path, store_path: Path, table: Path, output: Path, carri
         raise FileExistsError(f"{output} exists already. Choose another name, or delete it")
     if carriers < 1:
         raise InputError("--carriers is a number of people, at least 1")
-    if not all((result / name).exists() for name in (SUMMARY, PEOPLE, SITES_FILE)):
+    if not all((result / name).exists() for name in (SUMMARY, PEOPLE, COLUMNS, SITES_FILE)):
         raise InputError(f"{result} is not a finished result of `sv-pgs fit`")
     (model,), left_out = with_fit([load_model(result / MODEL)])
     with DosageStore.open(store_path) as store:
@@ -128,7 +128,9 @@ def share_model(result: Path, store_path: Path, table: Path, output: Path, carri
         used_as, missing, _learned_from = used_by(result, people, model.model_names)
         if missing:
             raise InputError(f"{table} lacks {len(missing):,} people of the fit, such as {missing[0]}. Give the table that the fit was given")
-        covariates, observed = people.as_fitted(model.covariate_names), {trait: people.trait(trait)[0] for trait in model.model_names}
+        reading = Reading.read(result / COLUMNS)
+        covariates = people.as_fitted(model.covariate_names, reading.groups)
+        observed = {trait: people.trait_as_fitted(trait, kind, trait in reading.one_is_no) for trait, kind in zip(model.model_names, model.trait_types)}
         training = np.column_stack([np.isin(used_as[trait], (TRAINING, HELD_OUT_FIRST)) for trait in model.model_names])
         rows = np.unique(np.concatenate([scoring.store_rows for scoring in model.scoring]))
         tell(f"counting who carries each of {rows.size:,} variants")
@@ -158,6 +160,8 @@ def share_model(result: Path, store_path: Path, table: Path, output: Path, carri
         replace(scoring, store_rows=number[scoring.store_rows], posterior_draws=replace(scoring.posterior_draws, row_ids=None)) for scoring in shared.scoring
     )))
     _write_sites(result / SITES_FILE, work / SITES_FILE, kept)
+    columns = read_table(result / COLUMNS)
+    write_table(work / COLUMNS, list(columns), [[value or "NA" for value in line] for line in zip(*columns.values()) if line[1] != "trait" or line[0] in traits])
     if own_lines:
         write_table(work / ACCURACY, ACCURACY_COLUMNS, own_lines)
     of_score = [{line[0]: line for line in lines if line[4] == "score"} for lines in (own_lines, full_lines)]

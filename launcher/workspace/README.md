@@ -209,7 +209,7 @@ there. Two followers of one round never submit a job for the same failure.
     all-of-us main-number gs://<ops bucket>/svpgs/<run> gs://<ops bucket>/svpgs/<run> ... --out FOLDER
 
 It starts no fit and writes nothing to the bucket. The tables in `FOLDER` are the ones that a single run of all these traits would
-have (`across_traits.tsv`, `trait_covariance.tsv`, `heterogeneity.tsv`), and the first row's `relative_gain` is the main number. A trait
+have (`across_traits.tsv`, `trait_covariance.tsv`, `heterogeneity.tsv`). The first row's `relative_gain` is the main number, and its `own_gains` names the traits whose own gain is seen. A trait
 whose run isn't finished is named there and counted among those left out. Runs that don't belong together are refused with the
 reason. If the config's `left_out_people` is a path that this machine doesn't have, `--left-out-people` says where the list lies here.
 

@@ -143,7 +143,7 @@ def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
         tell(f"{args.store} has its annotations; {args.store / GENES_FILE} lists the genes that each record changes")
         return {}
     if args.command != "import" and not (args.store / "variants").is_dir():
-        raise InputError(f"{args.store} is not a store; `sv-pgs import FILE {args.store}` makes one from a VCF, BCF, PLINK or BGEN file")
+        raise InputError(f"{args.store} is not a store. `sv-pgs import FILE STORE` makes one from a VCF, BCF, PLINK or BGEN file")
     budget = detect_compute_budget(command)
     if args.command == "import":
         import_genotypes(args.files, args.store, args.svs, budget.cpu_threads, budget.host_bytes, args.build)
