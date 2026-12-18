@@ -5,14 +5,21 @@ Every genotype source types its records here, so that the same event has the sam
 
 from __future__ import annotations
 
+from collections.abc import Iterable
 from typing import Any
 
+import numpy as np
+
+from sv_pgs._typing import U8Array
 from sv_pgs.config import VariantClass
 
 COMMUNITY_SV_MINIMUM_LENGTH = 50
 """The community's definition of a structural variant. It labels results and matches records of other SV call sets. In the
 prior it only says which records share the structural variants' one number; length itself is a continuous smooth from 1 bp up."""
 _SEQUENCE_BASES = frozenset("ACGTNacgtn")
+BASES = "ACGT"
+REPLACED_BASE = "replaced_base"
+"""The column of a store that says which base an SNV puts in place of which (``replaced_bases``). It is a name, and no fit learns from it."""
 
 
 def alt_is_symbolic_or_breakend(alt: str) -> bool:
@@ -142,3 +149,9 @@ def variant_class_and_length(
     if variant_token is None:
         return VariantClass.OTHER_COMPLEX_SV, length
     return structural_variant_class_from_token(variant_token), length
+
+
+def replaced_bases(refs: Iterable[str], alts: Iterable[str]) -> U8Array:
+    """Of each record 1 + 4 x REF + ALT, by their places in ``BASES``, and 0 of one that isn't a single base in place of another."""
+    pairs = {(ref, alt): 1 + len(BASES) * BASES.index(ref) + BASES.index(alt) for ref in BASES for alt in BASES if ref != alt}
+    return np.array([pairs.get((ref.upper(), alt.upper()), 0) for ref, alt in zip(refs, alts, strict=True)], dtype=np.uint8)
