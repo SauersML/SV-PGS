@@ -114,16 +114,16 @@ class Trait:
     def explained(self, effects: F64Array) -> F64Array:
         """What the ``effects`` in each column [records, columns] explain of the ``target`` [columns, people]: one read of the genotypes."""
         xp = self.gaussian.array_module
-        return _beyond(self.projector, xp.asarray(self._scores(effects)) * xp.asarray(self.root[:, None]))
+        return _beyond(self.projector, xp.asarray(self.scores(effects)) * xp.asarray(self.root[:, None]))
 
     def covariate_coefficients(self, effects: F64Array) -> F64Array:
         """The covariates' own beside these ``effects`` [records]: one read of the genotypes."""
         xp, values = self.gaussian.array_module, np.asarray(to_host(self.gaussian.targets), dtype=np.float64)[:, 0]
         covariates = self.weights[:, None] * np.asarray(to_host(self.gaussian.covariates), dtype=np.float64)
-        right = covariates.T @ values - covariates.T @ np.asarray(to_host(self._scores(effects[:, None])), dtype=np.float64)[:, 0]
+        right = covariates.T @ values - covariates.T @ np.asarray(to_host(self.scores(effects[:, None])), dtype=np.float64)[:, 0]
         return np.asarray(to_host(self.projector.covariate_solve(xp.asarray(right[:, None]), xp.asarray([0]))), dtype=np.float64)[:, 0]
 
-    def _scores(self, effects: F64Array) -> Any:
+    def scores(self, effects: F64Array) -> Any:
         """Everybody's [people, columns], where the genotypes are."""
         return genotypes_times(self.gaussian.source, self.ties.sums(self.ties.sign, np.asarray(effects, dtype=np.float64)))
 

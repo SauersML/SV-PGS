@@ -6,7 +6,8 @@ from dataclasses import dataclass
 
 import numpy as np
 
-from sv_pgs._typing import F64Array, I64Array, NDArray
+from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
+from sv_pgs.binary_likelihood import BinaryComponent
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest
@@ -23,6 +24,13 @@ class FittedPeople:
     predictor: F64Array
     variance: F64Array
     weights: F64Array
+
+    @classmethod
+    def of(cls, fitted: BinaryComponent, counted: BoolArray) -> FittedPeople:
+        """Those of a ``fitted`` trait for which the ``counted`` among the group count."""
+        predictor, variance = np.zeros((2, counted.size))
+        predictor[counted], variance[counted] = fitted.predictor_mean, fitted.predictor_variance
+        return cls(fitted.genetic, predictor, variance, fitted.weights)
 
 
 @dataclass(frozen=True)

@@ -38,7 +38,7 @@ def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, tra
     fits, seats, least = [], [], 1 << 31
     for megabytes in amounts:
         fits.append(_fit(store, covariate, targets, training, tmp_path / f"{megabytes}", 3, trait_types=(kind,) * traits, budget=cpu_budget(least + (megabytes << 20))))
-        learning = stage2_wiring._learning(store) if kind == TraitType.QUANTITATIVE else None
+        learning = stage2_wiring._learning(store, kind)
         least = stage2_wiring.least_bytes(sizes[0], stage2_wiring.kept_orders(MODE_ORDERS), cpu_budget(), learning)
         said = "".join(capfd.readouterr()).splitlines()
         seats += [int(line.split(" models to fit, ")[1].split()[0]) for line in said if " models to fit, " in line]

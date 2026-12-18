@@ -204,11 +204,15 @@ class Starts:
         measured trait is the same about any."""
         began = time.perf_counter()
         if self.trait.labels is not None:
-            odds = self.explained()
-            reference = self._about(odds.mean(axis=0), float(odds[:, self._counted].var(axis=0, ddof=1).mean()))
-            for start in range(self.count):
-                self.moving.write_about(start, reference)
+            self.write_anew(self.moving)
         self.seconds += time.perf_counter() - began
+
+    def write_anew(self, moving: PieceChains) -> None:
+        """``turn`` for ``moving`` chains of a yes/no trait, these or their copies."""
+        odds = self._log_odds(moving)
+        reference = self._about(odds.mean(axis=0), float(odds[:, self._counted].var(axis=0, ddof=1).mean()))
+        for start in range(self.count):
+            moving.write_about(start, reference)
 
     @property
     def laws(self) -> list[effect_law.Nodes]:
@@ -252,7 +256,11 @@ class Starts:
         """What ``settled.Explained`` takes of the chains as they stand after a read [chains of all starts, people]: their residuals, or everybody's log odds for a yes/no trait."""
         if self.trait.labels is None:
             return self.moving.residuals()
-        return np.concatenate([self.moving.predictors(start) for start in range(self.count)])
+        return self._log_odds(self.moving)
+
+    def _log_odds(self, moving: PieceChains) -> np.ndarray:
+        """Everybody's of the ``moving`` chains of a yes/no trait, all starts' [chains, people]."""
+        return np.concatenate([moving.predictors(start) for start in range(self.count)])
 
     def _gather(self, slopes: bool, keep: bool, piece: int, rows: np.ndarray, sums: np.ndarray) -> None:
         """What the starts keep of a piece's ``sums`` over this read [sets, laws, records of the piece]."""
@@ -447,11 +455,14 @@ def _begun(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: 
 
 
 def under(trait: Trait, law: effect_law.Nodes, *, seed: int) -> Starts | CardStarts:
-    """The chains of a measured trait whose law is given: as many as learn one, after as many reads of all genotypes."""
+    """The chains of a trait whose law is given: as many as learn one, after as many reads of all genotypes. A yes/no trait's likelihood is written anew after the first read and at half of them."""
     nothing = effect_law.OwnColumns(np.zeros(law.acting.size), np.zeros((law.acting.size, 0)))  # no number of a law is asked for
     side = _begun(trait, nothing, law.log_scale, 1, len(STARTS) * CHAINS, PASSES, seed)
     side.hold([law])
-    for _read in range(ROUNDS // SHARE + 1):
+    reads = ROUNDS // SHARE + 1
+    for read in range(reads):
+        if read in (1, reads // 2):
+            side.turn()
         side.read()
     return side
 
