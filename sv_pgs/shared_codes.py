@@ -489,8 +489,8 @@ class Growing:
     """An array that grows at its end. Nobody is given a view of it meanwhile: one that somebody still holds, such as the frames of an exception that
     the compiler caught, would keep it from growing. Linux moves its pages without a second copy."""
 
-    def __init__(self, dtype: Any) -> None:
-        self.dtype, self._size = np.dtype(dtype), 0
+    def __init__(self, dtype: Any, pool: ThreadPoolExecutor) -> None:
+        self.dtype, self._size, self._pool = np.dtype(dtype), 0, pool
         self._memory: mmap.mmap | None = None
 
     @property
@@ -523,12 +523,16 @@ class Growing:
                 self._memory[:before] = held
         self._size += count
 
-    def has(self, entries: NDArray[Any]) -> None:
-        """It has ``entries`` too, at its end."""
-        before = self.nbytes
+    def has(self, entries: NDArray[Any]) -> list[Future[None]]:
+        """It has ``entries`` too, at its end, once these are done. One thread alone would wait for every new page of memory."""
+        before, step = self._size, _AT_ONCE // self.dtype.itemsize
         self.grow(entries.size)
-        if self._memory is not None:
-            self._memory[before:] = entries
+
+        def copied(start: int) -> None:
+            part = entries[start : start + step]
+            np.frombuffer(self._memory, self.dtype, part.size, (before + start) * self.dtype.itemsize)[:] = part
+
+        return [self._pool.submit(copied, start) for start in range(0, entries.size, step)]
 
 
 def _head(dtype: np.dtype[Any], size: int) -> bytes:
@@ -543,7 +547,7 @@ class Filed(Growing):
     that wrote them where the file is mapped would wait for a network disk at every page they come to."""
 
     def __init__(self, dtype: Any, disk: Disk, name: str) -> None:
-        super().__init__(dtype)
+        super().__init__(dtype, disk.pool)
         self._array = np.empty(0, self.dtype)
         # Neither emptied nor needed to be there; with the rights that any new file has.
         self._file = open(disk.folder / f"{name}.npy", "r+b", buffering=0, opener=lambda path, flags: os.open(path, flags | os.O_CREAT, 0o666))
@@ -560,9 +564,10 @@ class Filed(Growing):
     def takes(self, count: int) -> int:
         return super().takes(count) if self._disk.is_memory else 0
 
-    def has(self, entries: NDArray[Any]) -> None:
+    def has(self, entries: NDArray[Any]) -> list[Future[None]]:
         self._disk.write(self._file.fileno(), self._begin + self.nbytes, entries)
         self._size += entries.size
+        return []
 
     def read(self, start: int, count: int) -> None:
         """``count`` bytes from ``start`` on are in the system's memory afterwards, where ``array`` finds them."""
@@ -586,7 +591,7 @@ class Disk:
 
     def __init__(self, folder: Path, threads: int) -> None:
         self.folder, self.is_memory = folder, on_memory(folder)
-        self._pool, self._asked = ThreadPoolExecutor(threads, thread_name_prefix="reading-ahead"), deque[Future[None]]()
+        self.pool, self._asked = ThreadPoolExecutor(threads, thread_name_prefix="reading-ahead"), deque[Future[None]]()
         self._settling = deque[Future[None]]()
         self._one_at_a_time = threading.Lock()
 
@@ -603,7 +608,7 @@ class Disk:
                 at += os.pwrite(file, whole[at:stop], start + at)
 
         try:
-            for part in [self._pool.submit(written, at, stop) for at, stop in zip(cuts[:-1], cuts[1:])]:
+            for part in [self.pool.submit(written, at, stop) for at, stop in zip(cuts[:-1], cuts[1:])]:
                 part.result()
         except OSError as error:
             if error.errno not in (errno.ENOSPC, errno.EDQUOT):
@@ -614,7 +619,7 @@ class Disk:
         """``files`` are whole, and what was written to them goes to the disk now, beside whatever else runs. A disk that couldn't take it is an error at the next ``ahead``."""
         for file in files:
             file.end()
-            self._settling.append(self._pool.submit(file.settle))
+            self._settling.append(self.pool.submit(file.settle))
 
     def ahead(self, parts: Iterable[tuple[Filed, int, int]]) -> None:
         """Of each of ``parts`` the entries from the first number to the second come to memory now, beside whatever else runs. A disk that couldn't read what was asked for before is an error here."""
@@ -624,7 +629,7 @@ class Disk:
                     begun.popleft().result()
         for part, first, last in parts:
             start, stop = first * part.dtype.itemsize, last * part.dtype.itemsize
-            self._asked.extend(self._pool.submit(part.read, at, min(_AT_ONCE, stop - at)) for at in range(start, stop, _AT_ONCE))
+            self._asked.extend(self.pool.submit(part.read, at, min(_AT_ONCE, stop - at)) for at in range(start, stop, _AT_ONCE))
 
 
 class Held(NamedTuple):
@@ -646,17 +651,19 @@ class SharedCodes:
     def __init__(self, records: int, people: int, reserve: Callable[[int], None] = lambda _bytes: None, disk: Disk | None = None) -> None:
         self.records, self.people, self._reserve, self._filled, self._disk = int(records), int(people), reserve, 0, disk
 
+        pool = ThreadPoolExecutor(numba.get_num_threads(), thread_name_prefix="packing") if disk is None else disk.pool
+
         def codes(name: str, dtype: Any) -> Growing:
-            return Growing(dtype) if disk is None else Filed(dtype, disk, name)
+            return Growing(dtype, pool) if disk is None else Filed(dtype, disk, name)
 
         blocks, groups = -(-self.people // PEOPLE), -(-self.records // GROUP)
         self._near, self._split = codes("_near", np.uint8), codes("_split", np.uint16)
         self._rows, self._table = codes("_rows", np.uint16), codes("_table", np.int8)
         self._person, self._code, self._plain = codes("_person", np.uint16), codes("_code", np.int8), codes("_plain", np.int8)
-        self._first, self._few = Growing(np.int64), Growing(np.int64)
-        self._spot, self._edges, self._slot = Growing(np.int64), Growing(np.int64), Growing(np.int64)
-        self._first.has(np.zeros(1, np.int64))
-        self._few.has(np.zeros(1, np.int64))
+        self._first, self._few = Growing(np.int64, pool), Growing(np.int64, pool)
+        self._spot, self._edges, self._slot = Growing(np.int64, pool), Growing(np.int64, pool), Growing(np.int64, pool)
+        self._first.grow(1)
+        self._few.grow(1)
         self._runs, self._begin, self._counts = np.zeros(groups + 1, np.int64), np.empty((groups, blocks + 1), np.int64), np.zeros((groups, blocks, GROUP), np.uint16)
         self._in_run, self._seat, self._line = np.empty(self.records, np.bool_), np.full(self.records, -1), np.full(self.records, -1)
         self._base, self.fractions = np.empty(self.records, np.int64), np.empty(self.records, np.int64)
@@ -707,8 +714,7 @@ class SharedCodes:
         self._reserve(self._by_record + sum(part.takes(part.size) for part in self._growing) + sum(part.takes(int(count)) for part, count in wanted))
         ends = [np.empty(int(count), part.dtype) for part, count in wanted]
         yield ends
-        for (part, _count), end in zip(wanted, ends):
-            part.has(end)
+        finish([copied for (part, _count), end in zip(wanted, ends) for copied in part.has(end)])
 
     def put(self, start: int, tile: NDArray[np.uint8], columns: NDArray[np.int64]) -> None:
         """The records from ``start`` on, the next ones: the codes in ``tile``, a row each, of the people in its ascending ``columns``. The
