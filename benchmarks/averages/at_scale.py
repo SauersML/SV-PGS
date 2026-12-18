@@ -37,7 +37,8 @@ from sv_pgs.trait_data import moment_starts
 from sv_pgs.visits import SUMS
 
 LEARNED = "learned"
-_PARTS = ("products", "draws", "residuals")
+_PARTS = ("products", "draws")
+"""``products``: all of a piece's turn but its draws. The steps of one piece go into the residuals in the same pass over the people that brings the next one's products."""
 
 
 def peak() -> float:
@@ -47,16 +48,12 @@ def peak() -> float:
 class WatchedSet(_OneSet):
     """The package's set of the one fit whose chains move here."""
 
-    def _sweep_those(self, *arguments: Any) -> None:
+    def _sweep_those(self, *arguments: Any) -> np.ndarray | None:
         seconds = self._fits[0].seconds
-        began, others = time.perf_counter(), seconds["draws"] + seconds["residuals"]
-        super()._sweep_those(*arguments)
-        seconds["products"] += time.perf_counter() - began - (seconds["draws"] + seconds["residuals"] - others)
-
-    def _move_by(self, *arguments: Any) -> None:
-        began = time.perf_counter()
-        super()._move_by(*arguments)
-        self._fits[0].seconds["residuals"] += time.perf_counter() - began
+        began, drawing = time.perf_counter(), seconds["draws"]
+        products = super()._sweep_those(*arguments)
+        seconds["products"] += time.perf_counter() - began - (seconds["draws"] - drawing)
+        return products
 
 
 class Watched(PieceChains):
