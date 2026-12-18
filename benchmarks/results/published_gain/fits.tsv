@@ -1,0 +1,51 @@
+trait	method	r2	slope	r2_trait	r2_tenth	r2_in_study	covered	weight	error	settled	seconds
+0	own people alone	0.03015	0.74263	0.00603	0.00649	0.01154	0.868			True	332
+0	the score, without a fit	0.51979	0.50485	0.22674	0.24981	0.49458					229
+0	own people and the score	0.51974	1.0014	0.22392	0.24661	0.48754	0.7615	0.47931	0.03089	False	389
+0	the score, a tenth of the people in its study, without a fit	0.52004	0.50688	0.22649	0.24913	0.48948					216
+0	own people and the score, a tenth of the people in its study	0.51436	0.94711	0.2204	0.24237	0.47559	0.742	0.50602	0.03026	True	365
+1	own people alone	0.09286	0.69581	0.03413	0.03498	0.04311	0.882			True	369
+1	the score, without a fit	0.56422	0.57394	0.24392	0.27065	0.55626					262
+1	own people and the score	0.56465	0.90835	0.24415	0.27086	0.5562	0.39	0.60306	0.03002	True	376
+1	the score, a tenth of the people in its study, without a fit	0.56265	0.56853	0.23731	0.26384	0.54867					262
+1	own people and the score, a tenth of the people in its study	0.56297	0.88317	0.2375	0.26401	0.54862	0.3605	0.61965	0.02941	True	379
+2	own people alone	0.02702	0.99864	0.0164	0.01657	0.01807	0.8105			True	379
+2	the score, without a fit	0.5503	0.53662	0.2438	0.2729	0.58169					263
+2	own people and the score	0.55057	0.97739	0.24421	0.27331	0.58172	0.432	0.52466	0.0278	True	467
+2	the score, a tenth of the people in its study, without a fit	0.55196	0.53337	0.24652	0.27477	0.57239					267
+2	own people and the score, a tenth of the people in its study	0.55216	0.94109	0.24691	0.27515	0.57236	0.458	0.54015	0.02684	True	466
+3	own people alone	0.07744	2.24159	0.02841	0.0286	0.03032	0.8245			True	437
+3	the score, without a fit	0.51062	0.4858	0.20216	0.23226	0.55561					298
+3	own people and the score	0.51278	0.91429	0.2027	0.23273	0.55527	0.629	0.51703	0.02828	True	400
+3	the score, a tenth of the people in its study, without a fit	0.51179	0.48882	0.20259	0.23306	0.55957					320
+3	own people and the score, a tenth of the people in its study	0.51355	0.86724	0.20291	0.23331	0.55916	0.6295	0.55397	0.02785	True	338
+4	own people alone	0.07087	0.75461	0.03438	0.03267	0.0191	0.8855			True	342
+4	the score, without a fit	0.55232	0.52499	0.28246	0.30679	0.55401					4
+4	own people and the score	0.54299	0.95629	0.28133	0.30343	0.52709	0.8925	0.48689	0.02684	True	331
+4	the score, a tenth of the people in its study, without a fit	0.54927	0.52385	0.28406	0.30861	0.55816					4
+4	own people and the score, a tenth of the people in its study	0.54573	0.91707	0.28452	0.30736	0.53885	0.874	0.51362	0.02736	True	328
+5	own people alone	0.12651	1.11615	0.05923	0.05919	0.05883	0.8675			True	261
+5	the score, without a fit	0.59811	0.56318	0.31167	0.33387	0.5572					193
+5	own people and the score	0.59908	0.98071	0.31265	0.33469	0.55602	0.7815	0.56161	0.02734	True	267
+5	the score, a tenth of the people in its study, without a fit	0.60015	0.56318	0.31205	0.3343	0.55796					196
+5	own people and the score, a tenth of the people in its study	0.60078	0.95361	0.31255	0.33473	0.55742	0.6795	0.57973	0.02703	True	256
+6	own people alone	0.04561	1.92802	0.01842	0.01884	0.02281	0.802			True	265
+6	the score, without a fit	0.59469	0.58848	0.27395	0.30008	0.57689					170
+6	own people and the score	0.59185	1.03255	0.27275	0.29869	0.57364	0.918	0.54975	0.02874	True	277
+6	the score, a tenth of the people in its study, without a fit	0.58808	0.58273	0.27025	0.29655	0.57633					177
+6	own people and the score, a tenth of the people in its study	0.58909	1.0005	0.27027	0.29655	0.57612	0.5965	0.5691	0.0287	True	267
+7	own people alone	0.03644	0.85119	0.02157	0.02128	0.01869	0.909			True	279
+7	the score, without a fit	0.53256	0.54607	0.29729	0.32433	0.61104					180
+7	own people and the score	0.53441	0.98648	0.29951	0.32607	0.60655	0.8365	0.53203	0.02772	True	284
+7	the score, a tenth of the people in its study, without a fit	0.53324	0.55066	0.29647	0.32422	0.61821					181
+7	own people and the score, a tenth of the people in its study	0.53492	0.94751	0.29823	0.32575	0.61662	0.782	0.56088	0.02694	True	293
+8	own people alone	0.09133	0.92148	0.05534	0.05507	0.05273	0.913			True	267
+8	the score, without a fit	0.50364	0.54944	0.2564	0.28892	0.62926					184
+8	own people and the score	0.50409	0.94134	0.25657	0.28903	0.62872	0.7665	0.56078	0.02909	True	266
+8	the score, a tenth of the people in its study, without a fit	0.50119	0.54886	0.25637	0.28856	0.62489					175
+8	own people and the score, a tenth of the people in its study	0.5031	0.91117	0.25678	0.28889	0.62425	0.753	0.58452	0.02756	False	266
+9	own people alone	0.17182	1.09285	0.09636	0.09429	0.07694	0.8465			True	257
+9	the score, without a fit	0.60612	0.56411	0.31334	0.33488	0.5568					171
+9	own people and the score	0.60824	0.88236	0.31423	0.3357	0.55694	0.842	0.628	0.02535	True	260
+9	the score, a tenth of the people in its study, without a fit	0.60861	0.56508	0.31498	0.33646	0.5574					174
+9	own people and the score, a tenth of the people in its study	0.61006	0.86828	0.31639	0.33773	0.55709	0.6615	0.64471	0.02584	True	276
