@@ -117,6 +117,9 @@ files, which the forecast doesn't count and the system can take back. The foreca
   with 5.3 times the visits. Why wasn't measured. The measuring itself is part of these seconds: by the million's 8 it would be about 43 here.
 - **The sampling's loops took 763 seconds, and 497 to 531 were due.** Fewer threads were at work: 8.0 of 16 in the draws, where the million had 13 to 14. In all its threads waited 424 seconds for a processor, and 1 to 2 with the million. So the
   other programs on the machine have a share in it, which one fit can't measure.
+- **Several of these parts are different on main since,** and none of the changes has been timed with 5 million records yet. The slopes add up in a compiled loop (add7302b), and in a helper thread while the residuals move (49cc005a).
+  The law's step goes over all pieces at once (df61fd50). The covariates' directions are laid out once (0dc8d3d6). The steps of a piece and the products of the next are one pass over the people (6bfcb723). The draws read half of
+  the table (984b100c). The hashing reads several pieces of a file side by side (90c6ff35).
 - The limits count each visit and each table as for a million records. The genotypes take a sixth less memory per record here, so those of the products are a little too high.
 
 ## Eight traits together, 100,000 records
