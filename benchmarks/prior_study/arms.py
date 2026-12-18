@@ -68,6 +68,7 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.copy_number import allele_count_decode
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, VariantTable, write_dosage_store
 from sv_pgs.effect_law import TRAIT, Nodes
+from sv_pgs.example import made_up_alleles
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.learned_fit import GivenLaw
@@ -498,7 +499,7 @@ def write_store(root: Path, cohort: Cohort, classes: np.ndarray, annotations: di
         sum_code=sums[0], sum_code2=sums[1], annotations=annotations, annotation_legends={name: legend for name, legend in cohort.legends.items() if name in annotations},
         id_bytes=np.frombuffer(b"".join(names), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, names)]),
     )
-    write_dosage_store(root, cohort.training.size, table, (np.ascontiguousarray(np.asarray(cohort.codes[block])[:, cohort.training]) for block in blocks), codec="raw")
+    write_dosage_store(root, cohort.training.size, table, made_up_alleles(table), (np.ascontiguousarray(np.asarray(cohort.codes[block])[:, cohort.training]) for block in blocks), genome_build="made-up", codec="raw")
     return DosageStore.open(root)
 
 

@@ -45,7 +45,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.finished import layout_digest, named_digest, portable, tree_digest
+from sv_pgs.finished import layout_digest, named_digest, tree_digest
 from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
 from sv_pgs.scale_mixture import MixtureHyperparameters
 
@@ -520,22 +520,14 @@ def _checked_people(store: DosageStore, sample_indices: NDArray, covariates: NDA
 
 
 def _checked_store(models: Sequence[FittedModel], store: DosageStore) -> None:
-    """Refuse a store whose records are not the training store's: the same variants, alleles, order and dosage units
-    (``finished.layout_digest``). A store that does not record its alleles must be the training store itself."""
-    layout, whole = sites_digest(store.root), None
+    """Refuse a store whose records are not the training store's: the same variants, alleles, order and dosage units (``finished.layout_digest``)."""
+    layout = sites_digest(store.root)
     for model in models:
         if layout != model.provenance.sites_digest:
             raise InputError(
                 f"{store.root} has a different variant layout than the store the model was fitted on: a model scores only a store "
                 "with the same variants, alleles, order and dosage units."
             )
-        if not portable(store.root, read_manifest(store.root)):
-            whole = whole or store_digest(store.root)
-            if whole != model.provenance.store_digest:
-                raise InputError(
-                    f"{store.root} does not record its alleles and genome build, so only the store the model was fitted on can be "
-                    "scored, and this is another."
-                )
 
 
 def _scores(

@@ -122,7 +122,7 @@ def write_inputs(folder: Path, rows: list[tuple]) -> tuple[Path, Path]:
         group_first=np.arange(count), sum_code=sums[0], sum_code2=sums[1], annotations={"quality": np.ones(count)}, annotation_legends={},
         id_bytes=np.frombuffer(b"".join(ids), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, ids)]),
     )
-    write_dosage_store(folder / "store", 40, table, [codes], codec="zstd")
+    write_dosage_store(folder / "store", 40, table, [row[1:3] for row in rows], [codes], genome_build="GRCh38", codec="zstd")
     header = "##fileformat=VCFv4.2\n##contig=<ID=chr22>\n" + "".join(f'##INFO=<ID={name},Number=1,Type={kind},Description="">\n' for name, kind in (("SVTYPE", "String"), ("SVLEN", "Integer"), ("END", "Integer")))
     header += '##ALT=<ID=DEL,Description="">\n##ALT=<ID=DUP,Description="">\n##ALT=<ID=INV,Description="">\n##ALT=<ID=INS:ME:ALU,Description="">\n'
     lines = (f"chr22\t{position}\t.\t{ref}\t{alt}\t.\t.\t{info}\n" for position, ref, alt, info, *_ in rows)

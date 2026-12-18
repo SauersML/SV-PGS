@@ -4,7 +4,8 @@ import json
 import numpy as np
 import pytest
 
-from sv_pgs.artifact import predict
+from sv_pgs.artifact import predict, sites_digest
+from sv_pgs.config import InputError
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import IDENTITY_FILE, chromosome_identity
 from tests.budgets import cpu_budget
@@ -42,3 +43,10 @@ def test_portable_layout_accepts_new_people_but_refuses_wrong_equal_length_allel
     (second / IDENTITY_FILE).write_text(json.dumps({'chr22': chromosome_identity(**args)}))
     with DosageStore.open(second) as store, pytest.raises(ValueError, match='variant layout'):
         predict(model, store, np.arange(4), np.zeros((4, 2)), cpu_budget())
+
+
+def test_a_store_without_alleles_is_refused_with_what_to_do(tmp_path):
+    write_store(tmp_path / 'store', [{'chr22': np.full((3, 4), 1000)}])
+    (tmp_path / 'store' / IDENTITY_FILE).unlink()
+    with pytest.raises(InputError, match='Write the store again'):
+        sites_digest(tmp_path / 'store')

@@ -42,6 +42,7 @@ def store(cohort: Path, work: Path) -> None:
     from sv_pgs.config import VariantClass
     from sv_pgs.copy_number import allele_count_decode
     from sv_pgs.dosage_store import VARIANT_CLASSES, VariantTable, write_dosage_store
+    from sv_pgs.example import made_up_alleles
 
     codes, records = np.load(cohort / "codes.npy", mmap_mode="r"), dict(np.load(cohort / "records.npz"))
     count, people = codes.shape
@@ -69,7 +70,7 @@ def store(cohort: Path, work: Path) -> None:
                      **{str(name): records[str(name)] for name in records.get("annotation_names", ("log_tss_distance", "in_gene", "in_exon"))}},
         annotation_legends={}, id_bytes=np.frombuffer(b"".join(ids), dtype=np.uint8), id_offsets=np.cumsum([0, *map(len, ids)]),
     )
-    write_dosage_store(work / "store", people, table, (np.asarray(codes[block]) for block in blocks), codec="zstd")
+    write_dosage_store(work / "store", people, table, made_up_alleles(table), (np.asarray(codes[block]) for block in blocks), genome_build="made-up", codec="zstd")
 
 
 def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
