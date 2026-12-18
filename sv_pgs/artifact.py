@@ -255,7 +255,7 @@ def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
     )
 
 
-def _without_failed(model: FittedModel) -> FittedModel:
+def without_failed(model: FittedModel) -> FittedModel:
     """``model`` without those whose fit failed, which are never scored; as it is where none or every one did."""
     return model_subset(model, [name for name in model.model_names if name not in model.failed]) if 0 < len(model.failed) < len(model.model_names) else model
 
@@ -554,7 +554,7 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
     people, prevalence = np.unique(np.asarray(given["sample_indices"], dtype=np.int64)), given.get("prevalence")
     if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
         raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
-    names, failed, model = model.model_names, model.failed, _without_failed(model)
+    names, failed, model = model.model_names, model.failed, without_failed(model)
     if prevalence is not None:
         prevalence = np.asarray(prevalence)[[names.index(name) for name in model.model_names]]
     with DosageStore.open(store_path) as store:
@@ -580,7 +580,7 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
         raise FileExistsError(f"{output} exists; predictions are never overwritten.")
     model = load_model(model_path)
     model.warn_endings()
-    failed, model = model.failed, _without_failed(model)
+    failed, model = model.failed, without_failed(model)
     people = read_arrays(people_path, ("sample_indices", "covariates"), ("covariate_names",))
     if model.covariate_names and "covariate_names" not in people:
         raise InputError(

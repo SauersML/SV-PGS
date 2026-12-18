@@ -1,5 +1,5 @@
 """What a run says of itself: ``tell`` to the person who runs it, ``log`` to whoever looks into it later. Both go to stderr, with wall time since import and the process's memory,
-until ``keep_in`` names a file: from then on the file has every line, and the screen only what is told."""
+until ``kept_in`` names a file: from then on the file has every line, and the screen only what is told."""
 
 from __future__ import annotations
 
@@ -11,7 +11,7 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 
 _QUIET_SECONDS = 60.0
@@ -81,9 +81,17 @@ def spelled(seconds: float) -> str:
     return f"{hours}h{minutes}m{seconds:.0f}s"
 
 
-def keep_in(file: Path) -> None:
-    """From now on every line is added to ``file``, and the screen shows only what is told."""
-    os.environ[_FILE] = str(file)
+@contextlib.contextmanager
+def kept_in(file: Path) -> Iterator[None]:
+    """Every line is added to ``file`` meanwhile, and the screen shows only what is told."""
+    before = os.environ.get(_FILE)
+    os.environ[_FILE] = str(file.absolute())
+    try:
+        yield
+    finally:
+        os.environ.pop(_FILE)
+        if before is not None:
+            os.environ[_FILE] = before
 
 
 def tell(message: str) -> None:

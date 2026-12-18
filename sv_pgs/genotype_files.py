@@ -34,9 +34,9 @@ from sv_pgs.dosage_store import (
     sites_md5, write_half_codes, write_half_samples, write_manifest, write_variant_columns,
 )
 from sv_pgs.feature_identity import IDENTITY_FILE, chromosome_identity
-from sv_pgs.progress import spelled, tell
+from sv_pgs.progress import kept_in, spelled, tell
 from sv_pgs.store_converter import REPORTED_R2_FIELDS, declared_header_fields, unbreakable_group_first
-from sv_pgs.tables import read_table
+from sv_pgs.tables import read_table, write_packed
 from sv_pgs.units import Unit, digest, remove_tree
 from sv_pgs.variant_typing import structural_variant_class_from_token, variant_class_and_length
 
@@ -65,19 +65,20 @@ class Site:
     length: float
     quality: float
     """The squared correlation of the record's values with the true genotypes, as far as the file tells it."""
+    imputed: bool = False
     codes_per_unit: int = CODES_PER_DOSAGE
     value_origin: int = 0
 
     def line(self) -> str:
         return "\t".join((
             str(self.position), self.identifier, self.ref, self.alt, self.sv_type or "", "" if self.end is None else str(self.end), self.kind.value, repr(self.length), repr(self.quality),
-            str(self.codes_per_unit), str(self.value_origin),
+            str(int(self.imputed)), str(self.codes_per_unit), str(self.value_origin),
         )) + "\n"
 
     @classmethod
     def of(cls, line: str) -> Site:
-        position, identifier, ref, alt, sv_type, end, kind, length, quality, units, origin = line.rstrip("\n").split("\t")
-        return cls(int(position), identifier, ref, alt, sv_type or None, int(end) if end else None, VariantClass(kind), float(length), float(quality), int(units), int(origin))
+        position, identifier, ref, alt, sv_type, end, kind, length, quality, imputed, units, origin = line.rstrip("\n").split("\t")
+        return cls(int(position), identifier, ref, alt, sv_type or None, int(end) if end else None, VariantClass(kind), float(length), float(quality), imputed == "1", int(units), int(origin))
 
 
 StatedSvs = Mapping[str, tuple[str, float]]
@@ -226,7 +227,7 @@ def _vcf_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSv
             codes[~called] = np.rint(codes[called].mean())
             length = sv_lengths[0] if sv_lengths else float((end or position) - position)
             identifier = _named(record.ID, chromosome, position, ref, "<CNV>", VariantClass.COPY_NUMBER, length)
-            yield chromosome, Site(position, identifier, ref, "<CNV>", "CNV", end, VariantClass.COPY_NUMBER, length, float(called.mean()), units, origin), codes.astype(np.uint8)
+            yield chromosome, Site(position, identifier, ref, "<CNV>", "CNV", end, VariantClass.COPY_NUMBER, length, float(called.mean()), False, units, origin), codes.astype(np.uint8)
             continue
         dosages = record.format("DS") if has_dosage and "DS" in fields else None
         r2 = None if reported is None else info.get(reported)
@@ -256,7 +257,7 @@ def _vcf_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedSv
             identifier = record.ID if len(alts) == 1 else names[place] if len(names) == len(alts) else f"{record.ID}:{place + 1}" if record.ID else None
             own_length = None if not sv_lengths else sv_lengths[place] if len(sv_lengths) == len(alts) else sv_lengths[0]
             kind_of, kind, length = _typed(position, ref, alt, sv_type, own_length, end, svs.get(identifier or ""))
-            yield chromosome, Site(position, _named(identifier, chromosome, position, ref, alt, kind, length), ref, alt, kind_of, end, kind, length, quality), codes
+            yield chromosome, Site(position, _named(identifier, chromosome, position, ref, alt, kind, length), ref, alt, kind_of, end, kind, length, quality, imputed), codes
 
 
 # ---- PLINK 1
@@ -421,7 +422,7 @@ def _bgen_records(path: Path, piece: tuple[Any, ...], columns: Any, svs: StatedS
                 continue
             ref, alt = alleles
             sv_type, kind, length = _typed(position, ref, alt, None, None, None, svs.get(identifier))
-            yield chromosome, Site(position, _named(identifier, chromosome, position, ref, alt, kind, length), ref, alt, sv_type, None, kind, length, _dosage_quality(codes)), codes
+            yield chromosome, Site(position, _named(identifier, chromosome, position, ref, alt, kind, length), ref, alt, sv_type, None, kind, length, _dosage_quality(codes), True), codes
 
 
 # ---- One file, and one piece of it
@@ -503,6 +504,9 @@ def _read_piece(work: _Work) -> None:
             if chromosome is None or isinstance(site, str) or own is None:
                 left_out[str(site)] += 1
                 continue
+            if site.alt.startswith("<") and not np.isfinite(site.length):
+                left_out["that are structural variants without a length, which a table with the columns id, type and length can give (--svs)"] += 1
+                continue
             if sites and (chromosome != current or len(sites) == reading.at_once):
                 _write_part(folder, len(parts), codes[: len(sites)], sites)
                 parts.append((current, len(sites)))
@@ -563,7 +567,7 @@ class _Parts:
 
     def _frames(self, part: int, first: int, last: int) -> tuple[U8Array, int]:
         """The records from ``first`` to ``last`` of a part and those that share their frames, and the first of them."""
-        path, edges, records = self._files[part]
+        path, edges, _records = self._files[part]
         low, high = first // DEFAULT_INNER_CHUNK_ROWS, last // DEFAULT_INNER_CHUNK_ROWS + 1
         with open(path, "rb") as handle:
             handle.seek(int(edges[low]))
@@ -609,7 +613,7 @@ def _blocks(parts: _Parts, order: I64Array, factor: F64Array, shift: F64Array, t
 
 def _vcf_line(chromosome: str, site: Site) -> str:
     facts = [f"SVTYPE={site.sv_type}"] * (site.sv_type is not None) + [f"END={site.end}"] * (site.end is not None)
-    if site.sv_type is not None and np.isfinite(site.length):
+    if (site.sv_type is not None or site.alt.startswith("<")) and np.isfinite(site.length):
         facts.append(f"SVLEN={site.length:.0f}")
     return f"{chromosome}\t{site.position}\t{site.identifier}\t{site.ref}\t{site.alt}\t.\t.\t{';'.join(facts) or '.'}\n"
 
@@ -699,7 +703,16 @@ def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, like:
             raise InputError(f"there is no file {path}")
     folder = store.with_name(f".{store.name}.work")
     folder.mkdir(parents=True, exist_ok=True)
-    tell(f"import: working in {folder}. You can stop it at any time; the same command goes on from there")
+    with kept_in(folder / "log.txt"):
+        tell(f"import: working in {folder}. You can stop it at any time; the same command goes on from there")
+        _import(files, folder, svs, like, threads, memory_bytes)
+    os.rename(folder / "store", store)
+    remove_tree(folder)
+    tell(f"import: done, {store} is ready for `sv-pgs {'fit' if like is None else 'score'}`")
+
+
+def _import(files: Sequence[Path], folder: Path, svs: Path | None, like: Path | None, threads: int, memory_bytes: int) -> None:
+    """Write the store into ``folder``, where the pieces are kept too."""
     sources = [Source.of(path) for path in files]
     people, stated = _people(sources), stated_svs(svs)
     at_once = max(DEFAULT_INNER_CHUNK_ROWS, min(PIECE_RECORDS, memory_bytes // (4 * threads * len(people))))
@@ -714,9 +727,6 @@ def import_genotypes(files: Sequence[Path], store: Path, svs: Path | None, like:
     tell(f"reading {len(people):,} people from {', '.join(path.name for path in files)} on {threads} processors")
     _read_all(works, _Reading(read_from, len(people), stated, at_once), threads)
     _write_store(works, people, folder / "store", next((source.build for source in sources if source.build), "not stated"), [path.name for path in files], stated, like, threads)
-    os.rename(folder / "store", store)
-    remove_tree(folder)
-    tell(f"import: done, {store} is ready for `sv-pgs {'fit' if like is None else 'score'}`")
 
 
 def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: str, names: list[str], stated: StatedSvs, like: Path | None, threads: int) -> None:
@@ -744,10 +754,11 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
         _like(like, root, parts_of, people, threads)
         return
     kinds: Counter[str] = Counter()
+    imputed: list[float] = []
     identities, md5s, counts, matched = {}, [], [], 0
     chromosomes = [f"chr{number}" for number in sorted(found)]
     root.mkdir()
-    with gzip.open(root / SITES_FILE, "wt", compresslevel=4) as sites_file:
+    with write_packed(root / SITES_FILE) as sites_file:
         sites_file.write(_VCF_HEAD + "".join(f"##contig=<ID={name}>\n" for name in chromosomes) + "#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n")
         for chromosome in chromosomes:
             parts = parts_of(int(chromosome[3:]))
@@ -757,6 +768,7 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
             identities[chromosome], md5 = _write_chromosome(root, chromosome, sites, blocks, len(people), build)
             sites_file.writelines(_vcf_line(chromosome, site) for site in sites)
             kinds.update(site.kind.value for site in sites)
+            imputed += [site.quality for site in sites if site.imputed]
             matched += sum(site.identifier in stated for site in sites)
             md5s.append(md5)
             counts.append(len(sites))
@@ -767,11 +779,14 @@ def _write_store(works: Sequence[_Work], people: list[str], root: Path, build: s
         tell(f"{matched:,} of the {len(stated):,} structural variants in the table are in the files")
     _finish(root, chromosomes, counts, md5s, identities, people)
     tell(f"{len(people):,} people, {sum(counts):,} records: " + ", ".join(f"{count:,} {kind}" for kind, count in kinds.most_common()))
+    if imputed:
+        low, middle, high = np.quantile(imputed, [0.25, 0.5, 0.75])
+        tell(f"{len(imputed):,} of them are imputed, with an r2 of {middle:.2f} in the middle and {low:.2f} to {high:.2f} for the middle half; the fit counts on each as far as its r2 says")
 
 
 def _finish(root: Path, chromosomes: Sequence[str], counts: Sequence[int], md5s: Sequence[str], identities: Mapping[str, Any], people: Sequence[str]) -> None:
     (root / IDENTITY_FILE).write_text(json.dumps(identities))
-    write_half_samples(root, 0, HalfSamples("research_id", tuple(people)))
+    write_half_samples(root, 0, HalfSamples("sample_name", tuple(people)))
     write_manifest(root, chromosomes=chromosomes, record_counts=counts, half_sample_counts=[len(people)], chromosome_sites_md5=md5s)
     DosageStore.open(root).close()
 
@@ -794,16 +809,16 @@ def _like(like: Path, root: Path, parts_of: Callable[[int], _Parts], people: Seq
             parts, wanted = parts_of(int(chromosome[3:])), next(alleles)
             places: dict[Key, deque[int]] = {}
             for place, site in enumerate(parts.sites):
-                places.setdefault((site.position, site.ref, site.alt, site.end if site.alt.startswith("<") else None), deque()).append(place)
+                places.setdefault((site.position, site.ref, site.alt, round(site.length) if site.alt.startswith("<") else None), deque()).append(place)
             order, factor, shift = np.full(stop - start, -1, dtype=np.int64), np.zeros(stop - start), np.zeros(stop - start)
-            for row, (position, ref, alt, end) in enumerate(wanted):
+            for row, (position, ref, alt, length) in enumerate(wanted):
                 units, origin = int(table.codes_per_unit[start + row]), int(table.value_origin[start + row])
-                if own := places.get((position, ref, alt, end)):
+                if own := places.get((position, ref, alt, length)):
                     order[row] = own.popleft()
                     site = parts.sites[order[row]]
                     factor[row] = units / site.codes_per_unit
                     shift[row] = (site.value_origin - origin) * units
-                elif own := places.get((position, alt, ref, end)):
+                elif own := places.get((position, alt, ref, length)):
                     order[row] = own.popleft()
                     factor[row], shift[row] = -1.0, MAXIMUM_CODE
                     turned += 1
@@ -826,7 +841,7 @@ def _like(like: Path, root: Path, parts_of: Callable[[int], _Parts], people: Seq
 
 
 def _alleles(path: Path) -> Iterator[list[Key]]:
-    """Position, REF, ALT and, for an ALT without a sequence, END of a store's records, a chromosome after the other."""
+    """Position, REF, ALT and, for an ALT without a sequence, the length of a store's records, a chromosome after the other."""
     current, held = "", list[Key]()
     with gzip.open(path, "rt") as lines:
         for line in lines:
@@ -837,8 +852,8 @@ def _alleles(path: Path) -> Iterator[list[Key]]:
                 yield held
                 held = []
             current = chromosome
-            end = re.search(r"(?:^|;)END=(\d+)", facts) if alt.startswith("<") else None
-            held.append((int(position), ref, alt, int(end[1]) if end else None))
+            length = re.search(r"(?:^|;)SVLEN=(\d+)", facts) if alt.startswith("<") else None
+            held.append((int(position), ref, alt, int(length[1]) if length else None))
     yield held
 
 

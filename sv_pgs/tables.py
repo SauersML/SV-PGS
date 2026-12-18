@@ -1,13 +1,17 @@
 """The text tables that a person gives and gets, and what a table of people says: the traits, the covariates and who is held out."""
 from __future__ import annotations
 
+import contextlib
 import csv
+import gzip
 import hashlib
+import io
 import os
 from collections import Counter
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Iterable, Iterator, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
+from typing import TextIO
 
 import numpy as np
 
@@ -59,6 +63,13 @@ def write_table(path: Path, names: Sequence[str], rows: Iterable[Sequence[object
         handle.write("\t".join(names) + "\n")
         handle.writelines("\t".join(map(shown, row)) + "\n" for row in rows)
     os.replace(aside, path)
+
+
+@contextlib.contextmanager
+def write_packed(path: Path) -> Iterator[TextIO]:
+    """A gzipped text at ``path``. It holds neither its name nor the time, so the same text gives the same bytes."""
+    with open(path, "wb") as handle, gzip.GzipFile("", "wb", 4, handle, mtime=0) as packed, io.TextIOWrapper(packed, encoding="utf-8") as text:
+        yield text
 
 
 def _numbers(values: Sequence[str]) -> F64Array | None:
