@@ -136,7 +136,7 @@ from what acts in it, before anybody read a fit.
 
 ## What the predictions say
 
-`benchmarks/sv_grid_theory.py` made them from the panel and the places alone. Besides the two rules there is a calculation for the exact posterior: each acting SV among the other records of its place, sampled under the true prior with
+`benchmarks/sv_grid_theory.py`, now only at `4416905699a0`, made them from the panel and the places alone. Besides the two rules there is a calculation for the exact posterior: each acting SV among the other records of its place, sampled under the true prior with
 the SV and without it, as if everything else that acts were known. It is judged on its own and doesn't compete with the rules.
 
 Gain per share, in the mean over all studies and traits of a kind:

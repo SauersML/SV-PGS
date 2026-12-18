@@ -16,7 +16,7 @@ much of what lies in SVs a score reaches only through their own genotypes.
   them. 10% of the SVs and 1% of the other records have an effect, and a causal SV's has 10 times the variance. Each trait was fitted with and without the SVs, with
   one prior for each class of variant (`full`, the default), one for all records (`one_density`) and the prior the effects were drawn from (`oracle`).
 - **The predictions** are in `predicted.tsv`. `prediction` names the way it was made, `written` the time on 16 December 2026, `commit` the code that gives it, and `seen` what was known by then.
-- **The score of each prediction** is in `summary.tsv`, made from the two by `benchmarks/theory_score.py`, which also has the rule.
+- **The score of each prediction** is in `summary.tsv`, made from the two by `benchmarks/theory_score.py` at `4416905699a0`, which also has the rule.
 
 ## The first prediction: wrong
 
@@ -149,26 +149,5 @@ The best possible score under the true prior, computed for 20 other traits of th
 
 ## Run it again
 
-The scores, from the tables in this repository, in seconds:
-
-    uv run python -m benchmarks.summarize
-
-The predictions, on up to 16 cores. The first one was wrong, so its code is no longer in the main branch. It is kept at the tag `experiment/theory`:
-
-    git checkout experiment/theory
-    uv run --with stdpopsim==0.3.0 --with msprime==1.4.5 python -m benchmarks.sv_study_prediction --out trees --draws 60 --workers 12
-    git checkout main
-
-The others. `wide` and `full` are the two cohorts, with 10,000 and with all 72,508 records:
-
-    uv run python -m benchmarks.sv_study_by_trait --cohort wide --tagging tagging.npz --seeds 0 1 2 3 4 5 6 7 8 --workers 4 --out traits-0-8
-    uv run python -m benchmarks.sv_study_by_trait --cohort wide --tagging tagging.npz --seeds 9 10 11 12 13 --workers 4 --out traits-9-13
-    uv run python -m benchmarks.sv_study_by_trait --cohort full --seeds $(seq 200 215) --trained EUR --heritability 0.05 --workers 8 --out full-EUR-0.05
-    uv run python -m benchmarks.sv_study_by_trait --cohort full --draw 24 --trained EUR --heritability 0.05 --workers 8 --out other-EUR-0.05
-
-The last two are repeated for `--trained all` and for `--heritability 0.008`. Then
-
-    uv run python -m benchmarks.theory_score --trees trees --traits traits-0-8 traits-9-13 full-* other-*
-
-The first command takes 19 minutes on 12 cores, the two on `wide` 8 minutes together, and each one on `full` 5 to 20 minutes and 28 GB on 16 cores. The cohorts and the traits are made by `benchmarks/prior_study`, and `tagging.npz`, which says how well its neighbours predict each SV, by `benchmarks/prior_study/tagging.py`;
-[`sv_gain`](../sv_gain/README.md) has those commands.
+[`run.toml`](run.toml) has the commands. The scripts are no longer on main: that of the first prediction is at the tag `experiment/theory`, the others at `4416905699a0`. The first command takes 19 minutes on
+12 cores, the two on 10,000 records 8 minutes together, and each one on all 72,508 records 5 to 20 minutes and 28 GB on 16 cores.

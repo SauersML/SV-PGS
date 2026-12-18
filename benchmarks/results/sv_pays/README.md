@@ -200,18 +200,4 @@ All fits were made again at b69653a6, which doesn't have that stage. Everything 
 
 ## Run it again
 
-`COHORT` is the cohort `wide` and `tagging.npz` its table, both as in [`sv_gain`](../sv_gain/README.md). The expectations:
-
-    uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --measurement tagged_0.9 --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 --workers 8 --out tagged_0.9
-    uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --trained EUR+AFR_admixed:300 --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 --workers 8 --out mix_300
-    uv run python -m benchmarks.prior_study.traits --cohort COHORT --seeds 18 --heritabilities 0.2 \
-        --scenarios sv_10_often sv_10_often_binary_50 sv_10_often_binary_10 sv_10_often_binary_2
-    uv run python -m benchmarks.sv_study_by_trait --cohort COHORT --heritability 0.2 --cases 0.02 --trained all --seeds 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 16 17 --workers 8 --out cases_0.02
-    uv run python -m benchmarks.sv_pays predict --tags tagged_* --mixes mix_* --cases cases_* --commit COMMIT
-
-and the same with the other values. A fit, one for each value:
-
-    uv run python -m benchmarks.prior_study.arms fit --cohort COHORT --arm one_density --measurement misread_0.8 --train 10000 \
-        --train-group all --scenarios sv_10_often --heritabilities 0.05 --seeds 3 --out FITS
-    uv run python -m benchmarks.sv_pays rows --cohort COHORT --results FITS --tagging tagging.npz
-    uv run python -m benchmarks.summarize
+[`run.toml`](run.toml) has the commands. The scripts of the expectations and the verdicts are no longer on main but at `4416905699a0`.
