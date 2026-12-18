@@ -156,7 +156,7 @@ def test_a_card_without_room_for_a_fit_is_left_out_and_named_with_what_it_has(mo
     monkeypatch.setattr(compute_budget, "exposed_device_count", lambda: len(free))
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     budget = compute_budget.detect_compute_budget()
-    assert (budget.device_ids, budget.device_bytes) == (used, tuple(free[card] for card in used))
+    assert (budget.device_ids, budget.device_bytes, budget.device_sizes) == (used, tuple(free[card] for card in used), (1 << 31,) * len(used))
     assert budget.device_kind == ("cuda" if used else "cpu")
     said = [line for line in capsys.readouterr().err.splitlines() if "graphics cards can be used" in line]
     assert len(said) == (len(used) < len(free))
