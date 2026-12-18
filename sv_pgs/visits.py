@@ -16,7 +16,10 @@ import numba
 import numpy as np
 
 from sv_pgs.compiled import compiled
-from sv_pgs.lanes import LANES, STATE, ahead, at_most, begin, every, larger, largest, last, reached, read, read_whole, size_of, smaller, square_root, total, uniform, upwards, where, write
+from sv_pgs.lanes import (
+    LANES, PAIRS, STATE, ahead, along, at_most, begin, every, first_halves, larger, largest, last, last_halves, lower_across, reached, read, size_of, smaller, square_root, total, uniform, upper_across, upwards,
+    where, write,
+)
 from sv_pgs.exponentials import WIDEST, exponential, growth, logarithm, normal
 from sv_pgs.host_kernels import all_workers, launch
 from sv_pgs.memory_broker import HOST, current_broker
@@ -52,15 +55,17 @@ _FAINT = -WIDEST
 """A node whose log weight is this far below the largest at a shift of 0 counts as none: a share of 2e-35 of the records. The node that loses least has at least this log weight at any shift, so no visit has to look for the
 largest before it takes the exponentials."""
 
-STRETCH = 8 * LANES
-"""The members whose products are moved together, eight registers of them: as many as wait for each other no longer than their steps take."""
-
-# As many rows of a table as the nearest cache takes beside a stretch of what they move. It changes the time, and what rounding leaves.
-BLOCK = STRETCH // 2
+# The numbers of 16 bits in 64 bytes, a line of the cache. It changes the time, and what rounding leaves.
+BLOCK = 4 * LANES
 """So many members in a row have their steps taken off the later ones' products together: a number that is loaded once takes ``BLOCK`` steps, and the table comes in line by line.
 
 The table is symmetric, and larger than a processor's own cache. So of a block's rows only what lies behind the block is read, once for both ways: the steps that the later members took in the last pass, which the block hasn't
-been told of so far (``_tell``), and then the block's own, which move the later members' products (``_move_on``)."""
+been told of so far (``_tell``), and then the block's own, which move the later members' products (``_move_on``). Both take the table as it is, in whole numbers of 16 bits, and so the steps too are told in whole numbers, of a unit
+that each block has for itself (``_in_whole_numbers``)."""
+
+# Sums of 2 products each are added up in 32 bits (lanes.PAIRS).
+_MOST = np.float32(np.iinfo(np.int32).max // (2 * PAIRS * np.iinfo(np.int16).max))
+"""The largest step that is told, 8,192 units."""
 
 
 class Law(NamedTuple):
@@ -436,7 +441,7 @@ def _inner(a, at, b, to, count):
 
 @compiled(nogil=True)
 def _border(members, block):
-    """Where a ``block`` begins. The first one has what is left over: so from any other one's border to the last member all are whole registers, half a ``STRETCH`` or more of them."""
+    """Where a ``block`` begins. The first one has what is left over: so from any other one's border to the last member all are whole blocks."""
     return max(members - (-(-members // BLOCK) - block) * BLOCK, 0)
 
 
@@ -474,96 +479,69 @@ def _close(table, load, lanes):
 
 
 @compiled(nogil=True, fastmath={"contract"})
-def _behind(table, member, border, steps):
-    """What the ``steps`` [members] of those from a ``border`` on move the correlation of a ``member`` with the residual by, in units of the table's. The registers of a ``STRETCH`` are written out, places 0, 1, 2, 3, 4, 5,
-    6 and 7."""
-    row, whole = member * steps.shape[0], border + (steps.shape[0] - border) // STRETCH * STRETCH
-    a = b = c = d = e = f = g = h = every(np.float32(0.0))
-    for start in range(border, whole, STRETCH):
-        at = row + start
-        a, b = a + read(steps, start) * read_whole(table, at), b + read(steps, start + LANES) * read_whole(table, at + LANES)
-        c, d = c + read(steps, start + 2 * LANES) * read_whole(table, at + 2 * LANES), d + read(steps, start + 3 * LANES) * read_whole(table, at + 3 * LANES)
-        e, f = e + read(steps, start + 4 * LANES) * read_whole(table, at + 4 * LANES), f + read(steps, start + 5 * LANES) * read_whole(table, at + 5 * LANES)
-        g, h = g + read(steps, start + 6 * LANES) * read_whole(table, at + 6 * LANES), h + read(steps, start + 7 * LANES) * read_whole(table, at + 7 * LANES)
-    if whole < steps.shape[0]:
-        at = row + whole
-        a, b = a + read(steps, whole) * read_whole(table, at), b + read(steps, whole + LANES) * read_whole(table, at + LANES)
-        c, d = c + read(steps, whole + 2 * LANES) * read_whole(table, at + 2 * LANES), d + read(steps, whole + 3 * LANES) * read_whole(table, at + 3 * LANES)
-    return total(((a + b) + (c + d)) + ((e + f) + (g + h)))
+def _behind(table, member, border, whole, units):
+    """What the last steps of the members from a ``border`` on, ``whole`` [members] times their blocks' ``units``, move the correlation of a ``member`` with the residual by."""
+    members, found = whole.shape[0], every(np.float32(0.0))
+    for start in range(border, members, BLOCK):
+        found = found + every(units[units.shape[0] - (members - start) // BLOCK]) * along(table, member * members + start, whole, start)
+    return total(found)
 
 
 @compiled(nogil=True, fastmath={"contract"})
-def _tell(table, first, border, steps, sums, moved):
-    """``moved`` of the block from ``first`` to its ``border`` after the ``steps`` of all behind it, each what ``_behind`` says; in ``sums`` [``BLOCK``, 8] a member's eight parts. A stretch of all its rows comes in at once, as in
-    ``_move_on``: places 0, 1, 2, 3, 4, 5, 6 and 7."""
+def _tell(table, first, border, whole, units, sums, moved):
+    """``moved`` of the block from ``first`` to its ``border`` after the last steps of all behind it, each what ``_behind`` says; in ``sums`` [``BLOCK``, 8] a member's eight parts. A block's columns of all these rows come in at
+    once, as in ``_move_on``."""
     members = moved.shape[0]
-    whole = border + (members - border) // STRETCH * STRETCH
     sums[:] = np.float32(0.0)
-    for start in range(border, whole, STRETCH):
-        a, b, c, d = read(steps, start), read(steps, start + LANES), read(steps, start + 2 * LANES), read(steps, start + 3 * LANES)
-        e, f, g, h = read(steps, start + 4 * LANES), read(steps, start + 5 * LANES), read(steps, start + 6 * LANES), read(steps, start + 7 * LANES)
+    for start in range(border, members, BLOCK):
+        unit = every(units[units.shape[0] - (members - start) // BLOCK])
         for r in range(border - first):
             at = (first + r) * members + start
-            ahead(table, at + STRETCH)
-            ahead(table, at + STRETCH + STRETCH // 2)
-            one = a * read_whole(table, at) + b * read_whole(table, at + LANES)
-            two = c * read_whole(table, at + 2 * LANES) + d * read_whole(table, at + 3 * LANES)
-            one = (one + e * read_whole(table, at + 4 * LANES)) + f * read_whole(table, at + 5 * LANES)
-            two = (two + g * read_whole(table, at + 6 * LANES)) + h * read_whole(table, at + 7 * LANES)
-            write(sums, r * LANES, read(sums, r * LANES) + (one + two))
+            ahead(table, at + 2 * BLOCK)
+            write(sums, r * LANES, read(sums, r * LANES) + unit * along(table, at, whole, start))
     for r in range(border - first):
-        found = read(sums, r * LANES)
-        if whole < members:
-            at = (first + r) * members + whole
-            one = read(steps, whole) * read_whole(table, at) + read(steps, whole + LANES) * read_whole(table, at + LANES)
-            two = read(steps, whole + 2 * LANES) * read_whole(table, at + 2 * LANES) + read(steps, whole + 3 * LANES) * read_whole(table, at + 3 * LANES)
-            found = found + (one + two)
-        moved[first + r] += total(found)
+        moved[first + r] += total(read(sums, r * LANES))
+
+
+@compiled(nogil=True, error_model="numpy")
+def _in_whole_numbers(sizes, left, whole):
+    """The steps ``sizes`` of a block in ``whole`` numbers [``BLOCK``], 0 behind its last member, of the unit that is returned. What rounding leaves of a step is ``left`` for the member's next one, so what the others are told
+    is never further from its effect than half a unit, however many passes there are."""
+    far = np.float32(0.0)
+    for r in range(sizes.shape[0]):
+        left[r] += sizes[r]
+        far = max(far, abs(left[r]))
+    whole[:] = 0
+    unit = far / _MOST
+    if unit > np.finfo(np.float32).tiny:
+        for r in range(sizes.shape[0]):
+            steps = np.rint(left[r] / unit)
+            whole[r], left[r] = np.int16(steps), left[r] - steps * unit
+    return unit
 
 
 @compiled(nogil=True, fastmath={"contract"})
-def _move_on(table, first, sizes, moved):
-    """``moved`` after the steps ``sizes`` of the members of the block from ``first`` on: its own members' and the later ones' correlations with them, in units of the table's. The registers of a ``STRETCH`` are written out, as in
-    ``_behind``: places 0, 1, 2, 3, 4, 5, 6 and 7."""
-    members = moved.shape[0]
-    border = members - (members - first) // BLOCK * BLOCK
-    whole = border + (members - border) // STRETCH * STRETCH
-    for r in range(sizes.shape[0]):
-        for i in range(first, border):
-            moved[i] += sizes[r] * np.float32(table[first + r, i])
-    for start in range(border, whole, STRETCH):
-        a, b = read(moved, start), read(moved, start + LANES)
-        c, d = read(moved, start + 2 * LANES), read(moved, start + 3 * LANES)
-        e, f = read(moved, start + 4 * LANES), read(moved, start + 5 * LANES)
-        g, h = read(moved, start + 6 * LANES), read(moved, start + 7 * LANES)
-        for r in range(sizes.shape[0]):
-            size, at = every(sizes[r]), (first + r) * members + start
-            # The next stretch of the row: two lines of the cache.
-            ahead(table, at + STRETCH)
-            ahead(table, at + STRETCH + STRETCH // 2)
-            a, b = a + size * read_whole(table, at), b + size * read_whole(table, at + LANES)
-            c, d = c + size * read_whole(table, at + 2 * LANES), d + size * read_whole(table, at + 3 * LANES)
-            e, f = e + size * read_whole(table, at + 4 * LANES), f + size * read_whole(table, at + 5 * LANES)
-            g, h = g + size * read_whole(table, at + 6 * LANES), h + size * read_whole(table, at + 7 * LANES)
-        write(moved, start, a)
-        write(moved, start + LANES, b)
-        write(moved, start + 2 * LANES, c)
-        write(moved, start + 3 * LANES, d)
-        write(moved, start + 4 * LANES, e)
-        write(moved, start + 5 * LANES, f)
-        write(moved, start + 6 * LANES, g)
-        write(moved, start + 7 * LANES, h)
-    if whole < members:
-        a, b = read(moved, whole), read(moved, whole + LANES)
-        c, d = read(moved, whole + 2 * LANES), read(moved, whole + 3 * LANES)
-        for r in range(sizes.shape[0]):
-            size, at = every(sizes[r]), (first + r) * members + whole
-            a, b = a + size * read_whole(table, at), b + size * read_whole(table, at + LANES)
-            c, d = c + size * read_whole(table, at + 2 * LANES), d + size * read_whole(table, at + 3 * LANES)
-        write(moved, whole, a)
-        write(moved, whole + LANES, b)
-        write(moved, whole + 2 * LANES, c)
-        write(moved, whole + 3 * LANES, d)
+def _move_on(table, first, border, whole, unit, moved):
+    """``moved`` after the steps of the block from ``first`` to its ``border``, ``whole`` [``BLOCK``] times the ``unit``: its own members' and the later ones' correlations with them. All its rows go into a line of columns before
+    this is stored: a has the columns 0 to 3 and 8 to 11, b those between and behind, and c and d the next 16."""
+    members, own = moved.shape[0], border - first
+    if own < BLOCK:
+        for r in range(own):
+            for i in range(first, border):
+                moved[i] += unit * np.float32(whole[r]) * np.float32(table[first + r, i])
+    size = every(unit)
+    for start in range(border if own < BLOCK else first, members, BLOCK):
+        a = b = c = d = every(np.float32(0.0))
+        for r in range(0, BLOCK, 2 * PAIRS):
+            at = (first + r) * members + start
+            for row in range(2 * PAIRS):
+                ahead(table, at + row * members + 2 * BLOCK)
+            a, b = a + lower_across(table, at, members, whole, r), b + upper_across(table, at, members, whole, r)
+            c, d = c + lower_across(table, at + 2 * LANES, members, whole, r), d + upper_across(table, at + 2 * LANES, members, whole, r)
+        write(moved, start, read(moved, start) + size * first_halves(a, b))
+        write(moved, start + LANES, read(moved, start + LANES) + size * last_halves(a, b))
+        write(moved, start + 2 * LANES, read(moved, start + 2 * LANES) + size * first_halves(c, d))
+        write(moved, start + 3 * LANES, read(moved, start + 3 * LANES) + size * last_halves(c, d))
 
 
 @compiled(nogil=True)
@@ -625,7 +603,7 @@ def _visit(first, close, terms, start, own, per, lots, counts, effect, node, mov
 
 
 @compiled(nogil=True, error_model="numpy")
-def _trade(table, load, linked, partners, classes, prior, narrow, acts, chances, log_scale, size, unit, over, start, own, per, lots, effect, node, moved, steps, way):
+def _trade(table, load, linked, partners, classes, prior, narrow, acts, chances, log_scale, size, unit, over, start, own, per, lots, effect, node, moved, whole, units, way):
     """As many proposals as members have a partner, or one fewer, by chance: two linked ones trade their effects and nodes. Two that are the same always do, so where nobody else is linked an even number in
     every pass would leave the effect at the one that found it first. Each takes the same random numbers whatever comes of it, so the draws that follow don't hang on records without an
     effect. The last of the ``lots``, behind those of the members, is the chance. ``prior`` [classes, nodes]: a node's log weight less half its log variance, ``narrow`` 1 over its variance, both but for what is the member's own: the logs of its
@@ -635,8 +613,8 @@ def _trade(table, load, linked, partners, classes, prior, narrow, acts, chances,
     nothing about that, so it is left out as often as the one that undoes it, and the posterior is the same. An effect times ``over`` is in that unit. Most members have neither such an effect nor a partner with one, which
     their bits say before anybody looks for the partner (``awake``).
 
-    A member's product hasn't been told of the ``steps`` that those behind its block took in this pass (``BLOCK``), so they are added here."""
-    members, awake, bit = steps.shape[0], np.zeros(partners.shape[1], dtype=np.uint64), np.uint64(1)
+    A member's product hasn't been told of the steps that those behind its block took in this pass, ``whole`` numbers of its ``units`` (``BLOCK``), so they are added here."""
+    members, awake, bit = moved.shape[0], np.zeros(partners.shape[1], dtype=np.uint64), np.uint64(1)
     for j in range(members):
         if abs(effect[j]) * over[j] >= np.float32(1.0):
             awake[j // WORD] |= bit << np.uint64(j % WORD)
@@ -657,7 +635,7 @@ def _trade(table, load, linked, partners, classes, prior, narrow, acts, chances,
         sign = 1.0 if link > 0.0 else -1.0
         a, b, new_j, new_i = node[j], node[i], sign * raw_i * unit[j], sign * raw_j * unit[i]
         step_j, step_i = new_j - held_j, new_i - held_i
-        now_j, now_i = moved[j] + _behind(table, j, _end_of_block(members, j), steps), moved[i] + _behind(table, i, _end_of_block(members, i), steps)
+        now_j, now_i = moved[j] + _behind(table, j, _end_of_block(members, j), whole, units), moved[i] + _behind(table, i, _end_of_block(members, i), whole, units)
         at_j = np.float64(start[j]) - np.float64(per[j]) * np.float64(now_j - _inner(load, j * load.shape[1], way, 0, way.shape[0]))
         at_i = np.float64(start[i]) - np.float64(per[i]) * np.float64(now_i - _inner(load, i * load.shape[1], way, 0, way.shape[0]))
         change = step_j * at_j + step_i * at_i - 0.5 * (step_j * step_j * own[j] + step_i * step_i * own[i]) - step_i * step_j * link
@@ -726,7 +704,8 @@ def _passes(table, load, lanes, linked, partners, laws, t, size, squares, noise,
     moved, way, node = np.zeros(members, dtype=np.float32), np.zeros(lanes, dtype=np.float32), np.zeros(members, dtype=np.int64)
     tally, seen = np.zeros((members, len(SUMS)), dtype=np.float32), np.zeros((members if numbers else 0, 2, nodes), dtype=np.float32)
     weights, upto, here, sizes = np.empty(nodes, dtype=np.float32), np.empty(nodes, dtype=np.float32), np.zeros(BLOCK, dtype=np.float32), np.empty(BLOCK, dtype=np.float32)
-    steps, told, blocks = np.zeros(members, dtype=np.float32), np.empty((BLOCK, LANES), dtype=np.float32), -(-members // BLOCK)
+    left_over, whole, told, blocks = np.zeros(members, dtype=np.float32), np.zeros(members, dtype=np.int16), np.empty((BLOCK, LANES), dtype=np.float32), -(-members // BLOCK)
+    units, now = np.zeros(blocks, dtype=np.float32), np.zeros(BLOCK, dtype=np.int16)
     lots, state, seeds = np.empty((len(LOTS), room), dtype=np.float32), np.empty(STATE, dtype=np.uint32), np.empty(LANES, dtype=np.int64)
     for lane in range(LANES):
         seeds[lane] = key + (lane << KEY)  # a key has the lower half of the bits
@@ -736,13 +715,15 @@ def _passes(table, load, lanes, linked, partners, laws, t, size, squares, noise,
         for block in range(blocks):
             first, end = _border(members, block), _border(members, block + 1)
             taken = sizes[: end - first]
-            _tell(table, first, end, steps, told, moved)
+            _tell(table, first, end, whole, units, told, moved)
             _visit(first, close[first:end], terms, start, own, per, lots, turn >= before, drawn, node, moved, load, way, weights, upto, here, taken, tally, seen)
-            _move_on(table, first, taken, moved)
             for r in range(end - first):
-                steps[first + r] = taken[r]
                 _towards(way, load, first + r, taken[r] * np.float32(1.0 / _UNIT))
-        _trade(table, load, linked, partners, classes, prior, narrow, acts, chances, log_scale, size, unit, over, start, own, per, lots, drawn, node, moved, steps, way)
+            units[block] = _in_whole_numbers(taken, left_over[first:end], now)
+            _move_on(table, first, end, now, units[block], moved)
+            for r in range(end - first):
+                whole[first + r] = now[r]
+        _trade(table, load, linked, partners, classes, prior, narrow, acts, chances, log_scale, size, unit, over, start, own, per, lots, drawn, node, moved, whole, units, way)
     if numbers:
         _slopes(rates, stretches, terms, least, seen, sums[len(SUMS) :])
     for j in range(members):
