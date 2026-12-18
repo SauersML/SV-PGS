@@ -7,6 +7,7 @@ An experiment is a module of ``benchmarks``, or any other by its full name. Its 
     settings(text)              the names of the settings that one argument of ``--settings`` means, those that take longest first
     study(setting, seed, data)  the ``studies.Study`` of a setting; ``data`` is the folder that ``--data`` names, or None
     METHODS                     which of the ``METHODS`` below it compares, where ``--methods`` doesn't say
+    COLUMNS                     if it wants more of a score than its r2 in ``fits.tsv``: the names, such as ``studies.RISKS``
 
 Every study has a program and processors of its own, and its methods follow each other there. FOLDER gets a line for each as soon as it is through (``fits.jsonl``), and at the end
 ``fits.tsv``, a row for each trait in the form that ``benchmarks.summarize`` reads. A fit that fails, reaches ``--limit`` or takes its program down is a row as well, with its reason, and
@@ -44,6 +45,12 @@ def true_law(study: Study, keep: Path | None, _threads: int) -> Scores:
     return drivers.package(study, False, keep, "true")
 
 
+def as_numbers(study: Study, keep: Path | None, _threads: int) -> Scores:
+    if study.risk is None:
+        raise ValueError("only a yes/no trait has zeros and ones to fit as measurements")
+    return drivers.package(study, False, keep, as_numbers=True)
+
+
 def another(method: str, study: Study, _keep: Path | None, threads: int) -> Scores:
     # The peak would be this program's and not the other one's.
     return [hunt.outside(method, study, trait, threads) | {"peak_gb": math.nan} for trait in range(study.traits.shape[1])]
@@ -56,10 +63,11 @@ METHODS = {
     "without_svs": lambda study, keep, _threads: drivers.package(study, True, keep),
     "without_annotations": lambda study, keep, _threads: drivers.package(study, False, keep, "unannotated"),
     "true_law": true_law,
+    "as_numbers": as_numbers,
     **{name: partial(another, name) for name in hunt.OUTSIDE},
 }
-"""What a study's traits can be given to: the best possible score, ridge regression, the package, the package with the SVs hidden, with no annotation, and with the law that drew the
-effects in place of a learned one, and other programs. They run in this order, because all scores after the best one can also be judged by what it expects (``studies.judged``)."""
+"""What a study's traits can be given to: the best possible score, ridge regression, the package, the package with the SVs hidden, with no annotation, with the law that drew the
+effects in place of a learned one, and with a yes/no trait's zeros and ones as measurements, and other programs. They run in this order, because all scores after the best one can also be judged by what it expects (``studies.judged``)."""
 
 
 def kept(folder: Path, setting: str, seed: int, method: str) -> Path:
@@ -107,14 +115,14 @@ def module(experiment: str) -> object:
     return import_module(experiment if "." in experiment else f"benchmarks.{experiment}")
 
 
-def rows(lines: Iterable[Mapping]) -> Iterator[dict[str, object]]:
-    """``FITS`` of each trait. Where a study has several, each counts as a seed of its own: 3:1 is the second trait of seed 3."""
+def rows(lines: Iterable[Mapping], more: Sequence[str] = ()) -> Iterator[dict[str, object]]:
+    """``FITS`` of each trait, and what its score has of the columns ``more``. Where a study has several, each counts as a seed of its own: 3:1 is the second trait of seed 3."""
     for line in lines:
         count = line.get("traits", 1)
         for trait, score in enumerate(line.get("scores") or [{"converged": "no", "seconds": line["seconds"], "why": line["why"]}] * count):
             yield {
                 **{name: line.get(name) for name in ("people", "records", "method", "cores", "commit", "python", "processor")}, "scenario": line["setting"], "seed": line["seed"] if count == 1 else f"{line['seed']}:{trait}",
-                "trained": "all", "variants": "all", "scored": "all", **{name: score.get(name) for name in ("r2", "slope", "expected_r2", "converged", "seconds", "peak_gb")},
+                "trained": "all", "variants": "all", "scored": "all", **{name: score.get(name) for name in ("r2", "slope", "expected_r2", "converged", "seconds", "peak_gb", *more)},
                 "note": score.get("why") or "; ".join(score.get("refusals", ())),
             }
 
@@ -171,7 +179,7 @@ def main() -> None:
     parser.add_argument("--limit", type=int, default=2_400, help="seconds after which a fit is stopped")
     arguments = parser.parse_args()
     experiment, about, path = module(arguments.experiment), provenance() | {"cores": arguments.threads}, arguments.out / LINES
-    arguments.methods = arguments.methods or experiment.METHODS
+    arguments.methods, more = arguments.methods or experiment.METHODS, getattr(experiment, "COLUMNS", ())
     settings = [name for text in arguments.settings for name in experiment.settings(text)]
     (arguments.out / "kept" if arguments.keep else arguments.out).mkdir(parents=True, exist_ok=True)
     done = side_by_side.read(path) if path.exists() else []
@@ -183,7 +191,7 @@ def main() -> None:
         print(f"{line['setting']}, seed {line['seed']}, {line['method']}:", line.get("why") or [round(score["r2"], 3) for score in line["scores"]], flush=True)
 
     fit(arguments, [(seed, name) for seed, name in product(arguments.seeds, settings)], add, {(line["setting"], line["seed"], line["method"]) for line in done})
-    (arguments.out / "fits.tsv").write_text(summarize.table_text(FITS, rows(side_by_side.read(path))), encoding="utf-8")
+    (arguments.out / "fits.tsv").write_text(summarize.table_text((*FITS, *more), rows(side_by_side.read(path), more)), encoding="utf-8")
 
 
 if __name__ == "__main__":
