@@ -829,9 +829,9 @@ def _visited(terms: np.ndarray, pull: float, of_lane: np.ndarray, of_node: np.nd
     for first in range(0, members, visits.BLOCK):
         here = min(visits.BLOCK, members - first)
         visits._visit(
-            first, np.zeros((here, visits.BLOCK), dtype=single), laid, start, nothing, np.ones(members, dtype=single), lots, True, found.effect, found.node, nothing,
-            np.zeros((members, 0), dtype=single), np.zeros(0, dtype=single), np.empty(nodes, dtype=single), np.empty(nodes, dtype=single), np.zeros(visits.BLOCK, dtype=single), np.empty(here, dtype=single),
-            found.tally, found.seen,
+            first, np.zeros((here, visits.BLOCK), dtype=single), laid[None], start[None], nothing[None], np.ones((1, members), dtype=single), lots[None], True, found.effect[None], found.node[None], nothing[None],
+            np.zeros((members, 0), dtype=single), np.zeros((1, 0), dtype=single), np.empty(nodes, dtype=single), np.empty(nodes, dtype=single), np.zeros((1, visits.BLOCK), dtype=single), np.empty((1, visits.BLOCK), dtype=single),
+            found.tally[None], found.seen[None],
         )
     return found
 
@@ -871,8 +871,8 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
     laws, one, none = Laws(*visits.laid([law], 1), *(values[None] for values in law.at(np.arange(1)))), np.ones(1), np.zeros(1, dtype=np.int64)
     effect, sums = np.zeros(1, dtype=np.float32), np.empty((len(SUMS) + 1, 1))
     visits._passes(
-        np.zeros((1, 1), dtype=np.int16), np.zeros((1, visits.BLOCK), dtype=np.float32), np.zeros((1, 0), dtype=np.float32), 0, none[:0], none, np.zeros((1, 1), dtype=np.uint64), laws, 0, 0.0,
-        np.zeros(1), 1.0, one, none, one, np.full((1, 1), product, dtype=np.float32), 0, 1, passes, 5, np.float32(1.0), effect, sums,
+        np.zeros((1, 1), dtype=np.int16), np.zeros((1, visits.BLOCK), dtype=np.float32), np.zeros((1, 0), dtype=np.float32), 0, none[:0], none, np.zeros((1, 1), dtype=np.uint64), laws, 0, none,
+        np.zeros(1), np.zeros((1, 1)), one, one, none, one, np.full((1, 1), product, dtype=np.float32), 1, passes, none + 5, one.astype(np.float32), effect[None], sums[None],
     )
     np.testing.assert_allclose(sums[SUMS.index("variance"), 0] / passes, density @ np.exp(grid), rtol=1e-5)
     np.testing.assert_allclose(sums[-1, 0] / passes, density @ rates, rtol=1e-5, atol=1e-5)
@@ -882,7 +882,7 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
 @compiled(error_model="numpy")
 def _passed_on(table: np.ndarray, taken: np.ndarray, moved: np.ndarray, seen: np.ndarray, whole: np.ndarray) -> None:
     """``moved`` after passes in which the members take the steps ``taken`` [passes, members] block by block, what each had been told of when its turn came, ``seen`` [passes, members], and at the end of each pass, ``whole``."""
-    members, steps, sums = moved.shape[0], np.zeros(moved.shape[0], dtype=np.float32), np.empty((visits.BLOCK, lanes.LANES), dtype=np.float32)
+    members, steps, sums = moved.shape[0], np.zeros(moved.shape[0], dtype=np.float32), np.empty((visits.BLOCK, lanes.WIDE), dtype=np.float32)
     for turn in range(taken.shape[0]):
         for block in range(-(-members // visits.BLOCK)):
             first, end = visits._border(members, block), visits._border(members, block + 1)
