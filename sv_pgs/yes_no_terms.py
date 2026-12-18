@@ -67,8 +67,8 @@ class Reference(NamedTuple):
     factor: F64Array
 
     def in_steps(self, covariates: F64Array) -> Reference:
-        """The same likelihood with each person's weight at the nearest step (``steps_of``), as the tables of chains have it. Its slope stays, so it is at the same place, and its parabola is another by a 32,766th of
-        the largest weight a person at most, or a whole step for those below one. Tables, reads and residuals that go by one set of weights belong to one density."""
+        """The same likelihood with each person's weight at the nearest step (``steps_of``), as the tables of chains have it. Its slope stays, so it is at the same place, and its parabola is another by half
+        a step a person at most, or by less than one for those below one. Tables, reads and residuals that go by one set of weights belong to one density."""
         shares, step = steps_of(self.weights)
         weights = shares * step
         if np.array_equal(weights, self.weights):
