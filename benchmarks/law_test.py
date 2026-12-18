@@ -65,7 +65,7 @@ from scipy.stats import norm
 
 from benchmarks import simulate
 from benchmarks.gibbs import SWAP_CORRELATION, _sweeps, _tables
-from benchmarks.judge import beyond, score_beyond
+from benchmarks.judge import accuracy, beyond, score_beyond
 from benchmarks.simulate import CODES_PER_ALLELE
 
 SEED = 20261217
@@ -380,10 +380,8 @@ class Trait:
 
     def judged(self, score: np.ndarray) -> tuple[float, float]:
         """``r2`` and ``lost`` of a score in the trait's own unit."""
-        score, square = score_beyond(self.covariates, score), float(self.truth @ self.truth)
-        both = float(score @ self.truth)
-        r2 = both**2 / (square * float(score @ score)) if square and score.any() else 0.0
-        return r2, float(np.mean(np.square(self.truth - score)) - np.mean(np.square(self.truth))) / self.variance
+        score = score_beyond(self.covariates, score)
+        return accuracy(self.truth, score)[0], float(np.mean(np.square(self.truth - score)) - np.mean(np.square(self.truth))) / self.variance
 
 
 def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, workers: int, kept: Path | None = None) -> None:

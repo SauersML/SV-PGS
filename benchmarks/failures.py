@@ -39,6 +39,8 @@ import numpy as np
 from scipy.optimize import minimize_scalar
 from scipy.stats import norm
 
+from benchmarks.judge import accuracy
+
 ONE_THREAD = dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NUM_THREADS"), "1")
 SCORED = 500
 CLEARLY = 0.02
@@ -243,10 +245,6 @@ def ridge(data: Data, index: int) -> np.ndarray:
     return standard[scored] @ (share * train.T @ (vectors @ (turned / total)))
 
 
-def squared_correlation(score: np.ndarray, truth: np.ndarray) -> float:
-    return float(np.corrcoef(score, truth)[0, 1] ** 2) if np.ptp(score) > 0 and np.ptp(truth) > 0 else 0.0
-
-
 def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
     """What ``model`` gives for each trait, beside ridge regression."""
     from sv_pgs.artifact import _scores, model_subset
@@ -256,12 +254,12 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
     scored = np.arange(data.people, data.people + SCORED)
     for index, trait_name in enumerate(model.model_names):
         own = model_subset(model, [trait_name])
-        row: dict[str, object] = {"ridge_r2": squared_correlation(ridge(data, index), data.genetic[scored, index]),
+        row: dict[str, object] = {"ridge_r2": accuracy(data.genetic[scored, index], ridge(data, index))[0],
                                   "converged": "yes" if own.converged[0] else "no"}
         failed = bool(unscorable_codes(acceptance(own.certificate, own.refusals)))
         row |= {"outcome": "failed" if failed else "score", "note": " | ".join(own.refusals)[:300]}
         genetic, _linear = _scores([own], store, scored, data.covariates[scored], budget, None)
-        row |= {"r2": squared_correlation(genetic.means[:, 0], data.genetic[scored, index]), "modes": int(own.certificate["mixture_components"][0])}
+        row |= {"r2": accuracy(data.genetic[scored, index], genetic.means[:, 0])[0], "modes": int(own.certificate["mixture_components"][0])}
         row["collapse"] = "yes" if row["ridge_r2"] - row["r2"] > max(CLEARLY, 0.2 * row["ridge_r2"]) else "no"
         rows.append(row)
     return rows

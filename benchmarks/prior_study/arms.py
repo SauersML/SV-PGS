@@ -55,7 +55,7 @@ from scipy.optimize import brentq
 from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
-from benchmarks import gibbs
+from benchmarks import gibbs, judge
 from benchmarks.machine import processor
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
@@ -807,15 +807,6 @@ def class_genetic_values(cohort: Cohort, truth: dict) -> np.ndarray:
     return parts
 
 
-def accuracy(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:
-    """The squared correlation of the outcome and the score, both beyond the covariates, and the outcome's slope on it."""
-    beyond = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (outcome, score)]
-    if not np.any(score) or not np.any(outcome):
-        return 0.0, float("nan")
-    product = beyond[0] @ beyond[1]
-    return float(product**2 / ((beyond[0] @ beyond[0]) * (beyond[1] @ beyond[1]))), float(product / (beyond[1] @ beyond[1]))
-
-
 def assess(cohort: Cohort, result: dict) -> dict:
     """One fit against the truth in the test people: accuracy, calibration and interval coverage in all, by ancestry and
     by class, and the prior it learned. The outcome is the true genetic value; ``trait_r2`` is against the trait."""
@@ -832,11 +823,11 @@ def assess(cohort: Cohort, result: dict) -> dict:
 
     def judged(part: int, people: np.ndarray | slice = slice(None)) -> dict[str, float]:
         value, score = values[people, part], means[people, part]
-        r2, slope = accuracy(value, score, covariates[people])
+        r2, slope = judge.accuracy_beyond(covariates[people], value, score)
         return {"r2": r2, "slope": slope, "coverage": float(np.mean((value >= lower[people, part]) & (value <= upper[people, part])))}
 
     record |= {
-        **judged(0), "trait_r2": accuracy(outcome, means[:, 0], covariates)[0], "score_sd": float(means[:, 0].std()),
+        **judged(0), "trait_r2": judge.accuracy_beyond(covariates, outcome, means[:, 0])[0], "score_sd": float(means[:, 0].std()),
         "error_sd": float((values[:, 0] - means[:, 0]).std()), "interval_width": float(np.mean(upper[:, 0] - lower[:, 0])),
     }
     if np.unique(outcome).size == 2:

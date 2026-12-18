@@ -114,11 +114,13 @@ def test_a_records_own_term_is_the_sum_over_its_people():
 
 
 def test_an_own_term_stays_right_where_a_few_carriers_are_likely_cases_already():
-    """20 and 141 carriers, one in seven of them at a chance around .9 from effects of other records and the rest below 1 %, or all scattered by 1.5 log odds: K from its table and from the people."""
+    """20 and 141 carriers, one in seven of them at a chance around .9 from effects of other records and the rest below 1 %, or all scattered by 1.5 log odds, and some or all of these out of reach of any
+    effect, at chances whose powers are 0 in double precision: K from its table and from the people."""
     rng, people = np.random.default_rng(6), 20_000
-    for carriers, few in ((20, True), (141, True), (141, False)):
+    for carriers, few, out in ((20, True, 0), (141, True, 0), (141, False, 0), (141, False, 40), (141, False, 141)):
         reach = -4.8 + 0.4 * rng.standard_normal(people)
         reach[:carriers] = np.where(np.arange(carriers) < carriers / 7, 2.2, -5.0) + 0.5 * rng.standard_normal(carriers) if few else -4.8 + 1.5 * rng.standard_normal(carriers)
+        reach[:out] = -150.0 - 100.0 * rng.random(out)
         chance, codes = expit(reach), np.zeros((1, people), dtype=np.uint8)
         codes[0, :carriers] = 127
         weight = chance * (1.0 - chance)

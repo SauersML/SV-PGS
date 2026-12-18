@@ -109,7 +109,7 @@ def judged(cohort: Path, name: str, way: str, out: Path) -> dict[str, float | st
         return {"saved": loss(plain) - loss(log_odds), "top": float(chance[top].mean() / risk[judged_on][top].mean())}
 
     found |= {
-        "ended": "yes", "r2": float(np.corrcoef(beyond, true)[0, 1] ** 2) if beyond.any() else 0.0, "auc": expected_auc(beyond, risk),
+        "ended": "yes", "r2": judge.accuracy(true, beyond)[0], "auc": expected_auc(beyond, risk),
         "auc_gain": expected_auc(prediction[judged_on], risk[judged_on]) - expected_auc(plain[judged_on], risk[judged_on]),
         "scored": str(bool(beyond.std() > 0)), **risks(FrozenCalibration.fit(prediction[fitted], outcome[fitted]).logits(prediction)),
         **({f"direct_{key}": value for key, value in risks(direct).items()} if direct is not None else {}),

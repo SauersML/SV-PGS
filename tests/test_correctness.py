@@ -77,3 +77,10 @@ def test_the_package_with_the_true_law_is_the_exact_posterior_over_its_size_and_
     assert abs(fitted["r2"] - known["r2"]) < 0.01 and abs(fitted["slope"] - known["slope"]) < 0.05
     assert abs(fitted["error_ratio"] / known["error_ratio"] - 1.0) < 0.1 and abs(fitted["people_variance"] - known["people_variance"]) < 0.05
     assert abs(fitted["common"] - known["common"]) < 0.05
+
+
+def test_a_law_that_expects_far_too_much_variance_is_not_called_converged() -> None:
+    """In this draw both starts have given the same scores under a law that expects ten thousand million times the true variance, and the fit was called converged at r2 .52, where the true law has .76."""
+    row = correctness.by_the_package(correctness.drawn(correctness.SETTINGS["strong_ld_1_causal_h0.2"], 1016), "full")
+    print(row)
+    assert row["learned_variance"] < 10.0 or not row["converged"]
