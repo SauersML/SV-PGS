@@ -103,7 +103,7 @@ Only 1c515e1e also has fc62f468, which lets a kernel's threads sleep while they 
 **Compared.** Fits at different commits over one simulated cohort, `100k`: 100,000 records on 35 Mb, 1,000 of them causal, one draw. Its heritability is .05, but the covariates take
 out the differences between the ancestries, and .016 is left beyond them: a perfect score would have r2 .020 with the trait. Some fits take only its first 30,000 people. The other traits (`causal` other than 1,000, `cases`, or a note that says so) belong to the same people and
 have the same heritability. `linked` is another cohort of 30,000 with a stretch of 6 Mb in strong long-range LD, as beside a centromere. `2k` is a small cohort like it, to try the command. `panel` has a million
-records from real haplotypes, the cohort of `results/million_records`, and its trait 5,000 causal ones. Five rows are about memory alone, from the cohort `wide` of the prior study: their prior was given, so they had nothing to search.
+records from real haplotypes, six chromosomes of the public 1000 Genomes panel, and its trait 5,000 causal ones. Five rows are about memory alone, from the cohort `wide` of the prior study: their prior was given, so they had nothing to search.
 
 **How to read it.** The fits stopped after different numbers of rounds, so their totals can't be compared. In five rounds main (0693bad7) took 1,497 seconds and
 another outer loop (5b0175a8) 1,633; main's 6,011 seconds are 16 rounds. Two loops needn't be equally far after five rounds either.
@@ -142,5 +142,5 @@ returns.
 
 A commit that isn't in main has a tag: `git fetch origin tag experiment/speed_100k/COMMIT`. Rows whose note names `--blas-threads` were started with that
 option by their commit's own `benchmarks/scale_fit.py`; `speed.py` runs them with the factor on one thread. The rows of `wide` come from
-`benchmarks/prior_study`. Those of `panel` are the trait `quantitative` of the cohort that the command in `results/million_records` makes, and the traits of `law_test` those of `benchmarks/law_test.py`. Each is one
+`benchmarks/prior_study`. Those of `panel` are the trait `quantitative` of the cohort that `python -m benchmarks.panel_parts PARTS WORK chr17 chr18 chr19 chr20 chr21 chr22` and `python -m benchmarks.panel_cohort PARTS OUT` make in 22 minutes on 16 cores (15 GB), and the traits of `law_test` those of `benchmarks/law_test.py`. Each is one
 `fit_model.write_model` on the 100,000 training people. `sv-pgs fit` makes two fits since 16f2b948, one of them on four fifths of the people.

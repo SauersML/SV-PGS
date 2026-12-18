@@ -12,7 +12,7 @@ written once and only while the fit holds it. What nothing held any more is ``Go
 
 A search in another process has its answers here too (``carried``). What it holds of the fit's arrays, it holds here (``own_process``).
 
-A journal is saved where the fit says it can go on from there (``pause``), and within a read of the genotypes where its owner says so (``midway``), as units (``units``): the newest course whose
+A journal is saved where the fit says it can go on from there (``pause``), and within a read of the genotypes where its owner says so (``midway``), as units (``finished``): the newest course whose
 arrays are all there counts. The fit waits while what it has is copied in memory. A thread beside it writes the copy, and only then what came before goes."""
 from __future__ import annotations
 
@@ -51,7 +51,8 @@ _ASKED = -math.inf
 """When somebody last asked for a save at once (``save_soon``)."""
 
 _COPY = threading.Lock()
-"""Whoever saves has it until the save is written: the fits of a process take turns, so that their memory holds one copy at a time."""
+"""Whoever saves a copy has it until that is written, so that the fits of a process hold one at a time. The others save later, or without a copy where a save has to be: all of a card's
+fits finish learning in the same moment, and 15 that waited for turns took 20 s to write .2 GB."""
 
 
 class OtherCourse(RuntimeError):
@@ -333,7 +334,7 @@ class Journal(_Course):
         return self._saved < _ASKED or time.monotonic() - self._saved >= max(EVERY, self._waited / SHARE, len(_OPEN) * self._wrote)
 
     def save(self, waits: bool = False) -> None:
-        """Without ``waits`` nothing is saved while this fit's last save is written, or the copy of another's."""
+        """With ``waits`` it is saved now, whatever is being written. Without, nothing is saved while this fit's last save is written, or the copy of another's."""
         if not waits and (_COPY.locked() or self._writing is not None and not self._writing.done()):
             return
         if waits and self._writing is not None:
@@ -343,11 +344,13 @@ class Journal(_Course):
         size, copied, broker = sum(own.copied_bytes for own in new.values()), True, current_broker()
         with contextlib.ExitStack() as room:
             if size:
-                if not _COPY.acquire(blocking=waits):
+                copied = _COPY.acquire(blocking=False)
+                if not copied and not waits:
                     return
-                room.callback(_COPY.release)
-                # Where a copy has no room it would push tables out, which take longer to make than this to write. So the fit waits.
-                copied = broker is None or broker.admits(HOST, size)
+                if copied:
+                    room.callback(_COPY.release)
+                    # Where a copy has no room it would push tables out, which take longer to make than this to write. So the fit waits.
+                    copied = broker is None or broker.admits(HOST, size)
                 if broker is not None and copied:
                     room.enter_context(broker.reserve(HOST, size, "a save of a fit, until it is written"))
                 if copied:

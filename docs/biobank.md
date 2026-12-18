@@ -95,6 +95,30 @@ A disease that isn't there is an entry of its own in `diseases`:
 a measured trait already has. A person with one of the codes, or a more special one, on two dates is a case. A code that the
 database's `concept` table lacks stops the run, which then names it.
 
+**The measured traits that the package names aren't released yet**, because making their values from the raw measurements doesn't end for some of
+them. The launcher starts no job that would make them. Until then a measured trait comes from a table of your own, as an entry in `traits`:
+
+```json
+{"name": "my_ldl", "table": "/data/my_ldl.tsv"}
+```
+
+The table is tab-separated, with the columns `research_id`, `value`, `age` (in years, when the value was measured) and `sex` (`female` or `male`; anything
+else counts as not recorded), and others if you like. It has one line for each person who has a value; the others aren't in it. The path is the one that
+the machine of the run sees: a table in the ops bucket is under `/mnt/disks/ops/`. The name follows the rules above.
+
+The values are taken as they are, so prepare them first:
+
+- Bring all to one unit and take out impossible ones. A single 9,999,999 among LDL values hides everything else.
+- Give a person with several readings their mean, and their mean age. Treated people aren't corrected either.
+- Give a skewed value, such as triglycerides, as its logarithm.
+- Don't give yes/no values: zeros and ones would be fitted as a measurement. Define a disease for those.
+
+    uv run all-of-us table my_ldl.tsv
+
+checks a table. It names the wrong lines, never a person or a value, and says how many people count as people without a recorded sex. A run checks its tables too, before it does anything else, and stops at a wrong one.
+Its log says how many people with genotypes have a value: far fewer than you expect means that the IDs are written in another way. Nothing asks the
+health records for such a trait.
+
 ## Choices
 
 | Key | |
@@ -105,7 +129,7 @@ database's `concept` table lacks stops the run, which then names it.
 | `cross_fit` | true (the default): a model per fold and one on everybody, for each trait and arm. False: one model, tested on one fold |
 | `calibration_fraction` | the share of families kept back to turn a disease's score into a probability |
 | `disease_likelihood` | has to be named, because the cost depends on it. `bernoulli`, the template's choice, models each person's probability of having a disease, with effects on the log-odds scale; `gaussian_working` fits no and yes as the numbers 0 and 1, like a measured trait. [A comparison](../benchmarks/results/likelihood/README.md) says what each is better at. The hours and costs known so far are for `gaussian_working`; for `bernoulli`, which takes longer, none are measured at a biobank's size yet |
-| `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` | the small variants that the fit reads: those with at least this frequency of the rarer allele, and at least this r² between the imputed and the true genotype. The template's .01 and .3 have left about 8 of 128 million imputed records in a whole genome. 0, the default of both, hands every record to the fit, which then needs many times the memory and the hours |
+| `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` | the small variants that the fit reads: those with at least this frequency of the rarer allele, and at least this r² between the imputed and the true genotype. The template's .01 and .3 have left about 8 of 128 million imputed records in a whole genome. Small variants that break a gene are read from the frequency of the structural ones on, because nearly all of them are rare. By public frequencies that adds some thousands of records ([what it is worth](../benchmarks/results/sv_losses), calculated and not yet measured in a fit). 0, the default of both, hands every record to the fit, which then needs many times the memory and the hours |
 | `fit_minimum_sv_minor_allele_frequency`, `fit_minimum_sv_r2` | the same for structural variants, which most often are rare. The template's .0001 is 20 copies among 100,000 people. Below its r² of .1 an SV brings next to nothing: at .5 a fifth of the gain is left ([measured](../benchmarks/results/sv_pays)). The fit's log says how many of each kind it keeps |
 | `fit_memory_gb` | `{"host": GB, "card": GB}`, what a fit may take of the machine's memory, and what it plans with of each graphics card's. `all-of-us memory --config run_config.json` says what the fits need, once the steps before the fit are finished. No fit starts without it. It changes no model, only how many are fitted at once, so a run can go on on a machine with more or less memory: finished models stay |
 | `codec` | `zstd` or `raw`, how the store keeps its genotypes |

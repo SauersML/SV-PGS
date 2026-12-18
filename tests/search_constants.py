@@ -184,7 +184,7 @@ REASONS: dict[str, set[float]] = {
         1023.0,
     },
     "wide_sweeps.py": {
-        # _BESIDE: blocks between two moves of the residuals: with 20,000 people, 20,000 records and eight yes/no traits four needed 11.5 passes to within .001 where one needed 10.6, and the people's arrays cross the card's memory a quarter as often (benchmarks/results/wide_blocks)
+        # _BESIDE: blocks between two moves of the residuals: with 20,000 people, 20,000 records and eight yes/no traits four needed 11.5 passes to within .001 where one needed 10.6, and the people's arrays cross the card's memory a quarter as often (`wide_blocks` in benchmarks/ANSWERED.md)
         4,
         # WHOLE: the kernels' own cut, WHOLE in cuda/genotypes.cu: two pieces of eleven digits
         -21,

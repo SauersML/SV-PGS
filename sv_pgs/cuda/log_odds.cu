@@ -28,7 +28,8 @@ __device__ __forceinline__ double line_of(const double* const coefficients, cons
 }
 
 // The log odds score + C coefficients, and the weights and the slope there. ``weak`` is the precision of a weak prior of everybody's log odds around ``level``: it keeps them finite where
-// the covariates separate the cases. One block of threads for so many people of a trait.
+// the covariates separate the cases. The root of a weight is rounded to float16's 11 digits, and the weight is its square, exactly: the reads and residuals take the weight and the tables' products
+// its root (``card_tables.py``), so all go by the same numbers. One block of threads for so many people of a trait.
 extern "C" __global__ void about(
     const float* const score, const double* const coefficients, const float* const signs, const float* const* const covariates, const double* const levels, const double* const weaks,
     const double* const variances, const double* const steps, const int* const halves, const int people, float* const predictor, float* const weights, float* const pull)
@@ -45,7 +46,8 @@ extern "C" __global__ void about(
     double away[2];  // the chance of the label that this person doesn't have, and its square
     powers_of<2>(-sign * eta, {sqrt(variances[trait]), steps[trait], halves[trait]}, away);
     predictor[at] = (float)eta;
-    weights[at] = (float)(away[0] - away[1] + weak);
+    const float root = __uint_as_float((__float_as_uint((float)sqrt(away[0] - away[1] + weak)) + 0x1000u) & 0xFFFFE000u);
+    weights[at] = root * root;
     pull[at] = (float)(sign * away[0] - weak * (eta - levels[trait]));
 }
 
@@ -90,7 +92,8 @@ extern "C" __global__ void sums(
     out[((long long)chunk * traits + trait) * ENTRIES + entry] = sum;
 }
 
-// Every chain's r becomes its log odds, score their mean over each trait's chains, and ``apart`` their variance.
+// Every chain's r becomes its log odds, score their mean over each trait's chains, and ``apart`` their variance. Its squares are counted about the mean so far, so none is below 0: as a difference of sums they
+// would be rounding where all chains stand at one place, and a variance below 0 has no root.
 extern "C" __global__ void odds(
     const float* const predictor, const float* const weights, const float* const pull, const int people, const int chains, float* const residuals, float* const score,
     float* const apart)
@@ -99,16 +102,16 @@ extern "C" __global__ void odds(
     if (person >= people) return;
     const long long at = (long long)trait * people + person;
     const double weight = weights[at];
-    double sum = 0.0, squares = 0.0;  // of how far each is from the old ones
+    double mean = 0.0, squares = 0.0;  // of how far each is from the old ones
     for (int chain = 0; chain < chains; ++chain) {
         float* const own = residuals + ((long long)trait * chains + chain) * people + person;
-        const double from = weight > 0.0 ? ((double)pull[at] - (double)*own) / weight : 0.0;
+        const double from = weight > 0.0 ? ((double)pull[at] - (double)*own) / weight : 0.0, off = from - mean;
         *own = (float)((double)predictor[at] + from);
-        sum += from;
-        squares += from * from;
+        mean += off / (chain + 1);
+        squares += off * (from - mean);
     }
-    score[at] = (float)((double)predictor[at] + sum / chains);
-    apart[at] = (float)((squares - sum * sum / chains) / (chains - 1));
+    score[at] = (float)((double)predictor[at] + mean);
+    apart[at] = (float)(squares / (chains - 1));
 }
 
 // out [chunk][trait]: the sum of ``apart`` over people. A thread a trait.

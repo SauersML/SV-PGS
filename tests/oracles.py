@@ -62,7 +62,7 @@ def fit_at_exponent(occasions: Occasions, exponent: float) -> OccasionModelFit:
     """The per-occasion model's fit at one Box-Cox exponent (``fit_occasion_model`` without the exponent search)."""
     model = _Model(occasions)
     model.held = (model.exponent_place,)
-    return _averaged(model, model.climb(model.start(exponent)))
+    return _averaged(model, model.fit(model.start(exponent)))
 
 
 def level_posterior_at(
@@ -73,8 +73,7 @@ def level_posterior_at(
     outside the fit, and the exactness checks."""
     residuals = box_cox(occasions.values, exponent)[0] - occasions.design @ fixed_effects
     first = np.searchsorted(occasions.person_index, np.arange(occasions.person_count + 1))
-    with np.errstate(divide="ignore"):  # noise of one size: no share is gross
-        return level_posterior(residuals, first, level_variance, np.log(noise_shares), noise_variances)
+    return level_posterior(residuals, first, level_variance, np.log(noise_shares), noise_variances)
 
 
 INDEPENDENT_EFFECTS = CurvatureCorrection()

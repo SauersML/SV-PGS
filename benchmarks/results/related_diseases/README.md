@@ -14,7 +14,7 @@ is: .007 in place of .002. A whole genome is enough: .031. Diseases without rela
 direction. A disease with 50, 200 or 500 cases may have a relative with thousands. How much better could its score be, how much of that can be
 had without fitting anything a second time, and does it hurt a disease that has no relative?
 
-Knowing only the *place* of the effects was [not worth it](../shared_places). Here size and sign are shared as well.
+Knowing only the *place* of the effects was not worth it (`shared_places` at 7b27ce2f). Here size and sign are shared as well.
 
 ## Two traps
 
@@ -25,7 +25,7 @@ Knowing only the *place* of the effects was [not worth it](../shared_places). He
 
 ## Design
 
-- **People, records, strength:** as in [`shared_places`](../shared_places): 99,999 people in training, 20,001 held out, ten copies of 10,000 records, together a sixtieth
+- **People, records, strength:** as in `shared_places` at 7b27ce2f: 99,999 people in training, 20,001 held out, ten copies of 10,000 records, together a sixtieth
   of a genome, heritability .008 on the liability scale. Thirty such parts, with the same diseases and relations, stand for half a genome.
 - **Diseases:** 100, ten each with 50, 200, 500 and 2,000 cases, sixty with 1,000 to 30,000, evenly spread on the log scale.
 - **Effects:** about 20 records per copy, SVs three times as often and with twice the variance. Relatives have theirs at the same records, with a correlation.

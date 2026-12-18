@@ -7,7 +7,7 @@ file that a power cut left short ends every later run. Here each variant is one 
 compiled from what the kernel and everything it calls are now: their own code, wherever it lies, not the rest of their files. So a
 folder of compiled kernels (``NUMBA_CACHE_DIR``) serves every checkout and every version of the package at once, and can be taken to
 another machine: kernels for another kind of processor lie beside those of this one. A kernel runs what is in its file, so nobody else may be able to
-write to the folder. Files of older versions stay until someone deletes them.
+write to the folder. Files of older versions stay until someone deletes them. Whoever changes what is written into a file gives the files another ending.
 """
 
 from __future__ import annotations
@@ -34,8 +34,6 @@ from numba.core.serialize import dumps
 from numba.core.types import BaseNamedTuple
 
 from sv_pgs.progress import log, tell
-
-_MADE_BY = sys.implementation.cache_tag, numba.__version__, np.__version__
 
 # Numba's workqueue layer, its fallback without TBB and OpenMP, crashes where two threads launch parallel kernels at once.
 # Every launch holds this lock and uses every worker anyway. A read for several fits holds it from its first kernel to its last
@@ -116,19 +114,9 @@ def folder_of(kernel: Any) -> str:
     return kernel._cache._cache_path
 
 
-def made_for(kernel: Any) -> tuple[Any, ...]:
-    """What the compiled code depends on besides the package: the versions of Python, Numba and NumPy, and the processor."""
-    return *_MADE_BY, kernel.targetctx.codegen().magic_tuple()
-
-
-def is_kept(kernel: Any, kinds: tuple[Any, ...]) -> bool:
-    """Whether the variant for arguments of these types is on disk."""
-    return os.path.exists(kernel._cache._file(kernel._cache._index_key(kinds, kernel.targetctx.codegen())))
-
-
-def calls(kernel: Any) -> set[str]:
-    """The names of all kernels that are compiled into this one."""
-    return set(kernel._cache._reached()) - {kernel._cache._kernel}
+def file_of(kernel: Any, kinds: tuple[Any, ...]) -> str:
+    """Where the variant for arguments of these types lies once it is compiled. The name follows its code, so other code has another file."""
+    return kernel._cache._file(kernel._cache._index_key(kinds, kernel.targetctx.codegen()))
 
 
 class _VariantFiles(FunctionCache):
@@ -140,7 +128,7 @@ class _VariantFiles(FunctionCache):
             # Numba names the folder in there after the source's path, which is another one in every checkout.
             self._cache_path = os.path.join(numba.config.CACHE_DIR, function.__module__.partition(".")[0])
 
-    def _reached(self) -> dict[str, Any]:
+    def _origin(self) -> str:
         """What the kernel is compiled from: its definition when it was imported and the constants it names, and the same for every kernel it calls. What else it
         names, such as an intrinsic or a module, counts with the whole text of its file."""
         found: dict[str, Any] = {}
@@ -160,20 +148,25 @@ class _VariantFiles(FunctionCache):
                     named.append((name, _constant(value)))
                 else:
                     named.append((name, files._elsewhere(value)))
-        return found
+        return repr(sorted(found.items()))
 
     def _elsewhere(self, value: Any) -> str:
-        """Numba's and NumPy's by name, since the file's name has their versions."""
+        """Numba's and NumPy's by name, since the file's name has their versions. ``compiled``, which every kernel names, by its own definition: the rest of this
+        file keeps results and changes none."""
         module = value.__name__ if isinstance(value, ModuleType) else getattr(value, "__module__", None) or self._py_func.__module__
         if module.partition(".")[0] in ("numba", "numpy"):
             return getattr(value, "__name__", None) or repr(value)
         if module == self._py_func.__module__:
             return self._source
         path = getattr(sys.modules[module], "__file__", None) or ""
-        return _text(path, (os.path.getmtime(path), os.path.getsize(path))) if path.endswith(".py") else module
+        if not path.endswith(".py"):
+            return module
+        text = _text(path, (os.path.getmtime(path), os.path.getsize(path)))
+        return _definition(text, compiled.__code__.co_firstlineno)[0] if value is compiled else text
 
     def _file(self, key: Any) -> str:
-        variant = hashlib.sha256(repr((_MADE_BY, key, *_places(key[0]), repr(sorted(self._reached().items())))).encode()).hexdigest()
+        made_by = sys.implementation.cache_tag, numba.__version__, np.__version__
+        variant = hashlib.sha256(repr((made_by, key, *_places(key[0]), self._origin())).encode()).hexdigest()
         return os.path.join(self._cache_path, f"{self._kernel}.{variant}.nbc")
 
     def _load_overload(self, sig: Any, target_context: Any) -> Any:

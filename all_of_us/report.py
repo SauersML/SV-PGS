@@ -16,6 +16,7 @@ from scipy import stats
 from all_of_us import held_out_comparison, probability_calibration
 from all_of_us.across_traits import CANNOT_BE_SCORED, EVERYBODY, MAIN, OWN_GAIN_ERROR, TOO_FEW, Tested, UNREAD, across_traits, main_people
 from all_of_us.config import ARMS, WorkspaceConfig
+from all_of_us.fit import kind_floors
 from all_of_us.held_out import (
     HeldOutCell,
     STACKING_SPLITS,
@@ -41,7 +42,7 @@ from all_of_us.held_out_comparison import (
     weighted_sum,
     with_interval,
 )
-from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, values_shown, write_tables
+from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, VARIANTS, number_text, shown_counts, values_shown, write_tables
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.small_counts import is_small
 from all_of_us.run import Run
@@ -406,7 +407,9 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         for rows, more in zip((accuracy, comparison), made):
             rows += more
     tested, few_apart = run_tests(run, read)
+    variants = run.summary("fit")["variants"]
     tables = {
+        VARIANTS.name: [(kind, variants[kind]["in_the_store"], variants[kind]["in_the_fit"], *floors) for kind, floors in kind_floors(*run.config.fit_floors()).items()],
         ACCURACY.name: accuracy,
         COMPARISON.name: comparison,
         QUARANTINED.name: [(name, "; ".join(arms)) for name, arms in quarantined.items()],

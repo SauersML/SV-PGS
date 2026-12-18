@@ -126,6 +126,7 @@ def fit(folder: Path, commits: Mapping[str, str], laws: Sequence[str], settings:
         runner.workers.each(one, [(seed, setting) for seed in seeds for setting in settings])
     if out.exists():
         add(rows_of(side_by_side.read(out), short))
+    runner.ended()
 
 
 def main() -> None:

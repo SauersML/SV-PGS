@@ -47,8 +47,14 @@ def test_cuda_the_codes_come_back_from_pieces_that_stay_or_go(monkeypatch: pytes
         for _read in range(3):
             for start, stop in ((0, 5), (5, 9)):
                 found = cupy.full((stop - start, fours), 55, dtype=cupy.int8)
-                packed.unpack(start, stop, found)
+                packed.unpack(start, stop, np.arange(stop - start, dtype=np.int32), found)
                 np.testing.assert_array_equal(found.get()[:, :people], codes[order[start:stop]])
+                # only the second and the last of them, the last one first
+                rows, chosen = np.full(stop - start, -1, dtype=np.int32), cupy.full((3, fours), 55, dtype=cupy.int8)
+                rows[[1, -1]] = 1, 0
+                packed.unpack(start, stop, rows, chosen)
+                np.testing.assert_array_equal(chosen.get()[:2, :people], codes[order[[stop - 1, start + 1]]])
+                assert np.all(chosen.get()[2] == 55)
             assert (packed.held == packed.nbytes) is (room == "all")
         assert (packed.sent == 5) is (room == "all")
         # a caller may go back to the piece before while the next one is on its way

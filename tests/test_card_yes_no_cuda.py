@@ -6,11 +6,12 @@ import pytest
 
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_log_odds import LogOdds
-from sv_pgs.card_sampler import Likelihoods, squares, two_layouts
+from sv_pgs.card_sampler import Layout, Likelihoods, largest_ratios, squares
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.cuda import kernel
 from sv_pgs.yes_no_terms import CURVE, NARROW, Asked, _lost, _peak, _points, _wide_masses, about, in_units, terms_of
+from tests.halves import in_halves, weighing
 from tests.packed import packed_genotypes
 from tests.test_card_sampler_cuda import PADDED, PEOPLE, _problem
 
@@ -18,6 +19,16 @@ cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
 
 RECORDS, TRAITS, CLASSES, NODES, NUMBERS, SIZES = 300, 3, 2, 20, 4, 64
+
+
+def test_the_largest_ratio_of_each_column_is_found() -> None:
+    """How far a trait's points go out hangs on it. A record that nobody carries counts as none, also where a column has no other."""
+    rng = np.random.default_rng(4)
+    log_scale, squares, units = rng.normal(-3.0, 1.5, (RECORDS, TRAITS)), rng.exponential(50.0, (RECORDS, TRAITS)), rng.random((RECORDS, TRAITS, 2)) + 0.1
+    squares[7], squares[:, 1] = 0.0, 0.0
+    found = largest_ratios(cupy, *(cupy.asarray(values, dtype=np.float32) for values in (log_scale, squares)), cupy.asarray(units, dtype=np.float32)[:, :, 1])
+    assert found[1] == -np.inf
+    np.testing.assert_allclose(found[[0, 2]], (log_scale + np.log(np.maximum(squares, 1e-300) / units[:, :, 1])).max(axis=0)[[0, 2]], rtol=1e-5)
 
 
 @pytest.mark.parametrize("acting", [False, True])
@@ -71,7 +82,8 @@ def test_the_terms_of_records_are_those_of_the_processors() -> None:
             labels[codes[-1] != np.bincount(codes[-1] + 127).argmax() - 127] = 1.0
         everybody.append(labels)
         scores.append(own @ design)
-        references.append(about(labels, covariates.T, scores[-1], np.ones(PEOPLE, dtype=bool), variance))
+        reference = about(labels, covariates.T, scores[-1], np.ones(PEOPLE, dtype=bool), variance)
+        references.append(weighing(reference, covariates.T, in_halves(reference.weights)))
         terms, curve = terms_of(tile.host_codes, Asked.about(references[-1], covariates.T)).of(group, sign), np.empty((len(CURVE), group.size))
         in_units(np.stack([terms.pull, terms.bend, terms.share]), curve)
         exact.append(terms.square)
@@ -81,7 +93,7 @@ def test_the_terms_of_records_are_those_of_the_processors() -> None:
         return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
 
     adjusting = Covariates(cupy, single(covariates))
-    _other, layout = two_layouts(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, group, sign, adjusting, 1, 2)
+    layout = Layout(cupy, PEOPLE, packed_genotypes(cupy, codes), means, scales, group, sign, adjusting, 1, 2)
     odds = LogOdds(cupy, [adjusting] * 2, np.stack(everybody))
     odds.variance[:] = variances
     odds.write_about(single(np.stack(scores)))

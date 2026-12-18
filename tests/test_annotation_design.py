@@ -5,8 +5,9 @@ from scipy.interpolate import BSpline
 from scipy.integrate import quad
 
 from sv_pgs.annotation_design import LawColumns, annotation_design, most_law_columns, small_kinds, spline_basis, structural_records
-from sv_pgs.effect_law import FREQUENCY_SLOPE
+from sv_pgs.effect_law import CODING, FREQUENCY_SLOPE, Update, factors, posterior
 from sv_pgs.effects_by_type import REPEAT, SHORT_INDEL, variant_types
+from sv_pgs.function_annotations import GENE_CHANGES
 from sv_pgs.scale_mixture import class_log_density, initial_hyperparameters, scale_mixture_prior
 
 
@@ -270,3 +271,31 @@ def test_a_learned_law_takes_a_store_s_annotations_as_they_are() -> None:
     # A cohort without structural variants has their two columns all the same, so that a number stands at the same place in every law.
     law = LawColumns.of(variance, 1000, np.zeros(count), np.zeros(count, dtype=bool), lengths, {}, {}, {})
     assert law.names == ("frequency", "SV", "SV length") and not law.others.any()
+
+
+def test_a_law_expects_the_published_factor_of_coding_variants_and_of_no_others() -> None:
+    count = 40
+    variance, none, outside, coding = np.linspace(0.1, 0.4, count), np.zeros(count, dtype=bool), GENE_CHANGES.index("outside exons"), ("synonymous", "coding base", "amino acids")
+    changes = np.full(count, outside, dtype=np.int32)
+    changes[: 2 * len(GENE_CHANGES)] = np.tile(np.arange(len(GENE_CHANGES)), 2)
+    distance = np.random.default_rng(3).exponential(1.0, count)
+
+    def law(changes: np.ndarray, name: str = "gene_change") -> LawColumns:
+        return LawColumns.of(variance, 1000, np.zeros(count), none, np.ones(count), {}, {name: changes, "distance": distance}, {name: GENE_CHANGES})
+
+    found = law(changes)
+    published = np.isin(found.names, [f"gene_change {kind}" for kind in coding])
+    assert published.sum() == 3 and np.isnan(found.known[:, :4]).all()
+    odds, sizes = np.split(found.known[:, 4:], 2, axis=1)
+    np.testing.assert_array_equal(np.isnan(odds), np.tile(~published, (2, 1)))
+    np.testing.assert_array_equal(odds, sizes)
+    np.testing.assert_allclose((odds + sizes)[0, published], np.log(7.8), atol=0.01)
+    np.testing.assert_allclose(np.hypot(*np.stack([odds, sizes])[:, 1, published]), CODING[1])
+    # A trait that says nothing keeps the published factor, and the others stay at none.
+    update, size = Update("few", 1e-6, len(found.names), 1, 1, 1, found.known), found.known.shape[1]
+    silent = posterior(np.zeros((size, size)), np.zeros(size), update.centre, 20_000, 1, update.spread)
+    middle = factors({"draws": silent.draws, "matters": silent.matters})[0]
+    np.testing.assert_allclose(middle[published], CODING[0], atol=0.1)
+    np.testing.assert_allclose(middle[~published], 0.0, atol=0.1)
+    # Where most records are coding, the steps are from those, and nothing published says how large they are; nor under another name.
+    assert np.isnan(law(np.where(changes == outside, GENE_CHANGES.index("amino acids"), changes)).known).all() and np.isnan(law(changes, "tissue").known).all()

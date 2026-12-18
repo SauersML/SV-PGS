@@ -17,6 +17,24 @@ from tests.oracles import normal_law
 DRAWS = 64
 
 
+def _logistic_ridge(design: np.ndarray, labels: np.ndarray, spread: float) -> tuple[np.ndarray, float, np.ndarray, np.ndarray]:
+    """The effects, each N(0, ``spread``) before the labels, the intercept, and every person's variance and weight, where the package's fits of a yes/no trait end too: at the normal law whose weights
+    are the likelihood's curvature at each person's own mean and variance. Weights from anywhere else would not fit the residuals, and the step reads both."""
+    share = labels.mean()
+    mean, variance, moved = np.full(len(labels), np.log(share / (1.0 - share))), np.zeros(len(labels)), np.inf
+    while moved > 1e-8:
+        chance, weights, _loss = logistic_expectations(mean, variance)
+        middle = weights @ design / weights.sum()
+        centred, answer = design - middle, mean + (labels - chance) / weights
+        inverse = np.linalg.inv(centred.T @ (weights[:, None] * centred) + np.eye(design.shape[1]) / spread)
+        effect = inverse @ (centred.T @ (weights * answer))
+        intercept = weights @ answer / weights.sum() - middle @ effect
+        variance = np.einsum("pr,pr->p", centred @ inverse, centred) + 1.0 / weights.sum()
+        new = design @ effect + intercept
+        mean, moved = new, np.abs(new - mean).max()
+    return effect, float(intercept), variance, weights
+
+
 def _fitted(traits: int, people: int, records: int, relatives: float, rng: np.random.Generator, missing: float = 0.0) -> SimpleNamespace:
     """Ridge fits of yes/no traits, the even ones with 4 % cases and the others with 40 %. Traits 0 and 1 have effects of correlation ``relatives``, and every even trait has most of the rest of its
     liability in common with the next. A part of the people, ``missing``, has no label for trait 1."""
@@ -33,19 +51,15 @@ def _fitted(traits: int, people: int, records: int, relatives: float, rng: np.ra
     slope, scoring, fits, training = odds_per_liability(share), [], [], genotypes[:people]
     for trait in range(traits):
         counts = np.isfinite(targets[:, trait])
-        cases = targets[counts, trait].mean()
-        weight, spread = cases * (1.0 - cases), 0.4 / records * slope[trait] ** 2
-        own = training[counts]
-        inverse = np.linalg.inv(spread * own @ own.T + np.eye(len(own)) / weight)
-        effect = spread * own.T @ (inverse @ ((targets[counts, trait] - cases) / weight))
-        mixed = training @ own.T
-        variance = np.maximum(spread * np.square(training).sum(axis=1) - spread**2 * np.einsum("pq,qr,pr->p", mixed, inverse, mixed, optimize=True), 0.0)
-        alpha, error = np.array([np.log(cases / (1.0 - cases))]), 1.0 / np.sqrt(weight * len(own))
+        spread, (variance, weights) = 0.4 / records * slope[trait] ** 2, np.zeros((2, people))
+        effect, intercept, variance[counts], weights[counts] = _logistic_ridge(training[counts], targets[counts, trait], spread)
+        alpha, error = np.array([intercept]), 1.0 / np.sqrt(weights.sum())
         scoring.append(ScoringModel(
             store_rows=np.arange(records), signed_means=np.zeros(records), signed_scales=np.ones(records), coefficients=effect, posterior_draws=normal_law(effect, np.full(records, np.sqrt(spread)), DRAWS),
-            alpha=alpha, trait_type=TraitType.BINARY, predictive_intercept_shift=0.0, genetic_variance=float(variance[counts].mean()), covariate_draws=np.repeat(alpha[:, None], DRAWS, axis=1), covariate_spread=np.full((1, 1), error),
+            alpha=alpha, trait_type=TraitType.BINARY, predictive_intercept_shift=0.0, genetic_variance=float(variance[counts].mean() - error**2), covariate_draws=np.repeat(alpha[:, None], DRAWS, axis=1),
+            covariate_spread=np.full((1, 1), error),
         ))
-        fits.append(FittedPeople(training @ effect, training @ effect + alpha, np.where(counts, variance + error**2, 0.0), np.where(counts, weight, 0.0)))
+        fits.append(FittedPeople(training @ effect, training @ effect + alpha, variance, weights))
     return SimpleNamespace(scoring=scoring, people=tuple(fits), groups=((np.arange(traits), np.arange(people)),), targets=targets, new=genotypes[people:], truth=genetic[people:], training=training)
 
 
@@ -65,10 +79,9 @@ def test_a_rare_trait_learns_from_its_relative(tmp_path: Path, missing: float) -
     models, change = _better(fitted, tmp_path)
     assert change[0] > 0.1
     assert change[1:].min() > -0.01
-    # What the relative explains is no longer uncertain: of the part of the genetic variance that was open, the gain in r2 in new people. Nothing else changed for a trait without one.
-    alone, before = np.sqrt(DRAWS / (DRAWS - 1)), np.corrcoef(fitted.new @ fitted.scoring[0].coefficients, fitted.truth[:, 0])[0, 1] ** 2
-    gained = change[0] / (1.0 - before)
-    assert 0.5 * gained < 1.0 - (models[0].draw_spread / alone) ** 2 < 1.5 * gained
+    # Nothing changed for a trait without a relative, but that the draws are taken around their own mean.
+    alone = np.sqrt(DRAWS / (DRAWS - 1))
+    assert models[0].draw_spread < 0.9 * alone
     assert np.array([model.draw_spread for model in models[2:]]) == pytest.approx(np.full(28, alone), rel=0.05)
     for trait, (model, before, people) in enumerate(zip(models, fitted.scoring, fitted.people)):
         # The covariates' part takes up what the scores moved on average, at the likelihood's weights.
@@ -76,10 +89,19 @@ def test_a_rare_trait_learns_from_its_relative(tmp_path: Path, missing: float) -
         assert abs(np.sum(people.weights * moved)) < 1e-6 * np.sum(people.weights), trait
 
 
+def test_what_a_relative_explains_is_no_longer_uncertain_and_the_rest_still_is(tmp_path: Path) -> None:
+    said, true = 0.0, 0.0
+    for seed in range(8):
+        fitted = _fitted(4, 2_000, 400, 0.9, np.random.default_rng(seed))
+        model, slope = _better(fitted, tmp_path)[0][0], odds_per_liability(fitted.targets[:, 0].mean())
+        said, true = said + model.genetic_variance, true + np.var(slope * fitted.truth[:, 0] - fitted.new @ model.coefficients)
+    assert said == pytest.approx(true, rel=0.15)
+
+
 def test_traits_that_share_nothing_lose_nothing(tmp_path: Path) -> None:
     changes = np.concatenate([_better(_fitted(20, 2_000, 400, 0.0, np.random.default_rng(seed)), tmp_path)[1] for seed in range(3)])
-    assert changes.mean() > -0.002
-    assert changes.min() > -0.01
+    assert changes.mean() > -0.0005
+    assert np.mean(changes < -0.002) < 0.05
 
 
 def test_the_predictive_keeps_the_share_of_cases(tmp_path: Path) -> None:

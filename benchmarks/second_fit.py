@@ -127,7 +127,7 @@ def main() -> None:
                 told(fits.row(trait, "anew", fits.training, seed))
             for plan in given.again:
                 left, kept = map(int, plan.split("+"))
-                with patch.multiple(posterior_chains, BURN_AGAIN=left, READS_AGAIN=kept):
+                with patch.multiple(posterior_chains, BURN_AGAIN=left, READS_ON=kept, LONGEST=kept):
                     told(fits.row(trait, plan, fits.training, 1, begun=first))
 
 

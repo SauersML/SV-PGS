@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import errno
 import io
+import math
 import mmap
 import os
 import shutil
@@ -22,8 +23,8 @@ import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from concurrent.futures import Future, ThreadPoolExecutor, wait
-from contextlib import ExitStack, contextmanager
+from concurrent.futures import Future, ThreadPoolExecutor
+from contextlib import ExitStack
 from functools import cached_property
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -34,12 +35,12 @@ from numpy.typing import NDArray
 from scipy.stats import t as student_t
 
 from sv_pgs._typing import I64Array
-from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS, MAXIMUM_CODE, MISSING_CODE, _pread_exact
+from sv_pgs.code_arrays import MAXIMUM_CODE, MISSING_CODE, _pread_exact, scratch
 from sv_pgs.codes_together import TOGETHER, lowest, ones, unlike
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader, finish
 from sv_pgs.finished import Unit
-from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker
+from sv_pgs.memory_broker import HOST, TooLittleMemory, begin, current_broker
 from sv_pgs.progress import GB, log, timing
 
 # 8-bit store code offset.
@@ -246,14 +247,14 @@ def _apart(part, start, in_run, most):
     return unlike(part, start, most)
 
 
-@compiled(parallel=True, nogil=True)
+@compiled(nogil=True)
 def _tally(tile, columns, base, in_run, line_of, counts, missing, fractions, sums, squares):
-    """The codes of the people ``columns`` go to the front of each row. From them each record's rule, how many people of each block differ
+    """The codes of the people ``columns`` go to the front of each row of a group. From them each record's rule, how many people of each block differ
     from it, how many have no code and how many no whole number of copies, and the sums of its signed codes and their squares."""
     people = columns.shape[0]
-    for task in numba.prange(tile.shape[0]):
-        row = np.int64(task)
-        line, many, whole = tile[row, :people], np.empty((_TABLES, MISSING_CODE + 1), np.int64), np.empty((counts.shape[1], _COPIES), np.int64)
+    many, whole = np.empty((_TABLES, MISSING_CODE + 1), np.int64), np.empty((counts.shape[0], _COPIES), np.int64)
+    for row in range(tile.shape[0]):
+        line = tile[row, :people]
         if columns[people - 1] != people - 1:
             _take(tile[row], columns, line)
         _count(line, many, whole)
@@ -269,26 +270,25 @@ def _tally(tile, columns, base, in_run, line_of, counts, missing, fractions, sum
         plainly, shared = plain < min(run, listed), run <= min(listed, plain)
         in_run[row], base[row], line_of[row] = shared, most - SIGNED_CODE_OFFSET, 0 if plainly else -1
         missing[row], fractions[row], sums[row], squares[row] = many[0, MISSING_CODE], between, total, square
-        for b in range(counts.shape[1]):
+        for b in range(counts.shape[0]):
             found, part = 0, line[b * PEOPLE : min(people, (b + 1) * PEOPLE)]
             if shared:
                 found = part.shape[0] - whole[b].sum()
             elif not plainly:
                 for start in range(0, part.shape[0], TOGETHER):
                     found += ones(unlike(part, start, most))
-            counts[row // GROUP, b, row % GROUP] = found
+            counts[b, row] = found
 
 
-@compiled(parallel=True, nogil=True)
+@compiled(nogil=True)
 def _write_lists(tile, people, base, in_run, counts, at, person, code):
     """Whoever differs from a record's rule, each block's people from the entry ``at`` on."""
-    for task in numba.prange(tile.shape[0]):
-        row = np.int64(task)
-        most, group, own = np.int64(base[row]) + SIGNED_CODE_OFFSET, row // GROUP, row % GROUP
-        for b in range(counts.shape[1]):
-            if not counts[group, b, own]:
+    for row in range(tile.shape[0]):
+        most = np.int64(base[row]) + SIGNED_CODE_OFFSET
+        for b in range(counts.shape[0]):
+            if not counts[b, row]:
                 continue
-            entry, part = at[group, b, own], tile[row, b * PEOPLE : min(people, (b + 1) * PEOPLE)]
+            entry, part = at[b, row], tile[row, b * PEOPLE : min(people, (b + 1) * PEOPLE)]
             for start in range(0, part.shape[0], TOGETHER):
                 left = _apart(part, start, in_run[row], most)
                 while left != np.uint64(0):
@@ -297,9 +297,9 @@ def _write_lists(tile, people, base, in_run, counts, at, person, code):
                     entry, left = entry + 1, left & (left - np.uint64(1))
 
 
-@compiled(parallel=True, nogil=True)
+@compiled(nogil=True)
 def _write_plain(tile, records, plain):
-    for k in numba.prange(records.shape[0]):
+    for k in range(records.shape[0]):
         row, line = tile[records[k]], plain[k]
         for i in range(line.shape[0]):
             line[i] = np.int64(row[i]) - SIGNED_CODE_OFFSET
@@ -413,14 +413,13 @@ def _parts_of(different, records, split, table, edges):
         edges[q + 1] = edges[q] + many
 
 
-@compiled(parallel=True, nogil=True)
+@compiled(nogil=True)
 def _share(tile, members, slot, near, split, rows, table, edges, spot, found):
     """The runs [members, piece] that each 32 ``members`` (-1 at the end: none) come to. One with too many rows is halved, and its halves the same."""
     people, parts = near.shape[2], RUN // _FEWEST
-    for task in numba.prange(members.shape[0]):
-        run = np.int64(task)
-        nested, fits, different = np.empty((2 * parts, people), np.uint8), np.empty(parts, np.bool_), np.empty(min(people, _ROWS_OF_ALL), np.uint64)
-        number, keys = np.full(1 << 2 * _BYTE, -1, np.int16), np.empty(_ROWS_OF_A_BLOCK, np.int64)
+    nested, fits, different = np.empty((2 * parts, people), np.uint8), np.empty(parts, np.bool_), np.empty(min(people, _ROWS_OF_ALL), np.uint64)
+    number, keys = np.full(1 << 2 * _BYTE, -1, np.int16), np.empty(_ROWS_OF_A_BLOCK, np.int64)
+    for run in range(members.shape[0]):
         _copies_of(tile, members[run], nested)
         _nest(nested, number, keys, fits)
         first, length, piece = 0, RUN, 0
@@ -437,19 +436,6 @@ def _share(tile, members, slot, near, split, rows, table, edges, spot, found):
                 length = first & -first  # the other half, or the next as long as the halves before together
             else:
                 length //= 2
-
-
-@compiled(parallel=True, nogil=True)
-def _close_up(runs, pieces, stops, near, split, rows, table, all_near, all_split, all_rows, all_table):
-    """The runs [``runs``, ``pieces``] one after the other in the arrays for all, number k from ``stops`` [array, k] to ``stops`` [array, k + 1]."""
-    for task in numba.prange(runs.shape[0]):
-        k = np.int64(task)
-        u, p = runs[k], pieces[k]
-        starts, sizes = stops[:, k], stops[:, k + 1] - stops[:, k]
-        all_near[starts[0] : stops[0, k + 1]] = near[u, p, : sizes[0]]
-        all_split[starts[1] : stops[1, k + 1]] = split[u, p].reshape(-1)[: sizes[1]]
-        all_rows[starts[2] : stops[2, k + 1]] = rows[u, p, : sizes[2]]
-        all_table[starts[3] : stops[3, k + 1]] = table[u, p].reshape(-1)[: sizes[3]]
 
 
 # A mebibyte: long enough that a disk is busy with reading and not with being asked, short enough that many threads share a block; it changes the time alone.
@@ -472,8 +458,9 @@ def free_bytes(folder: Path) -> int:
     return shutil.disk_usage(_nearest(folder)).free
 
 
-def on_memory(folder: Path, mounts: Path = Path("/proc/self/mountinfo")) -> bool:
+def on_memory(folder: Path) -> bool:
     """Whether the files of ``folder``, which needn't be there yet, lie in memory and on no disk (Linux's tmpfs and ramfs)."""
+    mounts = Path("/proc/self/mountinfo")
     if not mounts.exists():
         return False
     device = os.stat(_nearest(folder)).st_dev
@@ -484,20 +471,29 @@ def on_memory(folder: Path, mounts: Path = Path("/proc/self/mountinfo")) -> bool
     return False
 
 
-class Growing:
-    """An array that grows at its end, and nothing may look at it meanwhile. Linux moves its pages without a second copy."""
+# Chosen by hand: an eighth. An array of a few GB then moves some dozens of times and not once a group. Pages that nobody has written to take no memory.
+_SPARE = 8
+"""An array that needs more room gets one part in so many beyond it."""
 
-    def __init__(self, dtype: Any) -> None:
-        self.dtype, self._array = np.dtype(dtype), np.empty(0, dtype=dtype)
+
+class Growing:
+    """An array that grows at its end. Nobody is given a view of it meanwhile: one that somebody still holds, such as the frames of an exception that
+    the compiler caught, would keep it from growing. Linux moves its pages without a second copy."""
+
+    def __init__(self, dtype: Any, pool: ThreadPoolExecutor) -> None:
+        self.dtype, self._size, self._pool = np.dtype(dtype), 0, pool
         self._memory: mmap.mmap | None = None
+        self._copies = deque[Future[None]]()
 
     @property
     def array(self) -> NDArray[Any]:
-        return self._array
+        """All of it, for those who read it once it is whole."""
+        self.wait()
+        return np.empty(0, self.dtype) if self._memory is None else np.frombuffer(self._memory, self.dtype, self._size)
 
     @property
     def size(self) -> int:
-        return self._array.size
+        return self._size
 
     @property
     def nbytes(self) -> int:
@@ -507,22 +503,35 @@ class Growing:
         """The bytes of memory that nobody can take away again, of ``count`` entries."""
         return count * self.dtype.itemsize
 
-    def room(self, count: int) -> NDArray[Any]:
-        """Where its next ``count`` entries are to be written. It has them once ``has`` was told so."""
-        held, size = self._array, self._array.size + count
-        if not count:
-            return held[size:]
-        if self._memory is not None and sys.platform == "linux":
-            self._array = held = np.empty(0, dtype=self.dtype)  # a view of the old size would forbid the new one
-            self._memory.resize(size * self.dtype.itemsize)
-        else:
-            self._memory = mmap.mmap(-1, size * self.dtype.itemsize, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
-        self._array = np.frombuffer(self._memory, dtype=self.dtype, count=size)
-        self._array[: held.size] = held
-        return self._array[size - count :]
+    def wait(self, left: int = 0) -> None:
+        """At most ``left`` pieces of what it has are still being copied afterwards. What failed is an error here."""
+        while len(self._copies) > left:
+            self._copies.popleft().result()
+
+    def grow(self, count: int) -> None:
+        """It has ``count`` entries more, all zero."""
+        before, held, after = self.nbytes, self._memory, (self._size + count) * self.dtype.itemsize
+        if after > (0 if held is None else len(held)):
+            self.wait()  # they are copied to where the memory is now
+            room = after + after // _SPARE
+            if held is not None and sys.platform == "linux":
+                held.resize(room)
+            else:
+                self._memory = mmap.mmap(-1, room, flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+                if held is not None:
+                    self._memory[:before] = held[:before]
+        self._size += count
 
     def has(self, entries: NDArray[Any]) -> None:
-        """``entries``, which ``room`` gave, are written."""
+        """It has ``entries`` too, at its end. Threads copy them beside whatever else runs (``wait``)."""
+        before, step = self._size, _AT_ONCE // self.dtype.itemsize
+        self.grow(entries.size)
+
+        def copied(start: int) -> None:
+            part = entries[start : start + step]
+            np.frombuffer(self._memory, self.dtype, part.size, (before + start) * self.dtype.itemsize)[:] = part
+
+        self._copies.extend(self._pool.submit(copied, start) for start in range(0, entries.size, step))
 
 
 def _head(dtype: np.dtype[Any], size: int) -> bytes:
@@ -537,7 +546,8 @@ class Filed(Growing):
     that wrote them where the file is mapped would wait for a network disk at every page they come to."""
 
     def __init__(self, dtype: Any, disk: Disk, name: str) -> None:
-        super().__init__(dtype)
+        super().__init__(dtype, disk.pool)
+        self._array = np.empty(0, self.dtype)
         # Neither emptied nor needed to be there; with the rights that any new file has.
         self._file = open(disk.folder / f"{name}.npy", "r+b", buffering=0, opener=lambda path, flags: os.open(path, flags | os.O_CREAT, 0o666))
         self._disk, self._begin = disk, len(_head(self.dtype, 0))
@@ -545,23 +555,17 @@ class Filed(Growing):
 
     @property
     def array(self) -> NDArray[Any]:
+        self.wait()
         if self._array.size != self._size:
             self._memory = mmap.mmap(self._file.fileno(), self._begin + self.nbytes)
             self._array = np.frombuffer(self._memory, dtype=self.dtype, count=self._size, offset=self._begin)
         return self._array
 
-    @property
-    def size(self) -> int:
-        return self._size
-
     def takes(self, count: int) -> int:
         return super().takes(count) if self._disk.is_memory else 0
 
-    def room(self, count: int) -> NDArray[Any]:
-        return np.empty(count, dtype=self.dtype)
-
     def has(self, entries: NDArray[Any]) -> None:
-        self._disk.write(self._file.fileno(), self._begin + self.nbytes, entries)
+        self._copies.extend(self._disk.write(self._file.fileno(), self._begin + self.nbytes, entries))
         self._size += entries.size
 
     def read(self, start: int, count: int) -> None:
@@ -586,35 +590,35 @@ class Disk:
 
     def __init__(self, folder: Path, threads: int) -> None:
         self.folder, self.is_memory = folder, on_memory(folder)
-        self._pool, self._asked = ThreadPoolExecutor(threads, thread_name_prefix="reading-ahead"), deque[Future[None]]()
+        self.pool, self._asked = ThreadPoolExecutor(threads, thread_name_prefix="reading-ahead"), deque[Future[None]]()
         self._settling = deque[Future[None]]()
         self._one_at_a_time = threading.Lock()
 
-    def write(self, file: int, start: int, entries: NDArray[Any]) -> None:
-        """``file`` has ``entries`` from the byte ``start`` on."""
+    def write(self, file: int, start: int, entries: NDArray[Any]) -> list[Future[None]]:
+        """``file`` has ``entries`` from the byte ``start`` on once these are done."""
         if not entries.size:
-            return
+            return []
         whole = memoryview(entries).cast("B")
         # Whole pages: two threads in one page would wait for each other.
         cuts = [0, *range(-start % _AT_ONCE, len(whole), _AT_ONCE), len(whole)]
 
         def written(at: int, stop: int) -> None:
-            while at < stop:
-                at += os.pwrite(file, whole[at:stop], start + at)
+            try:
+                while at < stop:
+                    at += os.pwrite(file, whole[at:stop], start + at)
+            except OSError as error:
+                if error.errno not in (errno.ENOSPC, errno.EDQUOT):
+                    raise
+                raise TooLittleMemory(f"the disk of {self.folder} is full: the genotypes need {entries.nbytes / GB:.1f} GB more there") from error
 
-        try:
-            for part in [self._pool.submit(written, at, stop) for at, stop in zip(cuts[:-1], cuts[1:])]:
-                part.result()
-        except OSError as error:
-            if error.errno not in (errno.ENOSPC, errno.EDQUOT):
-                raise
-            raise TooLittleMemory(f"the disk of {self.folder} is full: the genotypes need {entries.nbytes / GB:.1f} GB more there") from error
+        return [self.pool.submit(written, at, stop) for at, stop in zip(cuts[:-1], cuts[1:])]
 
     def settle(self, files: Iterable[Filed]) -> None:
         """``files`` are whole, and what was written to them goes to the disk now, beside whatever else runs. A disk that couldn't take it is an error at the next ``ahead``."""
         for file in files:
+            file.wait()
             file.end()
-            self._settling.append(self._pool.submit(file.settle))
+            self._settling.append(self.pool.submit(file.settle))
 
     def ahead(self, parts: Iterable[tuple[Filed, int, int]]) -> None:
         """Of each of ``parts`` the entries from the first number to the second come to memory now, beside whatever else runs. A disk that couldn't read what was asked for before is an error here."""
@@ -624,7 +628,7 @@ class Disk:
                     begun.popleft().result()
         for part, first, last in parts:
             start, stop = first * part.dtype.itemsize, last * part.dtype.itemsize
-            self._asked.extend(self._pool.submit(part.read, at, min(_AT_ONCE, stop - at)) for at in range(start, stop, _AT_ONCE))
+            self._asked.extend(self.pool.submit(part.read, at, min(_AT_ONCE, stop - at)) for at in range(start, stop, _AT_ONCE))
 
 
 class Held(NamedTuple):
@@ -634,6 +638,28 @@ class Held(NamedTuple):
     """Read a group after another, from memory or a disk."""
     places: int
     """What says where they are, always in memory."""
+
+
+class _Group(NamedTuple):
+    """What a group of records adds to each array that grows, by the array's name. Its numbers count from the group's own beginning until ``SharedCodes._add`` puts it behind the others."""
+
+    plain: NDArray[np.int8]
+    person: NDArray[np.uint16]
+    code: NDArray[np.int8]
+    slot: NDArray[np.int64]
+    edges: NDArray[np.int64]
+    spot: NDArray[np.int64]
+    first: NDArray[np.int64]
+    few: NDArray[np.int64]
+    near: NDArray[np.uint8]
+    split: NDArray[np.uint16]
+    rows: NDArray[np.uint16]
+    table: NDArray[np.int8]
+
+
+def _room(name: str, dtype: Any, *shape: int) -> NDArray[Any]:
+    """An array that this thread uses again for its next group, whose memory needn't be found and cleared once more."""
+    return scratch(f"packing_{name}", math.prod(shape) * np.dtype(dtype).itemsize).view(dtype).reshape(shape)
 
 
 class SharedCodes:
@@ -646,17 +672,19 @@ class SharedCodes:
     def __init__(self, records: int, people: int, reserve: Callable[[int], None] = lambda _bytes: None, disk: Disk | None = None) -> None:
         self.records, self.people, self._reserve, self._filled, self._disk = int(records), int(people), reserve, 0, disk
 
+        pool = ThreadPoolExecutor(numba.get_num_threads(), thread_name_prefix="copying") if disk is None else disk.pool
+
         def codes(name: str, dtype: Any) -> Growing:
-            return Growing(dtype) if disk is None else Filed(dtype, disk, name)
+            return Growing(dtype, pool) if disk is None else Filed(dtype, disk, name)
 
         blocks, groups = -(-self.people // PEOPLE), -(-self.records // GROUP)
         self._near, self._split = codes("_near", np.uint8), codes("_split", np.uint16)
         self._rows, self._table = codes("_rows", np.uint16), codes("_table", np.int8)
         self._person, self._code, self._plain = codes("_person", np.uint16), codes("_code", np.int8), codes("_plain", np.int8)
-        self._first, self._few = Growing(np.int64), Growing(np.int64)
-        self._spot, self._edges, self._slot = Growing(np.int64), Growing(np.int64), Growing(np.int64)
-        self._first.room(1)
-        self._few.room(1)
+        self._first, self._few = Growing(np.int64, pool), Growing(np.int64, pool)
+        self._spot, self._edges, self._slot = Growing(np.int64, pool), Growing(np.int64, pool), Growing(np.int64, pool)
+        self._first.grow(1)
+        self._few.grow(1)
         self._runs, self._begin, self._counts = np.zeros(groups + 1, np.int64), np.empty((groups, blocks + 1), np.int64), np.zeros((groups, blocks, GROUP), np.uint16)
         self._in_run, self._seat, self._line = np.empty(self.records, np.bool_), np.full(self.records, -1), np.full(self.records, -1)
         self._base, self.fractions = np.empty(self.records, np.int64), np.empty(self.records, np.int64)
@@ -701,76 +729,95 @@ class SharedCodes:
     def _by_record(self) -> int:
         return sum(part.nbytes for part in vars(self).values() if isinstance(part, np.ndarray))
 
-    @contextmanager
-    def _more(self, *wanted: tuple[Growing, int]) -> Iterator[list[NDArray[Any]]]:
-        """Room for so many entries more of each of these arrays, which have them once they are written there."""
-        self._reserve(self._by_record + sum(part.takes(part.size) for part in self._growing) + sum(part.takes(int(count)) for part, count in wanted))
-        ends = [part.room(int(count)) for part, count in wanted]
-        yield ends
-        for (part, _count), end in zip(wanted, ends):
-            part.has(end)
-
     def put(self, start: int, tile: NDArray[np.uint8], columns: NDArray[np.int64]) -> None:
         """The records from ``start`` on, the next ones: the codes in ``tile``, a row each, of the people in its ascending ``columns``. The
         tile's rows are written over."""
-        tile, stop = np.ascontiguousarray(tile), start + tile.shape[0]
+        tile = np.ascontiguousarray(tile)
+        self.pack(start, start + tile.shape[0], tile.shape[1], lambda low, high: tile[low - start : high - start], columns)
+
+    def pack(self, start: int, stop: int, width: int, codes_of: Callable[[int, int], NDArray[np.uint8]], columns: NDArray[np.int64]) -> None:
+        """The records from ``start`` to ``stop``, the next ones: ``codes_of`` gives those from one number to another, a row of ``width`` codes each, which are written over, and
+        ``columns`` are the people. A thread takes a group from there to its packed form alone and waits for nobody, since no group needs another one. They are
+        added in their order, so all is the same for any number of threads."""
         if start != self._filled or start % GROUP or stop > self.records or (stop % GROUP and stop != self.records):
             raise ValueError(f"the records {start} to {stop} are not the next whole groups of {GROUP} after {self._filled} of {self.records}")
-        if columns.shape != (self.people,) or columns[0] < 0 or columns[-1] >= tile.shape[1] or np.any(np.diff(columns) <= 0):
-            raise ValueError(f"{tile.shape} codes don't hold {self.people} ascending people")
-        put, missing = slice(start, stop), np.empty(tile.shape[0], np.int64)
-        base, in_run, line = self._base[put], self._in_run[put], self._line[put]
-        launch(_tally, tile, columns, base, in_run, line, self._counts[start // GROUP :], missing, self.fractions[put], self.sums[put], self.squares[put])
-        if missing.any():
-            line[:] = -1
-            raise ValueError(f"record {start + int(np.argmax(missing))} has a code above {MAXIMUM_CODE} (missing)")
-        whole, held = np.flatnonzero(line >= 0), self._plain.size // self.people
-        line[whole] = held + np.arange(whole.size)
-        with self._more((self._plain, whole.size * self.people)) as (plain,):
-            launch(_write_plain, tile, whole, plain.reshape(-1, self.people))
-        self._list(slice(start // GROUP, -(-stop // GROUP)), tile, base, in_run)
-        self._run(start, tile, in_run)
-        self._filled = stop
+        if columns.shape != (self.people,) or columns[0] < 0 or columns[-1] >= width or np.any(np.diff(columns) <= 0):
+            raise ValueError(f"rows of {width} codes don't hold {self.people} ascending people")
+        threads, under_way = numba.get_num_threads(), deque[Future[_Group]]()
+        with ThreadPoolExecutor(threads, thread_name_prefix="packing") as pool:
+            try:
+                for low in range(start, stop, GROUP):
+                    under_way.append(begin(pool, self._packed, low, min(low + GROUP, stop), codes_of, columns))
+                    if len(under_way) > 2 * threads:
+                        self._add(under_way.popleft().result(), threads)
+                while under_way:
+                    self._add(under_way.popleft().result(), threads)
+            except BaseException:
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
+        for part in self._growing:
+            part.wait()
         if self._disk is not None and stop == self.records:
             self._disk.settle(part for part in self._growing if isinstance(part, Filed))
 
-    def _list(self, groups: slice, tile: NDArray[np.uint8], base: NDArray[np.int64], in_run: NDArray[np.bool_]) -> None:
-        counts, begin, before = self._counts[groups], self._begin[groups], self._person.size
+    def _packed(self, start: int, stop: int, codes_of: Callable[[int, int], NDArray[np.uint8]], columns: NDArray[np.int64]) -> _Group:
+        """The group of the records from ``start`` to ``stop``."""
+        tile, put, group = codes_of(start, stop), slice(start, stop), start // GROUP
+        base, in_run, line, counts, missing = self._base[put], self._in_run[put], self._line[put], self._counts[group], np.empty(stop - start, np.int64)
+        _tally(tile, columns, base, in_run, line, counts, missing, self.fractions[put], self.sums[put], self.squares[put])
+        if missing.any():
+            line[:] = -1
+            raise ValueError(f"record {start + int(np.argmax(missing))} has a code above {MAXIMUM_CODE} (missing)")
+        self._seat[put] = -1
+        whole = np.flatnonzero(line >= 0)
+        line[whole] = np.arange(whole.size)
+        plain = np.empty((whole.size, self.people), np.int8)
+        _write_plain(tile, whole, plain)
         ends = np.cumsum(counts, dtype=np.int64).reshape(counts.shape)
-        at, more = ends - counts, int(ends[-1, -1, -1])
-        begin[:, 0], begin[:, 1:] = before + at[:, 0, 0], before + ends[:, :, -1]
-        with self._more((self._person, more), (self._code, more)) as (person, code):
-            launch(_write_lists, tile, self.people, base, in_run, counts, at, person, code)
+        self._begin[group, 0], self._begin[group, 1:] = 0, ends[:, -1]
+        person, code = np.empty(ends[-1, -1], np.uint16), np.empty(ends[-1, -1], np.int8)
+        _write_lists(tile, self.people, base, in_run, counts, ends - counts, person, code)
+        return _Group(plain, person, code, *self._runs_of(start, tile, np.flatnonzero(in_run)))
 
-    def _run(self, start: int, tile: NDArray[np.uint8], in_run: NDArray[np.bool_]) -> None:
-        own = [low + np.flatnonzero(in_run[low : low + GROUP]) for low in range(0, tile.shape[0], GROUP)]
-        begun = np.cumsum([0, *(-(-records.size // RUN) for records in own)])
-        members = np.full((begun[-1], RUN), -1)
-        for records, first in zip(own, begun):
-            members.reshape(-1)[first * RUN : first * RUN + records.size] = records
+    def _runs_of(self, start: int, tile: NDArray[np.uint8], records: NDArray[np.int64]) -> Iterator[NDArray[Any]]:
+        """What ``_Group`` has of its ``records`` that are held in runs, from ``slot`` on. They get their seats among the group's own."""
+        members = np.full((-(-records.size // RUN), RUN), -1)
+        members.reshape(-1)[: records.size] = records
         # The most there can be. Only what is written of it takes memory.
         blocks, shape = self._begin.shape[1] - 1, (members.shape[0], RUN // _FEWEST)
         most = min(self.people, _ROWS_OF_A_BLOCK * blocks)
-        slot, near, split = np.empty((*shape, RUN), np.int64), np.empty((*shape, self.people), np.uint8), np.empty((*shape, most, PARTS), np.uint16)
-        rows, table = np.empty((*shape, most), np.uint16), np.empty((*shape, PARTS * min(self.people, _COPIES**PART), PART), np.int8)
-        edges, spot, found = np.empty((*shape, PARTS + 1), np.int64), np.empty((*shape, blocks + 1), np.int64), np.zeros(shape, np.int64)
-        launch(_share, tile, members, slot, near, split, rows, table, edges, spot, found)
-        made, before = np.nonzero(found), int(self._runs[start // GROUP])
-        self._runs[start // GROUP + 1 : start // GROUP + 1 + len(own)] = before + np.searchsorted(made[0], begun[1:])
+        near, split = _room("near", np.uint8, *shape, self.people), _room("split", np.uint16, *shape, most, PARTS)
+        rows, table = _room("rows", np.uint16, *shape, most), _room("table", np.int8, *shape, PARTS * min(self.people, _COPIES**PART), PART)
+        slot, edges, spot = (np.empty((*shape, many), np.int64) for many in (RUN, PARTS + 1, blocks + 1))
+        found = np.zeros(shape, np.int64)
+        _share(tile, members, slot, near, split, rows, table, edges, spot, found)
+        made = np.nonzero(found)
         slot, edges, spot, found = slot[made], edges[made], spot[made], found[made]
-        seats, there = RUN * (before + np.arange(found.size))[:, None] + np.arange(RUN), slot >= 0
+        there = slot >= 0
         slot[there] += start
-        self._seat[slot[there]] = seats[there]
-        stops = np.zeros((4, found.size + 1), np.int64)  # a row for each of the 4 arrays ``of_rows``
-        np.cumsum((np.full(found.size, self.people), found * PARTS, spot[:, -1], edges[:, -1] * PART), axis=1, out=stops[:, 1:])
-        spot += self._rows.size + stops[2, :-1, None]
-        first, few = self._first.array[-1] + np.cumsum(found), self._few.array[-1] + np.cumsum(edges[:, -1])
-        of_runs = (self._slot, slot), (self._edges, edges), (self._spot, spot), (self._first, first), (self._few, few)
-        of_rows = self._near, self._split, self._rows, self._table
-        with self._more(*((held, part.size) for held, part in of_runs), *zip(of_rows, stops[:, -1])) as ends:
-            for (_, part), end in zip(of_runs, ends):
-                end[:] = part.reshape(-1)
-            launch(_close_up, *made, stops, near, split, rows, table, *ends[len(of_runs) :])
+        self._seat[slot[there]] = np.flatnonzero(there)
+        many, of_parts = spot[:, -1].copy(), edges[:, -1]
+        spot += (np.cumsum(many) - many)[:, None]
+        yield from (slot, edges, spot, np.cumsum(found), np.cumsum(of_parts))
+        for part, sizes in (near, np.full(found.size, self.people)), (split, found * PARTS), (rows, many), (table, of_parts * PART):
+            yield np.concatenate([part.reshape(-1)[:0], *(part[run, piece].reshape(-1)[:size] for run, piece, size in zip(*made, sizes))])
+
+    def _add(self, group: _Group, copying: int) -> None:
+        """``group`` is the next one. At most ``copying`` pieces of each array are still being copied afterwards."""
+        put, number = slice(self._filled, self._filled + GROUP), self._filled // GROUP
+        line, seat, runs = self._line[put], self._seat[put], int(self._runs[number])
+        line[line >= 0] += self._plain.size // self.people
+        seat[seat >= 0] += RUN * runs
+        self._begin[number] += self._person.size
+        self._runs[number + 1] = runs + group.first.size
+        for part, before in (group.spot, self._rows.size), (group.first, self._split.size // PARTS), (group.few, self._table.size // PART):
+            part += before
+        wanted = [(getattr(self, f"_{name}"), part.reshape(-1)) for name, part in group._asdict().items()]
+        self._reserve(self._by_record + sum(part.takes(part.size) for part in self._growing) + sum(held.takes(part.size) for held, part in wanted))
+        for held, part in wanted:
+            held.has(part)
+            held.wait(copying)
+        self._filled = min(put.stop, self.records)
 
     def ahead(self, records: NDArray[np.int64]) -> None:
         """A product with ``records`` comes next: the codes of their groups are read from the disk now, beside whatever else runs."""
@@ -796,12 +843,11 @@ class SharedCodes:
         if (whole := lines[lines >= 0]).size:
             yield self._plain, whole[0] * self.people, (whole[-1] + 1) * self.people
 
-    def signed(self, records: NDArray[np.int64], out: NDArray[np.int8] | None = None) -> NDArray[np.int8]:
-        """The codes less SIGNED_CODE_OFFSET of ``records``, a row each, in a new array or in the first columns of ``out``."""
-        if out is None:
-            out = np.empty((records.shape[0], self.people), dtype=np.int8)
-        if out.shape[0] != records.shape[0] or out.shape[1] < self.people or np.any((records < 0) | (records >= self.records)):
-            raise ValueError(f"{out.shape} has no row of {self.people} people for each of {records.shape[0]} records")
+    def signed(self, records: NDArray[np.int64]) -> NDArray[np.int8]:
+        """The codes less SIGNED_CODE_OFFSET of ``records``, a row each."""
+        if np.any((records < 0) | (records >= self.records)):
+            raise ValueError(f"the records are 0 to {self.records - 1}")
+        out = np.empty((records.shape[0], self.people), dtype=np.int8)
         launch(_signed, self.arrays, records, self.people, out)
         return out
 
@@ -840,31 +886,23 @@ class HeldRecords(NamedTuple):
     packed: Any
 
 
-def read_together(store: DosageStore, records: int) -> int:
-    """How many of ``records`` are read at a time: whole groups, with a chunk of the store or more for each of its threads."""
-    return min(records, -(-int(store.reader_threads) * DEFAULT_INNER_CHUNK_ROWS // GROUP) * GROUP)
-
-
 def reading_bytes(store: DosageStore, records: int) -> int:
-    """What the store's codes take while so many ``records`` are packed: those that are read at a time, and the next ones."""
-    return 2 * read_together(store, records) * store.n_samples
+    """What the store's codes take while so many ``records`` are packed: a group for each thread, and what it writes beside it."""
+    # 2 bytes a code: one in the thread's tile, and one for the rest, which hasn't been measured yet.
+    return 2 * min(numba.get_num_threads(), -(-records // GROUP)) * GROUP * store.n_samples
 
 
 def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I64Array) -> None:
-    """Pack ``records`` of the store. While the processors pack some, the next ones are read, so neither work waits for all of the other's."""
-    piece, broker, reader = read_together(store, records.shape[0]), current_broker(), StoreRowReader(store)
+    """Pack ``records`` of the store."""
+    broker, reader = current_broker(), StoreRowReader(store)
     reading = None if broker is None else broker.reserve(HOST, reading_bytes(store, records.shape[0]), "the genotypes being read")
-    here, coming = np.empty((2, piece, store.n_samples), np.uint8)
-    reads = reader.start(records[:piece], here)
-    try:
-        for start in range(0, records.shape[0], piece):
-            following = records[start + piece : start + 2 * piece]
-            finish(reads)
-            reads = reader.start(following, coming[: following.shape[0]])
-            codes.put(start, here[: records.shape[0] - start], columns)
-            here, coming = coming, here
-    finally:
-        wait(reads)  # also where the packing failed: nobody reads the store afterwards
+
+    def read(start: int, stop: int) -> NDArray[np.uint8]:
+        tile = _room("tile", np.uint8, stop - start, store.n_samples)
+        reader.fill(records[start:stop], tile)
+        return tile
+
+    codes.pack(0, records.shape[0], store.n_samples, read, columns)
     if reading is not None:
         reading.release()
 
@@ -1003,7 +1041,7 @@ class TrainingCodes(SharedCodes):
             reads: list[Future[None]] = []
             for name, part in parts.items():
                 if isinstance(part, Growing):
-                    part.room(saved[name].size - part.size)
+                    part.grow(saved[name].size - part.size)
                 whole, path, first = memoryview(_bytes_of(part)), place / f"{name}.npy", saved[name].offset
                 reads += [pool.submit(_read, path, first + start, whole[start : start + _AT_ONCE]) for start in range(0, len(whole), _AT_ONCE)]
             finish(reads)

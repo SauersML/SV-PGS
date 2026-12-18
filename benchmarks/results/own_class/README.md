@@ -1,8 +1,6 @@
 # How many structural variants does it take before a prior of their own pays?
 
-<!-- version -->
-*Made with e976bc07 (2026-12-16), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
-<!-- /version -->
+*Nothing here comes from the package's fit: every score is an exact posterior mean.*
 
 *Everything from "What is compared" to "How it will be read" was written before the fits that it speaks of. Known before: on 16 traits with 176 SVs that differ as in the row `apart`, at
 heritability .05, exact learning with a share and a variance for the SVs of their own came .061 closer to the best possible r2 than with one for all.*
@@ -13,8 +11,8 @@ costs nothing measurable there and keeps .98 of the gain. For heritability .005 
 
 **The fault at .005,** found on 18 December: every learned prior here holds the variance of an effect for as likely as two effects of ten times the noise make it. At .005 the true variance
 of an ordinary effect is 20 to 55 times smaller, which that prior gives a chance below 1e-8. So the columns for .005 below compare ways that are all wrong about the effects' size, and rules 1 to 3
-say nothing there. At .05 it is 2 to 6 times smaller, with a chance of .14 (`alike`) to .004 (`apart`, 176 SVs); how much that matters there isn't measured. `../shared_class` repeats
-`together`, `own` and leaning alone (`of_1`) at both heritabilities with a wide prior.
+say nothing there. At .05 it is 2 to 6 times smaller, with a chance of .14 (`alike`) to .004 (`apart`, 176 SVs); how much that matters there isn't measured. With a wide prior
+`../shared_class` has at .005, on other draws with 176 SVs that differ: `own` +.049 (.005) and leaning alone (`of_1`) +.042 (.004) in r2 over `together`.
 
 ## What was found
 

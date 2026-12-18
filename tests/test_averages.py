@@ -4,32 +4,11 @@ from __future__ import annotations
 from concurrent.futures import ThreadPoolExecutor
 
 import numpy as np
+import pytest
 
-from benchmarks.averages import law_slopes, learn_law, reads_needed
+from benchmarks.averages import learn_law
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
-
-
-def test_slopes_integrate_to_the_evidence_of_normal_laws():
-    rng = np.random.default_rng(4)
-    base = rng.standard_normal((40, 3000))
-    records = base + 0.8 * np.roll(base, 1, axis=0)
-    records /= records.std(axis=1, keepdims=True)
-    outcome = rng.normal(0.0, 0.03, 40) @ records + rng.standard_normal(3000)
-    gram, products = records @ records.T, records @ outcome
-    omega = np.diag(gram)
-
-    def evidence(variance):
-        matrix = np.eye(40) + variance * gram
-        return 0.5 * variance * products @ np.linalg.solve(matrix, products) - 0.5 * np.linalg.slogdet(matrix)[1]
-
-    laws = [law_slopes.pooled((np.full((40, 1), variance), np.ones((40, 1))), np.arange(40), omega) for variance in (2e-4, 2e-3)]
-    pairs = np.argwhere(np.triu(np.abs(gram) > 0.3 * 3000, 1))
-    slopes = [
-        law_slopes.sampled(np.ascontiguousarray(gram, np.float32), products, omega, *law_slopes.between(*laws, at), pairs, np.zeros(40), 12_000, 2_000, seed)[2].mean()
-        for seed, at in enumerate(law_slopes.path(products, omega))
-    ]
-    assert abs(law_slopes.STEP * sum(slopes) - (evidence(2e-3) - evidence(2e-4))) < 0.15
 
 
 def test_the_nodes_of_a_law_give_the_slopes_of_the_sampler():
@@ -64,6 +43,26 @@ def test_a_record_that_hardly_varies_in_the_fit_has_the_variance_per_allele_of_o
     _chance, middle, _width, _small = products.priors(learn_law.each(numbers, columns, base))(0)
     np.testing.assert_allclose(np.diff(middle[:4]), -2.0 * np.diff(np.log(np.maximum(inside[:4], (1.0 - 1.0 / people) / people))), rtol=1e-5)
     assert middle[4] < middle[:4].min()
+
+
+@pytest.mark.parametrize("at_once", [1, 7, 1000])
+def test_what_the_slopes_say_together_is_what_each_region_says(monkeypatch: pytest.MonkeyPatch, at_once: int) -> None:
+    """Also where regions have fewer pieces than others, or only one."""
+    monkeypatch.setattr(effect_law, "_AT_ONCE", at_once)
+    rng = np.random.default_rng(2)
+    counts = np.array([6, 1, 4, 6, 2, 6])
+    given = np.arange(6) < counts[:, None]
+    slopes = np.where(given[:, None, :, None], rng.normal(0.3, 1.0, (6, 2, 6, 8)), 0.0)
+    own = [slopes[region, :, :count] for region, count in enumerate(counts)]
+    middle, found = sum(one.sum(axis=1) for one in own) / counts.sum(), np.zeros((8, 8))
+    for one in own:
+        first, second = one - middle[:, None]
+        found += first.T @ second + first[1:].T @ second[:-1] + first[:-1].T @ second[1:]
+    apart = np.stack([(one[0] - one[1]).sum(axis=0) for one in own])
+    slope, information, error = effect_law.said(slopes, given)
+    np.testing.assert_allclose(slope, sum(one.sum(axis=1).mean(axis=0) for one in own), rtol=1e-12)
+    np.testing.assert_allclose(information, 0.5 * (found + found.T), rtol=1e-10, atol=1e-12)
+    np.testing.assert_allclose(error, 0.25 * apart.T @ apart, rtol=1e-12)
 
 
 def far_from_a_strong_trait_s_law(update: effect_law.Update, stretches: int, rounds: int) -> tuple[dict, float]:
@@ -152,18 +151,3 @@ def test_a_learned_law_finds_the_acting_records_and_leaves_noise_alone():
             assert 1 / 1.3 < told["noise"]["factor"][0] < 1.3, told
             assert told["noise"]["factor"][1] < 1.0 < told["noise"]["factor"][2], told
             assert abs(found["way"][-1]["noise"] - 1.0) < 0.02, told
-
-
-def test_the_packages_step_on_products_of_records_finds_the_exact_means_of_a_normal_law():
-    rng, count, people, noise = np.random.default_rng(8), 300, 10_000, 1.0
-    gram = (people * 0.8 ** np.abs(np.arange(count)[:, None] - np.arange(count))).astype(np.float32)
-    scores = gram @ (0.03 * rng.standard_normal(count)) + np.linalg.cholesky(gram.astype(np.float64)) @ rng.standard_normal(count)
-    variance = 0.0009
-    law = reads_needed.Numbers(np.zeros(count, dtype=np.int64), np.diag(gram).astype(np.float64), np.zeros(count), np.log([[0.5, 0.5]]), np.log([[variance, variance]]), noise)
-    exact = np.linalg.solve(gram.astype(np.float64) / noise + np.eye(count) / variance, scores / noise)
-    boards = [reads_needed.pieces_of(gram, np.array(borders)) for borders in ([0, 100, 200, 300], [0, 50, 150, 250, 300])]
-    solution, _reads = reads_needed.settled(gram, scores, law, boards[0])
-    assert np.abs(solution - exact).max() < 1e-4
-    chains = np.mean([means for turn, (means, _states, _seconds) in enumerate(reads_needed.sampled(gram, scores, law, boards, np.zeros(count), 4, 10, 220, 5)) if turn >= 20], axis=0)
-    error = max(float((chains.std(axis=0, ddof=1) / 2.0).mean()), 1e-5)
-    assert np.sqrt(np.mean(np.square(chains.mean(axis=0) - exact))) < 3.0 * error

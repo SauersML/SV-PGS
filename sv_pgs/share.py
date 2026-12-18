@@ -21,7 +21,9 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, StoreRowReader
 from sv_pgs.finished import remove_tree
+from sv_pgs.fit_model import work_folder
 from sv_pgs.genotype_files import SITES_FILE
+from sv_pgs.neighbours import NEIGHBOURS, Neighbours
 from sv_pgs.other_records import Found, moved
 from sv_pgs.progress import tell
 from sv_pgs.results import ACCURACY, ACCURACY_COLUMNS, COLUMNS, FIRST_MODEL, HELD_OUT, HELD_OUT_FIRST, MODEL, PEOPLE, SUMMARY, TRAINING, people_of, scored, used_by
@@ -62,7 +64,7 @@ def _without_rare(model: FittedModel, enough: Sequence[I64Array], records: int) 
     for scoring, rows in zip(model.scoring, enough, strict=True):
         row = np.full(records, -1, dtype=np.int64)
         row[rows] = rows
-        own, lost = moved(scoring, Found(row, none.astype(bool), none.astype(np.int8), none.astype(bool), np.ones(records)), none)
+        own, lost = moved(scoring, Found(row, none.astype(bool), none.astype(np.int8), none.astype(bool), np.ones(records)), none, Neighbours.none(), None)
         kept.append((replace(own, constant=None), 1.0 - float(lost.sum())))
     scorings, parts = zip(*kept, strict=True)
     return replace(model, scoring=scorings), list(parts)
@@ -150,7 +152,7 @@ def share_model(result: Path, store_path: Path, table: Path, output: Path, carri
         kept = np.zeros(store.n_variants, dtype=bool)
         kept[np.concatenate([scoring.store_rows for scoring in shared.scoring])] = True
     number = np.cumsum(kept) - 1
-    work = output.with_name(f".{output.name}.work")
+    work = work_folder(output)
     if work.exists():
         remove_tree(work)
     work.mkdir(parents=True)
@@ -160,6 +162,8 @@ def share_model(result: Path, store_path: Path, table: Path, output: Path, carri
         replace(scoring, store_rows=number[scoring.store_rows], posterior_draws=replace(scoring.posterior_draws, row_ids=None)) for scoring in shared.scoring
     )))
     _write_sites(result / SITES_FILE, work / SITES_FILE, kept)
+    # What two rare variants have to do with each other can rest on a few people, so none of it is given away.
+    Neighbours.none().write(work / NEIGHBOURS)
     columns = read_table(result / COLUMNS)
     write_table(work / COLUMNS, list(columns), [[value or "NA" for value in line] for line in zip(*columns.values()) if line[1] != "trait" or line[0] in traits])
     if own_lines:

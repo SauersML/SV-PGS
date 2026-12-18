@@ -90,11 +90,9 @@ class CardLaws:
         )
         return Prior(squares, self._log_scale, self._classes, weights, variances, self._acting, acts, rates, stretches, likelihoods)
 
-    def gather(self, layout: Layout, group: int, laws: Any) -> None:
+    def gather(self, group: int, laws: Any) -> None:
         """For ``CardSampler.read``: adds up the slopes of a ``group`` from what its draws have left in ``laws``, under the laws of the last call of ``at``."""
-        if layout is not self._layout:
-            raise ValueError("the slopes are laid out for the pieces of another layout")
-        (borders, pieces), members, (sets, whole, parts, terms) = self._cuts[group], layout.members[group], self._sums.shape
+        (borders, pieces), members, (sets, whole, parts, terms) = self._cuts[group], self._layout.members[group], self._sums.shape
         if not pieces.size:
             return
         kernel("law", "slopes", **self._constants)((sets, pieces.size * parts), (terms,), (

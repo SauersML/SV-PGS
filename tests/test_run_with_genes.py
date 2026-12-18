@@ -34,7 +34,7 @@ def _made_up_genes(path: Path) -> None:
     }
     arrays = {
         f"{chrom}.{name}": values for chrom in genes
-        for name, values in known_genes._arrays(SimpleNamespace(genes=genes[chrom], tolerance={"GA": 0.3, "GB": 1.5}, elements={kind: tuple(bounds.T) for kind, bounds in elements[chrom].items()})).items()
+        for name, values in known_genes._arrays(SimpleNamespace(genes=genes[chrom], tolerance={"GA": 0.3, "GB": 1.5}, elements={kind: tuple(bounds.T) for kind, bounds in elements[chrom].items()}, sequence="A" * 12_000)).items()
     }
     with path.open("wb") as handle:
         np.savez_compressed(handle, build=np.array(known_genes.BUILD), sources=np.array(json.dumps({})), **arrays)

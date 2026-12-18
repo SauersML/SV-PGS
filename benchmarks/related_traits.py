@@ -7,7 +7,7 @@
 
 ``cohort`` simulates people and traits, the even ones with few cases, each beside a common one: its relative, or a trait that shares nothing with it. ``fits`` fits
 COUNT traits from number FIRST on, each by itself, and scores everybody. ``second``, once all are fitted, adds up the people's data of all traits for each of
-them, by the relations that the finished scores show, and fits the sums (``prior_study.reported_relations``). ``join`` learns from the training people alone who is related to whom, and
+them, by the relations that the finished scores show, and fits the sums. ``join`` learns from the training people alone who is related to whom, and
 adds the finished scores up with weights, as the package does (``sv_pgs.related_traits``). r2 and slope are about the true genetic value of new people
 beyond the covariates, on the liability scale.
 """

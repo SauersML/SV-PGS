@@ -1,0 +1,30 @@
+# These commands ran on 17 and 18 December 2026 as three jobs. Nobody has run them in one go yet. They need 22 GB of disk.
+data = "public yeast crosses, fetched by the first step"
+cores = 16
+memory_gb = 64
+hours = 2.7
+
+[[step]]  # the five cohorts, and ridge regression of all 38 traits
+commit = "f948bbdf22ebae16268d31b6c919307cd9e6107a"
+run = """
+python -m benchmarks.yeast_crosses build $DATA/yeast $DATA/yeast_cohorts
+python -m benchmarks.yeast_crosses ridge $DATA/yeast_cohorts $OUT/fits
+"""
+
+[[step]]  # SV-PGS on eight traits, each in new offspring of known crosses and in new crosses
+commit = "f948bbdf22ebae16268d31b6c919307cd9e6107a"
+with = ["msprime==1.4.5"]
+run = """
+python -m benchmarks.contest fit --cohort $DATA/yeast_cohorts/* --methods svpgs --traits Caffeine_15mM_2 EGTA_5mM_3 Fructose_1 Magnesium_Chloride_1 Neomycin_5mg_mL_2 Sucrose_1 YNB_ph3_1 Zeocin_25ug_mL_3 --limit 2700 --workers 4 --unread --out $OUT/fits
+"""
+
+[[step]]  # two other forms of ridge regression on the same offspring, and the tables
+commit = "fb7cd5d63981d55282ab3aa1d53edf36c61aaf0e"
+with = ["xlrd==2.0.1"]
+run = """
+mkdir -p $DATA/yeast_strains
+ln -sfn $(realpath $DATA/yeast_cohorts/strains) $DATA/yeast_strains/strains
+python -m benchmarks.yeast_crosses ridge $DATA/yeast_strains $OUT/fits --as in_crosses
+python -m benchmarks.yeast_crosses ridge $DATA/yeast_strains $OUT/fits --as standardized
+python -m benchmarks.yeast_crosses read $DATA/yeast_cohorts $OUT/fits $DATA/yeast --out $OUT
+"""

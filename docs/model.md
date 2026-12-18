@@ -78,8 +78,19 @@ $d_j$ to $\mathrm{logit}\,p_j$ and one to $\log u_j$. While chains sample the ef
 
 $$\nabla_x\log p(y\mid x)=E\Big[\sum_j\nabla_x\log p(\beta_j\mid x)\,\Big|\,y,x\Big],$$
 
-and the pieces of the genome, whose slopes scatter, give the information. Two starts, with few large effects and with many small ones, learn a law each from chains of their own. A measured trait has settled where the
+and the pieces of the genome, whose slopes scatter, give the information. A column's numbers have a prior around 0 whose width is learned, but those of coding variants one around the published ratio of
+their heritability to that of variants outside exons (`effect_law.CODING`). Two starts, with few large effects and with many small ones, learn a law each from chains of their own. A measured trait has settled where the
 average of their scores has stopped changing, a yes/no trait where the two agree or it can't tell their laws apart, and neither still moves (`settled`).
+
+## What variants of one gene share
+
+A variant that takes a working copy of a gene away, or adds one, has the gene's effect and one of its own (`gene_records`):
+
+$$\beta_j=\sum_g w_{jg}\,c_g+\delta_j ,$$
+
+$w_{jg}$ the copies of gene $g$ that an allele of $j$ changes. It takes no other method: $\sum_j w_{jg}G_j$, the copies lost in each person, is one more record for each gene, the copies added another, and
+`gene_change` has a level for each of the two. The law learns how often such a record acts and how much, as for any other kind, so how much variants share is learned with the rest; where they share nothing the
+genes' records get next to nothing. Afterwards each variant gets its genes' $c_g$ beside its own $\delta_j$, also one that nobody in the fit carries, and the model has the store's records alone.
 
 ## A yes/no trait's prior by empirical Bayes
 

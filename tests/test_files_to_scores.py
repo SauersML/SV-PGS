@@ -105,7 +105,7 @@ def test_a_new_person_s_prediction_is_the_trait_that_the_genotypes_say_in_its_ow
     calls = np.where(np.arange(RECORDS)[:, None] == IMPUTED, imputed_truth, values)[:, new]
     _import(tmp_path / "theirs", calls, [f"new{person}" for person in new], None, [*range(RECORDS - 1, 2, -1), SNV][10:], turned=(SNV,))
     with DosageStore.open(tmp_path / "theirs") as theirs:
-        moved, said = carried_over(load_model(model), store / SITES_FILE, theirs, tmp_path / "theirs" / SITES_FILE)
+        moved, said = carried_over(load_model(model), store / SITES_FILE, theirs, tmp_path / "theirs" / SITES_FILE, None)
         second = predict(moved, theirs, np.arange(new.size), age[new, None], detect_compute_budget())
     assert said[0].startswith(f"{len(rows) - 11} of the {len(rows)} records") and "2 of its 2 structural" in said[0] and any(line.startswith("1 of them") for line in said)
     expected = 3.0 + 0.5 * age[new] + 0.5 * (calls[SNV] + values[SNV, trained].mean()) + 0.4 * calls[IMPUTED] - 0.5 * calls[COPIES]

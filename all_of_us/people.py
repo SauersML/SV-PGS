@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 import json
+import logging
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
@@ -14,9 +15,12 @@ from all_of_us.cohort import AncestryPcs, TraitTable, build_cohort, pipeline_hal
 from all_of_us.config import ALL_ROWS_MODEL, WorkspaceConfig
 from all_of_us.output_tables import read_table
 from all_of_us.run import Run, write_json
+from all_of_us.small_counts import reportable_count
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import ResearchId
+
+LOGGER = logging.getLogger(__name__)
 
 SEX_COLUMN = "sex_at_birth_concept_id"
 UNRECORDED_SEX = "unrecorded"
@@ -52,6 +56,8 @@ def cohort_step(run: Run, directory: Path) -> dict[str, Any]:
         genotype_source=sources,
         traits=tables,
     )
+    for name, observed in zip(trait_names, np.isfinite(cohort.targets).sum(axis=0).tolist(), strict=True):
+        LOGGER.info("%s: %s of the people with genotypes have a value", name, reportable_count(observed))
     folds = np.array([int(row["fold"]) for row in kept], dtype=np.int64)
     # The kinship components as family clusters 0..C-1, the resampling unit of the held-out tests.
     families = np.unique(np.array([int(row["family"]) for row in kept], dtype=np.int64), return_inverse=True)[1].astype(np.int64)

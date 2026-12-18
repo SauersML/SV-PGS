@@ -10,10 +10,10 @@ import pytest
 from sv_pgs import store_block_source, trait_data
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.shared_codes import SharedCodes, TrainingCodes
-from sv_pgs.store_block_source import PROBES, TieGroups, _copies, compute_product_statistics
+from sv_pgs.store_block_source import PROBES, TieGroups, TrainingSet, _copies, compute_product_statistics
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
-from tests.stores import write_store
+from tests.stores import statistics_of, write_store
 
 SAMPLES, TRAINING, WORKSPACE = 500, 400, 1 << 28
 
@@ -67,7 +67,7 @@ def _dense(store: DosageStore, training: np.ndarray, covariates: np.ndarray, tar
 def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store, training, covariates, targets = _problem(tmp_path / "store", 5)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
-    found = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
+    found = statistics_of(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
     expected = _dense(store, training, covariates, targets)
     assert np.isin([161, 162, 163], expected.active_rows).tolist() == [True, True, False]  # after chr20's one record
     assert len(found.blocks()) == 3  # one a chromosome, so copies are looked for in all of it
@@ -112,8 +112,8 @@ def test_the_statistics_of_some_of_the_people_are_those_they_have_alone(tmp_path
     store, training, covariates, targets = _problem(tmp_path / "store", 5)
     rows, counted = np.arange(store.n_variants), np.random.default_rng(8).random(TRAINING) < 0.6
     covariates[~counted], targets[~counted] = np.nan, np.nan  # nobody else's are read
-    found = compute_product_statistics(store, TrainingCodes(store, rows, training), covariates, targets, 1, cpu_budget(), WORKSPACE, counted)
-    alone = compute_product_statistics(store, TrainingCodes(store, rows, training[counted]), covariates[counted], targets[counted], 1, cpu_budget(), WORKSPACE)
+    found = statistics_of(store, TrainingCodes(store, rows, training), covariates, targets, 1, cpu_budget(), WORKSPACE, counted)
+    alone = statistics_of(store, TrainingCodes(store, rows, training[counted]), covariates[counted], targets[counted], 1, cpu_budget(), WORKSPACE)
     assert found.sample_count == alone.sample_count == np.count_nonzero(counted)
     for name in ("active_rows", "means", "scales", "block_boundaries", "chromosome_starts"):
         np.testing.assert_array_equal(getattr(found, name), getattr(alone, name))
@@ -122,6 +122,28 @@ def test_the_statistics_of_some_of_the_people_are_those_they_have_alone(tmp_path
     np.testing.assert_allclose(found.diagonal, alone.diagonal, rtol=1e-12)
     np.testing.assert_allclose(found.score, alone.score, atol=1e-9)
     np.testing.assert_allclose(found.square_columns, alone.square_columns, rtol=1e-9)
+    store.close()
+
+
+@pytest.mark.parametrize("workspace", [WORKSPACE, 1 << 19], ids=["side by side", "one after another"])
+def test_several_sets_of_people_have_to_the_bit_what_each_has_by_itself(tmp_path: Path, workspace: int) -> None:
+    """Everybody without a target, some of the people, and those of whom a record that others have doesn't vary, with fewer covariates."""
+    store, training, covariates, targets = _problem(tmp_path / "store", 5)
+    codes, everybody = TrainingCodes(store, np.arange(store.n_variants), training), np.ones(TRAINING, dtype=bool)
+    few = np.asarray(codes.signed(np.array([161])))[0]
+    sets = [
+        TrainingSet(everybody, np.ones((TRAINING, 1)), np.zeros((TRAINING, 0)), 1), TrainingSet(np.random.default_rng(8).random(TRAINING) < 0.6, covariates, targets, 2),
+        TrainingSet(few == np.median(few), covariates[:, :2], targets[:, :1], 3),
+    ]
+    assert (workspace // max(own.bytes_beside(codes) for own in sets) >= len(sets)) is (workspace == WORKSPACE)
+    found = list(compute_product_statistics(store, codes, sets, cpu_budget(), workspace))
+    assert len({own.active_rows.size for own in found}) > 1
+    for own, together in zip(sets, found, strict=True):
+        alone = statistics_of(store, codes, own.covariates, own.targets, own.seed, cpu_budget(), WORKSPACE, own.counted)
+        for name in ("sample_count", "active_rows", "means", "scales", "block_boundaries", "chromosome_starts", "score", "diagonal", "square_columns", "covariate_rank", "target_square"):
+            np.testing.assert_array_equal(getattr(together, name), getattr(alone, name), err_msg=name)
+        for name in ("kept", "group", "sign"):
+            np.testing.assert_array_equal(getattr(together.ties, name), getattr(alone.ties, name), err_msg=name)
     store.close()
 
 
@@ -157,7 +179,7 @@ def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path: Pa
     year = rng.integers(1930, 2000, TRAINING).astype(np.float64)
     covariates, targets = np.column_stack([np.ones(TRAINING), group, year, year**2]), rng.standard_normal((TRAINING, 2))
     store, training = DosageStore.open(tmp_path / "store"), np.arange(TRAINING)
-    statistics = compute_product_statistics(store, TrainingCodes(store, np.arange(60), training), covariates, targets, 1, cpu_budget(), WORKSPACE)
+    statistics = statistics_of(store, TrainingCodes(store, np.arange(60), training), covariates, targets, 1, cpu_budget(), WORKSPACE)
     np.testing.assert_array_equal(statistics.active_rows, np.setdiff1d(np.flatnonzero(np.ptp(codes, axis=1)), [30, 32]))
     assert statistics.covariate_rank == 4 and statistics.diagonal.min() > 1e-4
     store.close()
@@ -166,9 +188,9 @@ def test_a_record_that_varies_only_as_the_covariates_do_is_left_out(tmp_path: Pa
 def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store, training, covariates, targets = _problem(tmp_path / "store", 7)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
-    whole = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
+    whole = statistics_of(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
     monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", 32)
-    cut = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
+    cut = statistics_of(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
     assert len(cut.blocks()) == 1 + 10 + 6 and np.diff(cut.block_boundaries).max() <= 32
     np.testing.assert_array_equal(cut.chromosome_starts, cut.block_boundaries[[0, 1, 11]])
     for name in ("active_rows", "means", "scales"):
@@ -186,9 +208,9 @@ def test_covariates_that_lose_rank_on_the_training_set_project_onto_their_column
     other sex is zero."""
     store, training, covariates, targets = _problem(tmp_path / "store", 5)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
-    basis = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
+    basis = statistics_of(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
     restricted = np.column_stack([covariates, np.ones(TRAINING), np.zeros(TRAINING)])
-    found = compute_product_statistics(store, codes, restricted, targets, 1, cpu_budget(), WORKSPACE)
+    found = statistics_of(store, codes, restricted, targets, 1, cpu_budget(), WORKSPACE)
     assert found.covariate_rank == basis.covariate_rank == 4
     np.testing.assert_allclose(found.score, basis.score, atol=1e-9)
     np.testing.assert_allclose(found.diagonal, basis.diagonal, rtol=1e-10)
@@ -200,7 +222,7 @@ def test_a_target_has_the_same_statistics_to_the_bit_whichever_stand_beside_it(t
     targets = np.random.default_rng(7).standard_normal((TRAINING, 5))
 
     def statistics(own: list[int]):
-        return compute_product_statistics(store, TrainingCodes(store, np.arange(store.n_variants), training), covariates, targets[:, own], 3, cpu_budget(), WORKSPACE)
+        return statistics_of(store, TrainingCodes(store, np.arange(store.n_variants), training), covariates, targets[:, own], 3, cpu_budget(), WORKSPACE)
 
     together, turned = statistics([0, 1, 2, 3, 4]), statistics([4, 2, 0])
     for beside, places in ((together, range(5)), (turned, (4, 2, 0))):

@@ -530,7 +530,7 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
     if conflicts > pairs - conflicts:
         raise ValueError(
             f"the reported r^2 of the GATK-SV rows cannot be right: {conflicts} of the {pairs} rows that have an imputed record of the "
-            "same SV correlate with it as no row of their r^2 can."
+            "same SV correlate with it as no row of their r^2 can. With \"direct_sv\": null in the run config the run goes on without these rows."
         )
     call_set = {
         "caller": "GATK-SV",

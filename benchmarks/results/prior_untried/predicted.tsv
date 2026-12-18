@@ -1,8 +1,0 @@
-scenario	heritability	trained	people	scored	measure	what	predicted	low	high	commit
-sv_10_often	0.05	all	10000	all	r2	full_all_tried - full	0.02	0	0.04	
-classes	0.05	all	10000	all	r2	full_all_tried - full	0.01	0	0.03	
-annotated	0.05	all	10000	all	r2	full_all_tried - full	0.005	0	0.02	
-infinitesimal	0.05	all	10000	all	r2	full_all_tried - full	0	-0.002	0.002	
-sparse	0.05	all	10000	all	r2	full_all_tried - full	0	-0.002	0.002	
-dense_ld_10pct_causal	0.2	all	3000	all	r2	full_all_tried - full	0.045	0.02	0.065	
-dense_ld_10pct_causal	0.2	all	3000	all	r2	per_genotype - full	0.045	0.02	0.065	

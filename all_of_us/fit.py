@@ -26,6 +26,7 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, VariantTable
 from sv_pgs.finished import Unit, clean, empty, facts, places
 from sv_pgs.fit_model import FitRequest
+from sv_pgs.function_annotations import GENE_CHANGES
 from sv_pgs.known_genes import add_gene_columns
 from sv_pgs.model_acceptance import acceptance, unscorable_codes
 from sv_pgs.progress import GB, timing
@@ -95,17 +96,32 @@ def region_records(table: VariantTable, region: tuple[int, int, int]) -> BoolArr
     return (np.asarray(table.chromosome, dtype=np.int64) == chromosome) & (position >= first) & (position <= last)
 
 
+def record_kinds(table: VariantTable) -> dict[str, BoolArray]:
+    """The records of each kind that has limits of its own in the fit: structural ones (``structural_records``), small variants that cost a
+    gene a copy (``add_gene_columns``), and all other small ones. Every record is of one kind."""
+    of_svs = structural_records(table)
+    breaking = ~of_svs & (np.asarray(table.annotations["gene_change"]) == GENE_CHANGES.index("copy lost"))
+    return {"small": ~(of_svs | breaking), "gene_breaking": breaking, "structural": of_svs}
+
+
+def kind_floors(small: tuple[float, float], structural: tuple[float, float]) -> dict[str, tuple[float, float]]:
+    """The least frequency and r^2 of each of ``record_kinds``, from the run's ``fit_floors``. Nearly every small variant that breaks a gene is
+    rare, as SVs are, and there are few of them: it is read from the SVs' frequency on. It is imputed as small variants are, so their r^2 holds."""
+    return {"small": small, "gene_breaking": (min(small[0], structural[0]), small[1]), "structural": structural}
+
+
 def fit_filtered(
     table: VariantTable, sample_count: int, log_reliability: F64Array, small: tuple[float, float], structural: tuple[float, float],
     variant_sites: str | Path | None = None, region: tuple[int, int, int] | None = None,
 ) -> F64Array:
     """``log_reliability`` with -inf on every record the fit leaves out: one below the floors of minor allele frequency (from its
-    code sums) and of r^2, which are ``small`` or, of a structural record, ``structural``, one that is neither structural nor at a site of
+    code sums) and of r^2 of its kind (``kind_floors``), one that is neither structural nor at a site of
     ``variant_sites``, and one outside ``region``. A
     copy number has no allele frequency: it is kept where its variance in copies reaches 2f(1 - f), an allele's at the floor f
     under Hardy-Weinberg. A region's kept records are logged by class."""
-    of_svs, sums = structural_records(table), np.asarray(table.sum_code).astype(np.int64)
-    minimum_frequency = np.where(of_svs, structural[0], small[0])
+    kinds, floors, sums = record_kinds(table), kind_floors(small, structural), np.asarray(table.sum_code).astype(np.int64)
+    of_svs = kinds["structural"]
+    minimum_frequency, minimum_r2 = (np.select(list(kinds.values()), [floors[kind][which] for kind in kinds]) for which in (0, 1))
     frequency = sums / (2.0 * CODES_PER_DOSAGE * sample_count)
     kept = np.minimum(frequency, 1.0 - frequency) >= minimum_frequency
     copies = np.asarray(table.variant_class) == VARIANT_CLASSES.index(VariantClass.COPY_NUMBER)
@@ -113,15 +129,15 @@ def fit_filtered(
     variance = (sample_count * np.asarray(table.sum_code2)[copies].astype(np.int64) - sums[copies] * sums[copies]) / (codes * codes)
     kept[copies] = variance >= 2.0 * minimum_frequency[copies] * (1.0 - minimum_frequency[copies])
     with np.errstate(divide="ignore"):  # a floor of 0 is -inf, which every record reaches
-        kept &= np.asarray(log_reliability, dtype=np.float64) >= np.log(np.where(of_svs, structural[1], small[1]))
+        kept &= np.asarray(log_reliability, dtype=np.float64) >= np.log(minimum_r2)
     if variant_sites is not None:
         kept &= of_svs | listed_sites(table, variant_sites)
     if region is not None:
         kept &= region_records(table, region)
     LOGGER.info(
-        "workspace pipeline: the fit keeps %d of %d small variants (minor allele frequency >= %g, r^2 >= %g, sites %s) and %d of %d structural ones "
-        "(frequency >= %g, r^2 >= %g), region %s",
-        int((kept & ~of_svs).sum()), int((~of_svs).sum()), *small, "all" if variant_sites is None else variant_sites, int((kept & of_svs).sum()), int(of_svs.sum()), *structural,
+        "workspace pipeline: the fit keeps %s; sites of small variants %s, region %s",
+        ", ".join(f"{int((kept & own).sum())} of {int(own.sum())} {kind} (frequency >= {floors[kind][0]:g}, r^2 >= {floors[kind][1]:g})" for kind, own in kinds.items()),
+        "all" if variant_sites is None else variant_sites,
         "none" if region is None else "chr{}:{}-{}".format(*region),
     )
     if region is not None:
@@ -216,6 +232,12 @@ def _fitted_reliability(run: Run, store: DosageStore) -> F64Array:
     )
 
 
+def _variants(table: VariantTable, reliability: F64Array) -> dict[str, dict[str, int]]:
+    """How many variants of each of ``record_kinds`` the store has, and how many of them the fit reads."""
+    kept = np.isfinite(reliability)
+    return {kind: {"in_the_store": int(own.sum()), "in_the_fit": int((own & kept).sum())} for kind, own in record_kinds(table).items()}
+
+
 def _offset_digests(store: DosageStore, reliability: F64Array) -> dict[str, str]:
     """What tells one arm's models from the other's: both have the same names and training problem."""
     return {arm: fit_model.offset_digest(arm_log_reliability(store.variant_table, reliability, arm)) for arm in ARMS}
@@ -227,8 +249,9 @@ def _endings(fitted: Any) -> dict[str, list[Any]]:
     return {term: np.asarray(fitted.certificate[term]).tolist() for term in ("outer_criterion_met", "open_stages", "penalty_weights", "never_tried")}
 
 
-def _described(fitted: Any, offsets: Mapping[str, str]) -> dict[str, Any]:
-    """The values of a saved model's record: its models, their verdicts, and the ``offsets`` (``_offset_digests``) it was fitted with."""
+def _described(fitted: Any, offsets: Mapping[str, str], variants: Mapping[str, Any]) -> dict[str, Any]:
+    """The values of a saved model's record: its models, their verdicts, the ``offsets`` (``_offset_digests``) it was fitted with and the run's
+    ``variants`` (``_variants``), which a driver without the store reads here."""
     return {
         "models": list(fitted.model_names),
         "fitted_records": [int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
@@ -236,6 +259,7 @@ def _described(fitted: Any, offsets: Mapping[str, str]) -> dict[str, Any]:
         "refusals": [str(refusal) for refusal in fitted.refusals],
         "acceptance": acceptance(fitted.certificate, fitted.refusals),
         "offset_digests": dict(offsets),
+        "variants": dict(variants),
     }
 
 
@@ -315,7 +339,7 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
     with final_store(run) as store:
         add_gene_columns(store)  # GRCh38, as every public file that the store is made from
         reliability = _fitted_reliability(run, store)
-        offsets = _offset_digests(store, reliability)
+        offsets, variants = _offset_digests(store, reliability), _variants(store.variant_table, reliability)
         if any(values["offset_digests"] != offsets for by_trait in saved.values() for values in by_trait.values()):
             raise ValueError("the saved models were fitted on another store or with other filters than this run's.")
         _agree_with_the_other_job(run, offsets)
@@ -346,7 +370,7 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
                 if name in saved[arm]:
                     continue
                 own = model_subset(fitted, tuple(cohort.model_names[model] for model in cohort.trait_models(trait)))
-                values = _described(own, offsets)
+                values = _described(own, offsets, variants)
                 with saved_model(run, arm, name).make(**values) as folder:
                     run.bindings.save_model(folder, own)
                 saved[arm][name] = values
@@ -386,6 +410,7 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
         return None
     remove_own(directory / "work", directory)
     return {
+        "variants": next(values["variants"] for by_trait in saved.values() for values in by_trait.values()),  # one for all, as their offsets are
         "arms": {
             arm: {
                 "models": sum(len(values["models"]) for values in by_trait.values()),

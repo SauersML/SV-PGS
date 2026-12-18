@@ -317,3 +317,14 @@ def test_a_store_in_another_form_than_this_version_writes_is_refused(tmp_path: P
     change(root)
     with pytest.raises(ValueError, match="convert the store again"):
         DosageStore.open(root)
+
+
+def test_opening_a_store_reads_its_tables_first_and_none_of_its_codes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    root, read = tmp_path / "store", []
+    write_store(root, _two_half_dosage(), "zstd")
+    content = Path.read_bytes
+    monkeypatch.setattr(Path, "read_bytes", lambda path: read.append(path) or content(path))
+    with DosageStore.open(root):
+        pass
+    codes = {path for path in (root / "dosage").rglob("*") if path.is_file() and path.name != "zarr.json"}
+    assert codes and sorted(read) == sorted({path for path in root.rglob("*") if path.is_file()} - codes)

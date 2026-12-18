@@ -1,7 +1,7 @@
 # Where does benefit from structural variants get lost between the raw calls and the score?
 
 <!-- version -->
-*Made with b3506cd7 (2026-12-17), the newest of 9 versions here.*
+*Made with 536c2f70 (2026-12-18), the newest of 10 versions here.*
 <!-- /version -->
 
 **Answer.** With 100,000 people the largest gain depends on the trait. Where structural variants (SVs) hold a tenth of the genetic variance, 0.1 in r2 is all they can bring. A trait with cases gains most if related traits

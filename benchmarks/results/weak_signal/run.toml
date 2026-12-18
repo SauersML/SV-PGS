@@ -1,9 +1,0 @@
-# Nobody has run these steps again yet.
-# fits.tsv, a row for each fit, and the script that made summary.tsv from it are at 4416905699a0.
-data = "made-up traits on public 1000 Genomes haplotypes"
-cores = 16
-memory_gb = 12
-
-[[step]]
-commit = "bf1e0094bd08"
-run = "python -m benchmarks.prior_study.convergence $OUT --arms exact_oracle oracle full full_near_start one_gaussian"

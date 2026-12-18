@@ -1,0 +1,82 @@
+cohort	trait	heritability	ridge_expected	ridge_r2	ridge_slope	svpgs_r2	svpgs_slope	svpgs_seconds	authors_explained
+crosses_0	6_azauracil_50ug_mL_3	0.5779	0.347	0.1024	0.835				
+crosses_0	Congo_Red_75ug_mL_3	0.6279	0.3873	0.1636	0.8711				
+crosses_0	EtOH_1	0.6971	0.4454	0.1334	0.6752				
+crosses_0	Fructose_1	0.7626	0.5036	0.1519	0.7694	0.1853	0.7594	400.1	
+crosses_0	Lithium_Chloride_100mM_2	0.7848	0.524	0.524	1.134				
+crosses_0	Mannose_1	0.7473	0.4896	0.1044	0.691				
+crosses_0	Raffinose_1	0.8131	0.5508	0.1786	0.7492				
+crosses_0	Trehalose_1	0.4865	0.2767	0.08462	0.7138				
+crosses_0	YNB_ph3_1	0.2832	0.1363	0.007011	0.2681	0.03857	0.2894	402.6	
+crosses_0	YPD_37_1	0.697	0.4453	0.04932	0.4834				
+crosses_0	simulated	0.4537	0.2526	0.2723	1.008				
+crosses_1	Cadmium_Chloride_75uM_2	0.9076	0.6725	0.5519	1.284				
+crosses_1	Copper_Sulfate_1	0.875	0.6365	0.6005	0.9009				
+crosses_1	EtOH_Glucose_1	0.7231	0.4871	0.08615	0.3993				
+crosses_1	Galactose_1	0.8349	0.5944	0.1045	0.4865				
+crosses_1	Magnesium_Chloride_1	0.7533	0.5151	0.1479	0.5786	0.2348	0.6319	433.6	
+crosses_1	Methotrexate_0.4mM_2	0.6228	0.399	0.07454	0.4256				
+crosses_1	SDS_0.075_3	0.6921	0.4592	0.1698	0.6712				
+crosses_1	Tunicamycin_3uM_3	0.8539	0.6141	0.1469	0.5503				
+crosses_1	YNB_ph8_1	0.301	0.1541	0.08798	0.9378				
+crosses_1	Zeocin_25ug_mL_3	0.6734	0.4426	0.1213	0.5563	0.2168	0.6684	435.6	
+crosses_1	simulated	0.4922	0.293	0.268	0.9814				
+crosses_2	Caffeine_15mM_2	0.8043	0.5481	0.3262	0.6434	0.3861	0.5785	405.1	
+crosses_2	Diamide_1.5mM_3	0.6637	0.4175	0.2189	0.6121				
+crosses_2	Fluconazole_100uM_2	0.6707	0.4237	0.3323	0.9505				
+crosses_2	Glycerol_1	0.5943	0.3587	0.1389	0.5812				
+crosses_2	Maltose_1	0.8444	0.5891	0.2329	0.5055				
+crosses_2	Neomycin_5mg_mL_2	0.7553	0.5006	0.3302	0.6721	0.3034	0.6104	415.6	
+crosses_2	Sorbitol_1.5M_2	0.5987	0.3624	0.156	0.5445				
+crosses_2	Xylose_1	0.4567	0.2509	0.1338	0.6477				
+crosses_2	YPD_1	0.71	0.4587	0.4029	0.9684				
+crosses_2	simulated	0.5394	0.3143	0.2272	0.8245				
+crosses_3	Cobalt_Chloride_2mM_2	0.7662	0.5193	0.3916	0.7165				
+crosses_3	EGTA_5mM_3	0.6585	0.4188	0.1235	0.4734	0.1532	0.3923	403.9	
+crosses_3	Formamide_2_2	0.4788	0.2695	0.0651	0.5142				
+crosses_3	Lactate_1	0.6051	0.3723	0.1736	0.7471				
+crosses_3	Manganese_Sulfate_1	0.7671	0.5201	0.3291	0.751				
+crosses_3	Paraquat_0.75mM_3	0.863	0.6195	0.3773	0.6171				
+crosses_3	Sucrose_1	0.6941	0.4509	0.4023	1.17	0.518	0.9867	392.9	
+crosses_3	YNB_1	0.7987	0.5516	0.362	0.9592				
+crosses_3	YPD_15_1	0.5214	0.3031	0.1077	0.566				
+crosses_3	simulated	0.5423	0.32	0.3336	0.9996				
+strains	6_azauracil_50ug_mL_3	0.5737	0.4521	0.3583	1.008				0.3357
+strains	Cadmium_Chloride_75uM_2	0.9053	0.8111	0.7219	0.9879				0.6254
+strains	Caffeine_15mM_2	0.7792	0.6651	0.5227	0.953	0.585	0.9737	485.1	0.4894
+strains	Cobalt_Chloride_2mM_2	0.7349	0.6172	0.5325	0.9699				0.5212
+strains	Congo_Red_75ug_mL_3	0.6358	0.5142	0.391	1.01				0.3686
+strains	Copper_Sulfate_1	0.882	0.7827	0.751	0.9764				0.6698
+strains	Diamide_1.5mM_3	0.6207	0.4988	0.3945	1.046				0.4087
+strains	EGTA_5mM_3	0.6455	0.524	0.4183	1.034	0.4846	1.02	476.8	0.4306
+strains	EtOH_1	0.6689	0.548	0.3952	0.9499				0.4231
+strains	EtOH_Glucose_1	0.6947	0.5748	0.4573	1.011				0.4147
+strains	Fluconazole_100uM_2	0.6762	0.5555	0.5345	1.027				0.4793
+strains	Formamide_2_2	0.4383	0.323	0.2803	1.063				0.2777
+strains	Fructose_1	0.7397	0.6223	0.4929	1.007	0.5913	0.9984	437.6	0.4641
+strains	Galactose_1	0.7987	0.6867	0.5772	0.9685				0.5907
+strains	Glycerol_1	0.5654	0.4439	0.3413	1.005				0.3742
+strains	Lactate_1	0.6144	0.4926	0.3772	0.9803				0.3843
+strains	Lithium_Chloride_100mM_2	0.8048	0.6935	0.7039	1.006				0.667
+strains	Magnesium_Chloride_1	0.7386	0.6211	0.4713	0.9933	0.5683	0.9961	497.5	0.457
+strains	Maltose_1	0.8272	0.7187	0.6311	1.008				0.5979
+strains	Manganese_Sulfate_1	0.7505	0.6339	0.5873	1.018				0.59
+strains	Mannose_1	0.7141	0.5951	0.4821	1				0.433
+strains	Methotrexate_0.4mM_2	0.6104	0.4886	0.399	0.9974				0.396
+strains	Neomycin_5mg_mL_2	0.7307	0.6127	0.5607	0.9909	0.6267	0.996	434.5	0.554
+strains	Paraquat_0.75mM_3	0.8431	0.737	0.6351	0.9739				0.6396
+strains	Raffinose_1	0.7801	0.6661	0.5157	0.9853				0.5062
+strains	SDS_0.075_3	0.6881	0.5678	0.3777	0.9806				0.4006
+strains	Sorbitol_1.5M_2	0.5487	0.4277	0.3495	1.021				0.3789
+strains	Sucrose_1	0.7362	0.6186	0.4798	1.005	0.5812	0.9979	465.7	0.4311
+strains	Trehalose_1	0.5108	0.3911	0.267	0.9756				0.2718
+strains	Tunicamycin_3uM_3	0.8633	0.7605	0.6469	0.9689				0.5777
+strains	Xylose_1	0.4117	0.2986	0.2244	0.9912				0.2455
+strains	YNB_1	0.837	0.7299	0.5468	0.9618				0.3635
+strains	YNB_ph3_1	0.2859	0.1882	0.1477	0.976	0.2168	0.9222	461.6	0.1493
+strains	YNB_ph8_1	0.3246	0.2213	0.2059	1.121				0.2015
+strains	YPD_1	0.7215	0.6029	0.472	1.009				0.4158
+strains	YPD_15_1	0.4807	0.3625	0.2445	1.003				0.298
+strains	YPD_37_1	0.7014	0.5818	0.4224	1.026				0.4149
+strains	Zeocin_25ug_mL_3	0.6947	0.5747	0.4605	0.9889	0.5362	0.9941	469.8	0.4471
+strains	simulated	0.5109	0.3912	0.3672	0.9727				

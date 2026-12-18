@@ -510,18 +510,18 @@ def test_the_report_is_a_table_of_the_model_s_types(tmp_path: Path, store_root: 
     assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
     settled, other = (shares[name] for name in model.model_names)
     assert (float(settled["estimate"]), settled["note"], other["note"]) == (1.0, "", "the fit did not settle") and not {"low", "high"} & set(REPORT)
-    assert all("published slope of -0.5" in row["note"] for row in rows if row["quantity"] == "slope_with_frequency")
-    # What the trait taught its law stands beside the quantity that this shapes. The second model's law isn't learned from samples.
-    said = {(row["model"], row["quantity"]): (row["left_of_prior"], row["chance_it_matters"]) for row in rows}
-    assert {key for key, values in said.items() if values != ("nan", "nan")} == {(model.model_names[0], "slope_with_frequency")}
-    assert said[model.model_names[0], "slope_with_frequency"] == ("0.1", "0.8")
+    # What the model assumed and what the trait taught it have a row of their own, to which the quantity that this shapes points. The second model's law isn't learned from samples.
+    slopes = {row["model"]: row["note"] for row in rows if row["quantity"] == "slope_with_frequency"}
+    assert "see the row model_slope_with_frequency" in slopes[model.model_names[0]] and "published slope of -0.5" in slopes[model.model_names[1]]
+    said = {(row["model"], row["type"], row["quantity"]): tuple(row[name] for name in ("estimate", "assumed_low", "assumed_high", "left_of_prior", "chance_it_matters")) for row in rows}
+    assert {key: values for key, values in said.items() if set(values[1:]) != {"nan"}} == {(model.model_names[0], "all", "model_slope_with_frequency"): ("nan", "-3.5", "2.5", "0.1", "0.8")}
     # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
     sized = [{row["model"] for row in found if row["quantity"].startswith("above_")} for found in (rows, cases)]
     assert sized == [{model.model_names[0]}, set(model.model_names)]
     # A fit that found nothing would report the shares of its prior.
     nothing = replace(model, certificate={**model.certificate, "effective_effects": np.array([0.0, 1.0])})
     empty = [list(row.values())[2:] for row in reported(nothing, {}) if row["model"] == model.model_names[0]]
-    assert empty == [["all", "20", "genetic_variance", "nan", "nan", "nan", "the fit found no genetic variance it can measure"]]
+    assert empty == [["all", "20", "genetic_variance", *["nan"] * 5, "the fit found no genetic variance it can measure"]]
     # A trait whose fit failed costs the others nothing and is named with its reason.
     (part,), failed = with_fit([replace(model, refusals=("model 0: the fit failed: no start",))])
     assert failed == {model.model_names[0]: "no start"} and reported(part, prevalence) == [row for row in cases if row["model"] == model.model_names[1]]

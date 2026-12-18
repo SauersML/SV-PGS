@@ -1,15 +1,21 @@
 """The count of a fit's memory: against the arrays it counts, and what it says and does on a machine that is too small."""
 from __future__ import annotations
 
+import contextlib
 import dataclasses
+import os
 import re
+import threading
+import weakref
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import pytest
 
-from sv_pgs import fit_memory, stage2_wiring
+from sv_pgs import fit_memory, learned_fit, stage2_wiring, trait_fit
 from sv_pgs.compute_budget import detect_compute_budget
+from sv_pgs.config import TraitType
 from sv_pgs.fit_memory import GB, SPARE, FitSize, Learning, held_genotypes_bytes, kept_bytes, learned_bytes, learned_within, peak_bytes, placed, require
 from sv_pgs.fit_model import cohort_request, fit, memory_report, needed_memory
 from sv_pgs.memory_broker import TooLittleMemory
@@ -57,6 +63,21 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
     assert learned_bytes(SIZE._replace(annotations=100, columns=2 * SIZE.columns), LEARNING) == least < peak_bytes(SIZE, 16)
     # The chains that learn are gone before those that sample stand, so twice as few of them take nothing more.
     assert learned_bytes(SIZE, LEARNING._replace(chains=8)) == least
+
+
+@pytest.mark.parametrize("millions, people, genotypes, on_memory, traits, held", [
+    (1, 100_000, 6.31, True, 1, 9.75), (1, 110_000, 6.92, True, 4, 12.15), (1, 100_000, 6.31, True, 15, 18.7), (1, 110_000, 6.92, False, 3, 5.52), (5, 100_000, 27.22, True, 1, 41.2),
+])
+def test_the_count_is_never_below_what_fits_held_nor_half_above(millions: int, people: int, genotypes: float, on_memory: bool, traits: int, held: float) -> None:
+    """``held``: the GB of its own memory that a fit of measured traits had at most, mapped files left out, on 16 processors. ``genotypes``: the GB that they were packed into, with their places. With one trait
+    there still was a second set of tables. The 15 were fitted by a benchmark, whose draws in memory are taken off here; its mapped files are in the number."""
+    records = millions * 10**6
+    places = 330 * records  # what 100,000 people's took a record
+    size = FitSize(
+        people=people, covariates=20, genotypes=round(genotypes * GB) - places, places=places, table=200 * records, annotations=20, chromosomes=(records // 20,) * 20, threads=16, on_memory=on_memory,
+    )
+    counted = learned_bytes(size, Learning(starts=2, chains=4, columns=8, sampling=16, traits=traits)) / GB
+    assert held <= counted <= 1.5 * held
 
 
 def test_as_many_traits_learn_side_by_side_as_fit() -> None:
@@ -108,6 +129,54 @@ def test_a_fit_says_beforehand_what_it_asks_for(tmp_path: Path, monkeypatch: pyt
     for in_memory, place in ((False, "a file, for memory has no room for them beside a trait; that takes about a tenth longer"), (True, "memory")):
         monkeypatch.setattr(stage2_wiring, "on_memory", lambda _folder, answer=in_memory: answer)
         assert [line.split(" GB in ")[1] for line in memory_report(tight).splitlines() if "genotypes" in line] == [place, place]
+
+
+def test_a_folder_in_memory_is_counted_with_all_that_a_fit_writes_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The folder lies on a disk here, where its files can be told from the fit's own memory. A nameless one counts for as long as its array is there."""
+    store, covariate, trait, genetic = trait_store(tmp_path / "store", 7, counts=(2_000, 1_000))
+    work, nameless, counted, held, ended = tmp_path / "work", dict[int, int](), [0], [0], threading.Event()
+    real, count = trait_fit._filed, fit_memory.folder_bytes
+
+    def filed(*asked: Any) -> np.ndarray:
+        array = real(*asked)
+        file = array.base  # what every view of it holds
+        nameless[id(file)] = array.nbytes
+        weakref.finalize(file, nameless.pop, id(file))
+        return array
+
+    def written() -> int:
+        total = sum(list(nameless.values()))
+        for place, _folders, files in os.walk(work):
+            for name in files:
+                with contextlib.suppress(FileNotFoundError):
+                    total += os.stat(Path(place) / name).st_size
+        return total
+
+    def watch() -> None:
+        while not ended.wait(0.002):
+            held.append(max(held.pop(), written()))
+
+    for module in (trait_fit, learned_fit):
+        monkeypatch.setattr(module, "_filed", filed)
+    monkeypatch.setattr(stage2_wiring, "on_memory", lambda _folder: True)
+    monkeypatch.setattr(fit_memory, "folder_bytes", lambda *asked: counted.append(max(counted.pop(), count(*asked))) or count(*asked))
+    everybody = np.ones(store.n_samples, dtype=bool)
+    values = np.column_stack([trait, genetic + np.random.default_rng(1).permutation(trait - genetic)])
+    request = trait_request(
+        store, covariate, trait, everybody, work, targets=values, training=np.ones(values.shape, dtype=bool), covariate_columns=np.ones((2, 1), dtype=bool), model_names=("a", "b"),
+        trait_types=(TraitType.QUANTITATIVE,) * 2,
+    )
+    watching = threading.Thread(target=watch)
+    watching.start()
+    try:
+        assert fit(request) is not None
+    finally:
+        ended.set()
+        watching.join()
+    assert "GB with the result's folder on a disk, for here that lies in memory" in capsys.readouterr().err
+    print(f"in the folder at most {held[0]:,} bytes, counted {counted[0]:,}")
+    assert 0 < held[0] <= counted[0]
+    store.close()
 
 
 def test_a_fit_from_the_file_is_the_one_from_memory(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:

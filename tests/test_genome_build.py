@@ -34,14 +34,20 @@ def places(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
     # A stretch that ends before first + 60, one from first + 61 on, one that has not moved, one over first + 50 only, and one to another chromosome.
     start, gap = first - 10, 70
     with gzip.open(tmp_path / "GRCh38_to_GRCh37.chain.gz", "wt") as lines:
-        for number in (22, "X"):
-            lines.write(f"chain 9 {number} 100000000 + {start} 85000000 {number} 100000000 + {start - MOVED} {85_000_000 - MOVED} 1\n{gap - 1} 1 1\n{85_000_000 - start - gap}\n\n")
-        lines.write("chain 5 22 100000000 + 90000000 90000100 22 100000000 + 90000000 90000100 2\n100\n\n")
-        lines.write(f"chain 4 22 100000000 + {first + 45} {first + 55} 22 100000000 + 500 510 3\n10\n\nchain 3 22 100000000 + 0 95000000 7 100000000 + 5 95000005 4\n95000000\n\n")
+        for name in ("22", "chr22"):  # Ensembl writes each chain with both of GRCh38's names
+            lines.write(f"chain 9 {name} 100000000 + {start} 85000000 22 100000000 + {start - MOVED} {85_000_000 - MOVED} 1\n{gap - 1} 1 1\n{85_000_000 - start - gap}\n\n")
+        lines.write("chain 5 chr22 100000000 + 90000000 90000100 22 100000000 + 90000000 90000100 2\n100\n\n")
+        lines.write(f"chain 4 chr22 100000000 + {first + 45} {first + 55} 22 100000000 + 500 510 3\n10\n\nchain 3 chr22 100000000 + 0 95000000 7 100000000 + 5 95000005 4\n95000000\n\n")
     with gzip.open(tmp_path / "sites.vcf.gz", "wt") as lines:
-        lines.write("##fileformat=VCFv4.3\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n" + _sites("chr22", own) + _sites("chrX", [(first, "AG", 0.7, 0.6), (second, "TG", 0.2, 0.3)]))
+        lines.write("##fileformat=VCFv4.3\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\n" + _sites("chr22", own) + _sites("chrX", [(first + 3, "AG", 0.5, 0.5), (second + 3, "TG", 0.5, 0.5)]))
         lines.write(_sites("chr22_KI270879v1_alt", own))
-    write_known_places(tmp_path / "sites.vcf.gz", tmp_path / "GRCh38_to_GRCh37.chain.gz", tmp_path / "places.npz")
+    # X is from a list on GRCh37, whose names have no chr, and from the part of the file that has it: the end of another chromosome's line comes first.
+    with gzip.open(tmp_path / "x.vcf.gz", "wt") as lines:
+        lines.write("0.5;NS=10\n" + _sites("22", [(first, "AG", 0.5, 0.5)]) + _sites("X", [(first - MOVED, "AG", 0.7, 0.6), (second - MOVED, "TG", 0.2, 0.3)]) + "Y\t1")
+    with gzip.open(tmp_path / "GRCh37_to_GRCh38.chain.gz", "wt") as lines:
+        for name in ("X", "chrX"):
+            lines.write(f"chain 9 {name} 100000000 + {start - MOVED} {85_000_000 - MOVED} X 100000000 + {start} 85000000 1\n{85_000_000 - start}\n\n")
+    write_known_places(*(tmp_path / name for name in ("sites.vcf.gz", "GRCh38_to_GRCh37.chain.gz", "x.vcf.gz", "GRCh37_to_GRCh38.chain.gz", "places.npz")))
     monkeypatch.setattr(genome_build, "FILE", tmp_path / "places.npz")
     genome_build._places.cache_clear()
     yield newer
@@ -57,7 +63,8 @@ def _alleles(rng: np.random.Generator, number: int) -> tuple[str, str]:
 def test_the_table_holds_each_window_s_most_common_snvs_that_have_moved(places: np.ndarray) -> None:
     (older, _change), (newer, change) = genome_build._places(22)
     assert newer.tolist() == places.tolist() and older.tolist() == (places - MOVED).tolist() and change.tolist() == [0, 1] * (SNVS // 2)
-    assert genome_build._places(CHROMOSOMES["chrX"])[1][0].tolist() == places[:2].tolist() and not known_places(1, places, [("A", "G")] * SNVS).any()
+    (older, _change), (newer, change) = genome_build._places(CHROMOSOMES["chrX"])
+    assert newer.tolist() == places[:2].tolist() and older.tolist() == (places[:2] - MOVED).tolist() and change.tolist() == [0, 1] and not known_places(1, places, [("A", "G")] * SNVS).any()
 
 
 @pytest.mark.parametrize(("build", "moved"), [("GRCh37", MOVED), ("GRCh38", 0)])

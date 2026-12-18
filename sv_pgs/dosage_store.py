@@ -34,6 +34,7 @@ import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
 from sv_pgs.code_arrays import (
+    _ZARR_METADATA_FILE,
     DEFAULT_INNER_CHUNK_ROWS,
     STORE_FORMAT,
     CodeArray,
@@ -95,6 +96,13 @@ def statistic_column_directory(root: Path, half_index: int, chromosome: str, col
 
 CHROMOSOMES = {**{f"chr{number}": number for number in range(1, 23)}, "chrX": 23}
 """The chromosomes that a store can have, and their numbers: people have 22 pairs of autosomes, and X comes after them, as PLINK counts."""
+CHROMOSOME_NAMES = {number: name for name, number in CHROMOSOMES.items()}
+
+
+def _stored_number(chromosome: str) -> int:
+    if chromosome not in CHROMOSOMES:
+        raise ValueError(f"store chromosomes are chr1..chr22 and chrX; got {chromosome!r}.")
+    return CHROMOSOMES[chromosome]
 
 
 def chromosome_number(chromosome: str) -> int:
@@ -125,7 +133,7 @@ def write_manifest(
     if min(record_counts) < 1 or min(half_sample_counts) < 1:
         raise ValueError("every chromosome needs records and every half needs samples.")
     for chromosome in chromosomes:
-        chromosome_number(chromosome)
+        _stored_number(chromosome)
     manifest = {
         "format": STORE_FORMAT,
         "chromosomes": list(chromosomes),
@@ -366,7 +374,7 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
                 total += values.astype(np.uint64)
             half_totals[statistic] = total
         for name, values in {
-            "chromosome": np.full(record_count, chromosome_number(chromosome), dtype=np.int8),
+            "chromosome": np.full(record_count, _stored_number(chromosome), dtype=np.int8),
             "position": columns["pos"].astype(np.int64),
             "genetic_position_cm": columns["cm"].astype(np.float64),
             "ref_length": columns["ref_len"].astype(np.int32),
@@ -393,6 +401,16 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
 
 
 # ---- The store
+
+
+def _read_tables_ahead(root: Path) -> None:
+    """All files of a store but its codes are in the system's memory afterwards. They are some hundred small ones, and a network disk that is
+    asked for one after the other takes its time for each."""
+    codes = root / "dosage"
+    tables = [path for path in root.rglob("*") if (path.name == _ZARR_METADATA_FILE or codes not in path.parents) and path.is_file()]
+    with ThreadPoolExecutor(thread_name_prefix="dosage-store-tables") as pool:
+        for _content in pool.map(Path.read_bytes, tables):
+            pass
 
 
 def _allow_open_files(required: int) -> None:
@@ -432,6 +450,7 @@ class DosageStore:
     def __init__(self, root: Path, half_indices: Sequence[int] | None = None, bring: Callable[[Path], None] | None = None) -> None:
         self.root = Path(root)
         manifest = read_manifest(self.root)
+        _read_tables_ahead(self.root)
         self.chromosomes: tuple[str, ...] = tuple(manifest["chromosomes"])
         self.record_counts: tuple[int, ...] = tuple(manifest["record_counts"])
         all_half_counts = tuple(manifest["half_sample_counts"])
@@ -455,6 +474,8 @@ class DosageStore:
             2 * sum(array.shard_count for arrays in self._arrays for array in arrays) + len(os.listdir("/proc/self/fd"))
         )
         self.variant_table = _read_variant_table(self.root, manifest, selected)
+        self.gene_copies: list[tuple[int, str, int]] | None = None
+        """Which record takes away (-1) or adds (1) a working copy of which gene, where that is known (``known_genes.add_gene_columns``)."""
         self.reader_threads = len(os.sched_getaffinity(0))
         self._pool = ThreadPoolExecutor(max_workers=self.reader_threads, thread_name_prefix="dosage-store")
 
@@ -538,7 +559,7 @@ class DosageStore:
             np.take(full, half_columns, axis=1, out=destination, mode="clip")
 
     def _read_into(self, start: int, stop: int, selection: _SampleSelection, out: U8Array) -> None:
-        tasks = []
+        pieces = []
         output_column = 0
         for half_position, arrays in enumerate(self._arrays):
             half_start = int(self.half_sample_starts[half_position])
@@ -556,11 +577,14 @@ class DosageStore:
                 cuts = [local_start, *range((local_start // step + 1) * step, local_stop, step), local_stop]
                 for piece_start, piece_stop in zip(cuts[:-1], cuts[1:]):
                     rows = slice(out_row + piece_start - local_start, out_row + piece_stop - local_start)
-                    tasks.append(
-                        begin(self._pool, self._fill_piece, array, piece_start, piece_stop, half_columns, out[rows, output_columns])
-                    )
-        # Every piece is done with ``out`` before a failure is raised.
-        wait(tasks)
+                    pieces.append((array, piece_start, piece_stop, half_columns, out[rows, output_columns]))
+        # This thread reads the last piece itself: it would only wait for the others.
+        tasks = [begin(self._pool, self._fill_piece, *piece) for piece in pieces[:-1]]
+        try:
+            for piece in pieces[-1:]:
+                self._fill_piece(*piece)
+        finally:
+            wait(tasks)  # every piece is done with ``out`` before a failure is raised
         for task in tasks:
             task.result()
 
@@ -733,7 +757,7 @@ def chromosome_row_ranges(table: VariantTable) -> list[tuple[str, int, int]]:
     stops = np.concatenate([boundaries, [table.variant_count]]).astype(np.int64)
     if np.any(np.diff(table.chromosome[starts].astype(np.int64)) <= 0):
         raise ValueError("variant_table rows must be grouped by ascending chromosome.")
-    return [(f"chr{int(table.chromosome[start])}", int(start), int(stop)) for start, stop in zip(starts, stops)]
+    return [(CHROMOSOME_NAMES[int(table.chromosome[start])], int(start), int(stop)) for start, stop in zip(starts, stops)]
 
 
 def write_dosage_store(
@@ -837,9 +861,18 @@ class StoreRowReader:
     def start(self, rows: I64Array, out: U8Array, shift: int = 0) -> list[Future[None]]:
         """Begin filling ``out[k]`` with the codes of row ``rows[k]`` less ``shift``, modulo 256; ``finish`` the reads
         before using ``out``."""
+        return [begin(self._pool, self._read, rows[part], out[part], shift) for part in self._chunks(rows)]
+
+    def fill(self, rows: I64Array, out: U8Array) -> None:
+        """``out[k]`` has the codes of row ``rows[k]`` afterwards. This thread reads them, and others read beside it for themselves."""
+        for part in self._chunks(rows):
+            self._read(rows[part], out[part], 0)
+
+    def _chunks(self, rows: I64Array) -> list[slice]:
+        """The parts of ``rows`` that lie in one chunk of the store each."""
         cuts = np.flatnonzero(np.diff(row_chunks(self._store.chromosome_starts, rows))) + 1
         bounds = np.unique([0, *cuts.tolist(), rows.shape[0]]).tolist()
-        return [begin(self._pool, self._read, rows[first:last], out[first:last], shift) for first, last in zip(bounds[:-1], bounds[1:])]
+        return [slice(first, last) for first, last in zip(bounds[:-1], bounds[1:])]
 
     def read(self, rows: I64Array, out: U8Array | None = None) -> U8Array:
         """The codes of ``rows`` in a new array, or in the first rows of ``out``, whose memory needn't be found and cleared again."""

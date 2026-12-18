@@ -1,7 +1,7 @@
 # Does the score hold for traits that evolved?
 
 <!-- version -->
-*Made with 65a65b04 (2026-12-17), the newest of 7 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 6e4ae5e7 (2026-12-17), the newest of 6 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 *Written before any fit of this folder. The regions and the calibration come first; the calibration looks at the true effects and at no score. The
@@ -239,8 +239,8 @@ without, `harsh` 43 `some` .002 and .164, `harsh` 27 `some` .000 and .163. A fit
 place is there. Whether the search misses it or the evidence rates it lower isn't known yet. Those 14 aside, the mean loss is .015: .000 for `few`, .013 for `some` and
 .030 for `many`.
 
-The workflow `evolved-traits.yml` fits 29 of these traits with any two commits and prints them side by side. Twelve weren't taken for a failure, and those
-decide; the other 17 were, so a gain there alone proves little. `python -m benchmarks.evolved_traits law_cohort` writes a region as a cohort of `benchmarks/law_test.py`, with the people and the trait values of these fits.
+A workflow, `evolved-traits.yml`, used to fit 29 of these traits with any two commits and print them side by side. It has left, with the command `compare`; 06b46262 is the last commit that has them.
+`python -m benchmarks.evolved_traits law_cohort` writes a region as a cohort of `benchmarks/law_test.py`, with the people and the trait values of these fits.
 
 **What was learned** (285 traits, two more than above; learned and true prior as above).
 
@@ -264,9 +264,9 @@ lies at huge effects; the true relation gives 1.8. After the data the sums over 
 
 For insertions and duplications the errors are as large as the numbers.
 
-## The test set on six versions
+## The test set on five versions
 
-The 13 traits near ridge and the 6 others (`versions.tsv`). 65a65b04 judges convergence more strictly, so its count can't be compared.
+The 13 traits near ridge and the 6 others (`versions.tsv`).
 
 | Version | r2 | `few` (7) | `many` (7) | Converged | Evaluations of the evidence |
 |---|---|---|---|---|---|
@@ -275,5 +275,28 @@ The 13 traits near ridge and the 6 others (`versions.tsv`). 65a65b04 judges conv
 | 781b3d2c | .390 | .486 | .226 | 5 | 77 |
 | b430d377 | .377 | .493 | .183 | 5 | 70 |
 | 9258a8a8 | .383 | .484 | .220 | 6 | 89 |
-| 65a65b04 | .354 | .397 | .233 | | 26 |
 | True relation given | .408 | .476 | .263 | | |
+
+## Exons: a published ratio, and what the other two gene columns cost
+
+Made on 18 December with f948bbdf, whose law of effects is learned from samples; the regions and people are those above. Errors are over regions, and each comparison has the same people, traits and
+random numbers in both arms. `fits` of this program don't show it: their column is called `in_exon`, and the published ratio belongs to `gene_change`.
+
+**A law that starts from the published ratio of coding variants scores better on traits that evolved.** One region says too little for a law to find the exons by itself. Coding variants have 7.8 times
+the heritability of variants outside exons in nine traits of people (`sv_pgs.effect_law.CODING`), and a law can start from that. The rule before the runs: better on the evolved traits by two
+errors, and elsewhere no loss of .002 within two errors.
+
+| Traits | | r2, published ratio less none |
+|---|---|---|
+| Evolved, 1% of the variants act, four seeds | 72 | +.0031 (.0012) |
+| of them without an acting variant in an exon | 16 | -.0018 (.0017) |
+| Drawn, exons at 7.5 times the average, many act | 72 regions, two traits each | +.0002 (.0010) |
+| Drawn, exons at 7.5 times the average, few act | 72 regions, two traits each | -.0001 (.0007) |
+| Drawn, exons nothing special, few and many act | 72 regions, four traits each | -.0001 (.0008) |
+
+It passes. The 16 traits whose exons do nothing are the open case: a loss of up to .005 isn't excluded there. An earlier run on drawn traits with nothing special in exons gave -.0005 (.0014). The
+evolved traits have their exons' harm from the simulation, not from people.
+
+**The distance to the nearest gene and "in a gene" cost accuracy where they say nothing.** In the drawn traits only exons matter. With all three columns the score is .0021 (.0007) lower than without
+any at 7.5 times the average, with exons alone it is +.0001 (.0006). Two draws of the traits agree (-.0020 and -.0022). In people the distance to a gene does say something, so this is no reason to
+leave the columns out. It shows what the learner pays for a column that is of no use, and that should be nothing. In three traits over 24 regions at once no cost was seen, with errors up to .0033.

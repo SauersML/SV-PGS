@@ -17,7 +17,7 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs import fit_journal, law_learning, stage2_wiring
+from sv_pgs import fit_journal, law_learning, posterior_chains, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.finished import Unit, discard
 from sv_pgs.fit_journal import Journal, carried, keeping, kept, named, once, pause, recorded, tell
@@ -236,6 +236,30 @@ def test_a_fit_goes_on_while_its_save_is_written_and_the_save_is_what_it_was_the
         assert once("next", lambda: 4) == 4  # which came after the save
 
 
+def test_a_save_that_has_to_be_does_not_wait_for_that_of_another_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is on the disk before its fit goes on, so what changes afterwards isn't in it."""
+    may, begun, write = threading.Event(), threading.Event(), Laid.write
+
+    def held_back(laid: Laid, folder: Path) -> None:
+        if tmp_path / "first" in folder.parents:
+            begun.set()
+            assert may.wait(60)
+        write(laid, folder)
+
+    monkeypatch.setattr(Laid, "write", held_back)
+    with keeping(tmp_path / "first", FACTS):
+        once("answer", lambda: _large(np.arange(5.0)), keeps=True)
+        assert begun.wait(60)
+        with keeping(tmp_path / "second", FACTS):
+            large = once("answer", lambda: _large(np.arange(3.0)), keeps=True)
+            assert list((tmp_path / "second").glob("course*")) and not list((tmp_path / "first").glob("course*"))
+            large.image[:] = -1.0
+        may.set()
+    for name, count in (("first", 5), ("second", 3)):
+        with keeping(tmp_path / name, FACTS):
+            np.testing.assert_array_equal(once("answer", lambda: None).image, np.arange(float(count)))
+
+
 def test_a_save_that_is_asked_for_comes_at_the_next_pause_and_once(tmp_path: Path) -> None:
     folder = tmp_path / "journal"
     with keeping(folder, FACTS):
@@ -322,7 +346,11 @@ def test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was(tmp_path:
 
 
 def test_a_trait_whose_law_is_learned_goes_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The whole program, with the journal in its own folder: stopped among the rounds that learn the law and among the sampler's reads after them."""
+    """The whole program, with the journal in its own folder: stopped among the rounds that learn the law and among the sampler's reads after them,
+    of which a first stretch doesn't count here."""
+    monkeypatch.setattr(posterior_chains, "SURE", 0.0)
+    monkeypatch.setattr(posterior_chains, "PART", 0.0)
+    monkeypatch.setattr(posterior_chains, "LONGEST", 2 * posterior_chains.READS_ON)
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     training = np.arange(store.n_samples) < TRAINING
 
@@ -377,7 +405,7 @@ def test_a_fit_goes_on_on_another_type_of_processor(tmp_path: Path, monkeypatch:
     run, machines, made, products = _measured_with_two_covariates(tmp_path), itertools.count(1), [], stage2_wiring.compute_product_statistics
 
     def noted(*arguments: Any, **options: Any) -> Any:
-        made.append(arguments)
+        made.extend(arguments[2])
         return products(*arguments, **options)
 
     def on_the_next() -> Any:
@@ -438,8 +466,11 @@ def test_a_yes_or_no_fit_that_another_type_of_processor_began_stops_with_a_messa
     assert stage2_wiring._arithmetic() == stage2_wiring._arithmetic()
 
 
-def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_may_be_smaller(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Three traits, of which two have room at once. The machine goes as soon as the first has ended, and the next one has room for one at a time."""
+def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_may_be_smaller(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str],
+) -> None:
+    """Three traits, of which two have room at once. The machine goes as soon as the first has ended, and the next one has room for one at a time.
+    Every line about a trait's law names the trait."""
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     training = np.repeat(np.arange(store.n_samples)[:, None] < TRAINING, 3, axis=1)
     targets = trait[:, None] + np.random.default_rng(5).standard_normal(training.shape) * [0.0, 0.5, 1.0]
@@ -465,6 +496,8 @@ def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_m
     monkeypatch.setattr(stage2_wiring, "fit_from_samples", learning)
     expected = run("undisturbed", 3)
     assert len(begun) == 3
+    heads = [line.split("] ", 1)[0].split(" | ") for line in capfd.readouterr().err.splitlines() if "] learning how large effects are: " in line or "] the effects' law" in line]
+    assert {head[2] for head in heads} == {"one/fold0", "two/fold0", "three/fold0"}
     with monkeypatch.context() as patched:
         patched.setattr(Journal, "_is_time", lambda _journal: True)
         patched.setattr(stage2_wiring, "_keep", keeping_one)

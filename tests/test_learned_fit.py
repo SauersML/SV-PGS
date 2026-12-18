@@ -16,9 +16,8 @@ from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw, nodes_of
 from sv_pgs.fit_model import fit
 from sv_pgs.learned_fit import GivenLaw
 from sv_pgs.stage2_wiring import _dosage_variance, _law_columns, _LawRecords
-from sv_pgs.store_block_source import compute_product_statistics
 from tests.budgets import cpu_budget
-from tests.stores import all_codes, trait_request, trait_store
+from tests.stores import all_codes, statistics_of, trait_request, trait_store
 from tests.test_stage2_wiring import _fit
 
 
@@ -44,7 +43,7 @@ def test_a_measured_trait_s_law_is_learned_from_two_starts_and_saved_with_its_ve
     fitted = fit(trait_request(store, covariate, trait, training, tmp_path / "work"))
     said = "".join(capfd.readouterr())
     learning, sampling = (int(re.search(rf"timing: {phase} .* reads=(\d+)", said)[1]) for phase in ("law_learning", "posterior_chains"))
-    assert learning >= law_learning.ROUNDS and sampling >= posterior_chains.BURN + posterior_chains.READS
+    assert learning >= law_learning.ROUNDS and sampling >= posterior_chains.READS_ON
     law, terms = fitted.hyperparameters[0], fitted.certificate
     assert isinstance(law, SavedLaw) and law.starts.tolist() == list(law_learning.STARTS) and law.columns[:3].tolist() == ["frequency", "SV", "SV length"]
     assert law.numbers.shape == (2, 4 + 2 * law.columns.size) and law.factors.shape == (2, law.columns.size, 3) and np.isfinite(law.numbers).all()
@@ -94,7 +93,7 @@ def test_a_law_s_variance_per_allele_goes_by_the_trait_s_own_people_whatever_the
     nearly = codes[common] + 0.1 * codes[common].std() * np.random.default_rng(5).standard_normal(store.n_samples)
     covariates = np.column_stack([everybody, nearly])
     group, its_own = (
-        compute_product_statistics(store, all_codes(store), design, trait[:, None], 1, cpu_budget(), 1 << 28, counted) for design, counted in ((everybody, None), (covariates, own))
+        statistics_of(store, all_codes(store), design, trait[:, None], 1, cpu_budget(), 1 << 28, counted) for design, counted in ((everybody, None), (covariates, own))
     )
     members, units = np.asarray(group.active_rows), store.variant_table.codes_per_unit
     none = np.zeros(members.size)

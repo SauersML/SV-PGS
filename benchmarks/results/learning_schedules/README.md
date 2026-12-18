@@ -52,11 +52,88 @@ Fixed before the run: the rule by scores goes if (1) it passes a law that loses 
 Since then the package has stopped going on after 65 rounds, so the rule decides what a fit says of itself and no longer when it ends, and for a measured trait it asks about the average over the starts with a limit of .01. This table doesn't test that limit.
 **Yes/no traits aren't answered here:** the fits we had made for them had wrong correlations between rare records, and don't count.
 
+## Do more rounds help a trait that hasn't settled?
+
+**No.** Going on for as long again, up to three times, changed r2 by -.0043 (standard error .0029): 15 measured traits of 10,000 people and 10,000 records, two seeds each, from the starts `few` and `many`, at c3b61781.
+With another second start it had been -.0090 (.0043).
+
+## Which second start?
+
+**`many`, where one record in five acts.** From `wide`, where nearly every record acts and sizes differ by many orders, a strong trait's law comes to the same place, but at one step a round along a flat ridge. Four
+measured traits with 100,000 people and 100,000 records, before and after e244fca1, which put `many` in the place of `wide`:
+
+| Trait | Rounds with `wide` | With `many` | r2 less that of the true law, both starts, with `wide` | With `many` |
+|---|---|---|---|---|
+| `measured_1` | 520 | 65 | -.000, -.002 | +.002, -.002 |
+| `published_1` | 260 | 65 | -.001, -.001 | +.002, -.002 |
+| `weak_0` | 65 | 65 | -.006, -.010 | -.004, -.007 |
+
+A fourth trait without any effect settled in 65 rounds too; its score varies by .0001 of the trait. Yes/no traits weren't among these.
+
+## May a law begin on a part of the genome?
+
+**Not a measured trait's: a part can mislead it for good.** It used to begin on 96 pieces of a large genome, about 100,000 records, and then got 65 rounds with everything. Two made-up traits
+([`strong_on_weak`](../../averages/strong_on_weak.py)) with 15 strong records among many weak ones, 100,000 people and a million records, r2 as the mean of two seeds:
+
+| The 15 strong records | A part, then 65 rounds with everything | A part, then 100 or 150 | Everything from the start |
+|---|---|---|---|
+| all in the first part | .5250 | .5282 | **.5317** |
+| none in it | .5281 | | **.5240** |
+
+The rule from before the numbers allows .005 in either case and asks for the way that stays within it in both. So everything from the start costs .0041 where the part holds none of them. It also saves the 25 to 49 seconds that
+the first part took of the learning (967ab1c5). The r2 are from a53f83ef with the products of 6424fcc7. **Yes/no traits still begin on a part:** nobody has measured it for them.
+
+## How many reads after the law is learned?
+
+**As many as the chains need: four, then eight, sixteen and at most 32 more, of which only the last stretch counts.** After each stretch a fit looks at what its chains explain of the trait. It ends when that
+is off by no more than 2.5 % or a quarter of its own posterior deviation, whichever is more. Two things make it off: how far the pairs of chains lie apart, and how far all of them have come since the stretch
+began, for then they may still be on their way. It's the same rule for every size of study.
+
+Fixed numbers don't do. Four reads are enough for 100,000 people (below), but with 1,000 people and the true law the chains start far from the size that the data ask for. Made-up traits, 1,000 people, how far
+the score's slope lies from the exact one (true law) or from that after 60 + 64 reads (learned law), as a root mean square:
+
+| Traits | 0 + 4 | 2 + 8 | By the rule | Off by more than .05: 0 + 4, 2 + 8, rule | Reads by the rule, mean |
+|---|---|---|---|---|---|
+| 48, true law, heritability .2 | .050 | .021 | **.017** | 8, 1, 1 | 12.7 |
+| 32, learned law, the same traits | .008 | .009 | **.008** | 0, 0, 0 | 10.0 |
+| 16, learned law, one record in 20 acting | .014 | .015 | **.015** | 0, 0, 0 | 7.0 |
+
+The first row is a second count of the same 48 on the commit that brought the rule (47579ae8); the count before it, on the main of that morning, gave .014 and none off by more than .05, and the reads are from
+that one. The other rows are from it too. **Not measured yet:** how many reads the rule takes at 12,000 and at 100,000 people.
+
+r2 is the same to .0004 in all of them. At a heritability of .05 the data hardly say how large the score should be: the slope then differs by more than .05 in 2 and 9 of 16 traits by the rule, 3 and 8 with
+2 + 8 reads, and longer reading changes r2 by less than .002.
+
+### Four reads at 100,000 people
+
+A measured trait's chains used to have ten reads of the genotypes under the learned law, and the first two didn't count. With so many people they have settled under that law while they learned it,
+so nothing has to be left out.
+
+The bar was fixed before the numbers: r2 at most .001 lower than with 2 + 8 reads on average, .0015 at the end of the mean's 90% interval and .005 in any trait, and at
+most .01 fewer people with their true score in the 90% intervals. 100,000 people, 16 chains in pairs, measured traits. Left: eight traits that no earlier trial had
+used, with 100,000 records. Right: whole fits of one trait with a million records, the mean of two seeds.
+
+| Left out + kept | r2, 100,000 records | Worst trait | People held | r2, a million | People held |
+|---|---|---|---|---|---|
+| 0 + 1 | -.0029 (.0026) | -.0187 | -.021 | -.0015 | -.016 |
+| 0 + 2 | -.0016 (.0012) | -.0087 | -.007 | -.0007 | -.005 |
+| **0 + 4** | **-.0001 (.0008)** | **-.0036** | **-.001** | **-.0003** | **-.000** |
+| 2 + 4 | +.0003 (.0005) | -.0017 | -.003 | -.0004 | -.000 |
+| 0 + 8 | -.0000 (.0003) | -.0020 | -.001 | -.0001 | -.001 |
+
+- **What each kind of record explains** is read from the same draws. With 0 + 4 reads its mean lies .20 of its posterior's deviation from that of 2 + 8, and to neither side.
+- **At a million records** ten reads took 187 and 190 seconds on 16 processors of an EPYC 7763, learning 188 in the second fit. Four take two fifths of that.
+- **Shorter learning isn't enough.** On six other traits 33 rounds in place of 65 lose .0015 of r2 (.0006), 17 lose .0063 (.0011).
+- **Not shown:** yes/no traits, whose reads are counted apart, and chains that go on from an earlier fit's. And today's pieces: all of these reads took turns between two ways to cut the genome
+  into pieces, and since 75a15846 there is only one. Nobody has repeated the table since.
+
+`reads_after_learning.tsv` has every trait. To repeat it, take commit 94d2ebee, which has both scripts:
+`python -m benchmarks.reads_after_learning COHORT STORE MINUTES` for the eight traits and `python -m benchmarks.reads_after_learning_whole COHORT OUT 100000` for the million.
+
 ## What this doesn't show
 
 - Averages over traits: there is one draw of each, and each learned law comes from one chain.
 - Yes/no traits, and larger numbers of records.
-- Anything about how the package learns its law today, which is by a bound and not from samples.
 
 ## Again
 

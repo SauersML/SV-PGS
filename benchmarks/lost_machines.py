@@ -15,9 +15,10 @@ newest finished piece that was whole on the mirror was made. ``results.tsv`` com
 fits of a small study last minutes, so a fit saves every ``--saves`` seconds here instead of ``fit_journal.EVERY``; at full size the
 same loss is that interval, the push and the way back.
 
-With ``--restarts`` a machine is taken away once its fit has saved and its packed genotypes are on the mirror. ``restarts.tsv`` then says how
-long a machine after it takes from its start to the fit's first new answer: so many times with what lies there, and so many without the genotypes
-and the digests of the store's codes, as it was before those were kept."""
+With ``--restarts`` a machine is taken away once a save of its fit and its packed genotypes are on the mirror; until they are,
+its fit is made to wait. ``restarts.tsv`` then says how long a machine after it takes from its start to the fit's first new answer: so many times with what lies there, and so many without the genotypes
+and the digests of the store's codes, as it was before those were kept. ``saved.tsv`` has what lay on the mirror for the fit at each of these ends. One more machine
+then goes on to the end of the study, and ``results.tsv`` compares it with one that nobody disturbs."""
 
 from __future__ import annotations
 
@@ -48,7 +49,7 @@ from benchmarks.compare_commits import family
 from benchmarks.fetch import File, fetched
 from benchmarks.rehearsal import WORKSPACE, database, free_port
 from launcher.workspace.round import SAVED
-from sv_pgs.finished import RECORD, RESTORED_DIGESTS
+from sv_pgs.finished import RECORD, RESTORED_DIGESTS, UNDER_WAY
 from sv_pgs.fit_journal import AHEAD
 
 STAND_IN = File(
@@ -202,6 +203,24 @@ class Machine:
     def sent(self, what: str) -> bool:
         """Whether a restart unit whose name ends so, in the form of ``fnmatch``, is whole on the mirror."""
         return any(fnmatch(name, f"{RESTART_DIRECTORY}/*/{what}/{RECORD}") for name in self.mirror.objects(f"{RESTART_DIRECTORY}/"))
+
+    def _can_go_on(self) -> tuple[str, str] | None:
+        """The units of a save of a fit and of its packed genotypes that are both on the disk, by their folders in the run's."""
+        for record in (self.disk / RESTART_DIRECTORY).glob(f"*/model*/{UNDER_WAY}/*/course*/{RECORD}"):
+            course = record.parent
+            if ((genotypes := course.parents[2] / "genotypes") / RECORD).is_file():
+                return course.relative_to(self.disk).as_posix(), genotypes.relative_to(self.disk).as_posix()
+        return None
+
+    def stands(self) -> tuple[str, str] | None:
+        """The same two, and the driver stands still from then on: a small study's fit would end before both are on the mirror."""
+        with contextlib.suppress(FileNotFoundError):  # the fit clears up while it is looked at
+            if self._can_go_on() is None:
+                return None
+        os.killpg(self.driver.pid, signal.SIGSTOP)
+        if (units := self._can_go_on()) is None:
+            os.killpg(self.driver.pid, signal.SIGCONT)
+        return units
 
     def sent_models(self) -> bool:
         """Whether every model that the fit has saved is whole on the mirror."""
@@ -374,15 +393,27 @@ def planned(kills: int, seconds: dict[str, float], rng: np.random.Generator) -> 
     return ends
 
 
-def restarts(study: Path, count: int, saves: float, environment: dict[str, str]) -> None:
-    """Writes restarts.tsv."""
-    url, rows, now = "gs://rehearsal/again/run", [], End("fit", "at any moment", 0.0)
+def saved(url: str) -> dict[str, float]:
+    """The GB that lie on the mirror for a fit that goes on: its packed genotypes, where it stood, and what it made before its first read."""
+    sizes = {"genotypes_gb": 0, "where it stood_gb": 0, "made before the fit_gb": 0}
+    for name, held in GcsRemote(url).objects(f"{RESTART_DIRECTORY}/").items():
+        kind = "genotypes_gb" if fnmatch(name, "*/model*/genotypes/*") else "where it stood_gb" if UNDER_WAY in name.split("/") else "made before the fit_gb"
+        sizes[kind] += held.size
+    return {kind: round(size / 1e9, 4) for kind, size in sizes.items()}
+
+
+def restarts(study: Path, count: int, saves: float, environment: dict[str, str], undisturbed: Callable[[str], str]) -> None:
+    """Writes restarts.tsv, saved.tsv and results.tsv."""
+    url, rows, weighed, now = "gs://rehearsal/again/run", [], [], End("fit", "at any moment", 0.0)
     first = Machine(study, "first", url, saves, environment)
-    while not (first.sent("model*/genotypes") and first.sent("*course*")):
+    while (units := first.stands()) is None:
         if first.driver.poll() is not None:
             raise SystemExit(f"the fit ended before it could be stopped: {(study / 'first.log').read_text()[-3000:]}")
+        time.sleep(0.2)
+    while not {f"{unit}/{RECORD}" for unit in units} <= first.mirror.objects(f"{RESTART_DIRECTORY}/").keys():
         time.sleep(1.0)
-    first.lost(now)
+    ended = first.lost(now)
+    weighed.append({"machine": first.name, "lost_s": ended["lost_s"], **saved(url)})
     for number, kept in enumerate([True] * count + [False] * count):
         (study / "run").rename(study / f"disk-before-{number}")
         if not kept:
@@ -396,8 +427,16 @@ def restarts(study: Path, count: int, saves: float, environment: dict[str, str])
         parts = {f"{phase} {unit}": round(value, 2) for phase in ("fetch", "fetch_codes", "tree_digest", "genotype_read") for unit, value in zip(("s", "gb"), machine.spent(phase))}
         rows.append({"what lies on the mirror": "genotypes and digests" if kept else "neither", "went on after_s": round(machine.went_on() or 0.0, 1), **parts})
         print(rows[-1], flush=True)
-        machine.lost(now)
+        ended = machine.lost(now)
+        weighed.append({"machine": machine.name, "lost_s": ended["lost_s"], **saved(url)})
+        print(weighed[-1], flush=True)
     write(study / "restarts.tsv", rows)
+    write(study / "saved.tsv", weighed)
+    (study / "run").rename(study / "disk-before-last")
+    Machine(study, "last", url, saves, environment).ends()
+    (study / "run").rename(study / "disk-of-last")
+    print(f"the study ended after {len(weighed)} lost machines", flush=True)
+    write(study / "results.tsv", compared(undisturbed("undisturbed"), url, study / "compared"))
 
 
 def main() -> None:
@@ -406,7 +445,7 @@ def main() -> None:
     parser.add_argument("--kills", type=int, default=sum(KILLS.values()))
     parser.add_argument("--seed", type=int, default=1)
     parser.add_argument("--saves", type=float, default=20.0, help="seconds from one save of a fit to the next")
-    parser.add_argument("--restarts", type=int, default=0, metavar="N", help="only measure how long a fit takes to go on, N times each way")
+    parser.add_argument("--restarts", type=int, default=0, metavar="N", help="only stop a fit: how long it takes to go on, N times each way, what it saves, and whether it ends the same")
     given = parser.parse_args()
     study, rng = given.study.resolve(), np.random.default_rng(given.seed)
     server = stand_in(study / "bucket")
@@ -423,7 +462,7 @@ def main() -> None:
 
     try:
         if given.restarts:
-            return restarts(study, given.restarts, given.saves, environment)
+            return restarts(study, given.restarts, given.saves, environment, undisturbed)
         calm = undisturbed("undisturbed")
         seconds = step_seconds(study / "undisturbed.log")
         print(seconds, flush=True)

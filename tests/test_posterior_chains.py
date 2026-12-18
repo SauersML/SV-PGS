@@ -107,3 +107,24 @@ def test_two_traits_sampled_in_the_same_reads_have_their_exact_posteriors(paired
     for number, (trait, found) in enumerate(zip(traits, sampled(traits, 3_000, 5, paired), strict=True)):
         off = away(trait, found)
         assert off["mean"] < 0.06 and off["variance"] < 0.1 and off["scores"] < 0.15 and off["noise"] < 0.01, (number, off)
+
+
+def test_a_fit_whose_residuals_are_not_what_its_effects_leave_stops() -> None:
+    """The chains' own steps agree with each other here, whichever way round a record counts: only the genotypes tell that the effects they leave belong to other records than those they were drawn for."""
+    trait, _other = two_traits(3)
+    sampled([trait], STATES, 4, paired=0)
+    trait.design = trait.design * np.array([1.0, 1.0, 1.0, 1.0, -1.0, 1.0])
+    with pytest.raises(FloatingPointError, match="aren't what their effects leave"):
+        sampled([trait], STATES, 4, paired=0)
+
+
+@pytest.mark.parametrize("away", [0.0, 3.0])
+def test_chains_read_on_until_the_size_of_their_score_is_certain(away: float) -> None:
+    """Free chains of a known spread. They are certain where they began at home, not where that was three deviations of their size away or where a pair stands apart."""
+    random = np.random.default_rng(7)
+    sizes, products = 0.2 * random.standard_normal((64, CHAINS)), 10.0 + random.standard_normal((64, CHAINS))
+    assert posterior_chains._certain(products, sizes, np.full(CHAINS, 0.2 * away), 2) == (away == 0.0)
+    apart = products + np.where(np.arange(CHAINS) < 2, 4.0, 0.0)
+    assert not posterior_chains._certain(apart, sizes, np.zeros(CHAINS), 2)
+    # A score whose size hardly depends on theirs is certain wherever they began.
+    assert posterior_chains._certain(10.0 + 0.01 * (products - 10.0), sizes, np.full(CHAINS, 0.2 * away), 2)

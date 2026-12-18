@@ -1,6 +1,7 @@
 """The yardstick (``benchmarks/yardstick.py``): what it stores, what it leaves out, and what its table says."""
 import csv
 import io
+import json
 import math
 
 import numpy as np
@@ -56,7 +57,41 @@ def test_stored_scores_stand_only_beside_their_own_study(haplotypes, monkeypatch
     monkeypatch.setattr(hunt, "rivals", lambda *_: pytest.fail("the other methods are stored"))
     small = hunt.MIDDLE | {"people": 1_000, "records": 500, "causal": 0.5}
     others = {name: [score(0.25)] * 2 for name in hunt.RIVALS} | {"genetic_variance": hunt.simulate(small, 3).genetic.var(axis=0).tolist()}
-    row = hunt.one(small, 3, {}, 1, 60, False, others)
+    row = hunt.one(small, 3, {}, 1, 60, others)
     assert row["ldpred2"] == others["ldpred2"] and np.allclose(row["genetic_variance"], others["genetic_variance"])
     with pytest.raises(SystemExit, match="not the one whose scores are stored"):
-        hunt.one(small, 4, {}, 1, 60, False, others)
+        hunt.one(small, 4, {}, 1, 60, others)
+
+
+@pytest.mark.parametrize("fails", ["the first", "every other", "none"])
+def test_a_run_without_a_single_result_is_an_error_and_its_folder_is_made(tmp_path, monkeypatch, fails) -> None:
+    class Workers:
+        def __init__(self, count, threads):
+            self.asked = []
+
+        def told(self, module, command, task):
+            first, others = not self.asked, json.loads(task)["others"]
+            self.asked.append(others)
+            assert not first or others == {}, "the other methods' programs may be missing"
+            yield {"status": 1, "last": ["no memory"]} if fails == ("the first" if first else "every other") else {name: [] for name in hunt.RIVALS} | {"engines": {}}
+
+        def each(self, work, tasks):
+            list(map(work, tasks))
+
+    kept = []
+    monkeypatch.setattr(hunt.side_by_side, "Workers", Workers)
+    monkeypatch.setattr(yardstick, "unpacked", lambda commit, folder: commit)
+    monkeypatch.setattr(yardstick, "keep", lambda studies, commits, note: kept.extend(studies))
+    folder = tmp_path / "not" / "there"
+
+    def run():
+        yardstick.fit(folder, {"new": "a" * 10}, "", yardstick.EVERY[:2], [SEED], 1.0, 1, 1, 10)
+
+    if fails == "none":
+        run()
+        assert [row["setting"] for row in kept] == list(yardstick.EVERY[:2])
+    else:
+        with pytest.raises(SystemExit, match={"the first": "compile", "every other": "none of 2 studies"}[fails]):
+            run()
+        assert not kept
+    assert folder.is_dir()

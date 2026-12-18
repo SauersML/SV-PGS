@@ -33,7 +33,7 @@ OWN_TABLES = {
     "ancestry": "benchmarks.ancestry", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest",
     "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map",
     "few_cases": "benchmarks.few_cases", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
-    "gene_sharing_yes_no": "benchmarks.prior_study.gene_gain", "hunt": "benchmarks.hunt", "learned_laws": "benchmarks.learned_laws",
+    "learned_laws": "benchmarks.learned_laws",
     "limits": "benchmarks.limits",
     "one_strong_record": "benchmarks.one_strong_record",
     "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
@@ -42,8 +42,10 @@ OWN_TABLES = {
 }
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
-FINISHED = {"expression", "own_class", "sv_grid"}
+FINISHED = {"expression", "own_class", "shared_class", "sv_grid"}
 """Folders whose tables were made by a script that has left. They stay as they are, and the page names the commit that has the script."""
+OLDER = "nothing here says how the package does"
+"""What ``index`` writes under the title of a page whose fits are all from before the package fitted as it does now."""
 EUROPEANS = "Trained on Europeans, 10% of the SVs causal, scored in "
 GAIN_CASES = {
     "1% of the SVs causal": ("sv_10", "0.05", "all", "10000", "all"),
@@ -196,15 +198,17 @@ def gain_table(folder: Path) -> str:
 
 
 def overview(folders: Sequence[Path]) -> str:
-    """A row for each experiment: its README's title, the paragraph that begins with **Answer.**, and its folder."""
-    lines = ["| Question | Answer | Folder |", "|---|---|---|"]
+    """A row for each experiment: its README's title, the paragraph that begins with **Answer.**, and its folder. What was found with an older way of fitting stands apart, and so does what has no answer."""
+    parts: dict[str, list[str]] = {name: [] for name in ("What holds today", "What older versions did", "Not answered yet")}
     for folder in folders:
         page = (folder / "README.md").read_text(encoding="utf-8")
         title, answers = re.match(r"# (.+)", page), re.findall(r"^\*\*Answer[.:]\*\*(.+?)(?:\n\n|\Z)", page, re.MULTILINE | re.DOTALL)
         if not title or len(answers) > 1:
             raise ValueError(f"{folder.name}/README.md needs its question as the title and at most one paragraph that begins with **Answer.**")
-        lines.append(f"| {title[1].strip()} | {' '.join(answers[0].split()) if answers else 'Not known yet.'} | [`{folder.name}`](results/{folder.name}) |")
-    return "\n".join(lines) + "\n"
+        answer = " ".join(answers[0].split()) if answers else "Not known yet."
+        part = "Not answered yet" if answer.startswith("Not known yet") else "What older versions did" if OLDER in page else "What holds today"
+        parts[part].append(f"| {title[1].strip()} | {answer} | [`{folder.name}`](results/{folder.name}) |")
+    return "\n".join(f"### {name}\n\n| Question | Answer | Folder |\n|---|---|---|\n" + "\n".join(rows) + "\n" for name, rows in parts.items() if rows)
 
 
 def filled(page: str, mark: str, table: str) -> str:

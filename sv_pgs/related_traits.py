@@ -10,7 +10,8 @@ training people's labels and scores (``seen``, ``combined``). Nobody is held out
 
 **Who is related.** Residuals of d that go with e's score say that d's true effects lie along b_e. The residuals of two traits also go together because the same people have both, and
 b_e was fitted on them: that part follows from the residuals' own correlation and is taken off. So every pair has a measured relation with a known error. A few pairs are relatives, with
-weights N(centre, square); how many they are, the centre and the square are learned from all pairs together. Where nothing is shared the weights are next to nothing, and no trait loses.
+weights N(centre, square). How many they are, the centre and the square come from all pairs together, and the weights are averaged over all that these allow: where only chance looks like a
+relative, a single best guess of them would believe it. Most likely beforehand is that nobody has a relative (``NOBODY``). So where nothing is shared next to no trait loses.
 
 It is not the best that all data together could give: a fit shrinks away what a trait's own data can't show, also where a relative would have confirmed it. How much is gained, and how
 much more there would be, is measured in benchmarks/results/shared_effects and benchmarks/results/related_traits.
@@ -42,8 +43,14 @@ if TYPE_CHECKING:
 
 # How long the sampler runs, chosen by hand: end it by its own Monte Carlo error, once that is small against the weights' posterior spread (the seed only names
 # its random numbers).
-SWEEPS, LEARNING_SWEEPS, BURN, ROUNDS, SEED = 4000, 200, 100, 30, 20261217
-"""The sampler's sweeps for the weights, those of each of the ``ROUNDS`` before it that learn how related the traits are, and those that don't count."""
+SWEEPS, BURN, SEED = 16_000, 400, 20261217
+"""The sampler's sweeps over the weights, and those before them that don't count. With a quarter of the sweeps the gain of a rare trait with a weak relative hung on the random numbers by up to .003 of r2;
+with these by about half of that, in under a second for twenty traits."""
+NOBODY = 0.9
+"""How likely it is beforehand that no trait of a group has a relative. Chosen on simulated groups of 20 traits: at .5 the traits of one group in thirty lost more than .002 of r2 to relatives that they
+don't have, and those with one gained no more. Learn it from the groups of a cohort."""
+PAIR = 1.6
+"""A pair says the same thing almost twice, once in each direction: the two errors correlate by about .6, whoever is related. So for what all pairs have in common a direction counts 1 / 1.6."""
 NORMAL_MEDIAN = 0.4549
 """The median of a standard normal value's square."""
 # 2^16 effects are added up at once; it changes the memory, the time and the last digits alone.
@@ -120,38 +127,70 @@ def seen(genetic: F64Array, residual: F64Array, covariance: F64Array, curvature:
     return pairs(covariance, cross, high, errors, slope)
 
 
-@compiled(parallel=True)
-def _sampled(unit, field, information, often, centre, square, sweeps, burn, seed):
-    """Every trait's weights on the others by Gibbs sampling: their means and mean squares [traits, traits] and the probabilities of not being 0. Each trait has random numbers of its own.
+@compiled(nogil=True)
+def _how_related(links, found, total, squares, nobody):
+    """A draw of how likely one of the ``links`` is not 0, and of the centre and the square of those that aren't, from the ``found`` ones, their sum and their ``squares``.
 
-    A weight on scores of variance 1, whose correlations are ``unit``, is 0 or, with probability ``often``, N(``centre``, ``square``) [traits]; ``field`` [traits, traits] is the slope of the
-    likelihood at 0, and ``information`` [traits] its curvature."""
+    Nobody has a relative (0) with probability ``nobody`` beforehand; else the first is one of 14 values up to .3, all as likely. The square is one of five, and the centre is N(0, square)."""
+    # 0.3, 14 and 0.05, 0.1, 0.2, 0.4, 0.8: chosen by hand to go beyond what groups of diseases show, and finer than what one group says about them: draw both from a
+    # continuous prior instead.
+    many = np.exp(np.linspace(np.log(1.0 / (links + 1.0)), np.log(0.3), 14))
+    wide = np.array([0.05, 0.1, 0.2, 0.4, 0.8]) ** 2
+    found, total, squares, links = found / PAIR, total / PAIR, squares / PAIR, links / PAIR
+    logs = np.append(np.log((1.0 - nobody) / many.size) + found * np.log(many) + (links - found) * np.log1p(-many), np.log(nobody) if found == 0.0 else -np.inf)
+    at = np.searchsorted(np.cumsum(np.exp(logs - logs.max())), np.random.random() * np.exp(logs - logs.max()).sum())
+    often = many[at] if at < many.size else 0.0
+    # The centre is integrated out for the square, and then drawn.
+    logs = -0.5 * found * np.log(wide) - 0.5 * (squares - total**2 / (1.0 + found)) / wide
+    at = np.searchsorted(np.cumsum(np.exp(logs - logs.max())), np.random.random() * np.exp(logs - logs.max()).sum())
+    square = wide[min(at, wide.size - 1)]
+    return often, total / (1.0 + found) + np.sqrt(square / (1.0 + found)) * np.random.standard_normal(), square
+
+
+@compiled(parallel=True)
+def _sampled(unit, field, information, size, nobody, sweeps, burn, seed):
+    """Every trait's weights on the others by Gibbs sampling: their means [traits, traits] and the probabilities of not being 0.
+
+    A weight on scores of variance 1, whose correlations are ``unit``, is 0 or, with probability ``often``, N(centre, square) times the other trait's ``size``; ``field`` [traits, traits] is the slope
+    of the likelihood at 0, and ``information`` [traits] its curvature. Each sweep draws how likely, the centre and the square anew (``_how_related``). Each trait has random numbers of its own in every
+    sweep, whichever thread takes it."""
     count = field.shape[0]
-    mean, squares, chances = np.zeros((count, count)), np.zeros((count, count)), np.zeros((count, count))
-    for d in numba.prange(count):
-        np.random.seed(seed + d)
-        left, weight = field[d].copy(), np.zeros(count)
-        shrunk = square / (1.0 + square * information[d])
-        prior = np.log(often / (1.0 - often)) + 0.5 * np.log(shrunk / square) - 0.5 * centre**2 / square
-        for sweep in range(sweeps + burn):
+    mean, chances, left, weight = np.zeros((count, count)), np.zeros((count, count)), field.copy(), np.zeros((count, count))
+    found, total, squares = np.zeros(count), np.zeros(count), np.zeros(count)
+    # 0.25: where the chain begins, a weight of .5, chosen by hand; the first sweep draws it anew. Begin at a draw from the prior instead.
+    often, centre, square = 1.0 / count, 0.0, 0.25
+    for sweep in range(-burn, sweeps):
+        own_seed = seed + (sweep + burn) * (count + 1)
+        # Where nobody has a relative all weights are 0, and they are already: only then can it be drawn.
+        for d in numba.prange(count if often > 0.0 else 0):
+            np.random.seed(own_seed + d)
+            found[d] = total[d] = squares[d] = 0.0
             for e in range(count):
                 if e == d:
                     continue
-                slope = left[e] + information[d] * weight[e] + centre[e] / square[e]
-                value = slope * shrunk[e]
+                variance, middle = square * size[e] ** 2, centre * size[e]
+                shrunk = variance / (1.0 + variance * information[d])
+                slope = left[d, e] + information[d] * weight[d, e] + middle / variance
+                value = slope * shrunk
+                odds = np.log(often / (1.0 - often)) + 0.5 * np.log(shrunk / variance) - 0.5 * middle**2 / variance + 0.5 * slope * value
                 # The largest double is e^709.8: past e^700 the chance is under 1e-304, nothing in any sum it enters, and the exponential stays finite.
-                chance = 1.0 / (1.0 + np.exp(min(-(prior[e] + 0.5 * slope * value), 700.0)))
-                if sweep >= burn:
+                chance = 1.0 / (1.0 + np.exp(min(-odds, 700.0)))
+                if sweep >= 0:
                     chances[d, e] += chance
                     mean[d, e] += chance * value
-                    squares[d, e] += chance * (value * value + shrunk[e])
-                drawn = value + np.sqrt(shrunk[e]) * np.random.standard_normal() if np.random.random() < chance else 0.0
-                if drawn != weight[e]:
-                    step = information[d] * (drawn - weight[e])
+                drawn = value + np.sqrt(shrunk) * np.random.standard_normal() if np.random.random() < chance else 0.0
+                if drawn != weight[d, e]:
+                    step = information[d] * (drawn - weight[d, e])
                     for f in range(count):
-                        left[f] -= step * unit[e, f]
-                    weight[e] = drawn
-    return mean / sweeps, squares / sweeps, chances / sweeps
+                        left[d, f] -= step * unit[e, f]
+                    weight[d, e] = drawn
+                if drawn != 0.0:
+                    found[d] += 1.0
+                    total[d] += drawn / size[e]
+                    squares[d] += (drawn / size[e]) ** 2
+        np.random.seed(own_seed + count)
+        often, centre, square = _how_related(count * (count - 1.0), found.sum(), total.sum(), squares.sum(), nobody)
+    return mean / sweeps, chances / sweeps
 
 
 def combined(relations: Pairs) -> tuple[F64Array, F64Array]:
@@ -159,20 +198,11 @@ def combined(relations: Pairs) -> tuple[F64Array, F64Array]:
 
     The regression of d's true effects on all other b_e gives m, what the others say about d. b_d and m overlap, because the relatives' effects lie where d's own do. The two are added
     with the weights that solve their normal equations; both are posterior means, so the right side is b_d'G b_d and m'G m."""
-    own, count = np.diag(relations.covariance), len(relations.covariance)
+    own = np.diag(relations.covariance)
     size = np.sqrt(own)
     unit = relations.covariance / np.outer(size, size)
     field = ((relations.met / size[:, None]) * relations.information).T
-    # The start counts as one relative with a weight of .5 for every trait. The centre is learned too: many relatives that all say the same would each be shrunk to 0, and their sum with them.
-    # 0.25, 1e-9: the start, one relative with a weight of .5 that also counts in every later round, and the share by which two scores of the same trait are
-    # divided evenly are chosen by hand: take the first from the pairs' own measured correlations, and solve the two equations by their rank.
-    often, centre, square = 1.0 / count, 0.0, 0.25
-    for step in range(ROUNDS):
-        mean, squares, chances = launch(_sampled, unit, field, relations.information, often, centre * size, square * own, LEARNING_SWEEPS if step < ROUNDS - 1 else SWEEPS, BURN, SEED + step * count)
-        found, total = chances.sum(), np.sum(mean / size)
-        often = (found + 1.0) / (count * (count - 1) + count)
-        centre = total / (found + 1.0)
-        square = (np.sum(squares / own) - 2.0 * centre * total + centre**2 * found + 0.25) / (found + 1.0)
+    mean, chances = launch(_sampled, unit, field, relations.information, size, NOBODY, SWEEPS, BURN, SEED)
     strength, both = np.einsum("de,ef,df->d", mean, unit, mean), size * np.einsum("de,de->d", unit, mean)
     said = np.einsum("de,ed->d", mean / size, relations.met)
     # b_d has already answered to all that its own data say along the others' scores, chance included, and m is the shrunken part of the same: their overlap is too large by as much as m
@@ -180,6 +210,7 @@ def combined(relations: Pairs) -> tuple[F64Array, F64Array]:
     # effects' own square), so never beyond either; ``even`` is for the same trait twice, where any division between the two is right.
     strength = np.maximum(strength, np.finfo(np.float64).tiny)
     both = np.clip(both * strength / np.maximum(said, strength), 0.0, np.minimum(own, strength))
+    # 1e-9, chosen by hand: the share by which two scores of the same trait are divided evenly. Solve the two equations by their rank instead.
     even = 1e-9
     apart = 1.0 - (both / own) * (both / strength) + 2.0 * even
     weights = ((1.0 - both / strength + even) / apart)[:, None] * mean / size

@@ -12,7 +12,7 @@ from collections import defaultdict
 from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, fields
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numba
 import numpy as np
@@ -26,7 +26,7 @@ from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.covariates import column_space
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.host_kernels import cross, launch, product, row_sums
-from sv_pgs.memory_broker import MemoryBroker, current_broker, device_pool, meter_device, to_host
+from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool, meter_device, to_host
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.progress import GB, log, timing
 from sv_pgs.shared_codes import HeldRecords, SharedCodes, TrainingCodes, stretch
@@ -252,9 +252,17 @@ class StoreGenotypeBlockSource:
     def block_variant_indices(self) -> Sequence[NDArray[np.int64]]:
         return self._block_variant_indices
 
-    def _coming(self, looks_at: Callable[[int], NDArray[np.int64] | None]) -> Iterator[int]:
-        """The blocks in their order. Before one is worked on, those after it are on their way until they have as many columns as the widest block has: so a narrow
-        one between two wide ones doesn't leave the disk too little time."""
+    def coming(self, looks_at: Callable[[int], NDArray[np.int64] | None] = lambda _block: None) -> Iterator[int]:
+        """The blocks in their order, for a read of each one's ``tile``. On the host, before one is worked on, those after it are on their way from the disk until they have as many columns
+        as the widest block has: so a narrow one between two wide ones doesn't leave the disk too little time. ``looks_at`` as in ``iter_tiles``."""
+        if self.packed is not None:
+            started, sent = time.perf_counter(), self.packed.sent
+            yield from range(len(self._positions))
+            if self.packed.sent > sent:
+                # The reader's work on the tiles is in this wall time.
+                name = "resident_fill" if self.packed.held == self.packed.nbytes else "uploaded_read"
+                timing(name, time.perf_counter() - started, gb=self.packed.nbytes / GB, pool=self._pool)
+            return
         asked, widest = 0, int(np.diff(self._offsets).max(initial=0))
         for block_index, stop in enumerate(self._offsets[1:].tolist()):
             while asked < len(self._positions) and (asked <= block_index or self._offsets[asked] < stop + widest):
@@ -266,23 +274,21 @@ class StoreGenotypeBlockSource:
     def iter_tiles(self, looks_at: Callable[[int], NDArray[np.int64] | None] = lambda _block: None) -> Iterator[tuple[int, CodeBlockTile]]:
         """Yield (block_index, tile) in block order; a device's tile is valid until the next is requested. ``looks_at`` says which of a block's columns its reader looks at, None for all: the
         others aren't read ahead."""
-        spans = [slice(start, stop) for start, stop in zip(self._offsets[:-1].tolist(), self._offsets[1:].tolist())]
+        for block, span in zip(self.coming(looks_at), (slice(start, stop) for start, stop in zip(self._offsets[:-1].tolist(), self._offsets[1:].tolist())), strict=True):
+            yield block, self.tile(block, self.means[span], self.scales[span], self._scale_spreads[block])
+
+    def tile(self, block: int, means: Any, scales: Any, spread: float, chosen: NDArray[np.int64] | None = None) -> CodeBlockTile:
+        """A block's rows, or those ``chosen`` among them, as (codes - ``means``) / ``scales``; ``spread`` is the largest scale over the smallest. A device's tile is valid until the
+        next is asked for."""
+        rows = self._positions[block] if chosen is None else self._positions[block][chosen]
         if self.packed is None:
-            for block_index in self._coming(looks_at):
-                rows, span = self._positions[block_index], spans[block_index]
-                yield block_index, CodeBlockTile.from_rows(self._codes, rows, self.means[span], self.scales[span])
-            return
-        started, sent = time.perf_counter(), self.packed.sent
-        for block_index, (rows, span) in enumerate(zip(self._positions, spans)):
-            self.packed.unpack(span.start, span.stop, self._signed[: rows.shape[0]])
-            yield block_index, CodeBlockTile.from_aligned(
-                self._signed[: _aligned(rows.shape[0])], rows.shape[0], self._samples, self.means[span], self.scales[span],
-                self._scale_spreads[block_index], self.array_module, self._workspace_bytes,
-            )
-        if self.packed.sent > sent:
-            # The reader's work on the tiles is in this wall time.
-            name = "resident_fill" if self.packed.held == self.packed.nbytes else "uploaded_read"
-            timing(name, time.perf_counter() - started, gb=self.packed.nbytes / GB, pool=self._pool)
+            return CodeBlockTile.from_rows(self._codes, rows, means, scales)
+        (start, stop), count = self._offsets[block : block + 2].tolist(), rows.shape[0]
+        place = np.full(stop - start, -1, dtype=np.int32)
+        place[slice(None) if chosen is None else chosen] = np.arange(count)
+        signed = self._signed[: _aligned(count)]
+        self.packed.unpack(start, stop, place, signed)
+        return CodeBlockTile.from_aligned(signed, count, self._samples, means, scales, spread, self.array_module, self._workspace_bytes)
 
 
 BLOCK_RECORDS = 8192
@@ -366,15 +372,6 @@ def _counted_sums(codes: TrainingCodes, counted: NDArray[np.bool_]) -> tuple[NDA
     return np.rint(plain.rmatmat(ones)[:, 0]).astype(np.int64), np.rint(plain.weighted_column_squares(ones)[:, 0]).astype(np.int64)
 
 
-def _tiles(source: StoreGenotypeBlockSource, blocks: list[NDArray[np.int64]]) -> Iterator[CodeBlockTile | None]:
-    """The tile of each of ``blocks``, None for one without a record. The read is run past its last tile: only then are its codes held for
-    the next one."""
-    tiles = (tile for _block, tile in source.iter_tiles())
-    for rows in blocks:
-        yield next(tiles) if rows.size else None
-    next(tiles, None)
-
-
 def _by_target(matrix: NDArray[np.float64], targets: NDArray[np.float64]) -> NDArray[np.float64]:
     """``matrix`` @ ``targets``, a target at a time. A library's product has other last digits when other columns stand beside it, and a target's statistics
     are the same whichever targets are made with it."""
@@ -384,13 +381,126 @@ def _by_target(matrix: NDArray[np.float64], targets: NDArray[np.float64]) -> NDA
     return product
 
 
+class TrainingSet(NamedTuple):
+    """The people of a fit's codes who are ``counted``, with their ``covariates`` [n, k], intercept included, and ``targets`` [n, T], whose rows are those of all people: nobody else's are
+    read. Its random columns are those of ``seed``."""
+
+    counted: NDArray[np.bool_]
+    covariates: NDArray[np.float64]
+    targets: NDArray[np.float64]
+    seed: int
+
+    def bytes_beside(self, codes: TrainingCodes) -> int:
+        """What its statistics take while they are made, by person and by record."""
+        covariates = self.covariates.shape[1] * len(("as given", "their basis", "in what multiplies the codes"))
+        targets = self.targets.shape[1] * len(("as given", "in what multiplies the codes"))
+        random = 1 + PROBES * len(("their image", "the counted people's", "in what multiplies the codes"))  # the one by which copies are found, and the others
+        by_record = self.targets.shape[1] + len((
+            "sum", "square sum", "variance", "mean", "scale", "place if active", "place if chosen", "representative", "sign", "diagonal", "size", "one of these put together",
+        ))
+        return np.dtype(np.float64).itemsize * (codes.people * (covariates + targets + random) + codes.records * by_record)
+
+
+class _Making:
+    """The statistics of ``own`` people while the blocks go by whose candidate records are ``spans``: ``compute_product_statistics`` says what each of the reads gives."""
+
+    def __init__(self, codes: TrainingCodes, own: TrainingSet, spans: list[tuple[int, int]]) -> None:
+        counted = np.asarray(own.counted, dtype=bool)
+        covariates, targets = np.asarray(own.covariates, dtype=np.float64), np.asarray(own.targets, dtype=np.float64)
+        if not covariates.shape[0] == targets.shape[0] == counted.shape[0] == codes.people:
+            raise ValueError("covariates and targets must have one row per training sample")
+        covariates, targets = covariates[counted], targets[counted]
+        count, self.targets = covariates.shape[0], targets.shape[1]
+        self.basis, singular, _directions = column_space(covariates)
+        self.rank, self.basis_target = singular.shape[0], _by_target(self.basis.T, targets)
+        self.target_square = np.array([np.square(target).sum() - np.square(along).sum() for target, along in zip(targets.T, self.basis_target.T)])
+        self.rng = np.random.default_rng(own.seed)
+        probe = self.rng.standard_normal(count)
+        # Whoever isn't counted has 0 in every column that multiplies the codes.
+        self.operand = np.zeros((codes.people, self.rank + self.targets + 1))
+        self.operand[counted] = np.column_stack([self.basis, targets, probe])
+        # A product's rounding before its division by the scale: a sum of n terms, each at most MAXIMUM_CODE |v| for a column v, less half
+        # of that times v's own sum, so at most (n + 6) 1.5 MAXIMUM_CODE sum |v| roundings of eps / 2; this is over twice as much.
+        self.rounding = 2.0 * MAXIMUM_CODE * count * np.finfo(np.float64).eps * np.abs(self.operand).sum(axis=0)
+        self.sums, squares = (codes.sums, codes.squares) if count == codes.people else _counted_sums(codes, counted)
+        self.variances = count * squares - self.sums * self.sums
+        self.means, self.scales = self.sums / count, np.sqrt(self.variances.astype(np.float64)) / count
+        self.codes, self.counted, self.count, self.spans = codes, counted, count, spans
+        self.active: list[NDArray[np.int64]] = []
+        self.chosen: list[NDArray[np.int64]] = []
+        self.found: defaultdict[str, list[NDArray]] = defaultdict(list)
+        self.before = 0
+        self.left: Any = None
+        self.total: Any = None
+
+    def _tile(self, source: StoreGenotypeBlockSource, block: int, rows: NDArray[np.int64]) -> CodeBlockTile:
+        scales = self.scales[rows]
+        return source.tile(block, self.means[rows], scales, float(scales.max() / scales.min()), rows - self.spans[block][0])
+
+    def first(self, source: StoreGenotypeBlockSource, block: int) -> None:
+        """A block's records that vary: which are active, which are copies, and the products of the others."""
+        first, last = self.spans[block]
+        rows, rank, rounding, scales = first + np.flatnonzero(self.variances[first:last] > 0), self.rank, self.rounding, self.scales
+        products = np.zeros((0, self.operand.shape[1]))
+        if rows.size:
+            tile = self._tile(source, block, rows)
+            self.left = tile.sample_operand(self.operand, _EXACT) if self.left is None else self.left
+            products = to_host(tile.rmatmat(self.left))
+        # Of a record's n the covariates leave this; where it is only rounding, the data say nothing about the record's effect.
+        inside = products[:, :rank]
+        seen = self.count - np.square(inside).sum(axis=1) > 2.0 * np.abs(inside) @ rounding[:rank] / scales[rows]
+        rows, products = rows[seen], products[seen]
+        representative, sign = _copies(self.codes, rows, self.sums[rows], self.variances[rows], products[:, -1], rounding[-1] / scales[rows], self.counted)
+        kept = np.flatnonzero(representative == np.arange(rows.shape[0]))
+        self.active.append(rows)
+        self.chosen.append(rows[kept])
+        loading, score = products[kept, :rank], products[kept, rank:-1]
+        for name, values in dict(
+            representatives=self.before + representative, signs=sign, score=score - _by_target(loading, self.basis_target),
+            diagonal=1.0 - np.square(loading).sum(axis=1) / self.count, square_columns=np.zeros(kept.size),
+        ).items():
+            self.found[name].append(values)
+        self.before += rows.shape[0]
+
+    def image(self, source: StoreGenotypeBlockSource, block: int) -> None:
+        """The block's part of X times the random columns."""
+        self.total = source.array_module.zeros((self.codes.people, PROBES)) if self.total is None else self.total
+        if self.chosen[block].size:
+            tile = self._tile(source, block, self.chosen[block])
+            tile.accumulate_matmat(source.array_module.asarray(random_rows(self.rng, tile, PROBES)), self.total, _ESTIMATE)
+
+    def turn(self) -> None:
+        """The image of the random columns, less the covariates' part, is what multiplies the codes next."""
+        image = to_host(self.total)[self.counted]
+        self.operand, self.left, self.total = np.zeros((self.codes.people, PROBES)), None, None
+        self.operand[self.counted] = image - product(self.basis, cross(self.basis, image))
+
+    def sizes(self, source: StoreGenotypeBlockSource, block: int) -> None:
+        """The sizes of the Gram's columns of the block."""
+        if self.chosen[block].size:
+            tile = self._tile(source, block, self.chosen[block])
+            self.left = tile.sample_operand(self.operand, _ESTIMATE) if self.left is None else self.left
+            self.found["square_columns"][block] = np.mean(np.square(to_host(tile.rmatmat(self.left))), axis=1)
+
+    def whole(self, chromosomes: NDArray[np.int64]) -> GenotypeSufficientStatistics:
+        """All blocks' together; ``chromosomes`` are the first block of each and the number of blocks."""
+        records = np.concatenate(self.active)
+        whole = {name: np.ascontiguousarray(np.concatenate(self.found.pop(name))) for name in list(self.found)}  # never all of it twice
+        boundaries = np.cumsum([0, *(rows.shape[0] for rows in self.chosen)])
+        log(f"stage0: {records.shape[0]:,} active variants, {int(boundaries[-1]):,} reduced columns in {len(self.chosen):,} blocks for {self.count:,} people")
+        return GenotypeSufficientStatistics(
+            sample_count=self.count, active_rows=self.codes.candidates[records], means=self.means[records], scales=self.scales[records],
+            ties=TieGroups.of_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
+            chromosome_starts=boundaries[chromosomes], covariate_rank=self.rank, target_square=self.target_square, **whole,
+        )
+
+
 def compute_product_statistics(
-    store: DosageStore, codes: TrainingCodes, covariates: NDArray[np.float64], targets: NDArray[np.float64], seed: int, budget: ComputeBudget,
-    workspace_bytes: int, counted: NDArray[np.bool_] | None = None,
-) -> GenotypeSufficientStatistics:
-    """Stage 0, what a fit takes from the genotypes of its training set before it starts: the active records with their means and scales,
+    store: DosageStore, codes: TrainingCodes, sets: Sequence[TrainingSet], budget: ComputeBudget, workspace_bytes: int,
+) -> Iterator[GenotypeSufficientStatistics]:
+    """Stage 0, what a fit takes from the genotypes of each of its training ``sets`` before it starts: the active records with their means and scales,
     which of them are copies of another, their products with the covariates and targets, and the sizes of the Gram's columns for the
-    start of the empirical Bayes. It takes about n (k + T + 2 PROBES) products a record, and no Gram.
+    start of the empirical Bayes. It takes about n (k + T + 2 PROBES) products a record and set, and no Gram.
 
     - A block at a time, X_b' times an orthonormal basis of the covariates, the targets and one random column, and the copies (``_copies``). The
       packed codes come with their moments, exact integers. A record is active if it varies, and not only as the covariates do: one whose
@@ -399,94 +509,41 @@ def compute_product_statistics(
       standard normal w, E (G w)_j^2 = ||G e_j||^2, so the mean square over the probes estimates each column's size, with every record it is
       in LD with, near or far.
 
+    A read of the blocks is for as many sets as have room side by side: where a card has none for the genotypes, each read sends them all. What is found for one set doesn't depend on
+    the others.
+
     The blocks are cut at a fixed width, never inside a group that stays together. Nothing here depends on where they are cut but the copies:
     a record is a copy only of one in its own block. The products are made where the fit makes its own (``StoreGenotypeBlockSource``), on the
     processors or on a card. The borders, the copies and the random columns are the processors' in both, so both find the same records with
     the same means and scales. Their scores differ by float64's rounding, and the columns' sizes, which are estimates, by float32's.
 
-    The training set is the people of ``codes`` who are ``counted`` (None: all) and its records, whose sites ``store`` has. ``covariates`` [n, k], intercept included, and ``targets`` [n, T] follow the people of ``codes``; nobody
-    else's are read, so the statistics are those of the counted people alone. The random columns are those of ``seed``. Without targets
-    no fit starts from the sizes of the Gram's columns: they are 0, and the second pass is left out.
-    The products are made on the current device of ``budget``, in ``workspace_bytes`` there beside the codes."""
-    started = time.perf_counter()
-    covariates, targets = np.asarray(covariates, dtype=np.float64), np.asarray(targets, dtype=np.float64)
-    counted = np.ones(codes.people, dtype=bool) if counted is None else np.asarray(counted, dtype=bool)
-    if not covariates.shape[0] == targets.shape[0] == counted.shape[0] == codes.people:
-        raise ValueError("covariates and targets must have one row per training sample")
-    covariates, targets = covariates[counted], targets[counted]
-    count, target_count = covariates.shape[0], targets.shape[1]
-    basis, singular, _directions = column_space(covariates)
-    rank, basis_target = singular.shape[0], _by_target(basis.T, targets)
-    rng = np.random.default_rng(seed)
-    probe = rng.standard_normal(count)
-    # Whoever isn't counted has 0 in every column that multiplies the codes.
-    operand = np.zeros((codes.people, rank + target_count + 1))
-    operand[counted] = np.column_stack([basis, targets, probe])
-    # A product's rounding before its division by the scale: a sum of n terms, each at most MAXIMUM_CODE |v| for a column v, less half
-    # of that times v's own sum, so at most (n + 6) 1.5 MAXIMUM_CODE sum |v| roundings of eps / 2; this is over twice as much.
-    rounding = 2.0 * MAXIMUM_CODE * count * np.finfo(np.float64).eps * np.abs(operand).sum(axis=0)
+    The records are those of ``codes``, whose sites ``store`` has. Without targets no fit starts from the sizes of the Gram's columns: they are 0, and such a set is left out of the last
+    two reads. The products are made on the current device of ``budget``, in ``workspace_bytes`` there beside the codes."""
     borders = block_borders(store, codes.candidates)
     spans = [span for cuts in borders for span in zip(cuts[:-1].tolist(), cuts[1:].tolist())]
-    sums, squares = (codes.sums, codes.squares) if count == codes.people else _counted_sums(codes, counted)
-    variances = count * squares - sums * sums
-    means, scales = sums / count, np.sqrt(variances.astype(np.float64)) / count
-
-    def source_of(blocks: list[NDArray[np.int64]]) -> StoreGenotypeBlockSource:
-        records, rows = np.concatenate(blocks), [block for block in blocks if block.size]
-        return StoreGenotypeBlockSource(codes, [codes.candidates[block] for block in rows], rows, means[records], scales[records], budget, workspace_bytes)
-
-    varying = [first + np.flatnonzero(variances[first:last] > 0) for first, last in spans]
-    active: list[NDArray[np.int64]] = []
-    chosen: list[NDArray[np.int64]] = []
-    found: defaultdict[str, list[NDArray]] = defaultdict(list)
-    count_before = 0
-    source = source_of(varying)
-    left: Any = None
-    for rows, tile in zip(varying, _tiles(source, varying), strict=True):
-        products = np.zeros((0, operand.shape[1]))
-        if tile is not None:
-            left = tile.sample_operand(operand, _EXACT) if left is None else left
-            products = to_host(tile.rmatmat(left))
-        # Of a record's n the covariates leave this; where it is only rounding, the data say nothing about the record's effect.
-        inside = products[:, :rank]
-        seen = count - np.square(inside).sum(axis=1) > 2.0 * np.abs(inside) @ rounding[:rank] / scales[rows]
-        rows, products = rows[seen], products[seen]
-        representative, sign = _copies(codes, rows, sums[rows], variances[rows], products[:, -1], rounding[-1] / scales[rows], counted)
-        own = np.flatnonzero(representative == np.arange(rows.shape[0]))
-        active.append(rows)
-        chosen.append(rows[own])
-        loading, score = products[own, :rank], products[own, rank:-1]
-        for name, values in dict(
-            representatives=count_before + representative, signs=sign, score=score - _by_target(loading, basis_target),
-            diagonal=1.0 - np.square(loading).sum(axis=1) / count,
-        ).items():
-            found[name].append(values)
-        count_before += rows.shape[0]
-    first_pass = time.perf_counter() - started
-    found["square_columns"] = [np.zeros(rows.size) for rows in chosen]
-    if target_count:
-        source, left = source_of(chosen), None
-        total = source.array_module.zeros((codes.people, PROBES))
-        for tile in _tiles(source, chosen):
-            if tile is not None:
-                tile.accumulate_matmat(source.array_module.asarray(random_rows(rng, tile, PROBES)), total, _ESTIMATE)
-        own_image = to_host(total)[counted]
-        image = np.zeros((codes.people, PROBES))
-        image[counted] = own_image - product(basis, cross(basis, own_image))
-        for block, tile in enumerate(_tiles(source, chosen)):
-            if tile is not None:
-                left = tile.sample_operand(image, _ESTIMATE) if left is None else left
-                found["square_columns"][block] = np.mean(np.square(to_host(tile.rmatmat(left))), axis=1)
-    records = np.concatenate(active)
-    whole = {name: np.ascontiguousarray(np.concatenate(found.pop(name))) for name in list(found)}  # never all of it twice
-    boundaries = np.cumsum([0, *(rows.shape[0] for rows in chosen)])
-    statistics = GenotypeSufficientStatistics(
-        sample_count=count, active_rows=codes.candidates[records], means=means[records], scales=scales[records],
-        ties=TieGroups.of_representatives(whole.pop("representatives"), whole.pop("signs")), block_boundaries=boundaries,
-        chromosome_starts=boundaries[np.cumsum([0, *(cuts.shape[0] - 1 for cuts in borders)])[:-1]],
-        covariate_rank=rank, target_square=np.array([np.square(target).sum() - np.square(own).sum() for target, own in zip(targets.T, basis_target.T)]), **whole,
+    chromosomes = np.cumsum([0, *(cuts.shape[0] - 1 for cuts in borders)])[:-1]
+    # Every set's tiles have its own records, means and scales; the source's are never asked for.
+    source = StoreGenotypeBlockSource(
+        codes, [codes.candidates[first:last] for first, last in spans], [np.arange(first, last) for first, last in spans], np.zeros(codes.records), np.ones(codes.records), budget, workspace_bytes,
     )
-    seconds = time.perf_counter() - started
-    log(f"stage0: {records.shape[0]:,} active variants, {int(boundaries[-1]):,} reduced columns in {len(chosen):,} blocks in {seconds:.1f}s")
-    timing("stage0", seconds, blocks=len(chosen), first_pass=first_pass)
-    return statistics
+    broker = current_broker()
+    # With a card, too, most of what a set has while it is made lies on the host. Half of that is left to the reads.
+    free = (budget.host_bytes if broker is None else broker.reclaimable(HOST)) // 2
+    beside = max(1, min(workspace_bytes, free) // max(own.bytes_beside(codes) for own in sets))
+    for start in range(0, len(sets), beside):
+        started, making = time.perf_counter(), [_Making(codes, own, spans) for own in sets[start : start + beside]]
+        for block in source.coming():
+            for own in making:
+                own.first(source, block)
+        first_pass, sized = time.perf_counter() - started, [own for own in making if own.targets]
+        if sized:
+            for block in source.coming():
+                for own in sized:
+                    own.image(source, block)
+            for own in sized:
+                own.turn()
+            for block in source.coming():
+                for own in sized:
+                    own.sizes(source, block)
+        timing("stage0", time.perf_counter() - started, sets=len(making), blocks=len(spans), first_pass=first_pass)
+        yield from (own.whole(chromosomes) for own in making)

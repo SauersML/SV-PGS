@@ -1,5 +1,11 @@
 # Should a disease be fitted with the yes/no likelihood, or as if 0 and 1 were measurements?
 
+<!-- version -->
+*Made with f87fb18e (2026-12-17), the newest of 2 versions here.*
+<!-- /version -->
+
+*The table is from before yes/no fits were repaired, so nothing here says how the package does now.*
+
 **Answer.** The yes/no likelihood for now; a second run after the repair of yes/no fits decides. The biobank template uses it. The table is the first run, before the repair of V: all 240 pairs, 48 at each share of cases,
 were fitted with fb93d5f6.
 
@@ -20,7 +26,7 @@ One of them becomes the setting for every disease, and the other goes away.
 
 ## The traits
 
-`benchmarks/likelihood.py` draws them: 10,000 people in training, records with real linkage disequilibrium and imputation errors, heritability .05 on the
+`benchmarks/likelihood.py` at f87fb18e drew those of the first run: 10,000 people in training, records with real linkage disequilibrium and imputation errors, heritability .05 on the
 liability within these records, sparse and infinitesimal effects.
 
 | | |
@@ -31,6 +37,18 @@ liability within these records, sparse and infinitesimal effects.
 | Limit | one hour on 8 cores; a fit that fails or doesn't end counts with r2 0 |
 
 Twice: on main as it is, and again when the repair of the evidence V is on main (V can be far too high at some places, and the search then settles there).
+
+## The second run
+
+    uv run --with msprime python -m benchmarks.run likelihood --settings plain predictive missing --seeds 0-7 --limit 3600 --workers 4 --threads 4 --out FOLDER
+
+It waits for yes/no fits whose chains take their steps by the likelihood of all people. Written before it, what differs from the first run:
+
+- **.5 % cases as well,** about 50 people: 288 pairs, 48 at each share. This share counts in the rule like the others.
+- **Other traits:** people, records and effects made up by `benchmarks/drivers.py`, 6,000 records on 6 Mb, no longer drawn on public haplotypes. A seed has the same people, effects and noise at every share.
+- **Heritability is .05 on average,** no longer in every trait: seed 0 has a genetic variance of .09 with few acting records and .04 with all of them acting, beside a noise of .95.
+- **3,000 people outside:** the first 1,000 calibrate, the other 2,000 judge. Where these 1,000 hold no case, a pair has no log loss after calibration and is left out of point 2; at .5 % that is about one pair in 150.
+- **Pairs aren't compared across the two runs,** only the two likelihoods within each.
 
 ## The rule
 

@@ -274,6 +274,7 @@ def fit(folder: Path, commits: Mapping[str, str], note: str, settings: Sequence[
         runner.workers.each(one, [(seed, setting) for seed in seeds for setting in settings])
     if out.exists():
         keep(side_by_side.read(out), short, note)
+    runner.ended()
 
 
 def keep_rivals(studies: Iterable[Mapping], folder: Path = FOLDER) -> None:

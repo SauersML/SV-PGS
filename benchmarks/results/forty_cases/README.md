@@ -85,7 +85,7 @@ method where that has 0.01 or more. A stopped fit counts as 0. "No usable score"
 1. **The average is what helps.** It is level with `logistic_ridge`, and a loss of up to 0.003 could be hidden there. No version meets the whole bar: with seed 4 every version stays under half of `gblup`,
    and so does `logistic_ridge`. In `own` the average has 0.006 where `logistic_ridge` has 0.025.
 2. **A longer search for the prior makes these diseases worse**, alone and together with the average: it ends at a prior that predicts worse, and some fits
-   run into the time limit. [trial_budget](../trial_budget/README.md) has one more such change on the same diseases; seed 6 breaks its rule.
+   run into the time limit. `trial_budget` at 7b27ce2f has one more such change on the same diseases; seed 6 breaks its rule.
 3. **As probabilities all of these scores do harm.** On average every version's log loss is higher than without a score, the averages' least. `logistic_ridge` does nearly none, because in five of the ten its
    score has less than a hundredth of the true genetic value's size: it ranks people and says next to nothing about their risk.
 4. **Half the weight for each prior isn't kept,** though it has the highest mean here: on other yes/no traits it lost 0.05 in one trait and gained at most half of that in another.
