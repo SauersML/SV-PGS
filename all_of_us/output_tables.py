@@ -107,6 +107,12 @@ EFFECTS_BY_TYPE = Table(
 """What each arm's all-rows model says of each type of variant: the package's own report (``sv_pgs.effects_by_type``; docs/formats.md says what each
 quantity is and how far to trust it), over people drawn from the cohort. Numbers of variants among the quantities are estimates, not counts of
 records. For a disease no variance is given, since its share of cases in the population isn't known here."""
+SV_CARRIERS = Table("sv_carriers.tsv", "trait cell level", PEOPLE, labels="metric chosen_variants", values=_INTERVAL)
+"""How much better the arm with structural variants predicts the held-out people who carry (``carriers`` yes) one of those with the largest learned
+effects than the arm without them does, beside those who carry none and everybody (``all_of_us.sv_carriers``). The variants were chosen on the
+people in training alone, ``chosen_variants`` of them, one number for each fold. ``squared_error_reduction`` is over the variance that the
+covariates leave of the trait, so its mean over everybody is about the gain in r^2; ``log_likelihood_gain`` is a disease's, by its frozen
+probabilities. The intervals describe: they are no test, and take the fitted models as they are."""
 LOCUS_VARIANCE = Table(
     "locus_variance.tsv", "trait arm locus kind chromosome start end variant_type variants rare_left_out genetic_variance genome_share window_share"
 )
@@ -115,8 +121,7 @@ under 21 expected carriers are only counted, in ``rare_left_out`` (``locus_varia
 TABLES = {
     table.name: table for table in (
         ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY,
-        EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, GENETIC_VARIANCE,
-        LOCUS_VARIANCE,
+        EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, GENETIC_VARIANCE, SV_CARRIERS, LOCUS_VARIANCE,
     )
 }
 """Every table that may be exported, by file name; one not named here never is."""

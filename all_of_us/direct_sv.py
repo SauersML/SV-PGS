@@ -599,9 +599,9 @@ def direct_sv_step(run: Run, directory: Path) -> dict[str, Any]:
     }
 
 
-def final_store(run: Run) -> Path:
+def final_store(run: Run) -> DosageStore:
     """The store the fit, score and effects read: the direct_sv step's (the store step's when it adds no row)."""
-    return run.file(run.summary("direct_sv")["store"])
+    return run.open_store(run.summary("direct_sv")["store"])
 
 
 def final_measurement_model(run: Run) -> Path:

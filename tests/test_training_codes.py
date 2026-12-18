@@ -2,6 +2,7 @@
 its own, on the host and on a device."""
 from __future__ import annotations
 
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -10,10 +11,11 @@ import pytest
 from sv_pgs import shared_codes
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.finished import Unit
 from sv_pgs.shared_codes import TrainingCodes
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cuda_budget
-from tests.stores import TRAINING, trait_request, trait_store, training_statistics, write_store
+from tests.stores import TRAINING, genotypes_written, trait_request, trait_store, training_statistics, write_store
 from tests.test_dosage_store import _two_half_dosage
 from tests.test_store_block_source import BLOCK_ROWS, WORKSPACE_BYTES, _bits, _budget
 
@@ -60,8 +62,33 @@ def test_ambiguous_or_invalid_people_and_records_are_refused(store: DosageStore,
             TrainingCodes(store, np.asarray(candidates, dtype=np.int64), np.asarray(people, dtype=np.int64))
 
 
+def test_the_genotypes_come_back_from_the_copy_beside_the_fit(store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    rows, people, unit = np.flatnonzero(np.arange(store.n_variants) % 5 != 2), np.arange(1, store.n_samples, 2), Unit(tmp_path / "genotypes", {"of": "these"})
+    codes = TrainingCodes(store, rows, people, unit)
+    genotypes_written()
+    monkeypatch.setattr(DosageStore, "read_codes", lambda *_arguments, **_keywords: pytest.fail("read the store again"))
+    found = shared_codes.held_bytes(store, rows, people, unit)
+    assert 0 < sum(found) - sum(codes.held) < 4096  # the heads of the files
+    again = TrainingCodes(store, rows, people, unit)
+    assert again.held == codes.held
+    for mine, theirs in zip((*again.arrays, again.sums, again.squares, again.fractions), (*codes.arrays, codes.sums, codes.squares, codes.fractions), strict=True):
+        np.testing.assert_array_equal(mine, theirs)
+
+
+def test_a_fit_goes_on_without_a_copy(store: DosageStore, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Where the disk has no room for it, and where the fit ends before it is written. Nothing of it stays."""
+    unit, stopped = Unit(tmp_path / "genotypes", {"of": "these"}), threading.Event()
+    stopped.set()
+    shared_codes._keep(unit, {"codes": np.zeros(3, np.uint8)}, stopped)
+    monkeypatch.setattr(shared_codes, "free_bytes", lambda _folder: 5)
+    codes = TrainingCodes(store, np.arange(4), np.arange(store.n_samples), unit)
+    genotypes_written()
+    assert unit.record() is None and not list(tmp_path.glob("*genotypes*"))
+    np.testing.assert_array_equal(codes.signed(np.arange(4)) + np.int64(127), store.read_codes(0, 4))
+
+
 def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Also one taken up again after Stage 0, which is the fit it would have been."""
+    """And one taken up again after Stage 0 doesn't read it at all. It is the fit it would have been, and leaves no genotypes behind."""
     from sv_pgs import dosage_store, fit_model, stage2_wiring
 
     store, covariate, targets, _genetic = trait_store(tmp_path / "store", 7)
@@ -93,11 +120,18 @@ def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, mo
         return fit_model.fit(trait_request(store, covariate, targets, training, tmp_path / f"{name} work", seed=5, restart_dir=tmp_path / name))
 
     whole = fit("whole")
-    monkeypatch.setattr(stage2_wiring, "fit_from_samples", lambda *arguments, **keywords: (_ for _ in ()).throw(InterruptedError))
+
+    def interrupted(*_arguments, **_keywords):
+        genotypes_written()
+        raise InterruptedError
+
+    monkeypatch.setattr(stage2_wiring, "fit_from_samples", interrupted)
     with pytest.raises(InterruptedError):
         fit("stopped")
     monkeypatch.setattr(stage2_wiring, "fit_from_samples", engine)
+    there = len(reads)
     again = fit("stopped")
+    assert len(reads) == there and not list((tmp_path / "stopped").glob("model*"))
     assert reads.count("before") >= 3 and "fit" not in reads
     np.testing.assert_array_equal(again.scoring[0].coefficients, whole.scoring[0].coefficients)
     np.testing.assert_array_equal(again.scoring[0].alpha, whole.scoring[0].alpha)

@@ -20,7 +20,7 @@ from all_of_us.fit import fit_filtered
 from all_of_us.measurement import _group_code_moments
 from all_of_us.mirror import push
 from all_of_us.pipeline import run_pipeline
-from all_of_us.run import AWAY, COMPLETE_FILE, Run
+from all_of_us.run import COMPLETE_FILE, Run
 from all_of_us.samples import samples_inputs
 from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
@@ -28,6 +28,7 @@ from all_of_us.store_converter import tr_loci
 from sv_pgs import finished
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, VariantTable
+from sv_pgs.finished import AWAY, away, tree_digest
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import (  # noqa: F401 (fixtures)
     BUDGET,
@@ -85,33 +86,46 @@ def test_store_shards_on_their_own_disks_meet_in_the_mirror_and_make_the_store_o
         run_pipeline(config, _bindings(_Recorder(), client), BUDGET, store_shard=len(CHROMOSOMES))
 
 
-def test_codes_that_are_still_away_are_an_error_and_never_zeros(workspace) -> None:
-    """A finished store that came to a new disk without its codes: a read names the chromosome that is missing, until its codes have come."""
+def test_codes_that_are_still_away_are_an_error_or_come_when_they_are_read_and_never_read_as_zeros(workspace) -> None:
+    """A finished store on new disks. The first machine has to bring all of it to know which store it is; a later one knows that from the mirror, and each
+    chromosome's codes come when they are read. A reader that nobody told where they are gets an error that names the chromosome."""
     synthetic, client = workspace
     config = WorkspaceConfig.from_mapping(synthetic.raw)
     run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through="store")
-    with DosageStore.open(config.run_directory / "store" / "store") as store:
-        expected = store.read_codes(0, store.n_variants).copy()
-    remote = DirectoryRemote(config.run_directory.with_name("mirror"))
+    place, remote = config.run_directory / "store", DirectoryRemote(config.run_directory.with_name("mirror"))
+    with DosageStore.open(place / "store") as store:
+        expected, digest = store.read_codes(0, store.n_variants).copy(), tree_digest(place / "store")
+        spans = {chromosome: slice(*store.chromosome_starts[index : index + 2].tolist()) for index, chromosome in enumerate(store.chromosomes)}
     push(config.run_directory, remote)
-    shutil.rmtree(config.run_directory)
-    config.run_directory.mkdir()
-    later = Run(config, _bindings(_Recorder(), client), BUDGET, {}, mirror=remote)
-    with DosageStore.open(later.output("store", codes=False) / "store") as store:
-        spans = {chromosome: slice(*store.chromosome_starts[place : place + 2].tolist()) for place, chromosome in enumerate(store.chromosomes)}
-        first, *others = store.chromosomes
+
+    def machine() -> Run:
+        shutil.rmtree(config.run_directory)
+        config.run_directory.mkdir()
+        return Run(config, _bindings(_Recorder(), client), BUDGET, {}, mirror=remote)
+
+    run = machine()
+    with DosageStore.open(run.output("store", codes=False) / "store") as store:
         for chromosome, span in spans.items():
             with pytest.raises(FileNotFoundError, match=chromosome):
                 store.read_codes(span.start, span.stop)
-        assert list(later.arriving("store", others)) == others
-        for chromosome in others:
-            np.testing.assert_array_equal(store.read_codes(spans[chromosome].start, spans[chromosome].stop), expected[spans[chromosome]])
-        with pytest.raises(FileNotFoundError, match=first):
-            store.read_codes(spans[first].start, spans[first].stop)
-    # Whoever asks for the whole step gets the rest.
-    with DosageStore.open(later.output("store") / "store") as store:
+    with pytest.raises(FileNotFoundError, match="has no digest without"):
+        tree_digest(place / "store")
+    assert list(run.arriving("store", list(spans))) == list(spans)
+    assert tree_digest(place / "store") == digest and not (place / AWAY).exists()
+
+    first = machine()
+    with first.open_store("store/store") as store:
+        assert not (place / AWAY).exists()
+    first.close()
+
+    later, last = machine(), list(spans)[-1]
+    with later.open_store("store/store") as store:
+        assert len(away(place)) >= len(spans) and None not in away(place).values() and tree_digest(place / "store") == digest
+        push(config.run_directory, remote)  # a step that is here in part takes nothing from the mirror
+        np.testing.assert_array_equal(store.read_codes(spans[last].start, spans[last].stop), expected[spans[last]])
         np.testing.assert_array_equal(store.read_codes(0, store.n_variants), expected)
-    assert not (config.run_directory / "store" / AWAY).exists()
+    assert later.output("store") == place and not (place / AWAY).exists() and tree_digest(place / "store") == digest
+    later.close()
 
 
 def test_the_code_moments_split_over_threads_are_the_exact_moments_of_each_group_s_columns(fitting) -> None:

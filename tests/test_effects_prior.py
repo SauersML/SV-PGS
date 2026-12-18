@@ -17,7 +17,6 @@ from all_of_us.pipeline import run_pipeline
 from all_of_us.run import Run
 from sv_pgs import artifact, fit_model, stage2_wiring
 from sv_pgs.config import TraitType
-from sv_pgs.dosage_store import DosageStore
 from sv_pgs.effects_by_type import ALL_SMALL, ALL_STRUCTURAL, effect_report
 from sv_pgs.scale_mixture import prior_second_moment
 from tests.oracles import normal_law
@@ -66,7 +65,7 @@ def test_the_effects_step_reads_what_a_full_data_fit_learned(fitting, monkeypatc
     # Each line is what the package says of that model alone, over the people the step draws for all of them.
     whole = Run(config, bindings, BUDGET, {})
     cohort = read_cohort(whole)
-    with DosageStore.open(final_store(whole)) as store:
+    with final_store(whole) as store:
         for arm, trait in ((arm, trait) for arm in ARMS for trait in reported):
             model = artifact.load_model(run / "fit" / "models" / arm / trait)
             (alone,) = effect_report([model], store, np.sort(cohort.store_columns), {}, BUDGET.host_bytes // 2, 1)
