@@ -29,7 +29,7 @@ from scipy.special import expit
 
 from sv_pgs._typing import BoolArray, F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
-from sv_pgs.carriers import GROUPS, KEPT, RAREST, ROOM, cells_of, curve_of
+from sv_pgs.carriers import GROUPS, KEPT, ROOM, cells_of, curve_of
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.dual_solve import covariate_whitener
@@ -67,8 +67,8 @@ _ROUNDED, _FOUND = 1e-6, 1e-12
 _FEW = 10_000
 """A record of an allele that up to so many people have is told by its carriers one by one (``carriers``)."""
 
-_SUMS = 2 * GROUPS + 4
-"""What is summed over the people for a common allele: y^2 times each power of p that a Gauss rule takes, the third and the fourth derivative, and w x^2 and w x^3, x counted from no allele."""
+_SUMS = 2 * GROUPS + 6
+"""What is summed over the people for a common allele: y^2 times each power of p that a Gauss rule takes, the third and the fourth derivative, and w x^2, w x^3, x p and x (1 - p), x counted from no allele."""
 
 _PEOPLE, _TOGETHER = 1024, 64
 """The people whose genotypes beside the covariates are held at once, in a core's first cache, and the records whose codes are."""
@@ -148,8 +148,9 @@ def _groups(powers, chance, size):
     chance[:], size[:] = 0.0, 0.0
     people, mean = powers[0], powers[1] / powers[0]
     chance[0], size[0] = mean, people
+    # The means of the chances' second to fifth powers, in units of their mean.
     second, third, fourth, fifth = powers[2] / people / mean**2, powers[3] / people / mean**3, powers[4] / people / mean**4, powers[5] / people / mean**5
-    # The chances' powers about the mean, in units of it, by the binomial coefficients.
+    # About the mean, by the binomial coefficients.
     two, three, four = second - 1.0, third - 3.0 * second + 2.0, fourth - 4.0 * third + 6.0 * second - 3.0
     five = fifth - 5.0 * fourth + 10.0 * third - 10.0 * second + 4.0
     if two <= _ROUNDED * second:
@@ -167,12 +168,15 @@ def _groups(powers, chance, size):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _curve_of(pull, lean, peak, usual, powers, own):
+def _curve_of(pull, lean, peak, usual, falls, rises, powers, own):
     """``own`` (``Terms``) of a record with this ``pull``. ``lean`` and ``peak``: the third and the fourth derivative of its K at 0. ``powers``: the sums of y^2 p^k, k from 0 to 5, y the genotype beside the covariates.
-    ``usual``: the mean genotype of its carriers. All in standard errors.
+    ``usual``: the mean genotype of its carriers. ``falls`` and ``rises``: K's steepest slopes where the carriers' chances fall and where they rise (``carriers``). All in standard errors.
 
     With shares v of the curvature a group's level is t = 1 - 2 q, and the derivatives are c M and c^2 (3 (M^2 + V) - 1) / 2 for the levels' mean M and variance V. So c^2 (1 - 3 V) is 3 ``lean``^2 - 2 ``peak``,
-    which says nothing of c where V is a third. There c is the carriers' genotype, which it is anyway for a rare allele; with one group it is what the derivatives say."""
+    which says nothing of c where V is a third. There c is the carriers' genotype, which it is anyway for a rare allele; with one group it is what the derivatives say.
+
+    A group with the share v of the curvature ends with the slopes v / (c q) and v / (c (1 - q)). So with q from 1 / (c ``rises``) to 1 - 1 / (c ``falls``) no curve is steeper than the people's, however far other
+    effects move the record. Both can hold from a c of 1 / ``rises`` + 1 / ``falls`` on. With one chance for all carriers that is their genotype, and q their chance."""
     chance, size, shares, levels = np.empty(GROUPS), np.empty(GROUPS), np.zeros(GROUPS), np.zeros(GROUPS)
     _groups(powers, chance, size)
     whole = 0.0
@@ -190,7 +194,7 @@ def _curve_of(pull, lean, peak, usual, powers, own):
         if shares[group] > 0.0:
             lowest, highest = min(lowest, levels[group] - middle), max(highest, levels[group] - middle)
     known = 1.0 - 3.0 * spread
-    bend = np.sqrt(max((known * (3.0 * lean * lean - 2.0 * peak) + spread * usual * usual) / (known * known + spread), lean * lean, _FLATTEST * _FLATTEST))
+    bend = np.sqrt(max((known * (3.0 * lean * lean - 2.0 * peak) + spread * usual * usual) / (known * known + spread), lean * lean, (1.0 / falls + 1.0 / rises) ** 2, _FLATTEST * _FLATTEST))
     # No level is beyond 1. If the third derivative asks for one, c is larger.
     towards = lean if usual > 0.0 else -lean
     if towards > bend * (1.0 - highest) > 0.0:
@@ -198,9 +202,9 @@ def _curve_of(pull, lean, peak, usual, powers, own):
     elif -towards > bend * (1.0 + lowest) > 0.0:
         bend = -towards / (1.0 + lowest)
     middle = min(max(towards / bend, -1.0 - lowest), 1.0 - highest) - middle
-    end = 0.0
+    end, least, most = 0.0, 1.0 / (bend * rises), 1.0 - 1.0 / (bend * falls)
     for group in range(GROUPS):
-        chance[group] = min(max(0.5 * (1.0 - levels[group] - middle), RAREST), 1.0 - RAREST)
+        chance[group] = min(max(0.5 * (1.0 - levels[group] - middle), least), most)
         # The people of a group for a c of 1, and the slope that all of them have far out on the side of the pull.
         size[group] = shares[group] / (chance[group] * (1.0 - chance[group]))
         end += size[group] * (1.0 - chance[group] if (pull > 0.0) == (usual > 0.0) else chance[group])
@@ -277,13 +281,16 @@ def _curves(codes, means, scales, square, pull, slopes, told, design, odds, besi
         for first in range(0, people, _PEOPLE):
             here = slice(first, min(first + _PEOPLE, people))
             code, chance, weight, lean, peak = codes[record, here], told[0, here], told[1, here], told[2, here], told[3, here]
-            s0 = s1 = s2 = s3 = s4 = s5 = third = fourth = squares = cubes = np.float32(0.0)
+            s0 = s1 = s2 = s3 = s4 = s5 = third = fourth = squares = cubes = falls = rises = np.float32(0.0)
             for i in range(code.shape[0]):
                 risen = np.float32(code[i]) - without
                 rest[i] = (risen + start) * scale
                 weighed = weight[i] * (risen * risen)
                 squares += weighed
                 cubes += weighed * risen
+                expected = abs(risen) * chance[i]
+                falls += expected
+                rises += abs(risen) - expected if chance[i] > 0.0 else np.float32(0.0)
             for column in range(wide):
                 slope, values = np.float32(slopes[record, column]), design[column, here]
                 for i in range(code.shape[0]):
@@ -304,7 +311,7 @@ def _curves(codes, means, scales, square, pull, slopes, told, design, odds, besi
                 none *= p
                 s4 += none
                 s5 += none * p
-            for number, value in enumerate((s0, s1, s2, s3, s4, s5, third, fourth, squares, cubes)):
+            for number, value in enumerate((s0, s1, s2, s3, s4, s5, third, fourth, squares, cubes, falls, rises)):
                 sums[number] += value
             for column in range(wide):
                 found, values = np.float32(0.0), design[column, here]
@@ -315,7 +322,8 @@ def _curves(codes, means, scales, square, pull, slopes, told, design, odds, besi
         for column in range(wide):
             follows += along[column] * along[column]
         root = np.sqrt(whole)
-        _curve_of(pull[record], sums[6] / (whole * root), (sums[7] - 3.0 * follows) / (whole * whole), sums[9] / sums[8] / (scales[record] * root), sums[:6], own[:, record])
+        unit = scales[record] * root
+        _curve_of(pull[record], sums[6] / (whole * root), (sums[7] - 3.0 * follows) / (whole * whole), sums[9] / sums[8] / unit, sums[10] / unit, sums[11] / unit, sums[:6], own[:, record])
 
 
 def terms_of(codes: Any, asked: Asked) -> Terms:

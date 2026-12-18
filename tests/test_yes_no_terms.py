@@ -84,6 +84,10 @@ def test_a_curve_follows_the_covariates_and_unequal_chances(cases: float) -> Non
     off = {}
     for record in range(len(codes)):
         unit = np.sqrt(terms.square[record]) * codes[record].std() / CODES_PER_DOSAGE  # standard errors in one log odd per allele
+        # However far other effects move a record, no curve is steeper than with every carrier a control, or a case.
+        carried, bend, share, size = codes[record] / CODES_PER_DOSAGE + 1.0, terms.own[1, record], terms.own[2 : 2 + GROUPS, record], terms.own[2 + GROUPS :, record]
+        for end, people in ((size @ share, carried @ reference.chance), (size @ (1.0 - share), carried @ (1.0 - reference.chance))):
+            assert 0.0 < bend * end <= 1.1 * people / unit, (record, bend * end, people / unit)
         for far in (-4.0, -2.0, -1.0, 1.0, 2.0, 4.0):
             effect = far / unit if record < 2 else far
             exact = _least_loss(reference.chance, covariates, effect * (codes[record] / CODES_PER_DOSAGE))

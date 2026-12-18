@@ -8,7 +8,9 @@ The covariates follow an effect along h, for that is where the carriers push the
 has the second and the third derivative of their own sum, and is that sum where they are rare cases with one covariate, the constant. In all, K is right up to the third derivative, and for few carriers far beyond.
 
 Carriers of about one genotype and about one chance are taken together (``cells_of``). Three groups with one chance each and one genotype c are then fitted to K where the likelihood counts (``curve_of``): these are the numbers
-that the chains' visits take."""
+that the chains' visits take.
+
+At the best t the covariates' slopes are zero, so K's own is the sum of x (p' - p) over the carriers, p' their chances at u. However far other effects move a record, it lies between -sum x p and sum x (1 - p)."""
 from __future__ import annotations
 
 import numpy as np
@@ -71,6 +73,9 @@ _WON, _NEAR = 1e-3, 0.003
 # A Gauss rule of three nodes for a normal density has a sixth, two thirds and a sixth. The chances have their long tail above, so the highest group is the smallest and far up.
 _FROM = ((0.17, 0.35), (0.5, 0.5), (0.95, 0.15))
 """Where the three groups begin: the part of the carriers with a lower chance, and the part of them that the group stands for."""
+
+_STEEP = 1.0
+"""The nats that it costs a fit to end e times as steep as the people's likelihood can: a tenth too steep counts like a tenth of a nat at one effect."""
 
 _APART = 0.3
 """How far apart in log odds they begin at least: two groups at one place would go one way for ever."""
@@ -183,8 +188,9 @@ def _end(way, pull, cells, square, turn, quick, usual, most):
 
 
 @compiled(nogil=True, error_model="numpy", fastmath=_FAST)
-def _told(theta, places, values, rates, left):
-    """How far three groups are from the ``values`` at the ``places``, ``left``, and how that changes with ``theta`` (``_NUMBERS``), ``rates`` [numbers, places]. The sum of the squares."""
+def _told(theta, places, values, falls, rises, rates, left):
+    """How far three groups are from the ``values`` at the ``places``, ``left``, and how that changes with ``theta`` (``_NUMBERS``), ``rates`` [numbers, places]. Two more entries say how much steeper they end than ``falls`` on the
+    side below zero and ``rises`` above. The sum of the squares."""
     one, bend = np.float32(1.0), np.float32(np.exp(theta[2 * GROUPS]))
     for k in range(places.shape[0]):
         left[k], rates[2 * GROUPS, k] = -values[k], np.float32(0.0)
@@ -200,19 +206,30 @@ def _told(theta, places, values, rates, left):
             left[k] += value
             rates[group, k], rates[GROUPS + group, k] = value, moved - size * inside * v
             rates[2 * GROUPS, k] += moved * v
+    for side, most in enumerate((falls, rises)):
+        k, steep = places.shape[0] + side, 0.0
+        for group in range(GROUPS):
+            chance = 1.0 / (1.0 + np.exp(-theta[GROUPS + group]))
+            rates[group, k] = np.float64(bend) * np.exp(theta[group]) * (chance if side == 0 else 1.0 - chance)
+            rates[GROUPS + group, k] = rates[group, k] * (1.0 - chance if side == 0 else -chance)
+            steep += np.float64(rates[group, k])
+        left[k], over = _STEEP * max(np.log(steep / most), 0.0), _STEEP / steep if steep > most else 0.0
+        for number in range(2 * GROUPS):
+            rates[number, k] *= over
+        rates[2 * GROUPS, k] = over * steep
     total = np.float32(0.0)
-    for k in range(places.shape[0]):
+    for k in range(left.shape[0]):
         total += left[k] * left[k]
     return np.float64(total)
 
 
 @compiled(nogil=True, error_model="numpy")
-def _fitted(places, values, theta):
+def _fitted(places, values, falls, rises, theta):
     """``theta`` with the least squares of ``_told``, by Levenberg's damped steps: one that doesn't lessen them is taken again with more damping, and one that does is followed by one with less."""
-    count, damped = places.shape[0], _DAMPED
+    count, damped = places.shape[0] + 2, _DAMPED
     rates, left, tried_rates, tried_left = np.empty((_NUMBERS, count), np.float32), np.empty(count, np.float32), np.empty((_NUMBERS, count), np.float32), np.empty(count, np.float32)
     squares, lean = np.empty((_NUMBERS, _NUMBERS)), np.empty(_NUMBERS)
-    total = _told(theta, places, values, rates, left)
+    total = _told(theta, places, values, falls, rises, rates, left)
     for _step in range(_STEPS):
         for a in range(_NUMBERS):
             lean[a] = 0.0
@@ -230,7 +247,7 @@ def _fitted(places, values, theta):
         tried, widest = theta - step * min(1.0, 2.0 / np.abs(step).max()), np.log(1.0 / RAREST - 1.0)
         for group in range(GROUPS, 2 * GROUPS):
             tried[group] = min(max(tried[group], -widest), widest)
-        now = _told(tried, places, values, tried_rates, tried_left)
+        now = _told(tried, places, values, falls, rises, tried_rates, tried_left)
         if now < total:
             gained, total, damped = total - now, now, damped / _EASED
             theta[:] = tried
@@ -310,7 +327,7 @@ def curve_of(pull, cells, square, cube, own):
         curved, lean = curved + part, lean + part * (1.0 - 2.0 * chance) * beside
     usual, sign = usual / weight, 1.0 if cells[1, 0] > 0.0 else -1.0
     turn = -cube / square if square > 0.0 else 0.0
-    quick = max(quick, abs(turn))
+    quick, below, above = max(quick, abs(turn)), falls, rises
     if sign < 0.0:
         rises, falls = falls, rises
     ends = _end(-1.0, pull, cells, square, turn, quick, usual, falls), _end(1.0, pull, cells, square, turn, quick, usual, rises)
@@ -328,7 +345,7 @@ def curve_of(pull, cells, square, cube, own):
             places[at], values[at], before = sign * u, value, u
             at += way
     theta = _begun(cells, usual, curved, sign * lean / (curved * usual))
-    off, bend, most = _fitted(places, values, theta), np.exp(theta[2 * GROUPS]), 0.0
+    off, bend, most = _fitted(places, values, below, above, theta), np.exp(theta[2 * GROUPS]), 0.0
     own[0], own[1] = pull, sign * bend
     for group in range(GROUPS):
         chance, size = 1.0 / (1.0 + np.exp(-theta[GROUPS + group])), np.exp(theta[group])
