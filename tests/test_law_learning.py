@@ -12,14 +12,13 @@ import pytest
 
 from sv_pgs import effect_law, law_learning, piece_chains, store_block_source
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.law_learning import CHAINS, FIRST, GROWS, NUMBERS, PASSES, RUN, STARTS, Learned, Starts, growing, learn
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.piece_chains import chains_bytes
 from sv_pgs.progress import spelled
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import StreamedDualSource, side_by_side
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.trait_data import MomentStart, Trait
+from sv_pgs.trait_data import DualGaussian, MomentStart, Trait
 from sv_pgs.visits import SUMS
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes

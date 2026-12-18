@@ -137,6 +137,7 @@ def tables(folder: Path) -> dict[str, str]:
             lost = [f"{kind} {row['seed']}" for kind, rows in mine.items() for row in rows if not row["r2"]]
             blank = [f"{kind} {row['seed']}" for kind, rows in mine.items() for row in rows if empty(row)
                      and any(value(found.get((ridge, kind, row["seed"]), {}), "r2", 0.0) >= SIGNAL for ridge in RIDGES)]
+            alone = sum(empty(row) and any((other := found.get((ridge, kind, row["seed"]))) and other["r2"] and not empty(other) for ridge in RIDGES) for kind, rows in mine.items() for row in rows)
             spent = {name: [np.median([value(row, column, np.inf) for row in here if row["method"] == name] or [np.nan]) for column in ("seconds", "peak_gb")] for name in (ours, LIKE_OURS)}
             complete = all((name, kind, seed) in found for name in (ours, *others) for kind in kinds for seed in seeds if name != "logistic_ridge" or "_binary_" in kind)
             behind = [name for name, low in ahead if not low > 0]
@@ -144,7 +145,7 @@ def tables(folder: Path) -> dict[str, str]:
                 ("1 most accurate", bool(ahead) and not behind, f"not surely ahead of {', '.join(behind)}" if behind else ""),
                 ("2 nowhere surely behind", not sure, "; ".join(sure) or (f"another mean is higher: {'; '.join(higher)}" if higher else "")),
                 ("3 right size", bool(strong) and not wrong, "; ".join(wrong) or f"{len(strong)} kinds with enough r2"),
-                ("4 every fit ends", not lost and not blank, "; ".join([*([f"lost: {', '.join(lost)}"] if lost else []), *([f"empty: {', '.join(blank)}"] if blank else [])])),
+                ("4 every fit ends", not lost and not blank, "; ".join([*([f"lost: {', '.join(lost)}"] if lost else []), *([f"empty: {', '.join(blank)}"] if blank else []), *([f"{alone} empty where a ridge's score isn't"] if alone else [])])),
                 ("5 fast enough", all(own <= other for own, other in zip(spent[ours], spent[LIKE_OURS], strict=True)),
                  " against ".join(f"{seconds:.0f} s and {gigabytes:.1f} GB" for seconds, gigabytes in spent.values())),
             )[: 5 if LIKE_OURS in names else 4]:

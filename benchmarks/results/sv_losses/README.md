@@ -110,3 +110,12 @@ It isn't on this scale, because nothing in r2 is lost when a report is wrong.
     python -m benchmarks.summarize sv_losses
 
 makes the table from `places.toml` and the results it names. `benchmarks/sv_losses.py` has every calculation.
+
+The scripts behind the files here have left main. All of them are at one commit, and each says at its top what it needs:
+
+    git checkout 752d542303
+    python -m benchmarks.gene_ceiling --out rare_genes.tsv      the rows on genes
+    python -m benchmarks.repeat_length PANEL                    the row on repeats: `repeat_length.tsv` has its lines `LENGTH`
+    python -m benchmarks.sv_sites real LONG_READS GNOMAD        `long_reads.tsv` and `failed_calls.tsv`, after `slim`; `dropped` makes `dropped.tsv`
+
+`benchmarks/averages/sv_in_law.py` and `benchmarks/averages/planted_svs.py` stand there too. They learn laws for yes/no traits, have no result on this page yet, and come back when those fits are repaired.

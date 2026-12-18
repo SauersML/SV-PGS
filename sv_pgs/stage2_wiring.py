@@ -45,13 +45,12 @@ from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
 from sv_pgs.saved_fit import FittedPeople, ModelFit, prior_schema_digest
 from sv_pgs.saved_values import read, write
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import DualTileSource, StreamedDualSource, side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
 from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
-from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import (
     OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, kept_bytes, learned_bytes, learned_within, modes_bytes, once_bytes, peak_bytes, places_within, require, require_learned,
@@ -78,6 +77,7 @@ from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
 )
 from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, reading_bytes
+from sv_pgs.trait_data import DualGaussian
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)

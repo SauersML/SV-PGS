@@ -5,7 +5,7 @@ import pytest
 
 from sv_pgs import shared_rows
 from sv_pgs.shared_codes import GROUP, SharedCodes
-from sv_pgs.shared_rows import SharedRows
+from sv_pgs.shared_rows import SharedRows, handed_over
 
 VARIANTS, PEOPLE = 1_300, 3_000  # three groups of variants, the last one short, and three blocks of people
 
@@ -207,3 +207,48 @@ def test_a_column_has_the_same_bits_alone_and_beside_others(others, kind):
         shared.accumulate(right[:, [column]], alone)
         np.testing.assert_array_equal(shared.back(left[:, [column]], kind=kind)[:, 0], together[:, column])
         np.testing.assert_array_equal(alone[:, 0], image[:, column])
+
+
+@pytest.mark.parametrize("exceptions, imputed", [(0.0, False), (0.05, True), (0.6, True)])
+@pytest.mark.parametrize("leaves, enters", [(True, True), (True, False), (False, True)])
+def test_one_pass_takes_the_steps_of_some_records_and_gives_the_products_of_others(exceptions, imputed, leaves, enters):
+    """Two traits' columns, some of all that are there, each with its people's weights and with what its covariates explain. A column has the same bits alone and on one thread."""
+    codes, rng = _cohort(exceptions, imputed), np.random.default_rng(21)
+    order, means, scales, held = rng.permutation(VARIANTS), codes.mean(axis=1), codes.std(axis=1), SharedCodes.of(codes)
+    scales[scales == 0.0] = 1.0  # some rare records are the same in everybody
+    before, after = np.sort(order[:500]), np.sort(order[500:900])
+    leaving, entering = (SharedRows(held, place, means[place], scales[place]) if there else None for place, there in ((before, leaves), (after, enters)))
+    genotypes = ((codes - means[:, None]) / scales[:, None]).T
+    people, which = rng.standard_normal((PEOPLE, 2, 4)).astype(np.float32), rng.integers(0, 2, 30)
+    people[:, 1, 0] = rng.random(PEOPLE) < 0.7
+    chosen, carried = np.sort(rng.permutation(30)[:23]), rng.standard_normal((PEOPLE, 30)).astype(np.float32)
+    steps, along = rng.standard_normal((before.size if leaves else 0, 23)), rng.standard_normal((3, 23)).astype(np.float32)
+    along *= leaves  # without steps there is nothing to take off
+
+    wanted = carried.astype(np.float64)
+    if leaves:
+        wanted[:, chosen] -= people[:, which[chosen], 0] * (genotypes[:, before] @ steps)
+        wanted[:, chosen] += np.einsum("nkc,ck->nk", people[:, which[chosen], 1:].astype(np.float64), along)
+
+    def passed(columns):
+        own = carried.copy()
+        return own, handed_over(leaving, steps[:, columns], entering, own, chosen[columns], people, which, along[:, columns])
+
+    moved, products = passed(np.arange(23))
+    np.testing.assert_allclose(moved, wanted, atol=1e-5 * np.abs(wanted).max(), rtol=0.0)
+    np.testing.assert_array_equal(moved[:, np.setdiff1d(np.arange(30), chosen)], carried[:, np.setdiff1d(np.arange(30), chosen)])
+    assert products.shape == (after.size if enters else 0, 23)
+    if enters:
+        exact = genotypes[:, after].T @ moved[:, chosen].astype(np.float64)
+        np.testing.assert_allclose(products, exact, atol=1e-5 * np.abs(exact).max(), rtol=0.0)
+    for column in (0, 11, 22):
+        alone, its = passed(np.array([column]))
+        np.testing.assert_array_equal(alone[:, chosen[column]], moved[:, chosen[column]])
+        np.testing.assert_array_equal(its[:, 0], products[:, column])
+    workers = numba.get_num_threads()
+    try:
+        numba.set_num_threads(1)
+        for actual, value in zip(passed(np.arange(23)), (moved, products)):
+            np.testing.assert_array_equal(actual, value)
+    finally:
+        numba.set_num_threads(workers)

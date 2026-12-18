@@ -18,6 +18,7 @@ import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 import numba
 import numpy as np
@@ -25,14 +26,14 @@ import numpy as np
 from benchmarks.card_sampling import CLASSES, COVARIATES, NODES
 from benchmarks.machine import processor
 from sv_pgs.compute_budget import usable_host_bytes
-from sv_pgs.covariates import Adjusted
+from sv_pgs.covariates import Adjusted, covariate_whitener
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.dual_solve import StreamedDualSource, covariate_whitener
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import PIECE, Pieces
 from sv_pgs.posterior_chains import CHAINS, PASSES
 from sv_pgs.shared_codes import _AT_ONCE, Disk, Filed, SharedCodes, _fill
 from sv_pgs.shared_rows import SharedRows
+from sv_pgs.side_by_side import StreamedDualSource
 from sv_pgs.store_block_source import BLOCK_RECORDS, StoreGenotypeBlockSource
 from sv_pgs.visits import Law
 from tests.budgets import cpu_budget
@@ -121,11 +122,12 @@ def dropped(codes: SharedCodes) -> None:
     """Nothing of the files is in memory afterwards, by the system's own word for each page."""
     system, left, pages = ctypes.CDLL(None, use_errno=True), 0, 0
     for part in files(codes):
-        part._memory.flush()
+        part.settle()
         part._memory.madvise(mmap.MADV_DONTNEED)
         os.posix_fadvise(part._file.fileno(), 0, 0, os.POSIX_FADV_DONTNEED)
-        there = np.empty(-(-part.array.nbytes // mmap.PAGESIZE), dtype=np.uint8)
-        if system.mincore(ctypes.c_void_p(part.array.ctypes.data), ctypes.c_size_t(part.array.nbytes), ctypes.c_void_p(there.ctypes.data)):
+        mapped = np.frombuffer(part._memory, dtype=np.uint8)
+        there = np.empty(-(-mapped.size // mmap.PAGESIZE), dtype=np.uint8)
+        if system.mincore(ctypes.c_void_p(mapped.ctypes.data), ctypes.c_size_t(mapped.size), ctypes.c_void_p(there.ctypes.data)):
             raise OSError(ctypes.get_errno(), "the system doesn't say which pages are in memory")
         left, pages = left + np.count_nonzero(there & 1), pages + there.size
     if left > 0.01 * pages:
@@ -156,7 +158,8 @@ def main() -> None:
     parser.add_argument("--natural", action="store_true")
     options = parser.parse_args()
     threads = len(os.sched_getaffinity(0))
-    disk = Disk(options.folder, threads)
+    own = TemporaryDirectory(dir=options.folder)
+    disk = Disk(Path(own.name), threads)
     print(f"# {processor()}, {threads} threads, load {os.getloadavg()[0]:.0f} of {os.cpu_count()}; the folder's disk: {mounted(options.folder)}, {usable_host_bytes() / 1e9:.0f} GB of memory free", flush=True)
     if disk.is_memory:
         raise SystemExit("this folder is memory itself, so nothing here can come from a disk")
