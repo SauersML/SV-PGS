@@ -108,7 +108,7 @@ def map_archive(path: str | Path, names: Sequence[str]) -> dict[str, NDArray]:
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v13"
+MODEL_FORMAT = "svpgs-model v14"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")

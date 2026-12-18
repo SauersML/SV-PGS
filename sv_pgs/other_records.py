@@ -325,7 +325,7 @@ def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[Scor
         genetic_variance=scoring.genetic_variance + (float(lost.sum()) if scoring.trait_type == TraitType.BINARY else 0.0),
         posterior_draws=replace(
             law, effects=law.effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive),
-            through_genes=None if law.through_genes is None else law.through_genes * sign,
+            genes=None if law.genes is None else replace(law.genes, weight=law.genes.weight * sign[law.genes.member]),
         ),
     ), lost / whole if whole else lost
 

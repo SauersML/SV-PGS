@@ -143,6 +143,8 @@ class Tally:
         self.sums, self.weights, self.places = np.zeros((len(layout.keys), draws)), np.zeros((len(layout.keys), draws)), np.zeros((len(layout.keys), draws))
         self.variances = np.zeros((len(layout.keys), draws))
         self.counts, self.held, self.sized = np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins))
+        self.through_genes: F64Array | None = None
+        """[types, draws]: the covariance of what each type gives the people through genes (``draw_laws.ThroughGenes``) with all that they get; None for a law without that part."""
         self.lock = threading.Lock()
 
     @property
@@ -260,11 +262,15 @@ def quantities(tally: Tally, covariance: F64Array, size: float = 1.0) -> dict[tu
     total = with_all.sum(axis=0)
     records = np.bincount(tally.layout.index, minlength=len(tally.layout.types))
     found = {(ALL, "genetic_variance"): total * size**2}
+    if tally.through_genes is not None:
+        found[ALL, "share_through_genes"] = tally.through_genes.sum(axis=0) / total
     for name, group in tally.layout.groups().items():
         carried, count = with_all[group].sum(axis=0), int(records[group].sum())
         share = carried / total
         found[name, "share"] = share
         found[name, "share_with_others"] = (carried - covariance[np.ix_(group, group)].sum(axis=(0, 1))) / total
+        if tally.through_genes is not None:
+            found[name, "share_through_genes"] = tally.through_genes[group].sum(axis=0) / total
         found[name, "share_per_variant"] = share / (count / records.sum())
         found[name, "effective_variants"] = tally.effective(group)
         for part_held in HELD:
@@ -321,7 +327,7 @@ def verdict(quantity: str, low: float, high: float) -> str:
     return UNKNOWN if low <= below and high >= above else "about the same" if low > below and high < above else "not clear"
 
 
-ADDED_UP = ("genetic_variance", "share", "share_with_others", "share_per_variant", "variance_beyond_small")
+ADDED_UP = ("genetic_variance", "share", "share_with_others", "share_through_genes", "share_per_variant", "variance_beyond_small")
 """The quantities whose estimate is the mean over the draws. The means of the shares still add up to 1, and none is low only because its draws are
 lopsided. A ratio, a slope or a count keeps the median, because a few extreme draws would decide its mean."""
 
@@ -351,44 +357,54 @@ def drawn(
     ``working_bytes`` holds, and one at least. The workers share the other half, each for a run of records. ``per_unit``: how many codes of each of all records are an allele or a copy."""
     waiting, room = list(models), working_bytes // 2
     while waiting:
-        together: list[tuple[Fitted, Tally, F64Array]] = []
+        together: list[tuple[Fitted, Tally, F64Array, F64Array | None]] = []
         held = 0
         while waiting:
             tally = Tally(waiting[0].layout, waiting[0].law.draw_count)
             values = np.zeros((len(tally.layout.types), people, tally.draws))
-            held += tally.nbytes + values.nbytes
+            through = None if waiting[0].law.genes is None else np.zeros_like(values)
+            held += tally.nbytes + values.nbytes * (1 if through is None else 2)
             if together and held > room:
                 break
-            together.append((waiting.pop(0), tally, values))
+            together.append((waiting.pop(0), tally, values, through))
         _read_through(together, centred, per_unit, people, room // workers, workers)
         while together:
-            yield together.pop(0)[1:]
+            _model, tally, values, through = together.pop(0)
+            if through is not None:
+                whole = values.sum(axis=0)
+                tally.through_genes = np.einsum("ipd,pd->id", through, whole - whole.mean(axis=0), optimize=True) / people
+            yield tally, values
 
 
 def _read_through(
-    together: Sequence[tuple[Fitted, Tally, F64Array]], centred: Callable[[I64Array], NDArray], per_unit: F64Array, people: int, share: int, workers: int,
+    together: Sequence[tuple[Fitted, Tally, F64Array, F64Array | None]], centred: Callable[[I64Array], NDArray], per_unit: F64Array, people: int, share: int, workers: int,
 ) -> None:
     """One pass over the genotypes for ``drawn``. Each worker has ``share`` bytes, half of them for genotypes."""
     asked = np.zeros(per_unit.size, dtype=bool)
-    for model, _tally, _values in together:
+    for model, *_found in together:
         asked[model.rows] = True
     every = np.flatnonzero(asked)
-    step = min(max(1, share // (2 * _FLOAT64_BYTES * people)), *(tile_rows(model.law, share // 2) for model, _tally, _values in together))
+    step = min(max(1, share // (2 * _FLOAT64_BYTES * people)), *(tile_rows(model.law, share // 2) for model, *_found in together))
 
     def add(start: int) -> None:
         rows = every[start : start + step]
         codes = centred(rows)
-        for model, tally, values in together:
+        for model, tally, values, through in together:
             first, last = np.searchsorted(model.rows, (rows[0], rows[-1] + 1)).tolist()
             if first == last:
                 continue
             own, index, effects = model.rows[first:last], model.layout.index[first:last], model.law.tile(first, last)
             places, per_code = np.searchsorted(rows, own), effects / model.scales[first:last, None]
-            for kind in np.unique(index):
-                members = np.flatnonzero(index == kind)
-                part = codes[places[members]].T @ per_code[members].astype(codes.dtype)
-                with tally.lock:
-                    values[kind] += part
+            sums = [(values, np.arange(own.size), per_code)]
+            if through is not None:
+                among, shared = model.law.genes.tile(first, last)
+                sums.append((through, among, shared / model.scales[first:last][among, None]))
+            for total, among, each_code in sums:
+                for kind in np.unique(index[among]):
+                    members = np.flatnonzero(index[among] == kind)
+                    part = codes[places[among[members]]].T @ each_code[members].astype(codes.dtype)
+                    with tally.lock:
+                        total[kind] += part
             tally.add(first, effects * effects, np.square(per_code * per_unit[own, None]), model.law.random_weights(first, last))
 
     with ThreadPoolExecutor(workers) as pool, threadpool_limits(1, user_api="blas"):

@@ -359,7 +359,7 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
         tell("what each type of variant contributes")
         types, = effect_report([model], store, _some(people, everybody.training.any(axis=1)), common, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
-        if any(scoring.posterior_draws.through_genes is not None for scoring in model.scoring):
+        if any(scoring.posterior_draws.genes is not None for scoring in model.scoring):
             write_table(folder / GENES, GENE_EFFECTS, gene_effects(model.model_names, model.scoring, store))
     good = _said_of_accuracy(measured, model, first=True) if measured else ["Nobody was measured, so nothing here says how good the score is.", ""]
     doubts = _doubts(model, silent | failed, {trait: reason for trait, reason in unmeasured.items() if trait not in failed}, first=bool(measured))
