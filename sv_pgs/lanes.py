@@ -185,10 +185,13 @@ def write(_context, array, at, value):
 # Blackman and Vigna's xoshiro128+, whose upper bits are its good ones: its shifts and its rotation.
 _SHIFT, _TURN = 9, 11
 
+STATE = 4 * LANES
+"""The words of 32 bits that xoshiro128+ keeps for all lanes: 4 for each."""
+
 
 @intrinsic
 def uniform(_context, state):
-    """The next random number of each lane, from 0 up to the last of 24 bits before 1. ``state`` [4 x 8], in 32-bit words, is each lane's own, so what a lane draws goes by its own beginning (``begin``)."""
+    """The next random number of each lane, from 0 up to the last of 24 bits before 1. ``state`` [``STATE``] is each lane's own, so what a lane draws goes by its own beginning (``begin``)."""
 
     def code(context, builder, kinds, values):
         places = [_place(context, builder, kinds.args[0], values[0], context.get_constant(types.intp, LANES * part), WORDS) for part in range(4)]
@@ -209,7 +212,8 @@ def uniform(_context, state):
 
 @compiled(nogil=True)
 def begin(keys, state):
-    """The ``state`` of each lane's random numbers (``uniform``), from its key alone: Steele, Lea and Flood's splitmix64, as xoshiro's authors have it."""
+    """The ``state`` [``STATE``] of each lane's random numbers (``uniform``), from its key alone, by SplitMix64 (Steele, Lea and Flood 2014), as xoshiro's authors have it. The three odd numbers and the shifts by
+    30, 27 and 31 bits are that generator's own: 0x9e3779b97f4a7c15, 0xbf58476d1ce4e5b9 and 0x94d049bb133111eb. Each number of 64 bits gives two words of 32."""
     for lane in range(LANES):
         word = np.uint64(keys[lane])
         for half in range(2):
@@ -217,4 +221,4 @@ def begin(keys, state):
             mixed = (word ^ (word >> np.uint64(30))) * np.uint64(0xBF58476D1CE4E5B9)
             mixed = (mixed ^ (mixed >> np.uint64(27))) * np.uint64(0x94D049BB133111EB)
             mixed ^= mixed >> np.uint64(31)
-            state[2 * half * LANES + lane], state[(2 * half + 1) * LANES + lane] = np.uint32(mixed & np.uint64(0xFFFFFFFF)), np.uint32(mixed >> np.uint64(32))
+            state[2 * half * LANES + lane], state[(2 * half + 1) * LANES + lane] = np.uint32(mixed), np.uint32(mixed >> np.uint64(32))
