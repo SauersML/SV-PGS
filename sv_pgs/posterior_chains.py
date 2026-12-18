@@ -114,7 +114,7 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
     sites = main.sites[model]
     trait = SimpleNamespace(  # what the chains read of a ``Trait``, in the metric of the fixed point
         gaussian=main.gaussian, target=main.projected_targets[model], degrees=int(main.residual_dimension[model]), noise=float(main.noise[model]),
-        labels=None if sites is None else sites.labels, explained=lambda effects: main._image(effects[:, None], model)[:, 0],
+        labels=None if sites is None else sites.labels, explained=lambda effects: main._image(effects, model).T,
     )
 
     def begun() -> _Beginning:
@@ -261,7 +261,7 @@ def _ended(trait: Trait, walk: _Walk, expected: F64Array, draws: F32Array) -> Po
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
     spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (READS * chains)
-    wrong, whole = (float(np.sum(np.square(trait.explained(effects)))) for effects in (apart, mean))
+    wrong, whole = (float(np.sum(np.square(own))) for own in trait.explained(np.column_stack([apart, mean])))
     error = wrong / whole if whole else 0.0
     log(
         f"posterior: {chains} chains, {READS} reads of {PASSES} passes that count; noise {np.mean(noises):.6g} from {trait.noise:.6g} at first; "
