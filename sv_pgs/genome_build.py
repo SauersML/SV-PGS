@@ -111,7 +111,7 @@ def _moved(chain: Path, chromosome: str, places: I64Array) -> tuple[I64Array, Bo
         for fields in map(str.split, lines):
             if fields[:1] == ["chain"]:
                 _word, _score, name, _size, strand, start, _end, was_name, _was_size, was_strand, was_start, *_rest = fields
-                ours = name.removeprefix("chr") == was_name.removeprefix("chr") == chromosome.removeprefix("chr") and strand == was_strand
+                ours = (name, was_name) == (chromosome, chromosome.removeprefix("chr")) and strand == was_strand  # each chain is there twice, from chr1 to 1 and from 1 to 1
                 newer, older = int(start), int(was_start)
             elif ours and fields:
                 length, *gaps = map(int, fields)
