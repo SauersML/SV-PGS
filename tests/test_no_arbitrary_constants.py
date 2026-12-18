@@ -86,6 +86,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('effects.py', 'JACKKNIFE_BLOCKS'): ('spec', frozenset({200}), "LD score regression's 200-block jackknife (Bulik-Sullivan et al. 2015, Nat Genet 47:291)"),
     ('effects.py', 'FREQUENCY_EDGES'): ('definitional', frozenset({0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2}), 'minor allele frequency display bins of the effects summary at 1-2-5 steps per decade up to 0.5, never a fit input'),
     ('held_out.py', 'STACKING_SPLITS'): ('spec', frozenset({5}), 'five-fold cross-fitting of the stacking weights, as in Hastie, Tibshirani and Friedman, The Elements of Statistical Learning (2009), section 7.10.1'),
+    ('filed_arrays.py', '_AT_ONCE'): ('derived', frozenset({20}), 'a mebibyte: long enough that a disk is busy with reading and not with being asked, short enough that many threads share a block; it changes the time alone'),
     ('shared_codes.py', 'RUN'): ('derived', frozenset({32}), 'records whose rows are looked up at once: longer runs have more different rows, shorter ones a byte a person more often; it changes memory and time alone'),
     ('shared_codes.py', 'PART'): ('derived', frozenset({8}), 'records with at most 3^8 = 6,561 rows of whole genotypes, whose numbers fit in 2 bytes; it changes memory and time alone'),
     ('shared_codes.py', 'GROUP'): ('derived', frozenset({512}), 'records whose lists stand together, a block of people at a time; it changes memory and time alone'),

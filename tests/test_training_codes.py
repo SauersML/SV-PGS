@@ -12,6 +12,7 @@ import pytest
 from sv_pgs import training_codes
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.filed_arrays import on_memory
 from sv_pgs.memory_broker import HOST, memory_scope
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes, held_bytes
@@ -63,14 +64,15 @@ def test_ambiguous_or_invalid_people_and_records_are_refused(store: DosageStore,
             TrainingCodes(store, np.asarray(candidates, dtype=np.int64), np.asarray(people, dtype=np.int64))
 
 
-def test_the_ledger_holds_what_the_codes_take_and_refuses_what_it_has_no_room_for(store: DosageStore) -> None:
+def test_the_ledger_holds_what_the_codes_take_of_the_memory_and_refuses_what_it_has_no_room_for(store: DosageStore, tmp_path: Path) -> None:
     with memory_scope(cpu_budget(1 << 30)) as broker:
-        codes = all_codes(store)
+        codes = TrainingCodes(store, np.arange(store.n_variants), np.arange(store.n_samples), tmp_path)
         gc.collect()
-        assert broker.held(HOST) == codes.nbytes
-        room = broker.reserve(HOST, broker.remaining(HOST) - codes.nbytes // 2, "something else")
+        held = codes.nbytes if on_memory(tmp_path) else codes.held.places
+        assert broker.held(HOST) == held and codes.nbytes > codes.held.places
+        room = broker.reserve(HOST, broker.remaining(HOST) - held // 2, "something else")
         with pytest.raises(MemoryError, match="needs"):
-            all_codes(store)
+            TrainingCodes(store, np.arange(store.n_variants), np.arange(store.n_samples), tmp_path)
         room.release()
         del codes
         gc.collect()
@@ -82,11 +84,11 @@ def test_some_groups_of_records_say_how_large_the_codes_are(tmp_path: Path, monk
     store, *_trait = trait_store(tmp_path / "store", 7, counts=(6_000, 5_000))
     codes, asked = all_codes(store), []
     np.testing.assert_array_equal(codes.signed(np.arange(11_000)[::97]), store.read_codes(0, 11_000)[::97].astype(np.int64) - 127)
-    assert held_bytes(store, codes.candidates, codes.columns) == pytest.approx(codes.nbytes, rel=0.02)
+    assert held_bytes(store, codes.candidates, codes.columns) == pytest.approx(codes.held, rel=0.02)
     read = training_codes.StoreRowReader.read
     monkeypatch.setattr(training_codes, "DEFAULT_INNER_CHUNK_ROWS", 8)
     monkeypatch.setattr(training_codes.StoreRowReader, "read", lambda reader, rows: asked.append(rows.size) or read(reader, rows))
-    assert held_bytes(store, codes.candidates, codes.columns) == pytest.approx(codes.nbytes, rel=0.1)
+    assert held_bytes(store, codes.candidates, codes.columns) == pytest.approx(codes.held, rel=0.1)
     assert len(asked) > 1 and sum(asked) < 11_000 / 2
     store.close()
 
