@@ -109,6 +109,9 @@ def test_a_commit_that_is_only_checked_out_says_where_the_scripts_stand() -> Non
     assert index.versions_named(scripts) == {"e4737871"}
     assert index.versions_named(fits + scripts + "By e4737871 it is .3.") == {"a4c4258a", "00588216", "e4737871"}
     assert index.versions_named("`a4c4258a`\n    git checkout e00102c6 -- sv_pgs\n") == {"a4c4258a", "e00102c6"}
+    linked = "[{0}](https://github.com/{1}/commit/{0}7534cff71bf829e2b9c6fb97bf58cf61)"
+    assert index.versions_named("`a4c4258a` beside GMRM " + linked.format("f561d2c4", "medical-genomics-group/gmrm")) == {"a4c4258a"}
+    assert index.versions_named(linked.format("a4c4258a", "SauersML/SV-PGS")) == {"a4c4258a"}
     held = SimpleNamespace(files=set(), holds=lambda commit, file: file == "benchmarks/gain.py")
     assert index.scripts_of("gain", fits + scripts, (), held) == (["`gain.py` at e4737871"], [])
 
