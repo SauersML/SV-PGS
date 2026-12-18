@@ -312,7 +312,7 @@ def test_a_model_part_scores_exactly_the_share_of_the_genetic_score_its_records_
     assert np.array_equal(part.scoring[0].store_rows, whole.store_rows[kept[whole.store_rows]])
     of_part = kept[whole.store_rows]
     np.testing.assert_array_equal(part.scoring[0].posterior_draws.tile(0, of_part.sum()), whole.posterior_draws.tile(0, of_part.size)[of_part])
-    assert {term: values.tolist() for term, values in part.certificate.items()} == {term: [values[1]] for term, values in model.certificate.items()}
+    np.testing.assert_equal({term: values.tolist() for term, values in part.certificate.items()}, {term: [values[1]] for term, values in model.certificate.items()})
     covariates = generator.normal(size=(_SAMPLES, _COVARIATES))
     prediction = predict_models((model, part, rest), DosageStore.open(store_root), np.arange(_SAMPLES), covariates, cpu_budget())
     means = prediction.genetic
@@ -558,6 +558,7 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     assert [shares[name]["variants"] for name in model.model_names] == ["20", "12"]
     settled, other = (shares[name] for name in model.model_names)
     assert (float(settled["estimate"]), settled["note"], other["note"]) == (1.0, "", "the fit did not settle") and not {"low", "high"} & set(header)
+    assert all("published slope of -0.5" in row["note"] for row in rows if row["quantity"] == "slope_with_frequency")
     # Without the share of cases in the population, no effect of a yes/no trait has a size on the liability scale.
     sized = [{line.split("\t")[0] for line in (tmp_path / f"{name}.tsv").read_text(encoding="utf-8").splitlines() if "\tabove_" in line} for name in ("people", "cases")]
     assert sized == [{model.model_names[0]}, set(model.model_names)]

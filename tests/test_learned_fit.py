@@ -43,13 +43,14 @@ def test_a_measured_trait_s_law_is_learned_from_two_starts_and_saved_with_its_ve
     assert isinstance(law, SavedLaw) and law.starts.tolist() == list(law_learning.STARTS) and law.columns[:3].tolist() == ["frequency", "SV", "SV length"]
     assert law.numbers.shape == (2, 4 + 2 * law.columns.size) and law.factors.shape == (2, law.columns.size, 3) and np.isfinite(law.numbers).all()
     assert np.all((law.factors[:, :, 1] <= law.factors[:, :, 0]) & (law.factors[:, :, 0] <= law.factors[:, :, 2]))
+    assert law.prior.shape == (law.columns.size, 3) and np.all((law.prior[:, 1] < 0.0) & (law.prior[:, 2] > 0.0))
     assert all(np.isfinite(terms[name][0]) for name in ("law_apart", "law_apart_error", "law_evidence", "law_chance", "law_drift", "chains_error")) and terms["sampled"][0]
     # A trait that hasn't settled says why, and only such a one isn't called converged.
     assert fitted.converged[0] == terms["prior_settled"][0] and (fitted.converged[0] or fitted.refusals)
     assert _r2(_scores(store, fitted.scoring[0])[~training], genetic[~training]) > 0.2
     save_model(tmp_path / "model", fitted)
     loaded = load_model(tmp_path / "model")
-    for name in ("starts", "columns", "means", "spreads", "level", "numbers", "matters", "factors"):
+    for name in ("starts", "columns", "means", "spreads", "level", "numbers", "matters", "factors", "prior"):
         np.testing.assert_array_equal(getattr(loaded.hyperparameters[0], name), getattr(law, name))
     assert isinstance(model_subset(loaded, loaded.model_names), FittedModel)
 

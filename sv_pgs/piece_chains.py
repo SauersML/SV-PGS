@@ -87,8 +87,9 @@ def _weigh(half, level, loss, share, root, weights, powers):
 
 
 @compiled(nogil=True)
-def _drawn_node(weights, count, uniform):
-    """A node by its weight: first which of the ``_LANES`` lanes, whose sums a processor makes at once, then which of its nodes."""
+def _drawn_node(weights, uniform):
+    """A node by its weight: first which of the ``_LANES`` lanes, whose sums a processor makes at once, then which of its nodes. One whose weight rounding hides in the sum has none and is never drawn: it can
+    be a place behind the law's own nodes, or the outermost point of a line. The last of the others takes what rounding leaves over."""
     a = b = c = d = e = f = g = h = np.float32(0.0)
     for at in range(0, weights.shape[0], _LANES):
         a += weights[at]
@@ -100,18 +101,24 @@ def _drawn_node(weights, count, uniform):
         g += weights[at + 6]
         h += weights[at + 7]
     lanes = (np.float64(a), np.float64(b), np.float64(c), np.float64(d), np.float64(e), np.float64(f), np.float64(g), np.float64(h))
-    left, lane = 0.0, 0
+    total = 0.0
     for own in lanes:
-        left += own
-    left *= uniform
-    while lane < _LANES - 1 and left >= lanes[lane]:
-        left -= lanes[lane]
-        lane += 1
-    node = lane
-    while node + _LANES < weights.shape[0] and left >= weights[node]:
-        left -= np.float64(weights[node])
-        node += _LANES
-    return min(node, count - 1)
+        total += own
+    target, reached, left, lane = uniform * total, 0.0, 0.0, 0
+    for one in range(_LANES):
+        if total + lanes[one] > total:
+            lane, left = one, target - reached
+            reached += lanes[one]
+            if reached > target:
+                break
+    node, whole, within = lane, np.float32(lanes[lane]), np.float32(0.0)
+    for at in range(lane, weights.shape[0], _LANES):
+        if whole + weights[at] > whole:
+            node = at
+            within += weights[at]
+            if within > left:
+                break
+    return node
 
 
 class Law(NamedTuple):
@@ -261,10 +268,11 @@ def _partner(own, number):
 def _trade(
     products, k, record, signs, table, load, linked, partners, classes, squares, log_scale, log_density, grid, acts, acting, resting, noise, root, effect, node, moved, way,
 ):
-    """As many proposals as members have a partner: two linked ones trade their effects and nodes."""
+    """As many proposals as members have a partner: two linked ones trade their effects and nodes. Each takes the same random numbers whatever comes of it, so the draws that follow don't hang on records without an
+    effect."""
     for _proposal in range(linked.shape[0]):
         j = linked[np.random.randint(linked.shape[0])]
-        i = _partner(partners[j], np.random.randint(_partner_count(partners[j])))
+        i, uniform = _partner(partners[j], np.random.randint(_partner_count(partners[j]))), np.random.random()
         link = root[i] * root[j] * (table[j, i] * _UNIT - _along(load[j], load[i, : way.shape[0]]))
         sign = 1.0 if link > 0.0 else -1.0
         held_j, held_i, a, b = np.float64(effect[j]), np.float64(effect[i]), node[j], node[i]
@@ -278,7 +286,7 @@ def _trade(
         change -= _worth(log_density[of_j], acts, acting[j], resting[j], a) + _worth(log_density[of_i], acts, acting[i], resting[i], b)
         change -= 0.5 * (j_b + i_a - j_a - i_b)
         change -= 0.5 * (held_i * held_i * (np.exp(-j_b) - np.exp(-i_b)) + held_j * held_j * (np.exp(-i_a) - np.exp(-j_a)))
-        if change >= 0.0 or np.random.random() < np.exp(change):
+        if change >= 0.0 or uniform < np.exp(change):
             effect[j], effect[i], node[j], node[i] = sign * held_i, sign * held_j, b, a
             _step(j, step_j, root, table, load, moved, way)
             _step(i, step_i, root, table, load, moved, way)
@@ -358,7 +366,7 @@ def _trade_own(products, k, record, signs, table, load, linked, partners, curve,
     not for the other stays where it is."""
     for _proposal in range(linked.shape[0]):
         j = linked[np.random.randint(linked.shape[0])]
-        i = _partner(partners[j], np.random.randint(_partner_count(partners[j])))
+        i, uniform = _partner(partners[j], np.random.randint(_partner_count(partners[j]))), np.random.random()
         a, b = node[j], node[i]
         if (a >= 0 and law[i, 1, a] > NARROW) or (b >= 0 and law[j, 1, b] > NARROW):
             continue
@@ -372,7 +380,7 @@ def _trade_own(products, k, record, signs, table, load, linked, partners, curve,
         change = _together(curve, j, i, shift_j, shift_i, link_j, link_i, new_j, new_i) - _together(curve, j, i, shift_j, shift_i, link_j, link_i, far_j, far_i)
         change += _law_at(new_j, b, law[j, 0], law[j, 1]) + _law_at(new_i, a, law[i, 0], law[i, 1])
         change -= _law_at(far_j, a, law[j, 0], law[j, 1]) + _law_at(far_i, b, law[i, 0], law[i, 1])
-        if change >= 0.0 or np.random.random() < np.exp(change):
+        if change >= 0.0 or uniform < np.exp(change):
             effect[j], effect[i], node[j], node[i] = sign * held_i, sign * held_j, b, a
             _step(j, sign * held_i - held_j, root, table, load, moved, way)
             _step(i, sign * held_j - held_i, root, table, load, moved, way)
@@ -441,7 +449,7 @@ def _own_passes(
                     _count_own(weights[:whole], np.float32(1.0 / total), tight, centre, steep, seen[j])
             filled = -(-whole // _LANES) * _LANES
             weights[whole:filled] = 0.0
-            chosen = _drawn_node(weights[:filled], whole, np.random.random())
+            chosen = _drawn_node(weights[:filled], np.random.random())
             if chosen < nodes:
                 node[j], new = chosen, np.float64(centre[chosen]) + np.sqrt(np.float64(close[j, 1, chosen]) * np.float64(tight[chosen])) * np.random.standard_normal()
             else:
@@ -504,7 +512,7 @@ def _draw(products, record, signs, tables, among, loads, lanes, left, linked, en
                         sums[3, j] += h
                         if numbers:
                             _count_in(weights, np.float32(1.0 / total), np.float32(pull / total), seen[j])
-                    chosen = _drawn_node(weights, count, np.random.random())
+                    chosen = _drawn_node(weights, np.random.random())
                     variance = unit * np.float64(terms[j, 2, chosen])
                     mine[j], node[j] = h * variance + np.sqrt(variance) * np.random.standard_normal(), chosen
                     _step(j, np.float64(mine[j]) - held, root, table, load, moved, way)

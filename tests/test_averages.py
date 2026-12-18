@@ -210,6 +210,22 @@ def test_a_prior_known_from_other_traits_keeps_its_middle_and_spread(tmp_path):
     assert (found.matters == 1.0).all()
 
 
+def test_an_answer_says_how_wide_the_prior_alone_leaves_each_factor():
+    """Of three columns two are learned around 0, and one has a middle and a spread from outside. Nearly no record acts, so a factor is the sum of a column's two numbers."""
+    size, no, rng = 10, np.nan, np.random.default_rng(3)
+    known = np.full((2, size), no)
+    known[:, [0, 6, 9]] = [[-20.0, 1.5, 0.3], [0.1, 0.8, 0.6]]
+    update = effect_law.Update("few", 2e-6, 3, 4, 1, known=known)
+    for _round in range(4):
+        update.take(range(4), [np.zeros((2, update.pieces, size))] * 4)
+    middle, low, high = update.found()["prior"]
+    np.testing.assert_allclose([middle[2], low[2], high[2]], [1.8, 1.8 - 1.96, 1.8 + 1.96], atol=0.15)
+    mattering = np.where(rng.random(400_000) < 0.5, rng.choice(effect_law.WIDTHS[1:], 400_000, p=effect_law.MATTERS), effect_law.WIDTHS[0])
+    expected = np.quantile(mattering * np.sqrt(2.0) * rng.standard_normal(400_000), [0.025, 0.975])
+    np.testing.assert_allclose(middle[:2], 0.0, atol=0.15)
+    np.testing.assert_allclose(np.stack([low[:2], high[:2]], axis=1), np.tile(expected, (2, 1)), rtol=0.2)
+
+
 def test_the_level_is_the_mean_of_what_the_products_allow():
     error = np.sqrt(2.0 * 5000.0)
     grid = np.linspace(0.0, 4000.0, 400_001)

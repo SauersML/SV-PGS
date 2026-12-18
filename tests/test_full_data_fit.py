@@ -392,8 +392,8 @@ def test_the_expected_rise_is_the_dense_one_and_has_the_evidence_s_slope(tmp_pat
         parted = []
         for length in (0.03, 0.3, 30.0):
             moved = replace(starts[0], coefficients=starts[0].coefficients + length * way / np.linalg.norm(way))
-            expected, passes = point.rise(moved), oracle.passes
-            assert point.rise(moved) == expected and oracle.passes == passes  # the same place costs no second product
+            passes, expected = oracle.passes, point.rise(moved)
+            assert oracle.passes == passes + 1  # one product, no solve
             dense, least = _expected(prior, starts[0], moved, point.cavity.precision, point.cavity.shift, precision)
             np.testing.assert_allclose(expected, dense, rtol=1e-6, atol=1e-6)
             point.restore()
@@ -480,7 +480,7 @@ def test_a_freer_prior_s_higher_elbo_takes_no_model_from_where_its_search_ended(
 
 
 def test_a_search_that_ends_below_a_state_it_visited_goes_back_there(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A trait's search finds the maximum but ends far below it, at its start. The fit is the best place it had, uncertified, and says so."""
+    """A trait's search finds the maximum but ends far below it, at its start, with penalty weights as free as the maximum's. The fit is the best place it had, uncertified, and says so."""
     from sv_pgs import full_data_fit
 
     search, visited, ends = full_data_fit.fit_hyperparameters, [], []
@@ -492,7 +492,9 @@ def test_a_search_that_ends_below_a_state_it_visited_goes_back_there(tmp_path: P
         point.restore()
         visited.append(engine.best[0])
         ends.append(float(engine.elbo[0]))
-        return [replace(found, hyperparameters=starts[0], evidence=float(engine.elbo[0]), certified=False)]
+        # At the start's own weights, all infinite, a place with a free one would not count as better.
+        ended = replace(starts[0], log_smoothing=engine.best[0][1].log_smoothing)
+        return [replace(found, hyperparameters=ended, evidence=float(engine.elbo[0]), certified=False)]
 
     monkeypatch.setattr(full_data_fit, "fit_hyperparameters", back_at_its_start)
     passed = trait_problem(tmp_path, 7).fit()
