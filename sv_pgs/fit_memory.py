@@ -77,6 +77,8 @@ _ODDS_ARRAYS = (
     "their squares' sum",
 )
 """What a start of a yes/no trait holds a person of what its likelihood is written about, beside the covariates."""
+_WRITTEN_ARRAYS, _SUMMED_ARRAYS = ("log odds", "chance", "weight", "pull"), ("the odds' sum", "their squares' sum")
+"""What of these is saved a person: of every start (``yes_no_terms.Reference``), and once for the trait."""
 _DESIGN_ARRAYS = ("each annotation's columns", "the columns side by side", "their classes' means", "what those leave")
 """What a set's annotations take while they are made, one set at a time (``annotation_design``): each is as large as the design."""
 _PEOPLE_ARRAYS = ("the genetic score", "the predictor", "its variance", "the likelihood's weight")
@@ -238,7 +240,7 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     by_people = sets * set_bytes(own) + weighed * LAYOUTS * explained_bytes(records, size.covariates)
     saved = max(learning_save_bytes(starts, chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
     if learning.yes_no:  # and what each start's likelihood is written about, with the log odds' two sums
-        saved += _FLOAT_BYTES * (4 * starts + 2) * people
+        saved += _FLOAT_BYTES * (len(_WRITTEN_ARRAYS) * starts + len(_SUMMED_ARRAYS)) * people
     together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
     further = table_bytes(records, LAYOUTS) - table_bytes(records) if size.tables else 0  # what the moved pieces have beside the others
     # A group's only set has its columns before the first law is learned.
