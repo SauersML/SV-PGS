@@ -539,9 +539,14 @@ class PieceChains:
             residual += (1.0 - factor) * targets[trait]
 
     def measured(self, targets: np.ndarray) -> np.ndarray:
-        """r'r and r'target of each chain [2, chains], ``targets`` as for ``resize``: with the target's own square they give the noise, and what a factor of the effects changes."""
-        chains = [(residual, targets[trait]) for residual, trait in zip(self._residuals, self._owner)]
-        return np.array([[np.einsum("i,i", residual, residual) for residual, _target in chains], [np.einsum("i,i", residual, target) for residual, target in chains]])
+        """r'r, e'e and e'target of each chain [3, chains], where its effects explain e = target - r, ``targets`` as for ``resize``: they give the noise, and what a factor of the effects changes.
+        e'e is added up by itself. As a difference of the other sums it would be their rounding where the effects are next to nothing, and could lie below 0."""
+        sums = []
+        for residual, trait in zip(self._residuals, self._owner):
+            target = targets[trait]
+            explained = target - residual
+            sums.append([np.einsum("i,i", residual, residual), np.einsum("i,i", explained, explained), np.einsum("i,i", explained, target)])
+        return np.transpose(sums)
 
     def rounds(self, share: int) -> list[range]:
         """The first layout's pieces in ``share`` sets, or as many as there are pieces, each spread over the whole genome: a learner that moves one of them a read (``begin``) has moved all

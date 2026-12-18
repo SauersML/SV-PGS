@@ -94,12 +94,11 @@ def _factor(log_density: Callable[[float], float], random: np.random.Generator) 
 
 
 def rescaled(
-    moving: PieceChains, targets: Sequence[Any], whole: float, noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float], float]], random: np.random.Generator,
+    moving: PieceChains, targets: Sequence[Any], noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float], float]], random: np.random.Generator,
 ) -> None:
-    """A new overall size of every chain's effects given all else. ``targets``: the model's target as ``moving`` takes it, ``whole`` its square. ``beside``: the variances that the
-    heritability is held against. ``priors``: each chain's of its size (``size_prior``)."""
-    left, both = moving.measured(targets)
-    scores, products = whole - 2.0 * both + left, whole - both
+    """A new overall size of every chain's effects given all else. ``targets``: the model's target as ``moving`` takes it. ``beside``: the variances that the heritability is held against.
+    ``priors``: each chain's of its size (``size_prior``)."""
+    _left, scores, products = moving.measured(targets)
 
     def density(chain: int) -> Callable[[float], float]:
         def at(log_factor: float) -> float:
@@ -238,7 +237,7 @@ class _Sampling:
         """All reads of the ``moving`` chains. ``targets``: the trait's target as they take it. ``priors``: each chain's prior of its size."""
         trait, draws, random, burn, reads = self._trait, self._draws, self._random, self._burn, self._reads
         draw_count, chains, degrees = draws.shape[1], moving.model_count, float(trait.degrees)
-        whole, measured = float(np.sum(np.square(trait.target))), trait.labels is None
+        measured = trait.labels is None
         states = -(-draw_count // chains)
         if states > reads:
             raise ValueError(f"{draw_count} draws need {states} states of each of {chains} chains, which leave one after each of {reads} reads")
@@ -248,7 +247,7 @@ class _Sampling:
         def turn(read: int) -> None:
             moving.read(self._noise)
             trait.gaussian.count.note(chains, "sampling")
-            rescaled(moving, targets, whole, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
+            rescaled(moving, targets, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
                 drawn = moving.measured(targets)[0] / random.chisquare(degrees, size=chains)
