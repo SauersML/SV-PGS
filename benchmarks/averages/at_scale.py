@@ -6,6 +6,7 @@ FOLDER is a cohort as ``prior_regions`` reads it. LAW is ``learned``, as in any 
 a slope for any column, and as many reads as learn a law go before the sampler. ``--first``, how many pieces of the genome a law begins on (from all at once where that is more than half of them), ``--chains``,
 ``--burn`` and ``--reads`` take the place of the package's numbers.
 
+``LAW``: the numbers with which the rounds with the whole genome begin, those that are learned, and each column's factor in an effect's expected variance, with its 95 % interval.
 ``READ`` is one read of the genotypes: how many ``chains`` and ``pieces`` moved, the seconds in all and in each part, and for the sampler's ``spread between chains``, the variance of a person's score
 from chain to chain, the mean over the people in the fit. ``r2`` is with the genetic value of the people outside the fit, beyond the covariates; ``each read`` is that of endlessly many chains.
 ``half the chains`` is what fewer of them for fewer reads would have: after so many reads left out + so many kept, the mean over the two halves.
@@ -25,6 +26,7 @@ from unittest.mock import patch
 import numpy as np
 
 from benchmarks import prior_regions
+from benchmarks.averages.learn_on_genotypes import begun
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
@@ -102,7 +104,7 @@ def main() -> None:
     parser.add_argument("--first", type=int, default=law_learning.FIRST)
     parser.add_argument("--people", type=int)
     given = parser.parse_args()
-    began, fit = time.perf_counter(), learned_fit.fit_from_samples
+    began, fit, learn, parts = time.perf_counter(), learned_fit.fit_from_samples, partial(law_learning.learn, first=given.first), list[tuple[int, int]]()
     clock = lambda: {"at": round(time.perf_counter() - began), "peak_gb": peak()}
 
     def watched(gaussian: Any, statistics: Any, own: Any, places: np.ndarray, law: Any, columns: effect_law.OwnColumns, scale: np.ndarray, **options: Any) -> FullDataFit:
@@ -117,6 +119,11 @@ def main() -> None:
         print("FIT", json.dumps(clock()), flush=True)
         return found
 
+    def learnt(*arguments: Any, **options: Any) -> law_learning.Learned:
+        found = learn(*arguments, **options)
+        parts.extend(found.laws[0]["parts"])
+        return found
+
     def sampled(*arguments: Any) -> posterior_chains.Posterior:
         print("BEFORE THE SAMPLER", json.dumps(clock()), flush=True)
         here, found = time.perf_counter(), posterior_chains.sample_further(*arguments, burn=given.burn)
@@ -125,12 +132,18 @@ def main() -> None:
 
     with (
         prior_regions.Problem.open(given.folder, given.work, given.trait, given.people) as problem,
-        patch.multiple(posterior_chains, CHAINS=given.chains, READS=given.reads), patch.dict(law_learning.learn.__kwdefaults__, first=given.first), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn),
+        patch.multiple(posterior_chains, CHAINS=given.chains, READS=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn),
         patch.object(learned_fit, "sample_further", sampled), patch.object(stage2_wiring, "fit_from_samples", watched),
     ):
         fitted = problem.fitted(prior_regions.SEED)
         scoring, terms = fitted.scoring[0], fitted.certificate
-        print("CERTIFICATE", json.dumps({name: float(getattr(terms, name)[0]) for name in ("law_apart", "law_evidence", "law_drift", "chains_error")} | {"settled": bool(terms.prior_settled[0]), "rounds": int(fitted.hyperparameters[0].by_round.shape[1]), "first": given.first} | clock()), flush=True)
+        print("CERTIFICATE", json.dumps({name: float(getattr(terms, name)[0]) for name in ("law_apart", "law_evidence", "law_drift", "chains_error")} | {"settled": bool(terms.prior_settled[0]), "parts": parts} | clock()), flush=True)
+        if parts:
+            law = fitted.hyperparameters[0]
+            for start, by_round, numbers, factors in zip(law.starts, law.by_round, law.numbers, law.factors, strict=True):
+                print("LAW", start, json.dumps({
+                    "begun": begun(by_round, parts, law.columns), "learned": begun(numbers[None], parts[:1], law.columns), "factors": dict(zip(law.columns, np.round(np.exp(factors), 3).tolist(), strict=True)),
+                }), flush=True)
         rows, scales, effects_of = scoring.store_rows, scoring.signed_scales, partial(scoring.posterior_draws.tile)
         means = np.stack(Watched.means)
         reads, halves, members = means.shape

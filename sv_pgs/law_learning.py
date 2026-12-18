@@ -34,7 +34,7 @@ from sv_pgs.fit_journal import Apart, Gone, arrived, midway, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each
 from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_of, one_read
 from sv_pgs.piece_sweeps import Part, entering
-from sv_pgs.progress import log
+from sv_pgs.progress import log, spelled, tell
 from sv_pgs.settled import CHAINS, Explained, OnLogOdds, Verdict, verdict
 from sv_pgs.trait_data import Trait
 from sv_pgs.yes_no_terms import Reference, about
@@ -282,6 +282,8 @@ class _Rounds:
     ) -> None:
         self._starts, self._names, self._updates, self._explained, self._again, self._share, self._parts = starts, names, updates, explained, again, share, parts
         self.ways: list[list[dict]] = [[] for _update in updates]
+        self.took: list[tuple[int, int]] = []
+        """How many stretches each part had, and how many rounds it took."""
         self._began, self._midway = time.perf_counter(), False
         self._begin(parts[0], rounds)
 
@@ -305,6 +307,7 @@ class _Rounds:
         self._rounds, self._late, self._found = rounds, rounds - rounds // 2, list[dict]()
         if rounds // 2 < len(self._sets):
             raise ValueError(f"the last {rounds // 2} of the rounds can't move all of {len(self._sets)} sets of pieces")
+        self._clock, self._moved = time.perf_counter(), 0
         for update in self._updates:
             update.begin(len(part), rounds)
 
@@ -323,6 +326,7 @@ class _Rounds:
             self._arrive()
             # An answer of its own: a fit that goes on later in its rounds doesn't have the laws of these.
             if not again or once("whether the trait has settled", self._settled, whole=True):
+                self.took.append((len(self._part), self._rounds))
                 return
             first, again = self._rounds, again - 1
             self._go_on()
@@ -339,11 +343,13 @@ class _Rounds:
         told = verdict(self._names, self._explained, self.found())
         if not told.settled:
             log(f"the effects' law hasn't settled after {self._rounds} rounds{self._where}, so as many follow again: {'; '.join(told.reasons)}")
+            tell("the trait hasn't settled yet, so as many rounds follow again")
         return told.settled
 
     def _go_on(self) -> None:
         """As many rounds follow as there were. Laws and chains go on from where they are, and at the end only the new rounds count: a law is found from the later half of all (``effect_law.Update``)."""
         self._late, self._rounds, self._found = self._rounds, 2 * self._rounds, []
+        self._clock, self._moved = time.perf_counter(), 0
         for update in self._updates:
             update.go_on(self._rounds)
         self._restart()
@@ -374,6 +380,7 @@ class _Rounds:
         """From no effects to those of the first laws."""
         self._ready(anew=self._rounds < _FIRST_TURN or self._part is not self._parts[0])
         self._starts.read(self._part)
+        self._moved += len(self._part)
 
     def _round(self, turn: int, pool: ThreadPoolExecutor) -> None:
         starts, updates, keep = self._starts, self._updates, turn >= self._late
@@ -381,10 +388,14 @@ class _Rounds:
         moved = self._part if turn == 0 else self._sets[turn % len(self._sets)]
         places = [self._places[stretch] for stretch in moved]
         starts.read(moved, keep=keep)
+        self._moved += len(moved)
         if self._explained is not None and keep:
             self._explained.add(starts.explained(), 2 * (turn - self._late) // (self._rounds - self._late))
         gains = each(pool, lambda update, slopes: update.take(places, slopes), updates, starts.slopes(moved, updates[0].pieces))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
+            if to_do := (self._rounds - turn - 1) * len(self._part) / len(self._sets):
+                left = (time.perf_counter() - self._clock) * to_do / self._moved
+                tell(f"learning how large effects are: round {turn + 1} of {self._rounds}{self._where}, about {spelled(left)} left for these rounds")
             farthest, odds = [None] * len(updates), ""
             if starts.trait.labels is not None:  # a chain that runs away shows here
                 farthest = [round(float(own), 1) for own in np.abs(starts.explained()).reshape(len(updates), -1).max(axis=1)]
@@ -417,7 +428,7 @@ class _Rounds:
 def learned(
     starts: Starts, names: Sequence[str], levels: Sequence[float], columns: int, rounds: int, share: int, seed: int, explained: Explained | None = None, again: int = 0, first: int = FIRST,
 ) -> tuple[list[dict], np.ndarray]:
-    """What ``effect_law.Update.found`` gives of each law, with the ``way`` there, the ``seconds`` and the number of ``rounds``, and the effects' means over the last half of these. Each law begins at a start of
+    """What ``effect_law.Update.found`` gives of each law, with the ``way`` there, the ``seconds``, the number of ``rounds`` and the ``parts`` that they were with (``_Rounds.took``), and the effects' means over the last half of these. Each law begins at a start of
     ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read whose means are
     kept, and until the trait has settled by it, as many ``rounds`` follow again as there were, ``again`` times at most. ``first``: how many stretches it begins on (``Starts.parts``). In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
     if again and explained is None:
@@ -427,7 +438,7 @@ def learned(
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
     found = on_the_way.found()
     seconds = round(on_the_way.seconds, 1)
-    return [{**own, "way": way, "seconds": seconds, "rounds": len(update.by_round)} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
+    return [{**own, "way": way, "seconds": seconds, "rounds": len(update.by_round), "parts": on_the_way.took} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
 
 
 def _begun(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, seed: int) -> Starts | CardStarts:

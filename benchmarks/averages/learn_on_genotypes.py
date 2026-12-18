@@ -18,7 +18,7 @@ import os
 import resource
 import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -191,6 +191,12 @@ def columns_of(problem: Problem, engine: Engine, more: list[str]) -> tuple[LawCo
     return design, columns, scale + np.log(engine.left)
 
 
+def begun(by_round: np.ndarray, parts: list[tuple[int, int]], names: Sequence[str]) -> dict[str, float]:
+    """The numbers of the law that the rounds with the whole genome begin with, of all ``by_round``: what a part of it has said before."""
+    numbers = by_round[sum(rounds for _pieces, rounds in parts[:-1])]
+    return dict(zip([*effect_law.TRAIT, *(f"{name}, {what}" for what in ("odds", "variance") for name in names)], np.round(numbers, 2).tolist(), strict=True))
+
+
 def write(path: Path, engine: Engine, records: int, found: dict, design: LawColumns, columns: effect_law.OwnColumns, base: np.ndarray, label: str, r2: float) -> None:
     """``learn_law.write`` over every record of the store, for effects on the trait's own values; one that is not in the fit has no effect."""
     whole, scale, diagonal = np.zeros((records, columns.shape[1])), np.zeros(records), np.zeros(records)
@@ -257,7 +263,7 @@ def main(arguments: list[str] | None = None) -> None:
                     write(given.out / f"{trait}.{name}.npz", engine, records, one, design, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
                     print("LEARNED", trait, name, json.dumps({
                         "rounds": one["rounds"], "share": share, "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
-                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "near": one["near"], "away": one["away"], "drops": one["drops"],
+                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "parts": one["parts"], "begun": begun(one["by_round"], one["parts"], design.names), "near": one["near"], "away": one["away"], "drops": one["drops"],
                         "way": [{"round": at["round"], "promised": round(at["promised"], 2), "noise": round(at["noise"], 5), "farthest": at["farthest"], "numbers": np.round(at["numbers"], 2).tolist()} for at in one["way"]],
                     }), flush=True)
 
