@@ -68,7 +68,7 @@ class Made:
         return Trait.of(gaussian, self.statistics, moment, np.flatnonzero(~self.foreign), labels, outside)
 
     def learnt(self, yes_no: bool, seat: Any = None, rounds: int = 8, **options: int) -> Learned:
-        return learn(self.trait(yes_no, seat), self.columns, self.base, seed=3, rounds=rounds, share=2, **options)
+        return learn(self.trait(yes_no, seat), self.columns, self.base, seed=3, rounds=rounds, share=2, later=4, **options)
 
 
 @pytest.mark.parametrize("yes_no", [False, True])
