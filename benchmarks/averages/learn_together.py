@@ -32,9 +32,8 @@ from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED
 from benchmarks.prior_study.arms import replaced
 from sv_pgs import fit_journal, law_learning, piece_chains, piece_sweeps, posterior_chains, progress, side_by_side, yes_no_chains
+from sv_pgs.fit_model import DRAW_COUNT
 
-DRAWS = 128
-"""The states of its posterior that a trait keeps."""
 PARTS = {
     "tables": (piece_sweeps, "_made"), "tables laid out": (piece_sweeps._Tables, "lay"),
     "what covariates explain": (piece_chains._Weighed, "at"), "the likelihood's terms": (yes_no_chains.YesNoChains, "_tell"), "products and residuals": (piece_chains, "handed_over"), "draws": (piece_chains._OneSet, "_drawn"),
@@ -110,7 +109,7 @@ def together(engine: Engine, columns: Any, base: np.ndarray, count: int, given: 
         with phase("posterior"):
             numbers = np.stack([law["numbers"] for law in learned.laws])
             learned.chains.hold_at(numbers)
-            posterior = posterior_chains.sample_further(learned.chains, np.zeros((engine.rows.size, DRAWS), dtype=np.float32), given.seed)
+            posterior = posterior_chains.sample_further(learned.chains, np.zeros((engine.rows.size, DRAW_COUNT), dtype=np.float32), given.seed)
         fitted[number] = numbers, learned.laws[0]["parts"], posterior.mean
 
     began, worked = time.perf_counter(), time.process_time()
