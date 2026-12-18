@@ -413,9 +413,10 @@ def _partner(own, number):
 def _trade(
     products, k, record, signs, table, load, linked, partners, classes, squares, log_scale, log_density, grid, acts, acting, resting, noise, root, effect, node, moved, way,
 ):
-    """As many proposals as members have a partner: two linked ones trade their effects and nodes. Each takes the same random numbers whatever comes of it, so the draws that follow don't hang on records without an
+    """As many proposals as members have a partner, or one fewer, by chance: two linked ones trade their effects and nodes. Two that are the same always do, so where nobody else is linked an even number in
+    every pass would leave the effect at the one that found it first. Each takes the same random numbers whatever comes of it, so the draws that follow don't hang on records without an
     effect."""
-    for _proposal in range(linked.shape[0]):
+    for _proposal in range(np.random.randint(2), linked.shape[0]):
         j = linked[np.random.randint(linked.shape[0])]
         i, uniform = _partner(partners[j], np.random.randint(_partner_count(partners[j]))), np.random.random()
         link = root[i] * root[j] * (table[j, i] * _UNIT - _along(load[j], load[i, : way.shape[0]]))
@@ -534,7 +535,7 @@ def _count_own(narrow, wide, often, tight, centre, steep, seen, seen_wide):
 def _trade_own(products, k, record, signs, table, load, linked, partners, curve, law, root, size, per, effect, node, moved, way, chances, along, shares, times):
     """``_trade`` for a yes/no trait. The densities are those of the effects under their narrow nodes, or under all wide ones together. An effect of a node that is narrow for one of the two records and
     not for the other stays where it is."""
-    for _proposal in range(linked.shape[0]):
+    for _proposal in range(np.random.randint(2), linked.shape[0]):
         j = linked[np.random.randint(linked.shape[0])]
         i, uniform = _partner(partners[j], np.random.randint(_partner_count(partners[j]))), np.random.random()
         a, b = node[j], node[i]
