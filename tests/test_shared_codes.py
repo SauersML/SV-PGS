@@ -48,6 +48,17 @@ def test_every_code_comes_back_whichever_groups_are_put_together(exceptions, imp
         _same(_put(codes, columns, 2 * GROUP, len(codes)), whole)
 
 
+def test_the_codes_are_the_same_for_any_number_of_threads():
+    codes, threads = np.tile(_cohort(0.02, True).astype(np.int64), (3, 1)), numba.get_num_threads()
+    whole = _put(codes, np.arange(codes.shape[1]), len(codes))
+    numba.set_num_threads(1)
+    try:
+        alone = _put(codes, np.arange(codes.shape[1]), len(codes))
+    finally:
+        numba.set_num_threads(threads)
+    _same(alone, whole)
+
+
 @pytest.mark.parametrize("records, people", [(1, 1), (1, 3), (33, 1), (GROUP, 129), (GROUP + 1, 128)])
 def test_records_of_any_kind_come_back(records, people):
     """Constant records of each code, whole genotypes of unrelated people, and dosages anywhere."""

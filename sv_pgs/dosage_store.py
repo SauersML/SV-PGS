@@ -559,7 +559,7 @@ class DosageStore:
             np.take(full, half_columns, axis=1, out=destination, mode="clip")
 
     def _read_into(self, start: int, stop: int, selection: _SampleSelection, out: U8Array) -> None:
-        tasks = []
+        pieces = []
         output_column = 0
         for half_position, arrays in enumerate(self._arrays):
             half_start = int(self.half_sample_starts[half_position])
@@ -577,11 +577,14 @@ class DosageStore:
                 cuts = [local_start, *range((local_start // step + 1) * step, local_stop, step), local_stop]
                 for piece_start, piece_stop in zip(cuts[:-1], cuts[1:]):
                     rows = slice(out_row + piece_start - local_start, out_row + piece_stop - local_start)
-                    tasks.append(
-                        begin(self._pool, self._fill_piece, array, piece_start, piece_stop, half_columns, out[rows, output_columns])
-                    )
-        # Every piece is done with ``out`` before a failure is raised.
-        wait(tasks)
+                    pieces.append((array, piece_start, piece_stop, half_columns, out[rows, output_columns]))
+        # This thread reads the last piece itself: it would only wait for the others.
+        tasks = [begin(self._pool, self._fill_piece, *piece) for piece in pieces[:-1]]
+        try:
+            for piece in pieces[-1:]:
+                self._fill_piece(*piece)
+        finally:
+            wait(tasks)  # every piece is done with ``out`` before a failure is raised
         for task in tasks:
             task.result()
 
@@ -858,9 +861,18 @@ class StoreRowReader:
     def start(self, rows: I64Array, out: U8Array, shift: int = 0) -> list[Future[None]]:
         """Begin filling ``out[k]`` with the codes of row ``rows[k]`` less ``shift``, modulo 256; ``finish`` the reads
         before using ``out``."""
+        return [begin(self._pool, self._read, rows[part], out[part], shift) for part in self._chunks(rows)]
+
+    def fill(self, rows: I64Array, out: U8Array) -> None:
+        """``out[k]`` has the codes of row ``rows[k]`` afterwards. This thread reads them, and others read beside it for themselves."""
+        for part in self._chunks(rows):
+            self._read(rows[part], out[part], 0)
+
+    def _chunks(self, rows: I64Array) -> list[slice]:
+        """The parts of ``rows`` that lie in one chunk of the store each."""
         cuts = np.flatnonzero(np.diff(row_chunks(self._store.chromosome_starts, rows))) + 1
         bounds = np.unique([0, *cuts.tolist(), rows.shape[0]]).tolist()
-        return [begin(self._pool, self._read, rows[first:last], out[first:last], shift) for first, last in zip(bounds[:-1], bounds[1:])]
+        return [slice(first, last) for first, last in zip(bounds[:-1], bounds[1:])]
 
     def read(self, rows: I64Array, out: U8Array | None = None) -> U8Array:
         """The codes of ``rows`` in a new array, or in the first rows of ``out``, whose memory needn't be found and cleared again."""
