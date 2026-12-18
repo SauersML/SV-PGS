@@ -1,7 +1,7 @@
 """Codes as a card's packed genotypes, beside a ledger that has room for every piece or for none."""
 from __future__ import annotations
 
-from typing import Any, Sequence
+from typing import Any
 
 import numpy as np
 
@@ -25,7 +25,6 @@ class _Ledger:
         pass
 
 
-def packed_genotypes(cupy: Any, codes: np.ndarray, borders: Sequence[int] = (), stays: bool = True, people: range | None = None) -> PackedGenotypes:
-    """The signed ``codes`` [record][person], in pieces that end at the ``borders`` between the records, of all people or of these."""
-    records = codes.shape[0]
-    return PackedGenotypes(cupy, _Ledger(stays), SharedCodes.of(codes), np.arange(records), np.array([0, *borders, records]), people)
+def packed_genotypes(cupy: Any, codes: np.ndarray, stays: bool = True, people: range | None = None) -> PackedGenotypes:
+    """The signed ``codes`` [record][person], of all people or of these."""
+    return PackedGenotypes(cupy, _Ledger(stays), SharedCodes.of(codes), np.arange(len(codes)), people)

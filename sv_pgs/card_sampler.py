@@ -169,7 +169,7 @@ class LaidOut:
             if packed is None:
                 # What the source has on this card, some records for all people, is there again when it is asked for.
                 broker.evict_idle(device_pool(int(cupy.cuda.runtime.getDevice())))
-                packed = PackedGenotypes(cupy, broker, held.codes, held.places, held.borders, share.people)
+                packed = PackedGenotypes(cupy, broker, held.codes, held.places, share.people)
             own = Covariates(cupy, share.placed(cupy, covariates.T))
             return own, two_layouts(cupy, len(share.people), packed, held.means, held.scales, group, sign, own, columns, beside, share)
 
