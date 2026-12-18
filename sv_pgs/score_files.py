@@ -175,7 +175,7 @@ def _snvs(sites: Path, wanted: set[tuple[int, int]]) -> dict[tuple[int, int], li
     found = dict[tuple[int, int], list[tuple[str, str]]]()
     for name, alleles in chromosomes(sites):
         chromosome = chromosome_of(name)
-        for position, ref, alt, facts in alleles:
+        for position, ref, alt, facts, _identifier in alleles:
             if facts is None and len(ref) == len(alt) == 1 and chromosome is not None and (chromosome, position) in wanted:
                 found.setdefault((chromosome, position), []).append((ref, alt))
     return found

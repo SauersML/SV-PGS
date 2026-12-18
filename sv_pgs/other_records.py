@@ -2,6 +2,7 @@
 
 A record is the same one if its position and alleles are, both without the bases that the two alleles share (``shortest``), so one ALT allele of several has the form of a record
 of its own. An allele without a sequence, such as <DEL>, also needs the same end or length, or the same ID, and none that contradicts; a structural variant that is only near is another.
+PLINK files often have two letters for a structural variant, such as A and B. Then its place and the same facts say which record it is, and ``bare_letters`` which letter is the variant.
 
 Which allele a file counts can differ: PLINK puts the rarer one first, and an array may name the other strand. Whether a file does so shows in its SNVs whose alleles aren't
 each other's complement, where the four cases look different. The model's A>G is there as
@@ -34,12 +35,13 @@ import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.artifact import FittedModel, sites_digest
+from sv_pgs.bare_letters import apart, chance_turned
 from sv_pgs.code_arrays import MAXIMUM_CODE
-from sv_pgs.config import InputError, TraitType
+from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 from sv_pgs.genotype_files import CODES
-from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
+from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, structural_variant_class_from_token
 
 ABSENT, SAME, TURNED, OTHER_STRAND, OTHER_STRAND_TURNED = range(5)
 """How the other file has a record."""
@@ -49,25 +51,41 @@ copies of a piece somebody has."""
 COMPLEMENT = str.maketrans("ACGT", "TGCA")
 _AT_ONCE = 65_536
 """Records whose draws are summed at once."""
+_WRONG = 0.01
+"""The largest chance to take a structural variant the wrong way round. One that is brings an error of four times its variance, and one that is left out loses its variance once: at this chance it
+still brings 96% of what it would if nothing were open."""
 
 
 class Facts(NamedTuple):
-    """What else tells an allele without a sequence."""
+    """What a file says of a structural variant beside its alleles."""
 
+    place: int
+    """Its position there, before ``shortest``."""
+    change: VariantClass | None
     end: int | None
     length: int | None
-    identifier: str
     codes: int | None
     """A copy number's codes per copy in its store."""
 
 
 class Allele(NamedTuple):
-    """A record as it is looked for: where it is and its two alleles, "" for the sequence beside one without a sequence, which has ``facts``."""
+    """A record as it is looked for: where it is, its two alleles, "" for the sequence beside one without a sequence, the ``facts`` of a structural variant, and its ID."""
 
     position: int
     ref: str
     alt: str
     facts: Facts | None
+    identifier: str = ""
+
+    @property
+    def lettered(self) -> bool:
+        """Whether each allele is a single letter, which can stand for anything."""
+        return len(self.ref) == len(self.alt) == 1
+
+    @property
+    def spelled(self) -> bool:
+        """Whether its alleles say what it is: they are its sequences, or a breakend's, which names both of its ends."""
+        return self.facts is None or not self.lettered and (self.ref + self.alt).isalpha()
 
 
 def shortest(position: int, ref: str, alt: str) -> tuple[int, str, str]:
@@ -81,14 +99,29 @@ def shortest(position: int, ref: str, alt: str) -> tuple[int, str, str]:
     return position + first, ref[first : len(ref) - last], alt[first : len(alt) - last]
 
 
+def _change(token: str) -> VariantClass | None:
+    """The type of a structural variant as far as two files agree on it: one calls the piece inserted that the other finds to be a copy of what is beside it."""
+    kind = structural_variant_class_from_token(token.upper())
+    if kind in (VariantClass.DUPLICATION, VariantClass.INSERTION_MEI):
+        return VariantClass.INSERTION
+    return None if kind == VariantClass.OTHER_COMPLEX_SV else kind
+
+
 def _allele(fields: list[str]) -> Allele:
     _chromosome, position, identifier, ref, alt, _quality, _filter, info = fields
-    if not (ref + alt).isalpha():  # <DEL>, or a breakend such as N[chr2:321682[
-        end, length, codes = (int(found[1]) if (found := re.search(rf"(?:^|;){name}=(\d+)", info)) else None for name in ("END", "SVLEN", CODES))
-        # A breakend's allele names both of its ends. An insertion ends where it begins, which says no more than its position.
-        facts = Facts(None, None, "", None) if re.search(r"[\[\]]", ref + alt) else Facts(None if end == int(position) else end, length, identifier, codes)
-        return Allele(int(position), *("" if allele.isalpha() else allele for allele in (ref, alt)), facts)
-    return Allele(*shortest(int(position), ref.upper(), alt.upper()), None)
+    place, sequences, longer = int(position), (ref + alt).isalpha(), len(ref) - len(alt)
+    if not sequences and re.search(r"[\[\]]", ref + alt):  # a breakend, such as N[chr2:321682[
+        return Allele(place, *("" if allele.isalpha() else allele for allele in (ref, alt)), None, identifier)
+    alleles = shortest(place, ref.upper(), alt.upper()) if sequences else (place, *("" if allele.isalpha() else allele for allele in (ref, alt)))
+    if sequences and info == "." and abs(longer) < COMMUNITY_SV_MINIMUM_LENGTH:
+        return Allele(*alleles, None, identifier)
+    end, length, codes = (int(found[1]) if (found := re.search(rf"(?:^|;){name}=(\d+)", info)) else None for name in ("END", "SVLEN", CODES))
+    stated = re.search(r"(?:^|;)SVTYPE=([^;]+)", info)
+    change = _change(stated[1] if stated else alt + ref if not sequences else "DEL" if longer > 0 else "INS" if longer < 0 else "")
+    if sequences and longer == 0 and change is None and (length or 0) <= 1:  # a file can also give an SVTYPE to an SNV
+        return Allele(*alleles, None, identifier)
+    # An insertion ends where it begins, which says no more than its position.
+    return Allele(*alleles, Facts(place, change, None if end == place else end, length if length is not None else abs(longer) or None if sequences else None, codes), identifier)
 
 
 def chromosomes(sites: Path) -> Iterator[tuple[str, list[Allele]]]:
@@ -103,13 +136,15 @@ def _number(chromosome: str) -> int:
     return int(chromosome.removeprefix("chr"))
 
 
-def _agree(facts: Facts, other: Facts | None) -> bool:
-    """Whether two records at the same place with the same allele without a sequence are one: something says so, and neither the end nor the length says no."""
-    if other is None or (facts.codes is None) != (other.codes is None):
-        return False
-    known = [one == two for one, two in zip(facts[:2], other[:2]) if one is not None and two is not None]
+def _agree(own: Allele, other: Allele) -> bool:
+    """Whether what two files say beside the alleles makes two records at one place the same: the ID, the end or the length says so, and neither the type, the end nor the length says no."""
     # The import makes an ID from the place, the kind and the length where a file has none: without a length it says no more than the place.
-    return all(known) and (bool(known) or facts.identifier == other.identifier and not facts.identifier.endswith(":nan"))
+    named = own.identifier != "" and own.identifier == other.identifier and not own.identifier.endswith(":nan")
+    if own.facts is None or other.facts is None:
+        return named
+    pairs = [(one, two) for one, two in zip(own.facts[1:4], other.facts[1:4]) if one is not None and two is not None]
+    measured = any(isinstance(one, int) for one, _two in pairs)
+    return (own.facts.codes is None) == (other.facts.codes is None) and all(one == two for one, two in pairs) and (measured or named)
 
 
 @dataclass(frozen=True)
@@ -124,45 +159,10 @@ class Found:
     each: F64Array
 
 
-def _find(own: list[Allele], other: list[Allele]) -> tuple[I64Array, NDArray, NDArray, BoolArray, BoolArray, F64Array]:
-    """For each of a chromosome's records its place among the ``other`` file's, how it is there, its kind, whether the model's store also has it turned round, whether it is an SNV
-    where the other file has one, and ``Found.each``."""
-    places: dict[tuple[int, str, str], list[int]] = {}
-    for place, allele in enumerate(other):
-        places.setdefault(allele[:3], []).append(place)
-    changed = {allele.position for allele in other if len(allele.ref) == len(allele.alt) == 1}
-    there, wanted = Counter(allele.position for allele in other), {allele[:3] for allele in own}
-    row, how, kind = np.full(len(own), -1, dtype=np.int64), np.zeros(len(own), dtype=np.int8), np.empty(len(own), dtype=np.int8)
-    both, met, each = np.zeros(len(own), dtype=bool), np.zeros(len(own), dtype=bool), np.ones(len(own))
-    for number, (position, ref, alt, facts) in enumerate(own):
-        ways = [(SAME, ref, alt), (TURNED, alt, ref)]
-        if facts is not None:
-            kind[number] = COPY_NUMBER if facts.codes else SYMBOLIC
-        elif len(ref) == len(alt) == 1:
-            met[number] = position in changed
-            strand, strand_alt = ref.translate(COMPLEMENT), alt.translate(COMPLEMENT)
-            kind[number] = MIRRORED if strand == alt else SNV
-            if strand != alt:
-                ways += [(OTHER_STRAND, strand, strand_alt), (OTHER_STRAND_TURNED, strand_alt, strand)]
-        else:
-            kind[number], both[number] = LONG if abs(len(ref) - len(alt)) >= COMMUNITY_SV_MINIMUM_LENGTH else INDEL, (position, alt, ref) in wanted
-        for way, first, second in ways:
-            held = places.get((position, first, second), [])
-            place = next((place for place in held if facts is None or _agree(facts, other[place].facts)), None)
-            # Where the other file has a third allele, whoever doesn't have the one it counts may have that, and not the model's.
-            if place is None or (way in (TURNED, OTHER_STRAND_TURNED) and there[position] > 1):
-                continue
-            held.remove(place)
-            row[number], how[number] = place, way
-            if facts is not None and facts.codes:
-                each[number] = facts.codes / other[place].facts.codes
-            break
-    return row, how, kind, both, met, each
-
-
 class Ways(NamedTuple):
     """How each of some records is there among others: its ``row`` there, -1 for none, ``how``, its ``kind``, whether the records also have it turned round, whether it is an SNV where the others have
-    one, and ``Found.each``."""
+    one, ``Found.each``, and the ``letters`` (REF, then ALT) that one of the two files has for it while the other says what it is, "" where the alleles tell all, with whether they are the
+    records' ``own_letters``."""
 
     row: I64Array
     how: NDArray
@@ -170,6 +170,8 @@ class Ways(NamedTuple):
     both: BoolArray
     met: BoolArray
     each: F64Array
+    letters: NDArray
+    own_letters: BoolArray
 
     @property
     def turned(self) -> BoolArray:
@@ -191,10 +193,79 @@ class Ways(NamedTuple):
         """Whether both can be on the same genome build: where they aren't, most SNVs of the one meet other alleles in the other."""
         return bool((self.row >= 0).any() and 2 * np.count_nonzero(self.met & (self.row >= 0)) >= np.count_nonzero(self.met))
 
-    def found(self) -> Found:
-        turned = self.turned
-        uncertain = (self.row >= 0) & (((self.kind == MIRRORED) & (self.other_strand > 0.0)) | (np.isin(self.kind, (MIRRORED, INDEL, LONG)) & (turned if self.in_order else self.both)))
+    def found(self, chance: F64Array | None = None) -> Found:
+        """``chance`` is that of each record with ``letters`` to be turned round, NaN where nobody knows; without it none of them can be used."""
+        there, lettered, turned = self.row >= 0, self.letters != "", self.turned
+        uncertain = there & (((self.kind == MIRRORED) & (self.other_strand > 0.0)) | (np.isin(self.kind, (MIRRORED, INDEL, LONG)) & (turned if self.in_order else self.both)))
+        turns = np.full(self.row.size, np.nan) if chance is None else chance
+        turned, uncertain = np.where(lettered, turns > 0.5, turned), np.where(lettered, ~(np.minimum(turns, 1.0 - turns) <= _WRONG), uncertain)
         return Found(np.where(uncertain, -1, self.row), turned & ~uncertain, self.kind, uncertain, self.each)
+
+
+def _find(own: list[Allele], other: list[Allele]) -> Ways:
+    """How a chromosome's records are there in the ``other`` file, with their places among its own as ``row``."""
+    places: dict[tuple[int, str, str], list[int]] = {}
+    for place, allele in enumerate(other):
+        places.setdefault(allele[:3], []).append(place)
+    changed = {allele.position for allele in other if allele.lettered}
+    there, wanted = Counter(allele.position for allele in other), {allele[:3] for allele in own}
+    row, how, kind = np.full(len(own), -1, dtype=np.int64), np.zeros(len(own), dtype=np.int8), np.empty(len(own), dtype=np.int8)
+    both, met, each = np.zeros(len(own), dtype=bool), np.zeros(len(own), dtype=bool), np.ones(len(own))
+    letters, own_letters = np.zeros(len(own), dtype="<U2"), np.zeros(len(own), dtype=bool)
+    for number, allele in enumerate(own):
+        position, ref, alt, facts = allele[:4]
+        ways = [(SAME, ref, alt), (TURNED, alt, ref)]
+        if not allele.spelled or not (ref + alt).isalpha():
+            kind[number] = COPY_NUMBER if facts is not None and facts.codes else SYMBOLIC
+        elif allele.lettered:
+            met[number] = position in changed
+            strand, strand_alt = ref.translate(COMPLEMENT), alt.translate(COMPLEMENT)
+            kind[number] = MIRRORED if strand == alt else SNV
+            if strand != alt:
+                ways += [(OTHER_STRAND, strand, strand_alt), (OTHER_STRAND_TURNED, strand_alt, strand)]
+        else:
+            kind[number], both[number] = LONG if abs(len(ref) - len(alt)) >= COMMUNITY_SV_MINIMUM_LENGTH else INDEL, (position, alt, ref) in wanted
+        for way, first, second in ways:
+            held = places.get((position, first, second), [])
+            place = next((place for place in held if allele.spelled and other[place].spelled or _agree(allele, other[place])), None)
+            # Where the other file has a third allele, whoever doesn't have the one it counts may have that, and not the model's.
+            if place is None or (way in (TURNED, OTHER_STRAND_TURNED) and there[position] > 1):
+                continue
+            held.remove(place)
+            row[number], how[number] = place, way
+            if facts is not None and facts.codes:
+                each[number] = facts.codes / other[place].facts.codes
+            break
+
+    # What is left may be there with letters in place of its alleles, in the one file or in the other.
+    left = [number for number in np.flatnonzero((row < 0) & (kind != COPY_NUMBER)).tolist() if own[number].facts is not None or own[number].lettered]
+    asked, taken = {_place(own[number]) for number in left}, set(row.tolist())
+    beside: dict[int, list[int]] = {}
+    for place, allele in enumerate(other):
+        if _place(allele) in asked and place not in taken:
+            beside.setdefault(_place(allele), []).append(place)
+    for number in left:
+        held = beside.get(_place(own[number]), [])
+        place = next((place for place in held if _lettered(own[number], other[place]) and _agree(own[number], other[place])), None)
+        if place is None:
+            continue
+        held.remove(place)
+        own_letters[number] = own[number].lettered
+        two = own[number] if own[number].lettered else other[place]
+        row[number], how[number], letters[number] = place, SAME, two.ref + two.alt
+        kind[number], met[number] = SYMBOLIC if own[number].lettered else kind[number], False
+    return Ways(row, how, kind, both, met, each, letters, own_letters)
+
+
+def _place(allele: Allele) -> int:
+    """Where its own file has it."""
+    return allele.position if allele.facts is None else allele.facts.place
+
+
+def _lettered(own: Allele, other: Allele) -> bool:
+    """Whether the one can be a structural variant for which the other has only letters."""
+    facts = other.facts if own.lettered else own.facts
+    return own.lettered != other.lettered and facts is not None and facts.codes is None
 
 
 def ways(records: Iterable[tuple[str, list[Allele]]], others: Iterator[tuple[str, list[Allele]]]) -> Ways:
@@ -209,14 +280,6 @@ def ways(records: Iterable[tuple[str, list[Allele]]], others: Iterator[tuple[str
         row, *rest = _find(own, alleles if there == _number(chromosome) else [])
         parts.append((np.where(row >= 0, row + start, -1), *rest))
     return Ways(*(np.concatenate(part) for part in zip(*parts, strict=True)))
-
-
-def find(sites: Path, other: Path) -> Found:
-    """The records of the store with these ``sites`` in the one with the ``other``."""
-    there = ways(chromosomes(sites), chromosomes(other))
-    if not there.one_build:
-        raise InputError(f"{other.parent} has {np.count_nonzero(there.row >= 0):,} of the model's {there.row.size:,} records. Records are found by chromosome, position and alleles: are both on the same genome build?")
-    return there.found()
 
 
 def _unlisted(found: Found, frequency: F64Array, nobody: BoolArray, people: int) -> F64Array:
@@ -235,9 +298,9 @@ def _unlisted(found: Found, frequency: F64Array, nobody: BoolArray, people: int)
     return chance
 
 
-def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[ScoringModel, float]:
-    """A trait's model on the other store's records, and the part of its score's variance that they carry at least: a missing record counts as if no other said anything about it, but
-    linked ones that are there carry much of it."""
+def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[ScoringModel, F64Array]:
+    """A trait's model on the other store's records, and the part of its score's variance that each of its own records takes away at most, 0 for one that is there: a missing record counts as
+    if no other said anything about it, but linked ones that are there carry much of it."""
     rows, means, scales = scoring.store_rows, scoring.signed_means, scoring.signed_scales
     row = found.row[rows]
     there, lacking = np.flatnonzero(row >= 0), np.flatnonzero(row < 0)
@@ -254,14 +317,26 @@ def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[Scor
     unknown = np.zeros(rows.size)
     unknown[lacking] = (1.0 - chance) * (1.0 + chance * at_none**2)
     square = scoring.coefficients**2
-    lost, whole = float(square @ unknown), float(square.sum())
+    lost, whole = square * unknown, float(square.sum())
     return replace(
         scoring, store_rows=row[there], signed_means=np.where(each == 1.0, own, (own + SIGNED_CODE_OFFSET) / each - SIGNED_CODE_OFFSET), signed_scales=scales[there] / each,
-        coefficients=sign * scoring.coefficients[there], constant=constant, missing_variance=scoring.missing_variance + lost + float(scoring.posterior_draws.variance @ unknown),
+        coefficients=sign * scoring.coefficients[there], constant=constant, missing_variance=scoring.missing_variance + float(lost.sum()) + float(scoring.posterior_draws.variance @ unknown),
         # For a yes/no trait it already holds how uncertain all effects are, and lacks how much the missing records differ between people.
-        genetic_variance=scoring.genetic_variance + (lost if scoring.trait_type == TraitType.BINARY else 0.0),
+        genetic_variance=scoring.genetic_variance + (float(lost.sum()) if scoring.trait_type == TraitType.BINARY else 0.0),
         posterior_draws=replace(law, effects=law.effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive)),
-    ), 1.0 - lost / whole if whole else 1.0
+    ), lost / whole if whole else lost
+
+
+def _turns(there: Ways, frequency: F64Array, store: DosageStore) -> F64Array:
+    """For ``Ways.found``: how likely each record that has only letters in one of the files is turned round, by how common each allele is where the model was fitted, the ``frequency``, and in the store."""
+    chance, used = np.full(there.row.size, np.nan), (there.row >= 0) & (frequency > 0.0) & (frequency < 1.0)
+    asked, known = np.flatnonzero(used & (there.letters != "")), np.flatnonzero(used & (there.kind == SNV))
+    if asked.size:
+        shares = np.asarray(store.variant_table.sum_code) / (MAXIMUM_CODE * store.n_samples)
+        own, theirs, seen = frequency[asked], shares[there.row[asked]], shares[there.row[known]]
+        far = apart(frequency[known], np.where(there.turned[known], 1.0 - seen, seen), store.n_samples)
+        chance[asked] = chance_turned(there.letters[asked], np.where(there.own_letters[asked], own, theirs), own, theirs, store.n_samples, far)
+    return chance
 
 
 def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Path) -> tuple[FittedModel, list[str]]:
@@ -276,35 +351,48 @@ def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Pat
                 f"{listed.parent} has no {listed.name}, the list of its variants with their alleles, so nobody can tell which variants {store.root} shares with the store of the fit. "
                 "`sv-pgs import` writes it: import both stores' files with it, and fit again if the fit's store has none."
             )
-    found = find(sites, other)
-    frequency = np.full(found.row.size, np.nan)
+    there = ways(chromosomes(sites), chromosomes(other))
+    if not there.one_build:
+        raise InputError(f"{other.parent} has {np.count_nonzero(there.row >= 0):,} of the model's {there.row.size:,} records. Records are found by chromosome, position and alleles: are both on the same genome build?")
+    frequency = np.full(there.row.size, np.nan)
     for scoring in model.scoring:
         frequency[scoring.store_rows] = (scoring.signed_means + SIGNED_CODE_OFFSET) / (2.0 * CODES_PER_DOSAGE)
-    sums, there = np.asarray(store.variant_table.sum_code), found.row >= 0
+    found = there.found(_turns(there, frequency, store))
+    sums, used = np.asarray(store.variant_table.sum_code), found.row >= 0
     nobody = np.zeros(found.row.size, dtype=bool)
-    nobody[there] = sums[found.row[there]] == np.where(found.turned[there], MAXIMUM_CODE * store.n_samples, 0)
+    nobody[used] = sums[found.row[used]] == np.where(found.turned[used], MAXIMUM_CODE * store.n_samples, 0)
     unlisted = _unlisted(found, frequency, nobody, store.n_samples)
-    scorings, carried = zip(*(moved(scoring, found, unlisted) for scoring in model.scoring), strict=True)
+    scorings, lost = zip(*(moved(scoring, found, unlisted) for scoring in model.scoring), strict=True)
     provenance = replace(model.provenance, sites_digest=layout)
-    return replace(model, scoring=scorings, provenance=provenance), _said(model.model_names, found, np.isfinite(frequency), unlisted, carried)
+    return replace(model, scoring=scorings, provenance=provenance), _said(model, there, found, unlisted, lost)
 
 
-def _said(names: tuple[str, ...], found: Found, read: BoolArray, unlisted: F64Array, carried: tuple[float, ...]) -> list[str]:
+def _said(model: FittedModel, there: Ways, found: Found, unlisted: F64Array, lost: tuple[F64Array, ...]) -> list[str]:
     """How many of the records that a model reads are there, turned round and missing, and what that costs."""
-    there, structural = read & (found.row >= 0), np.isin(found.kind, (LONG, SYMBOLIC, COPY_NUMBER))
-    lines = [f"{there.sum():,} of the {read.sum():,} records that the model reads are in these files, {(there & structural).sum():,} of its {(read & structural).sum():,} structural variants among them"]
+    read = np.zeros(found.row.size, dtype=bool)
+    for scoring in model.scoring:
+        read[scoring.store_rows] = True
+    used, structural = read & (found.row >= 0), np.isin(found.kind, (LONG, SYMBOLIC, COPY_NUMBER))
+    lines = [f"{used.sum():,} of the {read.sum():,} records that the model reads are in these files, {(used & structural).sum():,} of its {(read & structural).sum():,} structural variants among them"]
     if turned := np.count_nonzero(found.turned & read):
         lines.append(f"{turned:,} of them count the other allele there, and were turned round")
+    if lettered := np.count_nonzero(used & (there.letters != "")):
+        two = there.letters[np.flatnonzero(used & (there.letters != ""))[0]]
+        lines.append(f"{lettered:,} structural variants have letters such as {two[0]} and {two[1]} for their alleles. They were found by position and by ID or length, and which letter is the variant by how common it is")
     if uncertain := np.count_nonzero(found.uncertain & read):
-        lines.append(f"{uncertain:,} more are there, but not which of their two alleles is counted, so they are taken as missing")
+        lines.append(f"{uncertain:,} more are there, {np.count_nonzero(found.uncertain & read & structural):,} of them structural variants, but not which of their two alleles is counted, so they are taken as missing")
     if silent := round(float(unlisted.sum())):
         lines.append(f"about {silent:,} of the missing ones were probably left out because nobody here has them, and are counted like that")
-    lines += [f"{name}: the records that are there carry {'all' if part == 1.0 else f'at least {math.floor(100.0 * part)}%'} of the score's variance" for name, part in zip(names, carried)]
-    if min(carried) < 1.0:
+    for name, scoring, parts in zip(model.model_names, model.scoring, lost, strict=True):
+        without = structural[scoring.store_rows] & (found.row[scoring.store_rows] < 0)
+        carried = f"at least {math.floor(100.0 * (1.0 - parts.sum()))}%" if parts.any() else "all"
+        missing = f". The {np.count_nonzero(without):,} structural variants that are missing carry at most {math.ceil(100.0 * parts[without].sum())}%" if without.any() else ""
+        lines.append(f"{name}: the records that are there carry {carried} of the score's variance{missing}")
+    if any(parts.any() for parts in lost):
         lines.append("For the rest everybody gets what is expected, and the range is wider by it")
-        absent = read & (found.row < 0)
+        absent = read & (found.row < 0) & ~found.uncertain
         if (absent & ~structural).any():
             lines.append("Imputing the genotypes first, on a public panel, brings most small variants back")
         if (absent & structural).any():
-            lines.append("Missing structural variants have to come from a file that has them. `sv-pgs import` reads several files of the same people together")
+            lines.append("Missing structural variants have to come from a file that has them. `sv-pgs import` reads several files of the same people together, and `--svs` tells it the type and the length of those for which a file has none")
     return lines

@@ -60,7 +60,7 @@ def test_carriers_are_counted_among_those_who_trained_each_trait(tmp_path: Path)
     np.testing.assert_array_equal(found, np.stack([_carriers(records, columns[own])[rows] for own in training.T], axis=1))
 
 
-def test_the_version_to_give_away_scores_by_what_enough_people_carry(tmp_path: Path) -> None:
+def test_the_version_to_give_away_scores_by_what_enough_people_carry(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     records, store, result, table = _result(tmp_path)
     before = {path: path.read_bytes() for path in result.rglob("*") if path.is_file()}
     counted, whole = _carriers(records, np.arange(COUNT)), load_model(result / MODEL)
@@ -87,6 +87,13 @@ def test_the_version_to_give_away_scores_by_what_enough_people_carry(tmp_path: P
     np.testing.assert_allclose([float(value) for value in ours["score"]], np.where(kept, scoring.coefficients, 0.0) @ standard, rtol=1e-4, atol=1e-4)
     wide, narrow = (np.array(of["score_high"], dtype=float) - np.array(of["score_low"], dtype=float) for of in (ours, full))
     assert wide.mean() > narrow.mean() and set(ours["used_as"]) == {"not told"} and set(full["used_as"]) == {"training"}
+
+    # They have the trait and trained the model, so nothing they show is an accuracy. Only somebody who knows that they are new can say so, and a result that knows better doesn't believe it.
+    assert not list(tmp_path.glob("*.accuracy.tsv")) and "can't be told apart from new ones here" in capsys.readouterr().out
+    score_people(tmp_path / "shared", store, table, tmp_path / "new.tsv", cpu_budget(), new=True)
+    assert set(read_table(tmp_path / "new.tsv")["used_as"]) == {"new"} and (tmp_path / "new.accuracy.tsv").exists()
+    with pytest.raises(InputError, match=f"{COUNT} of the people in .* were in the fit, such as P0"):
+        score_people(tmp_path / "result", store, table, tmp_path / "wrong.tsv", cpu_budget(), new=True)
 
 
 def test_what_rests_on_few_people_is_left_out_or_refused(tmp_path: Path) -> None:

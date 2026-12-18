@@ -9,6 +9,7 @@ from __future__ import annotations
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, nullcontext
+from functools import cached_property
 from typing import Any, NamedTuple
 from weakref import WeakKeyDictionary
 
@@ -577,8 +578,16 @@ class SharedRows:
         self.packed, self.place, self.means, self.scales = codes, place, means, scales
         self.samples, self.size = codes.people, place.size * codes.people
         self._form = codes.arrays
-        self._part = _part(self._form, place)
-        self.shift = self._form.base[place] - means
+
+    @cached_property
+    def _part(self) -> Any:
+        """Where the records are in the codes. It is looked for at the first product: a read that only takes some of a block's records from here never needs the block's."""
+        return _part(self._form, self.place)
+
+    @cached_property
+    def shift(self) -> NDArray[np.float64]:
+        """How far each record's commonest code is from its mean, asked for as late."""
+        return self._form.base[self.place] - self.means
 
     @staticmethod
     def _operand(values: Any, rows: int, kind: type[np.floating] = np.float64) -> NDArray[Any]:

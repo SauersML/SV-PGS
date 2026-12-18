@@ -154,7 +154,7 @@ def by_package(problem: Problem, score: np.ndarray | None, seed: int) -> tuple[n
     training = np.zeros((people, 1), dtype=bool)
     training[problem.training] = True
     covariates = problem.covariates if score is None else np.column_stack([problem.covariates, score / score.std()])
-    with tempfile.TemporaryDirectory() as folder:
+    with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         model = fit(FitRequest(
             store=problem.store, store_columns=np.arange(people), covariates=covariates, covariate_names=tuple(f"covariate{number}" for number in range(covariates.shape[1])),
             covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=problem.values[:, None], training=training, model_names=("disease",), trait_types=(TraitType.BINARY,),
