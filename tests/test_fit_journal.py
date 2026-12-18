@@ -236,6 +236,30 @@ def test_a_fit_goes_on_while_its_save_is_written_and_the_save_is_what_it_was_the
         assert once("next", lambda: 4) == 4  # which came after the save
 
 
+def test_a_save_that_has_to_be_does_not_wait_for_that_of_another_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """It is on the disk before its fit goes on, so what changes afterwards isn't in it."""
+    may, begun, write = threading.Event(), threading.Event(), Laid.write
+
+    def held_back(laid: Laid, folder: Path) -> None:
+        if tmp_path / "first" in folder.parents:
+            begun.set()
+            assert may.wait(60)
+        write(laid, folder)
+
+    monkeypatch.setattr(Laid, "write", held_back)
+    with keeping(tmp_path / "first", FACTS):
+        once("answer", lambda: _large(np.arange(5.0)), keeps=True)
+        assert begun.wait(60)
+        with keeping(tmp_path / "second", FACTS):
+            large = once("answer", lambda: _large(np.arange(3.0)), keeps=True)
+            assert list((tmp_path / "second").glob("course*")) and not list((tmp_path / "first").glob("course*"))
+            large.image[:] = -1.0
+        may.set()
+    for name, count in (("first", 5), ("second", 3)):
+        with keeping(tmp_path / name, FACTS):
+            np.testing.assert_array_equal(once("answer", lambda: None).image, np.arange(float(count)))
+
+
 def test_a_save_that_is_asked_for_comes_at_the_next_pause_and_once(tmp_path: Path) -> None:
     folder = tmp_path / "journal"
     with keeping(folder, FACTS):
