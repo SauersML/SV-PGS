@@ -110,7 +110,7 @@ def _lines(path: Path) -> tuple[dict[str, str], dict[str, int], Iterator[tuple[i
 def _where(path: Path, facts: dict[str, str], columns: dict[str, int], build: str) -> tuple[int, int]:
     """The columns with each variant's chromosome and position on the store's ``build``."""
     if build == NOT_STATED:
-        raise InputError(f"the variants of {path} are found by their places, and the store doesn't say on which genome build its own are. Import the genotypes again with --build")
+        raise InputError(f"the variants of {path} are found by their places, and the store doesn't say on which genome build its own are. Import the genotypes into a new store with --build")
     stated = {(chromosome, position): _BUILDS.get(facts[key].lower(), facts[key]) for key, chromosome, position in _PLACES
               if facts.get(key, "").lower() not in _NOT_STATED and chromosome in columns and position in columns}
     for (chromosome, position), own in stated.items():
@@ -118,7 +118,8 @@ def _where(path: Path, facts: dict[str, str], columns: dict[str, int], build: st
             return columns[chromosome], columns[position]
     says = f"has places on {' and '.join(sorted(set(stated.values())))}" if stated else "doesn't say on which genome build its places are"
     where = f"the PGS Catalog has the same score with places on {build}, in the file that ends with _hmPOS_{build}.txt.gz" if build in _BUILDS.values() else "give a file on that build"
-    raise InputError(f"{path} {says}, and the genotypes are on {build}: {where}")
+    own = "" if stated else f". In a table of your own, put the line #genome_build={build} at the top"
+    raise InputError(f"{path} {says}, and the genotypes are on {build}: {where}{own}")
 
 
 def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
