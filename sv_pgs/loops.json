@@ -63,6 +63,7 @@
 ["sv_pgs.posterior_chains._keep", ["float32 2d C readonly", "float32 2d A"], ["quantitative"]],
 ["sv_pgs.piece_chains._along", ["float64 2d C", "float64 1d C", "float32 2d C", "float64 1d C", "float64 1d C", "int64 1d C", "float32 2d C"], ["quantitative"]],
 ["sv_pgs.effect_law._add_slopes", ["float64 3d C", "float64 2d C", "int64 1d C", "float64 3d C"], ["quantitative"]],
+["sv_pgs.effect_law._add_regions", ["float64 4d C", "bool 2d C", "int64", "float64 2d C", "float64 2d C", "float64 2d C"], ["quantitative"]],
 ["sv_pgs.host_kernels._by_place", ["int64 1d C", "int64"], ["binary", "quantitative"]],
 ["sv_pgs.piece_sweeps._roots", [{"sv_pgs.shared_crosses.Crosses": ["int32 1d C", "float64 1d C", "float64 1d C", "int64 1d C", "float64"]}, "float64", "float64 1d C"], ["binary", "quantitative"]],
 ["sv_pgs.looked_up_records._beyond", ["float64 2d C", "int64 2d C", "int64 1d C", "int64 1d C", "int64 1d C", "int64 1d C", "int64 1d C"], ["binary"]],
