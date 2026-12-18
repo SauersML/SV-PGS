@@ -1,5 +1,7 @@
 """One read of the sampler for many traits on a card, and where its seconds go.
 
+Run again whenever a kernel of the sampler or its tables change: a read must not get slower, and by how much it got faster is told by it.
+
     uv run --extra gpu python -m benchmarks.card_sampling > sampling.tsv
 
 The people and genotypes are simulated: runs of records that are nearly copies of each other, minor alleles from .5 to 50 % frequent, and a share of the codes between whole
