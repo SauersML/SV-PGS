@@ -148,7 +148,7 @@ If the gain is there but short of the bar, the missing part is the relations, an
 **Why.** In `share_50` the chains reach .236 at .1 % cases, but the most frequent trait of each family (20 % cases) loses .018 against its own fit, with a standard error of .005, where the ceiling gains .087.
 It is the first in the order. Everything it has is expected in the nine others, what it has for itself as well; they don't show it, and it is pulled down.
 
-**Change.** What no relative explains of a trait is of two kinds, with even odds beforehand: effects that others may have too, and private ones. With `--private 0` everything is as before. The two arms are `chains` and `chains_private`.
+**Change.** What no relative explains of a trait is of two kinds, with even odds beforehand: effects that others may have too, and private ones. The two arms are `chains` (none private) and `chains_private`.
 
 **Bar,** on all thirty parts of `share_0`, `share_25` and `share_50`, compared part by part:
 
@@ -167,6 +167,28 @@ learned relations there is no difference between the versions (-.0015, standard 
 thirty parts of `share_50` together they are found: 91 relations with a middle of .98, where 90 with the value 1 are true.
 
 If 1 is missed, my explanation is wrong or incomplete, and private effects don't stay in just because they do no harm.
+
+### When the odds are wrong, and when only one trait has a clear signal
+
+*Written before the first run of these arms.*
+
+**Why.** Even odds are the truth in `share_50`. In `share_25` three quarters are private, in `share_0` everything. And in every scenario so far a family's second and third trait have a clear signal too.
+
+**Arms,** all with 200 + 200 sweeps, `chains_private` too (`share_50` above had 200 + 400), so they are compared with each other at the same cost of few sweeps:
+
+- `chains_learned`: each trait's private part is drawn, from how many of its effects the others' data speak against. Before the data every part is equally likely. All thirty parts of `share_0` and `share_25`, and ten of `share_50`.
+- `chains_one_clear`: the same with four traits a family, one with 20 % cases and three with .32 to .1 %, in `share_25`. There 25 % is shared and the three have r2 of .003 to .007 by themselves.
+- In all of them, for a hundred held-out people of each part: how often the true genetic value lies in the 90 % interval from forty draws.
+
+**Bar.**
+
+1. *Odds:* with learned ones no kind of trait has less than with even ones by more than .002 or two standard errors, whichever is larger, in `share_0` and `share_25`. The most frequent traits' private part is found within .1 of the truth, .75 in
+   `share_25` and .5 in `share_50`. In `share_0` nobody follows anybody, so it can't be known and doesn't matter. If this holds, the set odds go out.
+2. *One clear signal:* the three rare kinds gain more than two standard errors against their own fits, and the one with 20 % cases isn't below its own by more than the standard error.
+3. *Honest:* the 90 % intervals hold the truth for 88 to 92 % of the people, for every kind of trait in every arm.
+4. *Switched on* is the arm that passes 1, if in `share_0` and `share_25` no kind of trait is below its own fit by more than two standard errors.
+
+**Guesses:** even odds cost the traits with 20 % cases .003 in `share_25` and nothing in `share_0`; learned .70 to .80. In `share_25` .09 at .1 % cases with all ten kinds (ceiling .116) and .07 with one clear signal. Intervals .89 to .91.
 
 ## Guesses
 
