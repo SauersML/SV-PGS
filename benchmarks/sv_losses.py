@@ -5,7 +5,7 @@
 ``places.toml`` there has a table for every place. The gain is the r2 with the true genetic value that a perfect treatment adds to what main does today, for 100,000 people and where SVs hold a tenth of the
 genetic variance: 0.1 is all that they can bring. Each place has it for four kinds of traits. ``gain`` holds what was found at that size, with its standard error; ``calculated`` names a function of this
 module that works it out from something found at another size. This script ranks the places by the largest of their four gains and writes ``losses.tsv`` and the page's table. Places that main has
-already repaired and places without a number come last."""
+already repaired and places without a number come last. ``under`` puts a second setting of a place below it, without a rank of its own."""
 from __future__ import annotations
 
 import csv
@@ -70,20 +70,72 @@ def learned_alone() -> dict[str, Gain]:
 
 
 RELATED = {"20% cases": ("20 % cases",), "5% cases": ("6.2 % cases", "3.4 % cases"), "1% cases": ("1.1 % cases",)}
+FAMILY = 0.2, 0.11, 0.062, 0.034, 0.019, 0.011, 0.0058, 0.0032, 0.0018, 0.001
+"""The shares of cases of the ten traits of a family in ``results/shared_effects``."""
 
 
-def related_traits() -> dict[str, Gain]:
-    """Families of ten yes/no traits that share a quarter of their effects, 99,999 people, half a genome (``results/shared_effects``): the exact posterior from all traits' data against the step on main, which
-    adds up finished scores. SVs are drawn like all other records there, so their part gains as much as the whole. Paired by seed; 5% is the mean of 6.2 and 3.4%."""
-    r2: dict[tuple[str, str, str], float] = {}
+def between(low: float, middle: float, high: float, shared: float) -> float:
+    """A gain at a shared part of the effects from those at none, a quarter and half: what sharing adds follows the power law through the last two. At 1.1% cases that says .45 for nine tenths, where the study has
+    .44, and at 20% .19 for .17."""
+    return low + (middle - low) * (shared / 0.25) ** math.log2((high - low) / (middle - low))
+
+
+def related_traits(shared: float = 0.25) -> dict[str, Gain]:
+    """Families of ten yes/no traits that share a part of their effects, 99,999 people, half a genome (``results/shared_effects``): the exact posterior from all traits' data against the step on main, which adds up
+    finished scores. SVs are drawn like all other records there, so their part is taken to gain as much as the whole. 5% is the mean of 6.2 and 3.4%. At a quarter it is the study's own number, paired by
+    seed; at other parts ``between``.
+
+    A measured trait isn't in the study, and main's step doesn't take one. Here it stands in the place of the trait with 20% cases. What a score reaches grows with the logarithm of the people's information, by
+    that trait alone and by what the whole family says of a shared effect, and of the way from one to the other a measured trait gets the same part as that trait."""
+    r2: dict[tuple[str, str, str, str], float] = {}
     with open(RESULTS / "shared_effects" / "fits.tsv", encoding="utf-8", newline="") as table:
         for row in csv.DictReader(table, delimiter="\t"):
-            if row["scenario"] == "share_25" and row["method"] in ("told", "relatives"):
-                r2[row["seed"], row["scored"], row["method"]] = float(row["r2"])
+            r2[row["scenario"], row["seed"], row["scored"], row["method"]] = float(row["r2"])
+    seeds = sorted({seed for _scenario, seed, _scored, _method in r2})
+
+    def mean(scenario: str, scored: str, method: str) -> float:
+        return fmean(r2[scenario, seed, scored, method] for seed in seeds)
+
+    def more(scored: str, method: str) -> float:
+        return between(*(mean(scenario, scored, method) - mean(scenario, scored, "nothing") for scenario in ("share_0", "share_25", "share_50")), shared)
+
     found: dict[str, Gain] = {}
     for kind, scored in RELATED.items():
-        apart = [fmean(r2[seed, one, "told"] - r2[seed, one, "relatives"] for one in scored) for seed in sorted({seed for seed, _scored, _method in r2})]
-        found[kind] = SHARE * fmean(apart), SHARE * stdev(apart) / math.sqrt(len(apart))
+        apart = [fmean(r2["share_25", seed, one, "told"] - r2["share_25", seed, one, "relatives"] for one in scored) for seed in seeds]
+        found[kind] = (SHARE * fmean(apart), SHARE * stdev(apart) / math.sqrt(len(apart))) if shared == 0.25 else (SHARE * fmean(more(one, "told") - more(one, "relatives") for one in scored), 0.0)
+    own, everybody = information(FAMILY[0]), sum(map(information, FAMILY))
+    alone = mean("share_25", "20 % cases", "nothing")
+    pooled = (mean("share_90", "1.1 % cases", "told") - 0.1 * mean("share_90", "1.1 % cases", "nothing")) / 0.9
+    slope = (pooled - alone) / math.log(everybody / own)
+    part = (more("20 % cases", "told") - (mean("share_0", "20 % cases", "told") - mean("share_0", "20 % cases", "nothing"))) / (pooled - alone)
+    found["measured"] = SHARE * part * slope * math.log(everybody - own + 1.0), 0.0
+    return found
+
+
+def related_a_tenth() -> dict[str, Gain]:
+    """The same where a tenth of the effects is shared."""
+    return related_traits(0.1)
+
+
+def same_gene() -> dict[str, Gain]:
+    """``rare_genes.tsv`` from ``benchmarks.gene_ceiling``: the SVs' part at genes as strong as published, .7 of the effect shared, all variants that break the gene against each alone. What a kind of trait doesn't
+    have there is read between the two nearest signals, on logarithms; a signal is people x information x strength."""
+    kept: dict[tuple[float, float], dict[str, float]] = {}
+    with open(RESULTS / "sv_losses" / "rare_genes.tsv", encoding="utf-8", newline="") as table:
+        for row in csv.DictReader(table, delimiter="\t"):
+            if row["shared"] == "0.7" and row["of"] == "SVs":
+                says = information(float(row["cases"]) if row["cases"] else None)
+                kept.setdefault((float(row["strength"]), float(row["people"]) / PEOPLE * says), {})[row["law"]] = float(row["kept"])
+    gains = {strength_and_says: laws["all share"] - laws["alone"] for strength_and_says, laws in kept.items()}
+    curve = sorted((strength * says, gain) for (strength, says), gain in gains.items())
+    found: dict[str, Gain] = {}
+    for kind, (cases, _heritability) in KINDS.items():
+        says = information(cases)
+        if (1.0, says) in gains:
+            found[kind] = SHARE * gains[1.0, says], 0.0
+            continue
+        (low, least), (high, most) = next((below, above) for below, above in pairwise(curve) if below[0] <= says <= above[0])
+        found[kind] = SHARE * least * (most / least) ** (math.log(says / low) / math.log(high / low)), 0.0
     return found
 
 
@@ -142,7 +194,7 @@ def x_chromosome() -> dict[str, Gain]:
 
 
 CALCULATED: dict[str, Callable[[], dict[str, Gain]]] = {
-    function.__name__: function for function in (learned_alone, related_traits, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
+    function.__name__: function for function in (same_gene, related_traits, related_a_tenth, learned_alone, tagged_abroad, called_in_some, one_person_s_doubt, changed_neighbour, x_chromosome)
 }
 MAIN = "yes", "in part", "no", "nothing to do"
 
@@ -158,12 +210,17 @@ def ranked(folder: Path) -> list[dict[str, object]]:
             own, worked_out = place.get("gain", {}).get(kind), gains.get(kind)
             row[kind], error = own or worked_out or (None, None)
             row[f"{kind} se"] = error or None
-            row[f"{kind} known by"] = place["known_by"] if own else place.get("calculated_by", "calculated") if worked_out else ""
+            row[f"{kind} known by"] = place["known_by"] if own else "" if worked_out is None else place.get("calculated_by", "calculated") if error else "calculated"
+        row["under"] = place.get("under")
         row["largest"] = max((row[kind] for kind in KINDS if row[kind] is not None), default=None)
         found.append(row)
     found.sort(key=lambda row: (row["on main"] in ("yes", "nothing to do"), row["largest"] is None, -(row["largest"] or 0.0)))
+    below = [row for row in found if row["under"]]
+    found = [row for row in found if not row["under"]]
     for number, row in enumerate((row for row in found if row["on main"] in ("no", "in part") and row["largest"] is not None), 1):
         row["rank"] = number
+    for row in below:
+        found.insert(1 + next(place for place, one in enumerate(found) if one["place"] == row["under"]), row)
     return found
 
 
