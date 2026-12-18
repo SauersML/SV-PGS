@@ -108,15 +108,13 @@ def _factor(log_density: Callable[[float], float], random: np.random.Generator) 
 
 
 def rescaled(
-    moving: PieceChains, targets: Sequence[Any], noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float], float]], random: np.random.Generator,
+    moving: PieceChains, trait: Trait, noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float], float]], random: np.random.Generator,
 ) -> None:
-    """A new overall size of every chain's effects given all else. ``targets``: the model's target as ``moving`` takes it. ``beside``: the variances that the heritability is held against.
-    ``priors``: each chain's of its size (``size_prior``)."""
-    _left, scores, products = moving.measured(targets)
-    # Effects that explain a hundredth of one noise standard deviation, over all people together, say the same to every other effect as none. What the residuals hold of them is mostly
-    # rounding, which a factor would make as large as itself: they count as 0, and the residuals are the target again.
-    kept = scores > 0.01**2 * noise
-    scores, products = scores * kept, products * kept
+    """A new overall size of every chain's effects given all else. ``beside``: the variances that the heritability is held against. ``priors``: each chain's of its size (``size_prior``).
+    One read of the genotypes says what the effects explain of the ``trait``, and the residuals become what that leaves. As the target less the residuals that a chain carries it would be
+    their rounding where the effects are next to nothing, and a large factor would make a score of it that no effect stands behind."""
+    explained = trait.explained(moving.states().T)
+    scores, products = np.einsum("ci,ci->c", explained, explained), explained @ trait.target
 
     def density(chain: int) -> Callable[[float], float]:
         def at(log_factor: float) -> float:
@@ -126,7 +124,8 @@ def rescaled(
 
         return at
 
-    moving.resize(np.exp([_factor(density(chain), random) for chain in range(noise.size)]), kept, targets)
+    factors = np.exp([_factor(density(chain), random) for chain in range(noise.size)])
+    moving.resize(factors, trait.target - factors[:, None] * explained)
 
 
 @dataclass(frozen=True)
@@ -272,7 +271,7 @@ class _Sampling:
             """The read of this number among the ``count`` of its stretch; before 0 it isn't in one yet. Returns whether it was the last of all."""
             moving.read(self._noise)
             trait.gaussian.count.note(chains, "sampling")
-            rescaled(moving, targets, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
+            rescaled(moving, trait, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
                 drawn = moving.measured(targets)[0] / random.chisquare(degrees, size=chains)

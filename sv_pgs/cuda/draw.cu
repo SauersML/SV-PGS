@@ -545,18 +545,6 @@ extern "C" __global__ void take(
     }
 }
 
-// All effects of a column times its factor c, seen from the people: r = c r + (1 - c) target, where the target [trait][person] is what r is without any effect.
-// One block of 256 threads a column.
-extern "C" __global__ void resize(
-    float* const residuals, const float* const targets, const double* const factors, const int* const owner, const int people)
-{
-    const int column = blockIdx.x;
-    const double factor = factors[column];
-    float* const own = residuals + (long long)column * people;
-    const float* const target = targets + (long long)owner[column] * people;
-    for (int person = threadIdx.x; person < people; person += 256) own[person] = (float)(factor * (double)own[person] + (1.0 - factor) * (double)target[person]);
-}
-
 // r'W^-1 r, e'W^-1 e and e'W^-1 target of every column, where e = target - r is what its effects explain, as r and the target hold a factor W each, by the CHUNK of people:
 // found [chunk][3][column]. From them come the chain's noise and its size. e'W^-1 e is added up by itself: as a difference of the others it would be their rounding where the
 // effects are next to nothing, and could lie below 0. One block of 256 threads a column and chunk.
