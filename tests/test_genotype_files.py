@@ -129,7 +129,7 @@ def test_a_stopped_import_goes_on_and_ends_with_the_same_bytes(tmp_path: Path, m
     assert files and all((tmp_path / "at_once" / path).read_bytes() == (tmp_path / "stopped" / path).read_bytes() for path in files)
 
 
-def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path) -> None:
+def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     people = [f"P{person}" for person in range(5)]
     values = np.random.default_rng(4).integers(0, 3, (len(SITES[:2]), len(people))).astype(float)
     plink = _plink(tmp_path / "some.bed", SITES[:2], values, people)
@@ -138,7 +138,7 @@ def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path) -> Non
         import_genotypes([plink], tmp_path / name, None, 1, 1 << 30, build)
         return {chromosome["genome_build"] for chromosome in json.loads((tmp_path / name / IDENTITY_FILE).read_text()).values()}
 
-    assert said("silent", None) == {"not stated"}
+    assert said("silent", None) == {"not stated"} and "some.bed: its genome build can't be told" in capsys.readouterr().err
     assert said("told", "GRCh38") == {"GRCh38"}
     vcf = tmp_path / "other.vcf"
     vcf.write_text(
