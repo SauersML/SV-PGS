@@ -30,6 +30,7 @@ import numpy as np
 from scipy.stats import norm
 
 from benchmarks import drivers, panel_people
+from benchmarks.drivers_map import APART
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.effects_by_type import ALL, ALL_STRUCTURAL, SMALL, UNKNOWN, Fitted, Layout, Tally, covariances, drawn, finding, quantities, variant_types
@@ -183,7 +184,7 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
     for trait in range(study.traits.shape[1]):
         ending = line[fit][trait]
         if fit == "best":
-            settled, law = ending["apart"] <= drivers.APART, Drawn(kept[f"trait{trait}_effects"].T.astype(np.float64))
+            settled, law = ending["apart"] <= APART, Drawn(kept[f"trait{trait}_effects"].T.astype(np.float64))
             fitted, scales = np.arange(law.shape[0]), np.full(law.shape[0], float(CODES_PER_ALLELE))
         elif not kept[f"trait{trait}_store_rows"].size or ending["found_nothing"] == "yes":
             continue

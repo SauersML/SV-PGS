@@ -27,7 +27,8 @@ from statistics import NormalDist, fmean, median
 
 import numpy as np
 
-from benchmarks import drivers, hunt, side_by_side
+from benchmarks import hunt, side_by_side
+from benchmarks.studies import Study
 from benchmarks.summarize import REPOSITORY, Row, read_table, table_text
 
 FOLDER = REPOSITORY / "benchmarks" / "results" / "yardstick"
@@ -198,7 +199,7 @@ def _over_all(lines: Sequence[Mapping]) -> dict[str, object]:
     return whole | {name: fmean(line[name] for line in lines if line.get(name) is not None) for name in ("r2", "converged") if any(line.get(name) is not None for line in lines)}
 
 
-def per_piece(study: drivers.Study, knobs: hunt.Knobs) -> dict[str, float]:
+def per_piece(study: Study, knobs: hunt.Knobs) -> dict[str, float]:
     """How many acting records there are for each independent piece of the study's region, among the records with a minor allele frequency from 1 % on.
     ``pieces`` = P^2 / (sum of r^2 over all pairs of these P records), each with itself included, without the covariates' part and without what chance adds to r^2,
     as in ``results/independent_pieces``. ``acting``: how many of them act on average over traits. ``strength`` and ``signal``: people x heritability that these records explain,

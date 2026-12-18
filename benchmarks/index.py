@@ -48,7 +48,8 @@ FAULTS = (
 SAMPLED = "d0c49a9b"
 """From this commit on, 17 December 2026, a measured trait's effects are sampled. A fit from before it says nothing about how the package does now."""
 VERSION = re.compile(r"<!-- version -->\n.*?<!-- /version -->\n\n", re.DOTALL)
-COMMIT = re.compile(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b")
+COMMIT = re.compile(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b|(?<=`)\d{8}(?=`)")
+"""In a text: one with digits alone has to stand as code, or it could be any number."""
 MODULE = re.compile(r"python3? (?:-\S+ )*-m (benchmarks[\w.]*)|\b(benchmarks/[\w/]+\.(?:py|sh|R))\b|\buv run (?:--\S+ \S+ )*python (benchmarks/[\w/]+\.py)")
 TIME = re.compile(r"\b(?:\d[\d,.]*(?: to | or |-))?\d[\d,.]* (?:seconds|minutes|hours|days|core hours)\b|\b(?:an|one|two|three|four|five|half an) (?:hours?|minutes?|days?)\b")
 SEVERAL_LINES = re.compile(r"```.*?```|(?:(?<=\n\n)|(?<=^))(?: {4}[^\n]*\n)+", re.DOTALL)
@@ -167,12 +168,19 @@ def scripts_of(name: str, page: str, steps: Sequence[Mapping[str, str]], history
     return shown, problems
 
 
+def without_departed(page: str, answered: str) -> str:
+    """The page without its references to folders that ``ANSWERED.md`` lists: the commit in them says where such a folder stands, and not what made a number here."""
+    names = re.findall(r"\| (\w+) \| [^|\n]+ \|$", answered, re.MULTILINE)
+    return re.sub(rf"`(?:{'|'.join(names)})` at [0-9a-f]{{8,40}}\b", "", page) if names else page
+
+
 def read_result(folder: Path, history: History) -> Result:
     page = VERSION.sub("", (folder / "README.md").read_text(encoding="utf-8"))
+    page = without_departed(page, (REPOSITORY / "benchmarks" / "ANSWERED.md").read_text(encoding="utf-8"))
     rows = list(rows_of(folder))
     recipe = tomllib.loads((folder / "run.toml").read_text(encoding="utf-8")) if (folder / "run.toml").exists() else {}
     scripts, problems = scripts_of(folder.name, page, recipe.get("step", ()), history)
-    fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if COMMIT.fullmatch(word)}
+    fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if re.fullmatch("[0-9a-f]{8,40}", word)}
     known = {commit: history.full(commit) for commit in fitted or {word[:8] for word in COMMIT.findall(page)}}
     age = {commit: number for number, commit in enumerate(history.day)}
     commits = sorted(known, key=lambda commit: age.get(known[commit] or "", len(age)))

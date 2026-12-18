@@ -85,11 +85,17 @@ def adjusting(problem: dict, own: Adjusted, pieces: Pieces, count: int) -> Part:
     return chains_of(replace(part_of(given, 0, pieces), columns=(own.columns,)), count)
 
 
+def in_one_read(source: Source, problem: dict, wanted: list[tuple]) -> list[np.ndarray]:
+    """``wanted``: chains, their noise and the pieces that move, None for all. Returns the residuals of each."""
+    work = piece_chains.one_read(source, [(*own, None) for own in wanted])
+    for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
+        work.block(start, stop, tile, {}, {})
+    return work.answers()
+
+
 def read(chains: PieceChains, problem: dict, noise: np.ndarray, moving: list[int] | None = None) -> np.ndarray:
-    chains.begin(noise, moving)
-    for (start, _stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
-        chains.step(start, tile)
-    return chains.end()
+    residuals, = in_one_read(chains._source, problem, [(chains, noise, moving)])
+    return residuals
 
 
 @pytest.mark.parametrize("ancestry", [False, True])
@@ -494,14 +500,6 @@ def test_a_trait_s_chains_have_the_same_bits_beside_one_with_more_covariates() -
     assert_same(run([0]), run([0, 1]), those=slice(0, 3))
 
 
-def in_one_read(source: Source, problem: dict, wanted: list[tuple]) -> None:
-    """``wanted``: chains, their noise and the pieces that move."""
-    work = piece_chains.one_read(source, [(*own, None) for own in wanted])
-    for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
-        work.block(start, stop, tile, {}, {})
-    work.answers()
-
-
 def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each_has_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     """Also where they don't move the same pieces, and where one has read by itself in between."""
     monkeypatch.setattr(piece_sweeps, "PIECE", 50)
@@ -732,9 +730,9 @@ def test_chains_go_on_within_a_read_after_any_of_its_blocks(moving: list[int] | 
     for stop in range(len(blocks)):
         stopped, other = chains(), chains()
         read(stopped, problem, noise)
-        stopped.begin(noise, moving)
-        for (start, _stop), tile in blocks[: stop + 1]:
-            stopped.step(start, tile)
+        work = piece_chains.one_read(stopped._source, [(stopped, noise, moving, None)])
+        for (start, end), tile in blocks[: stop + 1]:
+            work.block(start, end, tile, {}, {})
         other.go_on(**deepcopy(stopped.held()))
         found = after(other)
         assert found.keys() == expected.keys() and "midway" not in found

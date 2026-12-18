@@ -9,7 +9,7 @@ import pytest
 from scipy import integrate
 from scipy.special import ndtr
 
-from benchmarks import drivers, drivers_map
+from benchmarks import best_score, drivers, drivers_map
 from benchmarks.prior_study.ceiling import ALL_GIVEN, linked, posterior_mean
 from sv_pgs.draw_laws import SampledDraws
 from tests.oracles import normal_law
@@ -86,7 +86,7 @@ def test_the_yes_no_posterior_mean_is_the_integral():
     none = integrate.quad(lambda level: likelihood(level, 0.0), -3, 4)[0]
     some, first = (integrate.dblquad(lambda level, effect: effect**power * slab(effect) * likelihood(level, effect), -1, 4, -3, 4, epsrel=1e-4)[0] for power in (0, 1))
     gram = np.array([[values @ values]])
-    found = drivers.probit_mean(values[None].astype(np.float32), basis.astype(np.float32), outcome, gram, np.array([causal]), np.array([variance]), linked(gram), 500, 40_000, 1)
+    found = best_score.probit_mean(values[None].astype(np.float32), basis.astype(np.float32), outcome, gram, np.array([causal]), np.array([variance]), linked(gram), 500, 40_000, 1)
     assert found[0] == pytest.approx(causal * first / (causal * some + (1 - causal) * none), abs=0.01)
 
 
@@ -99,7 +99,7 @@ def test_the_measured_traits_sampler_is_the_ceilings():
     outcome, gram = 0.4 * values[1] + np.sqrt(noise) * rng.normal(size=people), values @ values.T
     causal, variance = np.array([0.1, 0.3, 0.1, 0.05, 1.0]), np.array([0.1, 0.1, 0.4, 0.1, 0.05])
     total = np.zeros(records)
-    for _effects in drivers.walk(values.astype(np.float32), basis.astype(np.float32), outcome, gram, noise, causal, variance, linked(gram), 500, 60_000, 1, total):
+    for _effects in best_score.walk(values.astype(np.float32), basis.astype(np.float32), outcome, gram, noise, causal, variance, linked(gram), 500, 60_000, 1, total):
         pass
     np.testing.assert_allclose(total / 60_000, posterior_mean(gram, values @ outcome, noise, causal, variance, *linked(gram), 500, 200_000, 2, ALL_GIVEN)[0], atol=0.005)
 

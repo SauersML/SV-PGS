@@ -71,3 +71,13 @@ def test_a_page_says_once_which_version_it_is_about() -> None:
     assert line in marked and index.with_version(marked, line) == marked and index.with_version(marked, "") == page
     results = [result._replace(name="new", sampled=True), result, result._replace(name="unnamed")]
     assert index.version_of_page(iter(["gain", "new"]), results).startswith("*1 of the 2 results")
+
+
+def test_where_a_departed_folder_stands_is_no_version() -> None:
+    answered = "| Question | Answer | Name | Version |\n|---|---|---|---|\n| Q? | No | old_way | 1234567a |\n"
+    page = "Made with 7654321b, see `old_way` at 6337da87, and `ridge` at 89abcdef."
+    assert index.without_departed(page, answered) == "Made with 7654321b, see , and `ridge` at 89abcdef."
+
+
+def test_a_commit_of_digits_alone_counts_where_it_stands_as_code() -> None:
+    assert index.COMMIT.findall("`00588216` and a4c4258a, but not 20261217 or 12345") == ["00588216", "a4c4258a"]
