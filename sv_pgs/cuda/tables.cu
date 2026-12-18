@@ -1,7 +1,7 @@
 // The correlations of a piece's records among the people of one trait, without what its covariates explain, and which records may trade places.
 //
-// With the people's weights w, all 1 or 0, the records' values x in the tile and their means m there, two records have left of each other
-// (x - m)'W(y - m) less the covariates' part. It is made from sums over people: of x y, of x and of x times each covariate. The sums of x y are exact, and all is worked out for the
+// With the people's weights w the records' values x in the tile and their means m there, two records have left of each other
+// (x - m)'W(y - m) less the covariates' part. It is made from sums over people: of x y, of x and of x times each covariate. Where all weights are 1 or 0 the sums of x y are exact. All is worked out for the
 // lower number first, so a table is the same both ways, to the bit: trades read it both ways.
 //
 // Constants from the caller: WIDTH (a multiple of 256: the most records of a piece), COVARIATES.
