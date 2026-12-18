@@ -101,9 +101,9 @@ A measured trait that the package names gets one value for each person from all 
 - A reading in another known unit is converted. One in a unit that the package doesn't know is left out, and `unrecognized_unit_person_counts` says how many
   people have such readings, by the unit's label.
 - Zero, a negative number and "less than" or "more than" are left out. `excluded_row_counts` counts them by reason.
-- An impossible value under a right unit, such as 9,999,999, stays in and hardly moves the person's value. Nothing counts it, because these traits have no
-  range of plausible values. The same holds for a reading whose unit's label is wrong.
-- `mean_target_reliability` says how good the values are. Don't go by `repeatability`: a few impossible readings can bring it to nearly 0 while the values are good.
+- An impossible value under a right unit, such as 9,999,999, stays in and hardly moves the person's value: these traits have no range of plausible values. The
+  same holds for a reading whose unit's label is wrong. `n_persons_with_gross_errors` says how many people have such readings, as far as the readings tell.
+- `mean_target_reliability` says how good the people's values are, and `repeatability` how well two ordinary readings of one person agree.
 
 This was tested on made-up readings, not yet on real health records. A measured trait can also come from a table of your own, as an entry in `traits`:
 

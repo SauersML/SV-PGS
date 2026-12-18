@@ -10,7 +10,8 @@ Occasion j of person i is a positive reading y_ij in the trait's canonical unit,
 - T_i is the person's long-run level. The target is E[T_i | occasions], with reliability 1 - Var(T_i | occasions) / t.
 - The noise is a mixture of a few normals. There is one, and one more as long as the readings ask for it: a size and its share are two
   parameters, so they have to raise the log-likelihood by more than the log of the number of readings (Schwarz 1978). A gross error (a
-  typo, a unit confusion) gets a size of its own and hardly moves its person's level; it is not cut at a hand-set range.
+  typo, a unit confusion) gets a size of its own and hardly moves its person's level; it is not cut at a hand-set range. Which sizes are gross
+  errors' follows from the sizes and their shares (``_ordinary``). What is said of the noise is said of the ordinary readings'.
 - u is the log of the level's variance over the noise's geometric mean variance, log t - sum_k p_k log n_k (n_k below). Only people with
   several readings tell the level from the noise, and where few or none have them, u stays open. Its prior is the standard logistic, under
   which every share e^u / (1 + e^u) of the two is as likely as another, and the targets are averaged over its posterior (``_averaged``), for
@@ -152,13 +153,15 @@ class OccasionModelFit:
     noise_shares: F64Array
     level_mean: F64Array
     level_posterior_variance: F64Array
-    # The readings' errors' posterior mean square, gross ones included.
+    # Every reading's probability of a gross error (``_ordinary``).
+    gross_error: F64Array
+    # The ordinary readings' errors' posterior mean square.
     noise_second_moment: float
     # Schwarz's: the log-likelihood with u's prior, less half the log of the number of readings for each parameter.
     log_evidence: float
     # Each person's share of the variance of their level that their readings settle, 1 - Var(T_i | u, z_i) / t, averaged like the rest.
     reliability: F64Array
-    # The level's share of a reading's variance, t / (t + noise): its posterior mean and standard deviation.
+    # The level's share of an ordinary reading's variance, t / (t + noise): its posterior mean and standard deviation.
     repeatability: float
     repeatability_deviation: float
 
@@ -353,8 +356,10 @@ class _Model:
             reached = self.at(ended.x * units)
             if reached.value - before < FIT_TOLERANCE:
                 break
-        if not ended.success:
+        if ended.status == 1:  # scipy's for a climb that its limit of passes cut off
             LOGGER.warning("a measured trait's fit may end short of its maximum: %s", ended.message)
+        elif not ended.success:
+            LOGGER.info("a measured trait's fit ended where no further step raised its likelihood (%s)", ended.message)
         return reached
 
     def evidence(self, point: _Point) -> float:
@@ -401,6 +406,24 @@ def _log_share_prior(log_ratio: float) -> float:
     return float(log_ratio - 2.0 * np.logaddexp(0.0, log_ratio))
 
 
+def _ordinary(log_shares: F64Array, variances: F64Array) -> BoolArray:
+    """Which noise sizes are the ordinary readings'. The others are gross errors'.
+
+    On the logarithm's scale an error's square has a density with a hump for each size. Sizes near each other share one hump, which is how tails
+    heavier than a normal's look. A size behind a valley belongs to readings of another kind. The ordinary sizes lie before the first
+    valley that most readings lie before; without one all are."""
+    logs = np.log(variances)
+    # One size's hump is 3.6 wide at half its height, so the density hardly bends within a step of an eighth, 0.125.
+    places = np.arange(logs.min(), logs.max() + 0.125, 0.125)
+    ratios = np.exp(places[:, None] - logs)
+    terms = log_shares + 0.5 * (places[:, None] - logs) - 0.5 * ratios
+    rising = np.sum(np.exp(terms - terms.max(axis=1, keepdims=True)) * (1.0 - ratios), axis=1) > 0.0
+    for valley in places[1:][rising[1:] & ~rising[:-1]]:
+        if np.exp(log_shares[logs < valley]).sum() > 0.5:
+            return logs < valley
+    return np.ones(variances.size, dtype=bool)
+
+
 def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
     """The levels' posterior averaged over the share, which the readings may leave open.
 
@@ -436,9 +459,12 @@ def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
     weights = scipy.special.softmax([known.value for known in points.values()])
     people = model.occasions.person_count
     mean, square, reliability = np.zeros(people), np.zeros(people), np.zeros(people)
+    gross_error = np.zeros(model.occasions.values.size)
     noise, variance, share_of_level = 0.0, 0.0, []
     for weight, known in zip(weights, points.values(), strict=True):
-        posterior, errors = known.posterior, float(known.posterior.squares.sum()) / model.occasions.values.size
+        posterior, ordinary = known.posterior, _ordinary(known.log_shares, known.variances)
+        errors = float(posterior.squares[ordinary].sum() / posterior.shares[ordinary].sum())
+        gross_error += weight * posterior.shares[~ordinary].sum(axis=0)
         mean += weight * posterior.level_mean
         square += weight * posterior.level_second_moment
         reliability += weight * (1.0 - (posterior.level_second_moment - np.square(posterior.level_mean)) / known.level_variance)
@@ -448,7 +474,7 @@ def _averaged(model: _Model, point: _Point) -> OccasionModelFit:
     return OccasionModelFit(
         exponent=float(point.parameters[model.exponent_place]), fixed_effects=model.fixed_effects(point.parameters), level_variance=float(variance),
         noise_variances=point.variances, noise_shares=np.exp(point.log_shares), level_mean=mean, level_posterior_variance=square - np.square(mean),
-        noise_second_moment=float(noise), log_evidence=model.evidence(point), reliability=reliability, repeatability=repeatability,
+        gross_error=gross_error, noise_second_moment=float(noise), log_evidence=model.evidence(point), reliability=reliability, repeatability=repeatability,
         repeatability_deviation=float(np.sqrt(max(float(weights @ np.square(share_of_level)) - repeatability**2, 0.0))),
     )
 

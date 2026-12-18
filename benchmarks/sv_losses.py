@@ -184,11 +184,7 @@ def sv_limits() -> dict[str, Gain]:
 
 
 def all_limits() -> dict[str, Gain]:
-    """Small variants that break a gene have the SVs' limit, but for those that aren't recognised, one letter that makes a stop (``gene_breaking.tsv``): they count as if they carried as much as the others."""
-    row = next(row for row in rows_of("gene_breaking.tsv") if row["chromosome"] == "1 to 22")
-    missed = float(row["of them one letter that makes a stop, by the frequency in everybody"]) / float(row["by the frequency in everybody"])
-    low, high = (limits("0.0001", small, "all variants") for small in ("0.0001", "0.01"))
-    return {kind: ((1 - missed) * low[kind][0] + missed * high[kind][0], (1 - missed) * low[kind][1] + missed * high[kind][1]) for kind in KINDS}
+    return limits("0.0001", "0.01", "all variants")
 
 
 def same_gene_at_most() -> dict[str, Gain]:
