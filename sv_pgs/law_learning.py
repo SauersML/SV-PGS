@@ -103,9 +103,9 @@ _ASKED_ARRAYS = ("its scale", "its chance to act", "the variance that it expects
 """What there is of each start's law a record beside them, once it is asked for at all records at the end."""
 
 
-def laws_bytes(starts: int, members: int) -> int:
-    """The host's bytes of the laws of a trait's ``starts`` beside its chains, while they are learned."""
-    return np.dtype(np.float64).itemsize * starts * (len(_LEARNING_ARRAYS) + len(_ASKED_ARRAYS)) * members
+def laws_bytes(starts: int, members: int, learning: bool = True) -> int:
+    """The host's bytes of the laws of a trait's ``starts`` beside its chains, while they are ``learning`` or once they are held."""
+    return np.dtype(np.float64).itemsize * starts * (learning * len(_LEARNING_ARRAYS) + len(_ASKED_ARRAYS)) * members
 
 
 def standing_bytes(chains: int, members: int, people: int) -> int:
