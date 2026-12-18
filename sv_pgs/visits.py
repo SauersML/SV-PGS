@@ -223,9 +223,14 @@ def _own_masses(laws, traits, own, lot, halves, far, apart, mass, slopes):
 def _tasks(chains: np.ndarray, row: np.ndarray) -> np.ndarray:
     """These ``chains`` as the processors take them [tasks, 8], the rest of a task -1: eight of a yes/no trait at once, whose ``row`` is 0 or more, and a measured trait's each by itself. Which go together is the same
     whatever other traits there are, and so are a chain's draws."""
-    alone = [np.pad([chain], (0, LANES - 1), constant_values=-1) for chain in chains[row[chains] < 0].tolist()]
+    alone = chains[row[chains] < 0]
     own = [chains[row[chains] == trait] for trait in np.unique(row[chains]) if trait >= 0]
-    return np.stack(alone + [np.pad(its[first : first + LANES], (0, max(first + LANES - its.size, 0)), constant_values=-1) for its in own for first in range(0, its.size, LANES)])
+    tasks = np.full((alone.size + sum(-(-its.size // LANES) for its in own), LANES), -1, dtype=np.int64)
+    tasks[: alone.size, 0], first = alone, alone.size
+    for its in own:
+        tasks[first:].reshape(-1)[: its.size] = its
+        first += -(-its.size // LANES)
+    return tasks
 
 
 def shared_by_chains(terms, squares, laws, owner, sizes, products, record, signs, effect) -> Iterator[tuple[np.ndarray, Likelihoods]]:
