@@ -10,7 +10,7 @@ from sv_pgs import effect_law
 from sv_pgs.card_law import NUMBERS, CardLaws
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.law_learning import NO_EFFECT
-from sv_pgs.piece_chains import SUMS
+from sv_pgs.visits import SUMS
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
