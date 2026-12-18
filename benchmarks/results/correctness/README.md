@@ -38,7 +38,7 @@ structural variants are the weak point: 64 to 70% inside where every record has 
 
 ## Measured traits since they are sampled
 
-60 new draws (seeds 1000 to 1059) of each setting, in `sampled.tsv`. `searched` is the last commit that searched for the prior of the highest evidence (`1e5c91de`). `package` samples
+60 new draws (seeds 1000 to 1059) of each setting; `git show 5864bba9:benchmarks/results/correctness/sampled.tsv` has every one. `searched` is the last commit that searched for the prior of the highest evidence (`1e5c91de`). `package` samples
 the effects and learns their law from the samples (`1d8f0355`); `true_prior` is the same with the law given, which leaves one size of all effects together and the noise to learn.
 `averaged` is the exact answer to that same question (`b4f54eb3`). Percent of the people inside their 90% interval, with the standard error over the draws, then percent of the structural
 variants' effects, then the r2 of the score with the true value. Only draws where all three fits have a score; `searched` has none for 6 of 480.

@@ -27,7 +27,7 @@ import numpy as np
 from sv_pgs._typing import F64Array, I64Array, NDArray
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
-from sv_pgs.finished import IDENTITY_FILE
+from sv_pgs.finished import NOT_STATED, stated_build
 from sv_pgs.function_annotations import ENDS_ONLY, LEGENDS, SV_KINDS, TABLES, Reference, around, changed_spans, touched
 from sv_pgs.gene_changes import GeneChange, Transcript, Variant, gene_table
 from sv_pgs.progress import log, tell
@@ -37,6 +37,7 @@ FILE = Path(__file__).with_name("known_genes.npz")
 BUILD = "GRCh38"
 SOURCES = ("genes", "tolerance", "elements")
 """The public tables (``function_annotations.TABLES``) that the package's is made from."""
+# Human autosomes, chr1 to chr22, and chrX: a store has no others.
 CHROMOSOMES = (*(f"chr{number}" for number in range(1, 23)), "chrX")
 _COPY_NUMBER, _SNV = (VARIANT_CLASSES.index(kind) for kind in (VariantClass.COPY_NUMBER, VariantClass.SNV))
 
@@ -56,7 +57,7 @@ class KnownGenes:
 def _packed(bounds: NDArray) -> NDArray:
     """The [parts, 2] as the gap before each part and its length, [gap or length, byte, part]. Bytes of one kind stand together, since they compress best like that."""
     steps = np.diff(np.asarray(bounds, dtype=np.int64).ravel(), prepend=0).astype("<i4")
-    return np.ascontiguousarray(steps.view(np.uint8).reshape(-1, 2, 4).transpose(1, 2, 0))
+    return np.ascontiguousarray(steps.view(np.uint8).reshape(-1, 2, steps.itemsize).transpose(1, 2, 0))
 
 
 def _unpacked(steps: NDArray) -> I64Array:
@@ -112,21 +113,24 @@ def read_known_genes(path: Path, chrom: str) -> KnownGenes:
 
 def changed_bases(table: VariantTable, rows: slice, lengths: F64Array) -> tuple[I64Array, I64Array, NDArray, I64Array]:
     """(first, stop, kind, gained) of a chromosome's records, as ``function_annotations.variant_of`` has them from a VCF: the reference bases that each changes, what kind
-    of SV it is, "" for a small variant, and how many bases that one puts in their place. The alleles are taken to share the bases at their start, as in a normalized VCF."""
+    of SV it is, "" for a small variant, and how many bases that one puts in their place. The alleles are taken to share the bases at their start, as in a normalized VCF, and
+    how many follows from the length: where other bases stand in place of those taken away, it is that of the longer stretch (``variant_typing``).
+    Where it is only the difference of the two, as for a nearly pure deletion or insertion or by a file's own SVLEN, the shorter stretch counts as shared."""
     position, ref, alt = (np.asarray(values[rows], dtype=np.int64) for values in (table.position, table.ref_length, table.alt_length))
     classes, length = np.asarray(table.variant_class[rows]), lengths[rows]
     known, stated, longer = np.isfinite(length), np.array([SV_KINDS.get(kind, "") for kind in VARIANT_CLASSES])[classes], alt - ref
     size = np.where(known, length, 0.0).astype(np.int64)
     # A symbolic allele stands beside one reference base, and its name is as long as the SV only by chance.
     written = ((ref > 1) | (np.abs(longer) == size) | (classes == _SNV)) & (classes != _COPY_NUMBER)
-    shared = np.where(longer == 0, 0, np.minimum(ref, alt))
+    changed = np.where(longer <= 0, np.maximum(size, -longer), np.maximum(size - longer, 0))
+    shared = np.where((longer == 0) & (size == 0), 0, np.maximum(ref - changed, 0))
     first, stop, kind = position - 1 + shared, position - 1 + ref, np.full(position.size, "", dtype=f"<U{len(ENDS_ONLY)}")
     kind[written & (longer <= -COMMUNITY_SV_MINIMUM_LENGTH)] = "DEL"
     added = written & (longer >= COMMUNITY_SV_MINIMUM_LENGTH)
     kind[added] = "INS"
     doubled = added & (stated == "DUP")
     kind[doubled] = "DUP"
-    stop[doubled] += longer[doubled]
+    stop[doubled] = first[doubled] + longer[doubled]
     turned = written & (kind == "") & (stated == "INV") & (ref >= COMMUNITY_SV_MINIMUM_LENGTH)
     kind[turned] = "INV"
     first[turned] = position[turned] - 1
@@ -152,10 +156,10 @@ def gene_columns(table: VariantTable, rows: slice, lengths: F64Array, known: Kno
     return around(first.size, changed_spans(first, stop, kind == "INV"), changes, known), changes
 
 
-def add_gene_columns(store: DosageStore, file: Path = FILE) -> None:
+def add_gene_columns(store: DosageStore, file: Path | None = None) -> None:
     """Give the opened ``store``'s table of records the columns that say what each does to genes and regulatory elements. The store on the disk stays as it is. A column
-    that it has already stays, and one that ``sv-pgs annotate`` made has all of them."""
-    table = store.variant_table
+    that it has already stays, and one that ``sv-pgs annotate`` made has all of them. ``file`` is the package's table unless it is given."""
+    table, file = store.variant_table, file or FILE
     if "gene_change" in table.annotations:
         return
     lengths, parts, counts = record_lengths(table), [], np.zeros(len(LEGENDS["gene_change"]), dtype=np.int64)
@@ -168,17 +172,16 @@ def add_gene_columns(store: DosageStore, file: Path = FILE) -> None:
     log(f"what the records do to genes, by the package's table for {BUILD}: " + ", ".join(f"{count:,} {name}" for name, count in zip(LEGENDS["gene_change"], counts.tolist()) if count))
 
 
-_HOW_TO_STATE = f". If it is {BUILD} (hg38), import the files again with --build {BUILD}"
+_HOW_TO_STATE = f" If it is {BUILD} (hg38), importing the files into a new store with --build {BUILD} would add that."
 
 
 def add_where_known(store: DosageStore) -> None:
     """``add_gene_columns`` where the store's files said that their positions are of build GRCh38, and else a line that says why not."""
-    file = store.root / IDENTITY_FILE
-    build = next(iter(json.loads(file.read_text()).values()))["genome_build"] if file.exists() else "not stated"
+    build = stated_build(store.root)
     if build == BUILD:
         add_gene_columns(store)
     else:
-        tell(f"the genome build of the genotypes is {build}, not {BUILD}, so the fit isn't told which genes each variant changes" + _HOW_TO_STATE * (build == "not stated"))
+        tell(f"the genome build of the genotypes is {build}, not {BUILD}, so the fit isn't told which genes each variant changes. The scores work without it." + _HOW_TO_STATE * (build == NOT_STATED))
 
 
 if __name__ == "__main__":

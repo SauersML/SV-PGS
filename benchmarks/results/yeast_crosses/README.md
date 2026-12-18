@@ -1,6 +1,6 @@
 # Real traits of 13,950 yeast offspring: is SV-PGS better than ridge regression, and how long does it take?
 
-*No fit of the package has ended with a score yet. The first stopped before a sweep, because the covariates explain 2,071 of the 310,240 records wholly; such records are left out since 431b6d6c. The split, the rule and the expectations on this page were written before anyone had looked at a score.*
+*Fits end, and no score has been read. In a trial of their cost on 17 December 2026 (57ba366e, cohort `strains`, 4 cores each) 8 of 13 ended, after 10 to 26 minutes and with at most 4.5 GB; 5 were still going after 25 minutes. So the 76 fits of the real traits take about 100 core hours or more, and ridge regression has to be fitted again. The split, the rule and the expectations on this page were written before anyone had looked at a score.*
 
 **Question.** With few individuals and very many variants, and linkage as strong as it gets: how much more does SV-PGS
 explain than ridge regression, does it still when whole families are new, and where does its time go?

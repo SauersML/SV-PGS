@@ -45,7 +45,7 @@ from sv_pgs.fast_scoring import (
     score_linear_predictor,
 )
 from sv_pgs.finished import IDENTITY_FILE, layout_digest, named_digest
-from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
+from sv_pgs.model_acceptance import PUBLISHED_WEIGHT, SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
 from sv_pgs.scale_mixture import MixtureHyperparameters
 
 
@@ -174,11 +174,12 @@ def problem_digest(
     training: np.ndarray,
     draw_count: int,
     seed: int,
+    published: Sequence[str] = (),
 ) -> str:
     """SHA-256 of the fitting problem beyond the code and the store: each cohort row's (research ID, store column) in row order,
     the covariate values, and every model's name, trait type, covariate columns, training mask and targets. Outside its training set
     a target only says whether the person is held out or has none, NaN: the genotypes of those without one count in the fit
-    (``stage2_wiring.model_groups``)."""
+    (``stage2_wiring.model_groups``). ``published``: the digests of the published scores' files, in their order."""
     mask, values = np.asarray(training, dtype=bool), np.asarray(targets, dtype="<f8")
     return named_digest(
         {
@@ -193,7 +194,7 @@ def problem_digest(
             "held_out": np.isfinite(values) & ~mask,
             "draw_count": str(int(draw_count)),
             "seed": str(int(seed)),
-        }
+        } | ({"published": np.array(list(published))} if published else {})
     )
 
 
@@ -270,7 +271,8 @@ class FittedModel:
             own, notes, searched = f"model {index}: ", ending_notes(self.certificate, index), bool(self.certificate["penalty_weights"][index])
             reasons = [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
             if not searched and self.certificate["effective_effects"][index] == 0.0:  # ``null_fit``
-                LOGGER.warning("%s has no genetic score, only what its covariates say: %s", self.model_names[index], "; ".join(reasons))
+                own_score = "genetic score of its own, only what the published scores and its covariates say" if PUBLISHED_WEIGHT in self.certificate else "genetic score, only what its covariates say"
+                LOGGER.warning("%s has no %s: %s", self.model_names[index], own_score, "; ".join(reasons))
                 continue
             if not converged and searched:
                 notes = [what_was_left(self.certificate, index), *notes]
@@ -418,6 +420,8 @@ def load_model(path: str | Path) -> FittedModel:
         return _read_model(directory, json.loads(source.read_text(encoding="utf-8")))
     except InputError:
         raise
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise InputError(f"{directory} is not a model: there is no {error.filename}.") from error
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         # arrays.npz has passed its checksum before any of it is used, so what does not fit together is model.json's.
         raise InputError(f"{source} is damaged: {type(error).__name__}: {error}") from error

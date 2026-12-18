@@ -256,7 +256,7 @@ class PushIncomplete(RuntimeError):
         self.names = [name for name, _error in failures]
 
 
-def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms: Sequence[str] | None = None) -> None:
+def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms: Sequence[str] | None = None, ending: bool = False) -> None:
     """Send the run's durable state that the mirror lacks: the restart units first (a finished model is the newest
     progress), of the fit's those of ``arms`` only where given (a job that fits those arms), then the steps, but those of ``bases``. A
     file the driver moves away during the push (a step set aside, a released unit) ends that directory's push for this time. A
@@ -265,7 +265,10 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
     Only a push that sent everything removes what the restart folders no longer hold (``_left``), found before anything is sent:
     what took its place is then on the mirror. And only after everything else goes an arm's ARM_DONE, with which another arm's job
     takes this one's parts for whole. A push during which something moved leaves it to the next one, and there is a next one: only a
-    driver moves anything, and the job pushes once more after its driver has ended. What a fit under way goes on from is pushed by itself."""
+    driver moves anything, and the job pushes once more after its driver has ended. What a fit under way goes on from is pushed by itself.
+
+    On a machine that is ``ending`` in seconds, a push beside a fit sends what the fit has finished and saved and nothing else: the rest can be made
+    again, and its sending would keep the save that comes meanwhile from going out."""
     failed: list[tuple[str, BaseException]] = []
     moved: list[str] = []
 
@@ -319,9 +322,10 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
         push_units(folder, prefix, names[prefix], models=(True,))
     for journal in sorted(journals):
         push_journal(journal)
-    for prefix, folder in folders.items():
+    everything = not ending or not (run_directory / "fit" / KEY_FILE).is_file() or (run_directory / "fit" / COMPLETE_FILE).is_file()
+    for prefix, folder in folders.items() if everything else ():
         push_units(folder, prefix, names[prefix], models=(False,))
-    for step in STEP_NAMES:
+    for step in STEP_NAMES if everything else ():
         place = run_directory / step
         # A region's link to its run's step is sent by the run's own push.
         if place.is_symlink() or not any((place / file).is_file() for file in (KEY_FILE, COMPLETE_FILE)):
@@ -336,14 +340,14 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
             moved.append(step)
         except Exception as error:  # noqa: BLE001 - one step's failed upload must not stop the others'
             failing(step, error)
-    if left and not failed and not moved:
+    if everything and left and not failed and not moved:
         remote.delete(_left(run_directory, left))
         LOGGER.info("run mirror: removed %d restart files the fit released", len(left))
     regions = run_directory / REGIONS_DIRECTORY
     for region in sorted(regions.iterdir()) if regions.is_dir() else ():
         inside = f"{REGIONS_DIRECTORY}/{region.name}/"
         try:
-            push(region, remote.within(inside), arms=arms)
+            push(region, remote.within(inside), arms=arms, ending=ending)
         except PushIncomplete as incomplete:
             failed.extend((inside + name, error) for name, error in incomplete.failures)
     if failed:

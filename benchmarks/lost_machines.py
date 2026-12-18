@@ -1,13 +1,13 @@
 """A whole study on machines that are taken away again and again: does it end, with the same result, and what does each loss cost?
 
-    python -m benchmarks.lost_machines STUDY [--kills 28] [--seed 1] [--saves 20]
+    python -m benchmarks.lost_machines STUDY [--kills 30] [--seed 1] [--saves 20]
     python -m benchmarks.lost_machines STUDY --restarts 2
 
 STUDY is a made-up study (``benchmarks.rehearsal study``). It is run on one machine that nobody disturbs, then a second time from the
 start on machines that die: each has an empty disk, brings what it needs from the run's mirror, and sends what is new there every few
 seconds while the driver works, as ``launcher/workspace/run_step.sh`` does. A machine dies by SIGKILL of all its processes at a random
-moment of a chosen step, some of them while a fit's save or a push is being written, some after the notice that Google gives, and its
-disk is never read again by a later one. The mirror is a public stand-in for Cloud Storage in this computer's memory, which the
+moment of a chosen step, some of them while a fit's save or a push is being written, some after the notice that Google gives, some while a
+finished fit clears up behind itself, and its disk is never read again by a later one. The mirror is a public stand-in for Cloud Storage in this computer's memory, which the
 pipeline's own client talks to.
 
 ``losses.tsv`` has a row for each machine that died: what it was at, how long it had lived, and the work that was lost, the seconds since the
@@ -55,24 +55,41 @@ STAND_IN = File(
     "https://github.com/fsouza/fake-gcs-server/releases/download/v1.56.1/fake-gcs-server_1.56.1_Linux_amd64.tar.gz", "v1.56.1", 10_891_665,
     "0f2f9f6884417acd5cc27126a9aa237ccc627372a4aa5008b399641de6db9469",
 )
-KILLS = {"samples": 1, "store": 3, "phenotypes": 2, "cohort": 1, "measurement": 1, "direct_sv": 2, "fit": 12, "score": 2, "report": 1, "effects": 2, "export": 1}
+KILLS = {"samples": 1, "store": 3, "phenotypes": 2, "cohort": 1, "measurement": 1, "direct_sv": 2, "fit": 14, "score": 2, "report": 1, "effects": 2, "export": 1}
 """How many machines die in each step, in proportion where ``--kills`` asks for another number."""
 WAYS = {
     "store": ("in a batch", "in a push", "at any moment"), "measurement": ("in a fetch",), "direct_sv": ("in a fetch", "at any moment"),
-    "fit": ("with a full disk", "in the copy", "after the copy", "at any moment", "in a save", "in a push", "after a notice", "at any moment", "in a save", "in a push", "after a notice", "at any moment"),
+    "fit": ("with a full disk", "in the copy", "after the copy", "at any moment", "in a save", "in a push", "after a notice", "at any moment", "in a save", "in a push", "after a notice", "at any moment",
+            "in the clean-up", "after the clean-up"),
 }
-"""How the machines of a step die, one way after another; in every other step it is at any moment. "The copy" is that of the fit's packed genotypes."""
+"""How the machines of a step die, one way after another; in every other step it is at any moment. "The copy" is that of the fit's packed genotypes. "The
+clean-up" is what a fit removes once all models of an arm are saved: its scratch, and with the last arm all that a stopped fit goes on from."""
+STAYS = "the fit stays here"
+"""What a driver says that waits for its machine's end."""
 TRICKS = {
+    "in the clean-up": "from all_of_us import fit; fit.remove_own = stays",
+    "after the clean-up": "from all_of_us import pipeline; made = pipeline.sync; pipeline.sync = lambda place: (stays if place.name == 'fit' else made)(place)",
     "with a full disk": "import errno; shared_codes._bytes_of = lambda part: (_ for _ in ()).throw(OSError(errno.ENOSPC, 'No space left on device'))",
     "in the copy": "shared_codes._SETTLED = 512",
 }
-"""What a driver is given so that it can die in such a way: a disk that is full as soon as the copy is begun, or a copy that waits for the disk after every
-few bytes, since that of a small study is written in no time."""
+"""What a driver is given so that it can die in such a way: a disk that is full as soon as the copy is begun, a copy that waits for the disk after every
+few bytes, since that of a small study is written in no time, or a fit that stays where it begins to clear up, or where it has and isn't yet recorded as finished."""
 PUSH_SECONDS = 5.0
 """From the end of a push to the next."""
 NOTICE_SECONDS = 25.0
 """What a machine still has after Google's notice (``NOTICE_SECONDS`` of run_step.sh)."""
-DRIVER = "import sys; from sv_pgs import fit_journal, shared_codes; fit_journal.EVERY = float(sys.argv.pop(1)); {}\nif __name__ == '__main__':\n    from all_of_us.cli import main; sys.exit(main())"
+DRIVER = f'''
+import sys, time
+from sv_pgs import fit_journal, shared_codes
+fit_journal.EVERY = float(sys.argv.pop(1))
+def stays(*_own):
+    print("{STAYS}", file=sys.stderr, flush=True)
+    time.sleep(1e6)
+{{}}
+if __name__ == "__main__":
+    from all_of_us.cli import main
+    sys.exit(main())
+'''
 CHANGES = ("build", "finished", "seconds", "wall_seconds")
 """What a record says of its own making, which no two runs have in common."""
 
@@ -125,6 +142,7 @@ class Machine:
         self._environment = environment | {RESTORED_DIGESTS: str(study / "digests" / name)}
         self._log = (study / f"{name}.log").open("w")
         self._gone, self._turn = threading.Event(), threading.Lock()
+        self._pause, self._ending = PUSH_SECONDS, list[str]()
         self.pushed: Counter[int] = Counter()
         self._push_seconds, self._push_began, self._sending = 3.0, 0.0, None
         # When each finished piece on this disk was made, by its record's name; a newer save removes the one before it.
@@ -136,7 +154,7 @@ class Machine:
         threading.Thread(target=self._keep_noting, daemon=True).start()
 
     def _keep_pushing(self) -> None:
-        while not self._gone.wait(PUSH_SECONDS):
+        while not self._gone.wait(self._pause):
             self.push()
 
     def _keep_noting(self) -> None:
@@ -156,7 +174,7 @@ class Machine:
             if self._gone.is_set() or not self.disk.is_dir():
                 return 0
             self._push_began = time.time()
-            self._sending = subprocess.Popen([Path(sys.executable).with_name("all-of-us"), "push", *self._run], env=self._environment, stderr=self._log, stdout=self._log, start_new_session=True)
+            self._sending = subprocess.Popen([Path(sys.executable).with_name("all-of-us"), "push", *self._run, *self._ending], env=self._environment, stderr=self._log, stdout=self._log, start_new_session=True)
             status = self._sending.wait()
             self._push_seconds = time.time() - self._push_began
             self.pushed[status] += 1
@@ -184,6 +202,15 @@ class Machine:
     def sent(self, what: str) -> bool:
         """Whether a restart unit whose name ends so, in the form of ``fnmatch``, is whole on the mirror."""
         return any(fnmatch(name, f"{RESTART_DIRECTORY}/*/{what}/{RECORD}") for name in self.mirror.objects(f"{RESTART_DIRECTORY}/"))
+
+    def sent_models(self) -> bool:
+        """Whether every model that the fit has saved is whole on the mirror."""
+        own = {path.relative_to(self.disk).as_posix() for path in (self.disk / "fit" / "models").glob(f"*/*/{RECORD}")}
+        return bool(own) and own <= self.mirror.objects("fit/models/").keys()
+
+    def fitted(self) -> int:
+        """How many groups of models it began to fit."""
+        return Path(self._log.name).read_text().count("stage2 wiring: fitting model")
 
     def went_on(self) -> float | None:
         """The seconds from this machine's start to its first new answer of a fit that was stopped, None where there is none yet."""
@@ -217,10 +244,13 @@ class Machine:
         # A step that ends before it saves or pushes once more is followed by a death in the next one.
         now = {
             "with a full disk": lambda: "aren't kept for a restart" in Path(self._log.name).read_text(), "in the copy": self._copying, "after the copy": lambda: self.sent("model*/genotypes"),
+            "in the clean-up": lambda: STAYS in Path(self._log.name).read_text(),
+            # And the mirror has the models, and no longer what a stopped fit goes on from.
+            "after the clean-up": lambda: STAYS in Path(self._log.name).read_text() and self.sent_models() and not self.sent("models/*"),
             "in a save": self._saving, "in a push": lambda: self._in_a_push(share), "in a batch": self._in_a_batch, "in a fetch": self._in_a_fetch,
         }.get(end.way)
         # The mirror is asked twice a second, a disk all the time.
-        if now is not None and not self._until(lambda: now() or (step / COMPLETE_FILE).is_file(), 0.5 if end.way == "after the copy" else 0.004):
+        if now is not None and not self._until(lambda: now() or (step / COMPLETE_FILE).is_file(), 0.5 if end.way in ("after the copy", "after the clean-up") else 0.004):
             return None
         return self.lost(end)
 
@@ -228,6 +258,9 @@ class Machine:
         """The machine dies now."""
         if end.way == "after a notice":
             os.kill(self.driver.pid, signal.SIGUSR2)
+            # As run_step.sh: the push under way ends, and from then on only what the fit has finished and saved is sent, again and again.
+            self._pause, self._ending = 1.0, ["--ending"]
+            kill(self._sending)
             until = time.time() + NOTICE_SECONDS
             while time.time() < until and self.driver.poll() is None:
                 time.sleep(0.1)
@@ -241,7 +274,7 @@ class Machine:
         log = Path(self._log.name).read_text()
         return {
             "machine": self.name, "step": at, "way": end.way, "a push under way": "yes" if sending else "no", "lived_s": round(died - self.began, 1),
-            "lost_s": round(died - max(kept, default=self.began), 1), "saved something": "yes" if kept else "no",
+            "fits begun": self.fitted(), "lost_s": round(died - max(kept, default=self.began), 1), "saved something": "yes" if kept else "no",
             "went on after_s": "" if (first := self.went_on()) is None else round(first, 1), "codes brought_gb": round(self.spent("fetch_codes")[1], 3),
             "genotypes": "copy" if "are those it had before it was stopped" in log else "store" if "timing: genotype_read" in log else "",
         }
@@ -336,7 +369,7 @@ def planned(kills: int, seconds: dict[str, float], rng: np.random.Generator) -> 
     for step, count in KILLS.items():
         for number in range(max(1, round(count * scale))):
             ways = WAYS.get(step, ("at any moment",))
-            longest = 0.0 if (way := ways[number % len(ways)]) in ("in a fetch", "in the copy", "after the copy") else seconds.get(step, 1.0) / (count * scale / 2 if step == "fit" else 1.0)
+            longest = 0.0 if (way := ways[number % len(ways)]) in ("in a fetch", "in the copy", "after the copy", "in the clean-up", "after the clean-up") else seconds.get(step, 1.0) / (count * scale / 2 if step == "fit" else 1.0)
             ends.append(End(step, way, float(rng.uniform(0.0, longest))))
     return ends
 
@@ -411,6 +444,9 @@ def main() -> None:
         last.ends()
         print(f"with {len(losses)} machines lost: {time.time() - began:.0f} s", flush=True)
         write(study / "losses.tsv", losses)
+        names = [*(row["machine"] for row in losses[1:]), "last"]
+        if again := [name for row, name in zip(losses, names) if row["way"] == "after the clean-up" and "stage2 wiring: fitting model" in (study / f"{name}.log").read_text()]:
+            raise SystemExit(f"{', '.join(again)} fitted again what was finished and on the mirror")
         write(study / "results.tsv", rows := compared(calm, lost, study / "compared"))
         if any(row["only in one run"] or row["other content"] for row in rows):
             (study / "run").rename(study / "disk-of-last")

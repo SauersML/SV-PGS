@@ -376,6 +376,13 @@ def remove_tree(directory: Path) -> None:
 
 IDENTITY_FILE = "FEATURE_IDENTITY.json"
 FEATURES_FORMAT = "svpgs-feature-identity-v1"
+NOT_STATED = "not stated"
+
+
+def stated_build(root: Path) -> str:
+    """The genome build that the files of the store at ``root`` said, NOT_STATED where they didn't."""
+    file = root / IDENTITY_FILE
+    return next(iter(json.loads(file.read_text()).values()))["genome_build"] if file.exists() else NOT_STATED
 
 
 def chromosome_identity(*, genome_build, chromosome, positions, refs, alts, identifiers,

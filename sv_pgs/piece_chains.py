@@ -87,6 +87,7 @@ class Model(NamedTuple):
     @classmethod
     def yes_no(cls, adjusted: Adjusted, reference: Reference, law: Law) -> Model:
         """A yes/no trait without effects."""
+        reference = reference.in_steps(adjusted.own)
         residual, = reference.residuals(adjusted.own, reference.predictor[None])
         return cls(adjusted, np.sqrt(reference.weights), residual, reference.factor, None, law, reference=reference)
 
@@ -205,7 +206,7 @@ class _Common(NamedTuple):
 
     @classmethod
     def each_other(cls, fits: Sequence[PieceChains]) -> _Common:
-        by_trait = [own for fit in fits for own in fit.weighed]
+        by_trait = [own for fit in fits for own in fit._by_trait]
         weighed = list(dict.fromkeys(by_trait))
         tables = list(dict.fromkeys(own.tables for own in weighed))
         traits, ends = np.cumsum([0, *(len(fit.laws) for fit in fits)]), np.cumsum([0, *(fit.model_count for fit in fits)]).tolist()
@@ -348,9 +349,9 @@ class PieceChains:
         self._before_it, self._moved = 0, 0
         self._midway: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         self.saves: Callable[[], None] | None = None
-        cuts = [pieces, *(pieces.moved(PIECE * turn // layouts) for turn in range(1, layouts))]
-        # Where no block is longer than a piece they are all the same.
-        self._layouts = [_Layout(own, [None] * len(models)) for own in {own.key: own for own in cuts}.values()]
+        moved = [pieces.moved(PIECE * turn // layouts) for turn in range(1, layouts)]
+        # Where no block is longer than a piece they are all the same, and the pieces stay as they are.
+        self._layouts = [_Layout(own, [None] * len(models)) for own in (pieces, *(own for own in moved if own.key != pieces.key))]
         self._by_trait = self._layouts[0].by_trait
         self._about = {trait: model.reference for trait, model in zip(self.laws, self.models) if model.reference is not None}
         self._told = {trait: np.zeros(members, dtype=bool) for trait in self._about}  # the members whose records have said what they have to about it, in the pieces' order
@@ -374,7 +375,9 @@ class PieceChains:
         """From now on the likelihood of a yes/no ``trait`` is written about ``reference``. Its chains keep their effects, and so their log odds but for the covariates' part. What its records say there
         comes with the next read that moves them. Sums from before belong to another likelihood (``restart``)."""
         place, chains = self._chains_of(trait)
-        self._residuals[chains] = reference.residuals(self._covariates[:, self.models[place].adjusted.columns], self.predictors(trait))
+        covariates = self._covariates[:, self.models[place].adjusted.columns]
+        reference = reference.in_steps(covariates)
+        self._residuals[chains] = reference.residuals(covariates, self.predictors(trait))
         self.models[place] = self.models[place]._replace(root=np.sqrt(reference.weights), factor=reference.factor)
         self._about[trait], self._told[trait][:] = reference, False
         self._asked.pop(trait, None)
