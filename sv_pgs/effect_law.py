@@ -54,6 +54,10 @@ record's. Published ratios lie at 9 in the median of 105 traits and from 6.6 to 
 2026, a preprint), so 1.5 and up to 2.7 standard deviations from 0; centred on them, traits in which structural variants are nothing special lose accuracy."""
 
 
+NOTHING = -45.0
+"""The log small variance of a record that doesn't act and has no effect."""
+
+
 @dataclass(frozen=True)
 class Nodes:
     """The law as a loop over nodes takes it, and what its four numbers do to a node. A record's weight of a node is the node's times the record's chance to act where the node belongs to acting,
@@ -294,6 +298,7 @@ class Update:
         # The middle of the prior for the small variance, a twentieth of the expected one, chosen by hand: learn it from the traits of a cohort.
         middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * level)], np.zeros(2 * columns)])
         self.centre = np.where(np.isnan(given), middles, given)
+        self.centre[3] = self.numbers[3] = NOTHING
         self.pieces = pieces_of(stretches)
         self.by_round: list[np.ndarray] = []
         """The numbers of the law that each round ran with."""
@@ -316,6 +321,7 @@ class Update:
         count = 0
         self.by_round.append(self.numbers)
         for at, own in zip(moved, slopes, strict=True):
+            own = np.concatenate([own[..., :3], np.zeros_like(own[..., 3:4]), own[..., 4:]], axis=-1)
             self.last[at], self.stood[at] = own, self.numbers
             count += 1
         place, fresh, slope = self.stood.mean(axis=0), information(self.last), sum(part.sum(axis=1).mean(axis=0) for part in self.last)
