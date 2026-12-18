@@ -230,8 +230,11 @@ If 1 is missed, my explanation is wrong or incomplete, and private effects don't
 - The intervals pass point 3. The slope of .87 at .1 % cases says that those scores are spread too far.
 - My guess of .07 at .1 % cases was twice too high.
 
-**Whole families are missed.** With all ten kinds and a quarter shared, 2 of the first 10 families have no relation at all with even odds, and 3 of 10 with learned ones. The others get .95 to .99 of the possible gain. Without private effects all ten
-are found, with weights of .2 to .5 where 1 is true. So the start matters after all when traits have clear signals. The test above that found no such thing had weak traits only.
+**Whole families are missed.** With all ten kinds and a quarter shared, 2 of the 10 families get nothing with even odds: inside each of them one relation of .5 is all there is. With learned odds it is 3 of 10, without any relation inside. The
+others get .95 to .99 of the possible gain. Without private effects all ten have relations, with weights of .2 to .5 where 1 is true. Perhaps two traits with clear signals have each found the common effects as new ones, and then no relation can
+begin. That isn't tested yet; the test of the start above had weak traits only.
+
+**What the standard errors leave out.** The thirty parts of a scenario have one set of relations together, so all errors here are for these relations. Which families are found is chance too, and with ten families in one run that chance isn't in them.
 
 ### An open beginning
 
@@ -239,7 +242,7 @@ are found, with weights of .2 to .5 where 1 is true. So the start matters after 
 
 `chains_opened`: for the first 100 of the 200 settling sweeps every new effect is passed on, and only then can effects be private. All else is as in `chains_private`, in `share_25`.
 
-**Bar.** At least 9 of the first 10 families are found, and no kind of trait is below `chains_private` by more than .002 or two standard errors, whichever is larger. Then it becomes the only beginning, if in `share_0` no kind falls below its own
+**Bar.** At least 9 of the 10 families are found, which means at least half of the possible gain, and no kind of trait is below `chains_private` by more than .002 or two standard errors, whichever is larger. Then it becomes the only beginning, if in `share_0` no kind falls below its own
 fit by more than two standard errors.
 
 **Guess:** all ten; +.028 over the own fit at 20 % cases and +.107 at .1 %.
