@@ -1,14 +1,13 @@
 """A rare record's likelihood on a yes/no trait (``yes_no_terms``), summed over its own carriers and told in three groups of people.
 
-With p a person's chance at the reference, one log odds for now, x the genotype, d the covariates, orthonormal in the weights, and h the record's products with them, an effect of u loses
+With p a person's chance at the reference, x the genotype, d the covariates, orthonormal in the weights, and h the record's products with them, an effect of u loses
 
     K(u) = min over t of the sum over the carriers of f(p, u x - t g) + r(t),   f(p, v) = log(1 + p (e^v - 1)) - p v,   g = d h.
 
 The covariates follow an effect along h, for that is where the carriers push them; at t = u each genotype has its covariates' part taken off. Everybody without the allele pays r(t) = s (e^(a t) - 1 - a t) / a^2, which
 has the second and the third derivative of their own sum, and is that sum where they are rare cases with one covariate, the constant. In all, K is right up to the third derivative, and for few carriers far beyond.
 
-Where a person's log odds are still spread, K is the mean over them. Two chances for each person that have the means of the chance, its square and its cube (``stand_ins``) keep it right up to the third derivative, whatever
-the spread; they are of the reference, not of the record.
+Where a person's log odds are still spread, K is the mean over them: each person counts in parts, at some points of these log odds (``stand_ins``), which are of the reference and not of the record.
 
 Carriers of about one genotype and about one chance are taken together (``cells_of``). Three groups with one chance each and one genotype c are then fitted to K where the likelihood counts (``curve_of``): these are the numbers
 that the chains' visits take.
@@ -20,8 +19,9 @@ from __future__ import annotations
 from typing import NamedTuple
 
 import numpy as np
+from scipy.special import expit
 
-from sv_pgs._typing import F32Array, F64Array, I64Array
+from sv_pgs._typing import BoolArray, F32Array, F64Array, U8Array
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.exponentials import WIDEST, growth, logarithm
@@ -52,9 +52,9 @@ KEPT = ("people", "genotype", "along the covariates", "chance")
 ROOM = _PARTS * _SPAN
 """The most cells that there are."""
 
-# A chance off by a millionth of itself moves no curve by what single precision keeps.
-_ALIKE = 1e-6**2
-"""A person's chances with a variance of at most so much of their mean square are one chance."""
+# Even points 1.25 deviations apart have a normal density's mass to 1e-5. A rare chance's mean lies at one variance above the middle, so for a deviation of 2 the points must reach far beyond that: to 5.
+_POINTS = 1.25 * np.arange(-4, 5)
+"""Where a person's spread log odds are asked, in standard deviations."""
 
 _LEFT = 1e-4
 """The nats that the covariates' best place may still win where it counts as found: far below what a fit is off by."""
@@ -103,28 +103,20 @@ def steepest(falls, rises, cases, controls):
 
 
 class StandIns(NamedTuple):
-    """Two ``chances`` for each person [people, 2], which ``part`` of the person each stands for, 0 for who doesn't count, and its ``layer``, the cell of its log odds."""
+    """What stands for the people where their log odds are spread: each one's ``chances`` at some points [people, points], 0 for who doesn't count, the cells of these log odds, the ``layers`` [people, points], and which
+    ``part`` of a person each point is."""
 
     chances: F32Array
-    part: F32Array
-    layer: I64Array
+    layers: U8Array
+    part: F64Array
 
 
-def stand_ins(powers: F64Array) -> StandIns:
-    """Those with the means of each person's chance, its square and its cube, the first rows of ``powers`` [powers, people]."""
-    first, second, third = powers[:3]
-    width = second - first * first
-    apart = width > _ALIKE * second
-    width = np.where(apart, width, 0.0)
-    lean = np.divide(third - 3.0 * first * second + 2.0 * first**3, width, out=np.zeros_like(width), where=apart)
-    # One lies far on the side of the longer tail and the other near on the other side: near times far is the variance, and far less near the lean.
-    far = 0.5 * (np.abs(lean) + np.sqrt(lean * lean + 4.0 * width))
-    near = np.divide(width, far, out=np.zeros_like(width), where=apart)
-    side = np.where(lean < 0.0, -1.0, 1.0)
-    rare = np.divide(near, near + far, out=np.zeros_like(width), where=apart)
-    chances = np.clip(np.column_stack([first - side * near, first + side * far]), RAREST, 1.0 - RAREST)
-    layer = np.clip(np.floor((np.log(chances) - np.log1p(-chances)) / _WIDTH).astype(np.int64) + _SPAN // 2, 0, _SPAN - 1)
-    return StandIns(chances.astype(np.float32), (np.column_stack([1.0 - rare, rare]) * (first > 0.0)[:, None]).astype(np.float32), layer)
+def stand_ins(odds: F64Array, counts: BoolArray, variance: float) -> StandIns:
+    """Those of people with these log ``odds``, of whom some have ``counts``, that spread normally with this ``variance``."""
+    part = np.exp(-0.5 * np.square(_POINTS)) if variance > 0.0 else np.ones(1)
+    at = odds[:, None] + (np.sqrt(variance) * _POINTS if variance > 0.0 else 0.0)
+    layers = np.clip(np.floor(at / _WIDTH) + _SPAN // 2, 0, _SPAN - 1).astype(np.uint8)
+    return StandIns(np.where(counts[:, None], np.clip(expit(at), RAREST, 1.0 - RAREST), 0.0).astype(np.float32), layers, part / part.sum())
 
 
 @compiled(nogil=True)
@@ -134,24 +126,21 @@ def cells_of(code, without, scale, stood, beside, slopes, room, seat, cells):
     count = 0
     for i in range(code.shape[0]):
         risen = np.int64(code[i]) - without
-        if risen == 0 or stood.part[i, 0] == 0.0:
+        if risen == 0 or stood.chances[i, 0] == 0.0:
             continue
         along = 0.0
         for column in range(slopes.shape[0]):
             along += np.float64(beside[i, column]) * slopes[column]
         row = min((abs(risen) - 1) * _PARTS // np.int64(2 * CODES_PER_DOSAGE), _PARTS - 1) * _SPAN
-        for one in range(2):
-            part = np.float64(stood.part[i, one])
-            if part == 0.0:
-                continue
-            at = row + stood.layer[i, one]
+        for point in range(stood.part.shape[0]):
+            part, at = stood.part[point], row + stood.layers[i, point]
             if room[at, 0] == 0.0:
                 seat[count] = at
                 count += 1
             room[at, 0] += part
             room[at, 1] += part * risen * scale
             room[at, 2] += part * along
-            room[at, 3] += part * stood.chances[i, one]
+            room[at, 3] += part * stood.chances[i, point]
     for cell in range(count):
         at = seat[cell]
         cells[0, cell] = room[at, 0]

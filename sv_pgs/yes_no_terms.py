@@ -84,13 +84,14 @@ POWERS = 5
 
 class Reference(NamedTuple):
     """The log odds that a trait's likelihood is written about, by person: the ``predictor``, and as means over log odds that spread normally about it the ``powers`` [``POWERS``, people] of the
-    chance p from the first on, the ``weights`` p (1 - p) and the likelihood's slope ``pull``; and F with F F' = (C'WC)^+. People who don't count have zeros."""
+    chance p from the first on, the ``weights`` p (1 - p) and the likelihood's slope ``pull``; F with F F' = (C'WC)^+; and the normal's ``variance``. People who don't count have zeros."""
 
     predictor: F64Array
     powers: F64Array
     weights: F64Array
     pull: F64Array
     factor: F64Array
+    variance: F64Array
 
     @property
     def chance(self) -> F64Array:
@@ -151,9 +152,9 @@ def about(labels: F64Array, covariates: F64Array, score: F64Array, training: Boo
         while (there := at(predictor + step))[2] < here * (1.0 + np.finfo(np.float64).eps * own.size):
             step *= 0.5
         predictor, (away, spread, here) = predictor + step, there
-    powers, found = np.zeros((POWERS, labels.size)), np.zeros((len(Reference._fields) - 2, labels.size))
+    powers, found = np.zeros((POWERS, labels.size)), np.zeros((3, labels.size))
     powers[:, training], found[:, training] = normal_expectation(_powers, predictor, moved), (predictor, weights, pull)
-    return Reference(found[0], powers, *found[1:], factor)
+    return Reference(found[0], powers, *found[1:], factor, np.array(variance, dtype=np.float64))
 
 
 CURVE = ("pull", "bend", *(f"share {group}" for group in range(GROUPS)), *(f"size {group}" for group in range(GROUPS)), "square")
@@ -255,7 +256,7 @@ def _curve_of(pull, lean, peak, usual, falls, rises, powers, own):
 
 class Asked(NamedTuple):
     """What the codes are multiplied by for the terms about a reference: ``linear`` [people, columns], the weights, the slopes and the weighed covariates, with the sums ``whole``; the reference's ``factor``; and in single precision,
-    0 for people who don't count, the reference's ``powers`` and ``design`` [covariates, people], the covariates, orthonormal in the weights. For the carriers one by one the two chances that each person has there (``stood``),
+    0 for people who don't count, the reference's ``powers`` and ``design`` [covariates, people], the covariates, orthonormal in the weights. For the carriers one by one what stands for each person there (``stood``),
     ``beside``, the design by person, and the sums ``threes`` [covariates, covariates, covariates] of w (1 - 2 p) times three of a person's covariates."""
 
     linear: F64Array
@@ -274,7 +275,7 @@ class Asked(NamedTuple):
         slant = first - 3.0 * second + 2.0 * third  # the mean of w (1 - 2 p)
         threes = np.stack([(beside * (slant * column)[:, None]).T @ beside for column in beside.T])
         design = np.ascontiguousarray(beside.T, dtype=np.float32)
-        return cls(linear, linear.sum(axis=0), reference.factor, reference.powers.astype(np.float32), design, stand_ins(reference.powers), beside.astype(np.float32), threes)
+        return cls(linear, linear.sum(axis=0), reference.factor, reference.powers.astype(np.float32), design, stand_ins(reference.predictor, weights > 0.0, float(reference.variance)), beside.astype(np.float32), threes)
 
 
 @compiled(nogil=True, error_model="numpy")

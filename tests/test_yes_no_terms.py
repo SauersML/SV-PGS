@@ -70,7 +70,7 @@ def test_a_records_own_curve_is_the_sum_over_its_people(cases: float) -> None:
             assert abs(yes_no_terms._lost(far, terms.own[:, record]) - exact) < 0.03 + 0.03 * exact, (record, far, exact)
 
 
-@pytest.mark.parametrize("variance", [0.0, 1.0])
+@pytest.mark.parametrize("variance", [0.0, 4.0])
 @pytest.mark.parametrize("cases", [0.05, 0.01, 0.002])
 def test_a_curve_follows_the_covariates_and_unequal_chances(cases: float, variance: float) -> None:
     """An allele of which a component of ancestry explains a part, called and as a dosage, and rare ones, one in seven of whose carriers something else has made a likely case: up to 12 nats, and 4 log odds an allele.
@@ -86,7 +86,7 @@ def test_a_curve_follows_the_covariates_and_unequal_chances(cases: float, varian
     codes, covariates = np.rint(alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8), np.column_stack([np.ones(people), along])
     labels = (rng.random(people) < expit(np.log(cases / (1.0 - cases)) + 0.5 * along + strong)).astype(np.float64)
     reference = about(labels, covariates, strong, np.ones(people, dtype=bool), variance)
-    nodes, weights = np.polynomial.hermite_e.hermegauss(12 if variance > 0.0 else 1)
+    nodes, weights = np.polynomial.hermite_e.hermegauss(20 if variance > 0.0 else 1)
     chance, part = expit(reference.predictor + np.sqrt(variance) * nodes[:, None]), (weights / weights.sum())[:, None]
     terms = terms_of(CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 24).host_codes, Asked.about(reference, covariates))
     off = {}
