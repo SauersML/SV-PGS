@@ -57,6 +57,8 @@ def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_
         for reached in (own, own["from the last rounds"]):
             assert abs(reached["r2"] - own["with the true law"]["r2"]) < 0.1, own
         assert abs(own["way"][-1]["noise"] - (0.5 if trait == "made_up" else 1.0)) < 0.15, own
+        # Nobody's log odds go where no chance is left to tell apart: a chain that runs away gets there.
+        assert all(at["farthest"] is None if trait == "made_up" else 0.0 < at["farthest"] < 20.0 for at in own["way"]), own
     with DosageStore.open(cohort / "store") as store:
         codes, people = store.read_codes(0, store.n_variants).astype(np.float64), np.load(cohort / "people.npz")
     outside = ~people["training"]

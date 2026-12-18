@@ -349,9 +349,13 @@ class _Rounds:
             self._explained.add(starts.explained())
         gains = list(pool.map(lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces)))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
-            for update, gain, noise, way in zip(updates, gains, starts.noise, self.ways, strict=True):
-                way.append({"round": turn, "promised": gain, "noise": float(noise), "numbers": update.numbers[:NUMBERS].tolist()})
-            log(f"the effects' law, round {turn + 1} of {self._rounds}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most")
+            farthest, odds = [None] * len(updates), ""
+            if starts.trait.labels is not None:  # a chain that runs away shows here
+                farthest = [round(float(own), 1) for own in np.abs(starts.explained()).reshape(len(updates), -1).max(axis=1)]
+                odds = f"; the farthest log odds of each start: {', '.join(map(str, farthest))}"
+            for update, gain, noise, far, way in zip(updates, gains, starts.noise, farthest, self.ways, strict=True):
+                way.append({"round": turn, "promised": gain, "noise": float(noise), "farthest": far, "numbers": update.numbers[:NUMBERS].tolist()})
+            log(f"the effects' law, round {turn + 1} of {self._rounds}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most{odds}")
 
     def journal_state(self) -> _Standing:
         explained = None if self._explained is None else vars(self._explained)
