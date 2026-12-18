@@ -1,7 +1,7 @@
 """A yes/no trait's likelihood in four numbers a record (``yes_no_terms``), and the chains that draw from it, against sums and walks over the people themselves."""
 from __future__ import annotations
 
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator, Sequence
 
 import numpy as np
 import pytest
@@ -16,7 +16,7 @@ from sv_pgs.piece_chains import SUMS, Law, PieceChains, _Laws, chains_of, laid, 
 from sv_pgs.piece_sweeps import Pieces, entering
 from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
-from tests.test_piece_chains import read
+from tests.test_piece_chains import in_one_read, read
 from tests.test_piece_sweeps import Source
 
 
@@ -196,14 +196,34 @@ def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest
         lots(far, peak // 2)
 
 
-def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
-    rng, people, count = np.random.default_rng(4), 2_000, 4
+def two_diseases(count: int) -> tuple[dict, Callable[..., PieceChains]]:
+    """Three records, and what makes the ``count`` chains of each of some ``traits`` on a source: 30 % have the first, 5 % the second."""
+    rng, people = np.random.default_rng(4), 2_000
     alleles, covariates, everybody = rng.binomial(2, [[0.3], [0.1], [0.02]], (3, people)), np.ones((people, 1)), np.ones(people, dtype=bool)
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
     means, scales, none = codes.mean(axis=1), codes.std(axis=1), np.zeros((3, 1))
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 3)]}
     references = [about((rng.random(people) < share).astype(np.float64), covariates, np.zeros(people), everybody) for share in (0.3, 0.05)]
-    names, lots = np.column_stack([np.repeat([0, 1], count), np.tile(np.arange(count), 2)]), []
+
+    def begun(traits: Sequence[int], source: Source) -> PieceChains:
+        parts = [chains_of(entering(
+            Pieces([np.arange(3)]), masks=np.sqrt(own.weights)[None], residuals=own.residuals(covariates, own.predictor[None]), columns=np.arange(1), factors=[own.factor], classes=np.zeros(3, dtype=np.int64),
+            log_density=np.log([[[0.7, 0.3]]]), grid=np.log([[[1e-5, 0.5]]]), log_scale=2.0 * np.log(scales / CODES_PER_DOSAGE)[:, None], squares=none, mean=none, shift=none,
+        ), count) for own in (references[trait] for trait in traits)]
+        chains = PieceChains(
+            source, np.arange(3), np.ones(3), [Adjusted.alone(covariates)] * len(traits), parts, names=np.column_stack([np.repeat(traits, count), np.tile(np.arange(count), len(traits))]),
+            sets=range(len(traits) * count), passes=5, seed=3, numbers=1, yes_no={trait: references[trait] for trait in traits},
+        )
+        for trait, law in chains.laws.items():
+            chains.laws[trait] = law._replace(rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
+        return chains
+
+    return problem, begun
+
+
+def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    count, lots = 4, []
+    problem, begun = two_diseases(count)
 
     def told(*given: object) -> Iterator[tuple]:
         for chains, own in shared_by_chains(*given):
@@ -213,15 +233,7 @@ def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> 
     def ran(room: int) -> tuple[np.ndarray, np.ndarray, int]:
         broker = MemoryBroker({HOST: room})
         monkeypatch.setattr(piece_chains, "current_broker", lambda: broker)
-        parts = [chains_of(entering(
-            Pieces([np.arange(3)]), masks=np.sqrt(own.weights)[None], residuals=own.residuals(covariates, own.predictor[None]), columns=np.arange(1), factors=[own.factor], classes=np.zeros(3, dtype=np.int64),
-            log_density=np.log([[[0.7, 0.3]]]), grid=np.log([[[1e-5, 0.5]]]), log_scale=2.0 * np.log(scales / CODES_PER_DOSAGE)[:, None], squares=none, mean=none, shift=none,
-        ), count) for own in references]
-        chains = PieceChains(
-            Source(), np.arange(3), np.ones(3), [Adjusted.alone(covariates)] * 2, parts, names=names, sets=range(2 * count), passes=5, seed=3, numbers=1, yes_no=dict(enumerate(references)),
-        )
-        for trait, law in chains.laws.items():
-            chains.laws[trait] = law._replace(rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
+        chains = begun([0, 1], Source())
         for _turn in range(3):
             read(chains, problem, np.ones(2 * count))
         return chains.states(), chains.averages(), broker.peaks[HOST]
@@ -233,6 +245,31 @@ def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> 
     assert [0, 1, 2, 3] in lots and [4, 5, 6, 7] in lots
     np.testing.assert_array_equal(again[0], states)
     np.testing.assert_array_equal(again[1], averages)
+
+
+def test_yes_no_fits_drawn_as_one_set_have_the_bits_that_each_has_alone() -> None:
+    """Also where the other one's law has more nodes, narrow and wide ones."""
+    problem, begun = two_diseases(3)
+    variances = np.log(np.append(np.geomspace(1e-8, 1e-3, 18), [0.05, 0.5, 2.0]))[None]
+
+    def each(sources: Sequence[Source]) -> list[PieceChains]:
+        fits = [begun([trait], source) for trait, source in enumerate(sources)]
+        fits[1].laws[1] = fits[1].laws[1]._replace(
+            log_density=np.full(variances.shape, -np.log(variances.size)), grid=variances, rates=np.linspace(-1.0, 1.0, variances.size)[None], stretches=np.ones(variances.shape),
+        )
+        return fits
+
+    source = Source()
+    alone, together = each([Source(), Source()]), each([source, source])
+    assert len(piece_chains._alike(together)) == 1
+    for _turn in range(3):
+        for chains in alone:
+            read(chains, problem, np.ones(3))
+        in_one_read(source, problem, [(chains, np.ones(3), None) for chains in together])
+    for chains, others in zip(alone, together, strict=True):
+        assert np.any(chains.states() != 0.0)
+        np.testing.assert_array_equal(chains.states(), others.states())
+        np.testing.assert_array_equal(chains.averages(), others.averages())
 
 
 @compiled(error_model="numpy")

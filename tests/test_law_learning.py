@@ -8,7 +8,7 @@ from typing import Any
 import numpy as np
 import pytest
 
-from sv_pgs import effect_law, law_learning, product_statistics
+from sv_pgs import effect_law, law_learning, piece_chains, product_statistics
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.full_data_fit import _FullDataMeanField, stage0_lattice
@@ -16,6 +16,7 @@ from sv_pgs.law_learning import CHAINS, NUMBERS, PASSES, STARTS, Learned, Starts
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.piece_chains import SUMS, chains_bytes
 from sv_pgs.scale_mixture import MomentStart, scale_mixture_prior
+from sv_pgs.side_by_side import side_by_side
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
@@ -54,8 +55,8 @@ class Made:
         )
         source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
         self.source = source
-        self._of = lambda values: _FullDataMeanField(
-            DualGaussian(source=source, training=self.training[:, None].astype(np.float64), targets=values[:, None], covariates=covariates), statistics, prior, DRAWS, WORKSPACE_BYTES, 1, np.array([0.5]),
+        self._of = lambda values, seat: _FullDataMeanField(
+            DualGaussian(source=source if seat is None else seat, training=self.training[:, None].astype(np.float64), targets=values[:, None], covariates=covariates), statistics, prior, DRAWS, WORKSPACE_BYTES, 1, np.array([0.5]),
         )
 
     @staticmethod
@@ -64,13 +65,13 @@ class Made:
         carried[:, :TRAINING] = 0
         return carried
 
-    def main(self, labels: np.ndarray | None = None) -> Any:
-        return self._of(self.target if labels is None else np.where(self.training, labels, 0.0))
+    def main(self, labels: np.ndarray | None = None, seat: Any = None) -> Any:
+        return self._of(self.target if labels is None else np.where(self.training, labels, 0.0), seat)
 
-    def learnt(self, yes_no: bool, again: int = 0) -> Learned:
+    def learnt(self, yes_no: bool, again: int = 0, seat: Any = None) -> Learned:
         labels = np.where(self.training, self.target > 0.0, np.nan) if yes_no else None
         moment = MomentStart(heritability=0.5, genetic_variance=0.5, noise=1.0 if yes_no else 0.5, mean_variance=0.5 / sum(OWN.values()), resolution=0.1)
-        return learn(self.main(labels), moment, self.columns, self.base, np.flatnonzero(~self.foreign), labels, seed=3, rounds=8, share=2, again=again)
+        return learn(self.main(labels, seat), moment, self.columns, self.base, np.flatnonzero(~self.foreign), labels, seed=3, rounds=8, share=2, again=again)
 
 
 @pytest.mark.parametrize("yes_no", [False, True])
@@ -87,6 +88,25 @@ def test_a_law_is_the_same_to_the_bit_beside_pieces_that_only_other_people_carry
         for name in ("numbers", "draws", "matters", "matrix", "linear", "linear_error", "chance"):
             assert np.isfinite(law[name]).all()
             np.testing.assert_array_equal(law[name], same[name], err_msg=name)
+
+
+def test_a_measured_and_a_yes_no_trait_drawn_as_one_set_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    made, beside, sets, one_set = Made(tmp_path / "store", ""), dict[bool, Learned](), list[int](), piece_chains._OneSet
+    alone = {yes_no: made.learnt(yes_no) for yes_no in (False, True)}
+    monkeypatch.setattr(piece_chains, "_OneSet", lambda fits: sets.append(len(fits)) or one_set(fits))
+
+    def fit(yes_no: bool, seat: Any) -> None:
+        beside[yes_no] = made.learnt(yes_no, seat=seat)
+
+    side_by_side(made.source, (False, True), 2, fit)
+    assert sets and set(sets) == {2}
+    for yes_no, own in alone.items():
+        np.testing.assert_array_equal(own.noise, beside[yes_no].noise)
+        np.testing.assert_array_equal(own.means, beside[yes_no].means)
+        assert np.isfinite(own.means).all() and own.verdict == beside[yes_no].verdict
+        for law, same in zip(own.laws, beside[yes_no].laws, strict=True):
+            for name in ("numbers", "draws", "matrix", "linear", "linear_error"):
+                np.testing.assert_array_equal(law[name], same[name], err_msg=name)
 
 
 @pytest.mark.parametrize(("yes_no", "settles_after"), [(False, 1), (False, 3), (True, 2), (True, 9)])
