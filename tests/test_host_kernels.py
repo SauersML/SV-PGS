@@ -1,5 +1,7 @@
 """Host kernels: scheduling preserves results and the caller's mask; code products equal exact integer arithmetic."""
+import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
 import numba
@@ -205,21 +207,50 @@ def test_no_dense_product_goes_by_the_number_of_threads():
         numba.set_num_threads(workers)
 
 
+@pytest.mark.skipif(
+    not hasattr(os, "sched_setaffinity") or not 1 < numba.config.NUMBA_NUM_THREADS == len(os.sched_getaffinity(0)), reason="Linux gives threads their processors, and there has to be a thread for each",
+)
+def test_every_thread_of_a_whole_team_has_a_processor_of_its_own():
+    """Also after a loop with fewer threads, which ends one. The calling thread has all of them back afterwards, also after an error, and so has whoever it starts."""
+    processors, found = os.sched_getaffinity(0), []
+
+    def started():
+        """In a thread of its own, so that all the threads that come up are its team."""
+        before = set(os.listdir("/proc/self/task"))
+        for fewer in (False, True):
+            if fewer:
+                numba.set_num_threads(len(processors) - 1)
+                host_kernels.launch(host_kernels._row_sums, np.zeros(1, dtype=np.int64), np.zeros(2, dtype=np.int64), np.ones(1), np.ones((1, 1)), 1, np.empty((1, 1)))
+                numba.set_num_threads(len(processors))
+            with pytest.raises(KeyError), host_kernels.whole_team():
+                team = [os.sched_getaffinity(int(task)) for task in set(os.listdir("/proc/self/task")) - before]
+                held = os.sched_getaffinity(0)
+                raise KeyError
+            with ThreadPoolExecutor(1) as pool:
+                found.append((team, held, os.sched_getaffinity(0), pool.submit(os.sched_getaffinity, 0).result()))
+
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(started).result()
+    assert len(found) == 2
+    for team, held, caller, helper in found:
+        assert sorted(map(sorted, team)) == [[place] for place in sorted(processors)[1:]]
+        assert held == {min(processors)} and caller == helper == processors
+
+
 @pytest.mark.skipif(numba.config.NUMBA_NUM_THREADS < 3, reason="needs a processor to leave free and two others")
-def test_long_tasks_take_the_processor_left_free_where_that_saves_a_turn(monkeypatch):
-    """And only then; whoever asked for fewer workers keeps them."""
+def test_the_whole_team_has_the_thread_of_the_processor_left_free(monkeypatch):
+    """Whoever asked for fewer workers keeps them."""
     every, before = numba.config.NUMBA_NUM_THREADS, numba.get_num_threads()
     monkeypatch.setattr(host_kernels.os, "sched_getaffinity", lambda _process: set(range(every)), raising=False)
     monkeypatch.setattr(host_kernels, "_LEAVES_ONE", 3)
     numba.set_num_threads(every)
     try:
         with host_kernels.one_processor_free():
-            for tasks, workers in ((1, every - 1), (every - 1, every - 1), (every, every), (2 * every, every), (every + 1, every - 1)):
-                with host_kernels.in_turns(tasks):
-                    assert numba.get_num_threads() == workers
-                assert numba.get_num_threads() == every - 1
+            with host_kernels.whole_team():
+                assert numba.get_num_threads() == every
+            assert numba.get_num_threads() == every - 1
         numba.set_num_threads(every - 2)
-        with host_kernels.in_turns(every):
+        with host_kernels.whole_team():
             assert numba.get_num_threads() == every - 2
     finally:
         numba.set_num_threads(before)

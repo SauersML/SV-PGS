@@ -8,7 +8,7 @@ from typing import Any
 
 import numpy as np
 
-from sv_pgs.host_kernels import in_turns, launch
+from sv_pgs.host_kernels import launch, whole_team
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_chains import Gather, PieceChains, _Common, _Lies, _OneSet, _Ready, chains_bytes
 from sv_pgs.piece_sweeps import _Genotypes
@@ -34,7 +34,7 @@ class _YesNoSet(_OneSet):
     ) -> None:
         terms, (signs, laws, effect, keys) = np.stack([own[:, members] for fit in fits for own in fit._own.values()]), ready
         for tasks, likelihoods in shared_by_chains(terms, squares, laws, common.owner, common.sizes, products, record, signs, effect):
-            with in_turns(len(tasks)):
+            with whole_team():
                 launch(
                     draw, tasks, products, record, signs, lies.tables, common.among, lies.loads, common.lanes, lies.left, lies.linked, lies.ends, lies.partners, laws, likelihoods, common.owner, common.covered,
                     common.sizes, squares, fits[0]._before, fits[0]._passes, keys, effect, steps, found,
