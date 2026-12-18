@@ -1,0 +1,102 @@
+20 traits | 20,000 people each | no gain | 1600 draws | main number above 0: 0.026
+   z of r2 of traits without a gain: spread 0.926, above 1.64 0.0407 (.05), above 2.33 0.0072 (.01), above 3.09 0.00063 (.001)
+   z of r  of traits without a gain: spread 1.007, above 1.64 0.0510 (.05), above 2.33 0.0104 (.01), above 3.09 0.00106 (.001)
+   r2 count, Hommel             finds a gain at 0.05: 0.033, right traits 0.00 wrong 0.033 | at 0.025: 0.015, right traits 0.00 wrong 0.015
+   r2 count, false discoveries  finds a gain at 0.05: 0.034, right traits 0.00 wrong 0.037 | at 0.025: 0.015, right traits 0.00 wrong 0.015
+   r2 sum of squares above 0    finds a gain at 0.05: 0.022 | at 0.025: 0.011
+   r2 mean z                    finds a gain at 0.05: 0.038 | at 0.025: 0.015
+   r  count, Hommel             finds a gain at 0.05: 0.054, right traits 0.00 wrong 0.054 | at 0.025: 0.029, right traits 0.00 wrong 0.029
+   r  count, false discoveries  finds a gain at 0.05: 0.056, right traits 0.00 wrong 0.066 | at 0.025: 0.030, right traits 0.00 wrong 0.031
+   r  sum of squares above 0    finds a gain at 0.05: 0.054 | at 0.025: 0.029
+   r  mean z                    finds a gain at 0.05: 0.050 | at 0.025: 0.026
+20 traits | 20,000 people each | 4 % each | 400 draws | main number above 0: 1.000
+   r2 count, Hommel             finds a gain at 0.05: 0.935, right traits 2.12 wrong 0.000 | at 0.025: 0.823, right traits 1.52 wrong 0.000
+   r2 count, false discoveries  finds a gain at 0.05: 0.948, right traits 3.43 wrong 0.000 | at 0.025: 0.848, right traits 2.33 wrong 0.000
+   r2 sum of squares above 0    finds a gain at 0.05: 0.998 | at 0.025: 0.998
+   r2 mean z                    finds a gain at 0.05: 0.998 | at 0.025: 0.998
+   r  count, Hommel             finds a gain at 0.05: 0.943, right traits 2.24 wrong 0.000 | at 0.025: 0.835, right traits 1.61 wrong 0.000
+   r  count, false discoveries  finds a gain at 0.05: 0.960, right traits 3.69 wrong 0.000 | at 0.025: 0.870, right traits 2.55 wrong 0.000
+   r  sum of squares above 0    finds a gain at 0.05: 0.998 | at 0.025: 0.998
+   r  mean z                    finds a gain at 0.05: 0.998 | at 0.025: 0.998
+20 traits | 20,000 people each | 20 % in 3 well predicted | 400 draws | main number above 0: 1.000
+   z of r2 of traits without a gain: spread 0.893, above 1.64 0.0368 (.05), above 2.33 0.0060 (.01), above 3.09 0.00103 (.001)
+   z of r  of traits without a gain: spread 0.988, above 1.64 0.0499 (.05), above 2.33 0.0112 (.01), above 3.09 0.00132 (.001)
+   r2 count, Hommel             finds a gain at 0.05: 1.000, right traits 3.00 wrong 0.028 | at 0.025: 1.000, right traits 3.00 wrong 0.018
+   r2 count, false discoveries  finds a gain at 0.05: 1.000, right traits 3.00 wrong 0.115 | at 0.025: 1.000, right traits 3.00 wrong 0.052
+   r2 sum of squares above 0    finds a gain at 0.05: 1.000 | at 0.025: 1.000
+   r2 mean z                    finds a gain at 0.05: 1.000 | at 0.025: 1.000
+   r  count, Hommel             finds a gain at 0.05: 1.000, right traits 3.00 wrong 0.052 | at 0.025: 1.000, right traits 3.00 wrong 0.028
+   r  count, false discoveries  finds a gain at 0.05: 1.000, right traits 3.00 wrong 0.198 | at 0.025: 1.000, right traits 3.00 wrong 0.085
+   r  sum of squares above 0    finds a gain at 0.05: 1.000 | at 0.025: 1.000
+   r  mean z                    finds a gain at 0.05: 1.000 | at 0.025: 1.000
+20 traits | 20,000 people each | 20 % in 3 badly predicted | 400 draws | main number above 0: 0.080
+   z of r2 of traits without a gain: spread 0.905, above 1.64 0.0354 (.05), above 2.33 0.0047 (.01), above 3.09 0.00059 (.001)
+   z of r  of traits without a gain: spread 0.984, above 1.64 0.0444 (.05), above 2.33 0.0066 (.01), above 3.09 0.00088 (.001)
+   r2 count, Hommel             finds a gain at 0.05: 0.613, right traits 0.69 wrong 0.022 | at 0.025: 0.453, right traits 0.50 wrong 0.010
+   r2 count, false discoveries  finds a gain at 0.05: 0.635, right traits 0.85 wrong 0.043 | at 0.025: 0.465, right traits 0.55 wrong 0.020
+   r2 sum of squares above 0    finds a gain at 0.05: 0.665 | at 0.025: 0.522
+   r2 mean z                    finds a gain at 0.05: 0.367 | at 0.025: 0.260
+   r  count, Hommel             finds a gain at 0.05: 0.750, right traits 1.04 wrong 0.028 | at 0.025: 0.655, right traits 0.81 wrong 0.018
+   r  count, false discoveries  finds a gain at 0.05: 0.765, right traits 1.23 wrong 0.062 | at 0.025: 0.662, right traits 0.95 wrong 0.030
+   r  sum of squares above 0    finds a gain at 0.05: 0.843 | at 0.025: 0.730
+   r  mean z                    finds a gain at 0.05: 0.485 | at 0.025: 0.360
+16 traits | 20,000 people each | 4 % each, 4 left out | 400 draws | main number above 0: 0.998
+   r2 count, Hommel             finds a gain at 0.05: 0.718, right traits 1.13 wrong 0.000 | at 0.025: 0.575, right traits 0.79 wrong 0.000
+   r2 count, false discoveries  finds a gain at 0.05: 0.757, right traits 1.81 wrong 0.000 | at 0.025: 0.603, right traits 1.08 wrong 0.000
+   r2 sum of squares above 0    finds a gain at 0.05: 0.960 | at 0.025: 0.932
+   r2 mean z                    finds a gain at 0.05: 0.983 | at 0.025: 0.965
+   r  count, Hommel             finds a gain at 0.05: 0.772, right traits 1.27 wrong 0.000 | at 0.025: 0.610, right traits 0.88 wrong 0.000
+   r  count, false discoveries  finds a gain at 0.05: 0.792, right traits 1.99 wrong 0.000 | at 0.025: 0.642, right traits 1.22 wrong 0.000
+   r  sum of squares above 0    finds a gain at 0.05: 0.980 | at 0.025: 0.960
+   r  mean z                    finds a gain at 0.05: 0.983 | at 0.025: 0.958
+20 traits | 4,000 to 20,000 people | no gain | 1600 draws | main number above 0: 0.028
+   z of r2 of traits without a gain: spread 0.902, above 1.64 0.0366 (.05), above 2.33 0.0058 (.01), above 3.09 0.00050 (.001)
+   z of r  of traits without a gain: spread 1.005, above 1.64 0.0513 (.05), above 2.33 0.0107 (.01), above 3.09 0.00116 (.001)
+   r2 count, Hommel             finds a gain at 0.05: 0.028, right traits 0.00 wrong 0.028 | at 0.025: 0.014, right traits 0.00 wrong 0.014
+   r2 count, false discoveries  finds a gain at 0.05: 0.029, right traits 0.00 wrong 0.031 | at 0.025: 0.014, right traits 0.00 wrong 0.014
+   r2 sum of squares above 0    finds a gain at 0.05: 0.017 | at 0.025: 0.007
+   r2 mean z                    finds a gain at 0.05: 0.031 | at 0.025: 0.016
+   r  count, Hommel             finds a gain at 0.05: 0.053, right traits 0.00 wrong 0.054 | at 0.025: 0.029, right traits 0.00 wrong 0.029
+   r  count, false discoveries  finds a gain at 0.05: 0.054, right traits 0.00 wrong 0.062 | at 0.025: 0.029, right traits 0.00 wrong 0.031
+   r  sum of squares above 0    finds a gain at 0.05: 0.059 | at 0.025: 0.033
+   r  mean z                    finds a gain at 0.05: 0.047 | at 0.025: 0.028
+20 traits | 4,000 to 20,000 people | 4 % each | 400 draws | main number above 0: 1.000
+   r2 count, Hommel             finds a gain at 0.05: 0.785, right traits 1.40 wrong 0.000 | at 0.025: 0.655, right traits 0.94 wrong 0.000
+   r2 count, false discoveries  finds a gain at 0.05: 0.805, right traits 2.22 wrong 0.000 | at 0.025: 0.682, right traits 1.43 wrong 0.000
+   r2 sum of squares above 0    finds a gain at 0.05: 0.985 | at 0.025: 0.963
+   r2 mean z                    finds a gain at 0.05: 0.998 | at 0.025: 0.988
+   r  count, Hommel             finds a gain at 0.05: 0.810, right traits 1.51 wrong 0.000 | at 0.025: 0.688, right traits 1.05 wrong 0.000
+   r  count, false discoveries  finds a gain at 0.05: 0.835, right traits 2.44 wrong 0.000 | at 0.025: 0.725, right traits 1.59 wrong 0.000
+   r  sum of squares above 0    finds a gain at 0.05: 0.990 | at 0.025: 0.980
+   r  mean z                    finds a gain at 0.05: 0.995 | at 0.025: 0.975
+20 traits | 4,000 to 20,000 people | 20 % in 3 well predicted | 400 draws | main number above 0: 1.000
+   z of r2 of traits without a gain: spread 0.892, above 1.64 0.0318 (.05), above 2.33 0.0060 (.01), above 3.09 0.00074 (.001)
+   z of r  of traits without a gain: spread 1.010, above 1.64 0.0484 (.05), above 2.33 0.0118 (.01), above 3.09 0.00118 (.001)
+   r2 count, Hommel             finds a gain at 0.05: 1.000, right traits 3.00 wrong 0.028 | at 0.025: 1.000, right traits 3.00 wrong 0.013
+   r2 count, false discoveries  finds a gain at 0.05: 1.000, right traits 3.00 wrong 0.105 | at 0.025: 1.000, right traits 3.00 wrong 0.040
+   r2 sum of squares above 0    finds a gain at 0.05: 1.000 | at 0.025: 1.000
+   r2 mean z                    finds a gain at 0.05: 1.000 | at 0.025: 1.000
+   r  count, Hommel             finds a gain at 0.05: 1.000, right traits 3.00 wrong 0.052 | at 0.025: 1.000, right traits 3.00 wrong 0.033
+   r  count, false discoveries  finds a gain at 0.05: 1.000, right traits 3.00 wrong 0.215 | at 0.025: 1.000, right traits 3.00 wrong 0.087
+   r  sum of squares above 0    finds a gain at 0.05: 1.000 | at 0.025: 1.000
+   r  mean z                    finds a gain at 0.05: 1.000 | at 0.025: 1.000
+20 traits | 4,000 to 20,000 people | 20 % in 3 badly predicted | 400 draws | main number above 0: 0.050
+   z of r2 of traits without a gain: spread 0.901, above 1.64 0.0379 (.05), above 2.33 0.0078 (.01), above 3.09 0.00044 (.001)
+   z of r  of traits without a gain: spread 1.003, above 1.64 0.0519 (.05), above 2.33 0.0128 (.01), above 3.09 0.00059 (.001)
+   r2 count, Hommel             finds a gain at 0.05: 0.323, right traits 0.32 wrong 0.022 | at 0.025: 0.215, right traits 0.21 wrong 0.007
+   r2 count, false discoveries  finds a gain at 0.05: 0.328, right traits 0.36 wrong 0.048 | at 0.025: 0.223, right traits 0.23 wrong 0.013
+   r2 sum of squares above 0    finds a gain at 0.05: 0.362 | at 0.025: 0.233
+   r2 mean z                    finds a gain at 0.05: 0.263 | at 0.025: 0.175
+   r  count, Hommel             finds a gain at 0.05: 0.557, right traits 0.64 wrong 0.055 | at 0.025: 0.420, right traits 0.46 wrong 0.018
+   r  count, false discoveries  finds a gain at 0.05: 0.583, right traits 0.74 wrong 0.105 | at 0.025: 0.425, right traits 0.52 wrong 0.040
+   r  sum of squares above 0    finds a gain at 0.05: 0.655 | at 0.025: 0.520
+   r  mean z                    finds a gain at 0.05: 0.367 | at 0.025: 0.255
+16 traits | 4,000 to 20,000 people | 4 % each, 4 left out | 400 draws | main number above 0: 0.965
+   r2 count, Hommel             finds a gain at 0.05: 0.530, right traits 0.68 wrong 0.000 | at 0.025: 0.390, right traits 0.46 wrong 0.000
+   r2 count, false discoveries  finds a gain at 0.05: 0.545, right traits 0.92 wrong 0.000 | at 0.025: 0.395, right traits 0.53 wrong 0.000
+   r2 sum of squares above 0    finds a gain at 0.05: 0.807 | at 0.025: 0.713
+   r2 mean z                    finds a gain at 0.05: 0.892 | at 0.025: 0.807
+   r  count, Hommel             finds a gain at 0.05: 0.578, right traits 0.79 wrong 0.000 | at 0.025: 0.450, right traits 0.55 wrong 0.000
+   r  count, false discoveries  finds a gain at 0.05: 0.600, right traits 1.13 wrong 0.000 | at 0.025: 0.458, right traits 0.69 wrong 0.000
+   r  sum of squares above 0    finds a gain at 0.05: 0.877 | at 0.025: 0.780
+   r  mean z                    finds a gain at 0.05: 0.885 | at 0.025: 0.792

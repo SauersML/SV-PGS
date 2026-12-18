@@ -1,1 +1,1 @@
-{"name": "study-second-second_20", "run": "50235766775", "time": 1797578509, "state": "started", "sha": "1ff7296225971658327e15fbaf32a671d72d980b", "minutes": 15, "waited": 5050}
+{"name": "study-second-second_20", "run": "50235766775", "time": 1797578510, "state": "answered", "sha": "1ff7296225971658327e15fbaf32a671d72d980b", "minutes": 15, "waited": 5050, "machine": "4 x Intel(R) Xeon(R) 6975P-C", "exit": 0, "seconds": 394, "prepared": 0, "out": 0, "free": 93513453568}
