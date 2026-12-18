@@ -299,10 +299,10 @@ def _basis(bases: Path, covariates: F64Array) -> CovariateBasis:
 
 def _arithmetic() -> str:
     """How this processor calculates: the digest of a few results whose last digits go by its type, and not by how many threads there are."""
-    square, line = np.random.default_rng(0).standard_normal((60, 60)), np.linspace(-20.0, 20.0, 4001)
+    drawn = np.random.default_rng(0).standard_normal((PIECE, PIECE))
     with threadpool_limits(1):
-        values, vectors = np.linalg.eigh(square @ square.T)
-    return named_digest({"values": values, "vectors": vectors, "exp": np.exp(line), "log": np.log(np.abs(line) + 1e-3)})
+        values, vectors = np.linalg.eigh(drawn @ drawn.T)
+    return named_digest({"values": values, "vectors": vectors, "exp": np.exp(drawn), "log": np.log(np.abs(drawn))})
 
 
 def _refuse_another_processor(journals: Path, models: I64Array) -> None:
