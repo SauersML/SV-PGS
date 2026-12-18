@@ -369,7 +369,7 @@ def _reported(tmp_path, monkeypatch, labels, folds, linear, logits=None, familie
     scores = SimpleNamespace(held_out_linear_predictor=both, held_out_genetic=both, held_out_calibrated_logits=both.copy() if logits is None else logits, held_out_structural=both[0])
     monkeypatch.setattr(report, "read_cohort", lambda run: cohort)
     monkeypatch.setattr(report, "read_scores", lambda run: scores)
-    config = SimpleNamespace(fold_count=fold_count, calibration_fraction=.1, panel=None, seed=7, baselines=lambda: tmp_path / "run" / "baselines")
+    config = SimpleNamespace(fold_count=fold_count, calibration_fraction=.1, panel=None, seed=7, left_out_people=None, baselines=lambda: tmp_path / "run" / "baselines")
     return SimpleNamespace(summary=_no_quarantine, config=config, budget=SimpleNamespace(host_bytes=1 << 28))
 
 

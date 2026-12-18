@@ -16,7 +16,9 @@ from scipy import stats
 from all_of_us import held_out_comparison, probability_calibration
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.held_out import (
+    EVERYBODY,
     HeldOutCell,
+    MAIN,
     STACKING_SPLITS,
     Tested,
     across_traits,
@@ -24,18 +26,31 @@ from all_of_us.held_out import (
     evaluated_counts,
     evaluation_cells,
     held_out_rows,
+    listed_people,
     method_pairs,
     partition_hidden,
     scored_folds,
     stacked_scores,
 )
-from all_of_us.held_out_comparison import Measured, auc, covariance, liability_scale, mean_of, partial_r2_interval, partial_r2s, relative_gain, summand, weighted_sum, with_interval
-from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
+from all_of_us.held_out_comparison import (
+    Measured,
+    auc,
+    covariance,
+    liability_scale,
+    mean_of,
+    partial_r2_interval,
+    partial_r2s,
+    relative_gain,
+    summand,
+    weighted_sum,
+    with_interval,
+)
+from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, values_shown, write_tables
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.small_counts import is_small
 from all_of_us.run import Run
 from all_of_us.score import Scores, read_scores
-from sv_pgs._typing import F64Array, I64Array
+from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType
 from sv_pgs.finished import bytes_digest
 
@@ -68,17 +83,20 @@ LOSSES = ("log_loss", "brier")
 (``_cell_folds``)."""
 
 
+def _few_apart(wide: tuple[int, int | None], narrow: tuple[int, int | None]) -> bool:
+    """Whether some of a trait's people (``evaluated_counts``) are 1 to 20 rows, cases or controls fewer than all of them: a reader who learns both
+    counts could subtract them."""
+    (rows, cases), (fewer_rows, fewer_cases) = wide, narrow
+    left_out = [rows - fewer_rows]
+    if cases is not None and fewer_cases is not None:
+        left_out += [cases - fewer_cases, (rows - cases) - (fewer_rows - fewer_cases)]
+    return any(map(is_small, left_out))
+
+
 def _proper_folds(nonempty: Sequence[I64Array], scored: Sequence[I64Array], targets: F64Array, binary: bool) -> Sequence[I64Array]:
     """The folds a cell's frozen-probability metrics are read on: every nonempty one, or ``scored``, the other metrics' folds,
-    where the two sets differ by 1 to 20 rows, cases or controls. Each row of a cell shows its own metric's counts, so a reader
-    could subtract them."""
-    wide_rows, wide_cases = evaluated_counts(nonempty, targets, binary)
-    narrow_rows, narrow_cases = evaluated_counts(scored, targets, binary)
-    left_out = [wide_rows - narrow_rows]
-    if binary:
-        assert wide_cases is not None and narrow_cases is not None
-        left_out += [wide_cases - narrow_cases, (wide_rows - wide_cases) - (narrow_rows - narrow_cases)]
-    return scored if any(map(is_small, left_out)) else nonempty
+    where the two sets are ``_few_apart``: each row of a cell shows its own metric's counts."""
+    return scored if _few_apart(evaluated_counts(nonempty, targets, binary), evaluated_counts(scored, targets, binary)) else nonempty
 
 
 @dataclass(frozen=True, slots=True)
@@ -86,7 +104,7 @@ class _Reading:
     """One trait's held-out people as the report reads them: outcome (NaN off the held-out rows), own covariates and families by
     row; the genetic score [methods, rows] of each of ``methods``, the arms first; and both arms' linear predictors and calibrated logits
     [arms, rows]. Each person's are from the model that held them out. The calibration is that model's own reserved families':
-    another fold's model trained on this fold's labels."""
+    another fold's model trained on this fold's labels. ``main`` is who counts in the main number, None where the report has none."""
 
     binary: bool
     methods: tuple[str, ...]
@@ -96,13 +114,14 @@ class _Reading:
     genetic: F64Array
     linear: F64Array
     frozen: F64Array
+    main: BoolArray | None
 
     @classmethod
-    def of(cls, cohort: Cohort, scores: Scores, trait: int) -> _Reading:
+    def of(cls, cohort: Cohort, scores: Scores, trait: int, main: BoolArray | None) -> _Reading:
         return cls(
             cohort.trait_types[trait] == TraitType.BINARY, ARMS, np.where(held_out_rows(cohort, trait), cohort.targets[:, trait], np.nan),
             cohort.covariates[:, cohort.covariate_columns[trait]], cohort.families, scores.held_out_genetic[:, :, trait],
-            scores.held_out_linear_predictor[:, :, trait], scores.held_out_calibrated_logits[:, :, trait],
+            scores.held_out_linear_predictor[:, :, trait], scores.held_out_calibrated_logits[:, :, trait], main,
         )
 
     def beside(self, baselines: Mapping[str, F64Array], structural: F64Array, folds: I64Array, evaluated: Sequence[int], seed: int) -> _Reading:
@@ -117,7 +136,7 @@ class _Reading:
     def at(self, rows: I64Array) -> _Reading:
         return dataclasses.replace(
             self, targets=self.targets[rows], covariates=self.covariates[rows], families=self.families[rows], genetic=self.genetic[:, rows],
-            linear=self.linear[:, rows], frozen=self.frozen[:, rows],
+            linear=self.linear[:, rows], frozen=self.frozen[:, rows], main=None if self.main is None else self.main[rows],
         )
 
     def of_metric(self, metric: str) -> tuple[str, ...]:
@@ -180,11 +199,29 @@ def _inference(one: Measured, fold_count: int) -> str:
     return "conditional_on_fitted_models" if np.isfinite(one.z_score) else "undefined"
 
 
+def _main_people(config: WorkspaceConfig, cohort: Cohort) -> tuple[BoolArray | None, str]:
+    """Who of the cohort counts in the main number, all but the config's ``left_out_people``, and what the report says of that list: never one of
+    its IDs or how many there are. Nobody counts (None) without a list that names somebody of this run: a missing or wrong list would leave
+    nobody out, and the number would look right."""
+    path, again = config.left_out_people, "and start the run again with the same commit: only the report and the export are made again"
+    if path is None:
+        return None, f"no main number: the run config's left_out_people is null. Put the path of a list of research IDs there {again}"
+    if not path.is_file():
+        return None, f"no main number: the run config's left_out_people is no file on this machine. Correct the path {again}"
+    listed = listed_people(path)
+    main = np.array([one not in listed for one in cohort.research_ids], dtype=bool)
+    if main.all():
+        return None, f"no main number: nobody of this run is on the list left_out_people. Give it research IDs {again}"
+    found = "" if listed <= set(cohort.research_ids) else " Some IDs of the list weren't found in this run."
+    return main, "The people of the run config's left_out_people are left out." + found
+
+
 def report_inputs(config: WorkspaceConfig) -> dict[str, Any]:
-    """What the report reads beyond its upstream steps: the pre-registered panel and each baseline file's digest
-    (BASELINE_DIRECTORY), so a baseline placed in the run after its report makes the report again."""
-    directory = config.baselines()
+    """What the report reads beyond its upstream steps: the pre-registered panel, the digest of the list of people whom the main number leaves out and
+    each baseline file's (BASELINE_DIRECTORY), so a list or a baseline that comes after the report makes the report again."""
+    directory, left_out = config.baselines(), config.left_out_people
     return {
+        "left_out_people": None if left_out is None else bytes_digest(left_out) if left_out.is_file() else "no file",
         "panel": None if config.panel is None else [config.panel.primary_fold, [list(weight) for weight in config.panel.weights]],
         "baselines": {path.stem: bytes_digest(path) for path in sorted(directory.glob("*.npz"))} if directory.is_dir() else {},
     }
@@ -252,25 +289,57 @@ def _cell_folds(held: HeldOutCell, reading: _Reading, hidden: str | None) -> dic
     return read
 
 
-def _comparison(metric: str, candidate: Measured, baseline: Measured, fold_count: int) -> tuple[tuple[Any, ...], bool]:
-    """The values of a COMPARISON row by ``metric``, and whether the row holds a test: across several folds it is
-    descriptive, with no z or p."""
+def _comparison(metric: str, candidate: Measured, baseline: Measured, fold_count: int) -> tuple[Any, ...]:
+    """The values of a COMPARISON row by ``metric``: across several folds it is descriptive, with no z or p."""
     gain = _gain(metric, candidate, baseline)
-    single = fold_count == 1
-    test = (gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score))) if single else ("", "")
+    test = (gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score))) if fold_count == 1 else ("", "")
     relative = relative_gain(candidate, baseline) if metric == "pgs_partial_r2" else ("", "", "")
-    values = (*with_interval(gain.estimate, gain.standard_error), *test, *relative, _inference(gain, fold_count))
-    return values, bool(single and np.isfinite(gain.z_score))
+    return *with_interval(gain.estimate, gain.standard_error), *test, *relative, _inference(gain, fold_count)
 
 
-def _trait_rows(run: Run, cohort: Cohort, trait: int, reading: _Reading, certified: str) -> tuple[Rows, Rows, list[Tested]]:
+UNREAD = Measured(math.nan, np.zeros(1, dtype=np.int64), np.full(1, math.nan))
+"""A partial r^2 of too few people."""
+
+
+def _tests(
+    fold: _Reading, pairs: Sequence[tuple[str, str]], cell: tuple[str, str], trait: str, everybody: Mapping[str, Measured], converged: bool, silent: Sequence[str],
+) -> tuple[list[Tested], bool]:
+    """The tests of partial r^2 of ``pairs`` of methods in a report cell of one fold, on everybody and, where there is a main number, on its people; and
+    whether these two are ``_few_apart``. ``silent`` are the arms that found no genetic signal in the trait. That takes it out of the comparison of
+    the arms alone: against another method, a fit that finds nothing has to be seen."""
+    cases = float(np.mean(fold.targets)) if fold.binary else None
+    weight = fold.targets.size / liability_scale(cases)
+    groups, few_apart = [(EVERYBODY, everybody, ())], False
+    if fold.main is not None:
+        rows = np.flatnonzero(fold.main)
+        whole, kept = (evaluated_counts([chosen], fold.targets, fold.binary) for chosen in (np.arange(fold.main.size), rows))
+        few_apart = _few_apart(whole, kept)
+        if values_shown(*kept):
+            groups.append((MAIN, dict(zip(fold.methods, _measured("pgs_partial_r2", fold.at(rows)))), ()))
+        else:
+            groups.append((MAIN, dict.fromkeys(fold.methods, UNREAD), ("too few people",)))
+    tested = []
+    for pair in pairs:
+        why = () if converged else ("not converged",)
+        if set(pair) == set(ARMS):
+            why += tuple(f"no genetic signal in {arm}" for arm in silent)
+        for people, found, unread in groups:
+            candidate, baseline = (summand(found[method], cases) for method in pair)
+            untested = () if unread or np.isfinite((candidate - baseline).z_score) else ("no test",)
+            tested.append(Tested(pair, cell, trait, people, weight, candidate, baseline, (*why, *unread, *untested)))
+    return tested, few_apart
+
+
+def _trait_rows(
+    run: Run, cohort: Cohort, trait: int, reading: _Reading, certified: str, silent: Sequence[str],
+) -> tuple[Rows, Rows, list[Tested], list[tuple[str, str]]]:
     """One trait's rows of ACCURACY, over every report cell, and of COMPARISON, over all its held-out rows and each ancestry group (a
     fold is one term of every cell's sum, and the halves split the measurement, not the population), and its tested pairs of
-    partial r^2 as ``across_traits`` reads them."""
+    partial r^2 (``_tests``) and the cells whose main people are few apart from everybody, as ``across_traits`` reads them."""
     name = cohort.trait_names[trait]
     cells = evaluation_cells(cohort, trait, run.config.fold_count)
     hidden = partition_hidden(cells, reading.targets, reading.binary)
-    accuracy, comparison, tested = [], [], []
+    accuracy, comparison, tested, few_apart = [], [], [], []
     for cell, level, held in cells:
         read = _cell_folds(held, reading, hidden.get((cell, level)))
         for metric in _metrics(reading.binary, bool(run.config.calibration_fraction)):
@@ -286,15 +355,15 @@ def _trait_rows(run: Run, cohort: Cohort, trait: int, reading: _Reading, certifi
                 accuracy.append(ACCURACY.row(name, method, cell, level, *counts, metric, *values))
             if metric not in COMPARED or cell not in ("all", "ancestry"):
                 continue
-            for candidate, baseline in method_pairs(methods):
-                values, test = _comparison(metric, found[candidate], found[baseline], len(folds)) if found else ((), False)
+            pairs = method_pairs(methods)
+            for candidate, baseline in pairs:
+                values = _comparison(metric, found[candidate], found[baseline], len(folds)) if found else ()
                 comparison.append(COMPARISON.row(name, candidate, baseline, cell, level, *counts, COMPARED[metric], *values, notes=(certified,)))
-                if test and metric == "pgs_partial_r2":
-                    cases = float(np.mean(folds[0].targets)) if reading.binary else None
-                    weight = folds[0].targets.size / liability_scale(cases)
-                    parts = (summand(found[method], cases) for method in (candidate, baseline))
-                    tested.append(Tested((candidate, baseline), (cell, level), name, certified == "yes", weight, *parts))
-    return accuracy, comparison, tested
+            if metric == "pgs_partial_r2" and len(folds) == 1:
+                more, few = _tests(folds[0], pairs, (cell, level), name, found, certified == "yes", silent)
+                tested += more
+                few_apart += [(cell, level)] * few
+    return accuracy, comparison, tested, few_apart
 
 
 def report_step(run: Run, directory: Path) -> dict[str, Any]:
@@ -305,10 +374,12 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
     scores = read_scores(run)
     quarantined = run.summary("score")["quarantined"]
     uncertified = run.summary("score")["uncertified"]
-    readings = [_Reading.of(cohort, scores, trait) for trait in range(len(cohort.trait_names))]
+    main, main_people = _main_people(run.config, cohort)
+    readings = [_Reading.of(cohort, scores, trait, main) for trait in range(len(cohort.trait_names))]
     reported = [trait for trait, name in enumerate(cohort.trait_names) if name not in quarantined]
     baselines, refused_baselines = baseline_scores(run, cohort)
-    accuracy, comparison, tested, incomplete = [], [], [], []
+    silent = _without_signal({cohort.trait_names[trait]: readings[trait] for trait in reported})
+    accuracy, comparison, tested, few_apart, incomplete = [], [], [], [], []
     for trait in reported:
         name = cohort.trait_names[trait]
         given = {baseline: values[:, trait] for baseline, values in baselines.items() if np.isfinite(values[:, trait]).any()}
@@ -316,14 +387,15 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
             given, scores.held_out_structural[:, trait], cohort.folds, cohort.evaluated_folds(trait, run.config.fold_count), run.config.seed
         )
         incomplete += [f"{name}: {baseline}" for baseline in given if baseline not in reading.methods]
-        for rows, more in zip((accuracy, comparison, tested), _trait_rows(run, cohort, trait, reading, "no" if name in uncertified else "yes")):
+        made = _trait_rows(run, cohort, trait, reading, "no" if name in uncertified else "yes", silent.get(name, ()))
+        for rows, more in zip((accuracy, comparison, tested, few_apart), made):
             rows += more
     tables = {
         ACCURACY.name: accuracy,
         COMPARISON.name: comparison,
         QUARANTINED.name: [(name, "; ".join(arms)) for name, arms in quarantined.items()],
         UNCERTIFIED.name: [(name, "; ".join(arms)) for name, arms in uncertified.items()],
-        **across_traits(tested),
+        **across_traits(tested, main_people, few_apart),
     }
     panel_summary: dict[str, Any] | str = "no pre-registered panel in the run config"
     if run.config.panel is not None:
@@ -332,7 +404,7 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         **write_tables(directory, tables),
         "quarantined": sorted(quarantined),
         "uncertified": sorted(uncertified),
-        "no_genetic_signal": _without_signal({cohort.trait_names[trait]: readings[trait] for trait in reported}),
+        "no_genetic_signal": silent,
         "panel": panel_summary,
         "baselines": sorted(baselines),
         "baselines_refused": refused_baselines,
@@ -340,12 +412,15 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         "main_number": (
             "relative_gain in the row \"all traits\" of across_traits.tsv: how much larger the summed r^2 of all traits is with the candidate than with "
             "the baseline, each trait weighted by its number of people and share of cases. It counts only traits whose fits all converged: "
-            f"{len(uncertified)} of {len(reported)} have one that didn't and are left out (uncertified.tsv says why). The traits that are predicted best "
-            "lead it (led_by), so every trait's own gain stands below it, also that of those left out. Its weights were chosen by a comparison on "
+            f"{len(uncertified)} of {len(reported)} have one that didn't and are left out (uncertified.tsv says why). Between the two arms it also leaves "
+            f"out a trait where one found no genetic signal: {', '.join(f'{sum(arm in arms for arms in silent.values())} in {arm}' for arm in ARMS)} "
+            "(no_genetic_signal names them). The traits that are predicted best lead it (led_by), so every trait's own gain stands below it, also that "
+            "of those left out. Its weights were chosen by a comparison on "
             "made-up data on 17 December 2026 (commit 8c1efbec), after results of earlier fits on real people had been seen, so it is no pre-registered "
             "test. The pre-registered analysis of the gain from SVs (benchmarks/bench_real/SV_GAIN_PRESPEC.txt) stands beside it unchanged. The panel's "
             "test, where a run has one, keeps its own table and its own weights."
         ),
+        "main_number_people": main_people if tested else "no main number: no trait has exactly one test fold with enough people (a run with cross_fit has several)",
         "inference": (
             "Errors are summed within each family of the held-out people, for every method and trait on the same people. They are conditional "
             "on the fitted models and on each stacked score's weights, which are cross-fitted over "

@@ -112,7 +112,7 @@ def _column_names(*columns: str) -> tuple[str, Callable[[Any], bool], Callable[[
 
 CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tuple[str, ...]], ...] = (
     ("a path", _is_text, Path, ("run_directory", "tandem_repeats", "gene_annotation", "crosswalk", "ancestry", "relatedness")),
-    ("a path or null", _is_text_or_null, _path_or_null, ("marker_directory", "baseline_directory")),
+    ("a path or null", _is_text_or_null, _path_or_null, ("marker_directory", "baseline_directory", "left_out_people")),
     ("a path or null", _is_text_or_null, _unchanged,
      ("strata_directory", "bubble_split", "truth_calls", "genetic_map", "fit_variant_sites", "locus_panel")),
     ("a list of names", _are_texts, tuple, ("chromosomes", "traits", "export")),
@@ -276,6 +276,9 @@ class WorkspaceConfig:
     baseline_directory: Path | None = None
     """Where the report reads other methods' held-out scores (``baselines``); None is BASELINE_DIRECTORY of the run directory. The
     run mirror carries steps only, so scores written after a job's driver are kept in the bucket and named here."""
+    left_out_people: Path | None = None
+    """A list of research IDs (``held_out.listed_people``) that the report's main number leaves out, or None: then it has none. Only the report reads it, so
+    it can be named once everything else is finished. Neither an ID nor how many there are goes into a result or a log."""
     locus_panel: str | None = None
     """A panel of genome windows (benchmarks/bench_real/locus_panel.json's format) whose genetic variance the effects step reports
     per trait, arm and class (``locus_variance``), or None."""
