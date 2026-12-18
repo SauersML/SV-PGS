@@ -32,23 +32,22 @@ sv-pgs fit demo/store demo/people.tsv demo/result --traits height --covariates a
 sv-pgs score demo/result demo/store demo/people.tsv demo/scores.tsv
 ```
 
-On four processors that took about six minutes, five of them because a machine compiles the fit's loops the first time. `fit` ends with what it found (time and numbers are from a run before the second
-fit was added):
+On four processors that took about three minutes, nearly all of it because a machine compiles the fit's loops the first time. The same `fit` once more took five seconds. It ends with what it found:
 
 ```
-height, in 405 people held out from a first model, which learned from 1,620 others: share of the variance explained
-  age, sex alone: 0.467 (95% range 0.395 to 0.536)
-  with the genetic score: 0.637 (95% range 0.577 to 0.690)
-Of what age, sex leave, the genetic score explains: 0.318 (95% range 0.244 to 0.393)
+height, in 405 people held out from a first model, which learned from 1,595 others: share of the variance explained
+  age, sex alone: 0.464 (95% range 0.391 to 0.533)
+  with the genetic score: 0.663 (95% range 0.606 to 0.714)
+Of what age, sex leave, the genetic score explains: 0.364 (95% range 0.289 to 0.438)
 The final model learned from everybody. It should be a little better than that, but nobody is left to measure it.
 
 height, share of the genetic variance by type of variant (experimental, an estimate without a range):
-  deletion: 40.3% from 57 variants, 9.5% of all
-  snv: 59.7% from 543 variants, 90.5% of all
+  deletion: 29.7% from 57 variants, 9.5% of all
+  snv: 70.3% from 543 variants, 90.5% of all
 ```
 
-In these data the truth is known: genes make half of what age and sex leave of height, so no score could explain more than 0.5, and the deletions make 40% of that half. The fit also said that it
-did not settle, which happens often at the moment.
+In these data the truth is known: genes make half of what age and sex leave of height, so no score could explain more than 0.5, and the deletions make 40% of that half, more
+than the 29.7% that the fit found. If a fit did not settle, it says so, and [this is what it means](docs/files.md#when-a-fit-did-not-settle).
 
 **What it means.** `fit` learns twice. A first model learns without one in five people and then predicts their height: the first lines say how well, and that is how good the score is for people like
 yours. The model itself then learns from everybody. **In a study on these same people** use `held_out_scores.tsv`, the first model's scores for the people it didn't see: the final model has seen

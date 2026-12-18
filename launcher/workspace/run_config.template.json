@@ -50,6 +50,7 @@
   "fit_memory_gb": {"host": ${FIT_HOST_GB}, "card": ${FIT_CARD_GB}},
   "fold_count": 5,
   "seed": ${FOLD_SEED},
+  "left_out_people": null,
   "codec": "zstd",
   "export": [],
   "direct_sv": {

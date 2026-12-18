@@ -245,16 +245,17 @@ def means_of(products: Products, laws: Sequence[Law | Mixture], rounds: int, see
     effect, explained, total = np.zeros(len(products.gram)) if start is None else start.astype(np.float64), np.zeros(len(products.stretches)), np.zeros(len(products.gram))
     own, before, early, square, prior = rounds // len(laws), rounds // 10, np.zeros(len(products.gram)), 0.0, cache(products.priors(laws[0]))
     for turn in range(before):
-        early += swept(products, prior, effect, explained, 0, 10, seed + 1000 * (rounds + turn), pool)[1] / before
+        with said(f"round {turn + 1} of {before} before the first law"):
+            early += swept(products, prior, effect, explained, 0, 10, seed + 1000 * (rounds + turn), pool)[1] / before
         square += products.apart(effect, explained).sum() / before
     products, effect = products.about(products.per_code(early), effect, square) if before else (products, effect)
     for place, law in enumerate(laws):
         prior = cache(products.priors(law))
-        with said(f"law {place + 1} of {len(laws)}"):
-            for turn in range(own):
+        for turn in range(own):
+            with said(f"law {place + 1} of {len(laws)}, round {turn + 1} of {own}"):
                 _slopes, means = swept(products, prior, effect, explained, 0, 10, seed + 1000 * (place * own + turn), pool)
-                if turn >= own // 5:
-                    total += products.per_code(means)
+            if turn >= own // 5:
+                total += products.per_code(means)
     return total / (len(laws) * (own - own // 5))
 
 
@@ -274,7 +275,8 @@ def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
             products, effect = products.about(middle, effect, float((square / np.maximum(often, 1.0)).sum()))
             (total, times), (square, often) = np.zeros((2, len(products.gram))), np.zeros((2, stretches))
         by, first = (1, 0) if turn == 0 else (share, turn % share)
-        parts, means = swept(products, products.priors(each(update.numbers, columns, base)), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
+        with said(f"round {turn + 1} of {rounds}"):
+            parts, means = swept(products, products.priors(each(update.numbers, columns, base)), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
         moved = range(first, stretches, by)
         square[moved] += products.apart(effect, explained)[moved]
         often[moved] += 1.0

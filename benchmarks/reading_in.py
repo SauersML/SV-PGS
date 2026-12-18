@@ -5,8 +5,9 @@
 STORE is a dosage store, of which the first ``--records`` count (0: all) for everybody. First its files are read as they are, after the system has dropped them, by as many
 threads as there are processors: that is the disk's own speed. Then the package reads the codes from them (``StoreRowReader``), once from the disk and once more from the
 system's memory, which leaves unpacking alone. Then the genotypes are brought in as a fit does it (``shared_codes``), held in memory or in a file of FOLDER, one way
-after the other, with the seconds of each step. Every way has to hold the same codes. Last come the other steps before the first sweep: the store's fingerprint, the guess of
-the genotypes' size and Stage 0, of a group of traits and of one trait with ten covariates, each with the kernels and the functions of Python that took the most of it.
+after the other, with the seconds of each step. Every way has to hold the same codes, whose arrays' sizes follow. Last come the other steps before the first sweep: the store's fingerprint, the guess of
+the genotypes' size, their copy for a restart, written and read back from the disk, and Stage 0, of a group of traits and of one trait with ten covariates, each with the
+seconds of all its threads together and the kernels and functions of Python that took the most of it.
 With ``--seeds`` nothing is timed: it shows how far the two sums that a fit starts from move with the seed of Stage 0's random columns.
 """
 from __future__ import annotations
@@ -15,6 +16,7 @@ import argparse
 import cProfile
 import os
 import pstats
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -27,16 +29,16 @@ from typing import Any
 import numpy as np
 
 from benchmarks.filed_genotypes import from_disk, mounted, processor
-from sv_pgs import shared_codes, shared_rows, store_block_source
+from sv_pgs import shared_codes, shared_rows
 from sv_pgs.dosage_store import DosageStore, StoreRowReader
-from sv_pgs.finished import tree_digest
+from sv_pgs.finished import Unit, tree_digest
 from sv_pgs.shared_codes import GROUP, Disk, SharedCodes, TrainingCodes, held_bytes, read_together
 from sv_pgs.store_block_source import compute_product_statistics
 from tests.budgets import cpu_budget
 
 PART = 1 << 20
-STEPS = ("read", "_tally", "_write_plain", "_write_lists", "_share", "write", "the rest")
-"""From the store; three passes over the codes that arrived; runs of records; to the file; and what no step names, such as copies from one array to another."""
+STEPS = ("finish", "_tally", "_write_plain", "_write_lists", "_share", "_close_up", "write", "the rest")
+"""Waiting for the store, whose next records are read during the other steps; three passes over the codes that arrived; runs of records, made and put in their place; to the file; and what no step names, such as copies from one array to another."""
 
 
 def large_files(store: Path) -> list[Path]:
@@ -96,7 +98,7 @@ def timed(*places: tuple[ModuleType | type, str]) -> Iterator[Counter]:
 
 def brought_in(store: DosageStore, records: int, disk: Disk | None) -> tuple[SharedCodes, float, Counter]:
     """The genotypes as a fit holds them, the seconds, and those of each of ``STEPS``."""
-    with timed((shared_codes, "launch"), (StoreRowReader, "read"), (Disk, "write")) as spent:
+    with timed((shared_codes, "launch"), (shared_codes, "finish"), (Disk, "write")) as spent:
         began, codes = time.perf_counter(), SharedCodes(records, store.n_samples, disk=disk)
         shared_codes._fill(codes, store, np.arange(records), np.arange(store.n_samples))
         seconds = time.perf_counter() - began
@@ -104,30 +106,39 @@ def brought_in(store: DosageStore, records: int, disk: Disk | None) -> tuple[Sha
     return codes, seconds, spent
 
 
-def other_steps(store: DosageStore, records: int, threads: int) -> None:
+def other_steps(store: DosageStore, records: int, threads: int, folder: Path) -> None:
     """The fit's other steps before its first sweep, and what takes the most of each. Of a function of Python it is its own time, that of the kernels it calls among it."""
     rng, rows, people = np.random.default_rng(1), np.arange(records), np.arange(store.n_samples)
-    codes, ones, budget = TrainingCodes(store, rows, people), np.ones((people.size, 1)), cpu_budget(cpu_threads=threads)
+    ones, budget, unit = np.ones((people.size, 1)), cpu_budget(cpu_threads=threads), Unit(folder / "kept", {})
     covariates, trait = np.column_stack([ones, rng.standard_normal((people.size, 10))]), rng.standard_normal((people.size, 1))
+
+    def read_back() -> None:
+        dropped(large_files(unit.place))
+        TrainingCodes(store, rows, people, unit)
+
+    codes = TrainingCodes(store, rows, people, unit)
+    writer = next(thread for thread in threading.enumerate() if thread.name == "keeping-genotypes")
     steps: dict[str, Callable[[], Any]] = {
+        "written for a restart": writer.join,
+        "read back after a stop": read_back,
         "the store's fingerprint": lambda: tree_digest(store.root),
         "the size judged": lambda: held_bytes(store, rows, people),
         "Stage 0 of a group": lambda: compute_product_statistics(store, codes, ones, np.zeros((people.size, 0)), 1, budget, budget.host_bytes // 2),
         "Stage 0 of a trait": lambda: compute_product_statistics(store, codes, covariates, trait, 1, budget, budget.host_bytes // 2),
     }
-    print("\t".join(("step", "seconds", "per million records", "of it", "load")), flush=True)
+    print("\t".join(("step", "seconds", "per million records", "of all threads", "of it", "load")), flush=True)
     for name, work in steps.items():
-        with timed((shared_codes, "launch"), (shared_rows, "launch"), (StoreRowReader, "read")) as kernels:
-            profile, began = cProfile.Profile(), time.perf_counter()
+        with timed((shared_codes, "launch"), (shared_rows, "launch"), (shared_codes, "finish")) as kernels:
+            profile, began, busy = cProfile.Profile(), time.perf_counter(), time.process_time()
             profile.runcall(work)
-            seconds = time.perf_counter() - began
+            seconds, busy = time.perf_counter() - began, time.process_time() - busy
         own = {f"{Path(file).name}:{line} {function}": taken for (file, line, function), (_calls, _all, taken, *_rest) in pstats.Stats(profile).stats.items()}
         dearest = ", ".join(f"{what} {taken:.1f}" for found in (kernels, Counter(own)) for what, taken in found.most_common(8) if taken > 0.02 * seconds)
-        print(f"{name}\t{seconds:.1f}\t{seconds * 1e6 / records:.1f}\t{dearest}\t{os.getloadavg()[0]:.0f}", flush=True)
+        print(f"{name}\t{seconds:.1f}\t{seconds * 1e6 / records:.1f}\t{busy:.1f}\t{dearest}\t{os.getloadavg()[0]:.0f}", flush=True)
 
 
 def with_other_seeds(store: DosageStore, records: int, threads: int, seeds: int) -> None:
-    """The sums of the columns' sizes, plain and weighted by the records' variances, for each seed with as many random columns as a fit takes, against ``PROBES`` columns."""
+    """The sums of the columns' sizes, plain and weighted by the records' variances, for each seed, against their mean over all of them."""
     rng, people = np.random.default_rng(0), store.n_samples
     codes, budget = TrainingCodes(store, np.arange(records), np.arange(people)), cpu_budget(cpu_threads=threads)
     covariates, trait = np.column_stack([np.ones(people), rng.standard_normal((people, 10))]), rng.standard_normal((people, 1))
@@ -137,11 +148,9 @@ def with_other_seeds(store: DosageStore, records: int, threads: int, seeds: int)
         weights = np.bincount(found.ties.group, np.square(found.scales), found.ties.group_count)
         return np.array([found.square_columns.sum(), weights @ found.square_columns])
 
-    few = [sums(seed) for seed in range(1, seeds + 1)]
-    store_block_source.PROBED = records  # so that these records need them all
-    all_of_them = sums(seeds + 1)
-    print("seed\tsum\tweighted sum\n" + "\n".join(f"{seed}\t{plain:+.2%}\t{weighted:+.2%}" for seed, (plain, weighted) in enumerate(np.array(few) / all_of_them - 1, 1)))
-    print(f"# off from {store_block_source.PROBES} columns with another seed; {people} people, {records} records", flush=True)
+    found = np.array([sums(seed) for seed in range(1, seeds + 1)])
+    print("seed\tsum\tweighted sum\n" + "\n".join(f"{seed}\t{plain:+.2%}\t{weighted:+.2%}" for seed, (plain, weighted) in enumerate(found / found.mean(axis=0) - 1, 1)))
+    print(f"# off from their mean; {people} people, {records} records", flush=True)
 
 
 def main() -> None:
@@ -184,8 +193,10 @@ def main() -> None:
             if not np.array_equal(mine, theirs):
                 raise SystemExit(f"{way}: other codes than the first way holds, in {name}")
         del codes
-    print("# the same codes each way", flush=True)
-    other_steps(store, records, threads)
+    taken = {name: getattr(first.arrays, name).nbytes for name in ("near", "split", "rows", "table", "person", "code", "plain")}
+    print("# the same codes each way. GB per million records: " + ", ".join(f"{name} {size * million / 1e9:.3f}" for name, size in taken.items())
+          + f", places {first.held.places * million / 1e9:.3f}", flush=True)
+    other_steps(store, records, threads, options.folder)
 
 
 if __name__ == "__main__":

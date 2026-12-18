@@ -155,9 +155,12 @@ class Gcloud:
 
     def exits(self, name: str, project: str, region: str) -> list:
         """Each task's exit codes, attempt by attempt (its status events'), or [] where the job has no tasks."""
-        tasks = self._json(["batch", "tasks", "list", f"--job={name}", f"--project={project}", f"--location={region}"]) or []
         return [[event["taskExecution"]["exitCode"] for event in task.get("status", {}).get("statusEvents", [])
-                 if isinstance(event.get("taskExecution", {}).get("exitCode"), int)] for task in tasks]
+                 if isinstance(event.get("taskExecution", {}).get("exitCode"), int)] for task in self.tasks(name, project, region)]
+
+    def tasks(self, name: str, project: str, region: str) -> list:
+        """A job's tasks as Batch lists them."""
+        return self._json(["batch", "tasks", "list", f"--job={name}", f"--project={project}", f"--location={region}"]) or []
 
     def reserved(self) -> dict:
         """The study's ledger's jobs, by name (budget_guard.py)."""

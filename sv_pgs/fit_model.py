@@ -35,8 +35,11 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import remove_tree
 from sv_pgs.first_fit import Ended
 from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
-from sv_pgs.related_traits import with_relatives
+from sv_pgs.known_genes import add_where_known
 from sv_pgs.progress import log, tell
+from sv_pgs.published_parts import parts_of, with_published
+from sv_pgs.related_traits import with_relatives
+from sv_pgs.score_files import PublishedScore
 from sv_pgs import stage2_wiring
 from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
 
@@ -124,6 +127,8 @@ class FitRequest:
     first_models: tuple[str, ...] | None = None
     # The saved model of an earlier fit of these traits on some of these people, from which the measured ones go on (``first_fit``).
     begun: Path | None = None
+    # Published scores, each with a weight that every model learns (``published_parts``).
+    published: tuple[PublishedScore, ...] = ()
 
     def __post_init__(self) -> None:
         """Check every field before any is converted: a float array of store columns is refused, not truncated, and a mask of
@@ -143,6 +148,12 @@ class FitRequest:
             set_field(self, "restart_dir", Path(self.restart_dir))
         if self.begun is not None:
             set_field(self, "begun", Path(self.begun))
+            if self.published:
+                raise InputError("a fit with published scores can't go on from an earlier one: the effects saved there have the earlier weights in them.")
+        set_field(self, "published", tuple(self.published))
+        names = [score.name for score in self.published]
+        if twice := next((name for name in names if names.count(name) > 1), None):
+            raise InputError(f"two of the published scores are called {twice}. Give each score once.")
         if not isinstance(self.annotated_prior, bool):
             raise InputError("annotated_prior must be True or False.")
         if isinstance(self.seed, bool) or not isinstance(self.seed, (int, np.integer)):
@@ -228,7 +239,7 @@ def request_problem(request: FitRequest) -> str:
     return problem_digest(
         research_ids=request.research_ids, store_columns=request.store_columns, model_names=request.model_names, trait_types=request.trait_types,
         covariate_names=request.covariate_names, covariate_columns=request.covariate_columns, covariates=request.covariates, targets=request.targets,
-        training=request.training, draw_count=DRAW_COUNT, seed=request.seed,
+        training=request.training, draw_count=DRAW_COUNT, seed=request.seed, published=[score.digest for score in request.published],
     )
 
 
@@ -259,7 +270,7 @@ def _memory(request: FitRequest) -> list[Needed]:
     restart = _restart(request)
     store_key = request.store.digest if restart.is_dir() else None
     groups = model_groups(request.targets, request.training, request.trait_types)
-    adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
+    adjusted = np.column_stack([np.ones((request.model_count, 1 + len(request.published)), dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
     return request_needs(
         request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
@@ -290,13 +301,15 @@ def fit(request: FitRequest) -> FittedModel | None:
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key, sites = request.store.digest, sites_digest(request.store.root)
     identity = fit_identity(request, store_key)
-    covariates = np.column_stack([np.ones(row_count), request.covariates])
+    published = parts_of(request.published, request.store, request.store_columns, request.budget) if request.published else []
+    covariates = np.column_stack([np.ones(row_count), request.covariates, *(part.values for part in published)])
+    adjusted = np.column_stack([request.covariate_columns, np.ones((model_count, len(published)), dtype=bool)])
     earlier = None if request.begun is None else load_model(request.begun)
     fitted = fit_models(
         store=request.store,
         store_columns=request.store_columns,
         covariates=covariates,
-        covariate_columns=np.column_stack([np.ones(model_count, dtype=bool), request.covariate_columns]),
+        covariate_columns=np.column_stack([np.ones(model_count, dtype=bool), adjusted]),
         targets=request.targets,
         training=request.training,
         trait_types=request.trait_types,
@@ -315,15 +328,16 @@ def fit(request: FitRequest) -> FittedModel | None:
     if fitted is None:
         return None
     parts = certificate_parts(fitted.certificate, model_count)
+    scoring, certificate = with_published(with_relatives(fitted, covariates, adjusted, request.targets, request.work_dir), published, parts.terms, request.work_dir)
     trained = request.training.any(axis=1)
     result = FittedModel(
         model_names=request.model_names,
         covariate_names=request.covariate_names,
         covariate_columns=request.covariate_columns,
-        scoring=tuple(with_relatives(fitted, covariates, request.covariate_columns, request.targets, request.work_dir)),
+        scoring=scoring,
         noise_variance=np.asarray(fitted.noise_variance, dtype=np.float64),
         hyperparameters=tuple(fitted.hyperparameters),
-        certificate=parts.terms,
+        certificate=certificate,
         fit_counts=parts.counts,
         refusals=parts.refusals,
         provenance=Provenance(
@@ -362,6 +376,7 @@ def cohort_request(store_path: str | Path, cohort_path: str | Path, work_dir: Pa
     arrays = read_arrays(cohort_path, names)
     research_ids = [str(research_id) for research_id in arrays["research_ids"]]
     store = DosageStore.open(store_path)
+    add_where_known(store)
     return FitRequest(
         store=store,
         store_columns=arrays["store_columns"],
