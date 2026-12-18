@@ -13,7 +13,7 @@ import numpy as np
 from numpy.typing import NDArray
 from scipy.special import ndtr
 
-from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Occasions, _averaged, _Model, box_cox, level_posterior, person_tolerance
+from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Occasions, _averaged, _Model, box_cox, level_posterior
 from all_of_us.store_converter import IMPUTATION_ERROR_RATE
 from sv_pgs.code_products import DIGIT_BITS
 from sv_pgs.covariates import DualModels
@@ -62,18 +62,19 @@ def fit_at_exponent(occasions: Occasions, exponent: float) -> OccasionModelFit:
     """The per-occasion model's fit at one Box-Cox exponent (``fit_occasion_model`` without the exponent search)."""
     model = _Model(occasions)
     model.held = (model.exponent_place,)
-    return _averaged(model, model.fit(model.start(exponent)))
+    return _averaged(model, model.climb(model.start(exponent)))
 
 
 def level_posterior_at(
     occasions: Occasions, exponent: float, fixed_effects: NDArray[np.float64], level_variance: float, noise_shares: NDArray[np.float64],
     noise_variances: NDArray[np.float64],
 ) -> LevelPosterior:
-    """Every person's exact level posterior at given model parameters, learning nothing: the levels of people
+    """Every person's level posterior at given model parameters, learning nothing: the levels of people
     outside the fit, and the exactness checks."""
     residuals = box_cox(occasions.values, exponent)[0] - occasions.design @ fixed_effects
     first = np.searchsorted(occasions.person_index, np.arange(occasions.person_count + 1))
-    return level_posterior(residuals, first, level_variance, np.log(noise_shares), noise_variances, person_tolerance(occasions.person_count), None)
+    with np.errstate(divide="ignore"):  # noise of one size: no share is gross
+        return level_posterior(residuals, first, level_variance, np.log(noise_shares), noise_variances)
 
 
 INDEPENDENT_EFFECTS = CurvatureCorrection()
