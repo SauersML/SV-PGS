@@ -11,7 +11,7 @@ found = "worked out for the heritabilities here from families of ten yes/no trai
 source = "shared_effects"
 commit = "ce4e83f8"
 file = "sv_pgs/related_traits.py"
-next = "chains that fit all traits together. In that study they win 56% of what main leaves open at 20% cases and 68% at 1.1%, though two of ten families get nothing. Not in the package yet"
+next = "chains that fit all traits together. In that study, at its heritability of .48, they win 56% of what main leaves open at 20% cases and 68% at 1.1%, though two of ten families get nothing. At .11 relations are harder to find, so it may be less there; that level is run next. Not in the package yet"
 
 [[place]]
 place = "The same, a tenth shared"
@@ -59,7 +59,7 @@ found = "of the .19, .05, .024 and .008 that the true law reaches on a whole gen
 source = "a run whose table isn't here yet"
 commit = "40738e99"
 file = "sv_pgs/law_learning.py"
-next = "for measured traits it isn't worth more than .001. At 5 and 1% cases it is open until the fits of yes/no traits are repaired and have been run"
+next = "not worth building for measured traits. At 5 and 1% cases it is open until the fits of yes/no traits are repaired and have been run"
 
 [[place]]
 place = "SVs called in only some of the people"

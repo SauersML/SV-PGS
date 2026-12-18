@@ -6,7 +6,7 @@
 genetic variance: 0.1 is all that they can bring. Each place has it for four kinds of traits. ``gain`` holds what was found at that size, with its standard error; ``calculated`` names a function of this
 module that works it out from something found at another size. This script ranks the places by the largest of their four gains and writes ``losses.tsv`` and the page's table. Places that main has
 already repaired and places without a number come last. ``under`` puts a second setting of a place below it, without a rank of its own, and
-``at_most`` names the kinds of traits for which the number is only an upper limit."""
+``at_most`` names the kinds of traits for which the number is only an upper limit: no gain, so it doesn't count in the ranking."""
 from __future__ import annotations
 
 import csv
@@ -243,7 +243,7 @@ def ranked(folder: Path) -> list[dict[str, object]]:
             row[f"{kind} se"] = error or None
             row[f"{kind} known by"] = place["known_by"] if own else "" if worked_out is None else "at most" if kind in place.get("at_most", ()) else "calculated"
         row["under"] = place.get("under")
-        row["largest"] = max((row[kind] for kind in KINDS if row[kind] is not None), default=None)
+        row["largest"] = max((row[kind] for kind in KINDS if row[kind] is not None and row[f"{kind} known by"] != "at most"), default=None)
         found.append(row)
     found.sort(key=lambda row: (row["on main"] in ("yes", "nothing to do"), row["largest"] is None, -(row["largest"] or 0.0)))
     below = [row for row in found if row["under"]]
@@ -263,7 +263,7 @@ def cell(gain: float | None, error: float | None, known_by: object = "") -> str:
     if gain is None:
         return "?"
     small = f"{gain:.4f}".lstrip("0")
-    return "0" if gain < 0.00005 else ("up to " if known_by == "at most" else "") + small + (f" ({error:.4f})".replace("(0", "(") if error else "")
+    return "0" if gain < 0.00005 else ("limit " if known_by == "at most" else "") + small + (f" ({error:.4f})".replace("(0", "(") if error else "")
 
 
 def tables(folder: Path) -> dict[str, str]:
