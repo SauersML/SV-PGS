@@ -4,17 +4,19 @@
 
 People, genotypes and traits are those of ``benchmarks.card_sweeps``: every record is on the card, each a copy of one of ``BASE`` different ones. A row is the
 seconds of one read of the genotypes, which draws every effect ``passes`` times, or, where the card is waited for after every launch, the seconds that one
-kernel took in a read. ``layouts`` are the seconds that two layouts with other borders take, tables of correlations and partners for trades included, and
-``size and noise`` those between two reads. With several ``cards`` each has some of the people, and ``crossing`` are the seconds that a read spends on what they give
+kernel took in a read. ``to the card`` are the seconds until every record is packed and there. ``layouts`` are those that two layouts with other borders take after that, tables of
+correlations and partners for trades included, waited for after every launch, with the kernels' own beside them as ``laying out``. ``size and noise`` are those between two reads. With several ``cards`` each has some of the people, and ``crossing`` are the seconds that a read spends on what they give
 each other, the wait for the slowest included, and ``crossing, GB`` what comes to the first card in it. The traits have a yes/no trait's weights, or with ``--lacked`` they
 are measured ones, each of which so large a share of the people lack, others for each. Each has tables of its own, made in every read, but where nobody lacks a measured one: those go by one for all."""
 from __future__ import annotations
 
 import argparse
+import contextlib
 import itertools
 import sys
 import time
 from collections import defaultdict
+from collections.abc import Iterator
 from typing import Any
 
 import numpy as np
@@ -54,6 +56,15 @@ def main() -> None:
     density = np.exp(-0.5 * ((grid + 11.0) / 1.5) ** 2) + 0.03 * np.exp(-0.5 * (grid + 7.5) ** 2)
     print("card\tcards\trecords\ttraits\tchains\tbeside\tpasses\tlacked\twhat\trepeat\tseconds", flush=True)
 
+    @contextlib.contextmanager
+    def by_kernel() -> Iterator[dict[str, float]]:
+        """The seconds of every kernel that is launched meanwhile."""
+        spent: dict[str, float] = defaultdict(float)
+        before = clocked(cupy, spent, card_sampler, card_tables)
+        yield spent
+        for place, attribute, value in before:
+            setattr(place, attribute, value)
+
     weights = made.weights if given.lacked is None else (np.random.default_rng(4).random(made.weights.shape) >= given.lacked).astype(np.float32)
 
     def work(share: Share) -> None:
@@ -64,13 +75,19 @@ def main() -> None:
         stream = cupy.cuda.get_current_stream()
         order, adjusting = np.arange(records) % made.codes.records, Covariates(cupy, share.placed(cupy, made.covariates.T))
         packed = PackedGenotypes(cupy, Room(), made.codes, order, np.array([0, records]), share.people)
+        began, pieces = time.perf_counter(), packed.starts.size - 1
+        for piece in range(pieces):
+            packed.brought(piece, (piece + 1) % pieces)
+        stream.synchronize()
+        sent = time.perf_counter() - began
         means, scales, classes = made.means[order], made.scales[order], cupy.asarray(np.random.default_rng(3).integers(0, CLASSES, records), dtype=np.int32)
         for beside in given.beside:
             began = time.perf_counter()
-            layouts = two_layouts(
-                cupy, len(share.people), packed, means, scales, np.arange(records), np.ones(records), adjusting, max(given.traits) * given.chains, beside, share,
-            )
-            stream.synchronize()
+            with by_kernel() if share.count == 1 else contextlib.nullcontext({}) as laying:
+                layouts = two_layouts(
+                    cupy, len(share.people), packed, means, scales, np.arange(records), np.ones(records), adjusting, max(given.traits) * given.chains, beside, share,
+                )
+                stream.synchronize()
             laid = time.perf_counter() - began
             for traits, passes in itertools.product(given.traits, given.passes):
                 columns = traits * given.chains
@@ -79,7 +96,10 @@ def main() -> None:
                     if share.number == 0:
                         print(f"{name}\t{share.count}\t{records}\t{traits}\t{given.chains}\t{beside}\t{passes}\t{given.lacked}\t{what}\t{repeat}\t{seconds:.4f}", flush=True)
 
+                row("to the card", 1, sent)
                 row("layouts", 1, laid)
+                for what, own_seconds in sorted(laying.items(), key=lambda pair: -pair[1]):
+                    row(f"laying out: {what}", 1, own_seconds)
                 owner = np.repeat(np.arange(traits), given.chains)
                 state = People(cupy, [adjusting] * traits, share.placed(cupy, weights[:traits]), share.placed(cupy, (np.sqrt(weights) * made.residuals)[owner]), owner, share)
                 prior = Prior(
@@ -103,14 +123,11 @@ def main() -> None:
                 sampler.resize(np.full(columns, 1.01), targets)
                 stream.synchronize()
                 row("size and noise", 1, time.perf_counter() - began)
-                spent: dict[str, float] = defaultdict(float)
                 if share.count == 1:
-                    before = clocked(cupy, spent, card_sampler, card_tables)
-                    seconds = read(sampler)
-                    for place, attribute, value in before:
-                        setattr(place, attribute, value)
+                    with by_kernel() as spent:
+                        seconds = read(sampler)
                 else:
-                    cross = share.swap
+                    spent, cross = defaultdict(float), share.swap
 
                     def crossing(values: list[Any]) -> list[Any]:
                         stream.synchronize()
