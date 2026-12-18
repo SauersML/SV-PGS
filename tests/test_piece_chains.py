@@ -228,8 +228,9 @@ def test_a_chain_never_holds_more_than_counted() -> None:
     problem = linked_problem(1, samples=samples)
     model = model_of(problem)
 
-    def most(count: int) -> tuple[int, int]:
-        tracemalloc.start()
+    def most(count: int, traced: bool = True) -> tuple[int, int]:
+        if traced:
+            tracemalloc.start()
         try:
             chains = chains_over(problem, {0: (model, count)}, source=source, sets=2 * np.arange(count) // count, passes=1, seed=1)
             made = tracemalloc.get_traced_memory()[1]
@@ -239,8 +240,9 @@ def test_a_chain_never_holds_more_than_counted() -> None:
         finally:
             tracemalloc.stop()
 
+    # The first rounds only compile the loops, which takes twice as long while memory is traced.
     for count in (few, many):
-        most(count)
+        most(count, traced=False)
     counted = chains_bytes(many, 8, samples, 3) - chains_bytes(few, 8, samples, 3)
     made, whole = np.subtract(most(many), most(few))
     assert made <= whole <= 1.001 * counted <= 1.05 * whole
