@@ -840,14 +840,19 @@ class HeldRecords(NamedTuple):
     packed: Any
 
 
+_CHUNKS = 4
+"""Of the store, for each thread in one piece. Measured: with 2, 4 and 8 packing took .76, .70 and .62 of the time with 1, and with 4 9.5 of 16 processors were busy, not 7.8. 8 hold twice the memory of 4."""
+
+
 def read_together(store: DosageStore, records: int) -> int:
-    """How many of ``records`` are read at a time: whole groups, with a chunk of the store or more for each of its threads."""
-    return min(records, -(-int(store.reader_threads) * DEFAULT_INNER_CHUNK_ROWS // GROUP) * GROUP)
+    """How many of ``records`` are read at a time: whole groups, with ``_CHUNKS`` of the store or more for each of its threads."""
+    return min(records, -(-int(store.reader_threads) * _CHUNKS * DEFAULT_INNER_CHUNK_ROWS // GROUP) * GROUP)
 
 
 def reading_bytes(store: DosageStore, records: int) -> int:
-    """What the store's codes take while so many ``records`` are packed: those that are read at a time, and the next ones."""
-    return 2 * read_together(store, records) * store.n_samples
+    """What the store's codes take while so many ``records`` are packed: those that are read at a time, the next ones, and what packing writes beside them, at most .76 bytes a code where it was
+    measured."""
+    return 3 * read_together(store, records) * store.n_samples
 
 
 def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I64Array) -> None:
