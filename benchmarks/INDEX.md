@@ -8,7 +8,7 @@ row without a problem has all it takes to be made again, and nobody has checked 
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
 - **63 of the 66 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
-- **39 of 79 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
+- **37 of 79 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
 
 ## Results
@@ -119,8 +119,8 @@ One row for each section with measured numbers: the results it links to, and how
 
 | Page | Section | With numbers | Rests on |
 | --- | --- | --- | --- |
-| [README.md](../README.md) | SV-PGS | 1 | no source: “Worth it if you have structural variants for the …” |
-| [README.md](../README.md) | Try it | 1 | no source: “In these data the truth is known: genes make …” |
+| [README.md](../README.md) | SV-PGS | 1 | [when_svs_help.md](../docs/when_svs_help.md) |
+| [README.md](../README.md) | Try it | 1 | [files.md](../docs/files.md); its own commands |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What drives accuracy | 2 | ceilings |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 1. It matters most whom the score was trained on | 1 | sv_gain |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 2. A variant counts once it is strong enough to be found | 3 | ceilings |
