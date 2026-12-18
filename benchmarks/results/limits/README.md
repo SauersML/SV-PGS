@@ -1,5 +1,9 @@
 # How far is each part of a fit from what the hardware can do?
 
+<!-- version -->
+*Made with 906c0c47 (2026-12-17), the newest of 6 versions here.*
+<!-- /version -->
+
 **Answer.** Far. A whole fit of a measured trait takes about 20 times as long as 16 processors need to move its bytes and do its arithmetic, by an estimate that is good to a factor of two.
 Most of the time above the limit goes into the draws of the effects and what surrounds them, then into the products with the genotypes, the tables of the records' products and reading the
 genotypes. On a graphics card a read for one trait with one chain is about a thousand times above the limit, and one for 100 traits about thirty times.

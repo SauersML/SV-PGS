@@ -3,10 +3,10 @@
 Made by `python -m benchmarks.index` from the pages, the results' folders and git's history. Don't edit it. **Nothing here was run again for it:** a
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
-- **44 of 94 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
+- **44 of 95 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
 - **7 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
-- **63 of the 66 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
+- **63 of the 67 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
 - **37 of 79 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
@@ -57,13 +57,14 @@ the fits that stored theirs, each on the cores it had.
 | [learn_on_genotypes](results/learn_on_genotypes) | `averages/learn_law.py`, `averages/learn_on_genotypes.py`, `law_test.py`, `run_commit.py`, `averages/slope_shift.py` at 29a9f076 | 35b6215d, 810c95fe, 17d09b91 and 1 more | 2026-12-17 | 0 to 7 | made up | 1.6 h in 136 fits | 810c95fe: the learned law of a measured trait ran away, so its r2, intervals and laws don't count; 35b6215d, 810c95fe: a measured trait's learned law had too much variance where covariates explain a record; 810c95fe: a law learned outside the package took its scale from everybody, not from the people of the fit; 17d09b91, fda3bdd7: the penalty weights were judged by another evidence, so compare these fits only with each other |
 | [learning_schedules](results/learning_schedules) | `law_test.py`, `averages/learn_law.py` | d74448e6 | 2026-12-17 |  | made up | 0.259 h in 30 fits | d74448e6: the penalty weights were judged by another evidence, so compare these fits only with each other |
 | [likelihood](results/likelihood) | `likelihood.py` |  |  |  |  |  | no answer yet, no fits here, and no version named |
+| [limits](results/limits) | `summarize.py` | 906c0c47, b08edabc, 11dfdba0 and 3 more | 2026-12-17 |  |  | 0.269 h in 56 fits | 11dfdba0, ea08d964: the learned law of a measured trait ran away, so its r2, intervals and laws don't count; b08edabc, 11dfdba0, ea08d964, 76b07aec, c112d02f: a measured trait's learned law had too much variance where covariates explain a record; doesn't say what the data are |
 | [look_beyond](results/look_beyond) | `look_beyond.py` at 472f826c | f7c632fd | 2026-12-17 | 100 to 159 |  | the page says half an hour | f7c632fd: a measured trait's learned law had too much variance where covariates explain a record; f7c632fd: structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357; doesn't say what the data are |
 | [medium_svs](results/medium_svs) | `prior_study/medium_svs.py` | 00588216, a4c4258a | 2026-12-16 |  | traits made up on public 1000 Genomes haplotypes |  | doesn't say how long it takes |
 | [million_records](results/million_records) | `panel_parts.py`, `panel_cohort.py`, `million_ridge.py` at ae6d5bb3, `million_logistic_ridge.py` at ae6d5bb3, `run_commit.py`, `million_sweeps.py` at ae6d5bb3 | ddc6839d, ad9e7b4e, b6c83605 and 1 more | 2026-12-17 | 0 to 99, 20261217 | traits made up on public 1000 Genomes haplotypes | 58.1 h in 381 fits |  |
 | [mode_search](results/mode_search) | `polygenic_traits.py` at 13058112 | f614e62c, 13058112 | 2026-12-16 |  | made up |  | has no command; doesn't say how long it takes |
 | [one_strong_record](results/one_strong_record) | `one_strong_record.py` | 7b633120, 156b8488, 9d87c1e6 and 3 more | 2026-12-17 | 0 to 143 |  | 5.3 h in 864 fits | 7b633120, 156b8488: the penalty weights were judged by another evidence, so compare these fits only with each other; doesn't say what the data are |
 | [own_class](results/own_class) | `prior_study/own_class.py` | e976bc07, b463a9cb, 0474563e | 2026-12-16 | 0 to 31 | traits made up on public 1000 Genomes haplotypes | 5.97 h in 2912 fits |  |
-| [packed_codes](results/packed_codes) | `imputed_people.py`, `stored_size.py` at 5d61db29, `store_speed.py` at 5d61db29, `true_read.py` at 5d61db29 | 9a0bc370, 3df07cfa, ace88a13 and 3 more | 2026-12-17 |  | made up | the page says 28 minutes |  |
+| [packed_codes](results/packed_codes) | `imputed_people.py` at 5d61db29, `stored_size.py` at 5d61db29, `store_speed.py` at 5d61db29, `true_read.py` at 5d61db29 | 9a0bc370, 3df07cfa, ace88a13 and 3 more | 2026-12-17 |  | made up | the page says 28 minutes |  |
 | [pieces_or_panels](results/pieces_or_panels) | `pieces_or_panels.py` at e1557c11 | 3ac80fc6, e1557c11, 28f1fe1e | 2026-12-17 | 0 to 8 | made up | the page says half an hour |  |
 | [place_weights](results/place_weights) |  | dac8df51 | 2026-12-17 |  |  |  | names no script; doesn't say what the data are; doesn't say how long it takes |
 | [place_weights_fits](results/place_weights_fits) | `correctness.py` | 21cb42d0, 70898675, 0062cba5 and 3 more | 2026-12-17 | 0 to 19 | made up | 11.4 h in 1440 fits |  |

@@ -22,7 +22,7 @@ score beside them, and writes a row for each fit; started again, it goes on wher
 | Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/`; [its page](prior_study/README.md) says how to make the people and the traits | public 1000 Genomes haplotypes |
 | Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
 | Is the fit close to the exact posterior? | `gibbs.py`, which `tests/test_exact_posterior.py` runs | simulated |
-| Where did a run spend its time? | `profile_log.py`, `round_timeline.py` | the run's progress log |
+| Where did a run spend its time? | `profile_log.py` | the run's progress log |
 
 ## Results
 
