@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -10,11 +11,12 @@ import pytest
 from sv_pgs import law_learning, posterior_chains
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.artifact import FittedModel, load_model, model_subset, save_model
+from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw, nodes_of
 from sv_pgs.fit_model import fit
 from sv_pgs.learned_fit import GivenLaw
 from sv_pgs.product_statistics import compute_product_statistics
-from sv_pgs.stage2_wiring import _dosage_variance, _LawRecords
+from sv_pgs.stage2_wiring import _dosage_variance, _law_columns, _LawRecords
 from tests.budgets import cpu_budget
 from tests.stores import all_codes, trait_request, trait_store
 from tests.test_stage2_wiring import _fit
@@ -121,3 +123,17 @@ def test_a_trait_with_missing_people_gets_a_score_and_no_effect_where_its_people
         assert _r2(_scores(store, scoring)[~fitted_people], genetic[~fitted_people]) > 0.1
         assert np.isfinite(scoring.coefficients).all()
     assert rarest in fitted.scoring[0].store_rows and rarest not in fitted.scoring[1].store_rows
+
+
+@pytest.mark.parametrize("stated", [False, True])
+def test_a_long_deletion_is_structural_whether_or_not_the_store_states_its_length(stated: bool) -> None:
+    kinds = np.array([VARIANT_CLASS_LEGEND.index(name) for name in ("snv", "deletion", "deletion", "insertion")], dtype=np.uint8)
+    table = SimpleNamespace(
+        variant_class=kinds, ref_length=np.array([1, 1000, 4, 1]), alt_length=np.array([1, 1, 1, 301]), codes_per_unit=np.full(4, 127.0), annotation_legends={},
+        annotations={"sv_length": np.array([1.0, 999.0, 3.0, 300.0])} if stated else {},
+    )
+    group = SimpleNamespace(active_rows=np.arange(4), scales=np.array([40.0, 50.0, 60.0, 70.0]))
+    law = _law_columns(SimpleNamespace(variant_table=table), group, np.zeros(4), True)
+    step, length = (law.others[:, law.names.index(name) - 1] for name in ("SV", "SV length"))
+    np.testing.assert_allclose(step - step[0], [0.0, 1.0, 0.0, 1.0], atol=1e-12)
+    assert length[1] - length[3] == pytest.approx(np.log(999.0 / 300.0) / law.spreads[law.names.index("SV length")])
