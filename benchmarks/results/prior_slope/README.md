@@ -57,7 +57,7 @@ If only the yes/no traits fail 1 or 2, it goes in for quantitative traits alone.
 If not every fit is done when it is judged (written on the evening of 16 December 2026, before any of the 82 had been read with a learned slope): a trait counts once both
 versions have finished it. It takes at least 24 of the 32 SV traits, three of the five seeds of each other kind, and in strong LD 12 of the 16 seeds at each true slope; with
 fewer nothing is decided. Slow fits finish last, so the seeds that every kind has finished are also counted by themselves, and rules 1 and 2 have to hold there too. Traits
-that aren't finished are named. What happens if the prior's change with length (`../prior_sv_class`) goes in as well is written there.
+that aren't finished are named. What happens if the prior's change with length (`prior_sv_class` at 6337da87) goes in as well is written there.
 
 Quantitative traits can be fitted over the genotypes or over a band of their Gram matrix, and only the first way is meant to stay. SV traits 16 to 31 and the ten of `sv_per_record` and `sv_per_base` are fitted over the genotypes, all other
 quantitative ones over the band, each trait in the same way by every version. This was written before any fit over the genotypes had been read. The rules above hold for all traits

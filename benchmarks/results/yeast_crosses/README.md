@@ -1,6 +1,6 @@
 # Real traits of 13,950 yeast offspring: is SV-PGS better than ridge regression, and how long does it take?
 
-*The fits are running. The split, the rule and the expectations on this page were written before anyone had looked at a score.*
+*No fit of the package has ended with a score yet. The first stopped before a sweep, because the covariates explain 2,071 of the 310,240 records wholly; such records are left out since 431b6d6c. The split, the rule and the expectations on this page were written before anyone had looked at a score.*
 
 **Question.** With few individuals and very many variants, and linkage as strong as it gets: how much more does SV-PGS
 explain than ridge regression, does it still when whole families are new, and where does its time go?
