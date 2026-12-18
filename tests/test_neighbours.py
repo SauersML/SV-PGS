@@ -9,8 +9,8 @@ import numpy as np
 from sv_pgs.artifact import FittedModel, predict
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.genotype_files import SITES_FILE, import_genotypes
-from sv_pgs.neighbours import KEPT, Neighbours, learn, told_rows
-from sv_pgs.other_records import carried_over
+from sv_pgs.neighbours import GAUGES, KEPT, Neighbours, gauge_rows, learn, told_rows
+from sv_pgs.other_records import Found, carried_over, further_off, moved
 from tests.budgets import cpu_budget
 from tests.test_artifact import _model
 from tests.test_genotype_files import _vcf
@@ -48,7 +48,7 @@ def test_neighbours_that_fix_a_missing_deletion_leave_every_new_person_s_score_a
     whole, without = _store(tmp_path, "whole", new_people, np.arange(RECORDS)), _store(tmp_path, "without", new_people, np.delete(np.arange(RECORDS), DELETION))
     with DosageStore.open(train) as own, DosageStore.open(whole) as called, DosageStore.open(without) as lacking:
         model = _on_columns(_model(np.random.default_rng(4), train), own)
-        neighbours = learn(own, np.arange(400), np.arange(RECORDS), 1)
+        neighbours = learn(own, np.arange(400), np.array([DELETION]), 1)
         expected = predict(replace(model, provenance=carried_over(model, train / SITES_FILE, called, whole / SITES_FILE, None)[0].provenance), called, everybody, covariates, cpu_budget())
         found, said = {}, {}
         for name, kept in (("told", neighbours), ("untold", None)):
@@ -86,6 +86,52 @@ def test_what_neighbours_tell_is_the_regression_on_those_that_are_there(tmp_path
     assert DELETION + 1 not in beside[1, use] and 1 <= use.sum() < KEPT
     np.testing.assert_allclose(weights[1, use], ratios, atol=1e-3)
     np.testing.assert_allclose(told[1], 1.0 - np.mean((columns[DELETION] - ratios @ columns[beside[1, use]]) ** 2), atol=1e-3)
+
+
+def _pairs(rng: np.random.Generator, linked: np.ndarray) -> np.ndarray:
+    """Genotypes [records, people] of pairs, each a marker and a variant that has the marker's allele on the part ``linked`` of a person's chromosomes, and on the others one of its own, as common as the marker's."""
+    markers, own = rng.random((2, 80, linked.size, 2)) < 0.3
+    return np.stack([markers, np.where(rng.random(own.shape) < linked[:, None], markers, own)], axis=1).reshape(160, linked.size, 2).sum(axis=2).astype(float)
+
+
+def test_the_range_is_as_wide_as_neighbours_are_off_in_each_person(tmp_path: Path) -> None:
+    """In half of the new people the pairs are linked as in the fit's, in the others hardly. Every second variant is missing, and every third record is there turned round."""
+    rng, home = np.random.default_rng(8), np.arange(400) < 200
+    values = _pairs(rng, np.where(home, 0.95, 0.4))
+    records = np.arange(160)
+    kept, turned = records[records % 4 != 1], records % 3 == 0
+    train = _store(tmp_path, "train", _pairs(rng, np.full(1_000, 0.95)), records)
+    new = _store(tmp_path, "new", np.where(turned[:, None], 2.0 - values, values), kept)
+    row = np.full(160, -1)
+    row[kept] = np.arange(kept.size)
+    found = Found(row, turned & (row >= 0), np.zeros(160, dtype=np.int8), np.zeros(160, dtype=bool), np.ones(160))
+    with DosageStore.open(train) as own, DosageStore.open(new) as others:
+        codes = np.array(own.read_codes(0, 160)).astype(float) - 127.0
+        means, scales = codes.mean(axis=1), codes.std(axis=1)
+        neighbours = learn(own, np.arange(1_000), records, 1)
+        further, measured = further_off(neighbours, found, means, scales, others)
+        model = _model(np.random.default_rng(4), train).scoring[0]
+        rows = model.store_rows
+        scoring, _lost = moved(replace(model, signed_means=means[rows], signed_scales=scales[rows]), found, np.zeros(160), neighbours, further)
+    lacking = np.flatnonzero(row < 0)
+    beside, weights, told = neighbours.tell(lacking, row >= 0)
+    # A copy is 127 codes in these files.
+    columns = (127.0 * values - 127.0 - means[:, None]) / scales[:, None]
+    off = np.square(columns[lacking] - np.einsum("vk,vkp->vp", weights, columns[beside])).mean(axis=0)
+    claimed = (1.0 - told).mean() + np.array([(1.0 - told).mean(), told.mean()]) @ further
+    assert measured >= 80 and scoring.strays is not None
+    # From 40 pairs one person's own excess is known to about half of what is open at home, and it is never below 0.
+    for people, within in ((home, 0.5), (~home, 0.15)):
+        np.testing.assert_allclose(claimed[people].mean(), off[people].mean(), rtol=within)
+    assert off[~home].mean() > 5.0 * (1.0 - told).mean()
+    assert scoring.strays[~home].mean() > 5.0 * scoring.strays[home].mean()
+
+
+def test_variants_to_measure_on_are_those_that_the_scores_depend_on() -> None:
+    rows, sizes = np.arange(10, 5_010), np.where(np.arange(5_000) % 2, 1.0, 0.0)
+    chosen = gauge_rows([rows, np.array([3])], [sizes, np.array([1.0])], 1)
+    assert chosen.size == GAUGES and 3 in chosen and np.all(np.diff(chosen) > 0) and np.all(chosen[1:] % 2 == 1)
+    assert not gauge_rows([rows], [np.zeros(5_000)], 1).size
 
 
 def test_the_variants_that_get_neighbours_carry_the_score() -> None:

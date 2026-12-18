@@ -6,6 +6,10 @@ and all correlations among them, from its own people (``learn``). Where new peop
 are there take over its effect: with their correlations R among each other and r with the variant, each gets R^-1 r of it, which is the
 variant's expected genotype given theirs, and r' R^-1 r of its variance is told (``Neighbours.tell``). Nothing in it belongs to one person.
 
+The correlations are those of the fit's people. In others alleles can be linked otherwise, and the neighbours are then further off than 1 - r' R^-1 r. How far shows in
+those people's own file, on variants that it has together with their neighbours (``other_records.further_off``). So that every model has enough of these, a fit also keeps
+the neighbours of ``GAUGES`` variants drawn as the scores depend on them (``gauge_rows``).
+
 Only single changed letters are taken as neighbours, for these are in nearly every file, while a file that lacks one structural variant
 often lacks them all."""
 from __future__ import annotations
@@ -40,6 +44,10 @@ CARRIED = 0.99
 
 PEOPLE = 20_000
 """From at most so many people the correlations are taken. Theirs are then .007 off, one over the root of their number, and ``KEPT`` ratios from them tell .0004 less of a variant than the true ones would."""
+
+GAUGES = 1_000
+"""On so many variants it is measured how far neighbours are off in one person. Such a squared distance has a standard deviation of about 1.4 times its mean, as a normal deviate's square has, so the mean of so many is 5% off, and a range
+made from it 2%."""
 
 _APART = 0.01
 """A record of which those already chosen leave no more than this says nothing of its own; its ratio would be made of rounding and chance."""
@@ -140,6 +148,18 @@ def told_rows(store_rows: Sequence[I64Array], coefficients: Sequence[F64Array]) 
         if carried.size and carried[-1] > 0.0:
             chosen.append(np.asarray(rows)[order[: int(np.searchsorted(carried, CARRIED * carried[-1])) + 1]])
     return np.unique(np.concatenate(chosen))
+
+
+def gauge_rows(store_rows: Sequence[I64Array], sizes: Sequence[F64Array], seed: int) -> I64Array:
+    """Up to ``GAUGES`` store rows, each as likely as its share of the traits' expected squared effects, the ``sizes``: what is measured on them then holds for what the scores are made of."""
+    records = 1 + max((int(rows[-1]) for rows in store_rows if rows.size), default=-1)
+    share = np.zeros(records)
+    for rows, size in zip(store_rows, sizes, strict=True):
+        if (whole := float(size.sum())) > 0.0:
+            share[rows] += size / whole
+    if not share.any():
+        return np.zeros(0, np.int64)
+    return np.sort(np.random.default_rng(seed).choice(records, min(GAUGES, np.count_nonzero(share)), replace=False, p=share / share.sum()))
 
 
 def _windows(store: DosageStore, told: I64Array) -> list[tuple[int, int, I64Array]]:

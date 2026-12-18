@@ -29,7 +29,7 @@ from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_pro
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.known_genes import add_where_known
 from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, found_nothing
-from sv_pgs.neighbours import NEIGHBOURS, Neighbours, learn, told_rows
+from sv_pgs.neighbours import NEIGHBOURS, Neighbours, gauge_rows, learn, told_rows
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.score_files import PublishedScore, read_score
@@ -359,8 +359,10 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
         _write_accuracy(folder, first, measured, unmeasured | failed)
         if not (folder / NEIGHBOURS).exists():
             tell("which variants tell one that new people's files may lack")
-            carry = told_rows([scoring.store_rows for scoring in model.scoring], [scoring.coefficients for scoring in model.scoring])
-            learn(store, everybody.store_columns[everybody.training.any(axis=1)], carry, everybody.seed).write(folder / NEIGHBOURS)
+            read = [scoring.store_rows for scoring in model.scoring]
+            carry = told_rows(read, [scoring.coefficients for scoring in model.scoring])
+            gauges = gauge_rows(read, [scoring.coefficients**2 + scoring.posterior_draws.variance for scoring in model.scoring], everybody.seed)
+            learn(store, everybody.store_columns[everybody.training.any(axis=1)], np.union1d(carry, gauges), everybody.seed).write(folder / NEIGHBOURS)
         tell("what each type of variant contributes")
         types, = effect_report([model], store, _some(people, everybody.training.any(axis=1)), common, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)

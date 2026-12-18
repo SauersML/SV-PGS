@@ -186,7 +186,9 @@ model's variants among theirs and says how many are there, and how much of the s
   strands mixed, the variant counts as missing.
 - **A missing variant** gets what is expected of it, for everybody: the average of the people in the fit. If the file lists only what somebody has, as a VCF of one person does, a variant that
   isn't in it is most likely not there, and counts like that. Which it is, the file's own variants tell.
-- **The range** grows by what the missing variants could change. Their neighbours in the file carry part of that already, so it's rather too wide than too narrow.
+- **Its neighbours** in the file, the variants close to it, carry the part of its effect that they tell. Which they are and how well they do it, the fit learned from its own people.
+- **The range** grows by what stays unknown. In people of other ancestry the neighbours can be further off than in the people of the fit. `score` measures that for each person, on variants that
+  the file does have, makes their range as wide as it says, and tells you how much it is.
 
 Impute an array's genotypes before you import them: that brings most small variants back.
 

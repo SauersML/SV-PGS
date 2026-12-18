@@ -63,7 +63,7 @@ def _without_rare(model: FittedModel, enough: Sequence[I64Array], records: int) 
     for scoring, rows in zip(model.scoring, enough, strict=True):
         row = np.full(records, -1, dtype=np.int64)
         row[rows] = rows
-        own, lost = moved(scoring, Found(row, none.astype(bool), none.astype(np.int8), none.astype(bool), np.ones(records)), none, Neighbours.none())
+        own, lost = moved(scoring, Found(row, none.astype(bool), none.astype(np.int8), none.astype(bool), np.ones(records)), none, Neighbours.none(), None)
         kept.append((replace(own, constant=None), 1.0 - float(lost.sum())))
     scorings, parts = zip(*kept, strict=True)
     return replace(model, scoring=scorings), list(parts)
