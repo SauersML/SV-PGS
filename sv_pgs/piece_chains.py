@@ -30,7 +30,7 @@ from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _QUANTITIES, _UNIT, PIECE, Par
 from sv_pgs.progress import timing
 from sv_pgs.shared_crosses import all_or_nothing
 from sv_pgs.shared_rows import SharedRows
-from sv_pgs.visits import KINDS, LANES, OWN_TERMS, SUMS, WORD, Law, Laws, Likelihoods, all_measured, draw, laid, links
+from sv_pgs.visits import KINDS, LANES, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, shared_by_chains
 from sv_pgs.yes_no_terms import Asked, Reference, terms_of
 
 
@@ -209,17 +209,11 @@ def _drawn(
         load[:, : own.lanes] = own.load[here]
     linked, _ends, partners = zip(*(own.links[number] for own in common.weighed))
     laws, members = [law for fit in fits for law in fit.laws.values()], first._pieces.members[here]
-    likelihoods, which, terms = all_measured(len(laws), members.size), list[int](), list[np.ndarray]()
     for fit in fits:
         for trait, told in fit._told.items():
             if number not in told:
                 fit._tell(trait, number, here, genotypes)
-        for trait in fit.laws:
-            which.append(len(terms) if trait in fit._own else -1)
-            if trait in fit._own:
-                terms.append(fit._own[trait][:, here])
-    if terms:
-        likelihoods = Likelihoods(np.array(which, dtype=np.int64), np.stack(terms))
+    terms = {place: fit._own[trait][:, here] for place, (fit, trait) in enumerate((fit, trait) for fit in fits for trait in fit.laws) if trait in fit._own}
     laws_here = Laws(
         *common.laid, np.stack([fit._models.classes[one][here] for fit in fits for one in fit._first]), np.stack([law.log_scale[members] for law in laws]),
         np.stack([np.ones(members.size) if law.acting is None else law.acting[members] for law in laws]),
@@ -229,11 +223,13 @@ def _drawn(
     keys = np.array(
         [np.random.SeedSequence([fit._seed, trait, chain, fit.reads, number]).generate_state(1)[0] for fit in fits for trait, chain in fit._names.tolist()], dtype=np.int64,
     )
-    launch(
-        draw, products, genotypes.record, first._signs[here], tables, common.among, loads, common.lanes, np.stack([own.left[here] for own in common.weighed]), np.concatenate(linked),
-        np.cumsum([0, *map(len, linked)]), np.concatenate(partners), laws_here, likelihoods, common.owner, common.covered, common.sizes, squares, common.noise, first._before, first._passes,
-        keys, effect, steps, found,
-    )
+    signs, left, ends = first._signs[here], np.stack([own.left[here] for own in common.weighed]), np.cumsum([0, *map(len, linked)])
+    for chains, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect):
+        launch(
+            draw, chains, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.concatenate(partners), laws_here, likelihoods, common.owner,
+            common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, effect, steps, found,
+        )
+        del likelihoods
     return effect, steps, found
 
 

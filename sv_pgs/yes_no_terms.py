@@ -202,9 +202,14 @@ def _peak(pull, bend, share, square):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _end(shift, peak, pull, bend, share, square, variance):
-    """How far out a node of this ``variance`` has effects that count: where its density has lost what the likelihood can win from no effect to its ``peak``, and what ``DEVIATIONS`` cost."""
-    gain = pull * (peak - shift) - _lost(peak, bend, share, square) + _lost(shift, bend, share, square)
+def _gain(shift, peak, pull, bend, share, square):
+    """What the likelihood wins from no effect to its ``peak``."""
+    return pull * (peak - shift) - _lost(peak, bend, share, square) + _lost(shift, bend, share, square)
+
+
+@compiled(nogil=True, error_model="numpy")
+def _end(gain, variance):
+    """How far out a node of this ``variance`` has effects that count: where its density has lost what the likelihood can ``gain``, and what ``DEVIATIONS`` cost."""
     return np.sqrt((DEVIATIONS * DEVIATIONS + 2.0 * max(gain, 0.0)) * variance)
 
 
@@ -237,8 +242,8 @@ def _heights(far, shift, pull, bend, share, square, heights, lines, powers, expo
 def _together(curve, j, i, shift_j, shift_i, link_j, link_i, far_j, far_i):
     """The log likelihood of two linked effects against none, each in its own unit: one first and then the other, the mean of the two orders. The ``shift`` of each is without the other, which adds its effect
     times the ``link`` of the one it shifts."""
-    pull_j, bend_j, share_j, square_j = curve[:, j]
-    pull_i, bend_i, share_i, square_i = curve[:, i]
+    pull_j, bend_j, share_j, square_j = curve[j]
+    pull_i, bend_i, share_i, square_i = curve[i]
     beside_j, beside_i = shift_j + link_j * far_i, shift_i + link_i * far_j
     first = _lost(shift_j, bend_j, share_j, square_j) - _lost(shift_j + far_j, bend_j, share_j, square_j)
     first += _lost(beside_i, bend_i, share_i, square_i) - _lost(beside_i + far_i, bend_i, share_i, square_i)

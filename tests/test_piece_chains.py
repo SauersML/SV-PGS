@@ -510,10 +510,10 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
     numbers = list(range(len(pieces.bounds) - 1))
     moving = [[None, None, numbers[::2]], [numbers[1:], None, None], [None, None, None]]
 
-    def launch(kernel, products, *arguments):
+    def launch(kernel, first, *arguments):
         if kernel is piece_chains.draw:
-            drawn.append(products.shape[1])
-        return launched(kernel, products, *arguments)
+            drawn.append(first.size)  # the chains
+        return launched(kernel, first, *arguments)
 
     def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
         return chains_over(problem, [chains_of(part_of(problem, trait, pieces), counts[trait])], [trait], source=source, sets=range(counts[trait]), passes=passes, seed=3)
