@@ -74,7 +74,8 @@ used, with 100,000 records. Right: whole fits of one trait with a million record
 - **Shorter learning isn't enough.** On six other traits 33 rounds in place of 65 lose .0015 of r2 (.0006), 17 lose .0063 (.0011).
 - **Not shown:** yes/no traits, whose reads are counted apart, and chains that go on from an earlier fit's.
 
-`reads_after_learning.tsv` has every trait. The scripts are in the commit that brought this section, benchmarks/reads_after_learning.py and reads_after_learning_whole.py.
+`reads_after_learning.tsv` has every trait. To repeat it, take commit 94d2ebee, which has both scripts:
+`python -m benchmarks.reads_after_learning COHORT STORE MINUTES` for the eight traits and `python -m benchmarks.reads_after_learning_whole COHORT OUT 100000` for the million.
 
 ## What this doesn't show
 
