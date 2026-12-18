@@ -10,8 +10,9 @@ law 23 to 29. Those are the versions that learn the law from samples (5ab2e913 a
 
 At b08edabc three of five traits settled: two strong ones, with r2 of the genetic part .001 below what the true law gives (.706 and .924), and one without any genetic part, whose score is next to nothing. A
 weak trait and the trait of all earlier fits here did not. The weak one is .011 below the true law. On the other one the fit has r2 .512, where the last version that searched for its prior had .458 after 921 seconds
-(c5a4da47) and the fastest one .427 after 298 to 375 (17da1483). 5ab2e913 has the same r2 and calls that trait converged after 65 rounds, but by a looser rule: its two starts had found different laws, and only the
-newer rule asks whether their scores agree. So the 455 further rounds brought that trait no accuracy, and no fit of it has converged by the newer rule. Each trait is one draw. A yes/no trait still searches for its prior here.
+(c5a4da47) and the fastest one .427 after 298 to 375 (17da1483). 5ab2e913 has the same r2 and calls that trait converged after 65 rounds. Both
+versions compare the scores of the fit's two starts, but b08edabc also asks whether any round has seen the law that is handed out. That is why it went on after 65 rounds, and from 130 rounds on the two starts' scores
+differed too, by .004 to .009 of r2. So the 455 further rounds brought that trait no accuracy, and no fit of it has converged by the newer rule. Each trait is one draw. A yes/no trait still searches for its prior here.
 
 **While the prior was searched for, no fit of 100,000 people converged.** With 100,000 records and one quantitative trait a whole fit took 6 minutes on 16 cores of a busy machine once the sweeps went
 through pieces of 1,024 records, and 10 on a slower and busier one; the version before them took 35 on the first machine. At 1c515e1e it took 28 minutes, and 3.8 hours with the same scores at 8d4c36ac. What it lacked was the average over the trait's other solutions: 64 orders found 66 of them, and the average was still moving. With 30,000 people one simulated trait
