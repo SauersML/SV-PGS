@@ -1,10 +1,16 @@
 # How long does a whole fit of 100,000 people take, and where does the time go?
 
 <!-- version -->
-*Made with 8508695d (2026-12-18), the newest of 49 versions here.*
+*Made with 7b27ce2f (2026-12-18), the newest of 50 versions here.*
 <!-- /version -->
 
-**Answer.** On 16 cores of a busy EPYC 9534 a whole fit of one quantitative trait of 100,000 people takes 41 minutes with 5 million records (c8c78b21), 16 with 2 million (a53f83ef), 5.6 to 5.8 with a
+**Answer.** With 7b27ce2f a whole fit of one quantitative trait of 100,000 people with a million records takes 4.0 minutes. For 12,000 people it takes 2.8 minutes with a million records and 12.4 with 5 million.
+These are one fit each on 16 cores of a busy EPYC 7763, and hold 10.1, 4.5 and 17.1 GB of memory. For 100,000 people with 5 million records the newest fit is that of 52df082f, 11.5 minutes (`results/limits`).
+
+**With 12,000 people the score is weak and its intervals are too narrow.** r2 with the genetic part is .036 with a million records and .031 with 5 million, where 100,000 people give .326 with a million. The 90% intervals hold
+.899 of the genetic values of new people with a million records, but only .835 with 5 million. With 100,000 people they hold .868.
+
+**Earlier versions, by size.** On 16 cores of a busy EPYC 9534 a whole fit of one quantitative trait of 100,000 people took 41 minutes with 5 million records (c8c78b21), 16 with 2 million (a53f83ef), 5.6 to 5.8 with a
 million and 1 with 100,000 (both 8508695d). The sizes above a million are one fit each. Of the 41 minutes, learning the law of the effects and sampling the posterior take 16 each, hashing the genotypes' files 4 and
 reading them 2. At its highest the process holds 44 GB of memory with 5 million records, 19 with 2 million, 10.5 with a million and 3 with 100,000, and 2.8 of the 44 are mapped files that the system can take back. In all these fits the law settled at the first try. How far each part is from what the hardware
 allows is in `results/limits`.
@@ -128,6 +134,7 @@ In c6063aeb all three searches converged too, but it had made only 25 of up to 6
 uv run --with msprime==1.4.5 python -m benchmarks.speed fit 2k WORK
 uv run --with msprime==1.4.5 python -m benchmarks.speed fit 100k WORK --people 30000 --commit COMMIT --minutes 105
 uv run --with msprime==1.4.5 python -m benchmarks.speed fit 100k WORK --people 30000 --traits 8 --cases 0.01 --orders 4
+OPENBLAS_NUM_THREADS=1 uv run python -m benchmarks.speed size svpgs COHORT SVPGS.npy --people 12000
 uv run python -m benchmarks.summarize
 ```
 
@@ -135,12 +142,13 @@ The first is the small version: one to two minutes on 8 to 16 cores. It converge
 has no value yet for a prior that has narrowed to one variance. The second makes a row of the table; without `--people` it takes all
 100,000. It needs Linux and 16 cores. With LD blocks of this width the fits took up to 41 GB of memory, and simulating the cohort takes 8 to 10 minutes, 39 GB of memory and 11 GB of disk. Both
 check the cohort's checksum before they fit. The third fits eight diseases together, each with causal records of its own and 1% cases; without `--cases` the
-traits are quantitative. `--orders 4` cuts the search for other modes from 64 orders to 4. The last makes `summary.tsv`. For the rows with a note on the seed, 1 or 2 was added to what `fit_model.cohort_seed`
+traits are quantitative. `--orders 4` cuts the search for other modes from 64 orders to 4. The fourth fits the trait `quantitative` of a kept `panel` cohort (COHORT, made as below) and prints one line with
+the seconds, the memory and r2; SVPGS.npy gets the scores. Without `--people` it takes all 100,000. The last makes `summary.tsv`. For the rows with a note on the seed, 1 or 2 was added to what `fit_model.cohort_seed`
 returns.
 
 `speed.py` never forces the band, so it doesn't repeat the rows whose note says that it was forced.
 
 A commit that isn't in main has a tag: `git fetch origin tag experiment/speed_100k/COMMIT`. Rows whose note names `--blas-threads` were started with that
 option by their commit's own `benchmarks/scale_fit.py`; `speed.py` runs them with the factor on one thread. The rows of `wide` come from
-`benchmarks/prior_study`. Those of `panel` are the trait `quantitative` of the cohort that `python -m benchmarks.panel_parts PARTS WORK chr17 chr18 chr19 chr20 chr21 chr22` and `python -m benchmarks.panel_cohort PARTS OUT` make in 22 minutes on 16 cores (15 GB), and the traits of `law_test` those of `benchmarks/law_test.py`. Each is one
+`benchmarks/prior_study`. Those of `panel` are the trait `quantitative` of the cohort that `python -m benchmarks.panel_parts PARTS WORK chr17 chr18 chr19 chr20 chr21 chr22` and `python -m benchmarks.panel_cohort PARTS OUT` make in 22 minutes on 16 cores (15 GB). `python -m benchmarks.panel_cohort PARTS WIDER --around OUT --records 5000000` adds records to it up to 5 million, for the same people and the same trait, in 27 minutes (15 GB). The traits of `law_test` are those of `benchmarks/law_test.py`. Each is one
 `fit_model.write_model` on the 100,000 training people. `sv-pgs fit` makes two fits since 16f2b948, one of them on four fifths of the people.

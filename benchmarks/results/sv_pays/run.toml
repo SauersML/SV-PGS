@@ -54,6 +54,21 @@ commit = "a6be28f865e5"
 each = {arm = ["one_density", "oracle"], measurement = ["truth", "without_svs"], scenario = ["sv_10_often", "sv_10_often_binary_50", "sv_10_often_binary_10", "sv_10_often_binary_2"], seed = "0-17"}
 run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm {arm} --measurement {measurement} --train 10000 --train-group all --scenarios {scenario} --heritabilities 0.2 --seeds {seed} --out $OUT/fits"
 
+[[step]]  # sections 1 to 3 with the fit of 18 December, each on 4 cores: about 10 seconds a fit
+commit = "7b27ce2f58ea"
+each = {measurement = ["truth", "without_svs", "misread_0.95", "misread_0.8", "misread_0.5", "misread_0.2"], seed = "0-17"}
+run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm full --measurement {measurement} --train 10000 --train-group all --scenarios sv_10_often --heritabilities 0.05 --seeds {seed} --out $OUT/fits"
+
+[[step]]
+commit = "7b27ce2f58ea"
+each = {measurement = ["truth", "without_svs", "tagged_0", "tagged_0.9", "tagged_0.99", "tagged_1"], seed = "0-13"}
+run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm full --measurement {measurement} --train 10000 --train-group EUR --scenarios sv_10_often --heritabilities 0.05 --seeds {seed} --out $OUT/fits"
+
+[[step]]
+commit = "7b27ce2f58ea"
+each = {people = ["1000", "3000"], measurement = ["truth", "without_svs"], seed = "0-13"}
+run = "python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm full --measurement {measurement} --train 10000 --train-group EUR+AFR_admixed:{people} --scenarios sv_10_often --heritabilities 0.05 --seeds {seed} --out $OUT/fits"
+
 [[step]]  # verdicts.tsv and summary.tsv, made in the checkout from the new rows
 commit = "4416905699a0"
 run = """

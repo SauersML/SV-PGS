@@ -63,8 +63,8 @@ SEVERAL_LINES = re.compile(r"```.*?```|(?:(?<=\n\n)|(?<=^))(?: {4}[^\n]*\n)+", r
 """Code: between two fences, or indented after an empty line."""
 OTHER_TOOLS = re.compile(r"(?:logistic_)?ridge|(?:gblup|ldpred2|megaprs|sbayesrc|lasso|elastic|bayesr|gmrm|gvamp|mtag)")
 """How the names of methods begin that aren't SV-PGS. The commit of their rows is that of the script, and says nothing about the package."""
-TABLE_ROW = re.compile(r"^\| `([0-9a-f]{8,40})`", re.MULTILINE)
-"""A row of a table on a page that begins with a commit: a version that the page has numbers of, though not each fit."""
+TABLE_ROW = re.compile(r"^(?:\| `|Measured with `?)([0-9a-f]{8,40})\b", re.MULTILINE)
+"""A row of a table on a page that begins with a commit, or the sentence above a table that says what it was measured with: a version that the page has numbers of, though not each fit."""
 CHECKOUT = re.compile(r"git checkout ([0-9a-f]{8,40})\b(?! --)")
 """Where a page's scripts stand. With ``-- sv_pgs`` behind it the line brings that version's package, and then it is one that made a number."""
 COMMAND_AT = re.compile(r"`[^`\n]*\bpython3? -m benchmarks[^`\n]*` at `?[0-9a-f]{8,40}\b")

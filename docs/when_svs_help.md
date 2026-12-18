@@ -1,7 +1,7 @@
 # When do structural variants help?
 
 <!-- version -->
-*All results behind this page were made before d0c49a9b (2026-12-17). Since then measured traits are fitted in another way, so the page says how the package did, and not how it does now.*
+*2 of the 3 results behind this page were made before d0c49a9b (2026-12-17). Since then measured traits are fitted in another way, so the page says how the package did, and not how it does now.*
 <!-- /version -->
 
 ## The rule
@@ -92,23 +92,24 @@ its tags do. Measured was the reverse: per share of the variance 0.18 in admixed
   one. A second calculation includes that. For five traits whose fits its author had not seen it gave 0.31 in Europeans and 0.15 in
   admixed Africans, and the fits gave 0.31 and 0.14.
 
-**Calls with errors: only their r2 with the truth counts.** Simulated calls with an r2 of 0.95 kept 0.87 of what the SVs add, of 0.8 0.54, of 0.5 0.22 and of 0.2 0.03. A calculation made before the fits had said 0.84,
-0.55, 0.22 and 0.04. It made no measurable difference whether alleles are missed or false ones added, and on average even badly called SVs didn't make a score worse. By the same calculation, calls that are only as good as the SNPs' prediction leave
-about half of the gain.
+**Calls with errors: only their r2 with the truth counts.** Simulated calls with an r2 of 0.95 kept 0.88 of what the SVs add, of 0.8 0.56, of 0.5 0.20 and of 0.2 0.02. A calculation made before the fits had said 0.84,
+0.55, 0.22 and 0.04. In older fits it made no measurable difference whether alleles are missed or false ones added. On average even badly called SVs didn't make a score worse. By the same calculation, calls that are only
+as good as the SNPs' prediction leave about half of the gain.
 
-**An SV with a near twin can lose its effect abroad.** If a SNP agrees with the SV in the training people with an $r^2$ of 0.9 or more, the fit can hardly tell them apart and divides the effect between them. At home that costs
-nothing. In a group where the SNP says nothing about the SV, the $r^2$ of the score fell by 0.014 (standard error 0.006) at 0.9, by 0.03 at 0.95 and by 0.12 at 1, where SVs add 0.11 in all. SVs above the rule's 30 keep their
-effect up to about 0.95. This is the worst case, as most real SNPs still say something abroad.
+**An SV with a near twin no longer loses its effect abroad.** If a SNP agrees with the SV in the training people with an $r^2$ of 0.9 or more, the data can hardly tell them apart. Older fits divided the effect between
+them, and in a group where the SNP says nothing about the SV the $r^2$ of the score fell by 0.12 (standard error 0.03) when the two were the same in training. With the fit of 7b27ce2f it falls by 0.003 (0.002) there, and
+at home by nothing that can be measured. This was tested with neighbours that aren't SVs themselves.
 
-**People of the other ancestry in training help the whole score more than its SVs.** With 1,000 admixed Africans among 10,000 training people the $r^2$ in admixed Africans rose from 0.29 to 0.38, and without SVs from 0.18
-to 0.26. What SVs add per share of the variance didn't change measurably (+0.015, standard error 0.016). With 3,000 it may have (+0.06, 0.03).
+**People of the other ancestry in training help the whole score and its SVs.** With 1,000 admixed Africans among 10,000 training people the $r^2$ in admixed Africans rose from 0.30 to 0.47, and without SVs from 0.19 to
+0.30. What SVs add there per share of the variance rose from 0.19 to 0.29 (change +0.095, standard error 0.033), and with 3,000 to 0.34 (+0.144, 0.042). Older fits had shown no measurable change with 1,000.
 
 **A yes/no trait counts as fewer people.** If all that is known is who is ill, 5,000 cases among 10,000 people tell as much as 6,400 people whose trait was measured, 1,000 cases as much as 3,400 and 200 cases as much as 1,200.
 For a share $K$ of cases it is $\varphi^2 / (K (1 - K))$ of the people, with $\varphi$ the height of the normal curve at the threshold. With the people counted this way the rule of 30 held in the simulated traits: SVs above it kept
 0.95 or more of their effect. With 200 cases the data still gave 0.38 per share of the variance (standard error 0.05), against 0.41 (0.04) with the trait measured. The prior that the fit learns got 0.28 (0.05) of the 0.38, and what it
 missed were SVs below 30.
 
-These four come from [`benchmarks/results/sv_pays`](../benchmarks/results/sv_pays/README.md), with 14 to 18 traits each.
+These four come from [`benchmarks/results/sv_pays`](../benchmarks/results/sv_pays/README.md), with 14 to 18 traits each. The first three were measured at 7b27ce2f, the one on yes/no traits
+with older fits.
 
 ## How well SNPs predict SVs in real people
 

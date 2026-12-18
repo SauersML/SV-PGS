@@ -110,7 +110,7 @@ def measured(command: list[str], log: Path, folder: Path, environment: dict[str,
     if status:
         late = limit is not None and seconds >= limit
         reason = f"did not finish in {limit:.0f} s" if late else f"ended with status {os.waitstatus_to_exitcode(status)}"
-        raise (Unfinished if late else RuntimeError)(f"{' '.join(command)} {reason}. Its last lines:\n" + "\n".join(text.splitlines()[-40:]))
+        raise (Unfinished if late else RuntimeError)("\n".join([' '.join(command), reason, *text.splitlines()[-40:]]))
     return {"seconds": seconds, "peak_gb": max(*peaks, usage.ru_maxrss / 1e6)}, text
 
 

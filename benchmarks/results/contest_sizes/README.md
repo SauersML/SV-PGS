@@ -40,6 +40,11 @@ All 84 fits ended, each found a law that settled, and none is empty. Mean `r2` o
 
 `measured_summary.tsv`, `measured_gaps.tsv` and `measured_bar.tsv` hold every number, over the two measured kinds alone.
 
+    python -m benchmarks.reproduce contest_sizes
+
+draws the people and traits again, fits every tool and makes these three tables; with `--dry` it only shows the commands of `run.toml`. Nobody has run it from the
+beginning yet, and the tables here were made by the same functions before `benchmarks.sizes` had a command of its own. The yes/no traits are not in it.
+
 ## All ten kinds of trait, `0c139f4c`
 
 *This version is from before a measured trait's effects were sampled, and its yes/no fits don't show how the package treats such traits today.*

@@ -3,7 +3,10 @@
 A fit that failed counts as 0 in ``r2`` and in the log loss saved, and as endless in time and memory, for every tool. A seed has
 the same effects and noise in the measured trait and its yes/no traits, so over several kinds of trait the unit is the seed.
 """
+import argparse
 import csv
+import shutil
+import tempfile
 from collections import defaultdict
 from collections.abc import Iterable
 from pathlib import Path
@@ -153,3 +156,31 @@ def tables(folder: Path) -> dict[str, str]:
     return {"summary.tsv": text("people heritability scenario method fits lost empty converged r2 slope true_slope in_interval intervals log_loss_saved median_seconds median_peak_gb", summary),
             "gaps.tsv": text("people heritability scenario svpgs other pairs svpgs_less_other low high", gaps),
             "bar.tsv": text("people heritability svpgs condition verdict why", bar)}
+
+
+def main() -> None:
+    """The tables of the fits whose rows ``benchmarks.contest rows`` printed into one file or several."""
+    parser = argparse.ArgumentParser(description=main.__doc__)
+    parser.add_argument("rows", type=Path, nargs="+")
+    parser.add_argument("--named", type=Path, required=True, help="named.tsv: the tool that was named beforehand for each kind of trait")
+    parser.add_argument("--version", required=True, help="the version of SV-PGS, eight digits, that gaps.tsv and bar.tsv are about")
+    parser.add_argument("--out", required=True, help="how the tables' paths begin, such as FOLDER/measured_")
+    arguments = parser.parse_args()
+    files = [file.read_text(encoding="utf-8").splitlines() for file in arguments.rows]
+    header = files[0][0]
+    if any(lines[0] != header for lines in files):
+        parser.error("the files have different columns")
+    with tempfile.TemporaryDirectory() as scratch:
+        folder = Path(scratch)
+        fits = [header, *(line for lines in files for line in lines if line != header)]
+        (folder / "fits.tsv").write_text("\n".join(fits) + "\n", encoding="utf-8")
+        shutil.copy(arguments.named, folder / "named.tsv")
+        written = tables(folder)
+    for name, table in written.items():
+        first, *rows = table.splitlines()
+        kept = rows if name == "summary.tsv" else [row for row in rows if f"svpgs {arguments.version}" in row.split("\t")]
+        Path(f"{arguments.out}{name}").write_text("\n".join([first, *kept]) + "\n", encoding="utf-8")
+
+
+if __name__ == "__main__":
+    main()

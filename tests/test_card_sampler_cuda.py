@@ -382,8 +382,9 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     sampler.read(noise)
     before = sampler.effect.get()
     np.testing.assert_array_equal(sampler.states(), before.T)
-    sampler.resize(factors, targets)
-    np.testing.assert_allclose(sampler.effect.get(), before * factors, rtol=1e-6)
+    kept = np.arange(8) != 3
+    sampler.resize(factors, kept, targets)
+    np.testing.assert_allclose(sampler.effect.get(), before * factors * kept, rtol=1e-6)
     np.testing.assert_allclose(sampler.sizes, SIZE + 2.0 * np.log(factors))
     assert _drift(problem, sampler) <= 1e-5
     weights, residuals, rows = problem[-3:]
@@ -479,7 +480,7 @@ def test_people_shared_among_cards_have_the_draws_of_one_card(monkeypatch: pytes
             sampler.read(noise)
             noises = sampler.measured(targets)
             if number == 0:
-                sampler.resize(factors, targets)
+                sampler.resize(factors, np.ones(factors.size, dtype=bool), targets)
         sampler.read(noise * noises[0] / noises[0].mean(), sampler.rounds(2)[1])
         assert _drift(problem, sampler) <= 1e-5
         averages = np.zeros((TRAITS * 4 // 2, len(SUMS), 1_100))

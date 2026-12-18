@@ -113,6 +113,10 @@ def rescaled(
     """A new overall size of every chain's effects given all else. ``targets``: the model's target as ``moving`` takes it. ``beside``: the variances that the heritability is held against.
     ``priors``: each chain's of its size (``size_prior``)."""
     _left, scores, products = moving.measured(targets)
+    # Effects that explain a hundredth of one noise standard deviation, over all people together, say the same to every other effect as none. What the residuals hold of them is mostly
+    # rounding, which a factor would make as large as itself: they count as 0, and the residuals are the target again.
+    kept = scores > 0.01**2 * noise
+    scores, products = scores * kept, products * kept
 
     def density(chain: int) -> Callable[[float], float]:
         def at(log_factor: float) -> float:
@@ -122,7 +126,7 @@ def rescaled(
 
         return at
 
-    moving.resize(np.exp([_factor(density(chain), random) for chain in range(noise.size)]), targets)
+    moving.resize(np.exp([_factor(density(chain), random) for chain in range(noise.size)]), kept, targets)
 
 
 @dataclass(frozen=True)
