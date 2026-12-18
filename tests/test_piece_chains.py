@@ -187,7 +187,7 @@ def test_the_overall_size_is_drawn_where_the_effects_are_next_to_nothing() -> No
     chains = chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=2, seed=5)
     read(chains, problem, noise)
     # What they explain is then a share of 1e-18 of the trait, or less.
-    chains.resize(np.full(count, 1e-9), target)
+    chains.resize(np.full(count, 1e-9), np.ones(count, dtype=bool), target)
 
     def prior(size: float) -> float:
         asked.append(size)
@@ -196,6 +196,9 @@ def test_the_overall_size_is_drawn_where_the_effects_are_next_to_nothing() -> No
 
     rescaled(chains, target, noise, noise, [prior] * count, np.random.default_rng(3))
     assert np.isfinite(chains.sizes).all() and np.isfinite(chains.effect).all()
+    # A larger size must not make the residuals' rounding as large as itself.
+    assert chains.sizes.max() > 0.0
+    assert_residuals(problem, np.zeros(count, dtype=np.int64), chains, chains.residuals())
 
 
 def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
@@ -212,7 +215,7 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 
     chains, target, taken = 4_000, np.array([0.6, 0.8]), []
     # The effects explain the whole trait, so the best factor is 1.
-    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.ones(chains), np.ones(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
+    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.ones(chains), np.ones(chains)), sizes=np.zeros(chains), resize=lambda factors, _kept, _targets: taken.append(factors))
     rescaled(moving, [target], np.full(chains, 1e-24), np.ones(chains), [lambda _place: 0.0] * chains, np.random.default_rng(3))
     # Uniform over slices of half width sqrt(2 E) deviations, E exponential: a variance of two thirds.
     moves = (taken[0] - 1.0) / 1e-12
@@ -506,7 +509,7 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     assert np.isnan(chains.averages()[..., ~moved]).all() and np.isfinite(chains.averages()[..., moved]).all()
     # All effects at once by a factor.
     before = chains.states().copy()
-    chains.resize(np.linspace(0.5, 2.0, 6), problem["residuals"])
+    chains.resize(np.linspace(0.5, 2.0, 6), np.ones(6, dtype=bool), problem["residuals"])
     np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
     residuals = chains.residuals()
     assert_residuals(problem, models, chains, residuals)
@@ -745,7 +748,7 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
     here, there, plain = (chains_over(problem, {2: (model_of(problem, 2), 3)}, sets=range(3), passes=2, seed=6) for _place in range(3))
     for _turn in range(2):
         read(here, problem, noise)
-    here.resize(factors, problem["residuals"][[2]])
+    here.resize(factors, np.ones(3, dtype=bool), problem["residuals"][[2]])
     held = here.held()
     there.go_on(**held)
     plain.go_on(**held | {"sizes": np.zeros(3)})
