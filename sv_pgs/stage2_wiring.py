@@ -29,10 +29,10 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass
+from functools import partial
 from pathlib import Path
 from typing import Mapping, NamedTuple, Sequence
 
-import numba
 import numpy as np
 from numpy.typing import NDArray
 from threadpoolctl import threadpool_limits
@@ -65,7 +65,7 @@ from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, checked_log_reliability, frequency_annotation, most_columns,
     most_law_columns, small_kinds, smooth_shift_record, standardized_terms, structural_records,
 )
-from sv_pgs.covariates import shared_covariates
+from sv_pgs.covariates import CovariateBasis, covariate_basis, shared_covariates
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.progress import GB, log, spelled, timing, tell
@@ -270,7 +270,7 @@ def _fill_resident(source: StreamedDualSource | ShardedDualSource) -> None:
         log(f"stage2 wiring: the resident genotype codes are held on every device, filled in {time.perf_counter() - started:.0f} s")
 
 
-UNIT_VERSIONS = {"stage0": 11, "genotypes": 1}
+UNIT_VERSIONS = {"stage0": 11, "genotypes": 1, "covariates": 1}
 """The version of what makes each of a group's units. Raise it in the commit that makes the unit come out otherwise for the same inputs,
 and in no other: the facts hold no source code, so a restarted fit would go on from what the old code made. A finished
 model's facts hold the package's source instead (``fit_model.fit_identity``)."""
@@ -284,6 +284,17 @@ def _units(restart: Path, group: I64Array) -> Path:
 def _genotypes(units: Path, store_key: str, candidates: I64Array, columns: I64Array) -> Unit:
     """The unit of a group's genotypes (``TrainingCodes``) among its ``units``."""
     return Unit(units / "genotypes", facts({"store": store_key, "candidates": candidates, "columns": columns, "version": UNIT_VERSIONS["genotypes"]}))
+
+
+def _basis(bases: Path, covariates: F64Array) -> CovariateBasis:
+    """``covariate_basis`` from its unit among a group's ``bases``, made where there is none of these ``covariates``. On another type of processor its columns come out with other signs, and as
+    others altogether where two directions vary alike. Stage 0's products and what a fit has saved are for those it began with."""
+    unit = Unit.named(bases, facts({"covariates": covariates, "version": UNIT_VERSIONS["covariates"]}))
+    if unit.record() is None:
+        with unit.make() as folder:
+            np.savez(folder / "basis.npz", **covariate_basis(covariates)._asdict())
+    with np.load(unit.place / "basis.npz", allow_pickle=False) as basis:
+        return CovariateBasis(**basis)
 
 
 def _sets(training: BoolArray, covariate_columns: BoolArray) -> list[tuple[bytes, bytes]]:
@@ -434,10 +445,11 @@ def _stage0(
 ) -> Unit:
     """The Stage 0 unit at ``place`` of the group's people who are ``counted`` (``_fit_group``), made (``compute_product_statistics``) where there is none of these
     inputs. Its facts are the store's content, the candidate records, the group's rows and who of them counts, their covariates and targets in their order, the
-    host's threads, since the products' last digits go by them, or 0 for a card's products, the random columns' ``seed`` and Stage 0's version."""
+    random columns' ``seed`` and Stage 0's version. The products' last digits go by the machine that made them, which is no fact: a fit that goes on elsewhere
+    keeps those it began with."""
     unit = Unit(place, facts({
         "store": store_key, "candidates": codes.candidates, "training": codes.columns, "counted": counted, "covariates": covariates[counted], "targets": targets[counted],
-        "threads": numba.get_num_threads() if budget.device_kind == "cpu" else 0, "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
+        "seed": str(seed), "version": UNIT_VERSIONS["stage0"],
     }))
     if unit.record() is not None:
         log(f"stage2 wiring: Stage 0 reused from its restart unit {place.name}")
@@ -611,7 +623,7 @@ def _fit_group(
     store_key = store_key if again else uuid.uuid4().hex
     binary = trait_type == TraitType.BINARY
     labels = targets
-    adjusted, coefficients = zip(*shared_covariates(covariates, covariate_columns, training), strict=True)
+    adjusted, coefficients = zip(*shared_covariates(covariates, covariate_columns, training, partial(_basis, units / "covariates")), strict=True)
     widths = np.count_nonzero(covariate_columns, axis=1).tolist()
     sites: list[BernoulliSites | None] = [None] * models.shape[0]
     results: list[ModelFit | None] = [None] * models.shape[0]
@@ -892,7 +904,8 @@ def _fit_group(
         def journaled() -> ModelFit:
             # What a fit that ran out of memory held can be in cycles.
             gc.collect()
-            with keeping(journal, kept[model].facts) if kept else contextlib.nullcontext():
+            # What a fit has saved is for these columns of its covariates and no others.
+            with keeping(journal, {**kept[model].facts, **facts({"basis": adjusted[model].own})}) if kept else contextlib.nullcontext():
                 return fitted(column, seat)
 
         try:
