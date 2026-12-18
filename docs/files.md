@@ -173,6 +173,7 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 | `first_model/` | the first model, which the accuracy is of. `sv-pgs share` measures its price on it |
 | `columns.tsv` | how the table of people was read, for `sv-pgs score` to read another one alike: which value of a yes/no trait means yes, and the groups of each covariate, first the one that the others are compared with, or its numbers if it has no more than two |
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
+| `neighbours.npz` | for each variant that carries the scores, a few beside it that stand in where new people's files lack it, for `sv-pgs score` |
 | `log.txt` | everything the run said, with times and memory |
 | `gene_effects.tsv` | for each trait and each variant that breaks or adds a whole gene: which `genes`, with a minus before one that it takes a copy from; its `effect` per allele and the standard `error` of that; and what of the effect is its `own` and what comes `through_genes`, so is shared by all that change the same genes. Only where the fit knows the genes ([what each variant does](formats.md#what-each-variant-does)) |
 
@@ -190,7 +191,9 @@ model's variants among theirs and says how many are there, and how much of the s
   strands mixed, the variant counts as missing.
 - **A missing variant** gets what is expected of it, for everybody: the average of the people in the fit. If the file lists only what somebody has, as a VCF of one person does, a variant that
   isn't in it is most likely not there, and counts like that. Which it is, the file's own variants tell.
-- **The range** grows by what the missing variants could change. Their neighbours in the file carry part of that already, so it's rather too wide than too narrow.
+- **Its neighbours** in the file, the variants close to it, carry the part of its effect that they tell. Which they are and how well they do it, the fit learned from its own people.
+- **The range** grows by what stays unknown. In people of other ancestry the neighbours can be further off than in the people of the fit. `score` measures that for each person, on variants that
+  the file does have, makes their range as wide as it says, and tells you how much of the missing variants the neighbours bring back in these people.
 
 Impute an array's genotypes before you import them: that brings most small variants back.
 

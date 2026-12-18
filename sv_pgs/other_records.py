@@ -17,7 +17,7 @@ the code 254 - code, and so -s: its effect and its mean change sign. A copy numb
 
 A record that isn't there gets what is expected of it. That is the mean of the people the model was fitted on, x = 0, unless the file leaves out what nobody in it has (``_unlisted``), as
 the usual list of one person's variants does: then it is likely that nobody has the ALT allele. What stays unknown makes the score's range wider.
-Each missing record counts there as if it were alone. Linked ones that are there carry much of what it does, so the range is rather too wide than too narrow."""
+What its neighbours tell of it (``neighbours``) isn't unknown, and how far they are off in the new people is measured for each of them (``further_off``)."""
 from __future__ import annotations
 
 import gzip
@@ -38,9 +38,10 @@ from sv_pgs.artifact import FittedModel, sites_digest
 from sv_pgs.bare_letters import apart, chance_turned
 from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import InputError, TraitType, VariantClass
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
+from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 from sv_pgs.genotype_files import CODES
+from sv_pgs.neighbours import _APART, GAUGES, Neighbours
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, structural_variant_class_from_token
 
 ABSENT, SAME, TURNED, OTHER_STRAND, OTHER_STRAND_TURNED = range(5)
@@ -51,6 +52,8 @@ copies of a piece somebody has."""
 COMPLEMENT = str.maketrans("ACGT", "TGCA")
 _AT_ONCE = 65_536
 """Records whose draws are summed at once."""
+_MEASURED_AT_ONCE = 64
+"""Variants that are read at once with their neighbours to see how far these are off: 32 MB for 100,000 people."""
 _WRONG = 0.01
 """The largest chance to take a structural variant the wrong way round. One that is brings an error of four times its variance, and one that is left out loses its variance once: at this chance it
 still brings 96% of what it would if nothing were open."""
@@ -298,9 +301,69 @@ def _unlisted(found: Found, frequency: F64Array, nobody: BoolArray, people: int)
     return chance
 
 
-def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[ScoringModel, F64Array]:
-    """A trait's model on the other store's records, and the part of its score's variance that each of its own records takes away at most, 0 for one that is there: a missing record counts as
-    if no other said anything about it, but linked ones that are there carry much of it."""
+class Further(NamedTuple):
+    """How a variant differs in each of the other store's people from how it does in the fit's, [2, people], in the fit's variances of it: first for one of which its neighbours tell nothing, then for one that they tell fully. By how much
+    more its distance from what they tell varies, ``untold``, and by how much more its distance from the fit's mean does, ``whole``. ``measured``: on how many variants that was seen."""
+
+    untold: F64Array
+    whole: F64Array
+    measured: int
+
+
+def _drawn_together(kinds: F64Array, pull: F64Array) -> F64Array:
+    """Each person's two numbers [2, people], from the least squares of what is measured on 1 - t and t, the ``kinds`` [halves, 2, 2], as sums of their products over each half of the variants, and ``pull`` [halves, 2, people] those with
+    what is measured. One variant of either kind that is as in the fit counts with them, so that a few variants don't say much.
+
+    So few variants leave much to chance in one person. Chance is another in either half of the genome, while what is a person's own is the same: so the part of the people's variance that the halves share is real, and each person lies
+    so far from the mean of all as that part says."""
+    first, second, both = (np.linalg.solve(table + np.eye(2), right) for table, right in ((kinds[0], pull[0]), (kinds[1], pull[1]), (kinds.sum(axis=0), pull.sum(axis=0))))
+    middle = both.mean(axis=1, keepdims=True)
+    shared = np.mean((first - first.mean(axis=1, keepdims=True)) * (second - second.mean(axis=1, keepdims=True)), axis=1)
+    varies = both.var(axis=1)
+    real = np.clip(np.divide(shared, varies, out=np.zeros(2), where=varies > 0.0), 0.0, 1.0)
+    return middle + real[:, None] * (both - middle)
+
+
+def further_off(neighbours: Neighbours, found: Found, means: F64Array, scales: F64Array, store: DosageStore) -> Further:
+    """How far the ``neighbours`` are off in each person of the other ``store``. It is measured on variants that are there with their neighbours, in the units of the ``means`` and ``scales`` of the model's records, NaN for one that it
+    doesn't read.
+
+    If z is the variant and w x what the neighbours tell, with the share t told in the fit's people, z - w x has the variance 1 - t there. In people in whom z varies by a more, and goes with w x only r times as closely, it has
+    1 + a - 2 r t + t = (1 - t) + a + 2 (1 - r) t, which is more by something linear in t. So two numbers are enough for a person. A range never gets narrower by them."""
+    there = (found.row >= 0) & np.isfinite(means)
+    # Where nothing is missing nobody stands in for anything.
+    asked = neighbours.rows[there[neighbours.rows] & np.any((found.row < 0) & np.isfinite(means))]
+    asked = asked[neighbours.tell(asked, there)[2] > 0.0]
+    if asked.size > GAUGES:
+        asked = asked[np.linspace(0, asked.size - 1, GAUGES).astype(np.int64)]
+    beside, weights, told = neighbours.tell(asked, there)
+    kinds, tables, pull = np.stack([1.0 - told, told]), np.zeros((2, 2, 2)), np.zeros((2, 2, 2, store.n_samples))
+    reader = StoreRowReader(store)
+    for first in range(0, asked.size, _MEASURED_AT_ONCE):
+        own = np.arange(first, min(first + _MEASURED_AT_ONCE, asked.size))
+        rows = np.unique(np.concatenate([found.row[asked[own]], found.row[beside[own][weights[own] != 0.0]]]))
+        codes = reader.read(rows)
+
+        def standard(record: int) -> NDArray:
+            signed = codes[np.searchsorted(rows, found.row[record])] * np.float32(found.each[record]) - np.float32(SIGNED_CODE_OFFSET)
+            return ((-signed if found.turned[record] else signed) - np.float32(means[record])) / np.float32(scales[record])
+
+        for number in own.tolist():
+            half, kind = int(2 * number >= asked.size), kinds[:, number]
+            off = standard(int(asked[number]))
+            tables[half] += np.outer(kind, kind)
+            pull[1, half] += kind[:, None] * (np.square(off, dtype=np.float64) - 1.0)
+            for near, weight in zip(beside[number].tolist(), weights[number].tolist()):
+                if weight:
+                    off -= np.float32(weight) * standard(near)
+            pull[0, half] += kind[:, None] * (np.square(off, dtype=np.float64) - kind[0])
+    return Further(np.maximum(_drawn_together(tables, pull[0]), 0.0), _drawn_together(tables, pull[1]), asked.size)
+
+
+def moved(scoring: ScoringModel, found: Found, unlisted: F64Array, neighbours: Neighbours, untold: F64Array | None) -> tuple[ScoringModel, F64Array]:
+    """A trait's model on the other store's records, and the part of its score's variance that each of its own records takes away at most, 0 for one that is there. The ``neighbours`` of a missing record
+    that are there take over its effect as far as they tell it (``neighbours``); of the rest it counts as if no other said anything about it. ``untold``: how much further off they are in each of the other
+    store's people (``Further``), None where the records are for nobody in particular."""
     rows, means, scales = scoring.store_rows, scoring.signed_means, scoring.signed_scales
     row = found.row[rows]
     there, lacking = np.flatnonzero(row >= 0), np.flatnonzero(row < 0)
@@ -309,22 +372,40 @@ def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[Scor
     sign, law = np.where(turned, -1.0, 1.0), scoring.posterior_draws.subset(there)
     own = sign * means[there]
     chance, at_none = unlisted[rows[lacking]], (-SIGNED_CODE_OFFSET - means[lacking]) / scales[lacking]
+    present = np.zeros(found.row.size, dtype=bool)
+    present[rows[there]] = True
+    beside, weights, told = neighbours.tell(rows[lacking], present)
+    kinds = (1.0 - chance) * np.stack([1.0 - told, told])
+    # Where nobody has the variant its genotype is known, and the neighbours have nothing to add.
+    weights, told = weights * (1.0 - chance)[:, None], told * (1.0 - chance)
+    place = np.zeros(found.row.size, dtype=np.int64)
+    place[rows[there]] = np.arange(there.size)
+    onto, (told_by, which) = place[beside], np.nonzero(weights)
+    coefficients, effects = scoring.coefficients[there], np.array(law.effects, dtype=np.float32)
+    np.add.at(coefficients, onto[told_by, which], weights[told_by, which] * scoring.coefficients[lacking[told_by]])
+    for part in np.array_split(np.arange(told_by.size), -(-told_by.size // _AT_ONCE)) if told_by.size else ():
+        own_part, its = told_by[part], which[part]
+        np.add.at(effects, onto[own_part, its], (weights[own_part, its, None] * scoring.posterior_draws.effects[lacking[own_part]]).astype(np.float32))
     expected = chance * at_none
     constant = np.zeros(1 + scoring.draw_count)
     constant[0] = scoring.coefficients[lacking] @ expected
     for part in np.array_split(np.arange(lacking.size), -(-lacking.size // _AT_ONCE)) if lacking.size else ():
         constant[1:] += np.asarray(scoring.posterior_draws.effects[lacking[part]], dtype=np.float64).T @ expected[part]
     unknown = np.zeros(rows.size)
-    unknown[lacking] = (1.0 - chance) * (1.0 + chance * at_none**2)
+    unknown[lacking] = (1.0 - chance) * (1.0 - told + chance * at_none**2)
     square = scoring.coefficients**2
     lost, whole = square * unknown, float(square.sum())
+    between_people, strays = float(lost.sum()), None
+    if untold is not None:
+        strays = (kinds @ (square + scoring.posterior_draws.variance)[lacking]) @ untold
+        lost[lacking] += square[lacking] * (untold.mean(axis=1) @ kinds)
     return replace(
         scoring, store_rows=row[there], signed_means=np.where(each == 1.0, own, (own + SIGNED_CODE_OFFSET) / each - SIGNED_CODE_OFFSET), signed_scales=scales[there] / each,
-        coefficients=sign * scoring.coefficients[there], constant=constant, missing_variance=scoring.missing_variance + float(lost.sum()) + float(scoring.posterior_draws.variance @ unknown),
+        coefficients=sign * coefficients, constant=constant, missing_variance=scoring.missing_variance + between_people + float(scoring.posterior_draws.variance @ unknown), strays=strays,
         # For a yes/no trait it already holds how uncertain all effects are, and lacks how much the missing records differ between people.
-        genetic_variance=scoring.genetic_variance + (float(lost.sum()) if scoring.trait_type == TraitType.BINARY else 0.0),
+        genetic_variance=scoring.genetic_variance + (between_people if scoring.trait_type == TraitType.BINARY else 0.0),
         posterior_draws=replace(
-            law, effects=law.effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive),
+            law, effects=effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive),
             through_genes=None if law.through_genes is None else law.through_genes * sign,
         ),
     ), lost / whole if whole else lost
@@ -342,8 +423,8 @@ def _turns(there: Ways, frequency: F64Array, store: DosageStore) -> F64Array:
     return chance
 
 
-def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Path) -> tuple[FittedModel, list[str]]:
-    """``model``, fitted on the store with these ``sites``, on the records of ``store``, whose own are ``other``; and what a person should know about it. The model as it is where both
+def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Path, neighbours: Neighbours | None) -> tuple[FittedModel, list[str]]:
+    """``model``, fitted on the store with these ``sites``, on the records of ``store``, whose own are ``other``; and what a person should know about it. The model's ``neighbours`` stand in for records that are missing, None where its fit kept none. The model as it is where both
     stores have the same records; ``artifact.predict`` then says whether they are the same alleles."""
     layout = sites_digest(store.root)
     if layout == model.provenance.sites_digest:
@@ -357,20 +438,23 @@ def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Pat
     there = ways(chromosomes(sites), chromosomes(other))
     if not there.one_build:
         raise InputError(f"{other.parent} has {np.count_nonzero(there.row >= 0):,} of the model's {there.row.size:,} records. Records are found by chromosome, position and alleles: are both on the same genome build?")
-    frequency = np.full(there.row.size, np.nan)
+    means, scales = np.full((2, there.row.size), np.nan)
     for scoring in model.scoring:
-        frequency[scoring.store_rows] = (scoring.signed_means + SIGNED_CODE_OFFSET) / (2.0 * CODES_PER_DOSAGE)
+        means[scoring.store_rows], scales[scoring.store_rows] = scoring.signed_means, scoring.signed_scales
+    frequency = (means + SIGNED_CODE_OFFSET) / (2.0 * CODES_PER_DOSAGE)
     found = there.found(_turns(there, frequency, store))
     sums, used = np.asarray(store.variant_table.sum_code), found.row >= 0
     nobody = np.zeros(found.row.size, dtype=bool)
     nobody[used] = sums[found.row[used]] == np.where(found.turned[used], MAXIMUM_CODE * store.n_samples, 0)
     unlisted = _unlisted(found, frequency, nobody, store.n_samples)
-    scorings, lost = zip(*(moved(scoring, found, unlisted) for scoring in model.scoring), strict=True)
+    kept = neighbours or Neighbours.none()
+    further = further_off(kept, found, means, scales, store)
+    scorings, lost = zip(*(moved(scoring, found, unlisted, kept, further.untold) for scoring in model.scoring), strict=True)
     provenance = replace(model.provenance, sites_digest=layout)
-    return replace(model, scoring=scorings, provenance=provenance), _said(model, there, found, unlisted, lost)
+    return replace(model, scoring=scorings, provenance=provenance), _said(model, there, found, unlisted, lost, neighbours, further)
 
 
-def _said(model: FittedModel, there: Ways, found: Found, unlisted: F64Array, lost: tuple[F64Array, ...]) -> list[str]:
+def _said(model: FittedModel, there: Ways, found: Found, unlisted: F64Array, lost: tuple[F64Array, ...], neighbours: Neighbours | None, further: Further) -> list[str]:
     """How many of the records that a model reads are there, turned round and missing, and what that costs."""
     read = np.zeros(found.row.size, dtype=bool)
     for scoring in model.scoring:
@@ -386,10 +470,27 @@ def _said(model: FittedModel, there: Ways, found: Found, unlisted: F64Array, los
         lines.append(f"{uncertain:,} more are there, {np.count_nonzero(found.uncertain & read & structural):,} of them structural variants, but not which of their two alleles is counted, so they are taken as missing")
     if silent := round(float(unlisted.sum())):
         lines.append(f"about {silent:,} of the missing ones were probably left out because nobody here has them, and are counted like that")
+    if any(parts.any() for parts in lost):
+        if neighbours is None:
+            lines.append("This model was fitted before a fit kept which records tell a missing one. Fit again, and those beside it will carry most of what is missing")
+        elif (told := neighbours.tell(np.flatnonzero(read & (found.row < 0)), used)[2]).any():
+            share = float(told[told > 0.0].mean())
+            kinds = np.array([1.0 - share, share])
+            here = np.clip(1.0 - (kinds[0] + kinds @ further.untold) / np.maximum(1.0 + kinds @ further.whole, _APART), 0.0, 1.0)
+            # One in ten as well as half: a few people of another ancestry than the others then show, and a single odd one doesn't.
+            tenth, half = np.quantile(here, (0.1, 0.5))
+            carried = f"for {np.count_nonzero(told):,} of the missing ones the records beside them carry part of the effect, {100.0 * share:.0f}% of its variance in the people of the fit"
+            lines.append(carried + (
+                f". Here it is {100.0 * half:.0f}% for half of the people, and {100.0 * tenth:.0f}% or less for one in ten, measured on {further.measured:,} variants that these files have. Everybody's range is as wide as that makes it"
+                if further.measured else ". How much it is in these people can't be measured, because no variant is there together with those beside it"
+            ))
+            # Half as much is between the .69 to .76 that a fit on Europeans brings back in people from four parts of the world and the .30 in Africans (1000 Genomes, chromosome 22).
+            if tenth < 0.5 * share:
+                lines.append("People of other ancestry than those of the fit lose most of what is missing. A fit that has people of their ancestry too brings back about as much for them as for the others")
     for name, scoring, parts in zip(model.model_names, model.scoring, lost, strict=True):
         without = structural[scoring.store_rows] & (found.row[scoring.store_rows] < 0)
-        carried = f"at least {math.floor(100.0 * (1.0 - parts.sum()))}%" if parts.any() else "all"
-        missing = f". The {np.count_nonzero(without):,} structural variants that are missing carry at most {math.ceil(100.0 * parts[without].sum())}%" if without.any() else ""
+        carried = f"at least {max(0, math.floor(100.0 * (1.0 - parts.sum())))}%" if parts.any() else "all"
+        missing = f". The {np.count_nonzero(without):,} structural variants that are missing carry at most {min(100, math.ceil(100.0 * parts[without].sum()))}%" if without.any() else ""
         lines.append(f"{name}: the records that are there carry {carried} of the score's variance{missing}")
     if any(parts.any() for parts in lost):
         lines.append("For the rest everybody gets what is expected, and the range is wider by it")
