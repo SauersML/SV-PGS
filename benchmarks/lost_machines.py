@@ -30,7 +30,7 @@ import tarfile
 import threading
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Collection
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -62,6 +62,16 @@ NOTICE_SECONDS = 25.0
 DRIVER = "import sys; from sv_pgs import fit_journal; fit_journal.EVERY = float(sys.argv.pop(1)); from all_of_us.cli import main; sys.exit(main())"
 CHANGES = ("build", "finished", "seconds", "wall_seconds")
 """What a record says of its own making, which no two runs have in common."""
+
+
+def kill(*processes: subprocess.Popen | None) -> None:
+    """End all of the processes and what they started, as a machine that is gone does."""
+    # Twice: one can have been about to start another.
+    for pause in (0.1, 0.0):
+        for folder in [folder for process in processes if process is not None and process.poll() is None for folder in family(process.pid)]:
+            with contextlib.suppress(ProcessLookupError):
+                os.kill(int(folder.name), signal.SIGKILL)
+        time.sleep(pause)
 
 
 def stand_in(folder: Path) -> subprocess.Popen:
@@ -185,12 +195,7 @@ class Machine:
                 time.sleep(0.1)
         at, sending, died = self.at(), self._sending is not None and self._sending.poll() is None, time.time()
         self._gone.set()
-        # Twice: a push can have been about to start.
-        for pause in (0.1, 0.0):
-            for folder in [folder for process in (self.driver, self._sending) if process is not None and process.poll() is None for folder in family(process.pid)]:
-                with contextlib.suppress(ProcessLookupError):
-                    os.kill(int(folder.name), signal.SIGKILL)
-            time.sleep(pause)
+        kill(self.driver, self._sending)
         self.driver.wait()
         self._pusher.join()
         self._note()
@@ -238,6 +243,25 @@ def _content(path: Path) -> dict[str, object]:
     return {"": gzip.decompress(path.read_bytes()) if path.suffix == ".gz" else path.read_bytes()}
 
 
+def differences(places: tuple[Path, Path], names: Collection[str]) -> dict[str, float]:
+    """The files of ``names`` that hold something else in one folder than in the other, or the parts of them, each with the largest difference of its
+    numbers as a share of the largest number; NaN where they can't be compared as numbers."""
+    apart = {}
+    for name in sorted(names):
+        first, second = (_content(place / name) for place in places)
+        for part in sorted(first.keys() | second.keys()):
+            one, other = first.get(part), second.get(part)
+            numbers = isinstance(one, np.ndarray) and isinstance(other, np.ndarray) and one.shape == other.shape and one.dtype == other.dtype
+            if one.tobytes() == other.tobytes() if numbers else not isinstance(one, np.ndarray) and not isinstance(other, np.ndarray) and one == other:
+                continue
+            by = np.nan
+            if numbers and one.dtype.kind == "f" and np.array_equal(np.isfinite(one), np.isfinite(other)):
+                finite = np.isfinite(one)
+                by = float(np.max(np.abs(one[finite] - other[finite]), initial=0.0) / (np.max(np.abs(one[finite]), initial=0.0) or 1.0))
+            apart[f"{name}{':' * bool(part)}{part}"] = by
+    return apart
+
+
 def compared(calm: str, lost: str, folder: Path) -> list[dict[str, object]]:
     """Each step's row in results.tsv."""
     names, places = [], (folder / "calm", folder / "lost")
@@ -249,22 +273,14 @@ def compared(calm: str, lost: str, folder: Path) -> list[dict[str, object]]:
     rows = []
     for step in STEP_NAMES:
         own = [{name for name in found if name.split("/")[0] == step} for found in names]
-        apart, largest = [], 0.0
-        for name in sorted(own[0] & own[1]):
-            first, second = (_content(place / name) for place in places)
-            for part in sorted(first.keys() | second.keys()):
-                one, other = first.get(part), second.get(part)
-                if isinstance(one, np.ndarray) and isinstance(other, np.ndarray) and one.shape == other.shape and one.dtype == other.dtype:
-                    if one.tobytes() == other.tobytes():
-                        continue
-                    if one.dtype.kind == "f":
-                        scale = float(np.nanmax(np.abs(one), initial=0.0)) or 1.0
-                        largest = max(largest, float(np.nanmax(np.abs(one - other), initial=0.0)) / scale)
-                elif not isinstance(one, np.ndarray) and one == other:
-                    continue
-                apart.append(f"{name.removeprefix(step + '/')}{':' * bool(part)}{part}")
-        rows.append({"step": step, "files": len(own[0]), "only in one run": len(own[0] ^ own[1]), "other content": len(apart), "largest difference": f"{largest:.2g}", "which": " ".join(apart[:6])})
+        apart = differences(places, own[0] & own[1])
+        rows.append({"step": step, "files": len(own[0]), "only in one run": len(own[0] ^ own[1]), **told(apart)})
     return rows
+
+
+def told(apart: dict[str, float]) -> dict[str, object]:
+    """The cells of ``differences`` in a table."""
+    return {"other content": len(apart), "largest difference": f"{max((by for by in apart.values() if by == by), default=0.0):.2g}", "which": " ".join(list(apart)[:6])}
 
 
 def write(path: Path, rows: list[dict[str, object]]) -> None:
