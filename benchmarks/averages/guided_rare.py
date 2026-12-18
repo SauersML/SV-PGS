@@ -3,13 +3,14 @@
 ``guided_draws`` takes or refuses a group of pieces' whole step by the people's exact likelihood. Here many records are rare, each effect is small or, now and then, wide, and few people are cases. Then the
 parabola that guides the draws can promise a rare record's effect far more than its few carriers give, and one such record costs the whole step. With a ``curve`` the guide has the carriers' own likelihood for
 these records, with all others at the centre: it stays one density, so the rule for taking a step stays right. The first piece has a pair: 35 people carry a record without an effect, and one in seven of
-them another one whose carriers are at high risk.
+them another one whose carriers are at high risk. In the third piece half of the records have 5 to 20 carriers.
 
-One line a case and way: how often a step is taken, on average, by each group of pieces, and at the least by a group and chain; how far the scores' means are from the first line's over their deviation, for all people and for
+One line a case and way: how often a step is taken, on average, by each group of pieces, and at the least by a group and chain; the deviation of the log of the ratio that decides it, by group, whose square grows
+with the pieces that are drawn at once; how far the scores' means are from the first line's over their deviation, for all people and for
 those who carry one of the pair; the scores' variance over the first line's; and the mean chance that an effect is wide, with its error between chains, from the ``passes`` inside a step and ``after`` it,
 by the people as they then stand. A law is learned from such chances. The first line's own distances are what two such runs would differ by.
 
-    python -m benchmarks.averages.guided_rare --people 30000 --records 10000000 98304 --prevalence 0.01"""
+    python -m benchmarks.averages.guided_rare --people 30000 --records 10000000 98304 --prevalence 0.01 0.002"""
 from __future__ import annotations
 
 import argparse
@@ -138,9 +139,12 @@ def _people(rng: np.random.Generator, people: int, pieces: int, rare: float, rar
     for piece in range(pieces):
         common = rng.uniform(0.02, 0.5, PIECE)
         chance = np.stack([common, np.clip(rng.beta(common * 9.0, (1.0 - common) * 9.0), 0.005, 0.995)])
-        few = np.flatnonzero(rng.random(PIECE) < rare)
+        few = np.flatnonzero(rng.random(PIECE) < (0.5 if piece == 2 else rare))
         chance[:, few] = 0.0
-        chance[rng.integers(0, 2, few.size), few] = np.exp(rng.uniform(np.log(rarest), np.log(0.02), few.size))
+        there = rng.integers(0, 2, few.size)
+        chance[there, few] = np.exp(rng.uniform(np.log(rarest), np.log(0.02), few.size))
+        if piece == 2:
+            chance[there, few] = rng.uniform(5.0, 20.0, few.size) / (2.0 * np.where(there, second.sum(), people - second.sum()))
         levels, keep = np.quantile(rng.standard_normal(1_000_001), 1.0 - chance), np.where(second, FLAT, STEEP)
         latent = rng.standard_normal((2, people))
         for record in range(PIECE):
@@ -206,12 +210,13 @@ class Case:
         return np.sum(np.where(self.case[:, None], odds, 0.0) - np.logaddexp(0.0, odds), axis=0)
 
     def sampled(self, tables: list[np.ndarray], curve: bool, together: int, chains: int, burn: int, reads: int, seed: int) -> dict[str, np.ndarray]:
-        """The scores' ``mean`` and ``square`` by half of the chains [half][person], how often a step was ``taken`` [group][chain], and each chain's mean chance of a wide effect, from the ``passes`` and ``after`` the steps. So many
+        """The scores' ``mean`` and ``square`` by half of the chains [half][person], how often a step was ``taken`` [group][chain], the log ``ratio`` that decided it [group][read][chain], and each chain's mean chance of a wide effect, from the ``passes`` and ``after`` the steps. So many
         pieces are drawn ``together``. The first half of the ``burn`` takes every step, about where the chain is."""
         rng, (people, count) = np.random.default_rng(seed), self.free.shape
         effects, centre, score = np.zeros((chains, count)), np.zeros((chains, count)), np.zeros((people, chains))
         average, kept, sums, taken = np.zeros((chains, count)), 0, np.zeros((2, 2, people)), np.zeros((count // (together * PIECE), chains))
         half, cases, passes, after = np.arange(chains) * 2 // chains, self.case[:, None].astype(np.float64), np.zeros(chains), np.zeros(chains)
+        ratio = np.zeros((taken.shape[0], reads, chains))
         for read in range(burn + reads):
             going = read >= burn // 2
             for first in range(0, count, together * PIECE):
@@ -234,11 +239,13 @@ class Case:
                     if read >= burn:
                         passes += wide / (reads * len(tables))
                 step = (columns @ (moved - begins).T.astype(np.float32)).astype(np.float64)
-                go = np.log(rng.random(chains)) < self.likelihood(odds + step) - self.likelihood(odds) - gain if going else np.ones(chains, dtype=bool)
+                gone = self.likelihood(odds + step) - self.likelihood(odds) - gain
+                go = np.log(rng.random(chains)) < gone if going else np.ones(chains, dtype=bool)
                 effects[np.ix_(go, np.arange(first, first + together * PIECE))] = moved[go]
                 score[:, go] += step[:, go]
                 if read >= burn:
                     taken[first // (together * PIECE)] += go / reads
+                    ratio[first // (together * PIECE), read - burn] = gone
                     odds = self.known[:, None] + score
                     pull = (columns.T @ (cases - expit(odds)).astype(np.float32)).T.astype(np.float64)
                     for part in parts:
@@ -258,7 +265,7 @@ class Case:
                 for own in (0, 1):
                     sums[0, own] += score[:, half == own].mean(axis=1) / reads
                     sums[1, own] += np.square(score[:, half == own]).mean(axis=1) / reads
-        return {"mean": sums[0], "square": sums[1], "taken": taken, "passes": passes, "after": after}
+        return {"mean": sums[0], "square": sums[1], "taken": taken, "ratio": ratio, "passes": passes, "after": after}
 
 
 def _against(found: dict[str, np.ndarray], right: dict[str, np.ndarray], who: np.ndarray) -> tuple[float, float]:
@@ -276,23 +283,23 @@ def main() -> None:
     ask = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ask.add_argument("--people", type=int, default=30_000)
     ask.add_argument("--records", type=int, nargs="+", default=[10_000_000, 98_304], help="how many the genome has: the pieces here are a few of them, and each small effect has its share")
-    ask.add_argument("--prevalence", type=float, nargs="+", default=[0.01])
+    ask.add_argument("--prevalence", type=float, nargs="+", default=[0.01, 0.002])
     ask.add_argument("--rare", type=float, default=0.3)
     ask.add_argument("--rarest", type=float, default=0.0003)
     ask.add_argument("--pieces", type=int, default=4)
     ask.add_argument("--together", type=int, nargs="+", default=[1, 4], help="how many pieces are drawn at once")
     ask.add_argument("--chains", type=int, default=32)
-    ask.add_argument("--burn", type=int, default=20)
-    ask.add_argument("--reads", type=int, default=40)
+    ask.add_argument("--burn", type=int, default=16)
+    ask.add_argument("--reads", type=int, default=32)
     ask.add_argument("--seed", type=int, default=1)
     given = ask.parse_args()
     rng = np.random.default_rng(given.seed)
     values, scales, second = _people(rng, given.people, given.pieces, given.rare, given.rarest)
-    print("records\tprevalence\ttables\tcurve\ttogether\ttaken\ttaken_by_group\ttaken_least\tmeans_off\tcarriers_off\tvariance_over\tpasses\tpasses_error\tafter\tafter_error\tseconds", flush=True)
+    print("records\tprevalence\ttables\tcurve\ttogether\ttaken\ttaken_by_group\ttaken_least\tratio_by_group\tmeans_off\tcarriers_off\tvariance_over\tpasses\tpasses_error\tafter\tafter_error\tseconds", flush=True)
     for records, prevalence in itertools.product(given.records, given.prevalence):
         case, right = Case(rng, values, scales, second, prevalence, records), None
         everybody = np.ones(given.people, dtype=bool)
-        for number, (name, tables, curve, together) in enumerate([("own", case.own, True, 1), *(("shared", case.shared, curve, together) for curve in (False, True) for together in given.together)]):
+        for number, (name, tables, curve, together) in enumerate([("own", case.own, True, 1), ("shared", case.shared, False, 1), *(("shared", case.shared, True, together) for together in given.together)]):
             began = time.perf_counter()
             found = case.sampled(tables, curve, together, given.chains, given.burn, given.reads, 11 + number)
             (off, over), (carriers, _over) = (_by_chance(found, who) if right is None else _against(found, right, who) for who in (everybody, case.pair))
@@ -300,7 +307,7 @@ def main() -> None:
             learned = (f"{figure:.6f}" for way in ("passes", "after") for figure in (found[way].mean(), found[way].std(ddof=1) / np.sqrt(given.chains)))
             taken = found["taken"]
             print(
-                records, prevalence, name, "yes" if curve else "no", together, f"{taken.mean():.3f}", " ".join(f"{share:.2f}" for share in taken.mean(axis=1)), f"{taken.min():.3f}",
+                records, prevalence, name, "yes" if curve else "no", together, f"{taken.mean():.3f}", " ".join(f"{share:.2f}" for share in taken.mean(axis=1)), f"{taken.min():.3f}", " ".join(f"{own.std():.2f}" for own in found["ratio"]),
                 f"{off:.4f}", f"{carriers:.4f}", f"{over:.4f}", *learned, f"{time.perf_counter() - began:.0f}", sep="\t", flush=True,
             )
 
