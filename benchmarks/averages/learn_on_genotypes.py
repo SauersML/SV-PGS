@@ -1,9 +1,10 @@
 """``learn_law``'s learner on the genotypes themselves, without the products of all records with each other, so for any number of records.
 
-    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--again 3] [--first 96] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
+    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few many] [--chains 4] [--inner 10] [--rounds 65/8] [--again 3] [--first 96] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
 
 COHORT is a folder of ``law_test`` or of ``panel_cohort``, STORE its genotypes. The learning is the package's (``sv_pgs.law_learning``), from ``--chains`` chains a start, which a round draws ``--inner``
-times over; until the trait has settled, as many rounds follow again as it has had, ``--again`` times at most. It begins on ``--first`` pieces of the genome, or on all where that is more than half of them. The law's columns are ``learn_law``'s; OUT/TRAIT.START.npz is a law for ``law_test test``. OUT/means/TRAIT.START.npz has the ``mean`` of each effect per
+times over; until the trait has settled, as many rounds follow again as it has had, ``--again`` times at most. It begins on ``--first`` pieces of the genome, or on all where that is more than half of them; with several
+``--first`` a trait is learned once from each, on the same genotypes, and each has its folder ``first-N`` in OUT. The law's columns are ``learn_law``'s; OUT/TRAIT.START.npz is a law for ``law_test test``. OUT/means/TRAIT.START.npz has the ``mean`` of each effect per
 dosage under it, for every record of the store, and OUT/means/TRAIT.true.npz under the true law. A yes/no trait's are on the log odds.
 
 Then the laws are held at what was learned, and ``--burn`` reads and ``--kept`` more give the effects' means. ``r2`` is with the genetic value of the people outside the fit, beyond the
@@ -216,8 +217,9 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("traits", nargs="+")
     parser.add_argument("--starts", nargs="+", default=law_learning.STARTS)
     parser.add_argument("--rounds", type=learn_law.schedule, default=(law_learning.ROUNDS, law_learning.SHARE), help="ROUNDS, or ROUNDS/SHARE")
-    for name, number in (("chains", law_learning.CHAINS), ("inner", law_learning.PASSES), ("again", law_learning.AGAIN), ("first", law_learning.FIRST), ("burn", 2), ("kept", 8), ("seed", 11)):
+    for name, number in (("chains", law_learning.CHAINS), ("inner", law_learning.PASSES), ("again", law_learning.AGAIN), ("burn", 2), ("kept", 8), ("seed", 11)):
         parser.add_argument(f"--{name}", type=int, default=number)
+    parser.add_argument("--first", type=int, nargs="+", default=[law_learning.FIRST])
     parser.add_argument("--truth", action="store_true")
     parser.add_argument("--columns", nargs="*", default=[])
     given = parser.parse_args(arguments)
@@ -236,32 +238,37 @@ def main(arguments: list[str] | None = None) -> None:
                     "commit": commit(), "records": engine.rows.size, "people": engine.people, "outside": problem.test.size, "pieces": len(engine.stretches), "columns": design.names,
                     "processors": len(os.sched_getaffinity(0)), "seconds": round(ready, 1), "peak_gb": peak(),
                 }), flush=True)
-                rounds, share = given.rounds
-                found, late, _noise, starts, settled = law_learning.learn(
-                    engine.trait, columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, again=given.again, first=given.first,
-                )
-                print("SETTLED", trait, json.dumps(settled._asdict()), flush=True)
-                here = time.perf_counter()
-                starts.hold_at([one["numbers"] for one in found])
-                held = law_learning.averaged(starts, given.burn, given.kept)
-                averaging = time.perf_counter() - here
-                own, records = judged(problem, engine, np.concatenate([held, late])), problem.records["kind"].size
-                slope = float(np.load(given.cohort / "traits.npz").get(f"slope_{trait}", 1.0))
-                law = true_law(given.cohort / "laws" / f"{trait}.true.npz", engine, slope) if given.truth else None
-                truth = [None] * starts.count
-                if law is not None:
-                    starts.hold([law] * starts.count)
-                    exact = law_learning.averaged(starts, given.burn, given.kept)
-                    truth = judged(problem, engine, exact)
-                    write_means(given.out / "means" / f"{trait}.true.npz", engine, records, exact)
-                for name, one, reached, last, best, means in zip(given.starts, found, own[: starts.count], own[starts.count :], truth, held, strict=True):
-                    write_means(given.out / "means" / f"{trait}.{name}.npz", engine, records, means)
-                    write(given.out / f"{trait}.{name}.npz", engine, records, one, design, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
-                    print("LEARNED", trait, name, json.dumps({
-                        "rounds": one["rounds"], "share": share, "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
-                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "parts": one["parts"], "begun": begun(one["by_round"], one["parts"], design.names), "near": one["near"], "away": one["away"], "drops": one["drops"],
-                        "way": [{"round": at["round"], "promised": round(at["promised"], 2), "noise": round(at["noise"], 5), "farthest": at["farthest"], "numbers": np.round(at["numbers"], 2).tolist()} for at in one["way"]],
-                    }), flush=True)
+
+                def learned(first: int, out: Path) -> None:
+                    rounds, share = given.rounds
+                    found, late, _noise, starts, settled = law_learning.learn(
+                        engine.trait, columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, again=given.again, first=first,
+                    )
+                    print("SETTLED", trait, json.dumps({"first": first, **settled._asdict()}), flush=True)
+                    here = time.perf_counter()
+                    starts.hold_at([one["numbers"] for one in found])
+                    held = law_learning.averaged(starts, given.burn, given.kept)
+                    averaging = time.perf_counter() - here
+                    own, records = judged(problem, engine, np.concatenate([held, late])), problem.records["kind"].size
+                    slope = float(np.load(given.cohort / "traits.npz").get(f"slope_{trait}", 1.0))
+                    law = true_law(given.cohort / "laws" / f"{trait}.true.npz", engine, slope) if given.truth else None
+                    truth = [None] * starts.count
+                    if law is not None:
+                        starts.hold([law] * starts.count)
+                        exact = law_learning.averaged(starts, given.burn, given.kept)
+                        truth = judged(problem, engine, exact)
+                        write_means(out / "means" / f"{trait}.true.npz", engine, records, exact)
+                    for name, one, reached, last, best, means in zip(given.starts, found, own[: starts.count], own[starts.count :], truth, held, strict=True):
+                        write_means(out / "means" / f"{trait}.{name}.npz", engine, records, means)
+                        write(out / f"{trait}.{name}.npz", engine, records, one, design, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
+                        print("LEARNED", trait, name, json.dumps({
+                            "first": first, "rounds": one["rounds"], "share": share, "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
+                            "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "parts": one["parts"], "begun": begun(one["by_round"], one["parts"], design.names), "near": one["near"], "away": one["away"], "drops": one["drops"],
+                            "way": [{"round": at["round"], "promised": round(at["promised"], 2), "noise": round(at["noise"], 5), "farthest": at["farthest"], "numbers": np.round(at["numbers"], 2).tolist()} for at in one["way"]],
+                        }), flush=True)
+
+                for first in given.first:
+                    learned(first, given.out if len(given.first) == 1 else given.out / f"first-{first}")
 
             on_genotypes(problem, SEED, work)
 
