@@ -56,12 +56,12 @@ def _keys(streams: np.ndarray, number: int) -> np.ndarray:
     return ((mixed ^ (mixed >> np.uint64(31))) >> np.uint64(32)).astype(np.int64)
 
 
-def _loads(genotypes: _Genotypes, directions: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
-    """How much of each member's standard deviation, with the people's ``weights`` [n], goes along each of the covariates' ``directions`` [n, k] (``Adjusted.directions_among``); and the
-    share of its variance that they leave. Two members' correlation beside the covariates is what the table of these weights has, less the product of their loads, over the roots of
+def _loads(genotypes: _Genotypes, along: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """How much of each member's standard deviation, with the people's ``weights`` [n], goes along each of the covariates' directions; and the share of its variance that they leave.
+    ``along`` [n, 1 + k]: the weights, and their roots times the k directions (``Adjusted.directions_among``). Two members' correlation beside the covariates is what the table of these weights has, less the product of their loads, over the roots of
     those shares."""
     codes, counted, count = genotypes.codes, weights[:, None], float(weights.sum())
-    products = codes.back(np.hstack([counted, np.sqrt(counted) * directions]))
+    products = codes.back(along)
     spread = codes.back_squared(counted)[:, 0] - np.square(products[:, 0]) / count
     varies = spread > count * np.finfo(np.float64).eps
     loads = products[:, 1:] * np.where(varies, 1.0 / np.sqrt(np.where(varies, spread, 1.0)), 0.0)[:, None]
@@ -166,8 +166,10 @@ class _Weighed:
     trade places beside them (``links``). The correlations come from ``tables``."""
 
     def __init__(self, tables: _Tables, weights: np.ndarray, adjusted: Adjusted, members: int) -> None:
-        self.tables, self.weights, self.everybody, self._directions = tables, weights, adjusted.everybody, adjusted.directions_among(weights)
-        self.lanes, broker = -(-self._directions.shape[1] // LANES) * LANES, current_broker()
+        directions = adjusted.directions_among(weights)
+        self.tables, self.weights, self.everybody = tables, weights, adjusted.everybody
+        self._along = np.hstack([weights[:, None], np.sqrt(weights)[:, None] * directions])
+        self.lanes, broker = -(-directions.shape[1] // LANES) * LANES, current_broker()
         if broker is not None:
             broker.reserve(HOST, explained_bytes(members, self.lanes), "what covariates explain of each record, and its partners beside them").release_with(self)
         self.load, self.left = np.zeros((members, self.lanes), dtype=np.float32), np.empty(members)
@@ -176,7 +178,7 @@ class _Weighed:
     def at(self, number: int, here: slice, genotypes: _Genotypes, table: np.ndarray) -> None:
         """The loads and partners of the members of the piece ``number``, whose correlations are the ``table``, are there afterwards."""
         if number not in self.links:
-            load, self.left[here] = _loads(genotypes, self._directions, self.weights)
+            load, self.left[here] = _loads(genotypes, self._along, self.weights)
             self.load[here, : load.shape[1]], self.links[number] = load, links(table, load, self.left[here])
 
 
