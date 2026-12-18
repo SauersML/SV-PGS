@@ -25,7 +25,7 @@ from sv_pgs.law_learning import NUMBERS, laws_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_chains import chains_bytes, explained_bytes
-from sv_pgs.piece_sweeps import PIECE, look_bytes, table_bytes
+from sv_pgs.piece_sweeps import table_bytes
 from sv_pgs.posterior_chains import summing_bytes
 from sv_pgs.shared_rows import sums_bytes
 
@@ -137,9 +137,8 @@ def design_bytes(size: FitSize) -> int:
 
 
 def once_bytes(size: FitSize, columns: int = 1) -> int:
-    """What all fits of the group share: the sums of a product, which has at most so many ``columns``, and the look at the end of a solve are one fit's at a time."""
-    shared = sums_bytes(size.people, columns) + look_bytes(min(PIECE, size.records))
-    return unasked_bytes(size) + size.genotypes + shared + (table_bytes(size.records, size.people) if size.tables else 0)
+    """What all fits of the group share: the sums of a product, which has at most so many ``columns``, are one fit's at a time."""
+    return unasked_bytes(size) + size.genotypes + sums_bytes(size.people, columns) + (table_bytes(size.records, size.people) if size.tables else 0)
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:
