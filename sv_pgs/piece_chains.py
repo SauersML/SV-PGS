@@ -28,7 +28,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, _TablesOfSome, shares_of
+from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
 from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.shared_crosses import all_or_nothing
 from sv_pgs.shared_rows import SharedRows
@@ -726,7 +726,7 @@ class _Weighed:
     """What the members have by people's ``weights`` [n] in a trait and by its covariates, made piece by piece as reads come by: how much of each member the covariates explain (``_loads``), and who may
     trade places beside them (``links``). The correlations come from ``tables``."""
 
-    def __init__(self, tables: _Tables | _TablesOfSome, weights: np.ndarray, adjusted: Adjusted, members: int) -> None:
+    def __init__(self, tables: _Tables, weights: np.ndarray, adjusted: Adjusted, members: int) -> None:
         self.tables, self.weights, self.everybody, self._directions = tables, weights, adjusted.everybody, adjusted.directions_among(weights)
         self.lanes, broker = -(-self._directions.shape[1] // _LANES) * _LANES, current_broker()
         if broker is not None:
@@ -890,7 +890,7 @@ class PieceChains(PieceSweeps):
                 elif shares is None:
                     tables = self._tables
                 else:
-                    tables = _TablesOfSome(self._tables, shares) if all_or_nothing(shares) else _Tables(self._pieces, shares)
+                    tables = _Tables(self._pieces, shares, self._tables if all_or_nothing(shares) else None)
                 found = _Weighed(tables, weights[trait], adjusted, self.effect.shape[1])
                 in_use.add(found)
             self._by_trait[trait] = found

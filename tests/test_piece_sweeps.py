@@ -17,7 +17,7 @@ from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, _TablesOfSome, entering, swept_bytes
+from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, entering, swept_bytes
 from sv_pgs.shared_crosses import WHOLE, cross_bytes, crosses
 from tests.test_sweep_models import host_reference, sweep_problem
 
@@ -561,7 +561,7 @@ def test_a_trait_s_own_people_have_one_table_however_it_is_made(monkeypatch: pyt
 
     for having in (0.95, 0.5, 0.05):
         some = np.where(rng.random(codes.samples) < having, WHOLE, 0).astype(np.int32)
-        for found, kept in zip(tables_of(_TablesOfSome(_Tables(pieces), some)), tables_of(_Tables(pieces, some)), strict=True):
+        for found, kept in zip(tables_of(_Tables(pieces, some, _Tables(pieces))), tables_of(_Tables(pieces, some)), strict=True):
             np.testing.assert_array_equal(found, kept)
     shares = np.rint(WHOLE * rng.uniform(0.1, 1.0, codes.samples)).astype(np.int32)
     expected, broker = tables_of(_Tables(pieces, shares)), MemoryBroker({HOST: size})
