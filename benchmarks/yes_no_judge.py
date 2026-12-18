@@ -1,7 +1,7 @@
 """The judge of yes/no traits: forty with a known law, the best score anybody can make of each, and ridge regression beside it.
 
     python -m benchmarks.yes_no_judge cohort SOURCE LAWS COHORT             the traits, on the people and records of a contest cohort; with --reference two others
-    python -m benchmarks.yes_no_judge judge COHORT OUT [TRAIT ...]          the ceiling and the ridge, a json file for each trait
+    python -m benchmarks.yes_no_judge judge COHORT OUT [TRAIT ...]          the ceiling and the ridge, a json file for each trait; several jobs may share the list
     python -m benchmarks.yes_no_judge table COHORT OUT [NAME:UNIT=PLACE ...] both beside the scores of other methods, all judged alike
 
 **The traits** (``TRAITS``) are fixed here, before any fit. LAWS holds the laws of evolved traits (``evolved_traits law_cohort``): how often a variant acts and how large its effect is, by its type and
@@ -471,6 +471,10 @@ def judge(folder: Path, out: Path, names: list[str], workers: int, link: str) ->
     dosages, held, outside = codes.astype(np.float32) / CODES_PER_ALLELE, held.astype(np.float32) / CODES_PER_ALLELE, covariates[~training]
     for name in names or TRAITS:
         if (out / f"{name}.json").exists():
+            continue
+        try:
+            (out / f"{name}.started").touch(exist_ok=False)
+        except FileExistsError:  # another job has it
             continue
         (kind, share, heritability), values, began = (TRAITS | REFERENCE)[name], kept[name][training], time.perf_counter()
         truth = beyond(outside, kept[f"genetic_{name}"][~training])

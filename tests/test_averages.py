@@ -280,7 +280,7 @@ def laws_with_and_without_silent_columns(acting: float) -> tuple[dict, np.ndarra
     structural, variance = np.arange(2 * count) % 8 == 1, np.full(2 * count, 0.3)
     law = LawColumns.of(variance, np.zeros(2 * count), structural, np.where(structural, 50.0 + np.arange(2 * count), 1.0), {"useful": useful, "again": again, "elsewhere": elsewhere}, {})
     assert law.names == ("frequency", "SV", "SV length", "useful", "again", "elsewhere")
-    columns, base = law.at(rows, variance[rows])
+    columns, base = (own[rows] for own in law.at(rows, variance[rows]))
     assert not np.ptp(columns[:, [0, 1, 2, 5]], axis=0).any() and np.ptp(columns[:, 3] - columns[:, 4]) < 1e-12
     products = products_of((rng.random(count) < np.where(useful[rows], acting, 0.07 * acting)) * rng.normal(0.0, 0.02, count), 100_000, rng)
     with ThreadPoolExecutor(4) as pool:

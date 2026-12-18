@@ -1,7 +1,12 @@
 # How long does a whole fit of 100,000 people take, and where does the time go?
 
-**Answer.** No fit of 100,000 people has converged yet. With 100,000 records and one quantitative trait a whole fit ends in 25 to 59 minutes on 16 cores of busy machines
-(seven fits, 1c515e1e to 892c1401). At 1c515e1e it took 28 minutes, and 3.8 hours with the same scores at 8d4c36ac. What it lacks is the average over the trait's other solutions: 64 orders found 66 of them, and the average was still moving. With 30,000 people one simulated trait
+**Answer.** One quantitative trait of 100,000 people with 100,000 records was fitted in 71 seconds on 16 cores of a busy machine. That fit converged and needed 3.2 GB of memory. It is the first timed here that
+learns the law of the effects from samples (5ab2e913). Reading the data took 11 of the seconds, learning the law 23 and sampling the posterior 30. The scores are better too: r2 with the genetic part is .512, where
+the last version that searched for its prior had .458 after 921 seconds (c5a4da47) and the fastest one .427 after 298 to 375 (17da1483), neither of them converged. This is one draw of one measured trait, and not
+every trait converges at this version. At 5ab2e913 a yes/no trait still searches for its prior.
+
+**While the prior was searched for, no fit of 100,000 people converged.** With 100,000 records and one quantitative trait a whole fit took 6 minutes on 16 cores of a busy machine once the sweeps went
+through pieces of 1,024 records, and 10 on a slower and busier one; the version before them took 35 on the first machine. At 1c515e1e it took 28 minutes, and 3.8 hours with the same scores at 8d4c36ac. What it lacked was the average over the trait's other solutions: 64 orders found 66 of them, and the average was still moving. With 30,000 people one simulated trait
 with 1,000 causal records took 15 minutes to converge (f614e62c), and 28 on an older processor (8d4c36ac, with the same r2). Another draw of 1,000 causal records took 43 minutes on a third
 processor. With 10,000 causal records the fit wasn't done after 55 minutes, and with 100 not after 52. All that finished were told to solve from the LD band, which the package no longer does. A
 disease that 10% of the people have took 21 minutes, and one that 1% have got no score at all (84a23460, and again at 5b690bb7). At ddc6839d it gets one, after 91 minutes with 100,000 people.
@@ -11,7 +16,12 @@ work), and the search for other solutions 1,034. That last part makes 827 of the
 32 and 64 orders r2 with the genetic part is .417, .421, .422, .423 and .425, while the weight of the heaviest solution falls from .996 after 4 to .894 after 64. Since b5d6f555 the data are read
 faster too. Alone, with the file in memory, that step took 7.4 seconds for the same people and records, where it took 242 within the fit at 1c515e1e, and 4.0 for half of the records.
 
-**Later versions, on busy machines.** The six fits from efbcce2e to 892c1401 have the same people and trait. With the same random seed they make the same 943 sweeps and the same scores (r2 with the
+**Pieces make the whole fit six times faster.** Three fits took turns on one busy machine: 344 seconds with the pieces (17da1483), 2,092 without them (1d86522e), and 357 with them again. The search for
+other solutions took 95, 1,758 and 105 seconds, the rest of the fit 249, 334 and 252. On a quieter machine of the same kind it was 313 seconds in all. The scores differ a little (r2 with the genetic
+part .4271 and .4227), by less than another random seed makes them. None of these fits converged. The 10 minutes above are those of ddc6839d on an older
+processor, 576 seconds; it searches the prior from one start, the other two from three. Versions from 156b8488 on weren't timed here: they search from three again and choose the weights by a repaired criterion.
+
+**Between those two, on busy machines.** The six fits from efbcce2e to 892c1401 have the same people and trait. With the same random seed they make the same 943 sweeps and the same scores (r2 with the
 genetic part .4227), so their seconds can be compared, but every one ran beside other programs. Two more random seeds at 892c1401 give .4293 and .4259: between two single fits a difference of .007 is
 chance. Since the orders of the search for other solutions are solved side by side (6e4ae5e7), that search took 2,030 seconds in place of 1,180 on the same kind of processor (892c1401 against
 fccbc62f, one fit each), the rest of the fit 13% longer, and the peak was 12.7 GB in place of 7.0. All six left penalty weights untried. Where the fit names them, all eight annotations' are among
@@ -61,7 +71,7 @@ fit takes 13 minutes, but it is a worse fit: its scores differ from the full one
 int8 codes on every core (a3e7abe5), the threaded solve with the band's factor (0c052506) and the processor that a fit leaves free (ff9871f4). Of the rows of `100k` and `linked`, those of f614e62c, 8d4c36ac, 84a23460, 5b690bb7, 67d3b701, 71a71c53, dbd8cb3e, 9ee16522 and 1c515e1e have all.
 Only 1c515e1e also has fc62f468, which lets a kernel's threads sleep while they wait for each other. Before it a fit on a busy machine could take much longer than on a quiet one.
 
-**Goal.** A whole fit of one quantitative trait of 100,000 people that converges in 10 minutes on 16 cores, then in 3.
+**Goal.** A whole fit of one quantitative trait of 100,000 people that converges in 10 minutes on 16 cores, then in 3. Both are reached for one trait with 100,000 records.
 
 **Compared.** Fits at different commits over one simulated cohort, `100k`: 100,000 records on 35 Mb, 1,000 of them causal, one draw. Its heritability is .05, but the covariates take
 out the differences between the ancestries, and .016 is left beyond them: a perfect score would have r2 .020 with the trait. Some fits take only its first 30,000 people. The other traits (`causal` other than 1,000, `cases`, or a note that says so) belong to the same people and
@@ -75,7 +85,7 @@ In c6063aeb all three searches converged too, but it had made only 25 of up to 6
 
 ## What this doesn't show
 
-- What a converged fit costs at 100,000 people, or a whole fit with millions of records.
+- What a whole fit with millions of records costs.
 - Fits with real LD. Beside 122 unrelated people of European ancestry from 1000 Genomes, over 114 windows of 2 Mb and variants with a frequency of 5% or more, as many simulated ones have
   slightly too much LD within 50 kb (mean r2 .208 where the people have .190, 20 to 50 kb apart), as much at 50 to 100 kb (.108 and .114) and too little beyond (.043 and .062 at 100 to
   200 kb, .009 and .023 at 200 to 500 kb). They have 878 such variants a megabase where the people have 2,147. `benchmarks/ld_reach.py` makes this comparison.

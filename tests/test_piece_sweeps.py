@@ -17,7 +17,7 @@ from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, _TablesOfSome, entering, swept_bytes
+from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, entering, swept_bytes
 from sv_pgs.shared_crosses import WHOLE, cross_bytes, crosses
 from tests.test_sweep_models import host_reference, sweep_problem
 
@@ -238,89 +238,6 @@ def test_two_members_never_raise_the_objective_be_it_within_the_table_s_rounding
     now = (np.sum(left**2, axis=1) + totals[:, 1]) / (2.0 * noise) + totals[:, 0]
     assert np.all(now <= before + 1e-11 * (np.abs(before) + totals[:, 2]))
     assert np.all(lengths[0] < 1.0) and np.all((lengths[0] == 0.0) == (correlation < 0.0))  # the whole way would have raised it in each model
-
-
-EFFECT = 8.0
-
-
-def two_copies(wide: float) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, float, np.ndarray, np.ndarray]:
-    """Two copies of a record, each with half of its effect: no sweep moves them. Returned are their codes, means and scales, the residual, each one's mean, and the
-    prior: next to nothing, or rarely a variance of ``wide``."""
-    samples, effect, rare = 2_000, EFFECT, -8.0
-    codes = np.repeat(np.random.default_rng(4).integers(-60, 61, (1, samples)), 2, axis=0)
-    means, scales, share = codes.mean(axis=1), codes.std(axis=1), wide / (1.0 + wide)
-    record = (codes[0] - means[0]) / scales[0]
-    half, high = 0.0, effect
-    for _halving in range(60):  # the mean at which each copy's law, given the other's, has just that mean
-        middle = 0.5 * (half + high)
-        shift = effect - middle
-        found = shift * share / (1.0 + np.exp(-(rare - 0.5 * np.log1p(wide) + 0.5 * share * shift**2)))
-        half, high = (middle, high) if found > middle else (half, middle)
-    return codes.astype(np.int8), means, scales, record * (effect - 2.0 * half), half, np.array([[[0.0, rare]]]), np.array([[-40.0, np.log(wide)]])
-
-
-def standing(codes, residual, mean, classes, log_density, grid):
-    """One model with these means, its noise and squares as large as its people are many, and what sweeps it once and returns F."""
-    members, samples = codes.shape
-    part = entering(
-        Pieces([np.arange(members)]), masks=np.ones((1, samples)), residuals=residual[None].copy(), columns=np.arange(1), factors=[np.full((1, 1), samples**-0.5)],
-        classes=classes, log_density=log_density, grid=grid[None], log_scale=np.zeros((members, 1)), squares=np.full((members, 1), float(samples)),
-        mean=mean[:, None].copy(), shift=np.zeros((members, 1)),
-    )
-    sweeps = PieceSweeps(Source(), np.arange(members), np.ones(members), np.ones((samples, 1)), [part])
-
-    def sweep() -> float:
-        sweeps.begin(np.array([float(samples)]))
-        sweeps.step(0, CodeBlockTile(codes, codes.mean(axis=1), codes.std(axis=1), np, 1 << 24))
-        (residual,), (totals,) = sweeps.end()
-        return float(residual @ residual + totals[1]) / (2.0 * samples) + float(totals[0])
-
-    return sweeps, sweep
-
-
-@pytest.mark.parametrize("wide", [1_000.0, 0.1])
-def test_a_look_leaves_the_place_where_two_copies_share_an_effect(wide: float) -> None:
-    """Where a law has two far modes the objective is much lower with one of the copies having all of the effect; with one narrow mode there is nothing to look for."""
-    codes, _means, _scales, left, half, log_density, grid = two_copies(wide)
-    samples, tolerance = codes.shape[1], 1.0 / 128.0
-    sweeps, sweep = standing(codes, left, np.full(2, half), np.zeros(2, dtype=np.int64), log_density, grid)
-    first, second = sweep(), sweep()
-    assert abs(first - second) < 1e-9  # by its gains a solve would end here
-    held, residual = sweeps._models.held[0].copy(), sweeps._models.residuals[0].copy()
-    fell = sweeps.onward(0, tolerance)
-    if wide < 1.0:
-        assert fell == 0.0 and sweeps.onward(0, 0.0) == 0.0 and np.array_equal(sweeps._models.held[0], held) and np.array_equal(sweeps._models.residuals[0], residual)
-        return
-    held, residual = sweeps._models.held[0], sweeps._models.residuals[0]
-    now = float(residual @ residual) / (2.0 * samples) + float(np.sum(held[piece_sweeps._KL] + 0.5 * held[piece_sweeps._VARIANCE]))
-    assert fell > tolerance and now == pytest.approx(second - fell, abs=1e-9)
-    assert sweep() <= now + 1e-9
-    for _sweep in range(20):
-        last = sweep()
-    assert last < second - 1.0 and np.ptp(sweeps.moments()["mean"][:, 0]) > 0.9 * EFFECT
-
-
-@pytest.mark.parametrize("pull", [0.7, 0.0])
-def test_a_look_goes_on_where_only_a_follower_s_follower_opens_the_way(pull: float) -> None:
-    """A is between its narrow and its wide law and correlates with B alone. F curves upward there with B at its best, but downward, and falls by 2.2 further on,
-    where C pulls at B; it falls nowhere where C doesn't."""
-    samples, wide, shift = 2_000, 1_000.0, 2.4
-    draws = np.random.default_rng(4).normal(size=(samples, 3))
-    columns = np.linalg.qr(draws - draws.mean(axis=0))[0] @ np.linalg.cholesky(np.array([[1.0, 0.7, 0.0], [0.7, 1.0, pull], [0.0, pull, 1.0]])).T
-    codes = np.rint(25.0 * samples**0.5 * columns).astype(np.int8).T
-    records = (codes - codes.mean(axis=1, keepdims=True)) / codes.std(axis=1, keepdims=True)
-    share = wide / (1.0 + wide)
-    mean = np.array([shift * share / (1.0 + np.exp(0.5 * np.log1p(wide) - 0.5 * share * shift**2)), 0.0, 0.0])
-    left = records.T @ np.linalg.solve(records @ records.T / samples, np.array([shift, 0.0, 0.0]) - mean)
-    sweeps, sweep = standing(codes, left, mean, np.array([0, 1, 1]), np.zeros((1, 2, 2)), np.array([[-40.0, np.log(wide)], [np.log(9.25)] * 2]))
-    first, second = sweep(), sweep()
-    assert abs(first - second) < 1e-9  # by its gains a solve would end here
-    held = sweeps._models.held[0].copy()
-    fell = sweeps.onward(0, 1.0 / 128.0)
-    if pull == 0.0:
-        assert fell == 0.0 and np.array_equal(sweeps._models.held[0], held)
-    else:
-        assert fell > 2.0 and sweep() < second - 2.0
 
 
 def test_models_that_go_on_beside_others_take_no_more_than_was_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -561,7 +478,7 @@ def test_a_trait_s_own_people_have_one_table_however_it_is_made(monkeypatch: pyt
 
     for having in (0.95, 0.5, 0.05):
         some = np.where(rng.random(codes.samples) < having, WHOLE, 0).astype(np.int32)
-        for found, kept in zip(tables_of(_TablesOfSome(_Tables(pieces), some)), tables_of(_Tables(pieces, some)), strict=True):
+        for found, kept in zip(tables_of(_Tables(pieces, some, _Tables(pieces))), tables_of(_Tables(pieces, some)), strict=True):
             np.testing.assert_array_equal(found, kept)
     shares = np.rint(WHOLE * rng.uniform(0.1, 1.0, codes.samples)).astype(np.int32)
     expected, broker = tables_of(_Tables(pieces, shares)), MemoryBroker({HOST: size})
@@ -665,31 +582,3 @@ def test_blocks_out_of_place_are_refused() -> None:
         sweeps.end()
     with pytest.raises(ValueError, match="the same pieces"):
         sweeps_of(problem, [part_of(problem, 0, pieces) for pieces in (Pieces(problem["member_blocks"]), Pieces([np.arange(246)]))])
-
-
-def test_members_that_a_look_leaves_out_hide_no_way_down() -> None:
-    """They change how the objective curves by no more than the tolerance, in any direction of the wide laws. The first problem is one by hand: A alone is wide and
-    correlates with B only, and there is a way down only because C pulls at B."""
-    rng, tolerance, left_out = np.random.default_rng(3), 0.5 / 64, 0
-    problems = [(np.array([[1.0, 0.7, 0.0], [0.7, 1.0, 0.7], [0.0, 0.7, 1.0]]), np.array([1.3, 0.95, 0.95]))]
-    for _problem in range(50):
-        columns = rng.normal(size=(400, 40))
-        for column in range(1, columns.shape[1]):
-            columns[:, column] = 0.9 * columns[:, column - 1] + np.sqrt(1.0 - 0.9**2) * columns[:, column]
-        amplitudes = rng.uniform(0.0, 0.97, columns.shape[1])
-        amplitudes[rng.choice(columns.shape[1], 2, replace=False)] = rng.uniform(1.05, 1.4, 2)
-        problems.append((np.corrcoef(columns, rowvar=False), amplitudes * rng.choice([-1.0, 1.0], columns.shape[1])))
-    for number, (correlations, amplitudes) in enumerate(problems):
-        table = np.rint(correlations / piece_sweeps._UNIT).astype(np.int16)
-        form = piece_sweeps._UNIT * table * np.outer(amplitudes, amplitudes)
-        np.fill_diagonal(form, 1.0)
-        wide = np.abs(amplitudes) > 1.0
-        chosen, rest = np.flatnonzero(wide), np.flatnonzero(~wide)
-        led, _follow, own, _left = piece_sweeps._led(table, amplitudes, chosen, rest, np.zeros(amplitudes.shape[0]), tolerance)
-        true = form[np.ix_(chosen, chosen)] - form[np.ix_(chosen, rest)] @ np.linalg.solve(form[np.ix_(rest, rest)], form[np.ix_(rest, chosen)])
-        hidden = np.linalg.eigvalsh(own - true)
-        assert -1e-10 <= hidden[0] and hidden[-1] <= 2.0 * tolerance + 1e-10
-        left_out += rest.size - led.size
-        if number == 0:
-            assert true[0, 0] < -0.2 and own[0, 0] < -0.2
-    assert left_out > 0

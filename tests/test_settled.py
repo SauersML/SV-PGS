@@ -5,6 +5,7 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+from scipy.special import expit
 
 from benchmarks.averages import learn_on_genotypes
 from sv_pgs.effect_law import TRAIT
@@ -18,7 +19,8 @@ PEOPLE, RECORDS, CHAINS, READS = 400, 1_600, 4, 25
 
 def laws(told: float = 0.0, moved: float = 0.0) -> list[dict]:
     """Two laws one step from each other that a trait tells apart by ``told`` nats."""
-    return [{"numbers": np.full(len(TRAIT), at), "matrix": np.zeros((len(TRAIT), len(TRAIT))), "linear": np.full(len(TRAIT), told / len(TRAIT)), "moved": [moved] * len(TRAIT)} for at in (0.0, 1.0)]
+    return [{"numbers": np.full(len(TRAIT), at), "matrix": np.zeros((len(TRAIT), len(TRAIT))), "linear": np.full(len(TRAIT), told / len(TRAIT)), "moved": [moved] * len(TRAIT), "away": 0.0}
+            for at in (0.0, 1.0)]
 
 
 class Known:
@@ -63,24 +65,34 @@ def test_what_two_starts_are_apart_is_what_new_people_lose(shares: tuple[float, 
 
 
 class YesNo:
-    """A yes/no trait on unlinked records, one normal law for all effects, ``size`` the variance they give the log odds together. Its posterior is drawn by elliptical slices (Murray et al. 2010)."""
+    """A yes/no trait on unlinked records, one normal law for all effects, ``size`` the variance they give the log odds together. Its posterior is drawn by elliptical slices (Murray et al. 2010)
+    around the normal law that touches it at its peak: around the prior they would be so short that the chains don't arrive."""
 
     def __init__(self, seed: int, size: float, level: float) -> None:
         self.random, self.level = np.random.default_rng(seed), level
         columns, beyond = (self.random.standard_normal((people, RECORDS)) / np.sqrt(RECORDS) for people in (PEOPLE, 2_000))
         self.labels = (self.random.logistic(size=PEOPLE) < level + columns @ self.random.standard_normal(RECORDS) * np.sqrt(size)).astype(np.float64)
-        alike = columns @ columns.T
-        self.root, self.further = np.linalg.cholesky(alike), beyond @ columns.T @ np.linalg.inv(alike)
+        self.alike = columns @ columns.T
+        self.further = beyond @ columns.T @ np.linalg.inv(self.alike)
 
     def chains(self, size: float) -> np.ndarray:
         """The people's log odds [reads, chains, people]."""
-        signs, odds, reads = 2.0 * self.labels - 1.0, np.zeros((CHAINS, PEOPLE)), []
+        signs, prior, peak, reads = 2.0 * self.labels - 1.0, size * self.alike, np.zeros(PEOPLE), []
+        for _ in range(30):
+            chance = expit(self.level + peak)
+            slope, bend = self.labels - chance, chance * (1.0 - chance)
+            peak = prior @ np.linalg.solve(np.eye(PEOPLE) + bend[:, None] * prior, bend * peak + slope)
+        assert np.allclose(peak, prior @ slope, atol=1e-6)
+        around = prior - prior @ np.linalg.solve(prior + np.diag(1.0 / bend), prior)
+        root = np.linalg.cholesky(0.5 * (around + around.T))
 
         def height(at: np.ndarray) -> np.ndarray:
-            return -np.logaddexp(0.0, -signs * (self.level + at)).sum(axis=1)
+            """The log posterior over that normal law, up to a constant."""
+            return (0.5 * bend * at**2 - slope * at - np.logaddexp(0.0, -signs * (self.level + peak + at))).sum(axis=1)
 
-        for step in range(40 * (READS + 8)):
-            other, least = np.sqrt(size) * self.random.standard_normal((CHAINS, PEOPLE)) @ self.root.T, height(odds) - self.random.exponential(size=CHAINS)
+        odds = self.random.standard_normal((CHAINS, PEOPLE)) @ root.T
+        for step in range(20 * (READS + 10)):
+            other, least = self.random.standard_normal((CHAINS, PEOPLE)) @ root.T, height(odds) - self.random.exponential(size=CHAINS)
             angle = self.random.uniform(0.0, 2.0 * np.pi, CHAINS)
             low, high, moving = angle - 2.0 * np.pi, angle.copy(), np.ones(CHAINS, dtype=bool)
             while moving.any():
@@ -89,8 +101,8 @@ class YesNo:
                 low, high = np.where(moving & (angle < 0.0), angle, low), np.where(moving & (angle >= 0.0), angle, high)
                 angle = np.where(moving, self.random.uniform(low, high), angle)
             odds = found
-            if step >= 320 and step % 40 == 39:
-                reads.append(self.level + odds)
+            if step >= 200 and step % 20 == 19:
+                reads.append(self.level + peak + odds)
         return np.array(reads)
 
 
@@ -103,7 +115,7 @@ def compared(seed: int, level: float) -> tuple[float, ...]:
     scores, genetic = explained.unseen()
     new = [(own - level) @ trait.further.T for own in reads]
     # A new person's effects beyond what the people of the fit span have the law's own variance.
-    rest = 1.0 - np.mean(np.sum(np.square(trait.further @ trait.root), axis=1))
+    rest = 1.0 - np.mean(np.sum((trait.further @ trait.alike) * trait.further, axis=1))
     means = [own.mean(axis=0) for own in new]
     return _apart(*scores)[0] / PEOPLE, _apart(*means)[0] / means[0].shape[1], *(genetic / PEOPLE), *(np.mean(np.square(own)) + size * rest for own, size in zip(new, sizes))
 
@@ -131,6 +143,15 @@ def test_far_scores_are_named_and_so_is_a_number_that_moves() -> None:
     assert not moving.settled and moving.drift == 2.5 * DRIFT and [TRAIT[0] in reason and "2.5 standard errors" in reason for reason in moving.reasons] == [True, True]
 
 
+@pytest.mark.parametrize("away", [1.0, 1.5])
+def test_a_law_that_no_round_has_seen_has_not_settled(away: float) -> None:
+    explained, two = Explained(np.arange(5.0), 2, CHAINS), laws()
+    explained.add(np.tile(np.arange(5.0), (2 * CHAINS, 1)))
+    two[1]["away"] = away
+    told = verdict(("few", "wide"), explained, two)
+    assert told.settled == (away <= 1.0) and ["start wide" in reason and "1.5 steps" in reason for reason in told.reasons] == [True] * (away > 1.0)
+
+
 def test_laws_that_the_trait_allows_alike_have_settled_with_a_remark() -> None:
     told = Known(1, 0.5).judged(0.8, 0.05, told=-0.5 * NATS)
     assert told.settled and not told.reasons and told.apart > LOSS and "few and wide" in told.remark and np.isclose(told.evidence, 0.5 * NATS)
@@ -139,21 +160,23 @@ def test_laws_that_the_trait_allows_alike_have_settled_with_a_remark() -> None:
 def test_the_evidence_between_two_laws_is_that_of_the_quadratic_that_tells_them_further_apart() -> None:
     random, size = np.random.default_rng(4), len(TRAIT)
     roots = random.standard_normal((2, size, size))
-    two = [{"numbers": random.standard_normal(size), "matrix": root @ root.T, "linear": random.standard_normal(size), "moved": [0.0] * size} for root in roots]
+    two = [{"numbers": random.standard_normal(size), "matrix": root @ root.T, "linear": random.standard_normal(size), "moved": [0.0] * size, "away": 0.0} for root in roots]
     values = np.array([[law["linear"] @ at["numbers"] - 0.5 * at["numbers"] @ law["matrix"] @ at["numbers"] for at in two] for law in two])
     explained = Explained(np.arange(5.0), 2, CHAINS)
     explained.add(np.tile(np.arange(5.0), (2 * CHAINS, 1)))
     assert np.isclose(verdict(("few", "wide"), explained, two).evidence, np.abs(values[:, 0] - values[:, 1]).max())
 
 
-@pytest.mark.parametrize("where", ["a residual", "a number of the law"])
+@pytest.mark.parametrize("where", ["a residual", "a number of the law", "its distance from the last round"])
 def test_what_is_no_number_is_never_settled(where: str) -> None:
     trait, two = Known(2, 0.5), laws()
     explained, residuals = Explained(trait.target, 2, CHAINS), np.concatenate([trait.chains(0.5), trait.chains(0.5)], axis=1)
     if where == "a residual":
         residuals[3, 5, 7] = np.inf
-    else:
+    elif where == "a number of the law":
         two[1]["moved"] = [0.0, 0.0, np.nan, 0.0]
+    else:
+        two[1]["away"] = np.nan
     for read in residuals:
         explained.add(read)
     told = verdict(("few", "wide"), explained, two)

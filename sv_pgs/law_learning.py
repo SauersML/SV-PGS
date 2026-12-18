@@ -145,7 +145,7 @@ class Starts:
     What the chains add up at a piece becomes slopes there, so no start holds sums by record. A stretch is what a piece has of the trait's own records: the others say nothing about its law, and a
     piece without any own is no stretch."""
 
-    def __init__(self, trait: Trait, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, seed: int) -> None:
+    def __init__(self, trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, seed: int) -> None:
         start, chain = np.divmod(np.arange(count * chains), chains)
         self.trait, self.count, self._each, self._columns, self._base, self._seed = trait, count, chains, columns, base, seed
         self.laws: list[effect_law.Nodes] = []
@@ -230,6 +230,7 @@ class Starts:
         began, main = time.perf_counter(), self.trait.main
         pieces = None if stretches is None else [self._pieces[at] for at in stretches]
         residuals = main.gaussian.source.together(one_read, (self.moving, np.repeat(self.noise, self._each), pieces, partial(self._gather, pieces is not None, keep)))
+        main.gaussian.count.note(self.count * self._each, "learning")
         if self.trait.labels is None:
             self.noise = np.square(residuals).sum(axis=1).reshape(self.count, self._each).mean(axis=1) / main.residual_dimension[0]
         self.seconds += time.perf_counter() - began
@@ -348,9 +349,13 @@ class _Rounds:
             self._explained.add(starts.explained())
         gains = list(pool.map(lambda update, slopes: update.take(moved, slopes), updates, starts.slopes(moved, updates[0].pieces)))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
-            for update, gain, noise, way in zip(updates, gains, starts.noise, self.ways, strict=True):
-                way.append({"round": turn, "promised": gain, "noise": float(noise), "numbers": update.numbers[:NUMBERS].tolist()})
-            log(f"the effects' law, round {turn + 1} of {self._rounds}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most")
+            farthest, odds = [None] * len(updates), ""
+            if starts.trait.labels is not None:  # a chain that runs away shows here
+                farthest = [round(float(own), 1) for own in np.abs(starts.explained()).reshape(len(updates), -1).max(axis=1)]
+                odds = f"; the farthest log odds of each start: {', '.join(map(str, farthest))}"
+            for update, gain, noise, far, way in zip(updates, gains, starts.noise, farthest, self.ways, strict=True):
+                way.append({"round": turn, "promised": gain, "noise": float(noise), "farthest": far, "numbers": update.numbers[:NUMBERS].tolist()})
+            log(f"the effects' law, round {turn + 1} of {self._rounds}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most{odds}")
 
     def journal_state(self) -> _Standing:
         explained = None if self._explained is None else vars(self._explained)
@@ -386,7 +391,7 @@ def learned(
     return [{**own, "way": way, "seconds": seconds, "rounds": len(update.taken)} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
 
 
-def _begun(trait: Trait, columns: F64Array, base: F64Array, count: int, chains: int, passes: int, seed: int) -> Starts | CardStarts:
+def _begun(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, seed: int) -> Starts | CardStarts:
     """``Starts`` where the fit has its genotypes."""
     if trait.main.gaussian.array_module is np:
         return Starts(trait, columns, base, count, chains, passes, seed)
@@ -395,7 +400,8 @@ def _begun(trait: Trait, columns: F64Array, base: F64Array, count: int, chains: 
 
 def under(main: Any, moment: MomentStart, law: effect_law.Nodes, places: I64Array | None = None, *, seed: int) -> Starts | CardStarts:
     """The chains of a measured trait whose law is given: as many as learn one, after as many reads of all genotypes. ``main``, ``moment`` and ``places``: ``learn``'s."""
-    side = _begun(Trait.of(main, moment.noise, places), np.zeros((law.acting.size, 0)), law.log_scale, 1, len(STARTS) * CHAINS, PASSES, seed)
+    nothing = effect_law.OwnColumns(np.zeros(law.acting.size), np.zeros((law.acting.size, 0)))  # no number of a law is asked for
+    side = _begun(Trait.of(main, moment.noise, places), nothing, law.log_scale, 1, len(STARTS) * CHAINS, PASSES, seed)
     side.hold([law])
     for _read in range(ROUNDS // SHARE + 1):
         side.read()
@@ -425,12 +431,12 @@ class Learned(NamedTuple):
 
 
 def learn(
-    main: Any, moment: MomentStart, columns: F64Array, base: F64Array, places: I64Array | None = None, labels: F64Array | None = None, starts: Sequence[str] = STARTS, *, seed: int,
+    main: Any, moment: MomentStart, columns: effect_law.OwnColumns, base: F64Array, places: I64Array | None = None, labels: F64Array | None = None, starts: Sequence[str] = STARTS, *, seed: int,
     rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, again: int = AGAIN,
 ) -> Learned:
     """The law of one trait from each of the ``starts``. ``main``, ``places`` and ``labels``: ``Trait``'s. ``moment``: what Stage 0 says of the trait's noise and an effect's expected variance, for a yes/no
-    trait on the log odds. ``columns`` [records, columns] and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); a record outside ``places`` has a
-    row of zeros, and its ``base`` isn't read. ``rounds`` is how many it gets at first, and ``again`` how often at most as many follow again (``learned``)."""
+    trait on the log odds. ``columns`` and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); what they say of a record outside ``places``
+    changes nothing. ``rounds`` is how many it gets at first, and ``again`` how often at most as many follow again (``learned``)."""
     side = _begun(Trait.of(main, moment.noise, places, labels), columns, base, len(starts), chains, passes, seed)
     if labels is None:
         explained = Explained(main.projected_targets[0], len(starts), chains)

@@ -48,7 +48,7 @@ the commit can be had from main's history. ``seconds_after`` is what ran after t
 follows the searches where all three have finished. ``card`` is the graphics card's name where the fit used one. ``core_hours_per_trait`` is of finished fits alone. ``r2`` is the squared
 correlation of score and trait in the held-out people beyond the covariates, ``r2_genetic`` that with the genetic value; the traits' means."""
 SUMMARY = (
-    "cohort", "people", "records", "traits", "causal", "cases", "method", "commit", "processor", "cores", "orders", "cap", "rounds", "converged", "after_round_1", "after_round_5", "after_the_last", "curvature_share", "means_share", "rest_share", "core_hours_per_trait", "peak_gb", "r2", "r2_genetic",
+    "cohort", "people", "records", "traits", "causal", "cases", "method", "commit", "processor", "cores", "orders", "cap", "rounds", "converged", "seconds_whole", "after_round_1", "after_round_5", "after_the_last", "curvature_share", "means_share", "rest_share", "core_hours_per_trait", "peak_gb", "r2", "r2_genetic",
 )
 PEAK = re.compile(r"\| peak (\d+) MB \|")
 

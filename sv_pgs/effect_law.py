@@ -66,7 +66,27 @@ class Nodes:
     """[4, nodes]: how a node's log weight and log variance change with each number of ``TRAIT``."""
 
 
-def nodes_of(numbers: np.ndarray, columns: np.ndarray, base: np.ndarray) -> Nodes:
+@dataclass(frozen=True, eq=False)
+class OwnColumns:
+    """A trait's columns [records, columns], with an entry for every record that any trait beside it has: first the ``frequency`` [records] among its own people, and then the ``others``
+    [records, columns - 1], which say the same of a record in every trait and are one array for all of them."""
+
+    frequency: np.ndarray
+    others: np.ndarray
+
+    @property
+    def shape(self) -> tuple[int, int]:
+        return len(self.others), 1 + self.others.shape[1]
+
+    def __getitem__(self, rows: np.ndarray | slice) -> np.ndarray:
+        """Those of some records side by side."""
+        return np.column_stack([self.frequency[rows], self.others[rows]])
+
+    def __matmul__(self, numbers: np.ndarray) -> np.ndarray:
+        return self.frequency * numbers[0] + self.others @ numbers[1:]
+
+
+def nodes_of(numbers: np.ndarray, columns: np.ndarray | OwnColumns, base: np.ndarray) -> Nodes:
     """``base``: what of a record's log scale is not learned."""
     own, acts, along = columns.shape[1], np.arange(1 + SPREAD.size) > 0, np.concatenate([[0.0], np.exp(numbers[2]) * SPREAD])
     odds, none = numbers[0] + columns @ numbers[4 : 4 + own], np.zeros(acts.size)

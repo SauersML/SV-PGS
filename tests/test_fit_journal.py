@@ -263,7 +263,8 @@ def test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was(tmp_path:
 
 
 def test_a_trait_whose_law_is_learned_goes_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The whole program, with the journal in its own folder: stopped among the rounds that learn the law and among the sampler's reads after them."""
+    """The whole program, with the journal in its own folder: stopped among the rounds that learn the law, among as many that follow again, and among the sampler's reads after them."""
+    monkeypatch.setattr(law_learning._Rounds, "_settled", lambda rounds: rounds._rounds > law_learning.ROUNDS)
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     training = np.arange(store.n_samples) < TRAINING
 
@@ -273,7 +274,7 @@ def test_a_trait_whose_law_is_learned_goes_on_too(tmp_path: Path, monkeypatch: p
 
     expected = run("undisturbed")
     found, stops = stopped_at_every_save(tmp_path / "around", lambda: run("stopped"), monkeypatch, every=EVERY)
-    assert stops * EVERY > law_learning.ROUNDS and _bits(found) == _bits(expected)
+    assert stops * EVERY > 2 * law_learning.ROUNDS and _bits(found) == _bits(expected)
 
 
 def test_fits_side_by_side_go_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

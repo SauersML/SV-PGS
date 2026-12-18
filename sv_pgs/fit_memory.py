@@ -25,7 +25,7 @@ from sv_pgs.law_learning import NUMBERS, laws_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_chains import chains_bytes, explained_bytes
-from sv_pgs.piece_sweeps import PIECE, look_bytes, table_bytes
+from sv_pgs.piece_sweeps import PIECE, table_bytes
 from sv_pgs.posterior_chains import summing_bytes
 from sv_pgs.shared_rows import sums_bytes
 
@@ -137,9 +137,8 @@ def design_bytes(size: FitSize) -> int:
 
 
 def once_bytes(size: FitSize, columns: int = 1) -> int:
-    """What all fits of the group share: the sums of a product, which has at most so many ``columns``, and the look at the end of a solve are one fit's at a time."""
-    shared = sums_bytes(size.people, columns) + look_bytes(min(PIECE, size.records))
-    return unasked_bytes(size) + size.genotypes + shared + (table_bytes(size.records, size.people) if size.tables else 0)
+    """What all fits of the group share: the sums of a product, which has at most so many ``columns``, are one fit's at a time."""
+    return unasked_bytes(size) + size.genotypes + sums_bytes(size.people, columns) + (table_bytes(size.records, size.people) if size.tables else 0)
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:
@@ -180,7 +179,7 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
 def learned_bytes(size: FitSize, learning: Learning) -> int:
     """The most that fits hold at once whose laws are learned, ``learning.traits`` of them in the same reads."""
     records, people = size.records, size.people
-    shared = size._replace(annotations=learning.columns + 1)  # the columns, and each record's own scale
+    own = size._replace(annotations=2)  # each record's frequency and scale among the set's people
     starts, chains, nodes = learning.starts, learning.starts * learning.chains, 1 + SPREAD.size
     learned = chains_bytes(chains, records, people, nodes, NUMBERS) + laws_bytes(starts, records, learning=True)
     # The chains that learned are gone when the others are made. Where they stood is held until these have it, and their sums come later.
@@ -189,12 +188,12 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     # While a piece is drawn each trait can have a table of its own people's correlations.
     drawn = np.dtype(np.int16).itemsize * min(PIECE, records) ** 2 if size.tables else 0
     traits = learning.traits * (fit_bytes(records, people, 0, 1) + max(learned, sampled) + drawn)
-    known = (_FLOAT_BYTES + learning.columns) * records  # once for all traits (``LawColumns``): the length, and no more than a byte for each column of an annotation
+    known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
-    sets = min(size.sets, learning.traits) * (set_bytes(shared) + explained_bytes(records, size.covariates))
+    sets = min(size.sets, learning.traits) * (set_bytes(own) + explained_bytes(records, size.covariates))
     together = learning.traits * max(chains, learning.sampling)  # the chains in one product
     # A group's only set has its columns before the first law is learned.
-    return once_bytes(shared, together) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
+    return once_bytes(size, together) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
 
 def learned_within(size: FitSize, limit: int, learning: Learning) -> Learning:

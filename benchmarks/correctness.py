@@ -4,7 +4,7 @@ If effects are drawn from the prior and the posterior is exact, a 90% interval h
 whatever the prior and however little the data say. So every shortfall below comes from the approximation or from what the fit
 learned, and not from an unlucky trait.
 
-    uv run python benchmarks/correctness.py fits OUT --methods bound=HEAD corrected_bound=HEAD true_variance=HEAD best_variance=HEAD --draws 0 100
+    uv run python benchmarks/correctness.py fits OUT --methods bound=HEAD corrected_bound=HEAD true_variance=HEAD averaged=HEAD best_variance=HEAD --draws 0 100
     uv run python benchmarks/correctness.py predicted OUT
     uv run python benchmarks/correctness.py fits OUT --methods exact=COMMIT true_prior=COMMIT package=COMMIT --draws 0 100 --at-once 8
 
@@ -76,10 +76,10 @@ SETTINGS = {str(setting): setting for setting in (*QUANTITATIVE, *YES_NO)}
 MEASURES = ("people_variance", "people_interval", "people_error", "error_ratio", "sv", "rare", "common", "strongest", "learned_variance", "noise", "chains")
 """The columns of ``fits.tsv`` that are this experiment's own."""
 THEORY = {
-    "true_variance": (None, "independent", "true_prior"), "bound": ("bound", "independent", "package"),
+    "true_variance": (None, "independent", None), "averaged": ("average", "exact", "true_prior"), "bound": ("bound", "independent", "package"),
     "corrected_bound": ("evidence", "independent", "corrected"), "best_variance": ("evidence", "exact", None),
 }
-"""Method -> what the prior variance and the noise maximize (None: the true ones are given), whether the posterior is the exact one or
+"""Method -> what the prior variance and the noise maximize (None: the true ones are given; "average": nothing, all of them count), whether the posterior is the exact one or
 treats the records as independent, and whose rows it predicts. ``best_variance`` is as good as a fit can be that has to learn."""
 
 
@@ -215,7 +215,10 @@ def closed_form(draw: Draw, maximized: str | None, posterior: str) -> dict:
     With Z the genotypes times their true prior standard deviations, G = Z Z' with eigenvalues l, and r the factor over the noise,
     the best noise at r is what is left, y'y - y'Z' (G + I / r)^-1 Z y, over the degrees of freedom m. The exact evidence then falls as
     m log(left) + sum log(1 + r l). The bound of independent records has the same mean and G's diagonal in place of l: their product is
-    never smaller than the determinant, and the difference is what linked records cost. A yes/no trait's noise is given."""
+    never smaller than the determinant, and the difference is what linked records cost. A yes/no trait's noise is given.
+
+    ``maximized`` "average" takes no best factor but all, each as likely as the evidence and the package's prior make it, with the noise flat in its log: what chains that draw both
+    have to find. That prior is one on the log odds of the heritability to expect, which over many records of normal effects are those of r trace(G) / m."""
     genotypes, scale = standardized(draw)
     kept = scale > 0.0
     root = np.exp(0.5 * (draw.log_scale[kept] + draw.nodes[-1]))
@@ -224,7 +227,7 @@ def closed_form(draw: Draw, maximized: str | None, posterior: str) -> dict:
     gram, freedom = weighted @ weighted.T, TRAINED - draw.covariates.shape[1]
     strength, directions = np.linalg.eigh(gram)
     strength, seen = np.maximum(strength, 0.0), directions.T @ (weighted @ trait)
-    learns_noise, penalized = np.unique(draw.trait).size > 2, strength if maximized == "evidence" else np.diag(gram)
+    learns_noise, penalized = np.unique(draw.trait).size > 2, np.diag(gram) if maximized == "bound" else strength
 
     def left(ratio: float) -> float:
         return float(trait @ trait - np.sum(np.square(seen) / (1.0 / ratio + strength)))
@@ -233,21 +236,36 @@ def closed_form(draw: Draw, maximized: str | None, posterior: str) -> dict:
         ratio = np.exp(log_ratio)
         return (freedom * np.log(left(ratio)) if learns_noise else left(ratio) / draw.noise) + float(np.sum(np.log1p(ratio * penalized)))
 
-    ratio, noise = 1.0 / draw.noise, draw.noise
-    if maximized is not None:
+    random = np.random.default_rng([SEED, draw.seed, 4])
+    normal = random.standard_normal((int(kept.sum()), 1000))
+    ratio, noise, shares = np.array([1.0 / draw.noise]), draw.noise, np.ones(1)
+    if maximized == "average":
+        from sv_pgs.prior_average import HERITABILITY_MEDIAN_ODDS
+
+        grid = np.arange(-12.0, 4.0, 0.02) - np.log(draw.noise)
+        odds = grid + np.log(np.trace(gram) / freedom) - np.log(HERITABILITY_MEDIAN_ODDS)
+        height = -0.5 * np.array([loss(place) for place in grid]) - 0.5 * np.square(odds / 2.0)
+        ratio, weights = np.exp(grid), np.exp(height - height.max())
+        shares = weights / weights.sum()
+    elif maximized is not None:
         grid = np.arange(-12.0, 4.0, 0.1) - np.log(draw.noise)
         best = grid[np.argmin([loss(place) for place in grid])]
-        ratio = float(np.exp(minimize_scalar(loss, bounds=(best - 0.1, best + 0.1), method="bounded").x))
-        noise = left(ratio) / freedom if learns_noise else draw.noise
-    normal = np.random.default_rng([SEED, draw.seed, 4]).standard_normal((int(kept.sum()), 1000))
+        ratio = np.exp([minimize_scalar(loss, bounds=(best - 0.1, best + 0.1), method="bounded").x])
+        noise = left(ratio[0]) / freedom if learns_noise else draw.noise
+    shrunk = seen[:, None] / (strength[:, None] + 1.0 / ratio)  # [directions, factors]
+    drawn_at, noises = np.zeros(normal.shape[1], dtype=np.int64), np.full(normal.shape[1], noise)
+    if maximized == "average":
+        drawn_at = random.choice(ratio.size, size=normal.shape[1], p=shares)
+        if learns_noise:
+            noises = np.array([left(ratio[at]) for at in drawn_at]) / random.chisquare(freedom, size=normal.shape[1])
     if posterior == "exact":
-        spread = directions @ (np.sqrt(noise / (strength + 1.0 / ratio))[:, None] * normal)
+        spread = directions @ (np.sqrt(noises / (strength[:, None] + 1.0 / ratio[drawn_at])) * normal)
     else:
-        spread = np.sqrt(noise / (np.diag(gram) + 1.0 / ratio))[:, None] * normal
+        spread = np.sqrt(noises / (np.diag(gram)[:, None] + 1.0 / ratio[drawn_at])) * normal
     mean, draws = np.zeros(RECORDS), np.zeros((RECORDS, normal.shape[1]))
-    mean[kept] = root * (directions @ (seen / (strength + 1.0 / ratio)))
-    draws[kept] = mean[kept, None] + root[:, None] * spread
-    return {**judged(draw, mean, draws), "converged": True, "learned_variance": ratio * noise, "noise": noise / draw.noise if learns_noise else None}
+    mean[kept], draws[kept] = root * (directions @ (shrunk @ shares)), root[:, None] * (directions @ shrunk[:, drawn_at] + spread)
+    variance, noise = float(np.exp(np.mean(np.log(ratio[drawn_at] * noises)))), float(np.mean(noises))
+    return {**judged(draw, mean, draws), "converged": True, "learned_variance": variance, "noise": noise / draw.noise if learns_noise else None}
 
 
 @contextlib.contextmanager

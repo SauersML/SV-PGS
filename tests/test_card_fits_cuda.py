@@ -69,7 +69,8 @@ class Made:
             "host": StreamedDualSource(StoreGenotypeBlockSource.from_statistics(codes, self.statistics, cpu_budget(), WORKSPACE_BYTES)),
             "cards": stage2_source(codes, self.statistics, _cuda_budget(cards), WORKSPACE_BYTES),
         }
-        self.columns, self.base = np.random.default_rng(4).choice([-0.5, 0.5], (self.count, 1)), np.zeros(self.count)
+        *frequencies, other = np.random.default_rng(4).choice([-0.5, 0.5], (4, self.count))
+        self.columns, self.base = [effect_law.OwnColumns(own, other[:, None]) for own in frequencies], np.zeros(self.count)
 
     def main(self, trait: int, source: Any) -> Any:
         own = self.counted[:, [trait]]
@@ -78,14 +79,14 @@ class Made:
 
     def starts(self, trait: int, source: Any) -> Starts | CardStarts:
         own = Trait.of(self.main(trait, source), self.starting[trait].noise, labels=self.labels[trait])
-        return law_learning._begun(own, self.columns, self.base, len(STARTS), CHAINS, PASSES, 3)
+        return law_learning._begun(own, self.columns[trait], self.base, len(STARTS), CHAINS, PASSES, 3)
 
     def numbers(self, trait: int) -> list[np.ndarray]:
-        return [effect_law.start(name, self.starting[trait].mean_variance, 1) for name in STARTS]
+        return [effect_law.start(name, self.starting[trait].mean_variance, self.columns[trait].shape[1]) for name in STARTS]
 
     def learnt(self, trait: int, source: Any) -> dict[str, np.ndarray]:
         """The trait's fit as ``learned_fit`` has it, in few rounds; a yes/no trait's effects are averaged where they were learned."""
-        learned = law_learning.learn(self.main(trait, source), self.starting[trait], self.columns, self.base, labels=self.labels[trait], seed=3, rounds=12, share=2, again=0)
+        learned = law_learning.learn(self.main(trait, source), self.starting[trait], self.columns[trait], self.base, labels=self.labels[trait], seed=3, rounds=12, share=2, again=0)
         found = {"numbers": np.stack([own["numbers"] for own in learned.laws]), "means": learned.means}
         if self.labels[trait] is None:
             return found | self._sampled(learned.chains)
@@ -93,7 +94,7 @@ class Made:
 
     def given(self, trait: int, source: Any) -> dict[str, np.ndarray]:
         """The trait's posterior under a law that is given."""
-        law = effect_law.nodes_of(self.numbers(trait)[0], self.columns, self.base)
+        law = effect_law.nodes_of(self.numbers(trait)[0], self.columns[trait], self.base)
         return self._sampled(law_learning.under(self.main(trait, source), self.starting[trait], law, seed=3))
 
     def _sampled(self, chains: Any) -> dict[str, np.ndarray]:

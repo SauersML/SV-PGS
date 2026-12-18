@@ -510,7 +510,7 @@ LARGEST_LOG_ODDS = math.log(1.0 / _EPSILON)
 def training_prevalence(labels: F64Array) -> float:
     prevalence = float(np.mean(np.asarray(labels, dtype=np.float64)))
     if not 0.0 < prevalence < 1.0:
-        raise OneLabel("a binary model's training labels need both cases and controls.")
+        raise OneLabel(f"all {np.size(labels):,} people it learns from have the value {prevalence:g}, and a yes/no trait needs both cases (1) and others (0)")
     return prevalence
 
 
