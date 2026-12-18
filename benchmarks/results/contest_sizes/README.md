@@ -100,7 +100,7 @@ their effects and noise. The slope of yes/no traits is that of the true risk's l
    another tool's mean is higher is listed too, sure or not.
 3. **The right size:** its mean slope lies between 0.9 and 1.1 in every kind of trait where its mean `r2` is at least 0.05.
 4. **Every fit ends,** and none is empty where ridge or logistic ridge regression has an `r2` of at least 0.01. (Found afterwards: this counts too much, because `r2` doesn't see a score's size. Of
-   the 18 empty fits with 10,000 people at heritability 0.008, ridge regression's own score is empty on 13; [`silent`](../silent) lists them. The condition stays as it was written.)
+   the 18 empty fits with 10,000 people at heritability 0.008, ridge regression's own score is empty on 13; [`silent`](../silent) lists them. The condition stays as it was written, and its reason in `bar.tsv` also counts the empty fits where a ridge's score isn't empty.)
 5. **Fast enough:** its median time and memory are at most BayesR's, the tool that is most like it.
 
 ## What is expected
