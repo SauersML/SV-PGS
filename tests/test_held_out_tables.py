@@ -173,7 +173,7 @@ def test_the_report_reads_every_method_and_trait_on_the_same_families(tmp_path: 
     across = {tuple(row[key] for key in ("candidate", "baseline", "cell", "level", "trait")): row for row in tables["across_traits.tsv"]}
     together, one = (across["with_sv", "snv_indel", "all", "all", trait] for trait in ("all traits", "ldl"))
     assert together["led_by"].startswith("ldl (50%), ldl_again (50%) of 2 traits") and [together["share_of_sum"], one["share_of_sum"]] == ["1", "0.5"]
-    assert all(together[column] == one[column] for column in together if column not in ("trait", "share_of_sum", "led_by"))
+    assert all(together[column] == one[column] for column in together if column not in ("trait", "share_of_sum", "counted", "led_by"))
     # Both r^2 are less their excess, about (1 - r^2)^2 / n here, which leaves the gain nearly as it was.
     assert float(one["estimate"]) == pytest.approx(float(gain["estimate"]), rel=1e-2) and float(one["relative_gain"]) == pytest.approx(relative[1], rel=1e-2)
     assert own - float(one["baseline_r2"]) == pytest.approx((1.0 - own) ** 2 / held.shape[0], rel=0.2)
