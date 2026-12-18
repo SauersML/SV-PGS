@@ -276,3 +276,27 @@ The 13 traits near ridge and the 6 others (`versions.tsv`).
 | b430d377 | .377 | .493 | .183 | 5 | 70 |
 | 9258a8a8 | .383 | .484 | .220 | 6 | 89 |
 | True relation given | .408 | .476 | .263 | | |
+
+## Exons: a published ratio, and what the other two gene columns cost
+
+Made on 18 December with f948bbdf, whose law of effects is learned from samples; the regions and people are those above. Errors are over regions, and each comparison has the same people, traits and
+random numbers in both arms. `fits` of this program don't show it: their column is called `in_exon`, and the published ratio belongs to `gene_change`.
+
+**A law that starts from the published ratio of coding variants scores better on traits that evolved.** One region says too little for a law to find the exons by itself. Coding variants have 7.8 times
+the heritability of variants outside exons in nine traits of people (`sv_pgs.effect_law.CODING`), and a law can start from that. The rule before the runs: better on the evolved traits by two
+errors, and elsewhere no loss of .002 within two errors.
+
+| Traits | | r2, published ratio less none |
+|---|---|---|
+| Evolved, 1% of the variants act, four seeds | 72 | +.0031 (.0012) |
+| of them without an acting variant in an exon | 16 | -.0018 (.0017) |
+| Drawn, exons at 7.5 times the average, many act | 72 regions, two traits each | +.0002 (.0010) |
+| Drawn, exons at 7.5 times the average, few act | 72 regions, two traits each | -.0001 (.0007) |
+| Drawn, exons nothing special, few and many act | 72 regions, four traits each | -.0001 (.0008) |
+
+It passes. The 16 traits whose exons do nothing are the open case: a loss of up to .005 isn't excluded there. An earlier run on drawn traits with nothing special in exons gave -.0005 (.0014). The
+evolved traits have their exons' harm from the simulation, not from people.
+
+**The distance to the nearest gene and "in a gene" cost accuracy where they say nothing.** In the drawn traits only exons matter. With all three columns the score is .0021 (.0007) lower than without
+any at 7.5 times the average, with exons alone it is +.0001 (.0006). Two draws of the traits agree (-.0020 and -.0022). In people the distance to a gene does say something, so this is no reason to
+leave the columns out. It shows what the learner pays for a column that is of no use, and that should be nothing. In three traits over 24 regions at once no cost was seen, with errors up to .0033.

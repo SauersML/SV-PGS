@@ -24,7 +24,7 @@ WORKING_COPIES = {
     "stop": -1, "frameshift": -1, "splice": -1,
 }
 """What one allele adds to the working copies of its gene."""
-SAME_PROTEIN, OTHER_PROTEIN = "synonymous", "amino acids"
+OUTSIDE, SAME_PROTEIN, OTHER_PROTEIN = "outside exons", "synonymous", "amino acids"
 CODING_BASE = "coding base"
 """One replaced base of the coding sequence, where the bases aren't known: whether it changes the protein stays open."""
 IN_INTRON = "in an intron"
