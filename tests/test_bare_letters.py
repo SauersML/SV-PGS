@@ -25,7 +25,7 @@ def seen_of(rng: np.random.Generator, how: str, own: np.ndarray, people: int, fa
         NONE: np.where(rng.random(own.size) < 0.5, "BA", "AB"),
     }[how]
     theirs = np.where(turned, 1 - variant, variant)
-    return chance_turned(letters, theirs, own, theirs, people, known), turned
+    return chance_turned(letters, np.zeros(own.size, dtype=bool), own, theirs, people, known), turned
 
 
 @pytest.mark.parametrize("far", [0.005, 0.15])
@@ -47,13 +47,26 @@ def test_a_letter_is_said_to_be_the_variant_only_where_it_is(how: str, people: i
         assert said[np.abs(own - 0.5) > 0.25].all()
 
 
-def test_where_all_variants_are_rare_one_that_half_have_stays_open() -> None:
+@pytest.mark.parametrize("people", [1, 200])
+def test_where_all_variants_are_rare_one_that_half_have_stays_open(people: int) -> None:
     """Each of them comes first and has the same number: because it is the variant, or because it is rarer."""
     rng = np.random.default_rng(2)
     own = rng.uniform(0.02, 0.3, RECORDS)
     own[:20] = 0.5
-    chance, _turned = seen_of(rng, RARER, own, 200, 0.005)
-    assert (np.minimum(chance, 1 - chance)[:20] > WRONG).all() and (chance[20:] < WRONG).all()
+    chance, _turned = seen_of(rng, RARER, own, people, 0.005)
+    assert (np.minimum(chance, 1 - chance)[:20] > WRONG).all() and (people == 1 or (chance[20:] < WRONG).all())
+
+
+@pytest.mark.parametrize("own_letters", [False, True])
+def test_the_letters_may_be_the_model_s(own_letters: bool) -> None:
+    """The file with letters has the rarer allele first. So all of its variants that are rare tell nothing of one that half have, and one that is common among them has its other letter first."""
+    rng = np.random.default_rng(5)
+    common = np.append(rng.uniform(0.02, 0.3, RECORDS), [0.5, 0.9])
+    turned = common > 0.5
+    here, other = np.where(turned, 1 - common, common), common
+    own, theirs = (here, other) if own_letters else (other, here)
+    chance = chance_turned(np.full(own.size, "21"), np.full(own.size, own_letters), own, theirs, 500, 0.001)
+    assert (chance[:RECORDS] < WRONG).all() and WRONG < chance[-2] < 1 - WRONG and chance[-1] > 1 - WRONG
 
 
 def test_how_far_two_groups_lie_apart_is_seen_in_their_records() -> None:
@@ -68,5 +81,5 @@ def test_how_far_two_groups_lie_apart_is_seen_in_their_records() -> None:
 
 def test_one_record_is_told_by_how_common_it_is() -> None:
     for own, theirs, far, told in ((0.1, 0.12, 0.001, "as it is"), (0.1, 0.88, 0.001, "turned"), (0.5, 0.45, 0.001, "open"), (0.4, 0.55, 0.15, "open")):
-        (chance,) = chance_turned(np.array(["AB"]), np.array([theirs]), np.array([own]), np.array([theirs]), 500, far)
+        (chance,) = chance_turned(np.array(["AB"]), np.array([False]), np.array([own]), np.array([theirs]), 500, far)
         assert told == ("as it is" if chance <= WRONG else "turned" if chance >= 1 - WRONG else "open"), (own, theirs, chance)

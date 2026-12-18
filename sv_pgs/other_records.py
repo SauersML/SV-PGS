@@ -335,7 +335,7 @@ def _turns(there: Ways, frequency: F64Array, store: DosageStore) -> F64Array:
         shares = np.asarray(store.variant_table.sum_code) / (MAXIMUM_CODE * store.n_samples)
         own, theirs, seen = frequency[asked], shares[there.row[asked]], shares[there.row[known]]
         far = apart(frequency[known], np.where(there.turned[known], 1.0 - seen, seen), store.n_samples)
-        chance[asked] = chance_turned(there.letters[asked], np.where(there.own_letters[asked], own, theirs), own, theirs, store.n_samples, far)
+        chance[asked] = chance_turned(there.letters[asked], there.own_letters[asked], own, theirs, store.n_samples, far)
     return chance
 
 
