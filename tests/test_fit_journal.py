@@ -20,7 +20,7 @@ import pytest
 from sv_pgs import fit_journal, law_learning, posterior_chains, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.finished import Unit, discard
-from sv_pgs.fit_journal import Apart, Journal, keeping, once, pause
+from sv_pgs.fit_journal import Journal, keeping, once, pause
 from sv_pgs.fit_model import fit
 from sv_pgs.saved_values import Laid, encode
 from tests.stores import TRAINING, trait_request, trait_store
@@ -62,11 +62,9 @@ def stopped_at_every_save(folder: Path, run: Callable[[], Any], monkeypatch: pyt
                 gc.collect()
 
 
-@dataclasses.dataclass
-class _Large(Apart):
-    """What is written by itself."""
-
-    image: np.ndarray
+def _large(values: np.ndarray) -> law_learning._Standing:
+    """What is written by itself, and can change after a save."""
+    return law_learning._Standing(starts={"values": values}, updates=[], explained=None, ways=[], seconds=0.0)
 
 
 class _Counter:
@@ -112,8 +110,8 @@ def test_a_stopped_calculation_goes_on_with_the_answers_it_had(tmp_path: Path, m
             except FloatingPointError as error:
                 totals.append(str(error))
             pause()
-        last = once("last", lambda: (_Large(np.full(3, float(counter.count))), np.float32(0.1), {"found": (True, None)}), owner=counter)
-        return totals, last[0].image, last[1:], counter.count
+        last = once("last", lambda: (_large(np.full(3, float(counter.count))), np.float32(0.1), {"found": (True, None)}), owner=counter)
+        return totals, last[0].starts["values"], last[1:], counter.count
 
     expected, calculated = course(), sorted(made)
     made.clear()
@@ -125,9 +123,9 @@ def test_a_stopped_calculation_goes_on_with_the_answers_it_had(tmp_path: Path, m
 def test_a_newer_save_that_did_not_come_back_whole_is_passed_over_and_goes(tmp_path: Path) -> None:
     made: list[int] = []
 
-    def answer(number: int) -> _Large:
+    def answer(number: int) -> law_learning._Standing:
         made.append(number)
-        return _Large(np.full(2, float(number)))
+        return _large(np.full(2, float(number)))
 
     def course(length: int) -> None:
         with keeping(tmp_path, FACTS):
@@ -165,13 +163,13 @@ def test_a_fit_goes_on_while_its_save_is_written_and_the_save_is_what_it_was_the
     """Also where a kept value changes afterwards, as what a learner leaves does."""
     written = _Written(monkeypatch)
     with keeping(tmp_path, FACTS):
-        large = once("answer", lambda: _Large(np.arange(5.0)), owner=_Counter())
+        large = once("answer", lambda: _large(np.arange(5.0)), owner=_Counter())
         assert written.begun.wait(60)
-        large.image[:] = -1.0
+        large.starts["values"][:] = -1.0
         assert once("next", lambda: 3) == 3 and not list(tmp_path.glob("course*"))
         written.may.set()
     with keeping(tmp_path, FACTS):
-        np.testing.assert_array_equal(once("answer", lambda: None).image, np.arange(5.0))
+        np.testing.assert_array_equal(once("answer", lambda: None).starts["values"], np.arange(5.0))
         assert once("next", lambda: 4) == 4  # which came after the save
 
 
@@ -187,16 +185,16 @@ def test_a_save_that_has_to_be_does_not_wait_for_that_of_another_fit(tmp_path: P
 
     monkeypatch.setattr(Laid, "write", held_back)
     with keeping(tmp_path / "first", FACTS):
-        once("answer", lambda: _Large(np.arange(5.0)), owner=_Counter())
+        once("answer", lambda: _large(np.arange(5.0)), owner=_Counter())
         assert begun.wait(60)
         with keeping(tmp_path / "second", FACTS):
-            large = once("answer", lambda: _Large(np.arange(3.0)), owner=_Counter())
+            large = once("answer", lambda: _large(np.arange(3.0)), owner=_Counter())
             assert list((tmp_path / "second").glob("course*")) and not list((tmp_path / "first").glob("course*"))
-            large.image[:] = -1.0
+            large.starts["values"][:] = -1.0
         may.set()
     for name, count in (("first", 5), ("second", 3)):
         with keeping(tmp_path / name, FACTS):
-            np.testing.assert_array_equal(once("answer", lambda: None).image, np.arange(float(count)))
+            np.testing.assert_array_equal(once("answer", lambda: None).starts["values"], np.arange(float(count)))
 
 
 def test_a_save_that_is_asked_for_comes_at_the_next_pause_and_once(tmp_path: Path) -> None:
@@ -217,13 +215,13 @@ def test_a_stop_while_a_save_is_written_leaves_the_one_before(tmp_path: Path, mo
     """In each of its files, and once all are there but those of the save before aren't gone."""
     made: list[int] = []
 
-    def answer(number: int) -> _Large:
+    def answer(number: int) -> law_learning._Standing:
         made.append(number)
-        return _Large(np.full(2, float(number)))
+        return _large(np.full(2, float(number)))
 
     def course() -> list[float]:
         with keeping(tmp_path, FACTS):
-            found = [once("answer", functools.partial(answer, number), owner=_Counter()).image[0] for number in range(3)]
+            found = [once("answer", functools.partial(answer, number), owner=_Counter()).starts["values"][0] for number in range(3)]
             fit_journal._CURRENT.get().save(waits=True)
             return found
 
@@ -388,7 +386,7 @@ def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_m
 
     def run(folder: str, at_once: int) -> tuple[Any, ...]:
         begun.clear()
-        monkeypatch.setattr(stage2_wiring, "learned_within", lambda _size, _limit, learning: learning.of(min(at_once, learning.traits)))
+        monkeypatch.setattr(stage2_wiring, "learned_within", lambda _size, _limit, learning, *_cards: learning.of(min(at_once, learning.traits)))
         fitted = fit(trait_request(
             store, covariate, trait, training[:, 0], tmp_path / folder, targets=np.where(training, targets, 0.0), training=training, covariate_columns=np.ones((3, 1), dtype=bool),
             model_names=("one/fold0", "two/fold0", "three/fold0"), trait_types=(TraitType.QUANTITATIVE,) * 3,
