@@ -24,9 +24,10 @@ from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.piece_chains import LAYOUTS, chains_bytes, explained_bytes, widest_set
-from sv_pgs.piece_sweeps import drawing_bytes, table_bytes
+from sv_pgs.piece_sweeps import PIECE, drawing_bytes, table_bytes
 from sv_pgs.posterior_chains import sampling_save_bytes, summing_bytes
 from sv_pgs.progress import GB
+from sv_pgs.shared_crosses import parts_bytes
 from sv_pgs.shared_rows import sums_bytes
 from sv_pgs.store_block_source import BLOCK_RECORDS
 from sv_pgs.trait_data import trait_bytes
@@ -164,7 +165,9 @@ def design_bytes(size: FitSize) -> int:
 
 def once_bytes(size: FitSize, columns: int = 1) -> int:
     """What all fits of the group share: the sums of a product, which has at most so many ``columns``, are one fit's at a time."""
-    return unasked_bytes(size) + held_genotypes_bytes(size) + sums_bytes(size.people, columns) + (table_bytes(size.records) if size.tables else 0)
+    # One room for both: the kernels that fill it run one at a time.
+    room = max(sums_bytes(size.people, columns), parts_bytes(min(PIECE, size.records), size.people, size.threads) if size.tables else 0)
+    return unasked_bytes(size) + held_genotypes_bytes(size) + room + (table_bytes(size.records) if size.tables else 0)
 
 
 def _covariates(size: FitSize, on_card: bool) -> int:

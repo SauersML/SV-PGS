@@ -2,7 +2,7 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs.shared_crosses import WHOLE, Crosses, crosses, products_between, without
+from sv_pgs.shared_crosses import WHOLE, WIDE, Crosses, _side, _tasks, crosses, parts_bytes, products_between, without
 from sv_pgs.shared_rows import SharedRows
 from tests.test_shared_rows import VARIANTS, _both, _cohort
 
@@ -32,6 +32,10 @@ def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen
     _dense, rows = _both(codes, np.sort(np.random.default_rng(4).choice(VARIANTS, chosen, replace=False)))
     form = rows.packed.arrays
     assert (form.line >= 0).any() and (form.seat >= 0).any() and ((form.line < 0) & (form.seat < 0)).any()
+    # A fit's forecast counts no less than the parts of such a product take.
+    side, threads = _side(rows), numba.get_num_threads()
+    columns = int((side.alone.size + WIDE * np.arange(1, side.slices + 1)).sum())
+    assert np.dtype(np.int32).itemsize * _tasks(people, threads) * WIDE * columns <= parts_bytes(chosen, people, threads)
     here, rng = codes[rows.place], np.random.default_rng(5)
     some = rng.random(people) < 0.3
     for own, shares in ((here, None), (here[:, some], np.where(some, WHOLE, 0).astype(np.int32))):

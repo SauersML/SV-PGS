@@ -18,7 +18,6 @@ The records on the two sides of a product may also be different ones (``products
 from __future__ import annotations
 
 from typing import Any, NamedTuple
-from weakref import WeakKeyDictionary
 
 import numba
 import numpy as np
@@ -28,8 +27,9 @@ from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import _launch_blas, launch
-from sv_pgs.shared_codes import _COPIES, _ROWS_OF_A_BLOCK, GROUP, PART, PARTS, PEOPLE, RUN, SIGNED_CODE_OFFSET, SharedCodes
-from sv_pgs.shared_rows import SharedRows, _away
+from sv_pgs.memory_broker import current_broker
+from sv_pgs.shared_codes import _COPIES, _ROWS_OF_A_BLOCK, GROUP, PART, PARTS, PEOPLE, RUN, SIGNED_CODE_OFFSET
+from sv_pgs.shared_rows import SharedRows, _away, _Kept, _kept
 
 WIDE = PARTS * 2 * RUN
 """The columns of a slice: the codes of a block's people there take 256 kB, and so do 256 rows' sums."""
@@ -441,8 +441,20 @@ def all_or_nothing(shares: NDArray[np.int32]) -> bool:
     return bool(((shares == 0) | (shares == WHOLE)).all())
 
 
-_rooms: WeakKeyDictionary[SharedCodes, NDArray[np.int32]] = WeakKeyDictionary()
-"""Room for the tasks' parts of the products from some genotypes, the same for each: the system clears new memory slowly. It is less than what each thread may take for a piece of its work (``unasked_bytes``)."""
+def _tasks(people: int, threads: int) -> int:
+    """In how many parts, each from blocks of people of its own, a product is made: one for each thread, and as many as it takes for 32 bits to hold a part."""
+    blocks = -(-people // PEOPLE)
+    return max(min(threads, blocks), -(-blocks // _MOST))
+
+
+def parts_bytes(records: int, people: int, threads: int) -> int:
+    """The host's bytes that the parts of a product among so many ``records`` take at the most. They lie in the room that the sums over people have too (``shared_rows.sums_bytes``), one for all who share the
+    genotypes."""
+    # The runs stay whole, so each slice of theirs but the last has more columns than leave place for one more run. The last of the slices may hold a single record's codes.
+    filled, most, slices = WIDE - RUN + 1, 0, 1
+    while (least := max(slices - 2, 0) * filled + min(slices, 2)) <= records:
+        most, slices = max(most, slices * (records - least) + WIDE * (slices * (slices + 1) // 2)), slices + 1
+    return np.dtype(np.int32).itemsize * _tasks(people, threads) * WIDE * most
 
 
 def _taken(rows: SharedRows, codes: NDArray[np.int64], shares: NDArray[np.int32]) -> NDArray[np.float64]:
@@ -464,15 +476,12 @@ def _multiplied(
     """``_cross`` into ``found`` and ``sums``. ``left`` is the side of ``rows``, whose genotypes hold both, and ``right`` that of the ``others``."""
     if not down.sum():
         return
-    blocks = -(-rows.samples // PEOPLE)
-    tasks = max(min(numba.get_num_threads(), blocks), -(-blocks // _MOST))
-    each = int(down.sum()) * WIDE
-    if (room := _rooms.get(rows.packed)) is None or room.size < tasks * each:
-        room = _rooms[rows.packed] = np.empty(tasks * each, np.int32)
-    form = rows.packed.arrays
+    tasks, each, form = _tasks(rows.samples, numba.get_num_threads()), int(down.sum()) * WIDE, rows.packed.arrays
     taken = _taken(rows, np.unique(form.base[right.place[right.column >= right.alone.size]]), shares)
+    singles = np.dtype(np.float64).itemsize // np.dtype(np.int32).itemsize
+    parts = _kept.setdefault(rows.packed, _Kept()).of(-(-tasks * each // singles), current_broker()).view(np.int32)[: tasks * each].reshape(tasks, each)
     _launch_blas(
-        _cross, form, rows._part, left, others._part, right, left is right, down, all_or_nothing(shares), shares, taken, room[: tasks * each].reshape(tasks, each), *steps, found, sums,
+        _cross, form, rows._part, left, others._part, right, left is right, down, all_or_nothing(shares), shares, taken, parts, *steps, found, sums,
     )
 
 

@@ -37,7 +37,7 @@ _TASKS = 24
 """``_back`` adds people up in about so many tasks a tile, each with sums of its own: groups of records, and stretches of people where the groups are fewer."""
 # Rows of 64 columns, 34 MB: the sums of about fifty groups of 512 records, one task each; it orders the terms of a sum and changes nothing else.
 _ROOM = 65_536
-"""The rows of one tile that the sums may always take, 34 MB. Up to so much is kept from one product to the next (``_Kept``)."""
+"""The rows of one tile that the sums may always take, 34 MB. Up to so much is kept from one product to the next (``_Kept``), or what the products among records take (``shared_crosses.parts_bytes``)."""
 # In how many stretches the people of a hand-over go, chosen by hand: three for each of 16 threads, so that few wait for the last. Each multiplies the parts' tables once more. It orders the terms of a sum
 # and changes nothing else.
 _STRETCHES = 48
