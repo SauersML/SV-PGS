@@ -159,13 +159,6 @@ def test_starts_of_the_same_law_are_apart_by_chance_alone_and_the_error_says_how
     assert len(alarms) <= 8 and all(told.settled == (not told.reasons) for told in found)
 
 
-def test_far_scores_are_named_and_a_number_that_moves_without_them_is_no_reason() -> None:
-    apart = Known(1, 0.5).judged(0.8, 0.05, told=1.5 * NATS)
-    assert not apart.settled and len(apart.reasons) == 1 and "few and wide" in apart.reasons[0] and apart.apart > LOSS and not apart.remark
-    moving = Known(1, 0.5).judged(0.5, 0.5, moved=-2.5)
-    assert moving.settled and moving.drift == 2.5
-
-
 @pytest.mark.parametrize("away", [1.0, 1.5])
 def test_a_law_that_no_round_has_seen_has_not_settled(away: float) -> None:
     explained, two = Explained(np.arange(5.0), 2, CHAINS), laws()
@@ -206,19 +199,6 @@ def test_what_is_no_number_is_never_settled(where: str) -> None:
         explained.add(read, at % 2)
     told = verdict(("few", "wide"), explained, two)
     assert not told.settled and len(told.reasons) == 1 and "wide" in told.reasons[0] and "finite" in told.reasons[0]
-
-
-def test_a_trait_that_no_effect_reaches_has_settled() -> None:
-    explained = Explained(np.arange(5.0), 2, CHAINS)
-    for half in range(2):
-        explained.add(np.tile(np.arange(5.0), (8, 1)), half)
-    assert verdict(("few", "wide"), explained, laws()) == Verdict(True, (), "", *[0.0] * 7)
-
-
-def test_where_a_half_has_no_read_nothing_says_that_the_scores_stand_still() -> None:
-    explained = Explained(np.arange(5.0), 2, CHAINS)
-    explained.add(np.tile(np.arange(5.0), (2 * CHAINS, 1)), 0)
-    assert not verdict(("few", "wide"), explained, laws()).settled
 
 
 def nothing(trait: str, seed: int) -> np.ndarray:

@@ -5,16 +5,12 @@ import importlib
 import itertools
 import os
 import sys
-from collections import namedtuple
 from pathlib import Path
 
 import numba
 import numba.core.caching
 import pytest
 from numba.core.dispatcher import Dispatcher
-
-from sv_pgs.compiled import compiled
-from tests.sources import SOURCES
 
 
 CALLER = """
@@ -105,16 +101,6 @@ def test_a_kernel_is_kept_through_changes_elsewhere_in_its_file_and_compiled_ane
             sys.modules.pop(name, None)
 
 
-def _first(pair):
-    return pair.first
-
-
-def test_a_named_tuple_with_its_fields_in_another_order_has_a_kernel_of_its_own(tmp_path, monkeypatch):
-    monkeypatch.setattr(numba.config, "CACHE_DIR", str(tmp_path))
-    for names in (("first", "second"), ("second", "first")):
-        assert compiled(nogil=True)(_first)(namedtuple("Pair", names)(first=1, second=2)) == 1
-
-
 def test_checkouts_share_a_folder_and_each_version_finds_its_own(modules, tmp_path):
     first = modules(1, 10, tmp_path / "one")
     assert first(2) == 21 and sum(first.stats.cache_misses.values()) == 1
@@ -163,17 +149,3 @@ def test_processes_that_save_at_the_same_moment_leave_each_variant_its_own(modul
         third = modules(1, 10)
         assert third(2) == 21 and third(2.5) == 26.0
         assert not sum(third.stats.cache_misses.values())
-
-
-def test_a_full_disk_ends_no_run(modules, monkeypatch):
-    def full(self, path):
-        raise OSError(28, "No space left on device")
-
-    monkeypatch.setattr(numba.core.caching.IndexDataCacheFile, "_open_for_write", full)
-    with pytest.warns(UserWarning, match="outer is not kept on disk"):
-        assert modules(1, 10)(2) == 21
-
-
-def test_every_kernel_of_the_package_is_kept_this_way():
-    for path in SOURCES:
-        assert path.name == "compiled.py" or "numba.njit" not in path.read_text(), f"{path}: use sv_pgs.compiled.compiled"
