@@ -1,4 +1,4 @@
-"""One finished model, which ``stage2_wiring.fit_models`` keeps as a unit (``units``) whose facts say which fit it is of."""
+"""One finished model, which ``stage2_wiring.fit_models`` keeps as a unit (``finished``) whose facts say which fit it is of."""
 from __future__ import annotations
 
 from collections.abc import Sequence

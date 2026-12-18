@@ -52,6 +52,37 @@ Fixed before the run: the rule by scores goes if (1) it passes a law that loses 
 Since then the package has stopped going on after 65 rounds, so the rule decides what a fit says of itself and no longer when it ends, and for a measured trait it asks about the average over the starts with a limit of .01. This table doesn't test that limit.
 **Yes/no traits aren't answered here:** the fits we had made for them had wrong correlations between rare records, and don't count.
 
+## Do more rounds help a trait that hasn't settled?
+
+**No.** Going on for as long again, up to three times, changed r2 by -.0043 (standard error .0029): 15 measured traits of 10,000 people and 10,000 records, two seeds each, from the starts `few` and `many`, at c3b61781.
+With another second start it had been -.0090 (.0043).
+
+## Which second start?
+
+**`many`, where one record in five acts.** From `wide`, where nearly every record acts and sizes differ by many orders, a strong trait's law comes to the same place, but at one step a round along a flat ridge. Four
+measured traits with 100,000 people and 100,000 records, before and after e244fca1, which put `many` in the place of `wide`:
+
+| Trait | Rounds with `wide` | With `many` | r2 less that of the true law, both starts, with `wide` | With `many` |
+|---|---|---|---|---|
+| `measured_1` | 520 | 65 | -.000, -.002 | +.002, -.002 |
+| `published_1` | 260 | 65 | -.001, -.001 | +.002, -.002 |
+| `weak_0` | 65 | 65 | -.006, -.010 | -.004, -.007 |
+
+A fourth trait without any effect settled in 65 rounds too; its score varies by .0001 of the trait. Yes/no traits weren't among these.
+
+## May a law begin on a part of the genome?
+
+**Not a measured trait's: a part can mislead it for good.** It used to begin on 96 pieces of a large genome, about 100,000 records, and then got 65 rounds with everything. Two made-up traits
+([`strong_on_weak`](../../averages/strong_on_weak.py)) with 15 strong records among many weak ones, 100,000 people and a million records, r2 as the mean of two seeds:
+
+| The 15 strong records | A part, then 65 rounds with everything | A part, then 100 or 150 | Everything from the start |
+|---|---|---|---|
+| all in the first part | .5250 | .5282 | **.5317** |
+| none in it | .5281 | | **.5240** |
+
+The rule from before the numbers allows .005 in either case and asks for the way that stays within it in both. So everything from the start costs .0041 where the part holds none of them. It also saves the 25 to 49 seconds that
+the first part took of the learning (967ab1c5). The r2 are from a53f83ef with the products of 6424fcc7. **Yes/no traits still begin on a part:** nobody has measured it for them.
+
 ## How many reads after the law is learned?
 
 **Four, all of which count.** Until now a measured trait's chains had ten reads of the genotypes under the learned law, and the first two didn't count. The chains have
@@ -72,7 +103,8 @@ used, with 100,000 records. Right: whole fits of one trait with a million record
 - **What each kind of record explains** is read from the same draws. With 0 + 4 reads its mean lies .20 of its posterior's deviation from that of 2 + 8, and to neither side.
 - **At a million records** ten reads took 187 and 190 seconds on 16 processors of an EPYC 7763, learning 188 in the second fit. Four take two fifths of that.
 - **Shorter learning isn't enough.** On six other traits 33 rounds in place of 65 lose .0015 of r2 (.0006), 17 lose .0063 (.0011).
-- **Not shown:** yes/no traits, whose reads are counted apart, and chains that go on from an earlier fit's.
+- **Not shown:** yes/no traits, whose reads are counted apart, and chains that go on from an earlier fit's. And today's pieces: all of these reads took turns between two ways to cut the genome
+  into pieces, and since 75a15846 there is only one. Nobody has repeated the table since.
 
 `reads_after_learning.tsv` has every trait. To repeat it, take commit 94d2ebee, which has both scripts:
 `python -m benchmarks.reads_after_learning COHORT STORE MINUTES` for the eight traits and `python -m benchmarks.reads_after_learning_whole COHORT OUT 100000` for the million.
@@ -81,7 +113,6 @@ used, with 100,000 records. Right: whole fits of one trait with a million record
 
 - Averages over traits: there is one draw of each, and each learned law comes from one chain.
 - Yes/no traits, and larger numbers of records.
-- Anything about how the package learns its law today, which is by a bound and not from samples.
 
 ## Again
 

@@ -47,21 +47,11 @@ _UNWRITTEN_CHUNK = np.uint64(2**64 - 1)
 # Two uint64 are 16 bytes, and a CRC32C is 4.
 _SHARD_INDEX_ENTRY_BYTES = 16
 _CRC32C_BYTES = 4
-_ZARR_DATA_TYPES = {
-    np.dtype(np.bool_): "bool",
-    np.dtype(np.int8): "int8",
-    np.dtype(np.int16): "int16",
-    np.dtype(np.int32): "int32",
-    np.dtype(np.int64): "int64",
-    np.dtype(np.uint8): "uint8",
-    np.dtype(np.uint16): "uint16",
-    np.dtype(np.uint32): "uint32",
-    np.dtype(np.uint64): "uint64",
-    np.dtype(np.float16): "float16",
-    np.dtype(np.float32): "float32",
-    np.dtype(np.float64): "float64",
+_NUMPY_DATA_TYPES = {
+    name: np.dtype(name)
+    for name in ("bool", "int8", "int16", "int32", "int64", "uint8", "uint16", "uint32", "uint64", "float16", "float32", "float64")
 }
-_NUMPY_DATA_TYPES = {name: dtype for dtype, name in _ZARR_DATA_TYPES.items()}
+_ZARR_DATA_TYPES = {dtype: name for name, dtype in _NUMPY_DATA_TYPES.items()}
 _BYTES_CODEC = {"name": "bytes"}
 _LITTLE_ENDIAN_BYTES_CODEC = {"name": "bytes", "configuration": {"endian": "little"}}
 _CRC32C_CODEC = {"name": "crc32c"}

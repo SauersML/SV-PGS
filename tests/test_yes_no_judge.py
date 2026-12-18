@@ -73,3 +73,10 @@ def test_two_methods_are_compared_with_and_without_the_traits_that_have_no_score
     assert float(found["all", "0.01"]["difference"]) > 0.17
     assert float(found["with a score", "0.01"]["difference"]) == 0.1 and float(found["with a score", "above .001"]["difference"]) == 0.1
     assert int(found["with a score", "above .001"]["traits"]) == 28 and float(found["all", "0.2"]["difference"]) == 0.1
+
+
+def test_an_interval_without_a_variance_is_missing_and_not_missed():
+    truth, score = np.array([0.0, 0.0, 0.0, 3.0]), np.zeros(4)
+    assert yes_no_judge.share_inside(truth, score, np.ones(4)) == 0.75
+    assert yes_no_judge.share_inside(truth, score, np.full(4, np.nan)) is None
+    assert yes_no_judge.share_inside(truth, score, np.array([1.0, 1.0, np.nan, 1.0])) is None

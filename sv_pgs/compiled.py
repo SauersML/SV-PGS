@@ -7,7 +7,7 @@ file that a power cut left short ends every later run. Here each variant is one 
 compiled from what the kernel and everything it calls are now: their own code, wherever it lies, not the rest of their files. So a
 folder of compiled kernels (``NUMBA_CACHE_DIR``) serves every checkout and every version of the package at once, and can be taken to
 another machine: kernels for another kind of processor lie beside those of this one. A kernel runs what is in its file, so nobody else may be able to
-write to the folder. Files of older versions stay until someone deletes them.
+write to the folder. Files of older versions stay until someone deletes them. Whoever changes what is written into a file gives the files another ending.
 """
 
 from __future__ import annotations
@@ -151,14 +151,18 @@ class _VariantFiles(FunctionCache):
         return repr(sorted(found.items()))
 
     def _elsewhere(self, value: Any) -> str:
-        """Numba's and NumPy's by name, since the file's name has their versions."""
+        """Numba's and NumPy's by name, since the file's name has their versions. ``compiled``, which every kernel names, by its own definition: the rest of this
+        file keeps results and changes none."""
         module = value.__name__ if isinstance(value, ModuleType) else getattr(value, "__module__", None) or self._py_func.__module__
         if module.partition(".")[0] in ("numba", "numpy"):
             return getattr(value, "__name__", None) or repr(value)
         if module == self._py_func.__module__:
             return self._source
         path = getattr(sys.modules[module], "__file__", None) or ""
-        return _text(path, (os.path.getmtime(path), os.path.getsize(path))) if path.endswith(".py") else module
+        if not path.endswith(".py"):
+            return module
+        text = _text(path, (os.path.getmtime(path), os.path.getsize(path)))
+        return _definition(text, compiled.__code__.co_firstlineno)[0] if value is compiled else text
 
     def _file(self, key: Any) -> str:
         made_by = sys.implementation.cache_tag, numba.__version__, np.__version__

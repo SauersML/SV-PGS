@@ -31,13 +31,13 @@ from benchmarks.averages.learn_on_genotypes import Engine, columns_of, judged, o
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED
 from benchmarks.prior_study.arms import replaced
-from sv_pgs import law_learning, piece_chains, piece_sweeps, posterior_chains, progress, side_by_side
+from sv_pgs import fit_journal, law_learning, piece_chains, piece_sweeps, posterior_chains, progress, side_by_side, yes_no_chains
 
 DRAWS = 128
 """The states of its posterior that a trait keeps."""
 PARTS = {
     "tables": (piece_sweeps._Tables, "_made"), "tables laid out": (piece_sweeps._Tables, "lay"),
-    "what covariates explain": (piece_chains._Weighed, "at"), "the likelihood's terms": (piece_chains.PieceChains, "_tell"), "products and residuals": (piece_chains, "handed_over"), "draws": (piece_chains, "_drawn"),
+    "what covariates explain": (piece_chains._Weighed, "at"), "the likelihood's terms": (yes_no_chains.YesNoChains, "_tell"), "products and residuals": (piece_chains, "handed_over"), "draws": (piece_chains._OneSet, "_drawn"),
     "the likelihood anew": (law_learning.Starts, "turn"), "laws at each record": (law_learning.Starts, "hold_at"), "steps of the laws": (law_learning, "each"),
     "log odds that it explains": (law_learning.Starts, "explained"), "chains made": (law_learning.Starts, "_chains"), "sizes of the effects": (posterior_chains, "rescaled"),
 }
@@ -139,6 +139,7 @@ def main() -> None:
     given = parser.parse_args()
 
     def work(engine: Engine) -> None:
+        fit_journal._CURRENT.set(None)  # that of the fit around these: a journal is one fit's, and here many write beside each other
         _design, columns, base = columns_of(problem, engine, [])
         print("READY", json.dumps({"commit": commit(), "people": engine.people, "records": int(engine.rows.size), "pieces": len(engine.stretches), "processors": len(os.sched_getaffinity(0))}), flush=True)
         seen: list[np.ndarray] = []

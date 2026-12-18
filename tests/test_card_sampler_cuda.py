@@ -17,9 +17,10 @@ from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.covariates import Adjusted
 from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker, device_pool, memory_scope
-from sv_pgs.piece_chains import Model, PieceChains
+from sv_pgs.piece_chains import Model
 from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import LINKED, SUMS, Law
+from sv_pgs.yes_no_chains import YesNoChains
 from sv_pgs.yes_no_terms import CURVE, Asked, about, in_units, terms_of
 from tests.budgets import detected_cards
 from tests.halves import in_halves, weighing
@@ -339,7 +340,7 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
         rows.append(own - (own @ basis) @ basis.T)
         curves.append(curve)
         law = Law(np.log(density), np.tile(grid, (2, 1)), log_scale, classes=classes.astype(np.uint8), **more)
-        host = PieceChains(
+        host = YesNoChains(
             Source(), Pieces([np.arange(group.size)]), group, sign, {0: Model.yes_no(Adjusted.alone(covariates.T), reference, law)},
             names=np.column_stack([np.zeros(chains, dtype=np.int64), np.arange(chains)]), sets=range(chains), passes=passes, seed=3, numbers=2,
         )
