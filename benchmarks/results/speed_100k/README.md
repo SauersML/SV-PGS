@@ -1,7 +1,7 @@
 # How long does a whole fit of 100,000 people take, and where does the time go?
 
 <!-- version -->
-*Made with 5ab2e913 (2026-12-17), the newest of 40 versions here.*
+*Made with b08edabc (2026-12-17), the newest of 42 versions here.*
 <!-- /version -->
 
 **Answer.** A whole fit of one quantitative trait of 100,000 people with 100,000 records takes 71 to 81 seconds on 16 cores of a busy machine where the law of its effects settles in the first 65 rounds, and about
