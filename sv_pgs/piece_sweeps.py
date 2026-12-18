@@ -152,6 +152,15 @@ def _unfold(half, table):
                         table[j, k] = table[k, j] = half[row + k]
 
 
+@compiled(parallel=True, nogil=True)
+def _repeat(table, record, found):
+    """``found`` [members, members]: what the ``table`` of different records has for two members, whose ``record`` is each one's."""
+    for j in numba.prange(record.shape[0]):
+        own = table[record[j]]
+        for k in range(record.shape[0]):
+            found[j, k] = own[record[k]]
+
+
 def shares_of(weights: np.ndarray) -> np.ndarray | None:
     """The people's ``weights`` as shares of the largest one, in ``WHOLE``; None where all are the same."""
     shares = np.rint(weights * (WHOLE / weights.max())).astype(np.int32)
@@ -267,7 +276,12 @@ class _Tables:
 
 def _among_members(table: np.ndarray, record: np.ndarray) -> np.ndarray:
     """The ``table`` of a piece's different records for its members, whose ``record`` is each one's."""
-    return table if np.array_equal(record, np.arange(table.shape[0])) else table[np.ix_(record, record)]
+    if np.array_equal(record, np.arange(table.shape[0])):
+        return table
+    # Every read asks for the table of every piece, and numpy's index by two lists runs on one processor.
+    found = np.empty((record.shape[0], record.shape[0]), dtype=table.dtype)
+    launch(_repeat, table, record, found)
+    return found
 
 
 def _tables(source: Any, pieces: Pieces) -> _Tables:
