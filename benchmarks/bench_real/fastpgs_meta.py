@@ -25,9 +25,9 @@ from collections.abc import Sequence
 import numpy as np
 from scipy import stats
 
-from all_of_us.held_out_comparison import auc_components, cluster_bootstrap_counts, paired_delta_auc, residualized
+from all_of_us.held_out_comparison import auc, residualized
 from benchmarks.bench_real.sv_gain_meta import (
-    MINIMUM_GROUP_PEOPLE, OPS, PERMUTATIONS, PRELIMINARY, RESAMPLES, UPPER, PairedTrait, analyse, gains, normal, pooled, report, shown,
+    MINIMUM_GROUP_PEOPLE, OPS, PERMUTATIONS, PRELIMINARY, RESAMPLES, UPPER, PairedTrait, analyse, cluster_bootstrap_counts, gains, normal, pooled, report, shown,
     union,
 )
 
@@ -97,11 +97,9 @@ def cell(trait: PairedTrait, rows: np.ndarray | None, weights: np.ndarray, clust
     if trait.binary:
         keep = np.arange(trait.people.shape[0]) if rows is None else rows
         target = trait.target[keep]
-        baseline, candidate = (residualized(score[keep], trait.covariates[keep]) for score in (trait.baseline, trait.candidate))
-        found["cases"] = int(target.sum())
-        found["auc_snv_indel"] = auc_components(target, baseline).auc
-        found["auc_with_sv"] = auc_components(target, candidate).auc
-        delta = paired_delta_auc(target, baseline, candidate, clusters[trait.people[keep]])
+        baseline, candidate = (auc(target, residualized(score[keep], trait.covariates[keep]), clusters[trait.people[keep]]) for score in (trait.baseline, trait.candidate))
+        delta = candidate - baseline
+        found.update(cases=int(target.sum()), auc_snv_indel=baseline.estimate, auc_with_sv=candidate.estimate)
         found.update(auc_gain=delta.estimate, auc_se=delta.standard_error, auc_upper=delta.estimate + UPPER * delta.standard_error,
                      auc_p=float(stats.norm.sf(delta.z_score)) if math.isfinite(delta.z_score) else math.nan)
     return found

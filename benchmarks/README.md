@@ -5,7 +5,7 @@ docstring says what it measures, which arguments it takes and which packages it 
 `uv run --with msprime` for the simulated cohorts.
 
 `python -m benchmarks.fetch FOLDER` fetches the public files that the cohorts are made from, and checks each against the one our
-results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does the same for the gene expression.
+results were made from.
 
 | Question | Where | Data |
 |---|---|---|
@@ -13,7 +13,6 @@ results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does
 | Is one commit faster, smaller in memory or more accurate than another? | `compare_commits.py` | simulated (`simulate.py`) |
 | How long does a whole fit of 100,000 people take, and where does the time go? | `speed.py`; the fits are in `results/speed_100k/` | simulated (`simulate.py`) |
 | Where is SV-PGS more accurate than the best other methods, and where less? | `contest.py`; the plan is `CONTEST.md` | public 1000 Genomes haplotypes, and gene expression |
-| How well do the other records around a gene predict its structural variants? | `expression_tagging.py` | public 1000 Genomes genotypes |
 | On which traits does another method beat SV-PGS? | `hunt.py` | simulated (`drivers.py`) |
 | Does the fit find a single strong signal, or does its search stop before it? | `one_strong_record.py` | simulated |
 | Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/`; [its page](prior_study/README.md) says how to make the people and the traits | public 1000 Genomes haplotypes |

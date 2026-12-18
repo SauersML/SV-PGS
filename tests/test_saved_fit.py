@@ -7,10 +7,10 @@ import pytest
 
 from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
+from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.saved_fit import ModelFit
 from sv_pgs.saved_values import read, write
-from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.test_fit_model import _certificate
@@ -23,7 +23,7 @@ def _fit(seed):
         np.zeros(1), TraitType.BINARY, 0.3, 0.7, np.zeros((1, 8)), np.zeros((1, 1)),
     )
     return ModelFit(
-        scoring, 1.0, MixtureHyperparameters(np.zeros(2), np.zeros(1)), _certificate(1, rng), "prior",
+        scoring, 1.0, SavedLaw.none(), _certificate(1, rng), "prior",
     )
 
 
