@@ -409,17 +409,21 @@ class Stopped(BaseException):
     """A fit reached its limit. Not an ``Exception``, so nothing in the package takes it for a failed step."""
 
 
+AGAIN = 10.0
+"""Seconds after which a limit strikes again. One alone can get lost: a first fit went on past its limit while its loops were compiled."""
+
+
 @contextlib.contextmanager
 def at_most(seconds: int) -> Iterator[None]:
     def stop(*_: object) -> None:
         raise Stopped(f"at the limit of {seconds} s")
 
     signal.signal(signal.SIGALRM, stop)
-    signal.alarm(seconds)
+    signal.setitimer(signal.ITIMER_REAL, seconds, AGAIN)
     try:
         yield
     finally:
-        signal.alarm(0)
+        signal.setitimer(signal.ITIMER_REAL, 0)
 
 
 METHODS = {
