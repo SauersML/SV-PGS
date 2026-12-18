@@ -226,8 +226,12 @@ def _lay_between(across, rows, columns, table):
 
 
 def shares_of(weights: np.ndarray) -> np.ndarray | None:
-    """The people's ``weights`` as shares of the largest one, in ``WHOLE``; None where all are the same."""
-    shares = np.rint(weights * (WHOLE / weights.max())).astype(np.int32)
+    """The people's ``weights`` as shares of the largest one, in ``WHOLE``; None where all are the same. Each is rounded up or down from an offset of the person's own, the multiples of the golden section, which
+    lie most evenly (Knuth, The Art of Computer Programming, volume 3, section 6.4): on average over people it is what it was, however small. All records see the same rounded weights, so their
+    table is that of true genotypes."""
+    # The golden section is (sqrt(5) - 1) / 2.
+    offsets = np.arange(weights.size) * ((np.sqrt(5.0) - 1.0) / 2.0) % 1.0
+    shares = np.floor(weights / weights.max() * WHOLE + offsets).astype(np.int32)
     return None if (shares == WHOLE).all() else shares
 
 

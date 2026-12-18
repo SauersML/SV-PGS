@@ -5,9 +5,9 @@ the lines of a block of people are added up by row, those sums by the rows of it
 entry of a list adds its person's line once more, times how far their code lies from the record's rule. Only the records held as their codes are multiplied
 with one another person by person.
 
-People may count by a share of their own: S W S' takes the lines times these, as whole codes again (``_weigh``), and the s_ji as they are. So it costs what S S' does. What
-the rounding adds to a line has nothing to do with the genotypes, and what it adds to all lines of a record comes off again with the mean. People without a share are passed over: only
-the others of a block, ``chosen``, have lines.
+People may count by a share of their own: S W S' takes the lines times these, as whole codes again (``_weigh``), and the s_ji as they are. So it costs what S S' does. A share is a
+number of 127ths, so a whole genotype's code, -127, 0 or 127, times it is a whole code: among whole genotypes S W S' is exact, and no direction has less than no variance. Codes between
+are rounded, by chance and both signs alike. People without a share are passed over: only the others of a block, ``chosen``, have lines.
 
 The lines are cut into slices of ``WIDE`` columns, so that a slice of a block's lines and the sums of it stay in a core's second-level cache. A run lies in one
 slice, and only the slices from its own on are made: the rest of S S' is their mirror image. So the records in lists alone come first. A rare one's few
@@ -37,14 +37,17 @@ _MOST = np.iinfo(np.int32).max // ((MAXIMUM_CODE - SIGNED_CODE_OFFSET) ** 2 * PE
 _FULL = np.iinfo(np.int16).max // (MAXIMUM_CODE - SIGNED_CODE_OFFSET)
 """The people whose codes 16 bits add up, whatever they are."""
 
-# A code of 8 bits times a share has 24, so with an offset it is exact in 32, and a person with a 65,536th of the largest weight still counts.
-_SHARE_BITS = 16
-WHOLE = 1 << _SHARE_BITS
-"""The share of a person who counts in full. A code times a share has 24 bits."""
+WHOLE = MAXIMUM_CODE - SIGNED_CODE_OFFSET
+"""The share of a person who counts in full: the largest signed code, so that a whole genotype's code times a share over this is a whole code."""
 
-# The golden section (sqrt(5) - 1) / 2, whose multiples lie most evenly between 0 and 1 (Knuth, The Art of Computer Programming, volume 3, section 6.4).
-_NEXT = round(WHOLE * (np.sqrt(5.0) - 1.0) / 2.0) | 1
-"""From one person's offset to the next: the golden section of ``WHOLE``, which spreads those of any people who come after each other evenly, and odd, so that all are used."""
+# The multiples of an irrational number's fraction lie evenly between 0 and 1 (Weyl 1916). The shares themselves are rounded by those of the golden section (``piece_sweeps.shares_of``), and pairs of
+# the two lie evenly in the square, so that one rounding knows nothing of the other.
+_NEXT = round(WHOLE * (np.sqrt(2.0) - 1.0))
+"""From one person's offset to the next, for codes between whole genotypes. ``WHOLE`` is a prime, so all offsets are used."""
+
+# x // WHOLE is x * _OVER >> _DOWN for all x below 2^22 / 125 = 33,554, for WHOLE * _OVER is 2^22 + 125. The largest x here is 127 * 127 + 126 = 16,255, whose product has 30 bits.
+_DOWN = 22
+_OVER = -(-(1 << _DOWN) // WHOLE)
 
 
 class _Side(NamedTuple):
@@ -119,13 +122,15 @@ def _write_lists(form, part, column, b, chosen, line_of, lines):
 
 @compiled(nogil=True)
 def _weigh(tile, shares, first, chosen, into):
-    """The lines ``tile`` of the ``chosen`` people of a block, whose first is ``first``, times their ``shares``, down to whole codes from an offset of each person's own: on average over people that is what it was, however
-    small a share, and a person who counts in full or not at all has their line or none to the bit."""
+    """The lines ``tile`` of the ``chosen`` people of a block, whose first is ``first``, times their ``shares``, in whole codes. Whole genotypes stay exact, and so does whoever counts in full. A code between is
+    rounded from an offset of each person's own, on average over people to what it was, and with either sign alike."""
     for i in range(tile.shape[0]):
         person = first + chosen[i]
         share, offset = shares[person], np.int32(person * _NEXT % WHOLE)
         for k in range(WIDE):
-            into[i, k] = np.int8((np.int32(tile[i, k]) * share + offset) >> _SHARE_BITS)
+            code = np.int32(tile[i, k])
+            size = ((abs(code) * share + offset) * np.int32(_OVER)) >> np.int32(_DOWN)
+            into[i, k] = np.int8(size if code >= 0 else -size)
 
 
 @compiled(nogil=True)
@@ -333,7 +338,7 @@ def cross_type(people: int) -> type:
 
 @compiled(nogil=True)
 def covariance(own, j, k):
-    """n S W S' - s s' of the records j and k, which isn't the later one in ``own``: n is the count and s are the sums. Over n^2 it is their covariance among these people. Exact where a share is all or nothing."""
+    """n S W S' - s s' of the records j and k, which isn't the later one in ``own``: n is the count and s are the sums. Over n^2 it is their covariance among these people. Exact for whole genotypes, and where a share is all or nothing."""
     left, right = (j, k) if own.order[j] <= own.order[k] else (k, j)
     return own.count * np.float64(own.half[j * (j + 1) // 2 + k]) - own.sums[left] * own.lines[right]
 
@@ -365,9 +370,10 @@ def _taken(rows: SharedRows, codes: NDArray[np.int64], shares: NDArray[np.int32]
     """S (W c - what ``_weigh`` makes of it) [records, codes] for the codes S of ``rows`` and a line that has the same one of ``codes`` for everybody, and what such a line lacks by itself [codes].
 
     Nearly everybody has a record's commonest code, and for all records with that code it is rounded alike. So without this back a record of a few people who weigh little would go together with all later
-    ones, also those that it shares nobody with, and a table with such ties has directions of less than no variance, along which chains run off."""
+    ones, also those that it shares nobody with, and a table with such ties has directions of less than no variance, along which chains run off. A whole genotype's code loses nothing."""
     offsets = (np.arange(rows.samples, dtype=np.int64) * _NEXT % WHOLE)[:, None]
-    lost = ((codes * shares.astype(np.int64)[:, None] + offsets) % WHOLE - offsets).astype(np.float64)
+    full = np.abs(codes) * shares.astype(np.int64)[:, None]
+    lost = (np.sign(codes) * (full - (full + offsets) // WHOLE * WHOLE)).astype(np.float64)
     # Whole numbers again, whatever the standardized products round.
     return np.rint(rows.back(lost) * rows.scales[:, None] + np.outer(rows.means, lost.sum(axis=0))) / WHOLE, lost.sum(axis=0) / WHOLE
 

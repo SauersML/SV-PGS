@@ -2,6 +2,7 @@ import numba
 import numpy as np
 import pytest
 
+from sv_pgs.piece_sweeps import shares_of
 from sv_pgs.shared_crosses import WHOLE, Crosses, crosses, products_between, without
 from sv_pgs.shared_rows import SharedRows
 from tests.test_shared_rows import VARIANTS, _both, _cohort
@@ -26,7 +27,7 @@ def of_codes(codes: np.ndarray) -> np.ndarray:
 @pytest.mark.parametrize("chosen", [1, 40, 900, VARIANTS])
 def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen: int) -> None:
     """Some of the records are in runs, with people between whole genotypes, some in lists alone, and some are held as their codes. Where people count by shares of their own, the lines are
-    rounded: what that adds is as small as chance makes it and the same both ways, also where nobody's share is a 254th of the largest, half of what a code can say."""
+    rounded: what that adds is as small as chance makes it and the same both ways, also where all but one weigh less than a 300th of the largest, so that few of them have a share."""
     codes = _cohort(0.02, True)[:, :people]
     codes[::7] = _cohort(0.6, True)[::7, :people]
     _dense, rows = _both(codes, np.sort(np.random.default_rng(4).choice(VARIANTS, chosen, replace=False)))
@@ -45,11 +46,11 @@ def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen
         for name in ("half", "sums", "lines"):
             np.testing.assert_array_equal(getattr(rest, name), getattr(alone, name))
     for largest in (1.0, 1.0 / 300.0):
-        shares = np.rint(WHOLE * largest * rng.uniform(0.2, 1.0, people)).astype(np.int32)
-        shares[0] = WHOLE
+        shares = shares_of(np.append(1.0, largest * rng.uniform(0.2, 1.0, people - 1)))
+        assert shares[0] == WHOLE and np.count_nonzero(shares) > 1
         found, count = covariances(own := crosses(rows, shares)), own.count
         by_share, values = shares / WHOLE, here.astype(np.float64)
-        assert count == by_share.sum()
+        assert count == shares.sum() / WHOLE
         centred = values - (values @ by_share / count)[:, None]
         apart = found - count**2 * ((centred * by_share) @ centred.T / count)
         # Each person's rounding is below one code, times how far the other record's code is from its mean.
@@ -96,8 +97,8 @@ def test_records_of_one_kind_alone_have_their_products_too(exceptions: float) ->
 
 @pytest.mark.parametrize("turned", [False, True])
 def test_records_of_few_people_who_weigh_little_go_together_only_as_their_codes_do(turned: bool) -> None:
-    """In a disease of one in a hundred most people weigh far less than the largest weight. Two rare records that share nobody have no more to do with each other in the table than in truth, and no
-    direction has less than no variance but for the common records' rounding. ``turned``: with 127 as the commonest code."""
+    """In a disease of one in a hundred most people weigh far less than the largest weight. Two rare records that share nobody have no more to do with each other in the table than in truth. The products of
+    whole genotypes are exact for the people's shares, so no direction has less than no variance. ``turned``: with 127 as the commonest code."""
     rng = np.random.default_rng(8)
     codes, few = _cohort(0.0, True).astype(np.int64), np.arange(0, VARIANTS, 3)
     codes[few] = -127
@@ -106,25 +107,27 @@ def test_records_of_few_people_who_weigh_little_go_together_only_as_their_codes_
     codes = (-codes if turned else codes).astype(np.int8)
     chance = 1.0 / (1.0 + np.exp(5.2 - 1.17 * rng.standard_normal(codes.shape[1])))
     weights = chance * (1.0 - chance)
-    shares = np.rint(WHOLE * weights / weights.max()).astype(np.int32)
+    shares = shares_of(weights)
 
     def correlations(covariance: np.ndarray) -> np.ndarray:
         own = np.diag(covariance)
         root = np.where(own > 0.0, 1.0 / np.sqrt(np.where(own > 0.0, own, 1.0)), 0.0)
         return covariance * np.outer(root, root)
 
-    values, by_share = codes.astype(np.float64), shares / WHOLE
-    centred = values - (values @ by_share / by_share.sum())[:, None]
-    exact, rows = correlations((centred * by_share) @ centred.T), _both(codes)[1]
+    values = codes.astype(np.float64)
+    centred = values - (values @ weights / weights.sum())[:, None]
+    exact, rows = correlations((centred * weights) @ centred.T), _both(codes)[1]
     carriers = (codes[few] == 0).astype(np.int64)
     alone, among_few = carriers @ carriers.T == 0, np.ix_(few, few)
-    found = correlations(covariances(crosses(rows, shares)))
+    own, whole = crosses(rows, shares), codes.astype(np.int64)
+    assert np.isin(whole, [-127, 0, 127]).all()
+    np.testing.assert_array_equal(own.half.astype(np.int64) * WHOLE, ((whole * shares) @ whole.T)[np.tril_indices(VARIANTS)])
+    np.testing.assert_array_equal(own.sums, own.lines)
+    found = correlations(covariances(own))
     assert np.abs(found - exact)[among_few][alone].max() < 0.01
     assert np.linalg.eigvalsh(found[among_few]).min() > -0.001
-    # What the lines of the common records still lose to whole codes has no direction: by chance about twice the root of their number, 870, times .001.
-    assert np.linalg.eigvalsh(found).min() > -0.1
+    # 64-bit rounding alone.
+    assert np.linalg.eigvalsh(found).min() > -1e-9
     # The same across a border.
     left, right = (SharedRows(rows.packed, rows.place[own], rows.means[own], rows.scales[own]) for own in (few[::2], few[1::2]))
-    apart = products_between(left, right, shares) - values[few[::2]] @ (values[few[1::2]] * by_share).T
-    # One code at the most for each carrier of the right one, times 127.
-    assert np.all(np.abs(apart) <= 127 * carriers[1::2].sum(axis=1) + 1.0)
+    np.testing.assert_array_equal(products_between(left, right, shares).astype(np.int64) * WHOLE, whole[few[::2]] @ (whole[few[1::2]] * shares).T)
