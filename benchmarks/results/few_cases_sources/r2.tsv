@@ -1,0 +1,145 @@
+law	cases	source	r2
+disease	60	own cases, one variance (ridge)	0.0004
+disease	60	own cases, true law	0.0004
+disease	60	+ annotations	0.0025
+disease	60	+ people's ages	0.0004
+disease	60	+ relatives' diseases	0.0013
+disease	60	+ a disease with 5 % cases, r .5	0.0191
+disease	60	+ a measured trait, r .3	0.0419
+disease	60	+ a measured trait, r .6	0.1593
+disease	60	+ published, 2,000 cases	0.0135
+disease	60	+ published, 10,000 cases	0.1414
+disease	60	+ published, 50,000 cases	0.4765
+disease	60	+ the disease, the trait r .6 and 10,000 published cases	0.3240
+disease	100	own cases, one variance (ridge)	0.0007
+disease	100	own cases, true law	0.0007
+disease	100	+ annotations	0.0042
+disease	100	+ people's ages	0.0007
+disease	100	+ relatives' diseases	0.0021
+disease	100	+ a disease with 5 % cases, r .5	0.0197
+disease	100	+ a measured trait, r .3	0.0435
+disease	100	+ a measured trait, r .6	0.1604
+disease	100	+ published, 2,000 cases	0.0139
+disease	100	+ published, 10,000 cases	0.1422
+disease	100	+ published, 50,000 cases	0.4770
+disease	100	+ the disease, the trait r .6 and 10,000 published cases	0.3246
+disease	300	own cases, one variance (ridge)	0.0020
+disease	300	own cases, true law	0.0020
+disease	300	+ annotations	0.0127
+disease	300	+ people's ages	0.0021
+disease	300	+ relatives' diseases	0.0066
+disease	300	+ a disease with 5 % cases, r .5	0.0225
+disease	300	+ a measured trait, r .3	0.0512
+disease	300	+ a measured trait, r .6	0.1659
+disease	300	+ published, 2,000 cases	0.0163
+disease	300	+ published, 10,000 cases	0.1463
+disease	300	+ published, 50,000 cases	0.4791
+disease	300	+ the disease, the trait r .6 and 10,000 published cases	0.3279
+disease	1000	own cases, one variance (ridge)	0.0066
+disease	1000	own cases, true law	0.0072
+disease	1000	+ annotations	0.0444
+disease	1000	+ people's ages	0.0074
+disease	1000	+ relatives' diseases	0.0353
+disease	1000	+ a disease with 5 % cases, r .5	0.0331
+disease	1000	+ a measured trait, r .3	0.0748
+disease	1000	+ a measured trait, r .6	0.1834
+disease	1000	+ published, 2,000 cases	0.0267
+disease	1000	+ published, 10,000 cases	0.1608
+disease	1000	+ published, 50,000 cases	0.4864
+disease	1000	+ the disease, the trait r .6 and 10,000 published cases	0.3391
+disease	100	WAY own alone	0.0007
+disease	100	WAY published alone	0.1472
+disease	100	WAY both finished scores, best weights	0.1477
+disease	100	WAY own fit beyond the published	0.1477
+disease	100	WAY the same, a law for each size of the published effect	0.1482
+disease	100	WAY both studies' data	0.1492
+disease	1000	WAY own alone	0.0079
+disease	1000	WAY published alone	0.1472
+disease	1000	WAY both finished scores, best weights	0.1526
+disease	1000	WAY own fit beyond the published	0.1522
+disease	1000	WAY the same, a law for each size of the published effect	0.1567
+disease	1000	WAY both studies' data	0.1663
+disease	5000	WAY own alone	0.0875
+disease	5000	WAY published alone	0.1472
+disease	5000	WAY both finished scores, best weights	0.1871
+disease	5000	WAY own fit beyond the published	0.1808
+disease	5000	WAY the same, a law for each size of the published effect	0.2031
+disease	5000	WAY both studies' data	0.2374
+disease	20000	WAY own alone	0.3114
+disease	20000	WAY published alone	0.1472
+disease	20000	WAY both finished scores, best weights	0.3480
+disease	20000	WAY own fit beyond the published	0.3278
+disease	20000	WAY the same, a law for each size of the published effect	0.3568
+disease	20000	WAY both studies' data	0.4075
+few cases	60	own cases, one variance (ridge)	0.0004
+few cases	60	own cases, true law	0.0004
+few cases	60	+ annotations	0.0026
+few cases	60	+ people's ages	0.0004
+few cases	60	+ relatives' diseases	0.0020
+few cases	60	+ a disease with 5 % cases, r .5	0.0841
+few cases	60	+ a measured trait, r .3	0.0832
+few cases	60	+ a measured trait, r .6	0.2599
+few cases	60	+ published, 2,000 cases	0.1011
+few cases	60	+ published, 10,000 cases	0.3677
+few cases	60	+ published, 50,000 cases	0.6400
+few cases	60	+ the disease, the trait r .6 and 10,000 published cases	0.5468
+few cases	100	own cases, one variance (ridge)	0.0007
+few cases	100	own cases, true law	0.0007
+few cases	100	+ annotations	0.0044
+few cases	100	+ people's ages	0.0007
+few cases	100	+ relatives' diseases	0.0061
+few cases	100	+ a disease with 5 % cases, r .5	0.0896
+few cases	100	+ a measured trait, r .3	0.0951
+few cases	100	+ a measured trait, r .6	0.2667
+few cases	100	+ published, 2,000 cases	0.1039
+few cases	100	+ published, 10,000 cases	0.3696
+few cases	100	+ published, 50,000 cases	0.6412
+few cases	100	+ the disease, the trait r .6 and 10,000 published cases	0.5484
+few cases	300	own cases, one variance (ridge)	0.0020
+few cases	300	own cases, true law	0.0054
+few cases	300	+ annotations	0.0184
+few cases	300	+ people's ages	0.0055
+few cases	300	+ relatives' diseases	0.0499
+few cases	300	+ a disease with 5 % cases, r .5	0.1118
+few cases	300	+ a measured trait, r .3	0.1417
+few cases	300	+ a measured trait, r .6	0.2949
+few cases	300	+ published, 2,000 cases	0.1183
+few cases	300	+ published, 10,000 cases	0.3785
+few cases	300	+ published, 50,000 cases	0.6465
+few cases	300	+ the disease, the trait r .6 and 10,000 published cases	0.5557
+few cases	1000	own cases, one variance (ridge)	0.0066
+few cases	1000	own cases, true law	0.0560
+few cases	1000	+ annotations	0.0937
+few cases	1000	+ people's ages	0.0573
+few cases	1000	+ relatives' diseases	0.2052
+few cases	1000	+ a disease with 5 % cases, r .5	0.1694
+few cases	1000	+ a measured trait, r .3	0.2383
+few cases	1000	+ a measured trait, r .6	0.3585
+few cases	1000	+ published, 2,000 cases	0.1677
+few cases	1000	+ published, 10,000 cases	0.4059
+few cases	1000	+ published, 50,000 cases	0.6612
+few cases	1000	+ the disease, the trait r .6 and 10,000 published cases	0.5759
+few cases	100	WAY own alone	0.0008
+few cases	100	WAY published alone	0.3451
+few cases	100	WAY both finished scores, best weights	0.3454
+few cases	100	WAY own fit beyond the published	0.3454
+few cases	100	WAY the same, a law for each size of the published effect	0.3460
+few cases	100	WAY both studies' data	0.3488
+few cases	1000	WAY own alone	0.0418
+few cases	1000	WAY published alone	0.3451
+few cases	1000	WAY both finished scores, best weights	0.3519
+few cases	1000	WAY own fit beyond the published	0.3483
+few cases	1000	WAY the same, a law for each size of the published effect	0.3542
+few cases	1000	WAY both studies' data	0.3826
+few cases	5000	WAY own alone	0.2942
+few cases	5000	WAY published alone	0.3451
+few cases	5000	WAY both finished scores, best weights	0.4078
+few cases	5000	WAY own fit beyond the published	0.3937
+few cases	5000	WAY the same, a law for each size of the published effect	0.4283
+few cases	5000	WAY both studies' data	0.4915
+few cases	20000	WAY own alone	0.5908
+few cases	20000	WAY published alone	0.3451
+few cases	20000	WAY both finished scores, best weights	0.6068
+few cases	20000	WAY own fit beyond the published	0.5806
+few cases	20000	WAY the same, a law for each size of the published effect	0.6095
+few cases	20000	WAY both studies' data	0.6596
