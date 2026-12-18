@@ -53,7 +53,7 @@ def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
     assert not any(array.flags.owndata or array.flags.writeable for array in (law.effects, law.mean, loaded.scoring.coefficients))
 
 
-def test_preemption_resumes_completed_folds(tmp_path, monkeypatch):
+def test_folds_that_ended_before_a_stop_are_not_fitted_again(tmp_path, monkeypatch):
     monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
     monkeypatch.setattr(stage2_wiring, "request_size", lambda *args: None)
     calls = []

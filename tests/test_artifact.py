@@ -531,7 +531,7 @@ def test_the_report_is_a_table_of_the_model_s_types(tmp_path: Path, store_root: 
     ]
 
 
-def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -> None:
+def test_a_prediction_keeps_its_digits_where_effects_and_covariates_cancel(store_root: Path) -> None:
     model = _model(np.random.default_rng(54), store_root)
     with DosageStore.open(store_root) as store:
         samples = np.arange(store.n_samples)
