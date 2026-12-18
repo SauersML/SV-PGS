@@ -28,6 +28,7 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import covariate_whitener
+from sv_pgs.shared_crosses import steps_of
 from sv_pgs.lanes import smaller
 from sv_pgs.exponentials import WIDEST, growth, logarithm
 from sv_pgs.piece_sweeps import _exponentials, _largest
@@ -64,6 +65,15 @@ class Reference(NamedTuple):
     weights: F64Array
     pull: F64Array
     factor: F64Array
+
+    def in_steps(self, covariates: F64Array) -> Reference:
+        """The same likelihood with each person's weight at the nearest step (``steps_of``), as the tables of chains have it. Its slope stays, so it is at the same place, and its parabola is another by a 32,766th of
+        the largest weight a person at most, or a whole step for those below one. Tables, reads and residuals that go by one set of weights belong to one density."""
+        shares, step = steps_of(self.weights)
+        weights = shares * step
+        if np.array_equal(weights, self.weights):
+            return self  # to the bit what a stopped fit had
+        return self._replace(weights=weights, factor=np.asarray(covariate_whitener(np, np.sqrt(weights)[:, None] * covariates), dtype=np.float64))
 
     def residuals(self, covariates: F64Array, predictors: F64Array) -> F64Array:
         """W^1/2 (z - eta - C g) of chains with these ``predictors`` eta [chains, people], g the covariates' best coefficients beside them. Those of an eta of 0 are what is left without any effect."""
