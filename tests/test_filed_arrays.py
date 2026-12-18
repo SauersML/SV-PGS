@@ -1,9 +1,12 @@
 """Arrays in a nameless file (``sv_pgs.filed_arrays``), and genotypes in them: the same codes as in memory, and what is read ahead is what a product needs."""
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 import numpy as np
@@ -97,6 +100,25 @@ def test_a_read_brings_every_byte_and_one_that_fails_is_an_error_at_the_next(tmp
     disk._pool.submit(int).result()
     with pytest.raises(OSError, match="a sector is gone"):
         disk.ahead([])
+
+
+def test_of_two_threads_that_see_a_read_finished_one_takes_it(tmp_path: Path) -> None:
+    disk, both = Disk(tmp_path, 1), threading.Barrier(2)
+
+    class Finished:
+        def done(self) -> bool:
+            with contextlib.suppress(threading.BrokenBarrierError):
+                both.wait(0.5)  # for the other thread, which only comes here if nothing keeps it out
+            return True
+
+        def result(self) -> None:
+            return None
+
+    disk._asked.append(Finished())
+    with ThreadPoolExecutor(2) as cards:
+        for asking in [cards.submit(disk.ahead, []) for _card in range(2)]:
+            asking.result()
+    assert not disk._asked
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="the disk gives the room at once on Linux alone")
