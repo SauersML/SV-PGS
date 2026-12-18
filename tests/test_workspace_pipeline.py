@@ -53,6 +53,7 @@ from tests.workspace import (  # noqa: F401 (fixtures)
     _fail,
     _finished_outputs,
     _load_model,
+    _persons,
     _predict,
     _reported_info,
     _research_of,
@@ -476,6 +477,74 @@ def test_a_run_config_defines_a_disease_the_package_has_not(workspace, tmp_path)
     assert (again / "atrial_fibrillation.tsv").exists() and not (again / "tension_headache.tsv").exists()
 
 
+def _own_table(path: Path, rows: list[tuple], columns: str = "research_id value age sex") -> dict[str, str]:
+    """A run config's entry for a trait with a table of the user's own, which holds ``rows``."""
+    path.write_text("\n".join("\t".join(map(str, row)) for row in [columns.split(), *rows]) + "\n")
+    return {"name": "my_ldl", "table": str(path)}
+
+
+def test_a_trait_can_come_from_a_table_of_ones_own_and_changes_no_other(workspace, tmp_path) -> None:
+    """Its people, values, ages and sexes reach the cohort as they are, and nobody asks the health records for it. The other traits' tables and their
+    part of the step's key are those of a run without it."""
+    synthetic, client = workspace
+    persons = _persons()
+    rows = [(person, 100 + place / 4, 40 + place % 30, ("female", "male")[place % 2]) for place, person in enumerate(persons[5:])]
+    entry = _own_table(tmp_path / "my_ldl.tsv", rows)
+
+    def started(name: str, traits: list, asked) -> tuple[WorkspaceConfig, Path]:
+        config = WorkspaceConfig.from_mapping({**synthetic.raw, "run_directory": str(tmp_path / name), "diseases": [], "traits": traits, "panel": None})
+        run_pipeline(config, dataclasses.replace(_bindings(_Recorder(), client), bigquery_client=asked), BUDGET, through="cohort")
+        return config, tmp_path / name
+
+    plain, without = started("without", ["total_bilirubin"], lambda: client)
+    both, beside = started("beside", ["total_bilirubin", entry], lambda: client)
+    alone, own = started("own", [entry], lambda: pytest.fail("the health records were asked"))
+    assert both.traits == ("total_bilirubin", "my_ldl") and alone.traits == ("my_ldl",)
+    assert phenotype_inputs(plain)["traits"] == [("total_bilirubin", phenotype_fingerprint(trait_named("total_bilirubin")))] == phenotype_inputs(both)["traits"][:1]
+    for file in ("total_bilirubin.tsv", "total_bilirubin.tsv.sql", "total_bilirubin.tsv.metadata.json"):
+        assert (beside / "phenotypes" / file).read_bytes() == (without / "phenotypes" / file).read_bytes()
+    assert (beside / "phenotypes/my_ldl.tsv").read_bytes() == (own / "phenotypes/my_ldl.tsv").read_bytes()
+
+    cohort = read_cohort(SimpleNamespace(output=lambda step: own / step, config=alone))
+    values, given = dict(zip(cohort.research_ids, cohort.targets[:, 0].tolist())), {person: value for person, value, _age, _sex in rows}
+    assert all(values[person] == given[person] if person in given else np.isnan(values[person]) for person in values) and np.isfinite(cohort.targets).any()
+
+    # The table's content is in the key, and its path isn't.
+    moved = _own_table(tmp_path / "moved.tsv", rows)
+    other = _own_table(tmp_path / "other.tsv", [(persons[0], 1.0, 50, "male"), *rows])
+    keys = [phenotype_inputs(WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": [], "traits": [one], "panel": None}))["traits"] for one in (entry, moved, other)]
+    assert keys[0] == keys[1] != keys[2]
+
+
+@pytest.mark.parametrize("rows, columns, said", [
+    ([("1", 2.5, 40, "male")], "person value age sex", "lacks the columns ['research_id']"),
+    ([("1", 2.5, 40, "male"), ("2", "", 40, "male")], "research_id value age sex", "line 3 of"),
+    ([("1", "high", 40, "male")], "research_id value age sex", "a number as value"),
+    ([("1", "inf", 40, "male")], "research_id value age sex", "a number as value"),
+    ([("1", 2.5, 1980, "male")], "research_id value age sex", "an age in years"),
+    ([("", 2.5, 40, "male")], "research_id value age sex", "needs a research ID"),
+    ([("1", 2.5, 40, "45880669")], "research_id value age sex", "sex is female or male"),
+    ([("1", 2.5, 40, "male"), ("1", 2.7, 41, "male")], "research_id value age sex", "line 3 of"),
+])
+def test_a_table_of_ones_own_that_is_wrong_is_told_by_its_line_alone(workspace, tmp_path, rows, columns, said) -> None:
+    synthetic, _client = workspace
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, "diseases": [], "traits": [_own_table(tmp_path / "own.tsv", rows, columns)], "panel": None})
+    (made := tmp_path / "made").mkdir()
+    with pytest.raises(ValueError, match=re.escape(said)) as raised:
+        phenotypes_step(SimpleNamespace(config=dataclasses.replace(config, run_directory=tmp_path / "run"), bindings=None, mirror=None), made)
+    assert "2.5" not in str(raised.value) and not (made / "my_ldl.tsv").exists()
+
+
+@pytest.mark.parametrize("entry, said", [
+    ({"name": "ldl_cholesterol", "table": "/t.tsv"}, "is ldl_cholesterol already"), ({"name": "asthma", "table": "/t.tsv"}, "is asthma already"),
+    ({"name": "My LDL", "table": "/t.tsv"}, "{name, table}"), ({"name": "my_ldl"}, "{name, table}"), ({"name": "my_ldl", "table": "/t.tsv", "sex": "male"}, "{name, table}"),
+])
+def test_an_own_trait_that_the_config_names_wrongly_is_refused_before_any_step(workspace, entry, said) -> None:
+    synthetic, _client = workspace
+    with pytest.raises(ValueError, match=re.escape(said)):
+        WorkspaceConfig.from_mapping({**synthetic.raw, "traits": [entry], "panel": None})
+
+
 @pytest.mark.parametrize("new_disk", [False, True])
 def test_a_start_after_one_trait_failed_makes_no_finished_table_again(workspace, tmp_path, monkeypatch, new_disk: bool) -> None:
     """The failed trait leaves the config, which gives the step another key. The tables that were finished come from the disk or, on a
@@ -632,8 +701,11 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
     shown = [row for row in accuracy if row["cell"] == "all" and row["metric"] == "pgs_partial_r2" and row["value"]]
     assert shown and all({row["method"] for row in shown if row["trait"] == trait} == methods for trait in {row["trait"] for row in shown})
     assert summaries["report"]["files"] == [
-        "accuracy.tsv", "comparison.tsv", "quarantined.tsv", "uncertified.tsv", "across_traits.tsv", "trait_covariance.tsv", "heterogeneity.tsv",
+        "variants.tsv", "accuracy.tsv", "comparison.tsv", "quarantined.tsv", "uncertified.tsv", "across_traits.tsv", "trait_covariance.tsv", "heterogeneity.tsv",
     ]
+    # Every variant of the store is counted once, and without limits the fit reads them all.
+    counted = {row["kind"]: row for row in read_table(run / "report" / "variants.tsv")}
+    assert set(counted) == {"small", "structural"} and all(row["in_the_store"] == row["in_the_fit"] and row["minimum_r2"] == "0.0" for row in counted.values())
     for name in summaries["report"]["files"]:
         check_exportable(run / "report" / name)
     # The cross-fitting default keeps its cohort key, so its runs are not redone.

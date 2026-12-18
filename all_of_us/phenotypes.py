@@ -150,6 +150,8 @@ DISEASE_COVARIATES = (
     "age_at_observation_end", "age_at_observation_end_squared", "age_at_observation_end_x_female", "sex_at_birth_concept_id",
     "log1p_pre_landmark_condition_dates",
 )
+OLDEST_AGE = 130.0
+"""Years; nobody has reached it, so a number above it, such as a year of birth, is no age."""
 TRAIT_COVARIATES = ("age_at_measurement", "age_at_measurement_squared", "age_at_measurement_x_female", "sex_at_birth_concept_id")
 """The covariates of a disease's and of a trait's fit. Every phenotype adjusts for sex at birth, not gender identity; ancestry enters
 through genetic PCs, not self-reported race or ethnicity.
@@ -188,6 +190,39 @@ def prepare_sample_table(definition: DiseaseDefinition | MeasurementDefinition, 
     }
     # The one value of a definition JSON does not know is an enum's member.
     table.with_name(table.name + ".metadata.json").write_text(json.dumps(metadata, indent=2, default=lambda member: member.value), encoding="utf-8")
+
+
+OWN_TABLE = ("research_id", "value", "age", "sex")
+"""The columns of a user's own table of a measured trait."""
+
+
+def write_own_table(source: Path, table: Path) -> None:
+    """A measured trait's sample table and its metadata from the user's own table ``source``: tab-separated, OWN_TABLE's columns among its own, one
+    row for each person who has a value, which is taken as it is. What is wrong is told by its line, never by the person or the value."""
+    if not source.is_file():
+        raise ValueError(f"there is no table {source}.")
+    people: dict[str, tuple[Any, ...]] = {}
+    with source.open(newline="", encoding="utf-8-sig") as handle:
+        rows = csv.DictReader(handle, delimiter="\t")
+        if missing := [name for name in OWN_TABLE if name not in (rows.fieldnames or ())]:
+            raise ValueError(f"{source} lacks the columns {missing}; it needs {', '.join(OWN_TABLE)}, with tabs between them.")
+        for row in rows:
+            line, person = f"line {rows.line_num} of {source}", (row["research_id"] or "").strip()
+            try:
+                value, age = float(row["value"] or ""), float(row["age"] or "")
+            except ValueError:
+                value = age = np.nan
+            if not person or not np.isfinite(value) or not 0.0 < age < OLDEST_AGE:
+                raise ValueError(f"{line} needs a research ID, a number as value and an age in years. Leave out a person without a value.")
+            if row["sex"] not in ("female", "male"):
+                raise ValueError(f"{line}: sex is female or male.")
+            if person in people:
+                raise ValueError(f"{line} has a person again who has a line above. Give each person one value.")
+            people[person] = (person, value, age, age * age, age if row["sex"] == "female" else 0.0, row["sex"])
+    with table.open("w", encoding="utf-8", newline="") as handle:
+        csv.writer(handle, delimiter="\t").writerows([("person_id", "target", *TRAIT_COVARIATES), *people.values()])
+    metadata = {"covariate_columns": TRAIT_COVARIATES, "target_definition": "the values of the user's own table, as they are"}
+    table.with_name(table.name + ".metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
 
 _Table = tuple[tuple[str, ...], list[dict[str, Any]], dict[str, Any]]

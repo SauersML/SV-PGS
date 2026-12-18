@@ -91,6 +91,17 @@ a measured trait already has. A person with one of the codes, or a more special 
 database's `concept` table lacks stops the run, which then names it. Where the config has a `panel`, such a disease needs a weight there
 too; 0 keeps it out of the panel's joint test.
 
+A measured trait can also come from a table of your own, as an entry of its own in `traits`:
+
+```json
+{"name": "my_ldl", "table": "/data/my_ldl.tsv"}
+```
+
+The table is tab-separated, with the columns `research_id`, `value`, `age` (in years, when the value was measured) and `sex` (`female` or `male`), and
+others if you like. It has one line for each person who has a value; the others aren't in it. The values are taken as they are: treated people aren't
+corrected, repeated readings aren't averaged, and a skewed value such as triglycerides is better given as its logarithm. A line that is wrong stops the
+run, which names the line and neither the person nor the value. Nothing asks the health records for such a trait. The name follows the rules above.
+
 ## Choices
 
 | Key | |

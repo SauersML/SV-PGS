@@ -12,7 +12,7 @@ import numpy as np
 
 from all_of_us import measurement_model
 from all_of_us.cohort import CALLED_SOURCE, LONG_READ_SOURCE
-from all_of_us.trait_definitions import DiseaseDefinition, disease_of, trait_named
+from all_of_us.trait_definitions import DiseaseDefinition, disease_of, require_new_name, trait_named
 from all_of_us.trait_queries import workspace_client
 from sv_pgs import artifact, fit_model
 from sv_pgs.code_arrays import Codec
@@ -94,6 +94,12 @@ def _is_disease(value: Any) -> bool:
     )
 
 
+def _is_trait(value: Any) -> bool:
+    if not isinstance(value, Mapping):
+        return _is_text(value)
+    return set(value) == {"name", "table"} and all(map(_is_text, value.values())) and FILE_NAME.fullmatch(value["name"]) is not None
+
+
 def _is_text_or_null(value: Any) -> bool:
     return value is None or _is_text(value)
 
@@ -115,7 +121,9 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
     ("a path or null", _is_text_or_null, _path_or_null, ("marker_directory", "baseline_directory", "left_out_people")),
     ("a path or null", _is_text_or_null, _unchanged,
      ("strata_directory", "bubble_split", "truth_calls", "genetic_map", "fit_variant_sites", "locus_panel")),
-    ("a list of names", _are_texts, tuple, ("chromosomes", "traits", "export")),
+    ("a list of names", _are_texts, tuple, ("chromosomes", "export")),
+    ("a list of names, or of {name, table} for a trait with a table of your own: a name of a-z, 0-9 and _, and the table's path",
+     lambda value: isinstance(value, (list, tuple)) and all(map(_is_trait, value)), tuple, ("traits",)),
     ("a list of names, or of {name, snomed_codes, sex} for a disease the package does not define: a name of a-z, 0-9 and _, a list of codes "
      "as text, and 'female' or 'male' where only one sex has it",
      lambda value: isinstance(value, (list, tuple)) and all(map(_is_disease, value)), tuple, ("diseases",)),
@@ -244,6 +252,8 @@ class WorkspaceConfig:
     disease_definitions: tuple[DiseaseDefinition, ...]
     """The definition of each of ``diseases``, in their order: the package's, or the config's own (``phenotypes.disease_of``)."""
     traits: tuple[str, ...]
+    trait_tables: Mapping[str, Path]
+    """The traits, by name, whose values come from a table of the user's own (``phenotypes.own_table``) and not from the health records."""
     fold_count: int
     seed: int
     codec: Codec
@@ -299,7 +309,7 @@ class WorkspaceConfig:
         ``strata_directory`` and ``bubble_split``, a disease's definition in ``diseases``. A value that is not what its key takes
         (``CONFIG_VALUES``) is refused, never converted into one that is."""
         optional = {field.name: field.default for field in dataclasses.fields(cls) if field.default is not dataclasses.MISSING}
-        required = {field.name for field in dataclasses.fields(cls)} - set(optional) - {"popped", "disease_definitions"} | {"strata_directory", "bubble_split"}
+        required = {field.name for field in dataclasses.fields(cls)} - set(optional) - {"popped", "disease_definitions", "trait_tables"} | {"strata_directory", "bubble_split"}
         missing, unknown = sorted(required - set(raw)), sorted(set(raw) - required - set(optional))
         if missing or unknown:
             hints = "".join(f" {KEY_HINTS[key]}" for key in missing if key in KEY_HINTS)
@@ -328,10 +338,15 @@ class WorkspaceConfig:
         values["direct_sv"] = DirectSvInputs.from_mapping(raw["direct_sv"])
 
         diseases = values["disease_definitions"] = tuple(map(disease_of, values["diseases"]))
-        for name, definition in zip(values["diseases"] + values["traits"], (*diseases, *map(trait_named, values["traits"])), strict=True):
+        own = values["trait_tables"] = {entry["name"]: Path(entry["table"]) for entry in values["traits"] if isinstance(entry, Mapping)}
+        for name in own:
+            require_new_name(name, "trait")
+        named = tuple(entry for entry in values["traits"] if isinstance(entry, str))
+        for name, definition in zip(values["diseases"] + named, (*diseases, *map(trait_named, named)), strict=True):
             if isinstance(name, str) and definition.canonical_name != name:
                 raise ValueError(f"name {name!r} by its canonical name, which model names and files carry.")
         values["diseases"] = tuple(definition.canonical_name for definition in diseases)
+        values["traits"] = tuple(entry if isinstance(entry, str) else entry["name"] for entry in values["traits"])
         phenotypes = values["diseases"] + values["traits"]
         if len(set(phenotypes)) != len(phenotypes) or not phenotypes:
             raise ValueError("diseases and traits must name at least one phenotype, each once.")
