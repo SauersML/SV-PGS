@@ -44,7 +44,7 @@ def test_a_measured_trait_s_law_is_learned_from_two_starts_and_saved_with_its_ve
     fitted = fit(trait_request(store, covariate, trait, training, tmp_path / "work"))
     said = "".join(capfd.readouterr())
     learning, sampling = (int(re.search(rf"timing: {phase} .* reads=(\d+)", said)[1]) for phase in ("law_learning", "posterior_chains"))
-    assert learning >= law_learning.ROUNDS and sampling >= posterior_chains.BURN + posterior_chains.READS
+    assert learning >= law_learning.ROUNDS and sampling >= posterior_chains.READS_ON
     law, terms = fitted.hyperparameters[0], fitted.certificate
     assert isinstance(law, SavedLaw) and law.starts.tolist() == list(law_learning.STARTS) and law.columns[:3].tolist() == ["frequency", "SV", "SV length"]
     assert law.numbers.shape == (2, 4 + 2 * law.columns.size) and law.factors.shape == (2, law.columns.size, 3) and np.isfinite(law.numbers).all()

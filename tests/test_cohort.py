@@ -37,6 +37,16 @@ def test_ancestry_pcs_keep_every_component_and_follow_the_requested_order(tmp_pa
         ancestry.for_samples([SequencingId("R1")])
 
 
+def test_an_ancestry_table_that_lacks_a_column_or_somebody_s_components_says_what_to_complete(tmp_path: Path) -> None:
+    table = _write_ancestry(tmp_path / "ancestry.tsv", [("R1", [0.1, -0.2])])
+    table.write_text(table.read_text() + "R2\teur\t\n", encoding="utf-8")
+    with pytest.raises(ValueError, match=r"ancestry.tsv has no pca_features for 1-20 \(suppressed\) people"):
+        AncestryPcs.read(table)
+    table.write_text("research_id\tpopulation\nR1\teur\n", encoding="utf-8")
+    with pytest.raises(ValueError, match="has no column pca_features. It has research_id, population"):
+        AncestryPcs.read(table)
+
+
 def test_components_join_relatives_above_second_degree_and_ignore_outsiders() -> None:
     samples = ["D", "C", "A", "E", "B"]
     third_degree = SECOND_DEGREE_KINSHIP / 2

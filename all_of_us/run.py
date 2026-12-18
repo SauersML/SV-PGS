@@ -27,7 +27,8 @@ LOGGER = logging.getLogger(__name__)
 STEP_NAMES = ("samples", "store", "phenotypes", "cohort", "measurement", "direct_sv", "fit", "score", "report", "effects", "export")
 STEP_VERSIONS = {
     "samples": 2, "store": 3, "store of truth_calls": 2, "store of called_genotypes": 1, "phenotypes of diseases": 3, "phenotypes of traits": 11,
-    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 161, "score": 2, "report": 14, "effects": 8, "export": 2,
+    "phenotypes of trait_tables": 1,
+    "cohort": 2, "measurement": 3, "direct_sv": 5, "fit": 166, "score": 2, "report": 16, "effects": 8, "export": 2,
 }
 """The version of what each step writes, in its key. Raise it in the commit that makes the step write something else from the same
 inputs, and in no other: without that, a run goes on from what the old code wrote. "<step> of <key>" is the version of what the step
@@ -471,7 +472,13 @@ class Step:
 def step_versions(step: Step, config: WorkspaceConfig) -> dict[str, int]:
     """The versions (``STEP_VERSIONS``) of what ``step`` writes for ``config``."""
     parts = {name: name.partition(" of ") for name in STEP_VERSIONS}
-    return {name: STEP_VERSIONS[name] for name, (made_by, _of, key) in parts.items() if made_by == step.name and (not key or getattr(config, key))}
+    return {name: STEP_VERSIONS[name] for name, (made_by, _of, key) in parts.items() if made_by == step.name and (not key or _has(config, key))}
+
+
+def _has(config: WorkspaceConfig, key: str) -> bool:
+    """Whether ``config`` has any of ``key``. A trait with a table of the user's own counts as trait_tables alone, so a new version of the traits
+    from the health records makes nothing again for a run that has none of those."""
+    return bool(set(config.traits) - set(config.trait_tables) if key == "traits" else getattr(config, key))
 
 
 def step_key(step: Step, config: WorkspaceConfig, upstream: Mapping[str, str]) -> str:

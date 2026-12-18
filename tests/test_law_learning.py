@@ -160,6 +160,16 @@ def test_the_time_left_leaves_out_what_only_the_first_read_and_the_first_step_ta
     assert told[0].startswith("learning how large effects are: round 1 of 8, ") and f"about {spelled(3.5 * count)} left" in told[0]
 
 
+def test_a_measured_trait_s_law_begins_on_the_whole_genome_and_a_yes_no_one_s_on_a_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    monkeypatch.setattr(law_learning, "FIRST", 1)
+    made = Made(tmp_path / "store", "")
+    for yes_no in (False, True):
+        found = made.learnt(yes_no)
+        count = len(found.chains.stretches)
+        assert count >= 2 and [law["parts"] for law in found.laws] == [[(1, 8), (count, 4)] if yes_no else [(count, 8)]] * len(STARTS)
+
+
 @pytest.mark.parametrize("yes_no", [False, True])
 def test_a_law_goes_on_from_a_part_with_all_pieces_and_only_these_say_what_it_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool) -> None:
     monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
@@ -293,13 +303,13 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
         return starts
 
     starts, others = learning(), learning()
-    own, = set(starts.moving._by_trait)
+    own, = set(starts.moving.weighed)
     sampling, alone = (each.copied(len(STARTS) * CHAINS, PASSES) for each in (starts, others))
     sampling.read(np.repeat(starts.noise, CHAINS))
     made.source.kept().clear()
     alone.weighed = [None] * len(STARTS)
     alone.read(np.repeat(starts.noise, CHAINS))
-    assert set(sampling._by_trait) == {own} and all(its is not own and its.tables is not own.tables for its in alone._by_trait)
+    assert set(sampling.weighed) == {own} and all(its is not own and its.tables is not own.tables for its in alone.weighed)
     np.testing.assert_array_equal(sampling.effect, alone.effect)
     np.testing.assert_array_equal(sampling.residuals(), alone.residuals())
 

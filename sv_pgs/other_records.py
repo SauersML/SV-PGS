@@ -323,7 +323,10 @@ def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[Scor
         coefficients=sign * scoring.coefficients[there], constant=constant, missing_variance=scoring.missing_variance + float(lost.sum()) + float(scoring.posterior_draws.variance @ unknown),
         # For a yes/no trait it already holds how uncertain all effects are, and lacks how much the missing records differ between people.
         genetic_variance=scoring.genetic_variance + (float(lost.sum()) if scoring.trait_type == TraitType.BINARY else 0.0),
-        posterior_draws=replace(law, effects=law.effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive)),
+        posterior_draws=replace(
+            law, effects=law.effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive),
+            through_genes=None if law.through_genes is None else law.through_genes * sign,
+        ),
     ), lost / whole if whole else lost
 
 

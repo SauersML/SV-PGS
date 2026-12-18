@@ -107,3 +107,12 @@ def test_two_traits_sampled_in_the_same_reads_have_their_exact_posteriors(paired
     for number, (trait, found) in enumerate(zip(traits, sampled(traits, 3_000, 5, paired), strict=True)):
         off = away(trait, found)
         assert off["mean"] < 0.06 and off["variance"] < 0.1 and off["scores"] < 0.15 and off["noise"] < 0.01, (number, off)
+
+
+def test_a_fit_whose_residuals_are_not_what_its_effects_leave_stops() -> None:
+    """The chains' own steps agree with each other here, whichever way round a record counts: only the genotypes tell that the effects they leave belong to other records than those they were drawn for."""
+    trait, _other = two_traits(3)
+    sampled([trait], STATES, 4, paired=0)
+    trait.design = trait.design * np.array([1.0, 1.0, 1.0, 1.0, -1.0, 1.0])
+    with pytest.raises(FloatingPointError, match="aren't what their effects leave"):
+        sampled([trait], STATES, 4, paired=0)

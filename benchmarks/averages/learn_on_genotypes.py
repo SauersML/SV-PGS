@@ -1,6 +1,6 @@
 """``learn_law``'s learner on the genotypes themselves, without the products of all records with each other, so for any number of records.
 
-    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few many] [--chains 4] [--inner 10] [--rounds 65/8] [--first 96/65] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
+    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few many] [--chains 4] [--inner 10] [--rounds 65/8] [--first PIECES/ROUNDS] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
 
 COHORT is a folder of ``law_test`` or of ``panel_cohort``, STORE its genotypes. The learning is the package's (``sv_pgs.law_learning``), from ``--chains`` chains a start, which a round draws ``--inner``
 times over. It begins on ``--first`` pieces of the genome, or on all where that is more than half of them, and gets
@@ -228,7 +228,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("--rounds", type=learn_law.schedule, default=(law_learning.ROUNDS, law_learning.SHARE), help="ROUNDS, or ROUNDS/SHARE")
     for name, number in (("chains", law_learning.CHAINS), ("inner", law_learning.PASSES), ("burn", 2), ("kept", 8), ("seed", 11)):
         parser.add_argument(f"--{name}", type=int, default=number)
-    parser.add_argument("--first", type=beginning, nargs="+", default=[(law_learning.FIRST, law_learning.LATER)], help="PIECES, or PIECES/ROUNDS")
+    parser.add_argument("--first", type=beginning, nargs="+", default=[(None, law_learning.LATER)], help="PIECES, or PIECES/ROUNDS; without it as in any fit")
     parser.add_argument("--truth", action="store_true")
     parser.add_argument("--columns", nargs="*", default=[])
     given = parser.parse_args(arguments)
@@ -248,7 +248,7 @@ def main(arguments: list[str] | None = None) -> None:
                     "processors": len(os.sched_getaffinity(0)), "seconds": round(ready, 1), "peak_gb": peak(),
                 }), flush=True)
 
-                def learned(first: int, later: int, out: Path) -> None:
+                def learned(first: int | None, later: int, out: Path) -> None:
                     rounds, share = given.rounds
                     found, late, _noise, starts, settled = law_learning.learn(
                         engine.trait, columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, first=first, later=later,

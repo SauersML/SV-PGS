@@ -95,6 +95,30 @@ A disease that isn't there is an entry of its own in `diseases`:
 a measured trait already has. A person with one of the codes, or a more special one, on two dates is a case. A code that the
 database's `concept` table lacks stops the run, which then names it.
 
+**The measured traits that the package names aren't released yet**, because making their values from the raw measurements doesn't end for some of
+them. The launcher starts no job that would make them. Until then a measured trait comes from a table of your own, as an entry in `traits`:
+
+```json
+{"name": "my_ldl", "table": "/data/my_ldl.tsv"}
+```
+
+The table is tab-separated, with the columns `research_id`, `value`, `age` (in years, when the value was measured) and `sex` (`female` or `male`; anything
+else counts as not recorded), and others if you like. It has one line for each person who has a value; the others aren't in it. The path is the one that
+the machine of the run sees: a table in the ops bucket is under `/mnt/disks/ops/`. The name follows the rules above.
+
+The values are taken as they are, so prepare them first:
+
+- Bring all to one unit and take out impossible ones. A single 9,999,999 among LDL values hides everything else.
+- Give a person with several readings their mean, and their mean age. Treated people aren't corrected either.
+- Give a skewed value, such as triglycerides, as its logarithm.
+- Don't give yes/no values: zeros and ones would be fitted as a measurement. Define a disease for those.
+
+    uv run all-of-us table my_ldl.tsv
+
+checks a table. It names the wrong lines, never a person or a value, and says how many people count as people without a recorded sex. A run checks its tables too, before it does anything else, and stops at a wrong one.
+Its log says how many people with genotypes have a value: far fewer than you expect means that the IDs are written in another way. Nothing asks the
+health records for such a trait.
+
 ## Choices
 
 | Key | |

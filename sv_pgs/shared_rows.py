@@ -7,7 +7,7 @@ from the record's commonest one: a rare record's genotypes would else be small d
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from functools import cached_property
 from typing import Any, NamedTuple
@@ -494,36 +494,33 @@ def _next_in_order(taken, ended, ends, home):
     return -1
 
 
-@compiled(parallel=True, nogil=True)
-def _back(form, part, power, left, shift, factor, stretches, wide, at, sums, whole, out, threads):
-    """All groups, stretches of people and tiles of columns, from one start of the threads: those take far longer to come together than to add,
-    where other programs use the processors too. ``wide``: each tile's first column and lanes, ``at`` its place in ``sums``."""
-    groups, tiles = part.groups.shape[0], wide.shape[0]
-    adding = groups * (stretches.shape[0] - 1)
-    before = adding * tiles
-    ends = np.array([before, before + (part.runs.shape[0] + groups * (GROUP // RUN)) * tiles])
-    taken, ended = np.zeros((ends.shape[0], threads * _LINE), np.int64), np.zeros(_LINE, np.int64)
-    for thread in numba.prange(threads):
-        while True:
-            task = _next_in_order(taken, ended, ends, np.int64(thread))
-            if task < 0:
-                break
-            # A thread's share of the first tasks are neighbouring people, for all tiles and groups.
-            c, own = (task // groups % tiles, task // (groups * tiles) * groups + task % groups) if task < before else (task % tiles, task // tiles)
-            column, width, held = wide[c, 0], wide[c, 1], sums[at[c] : at[c + 1]]
-            if width == len(_L64):
-                _back_task(form, part, own, stretches, power, left, shift, factor, column, held.reshape((-1, len(_L64))), whole, out, _L64)
-            elif width == len(_L32):
-                _back_task(form, part, own, stretches, power, left, shift, factor, column, held.reshape((-1, len(_L32))), whole, out, _L32)
-            elif width == len(_L16):
-                _back_task(form, part, own, stretches, power, left, shift, factor, column, held.reshape((-1, len(_L16))), whole, out, _L16)
-            elif width == len(_L8):
-                _back_task(form, part, own, stretches, power, left, shift, factor, column, held.reshape((-1, len(_L8))), whole, out, _L8)
-            elif width == len(_L4):
-                _back_task(form, part, own, stretches, power, left, shift, factor, column, held.reshape((-1, len(_L4))), whole, out, _L4)
-            else:
-                _back_task(form, part, own, stretches, power, left, shift, factor, column, held.reshape((-1, 1)), whole, out, _L1)
-            add(ended, 0, 1)
+def _back_of(lanes):
+    """The product back for tiles of so many lanes, compiled for them alone: a product has tiles of two widths at most, and each width takes seconds to compile."""
+
+    @compiled(parallel=True, nogil=True)
+    def back(form, part, power, left, shift, factor, stretches, wide, at, sums, whole, out, threads):
+        """All groups, stretches of people and tiles of columns, from one start of the threads: those take far longer to come together than to add,
+        where other programs use the processors too. ``wide``: each tile's first column and its lanes, ``at`` its place in ``sums``."""
+        groups, tiles = part.groups.shape[0], wide.shape[0]
+        adding = groups * (stretches.shape[0] - 1)
+        before = adding * tiles
+        ends = np.array([before, before + (part.runs.shape[0] + groups * (GROUP // RUN)) * tiles])
+        taken, ended = np.zeros((ends.shape[0], threads * _LINE), np.int64), np.zeros(_LINE, np.int64)
+        for thread in numba.prange(threads):
+            while True:
+                task = _next_in_order(taken, ended, ends, np.int64(thread))
+                if task < 0:
+                    break
+                # A thread's share of the first tasks are neighbouring people, for all tiles and groups.
+                c, own = (task // groups % tiles, task // (groups * tiles) * groups + task % groups) if task < before else (task % tiles, task // tiles)
+                held = sums[at[c] : at[c + 1]].reshape((-1, len(lanes)))
+                _back_task(form, part, own, stretches, power, left, shift, factor, wide[c, 0], held, whole, out, lanes)
+                add(ended, 0, 1)
+
+    return back
+
+
+_BACK = {width: _back_of((0,) * width) for width in _WIDTHS}
 
 
 @compiled(nogil=True)
@@ -729,6 +726,11 @@ def _standardize(form, place, means, scales, out):
             out[r, i] = (np.float64(row[i]) - means[r]) / scales[r]
 
 
+def _by_width(tiles: NDArray[np.int64]) -> list[NDArray[np.int64]]:
+    """The tiles in groups of as many lanes: those of the most, and the last one where it is narrower."""
+    return np.split(tiles, np.flatnonzero(np.diff(tiles[:, 1])) + 1)
+
+
 def _asked(broker: MemoryBroker | None, size: int) -> Lease | None:
     """The ledger's lease for ``size`` numbers, where there is a ledger."""
     return None if broker is None else broker.reserve(HOST, np.dtype(np.float64).itemsize * size, "the sums over people who share genotypes")
@@ -817,7 +819,7 @@ class SharedRows:
         return np.reshape(tiles, (-1, 2)).astype(np.int64)
 
     def _turns(self, columns: int) -> Iterator[tuple[Part, NDArray[np.int64], NDArray[np.int64], NDArray[np.int64]]]:
-        """What goes together in a product: some of the groups, the ``stretches`` of people, some tiles of columns, and the place of each tile's sums. Those take
+        """What goes together in a product: some of the groups, the ``stretches`` of people, some tiles of columns of one width, and the place of each tile's sums. Those take
         no more room than the people's ``columns``, or ``_ROOM`` rows of one tile where that is more. Groups and people are cut in a way that depends on the
         records and the people alone, so the bits do too."""
         part, tiles, room = self._part, self._tiles(columns), max(self.samples, _ROOM)
@@ -829,9 +831,10 @@ class SharedRows:
             own = Part(part.groups[first:last], part.mine[first:last], start - start[0], part.runs[runs], part.slot[runs], before - before[0])
             stretches = min(self._form.counts.shape[1], -(-_TASKS // (last - first)), max(1, room // rows))
             together = max(1, max(self.samples * columns, _ROOM * _WIDTHS[0]) // (rows * stretches * _WIDTHS[0]))
-            for tile in range(0, tiles.shape[0], together):
-                wide = tiles[tile : tile + together]
-                yield own, np.linspace(0, self._form.counts.shape[1], stretches + 1).astype(np.int64), wide, np.cumsum([0, *(rows * stretches * wide[:, 1])])
+            for alike in _by_width(tiles):
+                for tile in range(0, alike.shape[0], together):
+                    wide = alike[tile : tile + together]
+                    yield own, np.linspace(0, self._form.counts.shape[1], stretches + 1).astype(np.int64), wide, np.cumsum([0, *(rows * stretches * wide[:, 1])])
             first = last
 
     def _counted(
@@ -843,7 +846,7 @@ class SharedRows:
         with workers_for(self.size * left.shape[1]), _scratch(self.packed, max((int(at[-1]) for *_turn, at in turns), default=0)) as scratch:
             whole = column_sums(left) if whole is None else whole
             for part, stretches, wide, at in turns:
-                launch(_back, self._form, part, power, left, shift, factor, stretches, wide, at, scratch.view(left.dtype), whole, out, numba.get_num_threads())
+                launch(_BACK[wide[0, 1]], self._form, part, power, left, shift, factor, stretches, wide, at, scratch.view(left.dtype), whole, out, numba.get_num_threads())
         return out
 
     def _spread(self, right: NDArray[np.float64], power: int, shift: NDArray[np.float64], factor: NDArray[np.float64], image: NDArray[np.float64]) -> None:
@@ -906,10 +909,11 @@ def _nobody(rows: SharedRows) -> Part:
 
 def handed_over(
     leaving: SharedRows | None, steps: NDArray[np.float64], entering: SharedRows | None, carried: NDArray[np.float32], chosen: NDArray[np.int64], people: NDArray[np.float32], which: NDArray[np.int64],
-    along: NDArray[np.float32],
+    along: NDArray[np.float32], begun: Callable[[], object] | None = None,
 ) -> NDArray[np.float64]:
     """One pass over the people: carried -= w (X ``steps``) - F ``along`` for the records that are ``leaving``, and what comes back is Y' carried for the ``entering`` ones [records, K], or None of either.
-    ``carried`` [n, columns] has the K ``chosen`` columns among others. Column k is of the trait ``which`` [column]: ``people`` [n, trait, 0] is w, and behind it F, the covariates' directions as they are taken off."""
+    ``carried`` [n, columns] has the K ``chosen`` columns among others. Column k is of the trait ``which`` [column]: ``people`` [n, trait, 0] is w, and behind it F, the covariates' directions as they are taken off.
+    ``begun`` is called when nothing can fail any more, before a number of ``carried`` changes."""
     known = entering if leaving is None else leaving
     if known is None or leaving is not None and entering is not None and leaving.packed is not entering.packed:
         raise ValueError("a pass over the people is for records of the same genotypes")
@@ -931,6 +935,8 @@ def handed_over(
         size = -(-(of_runs + threads * desk + lanes * (stretches.size - 1) * factor.size) // singles)
         threads, room = numba.get_num_threads(), _kept.setdefault(known.packed, _Kept()).of(size, current_broker()).view(np.float32)
         values, desks, found = room[:of_runs], room[of_runs : of_runs + threads * desk], room[of_runs + threads * desk :]
+        if begun is not None:
+            begun()
         launch(
             _hand_over, form, of_leaving, steps, lift, scale, of_entering, shift, factor, stretches, wide, carried, chosen, people, which, along, values, whole, desks, sums,
             found[: lanes * (stretches.size - 1) * factor.size], out, threads,

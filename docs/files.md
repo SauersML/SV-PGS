@@ -27,16 +27,19 @@ At the end the command says how many variants of each type it found, how well th
 
 ## People: `people.tsv`
 
-A line for each person, with the columns' names in the first line; tabs, semicolons, commas or spaces between them.
+A line for each person, with the columns' names in the first line; tabs, semicolons, commas or spaces between them. Between semicolons, `1,5` is read as 1.5; if every comma
+could as well set thousands apart, as in `1,750`, write a point or no comma.
 
 | Column | |
 |---|---|
 | `id` | the person's name in the genotype files. `IID` does as well |
-| the traits | a number; or 0 and 1, `no` and `yes`, `control` and `case`, or PLINK's 1 and 2 for a yes/no trait. PLINK's 0 and -9 for a missing value have to be `NA` |
+| the traits | a number; or 0 and 1, `no` and `yes`, `control` and `case`, or PLINK's 1 and 2 for a yes/no trait. PLINK's 0 for a missing value has to be `NA`; its -9 is known where nobody else is below 0 |
 | the covariates | a number, or a word for a group, such as `female` or a centre's name |
 | `family` | optional, `FID` does as well: people with the same one are held out together or not at all |
 
-Write `NA` where a value isn't known. Who lacks a trait doesn't count for it; who lacks a covariate is left out of the fit.
+Write `NA` where a value isn't known. Who lacks a trait doesn't count for it; who lacks a covariate is left out of the fit. Somebody with several lines counts once,
+with the mean of the numbers, and nothing where the words, the families or a yes and a no differ. A trait that is the same for everybody is left out, and the others are fitted.
+Where one person's value outweighs all others, as a height of 1750000 does, the fit says so: such a value hides everybody else's.
 
 **A table of new people**, for `sv-pgs score`, writes groups and yes/no traits as the table of the fit did. A group that the fit doesn't know is refused: `male` isn't `M`, and where a covariate has only two numbers, such as a
 sex of `1` and `2`, a `0` isn't one of them. But a table in which everybody has a `1` fits both ways of writing, so words such as `female` are safer. Somebody from a centre that wasn't
@@ -121,7 +124,8 @@ matters more than another, and its numbers don't support any yet.
 | `trait`, `status` | |
 | `type`, `variants` | the type of variant, and how many of them the fit used |
 | `quantity`, `estimate` | what is estimated, from the table below. Effects are in standard deviations of what the covariates leave of the trait; with `--prevalence`, in those of a yes/no trait's liability |
-| `left_of_prior`, `chance_it_matters` | how much the trait said about it, see below |
+| `assumed_low`, `assumed_high` | in the rows `model_...`: the range that the model expected before it saw the trait |
+| `left_of_prior`, `chance_it_matters` | in the same rows: how much the trait said about it, see below |
 | `note` | what to know about this number |
 
 | `quantity` | |
@@ -134,6 +138,7 @@ matters more than another, and its numbers don't support any yet.
 | `variants_with_50%`, `_80%`, `_95%` | the fewest variants that hold so much of the type's variance; `effective_variants` says in one number how many share it |
 | `above_0.01`, `above_0.03`, `above_0.1` | the share of its variants whose effect per allele is larger |
 | `slope_with_frequency`, `slope_with_length` | how the log of the mean squared effect changes with that of 2p(1 - p), p the frequency, and with the log10 of an SV's length |
+| `model_ratio`, `model_slope_with_frequency`, `model_slope_with_length` | no result: what the model assumed about the ratio and the slopes, see below |
 
 A variance or a share is the mean over draws of all effects, so the shares of all types add up to 1; a ratio, a slope or a count is the median.
 All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the fit did not settle, and a
@@ -144,14 +149,15 @@ size need its share in the population, which the people in the table don't tell 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published
 slope with frequency of -0.5, for yes/no traits flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and
 long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
-say so. For a measured trait two columns tell how much it learned about the ratio and the slopes:
+say so. For a measured trait the rows `model_...` tell what the model assumed before it saw the trait. Its number for the ratio is one for all types of SVs together and another for repeats, each
+against SNVs alone, while the ratio itself counts short indels among the small variants. That for the frequency is one for all variants, that for the length one for all SVs.
 
-- `left_of_prior`: how wide the interval of the law's own number for this still is after the data, in units of its width before them.
+- `assumed_low`, `assumed_high`: before the data, this number lay between these two with a chance of 95%. An estimate within them can be little more than what was assumed.
+- `left_of_prior`: how wide the interval of this number still is after the data, in units of its width before them, both on the log scale for the ratio.
 - `chance_it_matters`: the chance that the law needs this number at all. Before the data it is 0.5.
 
-Near 1 and 0.5 the trait said nothing about it. A small width alone is no finding: together with a small chance it says that the number stayed close to
-where it started. The number for the ratio is one for all types of SVs together and another for repeats, each against SNVs alone, while the ratio itself counts
-short indels among the small variants. That for the length is one for all SVs. `NA` stands where the law has no such number: for yes/no traits.
+With `left_of_prior` near 1 and `chance_it_matters` near 0.5, the trait said nothing about this number. **`left_of_prior` often makes a trait look more telling than it was:**
+the interval after the data is still too short, which is also why the table doesn't give that interval. A small width alone is no finding either: together with a small chance it says that the number stayed close to where it started. A yes/no trait has no such rows.
 
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved
 ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the variants' own variances added up to 70% of the truth for single letters,
@@ -168,6 +174,7 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 | `columns.tsv` | how the table of people was read, for `sv-pgs score` to read another one alike: which value of a yes/no trait means yes, and the groups of each covariate, first the one that the others are compared with, or its numbers if it has no more than two |
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
 | `log.txt` | everything the run said, with times and memory |
+| `gene_effects.tsv` | for each trait and each variant that breaks or adds a whole gene: which `genes`, with a minus before one that it takes a copy from; its `effect` per allele and the standard `error` of that; and what of the effect is its `own` and what comes `through_genes`, so is shared by all that change the same genes. Only where the fit knows the genes ([what each variant does](formats.md#what-each-variant-does)) |
 
 ## New people: `sv-pgs score RESULT NEW_STORE PEOPLE SCORES`
 
