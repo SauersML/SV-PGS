@@ -1,5 +1,9 @@
 # Where does benefit from structural variants get lost between the raw calls and the score?
 
+<!-- version -->
+*Made with 1ff43f65 (2026-12-17), the newest of 8 versions here.*
+<!-- /version -->
+
 **Answer.** With 100,000 people two places are worth most among those that have a number, and which one depends on the trait. Where structural variants (SVs) hold a tenth of the genetic variance, 0.1 in r2 is all they can bring. A
 measured trait gains most, up to .009 (no error yet), if rare variants that hit the same gene share an effect; at 20% cases that is .004. A trait with fewer cases gains most if related traits are learned together: .003 at 20 and 5% cases and
 .004 at 1%, if they share a quarter of their effects, and under half of that if they share a tenth. Main has a first step of it. SVs that were called in only some of the people cost a measured trait .004. A law of the effects that is
