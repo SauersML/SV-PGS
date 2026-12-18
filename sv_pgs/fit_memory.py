@@ -208,10 +208,10 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     records, people = size.records, size.people
     own = size._replace(annotations=2)  # each record's frequency and scale among the set's people
     starts, chains, nodes = learning.starts, learning.starts * learning.chains, 1 + SPREAD.size
-    learned = chains_bytes(chains, records, people, nodes, NUMBERS) + laws_bytes(starts, records, learning=True)
+    learned = chains_bytes(chains, records, people, nodes, NUMBERS) + laws_bytes(starts, records)
     # The chains that learned are gone when the others are made. Where they stood is held until these have it, and their sums come later.
     beside = max(standing_bytes(chains, records, people), summing_bytes(starts, records))
-    sampled = chains_bytes(learning.sampling, records, people, nodes) + laws_bytes(starts, records, learning=False) + beside
+    sampled = chains_bytes(learning.sampling, records, people, nodes) + beside
     # While a piece is drawn each trait can have a table of its own people's correlations.
     drawn = drawing_bytes(records, LAYOUTS) if size.tables else 0
     # Each fit has a thread of its own, which works by pieces as the others do.

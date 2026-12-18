@@ -122,6 +122,13 @@ class Law(NamedTuple):
     stretches: np.ndarray | None = None
     classes: np.ndarray | None = None
 
+    def at(self, members: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        """What it says of these ``members``: the last three of ``Laws``."""
+        if (self.acting is None) != (self.acts is None):
+            raise ValueError("a law with chances to act needs the nodes that do, and the other way round")
+        classes = np.zeros(members.size, dtype=np.uint8) if self.classes is None else self.classes[members]
+        return classes, self.log_scale[members], np.ones(members.size) if self.acting is None else self.acting[members]
+
 
 class Laws(NamedTuple):
     """All traits' laws beside each other as the loop takes them, those of the members of one piece: [trait, ...], ``counts`` the nodes that are a trait's own."""
@@ -312,8 +319,6 @@ def laid(laws: Sequence[Law], numbers: int = 0) -> tuple[np.ndarray, ...]:
     for trait, law in enumerate(laws):
         own = slice(int(counts[trait]))
         log_density[trait, : law.grid.shape[0], own], grid[trait, : law.grid.shape[0], own] = law.log_density, law.grid
-        if (law.acting is None) != (law.acts is None):
-            raise ValueError("a law with chances to act needs the nodes that do, and the other way round")
         if law.acts is not None:
             acts[trait, own] = law.acts
         if numbers:
