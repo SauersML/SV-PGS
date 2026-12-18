@@ -79,17 +79,17 @@ class Verdict(NamedTuple):
     settled: bool
     reasons: tuple[str, ...]
     remark: str
-    apart: float
-    error: float
-    evidence: float
-    chance: float
-    change: float
-    change_error: float
-    alike: float
-    moved: float
-    moved_error: float
-    drift: float
-    away: float
+    apart: float = np.nan
+    error: float = np.nan
+    evidence: float = np.nan
+    chance: float = np.nan
+    change: float = np.nan
+    change_error: float = np.nan
+    alike: float = np.nan
+    moved: float = np.nan
+    moved_error: float = np.nan
+    drift: float = np.nan
+    away: float = np.nan
 
 
 class Explained:
@@ -225,7 +225,7 @@ def verdict(starts: Sequence[str], explained: Explained, laws: Sequence[dict]) -
     reasons += [f"the start {name} hands out a law whose distance from its last round is no finite number" for name, far in zip(starts, away, strict=True) if not np.isfinite(far)]
     reasons += [f"the evidence between the laws of {starts[one]} and {starts[other]} is no finite number" for one, other, told in pairs if not np.isfinite(told)]
     if reasons:
-        return Verdict(False, tuple(reasons), "", *[np.nan] * 11)
+        return Verdict(False, tuple(reasons), "")
     size, remark = float(genetic.mean()), ""
     found = [(*(value / size if size > 0.0 else 0.0 for value in _apart(scores[one], scores[other])), told, f"{starts[one]} and {starts[other]}") for one, other, told in pairs]
     # The pair that is furthest apart, and first among those that the trait tells apart.
