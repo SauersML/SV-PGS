@@ -231,6 +231,10 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     # beta' Sigma beta, Sigma the covariance of the standardized genotypes the all-rows model scores, LD terms included.
     variance = pd.read_csv(run / "effects" / "genetic_variance.tsv", sep="\t")
     assert list(variance.columns) == list(output_tables.GENETIC_VARIANCE.columns)
+    # What the carriers of the largest structural effects gain is read on the same held-out people as the accuracy.
+    carriers = read_table(run / "effects" / "sv_carriers.tsv")
+    counted = {row["trait"]: row["n"] for row in read_table(run / "report" / "accuracy.tsv") if row["cell"] == "all" and row["metric"] == "pgs_partial_r2"}
+    assert {row["trait"]: row["n"] for row in carriers if row["cell"] == "all"} == counted and set(counted) == set(traits)
     with DosageStore.open(run / "store" / "store") as store:
         for trait_index, trait in enumerate(traits):
             observed = np.isfinite(cohort["targets"][:, trait_index])
