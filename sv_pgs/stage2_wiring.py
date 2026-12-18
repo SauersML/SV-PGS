@@ -63,6 +63,7 @@ from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, checked_log_reliability, frequency_annotation, most_columns,
     most_law_columns, small_kinds, smooth_shift_record, standardized_terms, structural_records,
 )
+from sv_pgs.covariates import shared_covariates
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.progress import GB, log, spelled, timing, tell
@@ -71,7 +72,6 @@ from sv_pgs.scale_mixture import (
 )
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_arrays import in_shared, shared
-from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
 )

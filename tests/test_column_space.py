@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from sv_pgs.column_space import column_space, covariance_root, covariate_basis
+from sv_pgs.covariates import column_space, covariance_root, covariate_basis
 
 
 @pytest.mark.parametrize("lost", [0, 1, 2])

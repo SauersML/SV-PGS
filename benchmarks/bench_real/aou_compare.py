@@ -28,9 +28,9 @@ from all_of_us.pipeline import region_run
 from all_of_us.report import fold_combined
 from all_of_us.run import Run, read_config
 from all_of_us.score import read_scores
-from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
+from sv_pgs.covariates import column_space
 
 COLUMNS = ARMS_AND_BASELINE.columns
 SCORES = (*ARMS, "ldpred2")

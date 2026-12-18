@@ -15,9 +15,9 @@ from sv_pgs.card_shares import CHUNK, Share, Shares, alone
 from sv_pgs.card_tables import WORD
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
+from sv_pgs.covariates import Adjusted
 from sv_pgs.piece_chains import LINKED, SUMS, PieceChains, chains_of
 from sv_pgs.piece_sweeps import Pieces, entering
-from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.yes_no_terms import CURVE, Asked, about, in_units, terms_of
 from tests.packed import packed_genotypes
 from tests.test_piece_chains import read

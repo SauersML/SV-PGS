@@ -12,12 +12,12 @@ import pytest
 
 from sv_pgs import piece_chains, piece_sweeps
 from sv_pgs.code_products import CodeBlockTile
+from sv_pgs.covariates import Adjusted, shared_covariates
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of, common_bytes, explained_bytes
 from sv_pgs.piece_sweeps import Part, Pieces, half_bytes
 from sv_pgs.posterior_chains import _factor, rescaled
-from sv_pgs.shared_covariates import Adjusted, shared_covariates
 from sv_pgs.shared_crosses import cross_bytes
 from sv_pgs.side_by_side import side_by_side
 from tests.test_piece_sweeps import Source, made, part_of

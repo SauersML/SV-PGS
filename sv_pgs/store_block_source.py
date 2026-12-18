@@ -21,9 +21,9 @@ from numpy.typing import NDArray
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.code_products import INT8_GEMM_ALIGNMENT, CodeBlockTile, random_rows
-from sv_pgs.column_space import column_space
 from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
+from sv_pgs.covariates import column_space
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.host_kernels import cross, launch, product, row_sums
 from sv_pgs.memory_broker import MemoryBroker, current_broker, device_pool, meter_device, to_host

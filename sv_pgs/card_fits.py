@@ -35,7 +35,7 @@ from sv_pgs.card_sampler import (
     squares,
 )
 from sv_pgs.card_shares import Share
-from sv_pgs.column_space import covariate_basis
+from sv_pgs.covariates import covariate_basis
 from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_chains import NO_EFFECT

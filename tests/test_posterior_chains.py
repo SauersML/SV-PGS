@@ -9,10 +9,10 @@ from scipy.special import logsumexp
 
 from sv_pgs import posterior_chains
 from sv_pgs.code_products import CodeBlockTile
+from sv_pgs.covariates import shared_covariates
 from sv_pgs.dual_solve import PassCount, covariate_whitener
 from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.posterior_chains import Posterior, _Beginning, _Sampling
-from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.side_by_side import side_by_side
 from tests.test_piece_chains import Tiled, adjusting, chains_over
 
