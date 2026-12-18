@@ -1,5 +1,9 @@
 # How much does each type of variant matter, and does the fit know how sure it is?
 
+<!-- version -->
+*Made with d74448e6 (2026-12-17), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *Written before the first fit for this question.*
 
 **Question.** A fit gives every variant an effect and says how sure it is of it. What does that say about types of variants: how much of a trait's genetic

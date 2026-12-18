@@ -1,5 +1,9 @@
 # Does the search for the prior need three starts at every place of its penalty weights?
 
+<!-- version -->
+*Made with 396cccdb (2026-12-17), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Not without LD. From one start, where the search stands, 540 fits end with the same mean r2 to six decimals and take 510 s instead of 901. One
 problem of 270 ends .1 nats lower in the evidence, with an r2 of .90703 instead of .90712. Weak yes/no traits with LD lose nothing either: four of them, from eight
 seeds each, reach at least the r2 of the last version with three starts.

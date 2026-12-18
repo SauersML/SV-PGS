@@ -1,5 +1,9 @@
 # How many passes over the genome does a learner of the effects' law need?
 
+<!-- version -->
+*Made with d74448e6 (2026-12-17). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** About nine do what sixty did, on three simulated traits with 100,000 people and 100,000 records. One full pass and then 64 rounds in which only an eighth of the genome moves, another one each time, give a
 mean r2 of .0005 more than 60 full rounds; the worst of six cases loses .0037. Five passes lose .0017 on average and .0086 in the worst case. There is one draw of each trait.
 

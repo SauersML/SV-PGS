@@ -1,5 +1,9 @@
 # When do structural variants help a score, by their share, size, frequency and neighbours?
 
+<!-- version -->
+*Made with c22111b7 (2026-12-17). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** If a structural variant (SV) explains as much as a small variant, the most realistic setting here, and SVs hold 5 or 10% of the genetic variance, adding them raises SV-PGS' r2 by .008 (.002) and .022 (.004) (standard errors in brackets), nearly all of it where no small variant nearby carries the SV already.
 That is about half of what the exact posterior gains; with stronger SVs and larger shares both gain much more, up to .363 (.009).
 SVs that do nothing cost nothing measurable (.002 (.001)).

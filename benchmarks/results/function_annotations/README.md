@@ -1,5 +1,9 @@
 # How much could it help a score to know what each variant does to the genome?
 
+<!-- version -->
+*Made with ee1f0360 (2026-12-16), the newest of 5 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Question.** `sv-pgs annotate` says for each SNV, indel and SV which genes, conserved bases and regulatory elements it changes. If the effects on a
 trait follow function as strongly as published studies say, how much better does a score get when the prior knows these annotations? How much of it reaches
 people of other ancestries, and what do useless annotations cost?

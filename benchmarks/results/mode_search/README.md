@@ -1,5 +1,9 @@
 # How long does a fit have to search for other solutions?
 
+<!-- version -->
+*Made with f614e62c (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Four random orders are not enough. For one trait at 30,000 people they give scores that differ from those after 64 orders by .16 of their standard deviation (at most .125 was allowed), and an r2 with the genetic value of .242 instead of .259. How many are enough is not known yet.
 
 *The questions, the rule and what was expected were written before any result was seen. What was measured since stands under "What came out" and "Corrected".*

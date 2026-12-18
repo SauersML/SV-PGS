@@ -1,5 +1,9 @@
 # With 40 cases among 2,000 people, is there more to find than SV-PGS finds?
 
+<!-- version -->
+*Made with 6e763e4f (2026-12-17), the newest of 14 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Yes. The best possible score reaches an r2 of 0.018 on average, logistic ridge regression 0.015 and SV-PGS 0.011 to 0.0125, and it misses a signal that ridge
 regression finds. The loss is in the choice of the prior: with the true one, SV-PGS's own solver gets 0.017. Averaging the learned prior with one variance for every effect is level with
 logistic ridge regression (0.0146) and leaves no disease without a score; it is not in the package yet. All fits are from before a repair of the evidence, which can come out far too high.

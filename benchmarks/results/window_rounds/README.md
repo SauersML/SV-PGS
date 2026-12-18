@@ -1,5 +1,9 @@
 # Is a fit faster when it sweeps inside windows and reads the genotypes only in between?
 
+<!-- version -->
+*Made with aa711fe8 (2026-12-17), the newest of 12 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Not as a whole, so main doesn't have it. With a million records the effects' means took 194 seconds where exact pieces of 1,024 records took 580, but the search for other solutions
 took 1,430 where they took 105. The whole fit took 37 minutes against 21, and its r2 was .0012 lower, where the rule allowed .001. None of these fits converged.
 

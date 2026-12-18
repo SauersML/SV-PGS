@@ -1,5 +1,9 @@
 # Where does a fit that knows the true prior lose against the exact posterior when many variants act?
 
+<!-- version -->
+*Made with d3ac9a76 (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** In its approximation, which treats the variants' effects as independent given the data (mean field). On ten evolved traits the exact posterior's r2 is .025 (standard error .011)
 above the fit's, and a mean-field calculation outside the package, given the true noise, lands where the fit does, .003 (.003) below it. The traits were picked, so .025 is not the size for other traits.
 

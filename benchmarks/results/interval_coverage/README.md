@@ -1,5 +1,9 @@
 # Are the 90% intervals too narrow because the fit takes its learned prior as known?
 
+<!-- version -->
+*Made with c8f9eb78 (2026-12-16), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Averaging over the prior alone doesn't widen them: with 10,000 people and 10,000 records they hold 80% of the people at heritability .007 and 80% at .05, against
 78% and 80% without it (paired difference +1.4 points, standard error 1.1, and -0.2, 0.3). If each part of the average is also weighed by how the records of an LD block act together, read from full tables, they hold
 88% and 86%, about as many as with the true prior (87% and 88%). So the weights seem to be at fault more than the use of a single prior; such tables can't be kept for millions of records.
