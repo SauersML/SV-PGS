@@ -2,7 +2,7 @@
 of small variants, how few variants hold most of it, and how effects change with frequency and length.
 
 Every quantity is a function of the effects, worked out in each draw of all effects from the fit's posterior law
-(``draw_laws``); ``Finding`` holds its estimate and the draws' 5% and 95% points. No estimate comes from the learned prior: its
+(``draw_laws``); ``Finding`` holds its estimate and its range (``draw_laws.range_of``). No estimate comes from the learned prior: its
 variance is no estimate of heritability (docs/model.md). It only says how much the trait taught it (``taught``). ``benchmarks/results/variant_effects`` has the definitions and says
 how far the intervals can be trusted; until they can, all of this is experimental.
 
@@ -26,7 +26,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, record_lengths
-from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, tile_rows
+from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, range_of, tile_rows
 from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import each
@@ -38,8 +38,6 @@ SMALL = (SNV, SHORT_INDEL)
 """The types every other one is compared with."""
 ALL, ALL_STRUCTURAL, ALL_SMALL = "all", "all_structural", "small"
 """Every record; and every one of 50 bp or more outside repeats with every copy number."""
-LEVEL = 0.9
-"""The level of every interval."""
 PARTNERS = 20
 """The small variants each other one is compared with: the nearest in its bin of frequency."""
 FREQUENCY_EDGES = (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
@@ -274,7 +272,7 @@ def quantities(tally: Tally, covariance: F64Array, size: float = 1.0) -> dict[tu
 
 @dataclass(frozen=True)
 class Finding:
-    """One quantity of one group: its estimate from the draws, the ends of its interval at LEVEL, and what that says."""
+    """One quantity of one group: its estimate from the draws, the ends of its range (``draw_laws.range_of``), and what that says."""
 
     estimate: float
     low: float
@@ -320,9 +318,8 @@ def finding(quantity: str, draws: F64Array) -> Finding:
     """The quantity's estimate (``ADDED_UP``) and interval over its ``draws``; NaN where a draw has no value."""
     if not np.all(np.isfinite(draws)):
         return Finding(np.nan, np.nan, np.nan, "")
-    low, middle, high = np.quantile(draws, [(1.0 - LEVEL) / 2.0, 0.5, (1.0 + LEVEL) / 2.0], method="weibull")
-    estimate = draws.mean() if quantity in ADDED_UP else middle
-    return Finding(float(estimate), float(low), float(high), verdict(quantity, float(low), float(high)))
+    low, high = range_of(draws).tolist()
+    return Finding(float(draws.mean() if quantity in ADDED_UP else np.median(draws)), low, high, verdict(quantity, low, high))
 
 
 def drawn(

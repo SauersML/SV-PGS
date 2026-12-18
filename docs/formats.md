@@ -150,6 +150,8 @@ variants and alleles in the same order and dosage units. Anything else is refuse
   effects are not sampled, it is usually too small. With fits of that kind, on simulated traits of 1,000 people and 600 records, the score plus or minus 1.64 standard deviations held the true
   genetic value of 66 to 78% of the people, not of 90% ([the runs](../benchmarks/results/correctness/README.md)).
   Those of a measured trait, whose effects are sampled, held 80 to 89% in the same kind of data.
+- `genetic_low`, `genetic_high`: the ends of the score's 90% range, straight from the same 64 draws, so it can be lopsided. It is a range for the person's genetic value, as far as the store's
+  variants carry it, and not for the trait, which varies much more. It holds the truth a little more often than the score plus or minus 1.64 standard deviations (measured traits: .5 to 1.1 points).
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
@@ -173,5 +175,5 @@ reasons and with what is left open, these weights by name.
 `converged` does not speak for the sampling of a measured trait's posterior, whose own error is the model's `chains_error`: a share of the score's variance, and a warning above 1/64.
 
 A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
-the fit is solved to. Its scores stay, near 0, but `genetic_variance` is NaN, because a value near 0 would claim that they are
+the fit is solved to. Its scores stay, near 0, but `genetic_variance` and the range are NaN, because a value near 0 would claim that they are
 known exactly. `predictive_variance` stays too: what the fit does not explain is part of its noise.

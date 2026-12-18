@@ -39,10 +39,21 @@ _LOW_BITS = 26
 _MANTISSA_BITS = 53
 _OPEN_UNIFORM_UPPER = float(np.nextafter(1.0, 0.0))
 
+LEVEL = 0.9
+"""The level of every range."""
+
 MEMBER_STREAM = 0
 COMPONENT_STREAM = 1
 WEIGHT_STREAM = 2
 PRIOR_STREAM = 3
+
+
+def range_of(draws: F64Array) -> F64Array:
+    """The two ends [2, ...] of the range that holds the true value with the chance LEVEL, from ``draws`` [..., K] of whatever is asked: a person's score, an effect, a type's share.
+
+    If the posterior is right, the truth is one more draw of it, so its rank among K independent draws is as likely 0 as any other up to K. The ends are therefore the draws of rank p (K + 1),
+    whatever the law's form. The plain quantiles of 64 draws would hold it in 87% only, and a mean and 1.64 standard deviations need a normal law that is known without error."""
+    return np.quantile(draws, [0.5 * (1.0 - LEVEL), 0.5 * (1.0 + LEVEL)], axis=-1, method="weibull")
 
 
 @compiled(nogil=True)
