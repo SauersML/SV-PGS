@@ -1,6 +1,7 @@
 """The benchmarks' simulator, metrics and other methods' inputs against direct computations."""
 import json
 import os
+import signal
 import subprocess
 import sys
 
@@ -9,6 +10,12 @@ import pytest
 from scipy import stats
 
 from benchmarks import compare_commits, contest, judge, methods, side_by_side, simulate
+
+
+def test_a_program_that_dies_without_a_word_leaves_its_status_as_the_last_line(tmp_path):
+    with pytest.raises(RuntimeError) as died:
+        compare_commits.measured([sys.executable, "-c", "import os; os.abort()"], tmp_path / "log", tmp_path, dict(os.environ))
+    assert str(died.value).splitlines()[-1] == f"ended with status {-signal.SIGABRT}"
 
 
 def test_the_auc_counts_ties_as_half():
