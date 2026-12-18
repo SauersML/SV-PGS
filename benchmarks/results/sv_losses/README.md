@@ -1,7 +1,7 @@
 # Where does benefit from structural variants get lost between the raw calls and the score?
 
 <!-- version -->
-*Made with b3506cd7 (2026-12-17), the newest of 9 versions here.*
+*Made with 536c2f70 (2026-12-18), the newest of 10 versions here.*
 <!-- /version -->
 
 **Answer.** With 100,000 people the largest gain depends on the trait. Where structural variants (SVs) hold a tenth of the genetic variance, 0.1 in r2 is all they can bring. A trait with cases gains most if related traits
@@ -44,7 +44,7 @@ medians of published traits.
 |  | SVs without a call | Short reads have no call, or only a loose end, for half of the common SVs that long reads find. Most of these lie in tandem repeats | limit .0115 | limit .0030 | limit .0015 | limit .0005 | no | nothing in the fit can bring them back. It takes calls from long reads, or imputing them from people who have some |
 |  | People whose files have no SVs | A model that was fitted with SVs has their effects in them, and not in the small variants beside them. Somebody without called SVs gets the mean for each, and is scored worse than by a model that never saw an SV | limit .0101 | limit .0027 | limit .0013 | limit .0004 | no | the small variants beside a missing variant speak for it; being built |
 |  | One strong rare SV in a trait with few cases | The likelihood of strong rare effects is off by more than .1 nats for 98 of 100 such records at 1% cases | ? | ? | ? | ? | no | fits of traits with one such SV planted (`benchmarks/averages/planted_svs.py`), hours, after the likelihood's new form. Matters to the few carriers and hardly to r2, so it isn't run for this ranking |
-|  | What an SV does to a gene | Until b3506cd7 a biobank run knew an SV's length and whether it touches an exon, not whether a copy is lost or gained, nor promoters, enhancers or how much a gene tolerates. Every fit knows these since | .0048 (.0008) | ? | ? | ? | yes | what the learned law gains from it is being measured. Alleles that replace other bases got the wrong stretch in b3506cd7; repaired in 9380c77e, whose tests pass |
+|  | What an SV does to a gene | Until b3506cd7 a biobank run knew an SV's length and whether it touches an exon, not whether a copy is lost or gained, nor promoters, enhancers or how much a gene tolerates. Every fit knows these since | .0048 (.0008) | ? | ? | ? | yes | why one trait loses by the annotations is being looked at. Alleles that replace other bases got the wrong stretch in b3506cd7; repaired in 9380c77e, whose tests pass |
 |  | Scores in another ancestry | With one law for all records, part of an SV's effect goes to a neighbour that is nearly the same record in the people in training and says nothing elsewhere. A law that knows that SVs act more strongly gives nearly all of it back, and every trait learns that now | .0046 | .0008 | .0003 | 0 | yes | what is left with today's learned law isn't measured |
 |  | Copy numbers | Nothing: the number of copies is used as a number, up to 254 | 0 | 0 | 0 | 0 | nothing to do | none needed |
 <!-- /losses -->

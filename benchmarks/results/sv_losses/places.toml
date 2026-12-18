@@ -209,11 +209,11 @@ what = "Until b3506cd7 a biobank run knew an SV's length and whether it touches 
 gain = {"measured" = [0.0048, 0.0008]}
 known_by = "measured"
 on_main = "yes"
-found = "a signal as in a real trait, effects that follow function as strongly as published; the true law with these annotations against their averages, so the loss before b3506cd7. With 10,000 people and a strong signal it is .0068 (.0014)"
+found = "a signal as in a real trait, effects that follow function as strongly as published; the true law with these annotations against their averages, so the loss before b3506cd7. With 10,000 people and a strong signal it is .0068 (.0014). With a learned law, eight weak traits at 100,000 people, 35 Mb and a heritability of .01, over three times the signal of this page (5e347a5b): .0108 (.0015) for the whole score and .0191 (.0054) for the SVs' part if all eight share one law, which is a best case, and .0037 (.0019) and .0151 (.0110) if each trait learns alone. Where genes don't matter the annotations cost .0011 (.0014), all of it in one of the eight"
 source = "function_annotations"
 commit = "a173cbb7"
 file = "sv_pgs/known_genes.py"
-next = "what the learned law gains from it is being measured. Alleles that replace other bases got the wrong stretch in b3506cd7; repaired in 9380c77e, whose tests pass"
+next = "why one trait loses by the annotations is being looked at. Alleles that replace other bases got the wrong stretch in b3506cd7; repaired in 9380c77e, whose tests pass"
 
 [[place]]
 place = "Scores in another ancestry"

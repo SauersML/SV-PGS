@@ -2,6 +2,9 @@
 
 *Design, expectations and rules, written before the first fit. Not known yet.*
 
+**The genotypes `imputed` and `imputed_alone` made before 1fc9080c are void:** 39% of the imputed values weren't numbers, and were stored as 0 without a warning. They are made and fitted again.
+All other genotypes here are made without the imputation and aren't touched by it.
+
 Most genotypes in large studies are estimated: imputed from an array, or called from few reads. Each comes as a dosage with a quality, the squared correlation with the true genotype.
 Three questions, for structural variants (SVs, 50 bp or more) and for small variants:
 

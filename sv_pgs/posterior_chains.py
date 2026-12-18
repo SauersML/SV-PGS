@@ -40,12 +40,12 @@ from sv_pgs.trait_data import Trait
 from sv_pgs.visits import SUMS, Law
 
 # Measured (benchmarks.averages.reads_needed, its way ``nothing_moving``): in seven cases of measured traits with their laws held, after 2 + 8 reads of 10 passes from no effects, 16 chains lose
-# .0006 of r2 against endless ones, .0011 in the worst case, and 32 lose .0004 and .0009. How long is chosen by hand: go on until the chains' own error, which the log states, is below what
-# the scorer needs.
+# .0006 of r2 against endless ones, .0011 in the worst case, and 32 lose .0004 and .0009. The borders of the pieces moved from read to read then. Now they stay, and these cases lose more; with 100,000 people and
+# a million records one trait's r2 was no lower for it. How long is chosen by hand: go on until the chains' own error, which the log states, is below what the scorer needs.
 CHAINS, PASSES, BURN, READS = 16, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
 
-# Measured against 2 + 8 reads, 100,000 people: on 8 fresh traits with 100,000 records r2 is .0001 lower (.0008 either way; .0036 in the worst trait), at a million records .0003 in two fits of one
+# Measured against 2 + 8 reads, 100,000 people, with borders that moved (``CHAINS``): on 8 fresh traits with 100,000 records r2 is .0001 lower (.0008 either way; .0036 in the worst trait), at a million records .0003 in two fits of one
 # trait. As many people have their true score in the 90 % intervals, to .001. After 2 reads it is .0016 and .0007 lower, and .0087 in the worst trait. 4 are also the fewest that leave the DRAW_COUNT of
 # a fit one state of every chain after each.
 READS_ON = 4

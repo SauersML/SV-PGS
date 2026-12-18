@@ -43,22 +43,21 @@ NUMBERS = len(effect_law.TRAIT)
 
 STARTS = ("few", "many")
 """Two starts of ``effect_law.start``: three records in a thousand act, or one in five. From "wide", where nearly all do and with very different sizes, a strong trait's law comes to the same place, but at one
-step a round: it took 520 and 260 rounds where these two take 65."""
+step a round, which takes several times as many (benchmarks/results/learning_schedules)."""
 
 # Nine passes over the genome, chosen by hand among schedules of the learner with a table of all pairs, where half as many lost r2
 # (benchmarks/results/learning_schedules): begin with as many as the steps' own error asks for.
 ROUNDS, SHARE = 65, 8
-"""How many rounds a law gets, and that an eighth of its pieces moves in each: nine passes over them, as the first round reads all twice. Going on for as long again where a trait hadn't settled, up to three
-times, gained nothing: r2 changed by -.0043 (standard error .0029; 15 measured traits of 10,000 people and 10,000 records, two seeds each, c3b61781)."""
+"""How many rounds a law gets, and that an eighth of its pieces moves in each: nine passes over them, as the first round reads all twice. Going on where a trait
+hasn't settled gained nothing (the same page)."""
 
 # How much of the genome a yes/no trait's law begins on, chosen by hand: as much as tells its numbers within a step, from the people and the heritability.
 FIRST, GROWS, RUN = 96, 8, 8
 """A yes/no trait's law begins on so many pieces of the genome, about 100,000 records, and goes on with so many times more, until what would come next is over half of it: then with all. ``RUN`` pieces
 follow each other in the genome, so that what LD brings in from pieces without effects comes at few borders.
 
-A measured trait's law begins on all of them, because a part can mislead it for good. With all 15 strong records of a trait in the first part, r2 was .5250 after 65 more rounds with everything and .5282 after
-100 or 150, against .5317 with everything from the start. With none of them there it was .5281 against .5240: the first part helped, by less. That is with 100,000 people
-and a million records, the mean of two seeds (``strong_on_weak``, a53f83ef with the products of 6424fcc7). The first part took 25 to 49 s of the learning (967ab1c5). Nobody has measured it for yes/no traits."""
+A measured trait's law begins on all of them, because a part can mislead it for good: one that held all of a trait's strong records still did after many more rounds with
+everything (benchmarks/results/learning_schedules). Nobody has measured it for yes/no traits."""
 
 # How many rounds a further part gets, chosen by hand: as few as give the law that everything at once gives. Down to ``2 * SHARE`` their last half still moves every piece.
 LATER = ROUNDS

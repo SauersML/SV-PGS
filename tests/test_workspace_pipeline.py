@@ -226,6 +226,8 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
             effects = pd.read_csv(run / "effects" / f"{trait}.{arm}.tsv.gz", sep="\t")
             assert (effects["length"] >= 50).any() == (arm == "with_sv")
             assert np.all((effects["probability_positive"] >= 0.0) & (effects["probability_positive"] <= 1.0))
+            np.testing.assert_allclose(effects["effect_own"] + effects["effect_through_genes"], effects["effect"], rtol=1e-4, atol=1e-4 * effects["effect"].abs().max())
+            assert np.all((effects["effect_through_genes"] == 0.0) | effects["genes"].notna())
     by_class = pd.read_csv(run / "effects" / "effects_by_class.tsv", sep="\t")
     assert set(by_class["length_bin"]) == {"<50", "50-499"} and set(by_class["arm"]) == set(ARMS)
     assert by_class[by_class["length_bin"] == "50-499"]["arm"].eq("with_sv").all()

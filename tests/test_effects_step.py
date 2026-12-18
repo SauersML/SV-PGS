@@ -129,7 +129,7 @@ def _arms(names: list[str], lengths: np.ndarray, direct: np.ndarray | None = Non
     tables: dict[str, list[tuple]] = {"effects_by_class.tsv": [], "effects_by_type.tsv": []}
     for arm, here in (("no_sv", np.flatnonzero(~structural)), ("with_sv", np.arange(classes.size))):
         same = np.full(here.size, 0.01)
-        effects = VariantEffects(here, same, same, np.full(here.size, 0.5), np.full(here.size, 0.5), np.ones(here.size))
+        effects = VariantEffects(here, same, same, np.full(here.size, 0.5), np.full(here.size, 0.5), np.ones(here.size), np.zeros(here.size))
         tables["effects_by_class.tsv"] += class_rows("ldl", arm, paths, place[here], effects)
         tables["effects_by_type.tsv"] += type_rows("ldl", arm, paths, place[here], _report(variant_types(classes, lengths)[here]))
     return tables
@@ -217,7 +217,7 @@ def test_effects_by_class_are_the_posterior_s_and_a_few_signs_stay_hidden(tmp_pa
     classes = np.array(["snv"] * 300 + ["deletion"] * 118, dtype=object)
     mean = np.abs(generator.normal(0.0, 0.01, classes.size))
     mean[:10] *= -1.0
-    effects = VariantEffects(np.arange(classes.size), mean, np.full(classes.size, 0.01), np.full(classes.size, 0.6), np.full(classes.size, 0.4), np.ones(classes.size))
+    effects = VariantEffects(np.arange(classes.size), mean, np.full(classes.size, 0.01), np.full(classes.size, 0.6), np.full(classes.size, 0.4), np.ones(classes.size), np.zeros(classes.size))
     lines = class_rows("ldl", "with_sv", *record_paths(lengths >= 50.0, variant_types(classes, lengths), classes, length_bins(lengths)), effects)
     rows = {line[2:4]: dict(zip(output_tables.EFFECTS_BY_CLASS.columns, line, strict=True)) for line in lines}
     # The 8 long deletions are hidden, and the other structural bin with them.

@@ -43,6 +43,10 @@ standard error; below 0 the package leads. `Change` is against `3103129bd3`, ove
 | `real_strong_ld` | .150 | .015 (.016) | -.036 (.018) | -.030 (.016) | -.040 (.020) | -.061 (.022) | 1 |
 | the three like real traits | .229 | .020 (.007) | -.023 (.008) | -.030 (.010) | -.054 (.011) | -.088 (.012) | .97 |
 
+**Made again with another version.** `667d2a80` fitted the same 432 traits from the command in `run.toml`, in an hour on 16 cores. Its r2 is .0004 higher on average, and in every setting but one within .002.
+In `useless_annotations` it is .007 (.006) higher, which leaves it .029 (.012) behind LDpred2. 406 of the 432 fits settled, and 6 of the 24 there. For the three like real traits it leads LDpred2 by .022 (.008) and ridge regression by .053 (.010).
+Its rows aren't kept here, as they say the same. At 667d2a80 no yes/no trait is fitted.
+
 - **Behind** counts where another method is ahead by more than two standard errors and by at least .005. That was fixed before the run, and holds in `useless_annotations` alone, against three of the four.
   Of 60 comparisons about one would come out so by chance, not three in one setting. These twelve seeds have been read many times, so it is being repeated on fresh ones.
 - **What useless annotations cost:** `middle` has the same numbers but one annotation of noise in place of 20, and the distance to a gene matters there. The package has .613 there and .532 here; LDpred2, which sees no annotation, .584 and .568.

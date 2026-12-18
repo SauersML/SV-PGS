@@ -132,6 +132,7 @@ matters more than another, and its numbers don't support any yet.
 |---|---|
 | `genetic_variance` | how much of that variance people's genetic values have |
 | `share` | the type's share of the genetic variance; `share_with_others` is the part of it that it holds together with linked variants of other types |
+| `share_through_genes` | the part of the share that comes through effects which all variants changing the same gene have in common; the rest of the share is the variants' own ([how](model.md)). Only where the fit knew the genes |
 | `share_per_variant` | the share over the type's share of the variants: 1 for an average type |
 | `ratio_to_small` | its mean squared effect over that of SNVs and short indels of the same frequency; no number where the data leave it open by more than a factor of 100 |
 | `variance_beyond_small` | how much more variance its variants have than as many SNVs and short indels of the same frequency would, each variant's counted alone; below 0 if they have less |

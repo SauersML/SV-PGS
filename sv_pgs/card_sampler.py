@@ -18,7 +18,7 @@ import numpy as np
 from sv_pgs.card_genotypes import PEOPLE_A_BLOCK, CardGenotypes, Covariates, People, far_apart
 from sv_pgs.card_log_odds import LogOdds
 from sv_pgs.card_shares import CHUNK, Share, Shares, alone, by_chunk
-from sv_pgs.card_tables import WORD, Tables, tables_bytes
+from sv_pgs.card_tables import WORD, Table, Tables, tables_bytes
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import current_broker, device_pool, to_host
 from sv_pgs.packed_genotypes import GROUP, PackedGenotypes
@@ -428,20 +428,16 @@ class CardSampler:
             laws, layout.seats[number], self._sets, sums, np.int64(self.kept.size), np.int32(members), np.int32(self.sizes.size), np.int32(self._chains.size),
         ))
 
-    def _tables_of(self, layout: Layout, number: int, moving: np.ndarray) -> tuple[Any, Any, tuple[Any, ...]]:
-        """Where the correlations and the links are that each trait goes by [trait], in a group that is open: everybody's, or made now for one that has its own and whose chains move. And what
-        was made, to be held until the draw has begun: once it is given back, an exchange between cards can write over it."""
-        cupy, own = self._cupy, layout.own[number]
+    def _tables_of(self, layout: Layout, number: int, moving: np.ndarray) -> tuple[Any, Any, dict[int, Table]]:
+        """Where the correlations and the links are that each trait goes by [trait], in a group that is open: everybody's, or its own if it has some and its chains move. And these own
+        tables, to be held until the draw has begun: once they are given back, an exchange between cards can write over them."""
         places = np.array([[held.data.ptr] * self._table_of.size for held in (layout.correlations[number], layout.links[number])], dtype=np.uint64)
         asked = np.unique(self._table_of[self._owner[moving]])
-        made: tuple[Any, ...] = ()
-        if (asked := asked[asked >= 0]).size:
-            made = tuple(cupy.empty((asked.size, own.stop - own.start, PIECE, wide), dtype=kind) for wide, kind in ((PIECE, np.int16), (PIECE // WORD, np.uint32)))
-            self._tables.make(layout.genotypes.groups[number], own, layout.homes[number], asked.tolist(), *made)
-            which = np.searchsorted(asked, self._table_of)
-            for trait in np.flatnonzero(np.isin(self._table_of, asked)):
-                places[:, trait] = [held[which[trait]].data.ptr for held in made]
-        return *cupy.asarray(places), made
+        tables = self._tables.of(layout.genotypes.groups[number], layout.own[number], layout.homes[number], asked.tolist()) if (asked := asked[asked >= 0]).size else {}
+        for trait in np.flatnonzero(np.isin(self._table_of, asked)):
+            table = tables[int(self._table_of[trait])]
+            places[:, trait] = table.correlations.data.ptr, table.links.data.ptr
+        return *self._cupy.asarray(places), tables
 
     def read(
         self, noise: np.ndarray, part: Sequence[int] | None = None, gather: Callable[[Layout, int, Any], None] | None = None, moves: np.ndarray | None = None,
@@ -477,7 +473,7 @@ class CardSampler:
             drawn = self._laws[: laws * columns * members.size].reshape(laws, columns, members.size)
             genotypes.open_group(group)
             genotypes.back(group, state, products, spans=spans)
-            tables, links, made = self._tables_of(layout, number, moving)
+            tables, links, own_tables = self._tables_of(layout, number, moving)
             if state.share.count > 1:
                 drawn[...] = 0.0
             if own.start < own.stop:
@@ -492,7 +488,7 @@ class CardSampler:
                     sizes, state.owner, self._names, *more, *points[1], np.int32(here.size), links, self.effect, steps, drawn, count, np.int32(columns),
                     np.int32(prior.density.shape[0]), np.int32(prior.density.shape[1]), np.int32(self._before), np.int32(self._passes), first_pass, np.uint64(self._seed),
                 ))
-            del made
+            del own_tables
             if strays := layout.strays[number]:
                 self._hand_over(drawn, strays)
             if gather is not None:

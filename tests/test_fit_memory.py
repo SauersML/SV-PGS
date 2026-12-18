@@ -59,6 +59,21 @@ def test_a_learned_law_s_memory_grows_with_all_that_it_holds_and_not_with_a_sear
     assert learned_bytes(SIZE, LEARNING._replace(chains=8)) == least
 
 
+@pytest.mark.parametrize("millions, people, genotypes, on_memory, traits, held", [
+    (1, 100_000, 6.31, True, 1, 9.75), (1, 110_000, 6.92, True, 4, 12.15), (1, 100_000, 6.31, True, 15, 18.7), (1, 110_000, 6.92, False, 3, 5.52), (5, 100_000, 27.22, True, 1, 41.2),
+])
+def test_the_count_is_never_below_what_fits_held_nor_half_above(millions: int, people: int, genotypes: float, on_memory: bool, traits: int, held: float) -> None:
+    """``held``: the GB of its own memory that a fit of measured traits had at most, mapped files left out, on 16 processors. ``genotypes``: the GB that they were packed into, with their places. With one trait
+    there still was a second set of tables. The 15 were fitted by a benchmark, whose draws in memory are taken off here; its mapped files are in the number."""
+    records = millions * 10**6
+    places = 330 * records  # what 100,000 people's took a record
+    size = FitSize(
+        people=people, covariates=20, genotypes=round(genotypes * GB) - places, places=places, table=200 * records, annotations=20, chromosomes=(records // 20,) * 20, threads=16, on_memory=on_memory,
+    )
+    counted = learned_bytes(size, Learning(starts=2, chains=4, columns=8, sampling=16, traits=traits)) / GB
+    assert held <= counted <= 1.5 * held
+
+
 def test_as_many_traits_learn_side_by_side_as_fit() -> None:
     fifteen = LEARNING.of(15)
     roomy = learned_bytes(SIZE, fifteen)

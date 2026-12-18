@@ -1,0 +1,200 @@
+outcome	knob	third	from	to	studies	mean	se
+loses against the best	people	lowest	1002	1960	34	0.20083	0.031137
+loses against the best	people	middle	1965	4064	34	0.13618	0.027908
+loses against the best	people	highest	4091	7968	34	0.1018	0.026689
+loses against the best	records	lowest	521	1176	34	0.1531	0.027401
+loses against the best	records	middle	1202	2698	34	0.11984	0.025915
+loses against the best	records	highest	2770	5939	34	0.16588	0.034018
+loses against the best	heritability	lowest	0.010584	0.036894	34	0.28719	0.031874
+loses against the best	heritability	middle	0.038173	0.13129	34	0.10554	0.022401
+loses against the best	heritability	highest	0.13585	0.4731	34	0.046093	0.011828
+loses against the best	causal	lowest	0.0050638	0.027531	34	0.15475	0.030578
+loses against the best	causal	middle	0.028354	0.14758	34	0.13956	0.023835
+loses against the best	causal	highest	0.16333	0.90571	34	0.14451	0.033273
+loses against the best	sv_variance	lowest	0.02906	0.22285	34	0.11464	0.023329
+loses against the best	sv_variance	middle	0.22495	0.49067	34	0.17293	0.033329
+loses against the best	sv_variance	highest	0.49357	0.79493	34	0.15125	0.030102
+loses against the best	frequency_power	lowest	-0.99067	-0.57289	34	0.1618	0.027185
+loses against the best	frequency_power	middle	-0.56069	-0.16093	34	0.1458	0.034017
+loses against the best	frequency_power	highest	-0.15215	0.24256	34	0.13122	0.026523
+loses against the best	density	lowest	150.73	356.22	34	0.17928	0.032657
+loses against the best	density	middle	370.39	792.51	34	0.14523	0.030459
+loses against the best	density	highest	805.65	1981	34	0.11431	0.023572
+loses against the best	annotation	lowest	0.013334	0.47647	34	0.13362	0.031827
+loses against the best	annotation	middle	0.51121	1.0024	34	0.13079	0.026784
+loses against the best	annotation	highest	1.0127	1.4986	34	0.17441	0.02911
+loses against the best	sv_error	lowest	0.019667	0.21105	34	0.14978	0.029857
+loses against the best	sv_error	middle	0.21468	0.40522	34	0.13803	0.03107
+loses against the best	sv_error	highest	0.4065	0.59788	34	0.15101	0.027457
+loses against the best	minority	lowest	0.0041225	0.20904	34	0.080537	0.017239
+loses against the best	minority	middle	0.21194	0.42354	34	0.21159	0.032945
+loses against the best	minority	highest	0.42533	0.66865	34	0.14669	0.031161
+loses against the best	traits	lowest	1	2	34	0.17659	0.034309
+loses against the best	traits	middle	2	4	34	0.15196	0.030589
+loses against the best	traits	highest	4	4	34	0.11027	0.020807
+lead over ridge	people	lowest	1002	1937	33	0.19956	0.041629
+lead over ridge	people	middle	1960	4041	34	0.18162	0.0349
+lead over ridge	people	highest	4064	7968	34	0.19592	0.033517
+lead over ridge	records	lowest	521	1164	33	0.16757	0.034358
+lead over ridge	records	middle	1176	2698	34	0.2133	0.038128
+lead over ridge	records	highest	2770	5939	34	0.19529	0.037167
+lead over ridge	heritability	lowest	0.010584	0.034883	33	0.098927	0.037582
+lead over ridge	heritability	middle	0.036894	0.12461	34	0.23721	0.037107
+lead over ridge	heritability	highest	0.13129	0.4731	34	0.238	0.029845
+lead over ridge	causal	lowest	0.0050638	0.027531	33	0.26472	0.035347
+lead over ridge	causal	middle	0.028354	0.14758	34	0.16306	0.034374
+lead over ridge	causal	highest	0.16333	0.90571	34	0.15124	0.03727
+lead over ridge	sv_variance	lowest	0.02906	0.21792	33	0.19869	0.035372
+lead over ridge	sv_variance	middle	0.22285	0.49067	34	0.13415	0.038207
+lead over ridge	sv_variance	highest	0.49357	0.79493	34	0.24424	0.033985
+lead over ridge	frequency_power	lowest	-0.99067	-0.57289	33	0.28509	0.038614
+lead over ridge	frequency_power	middle	-0.56069	-0.16093	34	0.19959	0.033777
+lead over ridge	frequency_power	highest	-0.15215	0.24256	34	0.094933	0.029856
+lead over ridge	density	lowest	150.73	344.82	33	0.22718	0.039597
+lead over ridge	density	middle	356.22	792.51	34	0.17004	0.03771
+lead over ridge	density	highest	805.65	1981	34	0.1807	0.032019
+lead over ridge	annotation	lowest	0.013334	0.47448	33	0.14473	0.038333
+lead over ridge	annotation	middle	0.47647	1.0003	34	0.22425	0.032661
+lead over ridge	annotation	highest	1.0024	1.4986	34	0.20651	0.037742
+lead over ridge	sv_error	lowest	0.019667	0.20933	33	0.22767	0.039331
+lead over ridge	sv_error	middle	0.21105	0.40522	34	0.1998	0.036434
+lead over ridge	sv_error	highest	0.4065	0.59788	34	0.15046	0.03321
+lead over ridge	minority	lowest	0.0041225	0.20904	33	0.22952	0.032272
+lead over ridge	minority	middle	0.21194	0.42354	34	0.1667	0.035878
+lead over ridge	minority	highest	0.42533	0.66865	34	0.18176	0.040575
+lead over ridge	traits	lowest	1	1	33	0.14284	0.038453
+lead over ridge	traits	middle	2	2	34	0.26187	0.037942
+lead over ridge	traits	highest	4	4	34	0.17072	0.030231
+SVs add	people	lowest	1002	1960	34	0.037559	0.01108
+SVs add	people	middle	1965	4064	34	0.027067	0.0088815
+SVs add	people	highest	4091	7968	34	0.030524	0.012633
+SVs add	records	lowest	521	1176	34	0.035873	0.01392
+SVs add	records	middle	1202	2698	34	0.032504	0.009502
+SVs add	records	highest	2770	5939	34	0.026773	0.0088117
+SVs add	heritability	lowest	0.010584	0.036894	34	0.017824	0.0073727
+SVs add	heritability	middle	0.038173	0.13129	34	0.038387	0.013601
+SVs add	heritability	highest	0.13585	0.4731	34	0.038939	0.010718
+SVs add	causal	lowest	0.0050638	0.027531	34	0.04195	0.014429
+SVs add	causal	middle	0.028354	0.14758	34	0.021473	0.0060418
+SVs add	causal	highest	0.16333	0.90571	34	0.031728	0.010579
+SVs add	sv_variance	lowest	0.02906	0.22285	34	0.0022885	0.0031637
+SVs add	sv_variance	middle	0.22495	0.49067	34	0.030605	0.010777
+SVs add	sv_variance	highest	0.49357	0.79493	34	0.062256	0.013501
+SVs add	frequency_power	lowest	-0.99067	-0.57289	34	0.038813	0.010332
+SVs add	frequency_power	middle	-0.56069	-0.16093	34	0.036032	0.013462
+SVs add	frequency_power	highest	-0.15215	0.24256	34	0.020305	0.0083047
+SVs add	density	lowest	150.73	356.22	34	0.048714	0.013031
+SVs add	density	middle	370.39	792.51	34	0.021648	0.0069943
+SVs add	density	highest	805.65	1981	34	0.024788	0.011444
+SVs add	annotation	lowest	0.013334	0.47647	34	0.029268	0.008954
+SVs add	annotation	middle	0.51121	1.0024	34	0.033881	0.0113
+SVs add	annotation	highest	1.0127	1.4986	34	0.032001	0.012442
+SVs add	sv_error	lowest	0.019667	0.21105	34	0.050925	0.013762
+SVs add	sv_error	middle	0.21468	0.40522	34	0.033776	0.0097293
+SVs add	sv_error	highest	0.4065	0.59788	34	0.010449	0.0073421
+SVs add	minority	lowest	0.0041225	0.20904	34	0.038603	0.011336
+SVs add	minority	middle	0.21194	0.42354	34	0.024927	0.0079433
+SVs add	minority	highest	0.42533	0.66865	34	0.03162	0.012982
+SVs add	traits	lowest	1	2	34	0.017277	0.0073647
+SVs add	traits	middle	2	4	34	0.050538	0.015114
+SVs add	traits	highest	4	4	34	0.027335	0.0079163
+SVs' share, told less true	people	lowest	1002	1960	34	-0.24835	0.042474
+SVs' share, told less true	people	middle	1965	4064	34	-0.16726	0.038234
+SVs' share, told less true	people	highest	4091	7968	34	-0.18767	0.034243
+SVs' share, told less true	records	lowest	521	1176	34	-0.13826	0.033293
+SVs' share, told less true	records	middle	1202	2698	34	-0.22507	0.041719
+SVs' share, told less true	records	highest	2770	5939	34	-0.23995	0.038918
+SVs' share, told less true	heritability	lowest	0.010584	0.036894	34	-0.285	0.043323
+SVs' share, told less true	heritability	middle	0.038173	0.13129	34	-0.13417	0.030793
+SVs' share, told less true	heritability	highest	0.13585	0.4731	34	-0.1841	0.036926
+SVs' share, told less true	causal	lowest	0.0050638	0.027531	34	-0.23751	0.048466
+SVs' share, told less true	causal	middle	0.028354	0.14758	34	-0.21021	0.036361
+SVs' share, told less true	causal	highest	0.16333	0.90571	34	-0.15556	0.027743
+SVs' share, told less true	sv_variance	lowest	0.02906	0.22285	34	-0.05644	0.029744
+SVs' share, told less true	sv_variance	middle	0.22495	0.49067	34	-0.19503	0.02187
+SVs' share, told less true	sv_variance	highest	0.49357	0.79493	34	-0.35181	0.043126
+SVs' share, told less true	frequency_power	lowest	-0.99067	-0.57289	34	-0.15478	0.034961
+SVs' share, told less true	frequency_power	middle	-0.56069	-0.16093	34	-0.22387	0.045178
+SVs' share, told less true	frequency_power	highest	-0.15215	0.24256	34	-0.22463	0.034432
+SVs' share, told less true	density	lowest	150.73	356.22	34	-0.19385	0.037784
+SVs' share, told less true	density	middle	370.39	792.51	34	-0.23883	0.044121
+SVs' share, told less true	density	highest	805.65	1981	34	-0.17059	0.033153
+SVs' share, told less true	annotation	lowest	0.013334	0.47647	34	-0.21266	0.031039
+SVs' share, told less true	annotation	middle	0.51121	1.0024	34	-0.16258	0.037234
+SVs' share, told less true	annotation	highest	1.0127	1.4986	34	-0.22804	0.046104
+SVs' share, told less true	sv_error	lowest	0.019667	0.21105	34	-0.20854	0.039675
+SVs' share, told less true	sv_error	middle	0.21468	0.40522	34	-0.22105	0.03669
+SVs' share, told less true	sv_error	highest	0.4065	0.59788	34	-0.17369	0.03987
+SVs' share, told less true	minority	lowest	0.0041225	0.20904	34	-0.23929	0.04111
+SVs' share, told less true	minority	middle	0.21194	0.42354	34	-0.19243	0.039323
+SVs' share, told less true	minority	highest	0.42533	0.66865	34	-0.17155	0.035172
+SVs' share, told less true	traits	lowest	1	2	34	-0.24233	0.044083
+SVs' share, told less true	traits	middle	2	4	34	-0.21493	0.038745
+SVs' share, told less true	traits	highest	4	4	34	-0.14601	0.030865
+settles	people	lowest	1002	1960	34	0.91912	0.036135
+settles	people	middle	1965	4064	34	0.99265	0.0073529
+settles	people	highest	4091	7968	34	0.94853	0.031275
+settles	records	lowest	521	1176	34	0.90441	0.043538
+settles	records	middle	1202	2698	34	0.97059	0.014022
+settles	records	highest	2770	5939	34	0.98529	0.014706
+settles	heritability	lowest	0.010584	0.036894	34	0.91176	0.043369
+settles	heritability	middle	0.038173	0.13129	34	0.98529	0.01024
+settles	heritability	highest	0.13585	0.4731	34	0.96324	0.018681
+settles	causal	lowest	0.0050638	0.027531	34	0.99265	0.0073529
+settles	causal	middle	0.028354	0.14758	34	0.90441	0.043538
+settles	causal	highest	0.16333	0.90571	34	0.96324	0.018681
+settles	sv_variance	lowest	0.02906	0.22285	34	0.97794	0.012344
+settles	sv_variance	middle	0.22495	0.49067	34	0.93382	0.041298
+settles	sv_variance	highest	0.49357	0.79493	34	0.94853	0.023075
+settles	frequency_power	lowest	-0.99067	-0.57289	34	0.94853	0.031275
+settles	frequency_power	middle	-0.56069	-0.16093	34	0.94853	0.033008
+settles	frequency_power	highest	-0.15215	0.24256	34	0.96324	0.018681
+settles	density	lowest	150.73	356.22	34	0.91176	0.043369
+settles	density	middle	370.39	792.51	34	0.97059	0.01755
+settles	density	highest	805.65	1981	34	0.97794	0.012344
+settles	annotation	lowest	0.013334	0.47647	34	0.97059	0.014022
+settles	annotation	middle	0.51121	1.0024	34	0.94853	0.031275
+settles	annotation	highest	1.0127	1.4986	34	0.94118	0.0351
+settles	sv_error	lowest	0.019667	0.21105	34	0.95588	0.03072
+settles	sv_error	middle	0.21468	0.40522	34	0.94853	0.031275
+settles	sv_error	highest	0.4065	0.59788	34	0.95588	0.022317
+settles	minority	lowest	0.0041225	0.20904	34	0.88971	0.045018
+settles	minority	middle	0.21194	0.42354	34	0.98529	0.01024
+settles	minority	highest	0.42533	0.66865	34	0.98529	0.01024
+settles	traits	lowest	1	2	34	0.94118	0.040959
+settles	traits	middle	2	4	34	0.97059	0.02048
+settles	traits	highest	4	4	34	0.94853	0.017597
+seconds	people	lowest	1002	1960	34	2.0548	0.073587
+seconds	people	middle	1965	4064	34	2.0989	0.12174
+seconds	people	highest	4091	7968	34	2.3683	0.17241
+seconds	records	lowest	521	1176	34	2.0879	0.15703
+seconds	records	middle	1202	2698	34	2.0614	0.082069
+seconds	records	highest	2770	5939	34	2.3728	0.13603
+seconds	heritability	lowest	0.010584	0.036894	34	2.1616	0.15449
+seconds	heritability	middle	0.038173	0.13129	34	2.2339	0.14828
+seconds	heritability	highest	0.13585	0.4731	34	2.1266	0.075301
+seconds	causal	lowest	0.0050638	0.027531	34	2.0945	0.15458
+seconds	causal	middle	0.028354	0.14758	34	2.1193	0.11948
+seconds	causal	highest	0.16333	0.90571	34	2.3082	0.11272
+seconds	sv_variance	lowest	0.02906	0.22285	34	2.2971	0.14911
+seconds	sv_variance	middle	0.22495	0.49067	34	2.0314	0.079849
+seconds	sv_variance	highest	0.49357	0.79493	34	2.1935	0.14836
+seconds	frequency_power	lowest	-0.99067	-0.57289	34	2.1936	0.1175
+seconds	frequency_power	middle	-0.56069	-0.16093	34	2.0114	0.078612
+seconds	frequency_power	highest	-0.15215	0.24256	34	2.3171	0.17403
+seconds	density	lowest	150.73	356.22	34	2.1867	0.14924
+seconds	density	middle	370.39	792.51	34	2.2502	0.15226
+seconds	density	highest	805.65	1981	34	2.0852	0.076363
+seconds	annotation	lowest	0.013334	0.47647	34	2.2771	0.14346
+seconds	annotation	middle	0.51121	1.0024	34	2.3042	0.15085
+seconds	annotation	highest	1.0127	1.4986	34	1.9408	0.076706
+seconds	sv_error	lowest	0.019667	0.21105	34	2.232	0.15012
+seconds	sv_error	middle	0.21468	0.40522	34	2.2801	0.14887
+seconds	sv_error	highest	0.4065	0.59788	34	2.01	0.075829
+seconds	minority	lowest	0.0041225	0.20904	34	2.0639	0.070624
+seconds	minority	middle	0.21194	0.42354	34	2.1277	0.12558
+seconds	minority	highest	0.42533	0.66865	34	2.3304	0.17255
+seconds	traits	lowest	1	2	34	1.8195	0.15229
+seconds	traits	middle	2	4	34	2.0857	0.10594
+seconds	traits	highest	4	4	34	2.6168	0.085458
+best possible r2, found less expected		measured traits			102	0.0035738	0.0063352
