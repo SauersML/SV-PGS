@@ -195,7 +195,9 @@ def test_no_job_starts_that_would_make_a_measured_trait_from_raw_measurements(tm
     own = {"name": "my_ldl", "table": "/mnt/disks/ops/svpgs/tables/my_ldl.tsv"}
 
     def with_traits(*traits):
-        put(tmp_path, config, json.dumps({"diseases": [], "traits": traits, "disease_likelihood": "bernoulli"}))
+        put(tmp_path, config, json.dumps({"chromosomes": ["chr19"], "diseases": [], "traits": traits, "disease_likelihood": "bernoulli"}))
+
+    put(tmp_path, "gs://workspace/svpgs/tables/my_ldl.tsv", "")
 
     with_traits("ldl_cholesterol", own)
     for job, through in (("store", "direct_sv"), ("fit", "export")):

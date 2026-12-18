@@ -254,7 +254,7 @@ def input_files(config: dict, last: str) -> list:
         # The run disk holds what the job brings along, such as its source.
         if isinstance(value, str) and value.startswith("/") and not value.startswith("/mnt/disks/run/"):
             value = os.path.normpath(value)
-            found.update(value.replace("{chromosome}", chromosome).replace("{batch}", batch) for chromosome in config["chromosomes"] for batch in batches)
+            found.update(value.replace("{chromosome}", chromosome).replace("{batch}", str(batch)) for chromosome in config["chromosomes"] for batch in batches)
         elif isinstance(value, dict):
             for part in value.values():
                 look(part, value.get("batches", batches))
