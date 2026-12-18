@@ -12,6 +12,8 @@ one round happened to like. The numbers at the end, their intervals and each col
 The prior is the same for every start."""
 from __future__ import annotations
 
+import os
+
 from collections.abc import Iterable
 from dataclasses import dataclass
 
@@ -232,6 +234,12 @@ def start(name: str, mean: float, columns: int) -> np.ndarray:
     return np.concatenate([first, np.zeros(2 * columns)])
 
 
+ARM = os.environ["LAW_STEP"]
+"""Which pieces a round's step counts. ``near``: those last seen within one step of today's numbers, scaled up to the genome. ``all``: every one, each with its last slopes. ``information``: the slope from
+the first, the information from the second."""
+assert ARM in ("near", "all", "information")
+
+
 class Update:
     """The law's numbers from round to round, from slopes alone: it sees neither a genotype nor a product, so every way to sample the effects can use it.
 
@@ -268,9 +276,9 @@ class Update:
         for at, own in zip(moved, slopes, strict=True):
             self.last[at], self.stood[at] = own, self.numbers
             count += 1
-        near = np.flatnonzero(np.abs(self.stood - self.numbers).max(axis=1) <= 1.0)
+        near = np.arange(len(self.last)) if ARM == "all" else np.flatnonzero(np.abs(self.stood - self.numbers).max(axis=1) <= 1.0)
         counted, place, scale = [self.last[at] for at in near], self.stood[near].mean(axis=0), len(self.last) / near.size
-        fresh, slope = scale * information(counted), scale * sum(part.sum(axis=1).mean(axis=0) for part in counted)
+        fresh, slope = information(self.last) if ARM == "information" else scale * information(counted), scale * sum(part.sum(axis=1).mean(axis=0) for part in counted)
         self.matrix = fresh if self.matrix is None else 0.7 * self.matrix + 0.3 * fresh
         whole = positive(self.matrix)
         step = posterior(whole, slope + whole @ place, self.centre, 60, self.seed + self.turn, self.spread).mean - self.numbers
