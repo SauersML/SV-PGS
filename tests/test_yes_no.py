@@ -104,7 +104,7 @@ def test_a_records_own_term_is_the_sum_over_its_people():
     weight = chance * (1.0 - chance)
     apart = codes - (codes @ weight / weight.sum())[:, None]
     information = np.square(apart) @ weight
-    told = np.column_stack([np.ones(people), chance, chance * chance])
+    told = chance[:, None] ** np.arange(6)
     sums = yes_no.counted(codes, told)
     np.testing.assert_allclose(sums, [[told[own == code].sum(axis=0) for code in range(256)] for own in codes], atol=1e-9)
     bend = yes_no.bends(sums, information)
@@ -113,6 +113,23 @@ def test_a_records_own_term_is_the_sum_over_its_people():
             reach = far / yes_no.units(information)[record] * apart[record]
             exact = minimize_scalar(lambda constant: float((np.log1p(chance * np.expm1(constant + reach)) - chance * (constant + reach)).sum()), bracket=(-0.1, 0.1)).fun
             assert abs(yes_no.lost(bend[record], far) - exact) < 0.01 * max(exact, 0.1)
+
+
+def test_an_own_term_stays_right_where_a_few_carriers_are_likely_cases_already():
+    """20 and 141 carriers, one in seven of them at a chance around .9 from effects of other records and the rest below 1 %, or all scattered by 1.5 log odds: K from its table and from the people."""
+    rng, people = np.random.default_rng(6), 20_000
+    for carriers, few in ((20, True), (141, True), (141, False)):
+        reach = -4.8 + 0.4 * rng.standard_normal(people)
+        reach[:carriers] = np.where(np.arange(carriers) < carriers / 7, 2.2, -5.0) + 0.5 * rng.standard_normal(carriers) if few else -4.8 + 1.5 * rng.standard_normal(carriers)
+        chance, codes = expit(reach), np.zeros((1, people), dtype=np.uint8)
+        codes[0, :carriers] = 127
+        weight = chance * (1.0 - chance)
+        information = np.square(codes - (codes @ weight / weight.sum())[:, None]) @ weight
+        bend = yes_no.bends(yes_no.counted(codes, chance[:, None] ** np.arange(6)), information)[0]
+        for odds in (-8.0, -3.0, -1.0, 1.0, 2.0, 3.0, 5.0, 8.0, 12.0):
+            shift = odds / 127.0 * codes[0]
+            exact = minimize_scalar(lambda constant: float((np.logaddexp(np.log1p(-chance), np.log(chance) + constant + shift) - chance * (constant + shift)).sum()), bracket=(-0.1, 0.1)).fun
+            assert abs(yes_no.lost(bend, odds / 127.0 * yes_no.units(information)[0]) - exact) < 0.05 + (0.02 if exact < 30.0 else 0.15) * exact
 
 
 def _read(folder, codes, values, covariates, pool):
@@ -185,8 +202,8 @@ def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path)
 def test_an_own_term_stays_right_where_all_carriers_would_be_cases():
     """200 and 100 cases in 100,000 people and a record at .5 %: far out nearly nobody but its carriers can be a case, and a plain Newton step for the constant would run away."""
     share, people = np.array([200, 100]) / 100_000, np.array([99_002.5, 995.0, 2.5])
-    counts, codes = np.zeros((2, 256, 3)), np.array([0.0, 127.0, 254.0])
-    counts[:, [0, 127, 254]] = np.stack([np.stack([people, people * p, people * p * p], axis=1) for p in share])
+    counts, codes = np.zeros((2, 256, 6)), np.array([0.0, 127.0, 254.0])
+    counts[:, [0, 127, 254]] = people[:, None] * share[:, None, None] ** np.arange(6)
     information = share * (1.0 - share) * (people @ np.square(codes - people @ codes / people.sum()))
     bend = yes_no.bends(counts, information)
     assert np.isfinite(bend).all()
@@ -229,7 +246,7 @@ def _own_term(share, people, carriers, odds):
 
 def _own_table(share, people, carriers):
     """K's curvature at zero per code, and its table."""
-    counts, values = np.zeros((carriers.size, 256, 3)), np.stack([np.ones(carriers.size), share * np.ones(carriers.size), np.square(share) * np.ones(carriers.size)], axis=1)
+    counts, values = np.zeros((carriers.size, 256, 6)), (share * np.ones(carriers.size))[:, None] ** np.arange(6)
     counts[:, 0], counts[:, 127] = (people - carriers)[:, None] * values, carriers[:, None] * values
     information = share * (1.0 - share) * 127.0**2 * carriers * (1.0 - carriers / people)
     return information, yes_no.bends(counts, information)
