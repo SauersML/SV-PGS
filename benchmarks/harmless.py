@@ -3,10 +3,12 @@
     uv run python benchmarks/harmless.py OUT --draws 0 10 --at-once 8
 
 Each draw of ``correctness.py`` goes through the public fit once as it is and once after every change; the scores of 500 other people are
-compared. ``CHANGES`` says what each change may do:
+compared. ``CHANGES`` says what each change may do to a measured trait, whose law is learned from draws, and to a yes/no trait, whose prior is searched for:
 
 ``rounding``  The numbers of the fit are the same: no score may move by more than 1e-4 of the scores' spread.
-``bounded``   The fit may end at another state it certifies. A fit stops within 1 / (2 K) nats of its optimum, K = 64 draws; two of them are
+``redrawn``   The likelihood is the same and the draws take another way, for which a last digit is enough: no person's score may move further than another
+              seed moves one, half a posterior standard deviation (the largest change in the study's traits).
+``bounded``   The search may end at another state it certifies. It stops within 1 / (2 K) nats of its optimum, K = 64 draws; two of them are
               then at most sqrt(2 * 2 / (2 K)) = .18 posterior standard deviations apart for any one person.
 ``measured``  The change says something, so the scores may move. How far is the result.
 ``wrong``     Wrong on purpose. A comparison that doesn't notice it notices nothing."""
@@ -31,8 +33,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from benchmarks import correctness, judge  # noqa: E402
 
 DRAWS = 64
-LIMITS = {"rounding": 1e-4, "bounded": float(np.sqrt(2.0 / DRAWS))}
-"""Of the scores' spread, and of a person's posterior standard deviation."""
+LIMITS = {"rounding": 1e-4, "redrawn": 0.5, "bounded": float(np.sqrt(2.0 / DRAWS))}
+"""``rounding`` of the scores' spread, the others of a person's posterior standard deviation."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -114,25 +116,35 @@ def _beside(given: Given, rng) -> Given:
     return dataclasses.replace(given, traits=np.column_stack([given.traits, (noise > 0.0).astype(np.float64) if _binary(given) else noise]))
 
 
-CHANGES: dict[str, tuple[str, Callable[[Given, np.random.Generator], Given]]] = {
-    "again": ("rounding", lambda given, _rng: given),
-    "saved and loaded": ("rounding", lambda given, _rng: dataclasses.replace(given, reloaded=True)),
-    "one thread": ("rounding", lambda given, _rng: dataclasses.replace(given, threads=1)),
-    "the last digit of the trait": ("rounding", _last_digit),
-    "people in another order": ("rounding", _people),
-    "the other allele counted": ("rounding", _other_allele),
-    "other units": ("rounding", _units),
-    "covariates in other units, and twice": ("rounding", _covariates),
-    "records that don't vary": ("rounding", _inserted(lambda record, _rng: np.ones_like(record))),
-    "records in another order": ("bounded", _mirrored),
-    "another seed": ("bounded", lambda given, _rng: dataclasses.replace(given, seed=1)),
-    "beside a trait of noise": ("bounded", _beside),
-    "twice in a group": ("bounded", lambda given, _rng: dataclasses.replace(given, traits=np.column_stack([given.traits, given.traits]))),
-    "exact copies of records": ("bounded", _inserted(lambda record, _rng: record)),
-    "near copies of records": ("measured", _inserted(_near_copy)),
-    "records of noise": ("measured", _inserted(lambda record, rng: rng.permuted(record, axis=1))),
-    "the trait given to other people": ("measured", _no_signal),
-    "the trait's sign lost": ("wrong", lambda given, _rng: dataclasses.replace(given, traits=(1.0 if _binary(given) else 0.0) - given.traits)),
+def kind_of(name: str, given: Given) -> str:
+    measured, yes_no = CHANGES[name][0]
+    return yes_no if _binary(given) else measured
+
+
+def holds(kind: str, apart: np.ndarray, spread: float, deviation: np.ndarray) -> bool | None:
+    """Whether people's scores ``apart`` by this much keep the rule of the ``kind``; None where it has none."""
+    return bool((apart / (spread if kind == "rounding" else deviation)).max() <= LIMITS[kind]) if kind in LIMITS else None
+
+
+CHANGES: dict[str, tuple[tuple[str, str], Callable[[Given, np.random.Generator], Given]]] = {
+    "again": (("rounding", "rounding"), lambda given, _rng: given),
+    "saved and loaded": (("rounding", "rounding"), lambda given, _rng: dataclasses.replace(given, reloaded=True)),
+    "one thread": (("rounding", "rounding"), lambda given, _rng: dataclasses.replace(given, threads=1)),
+    "the last digit of the trait": (("redrawn", "rounding"), _last_digit),
+    "people in another order": (("redrawn", "rounding"), _people),
+    "the other allele counted": (("redrawn", "rounding"), _other_allele),
+    "other units": (("redrawn", "rounding"), _units),
+    "covariates in other units, and twice": (("redrawn", "rounding"), _covariates),
+    "records that don't vary": (("rounding", "rounding"), _inserted(lambda record, _rng: np.ones_like(record))),
+    "records in another order": (("redrawn", "bounded"), _mirrored),
+    "another seed": (("redrawn", "bounded"), lambda given, _rng: dataclasses.replace(given, seed=1)),
+    "beside a trait of noise": (("rounding", "bounded"), _beside),
+    "twice in a group": (("rounding", "bounded"), lambda given, _rng: dataclasses.replace(given, traits=np.column_stack([given.traits, given.traits]))),
+    "exact copies of records": (("measured", "bounded"), _inserted(lambda record, _rng: record)),
+    "near copies of records": (("measured", "measured"), _inserted(_near_copy)),
+    "records of noise": (("measured", "measured"), _inserted(lambda record, rng: rng.permuted(record, axis=1))),
+    "the trait given to other people": (("measured", "measured"), _no_signal),
+    "the trait's sign lost": (("wrong", "wrong"), lambda given, _rng: dataclasses.replace(given, traits=(1.0 if _binary(given) else 0.0) - given.traits)),
 }
 
 
@@ -190,8 +202,9 @@ def one(out: Path, setting: str, seed: int) -> None:
     true = draw.effects @ draw.dosage[:, correctness.TRAINED :]
     base, deviation, said = scored(given)
     rows = []
-    for name, (kind, change) in CHANGES.items():
-        began, row = time.time(), {"scenario": setting, "seed": seed, "change": name, "kind": kind}
+    for name, (_kinds, change) in CHANGES.items():
+        began, kind = time.time(), kind_of(name, given)
+        row = {"scenario": setting, "seed": seed, "change": name, "kind": kind}
         try:
             values, _spread, says = scored(change(given, np.random.default_rng([correctness.SEED, seed, 5])))
         except (ArithmeticError, ValueError, RuntimeError, np.linalg.LinAlgError) as error:
@@ -199,10 +212,9 @@ def one(out: Path, setting: str, seed: int) -> None:
             continue
         apart = np.abs(values - base)
         off = {"spread": float(apart.max() / base.std()), "deviations": float((apart / deviation).max())}
-        judged = off["spread"] <= LIMITS["rounding"] if kind == "rounding" else off["deviations"] <= LIMITS["bounded"] if kind == "bounded" else None
         rows.append(row | {
             "largest_of_spread": off["spread"], "root_mean_square_of_spread": float(np.sqrt(np.square(apart).mean()) / base.std()), "largest_in_deviations": off["deviations"],
-            "holds": judged, "spread_changed": float(values.std() / base.std()), "r2": judge.accuracy(true, base)[0], "r2_changed": judge.accuracy(true, values)[0],
+            "holds": holds(kind, apart, base.std(), deviation), "spread_changed": float(values.std() / base.std()), "r2": judge.accuracy(true, base)[0], "r2_changed": judge.accuracy(true, values)[0],
             "converged": said["converged"], "converged_changed": says["converged"], "seconds": round(time.time() - began, 1),
         })
     (out / f"{setting}.{seed}.json").write_text(json.dumps(rows))
@@ -237,10 +249,10 @@ def main() -> None:
     columns = list(dict.fromkeys(name for row in rows for name in row))
     (out / "changes.tsv").write_text("\n".join(["\t".join(columns), *("\t".join("" if row.get(name) is None else f"{row[name]:.3g}" if isinstance(row[name], float) else str(row[name]) for name in columns) for row in rows)]) + "\n")
     print("how often each rule holds, and the median and largest change, where both fits converged and where one didn't")
-    for name, (kind, _change) in CHANGES.items():
+    for name, kind in dict.fromkeys((row["change"], row["kind"]) for row in rows):
         shown, unit = [], "largest_of_spread" if kind == "rounding" else "largest_in_deviations"
         for settled in (True, False):
-            mine = [row for row in rows if row["change"] == name and "holds" in row and (row["converged"] and row["converged_changed"]) == settled]
+            mine = [row for row in rows if (row["change"], row["kind"]) == (name, kind) and "holds" in row and (row["converged"] and row["converged_changed"]) == settled]
             sizes = [row[unit] for row in mine]
             shown.append(f"{sum(row['holds'] is True for row in mine)} of {len(mine)}, {np.median(sizes):.1e}, {max(sizes):.1e}" if mine else "none")
         print(f"{kind:9} {name:38} converged {shown[0]:28} not {shown[1]}")

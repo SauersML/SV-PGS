@@ -1,7 +1,7 @@
 # Where does benefit from structural variants get lost between the raw calls and the score?
 
 <!-- version -->
-*Made with 1ff43f65 (2026-12-17), the newest of 8 versions here.*
+*Made with b3506cd7 (2026-12-17), the newest of 9 versions here.*
 <!-- /version -->
 
 **Answer.** With 100,000 people two places are worth most among those with a gain, and which one depends on the trait. Where structural variants (SVs) hold a tenth of the genetic variance, 0.1 in r2 is all they can bring. A
