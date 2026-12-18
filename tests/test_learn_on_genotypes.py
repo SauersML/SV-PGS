@@ -78,11 +78,13 @@ def test_a_law_learned_after_another_is_the_one_learned_alone(cohort: Path, tmp_
     def learned(out: Path, *first: str) -> None:
         learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(out), trait, "--rounds", "8/2", "--burn", "1", "--kept", "1", "--first", *first])
 
-    learned(tmp_path / "both", "1", "96")
+    learned(tmp_path / "both", "1/4", "1/6", "96")
     learned(tmp_path / "alone", "96")
     for name in ("few", "many"):
         for file, what in ((f"{trait}.{name}.npz", "by_round"), (f"means/{trait}.{name}.npz", "mean")):
-            np.testing.assert_array_equal(np.load(tmp_path / "both" / "first-96" / file)[what], np.load(tmp_path / "alone" / file)[what])
+            np.testing.assert_array_equal(np.load(tmp_path / "both" / "first-96-65" / file)[what], np.load(tmp_path / "alone" / file)[what])
+        parts = [np.load(tmp_path / "both" / folder / f"{trait}.{name}.npz")["by_round"] for folder in ("first-1-4", "first-1-6")]
+        assert [len(rounds) for rounds in parts] == [8 + 4, 8 + 6]  # with the first piece and then with all
 
 
 def test_an_error_on_the_way_is_not_taken_for_a_trait_without_a_fit(cohort: Path) -> None:
@@ -161,7 +163,7 @@ def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_
         _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
 
         def found() -> tuple:
-            learnt = learn(engine.trait, columns, base, seed=3, rounds=rounds, share=2, first=first)
+            learnt = learn(engine.trait, columns, base, seed=3, rounds=rounds, share=2, first=first, later=4)
             laws = [{name: value for name, value in law.items() if name != "seconds"} for law in learnt.laws]
             learnt.chains.read(keep=True)
             return laws, learnt.means, learnt.noise, tuple(learnt.verdict), learnt.chains.means(), learnt.chains.noise
