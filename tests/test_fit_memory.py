@@ -86,12 +86,11 @@ def test_a_trait_has_no_tables_of_its_own_and_one_piece_s_at_a_time() -> None:
         assert less == table_bytes(SIZE.records, SIZE.people) + traits * 2 * PIECE**2
 
 
-def test_the_sums_of_a_product_are_counted_for_all_chains_in_the_same_reads(monkeypatch: pytest.MonkeyPatch) -> None:
-    size, cases = SIZE._replace(people=100_000), {LEARNING: 32, LEARNING.of(100): 3_200, LEARNING.of(100)._replace(sampling=4): 800}
+def test_the_sums_of_a_product_are_counted_for_the_widest_set_of_chains(monkeypatch: pytest.MonkeyPatch) -> None:
+    size, cases = SIZE._replace(people=100_000), {LEARNING: 32, LEARNING.of(4): 128, LEARNING.of(100): 256, LEARNING.of(2)._replace(sampling=300): 300}
     counted = [learned_bytes(size, learning) for learning in cases]
     monkeypatch.setattr(fit_memory, "sums_bytes", lambda _people, _columns: 0)
     assert [whole - learned_bytes(size, learning) for whole, learning in zip(counted, cases, strict=True)] == [sums_bytes(size.people, chains) for chains in cases.values()]
-    assert sums_bytes(size.people, 3_200) > 2 * GB
 
 
 def test_as_many_traits_learn_side_by_side_as_fit() -> None:
