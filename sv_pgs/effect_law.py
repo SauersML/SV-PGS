@@ -292,9 +292,15 @@ class Update:
             self.last[at], self.stood[at] = own, self.numbers
             count += 1
         place, fresh, slope = self.stood.mean(axis=0), information(self.last), sum(part.sum(axis=1).mean(axis=0) for part in self.last)
-        # 0.7, 0.3, 60: how the information is averaged over rounds and how many sweeps over the widths a step takes, chosen by hand: weigh the rounds by their
-        # own errors, and end the sweeps by theirs.
-        self.matrix = fresh if self.matrix is None else 0.7 * self.matrix + 0.3 * fresh
+        # In the second half every round moves the law by less, 1/2, 1/3, 1/4 and so on of its step, and counts for as little in the information: so the law comes to the mean of where the rounds
+        # lead. With steps of one length the rounds never end their walk, and where few records act it leans to one side: the slope of their share is often a little below zero and rarely far
+        # above, a long step is cut, and the round that finds many has the larger information.
+        late = self.turn >= self.rounds // 2
+        weight = 1.0 / (len(self.late) + 2) if late else 1.0
+        # 0.3, 60: how much of the information a round of the first half replaces and how many sweeps over the widths a step takes, chosen by hand: weigh the rounds by their own errors, and end
+        # the sweeps by theirs.
+        renewed = min(weight, 0.3)
+        self.matrix = fresh if self.matrix is None else (1.0 - renewed) * self.matrix + renewed * fresh
         whole = positive(self.matrix)
         step = posterior(whole, slope + whole @ place, self.centre, 60, self.seed + self.turn, self.spread).mean - self.numbers
         here, error = slope + whole @ (place - self.numbers), chance_error(self.last)
@@ -304,9 +310,9 @@ class Update:
             went = self.numbers - stood
             self.drops.append([round(float(value), 2) for value in ((there - here) @ went, went @ matrix @ went, np.sqrt(went @ (its_error + error) @ went))])
         self.before = self.numbers, here, whole, error
-        if self.turn >= self.rounds // 2:
+        if late:
             self.late.append((place, slope, fresh, error, count))
-            step *= 0.5
+            step *= weight
         self.numbers = self.numbers + step * min(1.0, 1.0 / np.abs(step).max())
         self.turn += 1
         return gain
