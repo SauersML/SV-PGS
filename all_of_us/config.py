@@ -263,10 +263,10 @@ class WorkspaceConfig:
     relatedness_columns: tuple[str, str, str]
     diseases: tuple[str, ...]
     disease_definitions: tuple[DiseaseDefinition, ...]
-    """The definition of each of ``diseases``, in their order: the package's, or the config's own (``phenotypes.disease_of``)."""
+    """The definition of each of ``diseases``, in their order: the package's, or the config's own (``trait_definitions.disease_of``)."""
     traits: tuple[str, ...]
     trait_tables: Mapping[str, Path]
-    """The traits, by name, whose values come from a table of the user's own (``phenotypes.own_table``) and not from the health records."""
+    """The traits, by name, whose values come from a table of the user's own (``phenotypes.read_own_table``) and not from the health records."""
     fold_count: int
     seed: int
     codec: Codec
