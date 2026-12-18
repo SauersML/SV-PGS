@@ -43,8 +43,9 @@ from scipy import linalg
 from scipy.special import expit
 
 from benchmarks.gibbs import highest_evidence, sample
+from benchmarks.machine import processor
 from benchmarks.prior_study.arms import ALL, Cohort, accuracy, cases_of, truth_of
-from benchmarks.prior_study.ceiling import ALL_GIVEN, CAUSAL, linked, posterior_mean, processor, read_trait
+from benchmarks.prior_study.ceiling import ALL_GIVEN, CAUSAL, linked, posterior_mean, read_trait
 from benchmarks.prior_study.ceiling_tables import SETTLED, read, text
 from benchmarks.prior_study.sv_gain import Trait, held_out_groups, pooled_ratio
 from benchmarks.prior_study.tagging import SV, all_counts, products

@@ -37,7 +37,8 @@ import numpy as np
 
 from benchmarks import profile_log
 from benchmarks.compare_commits import REPOSITORY, Unfinished, beyond, git, measured, score_beyond
-from benchmarks.contest import processor, slope_of_the_log_odds
+from benchmarks.contest import slope_of_the_log_odds
+from benchmarks.machine import processor
 from benchmarks.simulate import CODES_PER_ALLELE, FREQUENCY_POWER, Size, simulate
 from benchmarks.summarize import FITS, table_text
 

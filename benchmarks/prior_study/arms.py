@@ -56,6 +56,7 @@ from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
 from benchmarks import gibbs
+from benchmarks.machine import processor
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 from sv_pgs import full_data_fit, stage2_wiring
@@ -870,9 +871,7 @@ def assess(cohort: Cohort, result: dict) -> dict:
 def provenance() -> dict[str, str]:
     """What a fit's result depends on beside its arguments: this checkout's commit, the Python version and the processor."""
     commit = subprocess.run(["git", "-C", str(Path(__file__).parent), "rev-parse", "HEAD"], capture_output=True, text=True).stdout.strip()
-    information = Path("/proc/cpuinfo")
-    models = [line.split(":", 1)[1].strip() for line in information.read_text().splitlines() if line.startswith("model name")] if information.exists() else []
-    return {"commit": commit or "not a checkout", "python": platform.python_version(), "processor": (models or [platform.processor()])[0]}
+    return {"commit": commit or "not a checkout", "python": platform.python_version(), "processor": processor()}
 
 
 def share_of_gain(full: np.ndarray, base: np.ndarray, oracle: np.ndarray) -> tuple[float, float]:

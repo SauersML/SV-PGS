@@ -31,6 +31,7 @@ import numba
 import numpy as np
 from scipy import linalg
 
+from benchmarks.machine import processor
 from benchmarks.prior_study.arms import Cohort, accuracy
 from benchmarks.prior_study.tagging import SV, all_counts, beyond, blocks, products
 from benchmarks.prior_study.traits import ALPHA, STUDY_SEED
@@ -245,12 +246,6 @@ def read_trait(folder: Path) -> dict[str, np.ndarray]:
     effects[truth["causal"]] = truth["per_allele"]
     return {"effects": effects, "causal": weights[classes, -1], "variance": np.exp(truth["nodes"][-1] + truth["log_scale"]),
             "rest": truth["phenotype"] - truth["genetic_value"]}
-
-
-def processor() -> str:
-    info = Path("/proc/cpuinfo")
-    named = [line.split(":", 1)[1].strip() for line in info.read_text().splitlines() if line.startswith("model name")] if info.exists() else []
-    return named[0] if named else platform.machine()
 
 
 def main() -> None:

@@ -22,7 +22,6 @@ import gzip
 import io
 import json
 import os
-import re
 import signal
 import subprocess
 import sys
@@ -42,6 +41,7 @@ from scipy.stats import qmc
 
 from benchmarks import panel_people, profile_log
 from benchmarks.drivers_map import APART
+from benchmarks.machine import peak_gb
 from benchmarks.prior_study.arms import accuracy, laws_learned, learned_with, provenance, replaced
 from benchmarks.prior_study.ceiling import conditional_terms, linked, sweep_once
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
@@ -340,13 +340,6 @@ def keep_posterior(path: Path, study: Study, scorings: Sequence, laws: Sequence[
         law = dict(learned) | scoring.posterior_draws.arrays() | {name: getattr(scoring, name) for name in ("store_rows", "signed_scales", "coefficients")}
         arrays |= {f"trait{trait}_{name}": values for name, values in law.items()}
     np.savez_compressed(path, **{name: values.astype(np.float32) if values.dtype == np.float64 else values for name, values in arrays.items()})
-
-
-def peak_gb(start: bool = False) -> float:
-    """This process's peak memory since the last call with ``start``."""
-    if start:
-        Path("/proc/self/clear_refs").write_text("5")
-    return int(re.search(r"VmHWM:\s+(\d+)", Path("/proc/self/status").read_text())[1]) / 1e6
 
 
 @contextlib.contextmanager
