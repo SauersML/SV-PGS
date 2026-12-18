@@ -620,11 +620,16 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[
     return BlockWork(block=block, answers=lambda: [chains.end() for chains, *_rest in wanted], in_order=True, looks_at=looking([chains.looks_at for chains, *_rest in wanted]))
 
 
+_TOGETHER = 256
+"""The most chains in a set of several fits. A processor draws whole chains, so the more there are, the less of the time some wait for the last ones; but the residuals of very many side by side take longer."""
+
+
 def _alike(wanted: Sequence[PieceChains]) -> list[list[PieceChains]]:
-    """The fits whose chains can go through a piece as one set. A processor draws whole chains, so the more there are in a set, the less of the time some wait for its last ones."""
+    """The fits whose chains can go through a piece as one set, in sets of at most ``_TOGETHER`` chains or of one fit."""
     sets: list[list[PieceChains]] = []
     for chains in wanted:
-        found = next((own for own in sets if own[0].goes_with(chains)), None)
+        room = _TOGETHER - chains.model_count
+        found = next((own for own in sets if sum(other.model_count for other in own) <= room and own[0].goes_with(chains)), None)
         if found is None:
             sets.append([chains])
         else:
