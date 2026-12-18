@@ -1,6 +1,8 @@
 """A yes/no trait's likelihood in four numbers a record (``yes_no_terms``), and the chains that draw from it, against sums and walks over the people themselves."""
 from __future__ import annotations
 
+from collections.abc import Iterator
+
 import numpy as np
 import pytest
 from scipy.special import expit
@@ -9,6 +11,7 @@ from sv_pgs import piece_chains, single_precision, yes_no_terms
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
+from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import SUMS, Law, PieceChains, _Laws, chains_of, laid, shared_by_chains
 from sv_pgs.piece_sweeps import Pieces, entering
 from sv_pgs.shared_covariates import Adjusted
@@ -131,17 +134,19 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
     law = Law(np.log(weights)[None], np.log(variances)[None], np.zeros(members))
     laws = _Laws(*laid([law], 0), np.zeros((1, members), dtype=np.int64), np.zeros((1, members)), np.ones((1, members)))
     products, squares = np.repeat((cases * root)[:, None], sizes.size, axis=1).astype(np.float32), np.tile(square, (sizes.size, 1))
-    own = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32))
-    nodes, points = own.close.shape[3], own.line.shape[1]
+    (_chains, own), = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32))
+    nodes, points = own.close.shape[3], own.line.size
     effect = np.linspace(-1.0, 1.0, 2_000_001) * 16.0
     for size in sizes:
         less = np.exp(0.5 * size)
         for j in range(members):
+            here, half = slice(*own.starts[0, j : j + 2]), (own.starts[0, j + 1] - own.starts[0, j]) // 2
+            line = own.line[own.middle[0] - half : own.middle[0] + half]
             curve, (unit, _per, peak) = own.curve[0, :, j] * np.array([less, less, 1.0, less * less]), own.units[0, :, j] / less
             for shift in (0.0, 0.4 * peak, -2.0, 3.0):
                 tight, centre, narrow, wide, lines, powers = (np.empty(max(nodes, points), dtype=np.float32) for _ in range(6))
                 of_narrow, of_wide, first, last, mean, spread, _steep = piece_chains._weigh_own(
-                    own.line[0], own.mass[0, j], own.whole[0, j], own.blocks[0, j], own.close[0, j], curve, peak, shift, tight[:nodes], centre[:nodes], narrow[:nodes], wide, lines, powers,
+                    line, own.mass[here], own.whole[0, j], own.close[0, j], curve, peak, shift, tight[:nodes], centre[:nodes], narrow[:nodes], wide, lines, powers,
                     np.empty(points, dtype=np.int32),
                 )
                 far = effect * unit
@@ -155,8 +160,79 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
                 total = by + density.sum()
                 middle = (by * there + (density * far).sum()) / total
                 moment = (by * ((there - middle) ** 2 + tiny / (1.0 + tiny * curvature)) + (density * (far - middle) ** 2).sum()) / total
-                assert 0 <= first <= last <= points and (of_wide > 0.0) == (last > first)
+                assert 0 <= first <= last <= line.size and (of_wide > 0.0) == (last > first)
                 np.testing.assert_allclose([mean, spread], [middle, moment], rtol=0.02, atol=0.02, err_msg=str((size, j, shift)))
+
+
+def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three traits of two chains, the second a measured one, and a chain of the third that is 10,000 standard errors away. What the traits need together doesn't fit, so they come in two lots with the same masses."""
+    square, chance, cases = np.array([400.0, 40.0, 9.9]), np.array([0.05, 0.01, 0.01]), np.array([3.0, -2.0, 60.0])
+    members, root, owner = square.size, np.sqrt(square), np.repeat(np.arange(3), 2)
+    terms = np.stack([cases, 1.0 / root, chance]).astype(np.float32)
+    law = Law(np.log([[0.9, 0.06, 0.04]]), np.log([[1e-7, 0.1, 4.0]]), np.zeros(members), rates=np.array([[0.0, 1.0, 1.0]]), stretches=np.array([[1.0, 1.0, 1.0]]))
+    laws = _Laws(*laid([law] * 3, 1), np.zeros((3, members), dtype=np.int64), np.zeros((3, members)), np.ones((3, members)))
+    products, squares = np.repeat((cases * root)[:, None], owner.size, axis=1).astype(np.float32), np.tile(square, (owner.size, 1))
+    near = np.zeros((owner.size, members), dtype=np.float32)
+    far = near.copy()
+    far[5, 1] = -1e4 / root[1]
+
+    def lots(effect: np.ndarray, room: int) -> tuple[list, int]:
+        broker = MemoryBroker({HOST: room})
+        monkeypatch.setattr(piece_chains, "current_broker", lambda: broker)
+        return list(shared_by_chains({0: terms, 2: terms}, squares, laws, owner, np.zeros(owner.size), products, np.arange(members), np.ones(members), effect)), broker.peaks[HOST]
+
+    ((_chains, close),), _peak = lots(near, 1 << 40)
+    ((chains, own),), peak = lots(far, 1 << 40)
+    points, before = (np.ptp(one.starts, axis=1) for one in (own, close))
+    assert chains.tolist() == list(range(6)) and points[0] == before[0] and points[1] > 10 * before[1]
+    parts, _peak = lots(far, peak - 1)
+    assert [one.tolist() for one, _own in parts] == [[0, 1, 2, 3], [4, 5]]
+    for row, (_chains, part) in enumerate(parts):
+        here, there = (slice(one.starts[row, 0], one.starts[row, -1]) for one in (own, part))
+        assert part.mass.size == points[row]
+        np.testing.assert_array_equal(part.mass[there], own.mass[here])
+        np.testing.assert_array_equal(part.slopes[:, there], own.slopes[:, here])
+    with pytest.raises(MemoryError, match="effects on yes/no traits are weighed"):
+        lots(far, peak // 2)
+
+
+def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    rng, people, count = np.random.default_rng(4), 2_000, 4
+    alleles, covariates, everybody = rng.binomial(2, [[0.3], [0.1], [0.02]], (3, people)), np.ones((people, 1)), np.ones(people, dtype=bool)
+    codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
+    means, scales, none = codes.mean(axis=1), codes.std(axis=1), np.zeros((3, 1))
+    problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 3)]}
+    references = [about((rng.random(people) < share).astype(np.float64), covariates, np.zeros(people), everybody) for share in (0.3, 0.05)]
+    names, lots = np.column_stack([np.repeat([0, 1], count), np.tile(np.arange(count), 2)]), []
+
+    def told(*given: object) -> Iterator[tuple]:
+        for chains, own in shared_by_chains(*given):
+            lots.append(chains.tolist())
+            yield chains, own
+
+    def ran(room: int) -> tuple[np.ndarray, np.ndarray, int]:
+        broker = MemoryBroker({HOST: room})
+        monkeypatch.setattr(piece_chains, "current_broker", lambda: broker)
+        parts = [chains_of(entering(
+            Pieces([np.arange(3)]), masks=np.sqrt(own.weights)[None], residuals=own.residuals(covariates, own.predictor[None]), columns=np.arange(1), factors=[own.factor], classes=np.zeros(3, dtype=np.int64),
+            log_density=np.log([[[0.7, 0.3]]]), grid=np.log([[[1e-5, 0.5]]]), log_scale=2.0 * np.log(scales / CODES_PER_DOSAGE)[:, None], squares=none, mean=none, shift=none,
+        ), count) for own in references]
+        chains = PieceChains(
+            Source(), np.arange(3), np.ones(3), [Adjusted.alone(covariates)] * 2, parts, names=names, sets=range(2 * count), passes=5, seed=3, numbers=1, yes_no=dict(enumerate(references)),
+        )
+        for trait, law in chains.laws.items():
+            chains.laws[trait] = law._replace(rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
+        for _turn in range(3):
+            read(chains, problem, np.ones(2 * count))
+        return chains.states(), chains.averages(), broker.peaks[HOST]
+
+    monkeypatch.setattr(piece_chains, "shared_by_chains", told)
+    states, averages, peak = ran(1 << 40)
+    assert lots == [list(range(2 * count))] * 3
+    again = ran(peak - 1)
+    assert [0, 1, 2, 3] in lots and [4, 5, 6, 7] in lots
+    np.testing.assert_array_equal(again[0], states)
+    np.testing.assert_array_equal(again[1], averages)
 
 
 @compiled(error_model="numpy")
