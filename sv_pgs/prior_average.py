@@ -142,19 +142,28 @@ class Heritability:
         return float(share - left - most), float(share), float(left + most)
 
 
-def size_prior(expected: Heritability) -> Callable[[float], float]:
-    """The log density that ``heritability_prior`` gives the log factor on a prior's variances, less the log of the noise variance, but for a constant.
+def size_prior(expected: Heritability, known: float = 0.0) -> Callable[..., float]:
+    """The log density that ``heritability_prior`` gives the log ``size`` of a prior's variances, the factor on them, beside a ``noise`` variance, but for a constant.
+
+    The heritability is that of the whole trait: beside the variance W of the trait's own effects it counts what published scores explain, ``known``, in the noise's unit. Held against W alone, a small
+    heritability is expected of what a good score leaves, and the noise comes out too large. The mean of s / (P + W + s) is s / (P + s) times that of (P + s) / (W + P + s), so ``expected`` beside
+    a noise of P + s says it all: with o for its odds, those of the whole are o (1 + P / s) + P / s.
+
     From a table over factors of e: the heritability's log odds are smooth in the factor. Only the places on both sides of one that is asked for are worked out. Under a law of effects far above
     the noise beside others far below it the odds hardly move over as many factors as these lie apart, and a table out to where the prior ends would have them all."""
     middle, at = float(np.log(HERITABILITY_MEDIAN_ODDS)), cache(expected.with_slope)
+    log_known = float(np.log(known)) if known > 0.0 else -np.inf
 
-    def log_density(place: float) -> float:
+    def log_density(size: float, noise: float = 1.0) -> float:
+        place = size - np.log(noise + known)
         if not np.isfinite(place):
             return float("nan")  # which the draw then says
         below = float(np.floor(place))
         (odds, slope), (next_odds, next_slope), part = at(below), at(below + 1.0), place - below
-        spread = 0.5 * (odds + part * (next_odds - odds) - middle)
-        return float(slope + part * (next_slope - slope) - 0.5 * spread * spread)
+        own = odds + part * (next_odds - odds) + np.log1p(known / noise)
+        whole = np.logaddexp(own, log_known - np.log(noise))
+        spread = 0.5 * (whole - middle)
+        return float(slope + part * (next_slope - slope) + (own - whole) - 0.5 * spread * spread)
 
     return log_density
 

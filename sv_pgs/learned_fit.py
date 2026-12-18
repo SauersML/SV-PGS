@@ -29,21 +29,21 @@ GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
 
 def fit_from_samples(
     gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, own: GenotypeSufficientStatistics, places: I64Array, law: LawColumns, columns: OwnColumns, scale: F64Array, *,
-    draw_count: int, working_bytes: int, seed: int, folder: Path, given: GivenLaw | None = None, begun: Ended | None = None,
+    draw_count: int, working_bytes: int, seed: int, folder: Path, given: GivenLaw | None = None, begun: Ended | None = None, known: float = 0.0,
 ) -> FullDataFit:
     """The fit of ``gaussian``'s only trait on the records of ``statistics``, those of its group. ``own``: Stage 0's statistics of the trait's own people, whose records have these ``places`` among the
     group's. ``columns`` and the log ``scale``, of every record of the group, are what the law is learned over (``law.at``). With a ``given`` law nothing is learned, and there is no verdict on it.
-    ``begun``: how an earlier fit of the trait on some of these people ended."""
+    ``begun``: how an earlier fit of the trait on some of these people ended. ``known``: the variance that published scores explain (``Trait.known``)."""
     moment, = moment_starts(own, np.zeros(own.ties.member_count), gaussian.training_counts)
-    trait = Trait.of(gaussian, statistics, moment, places)
+    trait = Trait.of(gaussian, statistics, moment, places, known=known)
     began, before = time.perf_counter(), gaussian.count.passes
-    known, stood = None if begun is None else begun.law_over(law), {}
-    if known is not None:
+    earlier, stood = None if begun is None else begun.law_over(law), {}
+    if earlier is not None:
         log(f"the effects' law is the one that {begun.model.model_names[begun.index]} had in the first fit, and its chains go on from where they stood")
         seed ^= 1  # with the first fit's own random numbers they would take the same steps again
-        chains = law_learning.holding(trait, columns, scale, known.numbers, seed=seed)
+        chains = law_learning.holding(trait, columns, scale, earlier.numbers, seed=seed)
         stood["stood"] = begun.stood(np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64))
-        saved, verdict, settled, notes = known, None, True, ()
+        saved, verdict, settled, notes = earlier, None, True, ()
     elif given is None:
         learned = law_learning.learn(trait, columns, scale, seed=seed, known=law.known)
         saved, verdict, chains = _saved(law, learned), learned.verdict, learned.chains
