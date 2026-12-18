@@ -31,7 +31,7 @@ from benchmarks.averages.learn_on_genotypes import Engine, columns_of, judged, o
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED
 from benchmarks.prior_study.arms import replaced
-from sv_pgs import law_learning, piece_chains, piece_sweeps, posterior_chains, progress, side_by_side, yes_no_chains
+from sv_pgs import fit_journal, law_learning, piece_chains, piece_sweeps, posterior_chains, progress, side_by_side, yes_no_chains
 
 DRAWS = 128
 """The states of its posterior that a trait keeps."""
@@ -139,6 +139,7 @@ def main() -> None:
     given = parser.parse_args()
 
     def work(engine: Engine) -> None:
+        fit_journal._CURRENT.set(None)  # that of the fit around these: a journal is one fit's, and here many write beside each other
         _design, columns, base = columns_of(problem, engine, [])
         print("READY", json.dumps({"commit": commit(), "people": engine.people, "records": int(engine.rows.size), "pieces": len(engine.stretches), "processors": len(os.sched_getaffinity(0))}), flush=True)
         seen: list[np.ndarray] = []
