@@ -120,13 +120,13 @@ def far_from_a_strong_trait_s_law(update: effect_law.Update, stretches: int, rou
 def test_rounds_of_an_eighth_come_to_a_strong_trait_s_law():
     # An eighth of the pieces alone leaves some of 28 numbers without information, and a step that believes it runs off,
     # as that of 8e8ae72e did on measured traits of 100,000 people.
-    found, less = far_from_a_strong_trait_s_law(effect_law.Update("few", 4e-7, 12, 96, 130, 1), 96, 130)
+    found, less = far_from_a_strong_trait_s_law(effect_law.Update("few", 4e-7, np.ones(12), 96, 130, 1), 96, 130)
     assert found["away"] < 1.0 and less < found["numbers"].size
 
 
 def test_the_law_handed_out_is_one_among_those_that_the_rounds_ran_with():
     """The trait says next to nothing about its law, but the share that acts has a steep slope in every round, as while a law is on its way: the quadratic's best place is far beyond all rounds."""
-    rng, update = np.random.default_rng(5), effect_law.Update("few", 1e-6, 2, 40, 20, 1)
+    rng, update = np.random.default_rng(5), effect_law.Update("few", 1e-6, np.ones(2), 40, 20, 1)
     steady = 60.0 / (40 * update.pieces) * np.eye(update.numbers.size)[0]
     for _turn in range(20):
         update.take(range(40), steady + rng.normal(0.0, 1e-3, (40, 2, update.pieces, update.numbers.size)))
@@ -134,6 +134,23 @@ def test_the_law_handed_out_is_one_among_those_that_the_rounds_ran_with():
     assert found["away"] > 50.0
     assert (ran.min(axis=0) <= found["numbers"]).all() and (found["numbers"] <= ran.max(axis=0)).all()
     np.testing.assert_allclose(found["draws"].mean(axis=0), found["numbers"], atol=0.35)
+
+
+def test_a_round_moves_no_record_s_law_by_more_than_one():
+    """A column is 5.4 at one record, and every slope is steep: per unit of the column's numbers the law of that record moves 5.4 times as far."""
+    rng = np.random.default_rng(3)
+    columns = np.column_stack([rng.normal(size=500), np.append(rng.uniform(-1.0, 1.0, 499), 5.4)])
+    farthest = effect_law.farthest_of(columns)
+    np.testing.assert_allclose(farthest, np.abs(columns).max(axis=0))
+    np.testing.assert_allclose(farthest, effect_law.farthest_of(effect_law.OwnColumns(columns[:, 0], columns[:, 1:])))
+    update = effect_law.Update("few", 1e-6, farthest, 40, 4, 1)
+    before = update.numbers
+    update.take(range(40), 50.0 / update.pieces + rng.normal(0.0, 1e-3, (40, 2, update.pieces, before.size)))
+    step = update.numbers - before
+    assert np.isclose(np.abs(step[:4]).max(), 1.0)  # not held up by the columns
+    for column in range(2):
+        moved = np.abs(columns[:, column, None] * step[[4 + column, 6 + column]]).max()
+        assert np.isclose(moved, 1.0), (column, moved)
 
 
 def test_the_columns_posterior_is_the_sum_over_all_their_widths():

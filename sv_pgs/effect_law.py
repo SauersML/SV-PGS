@@ -103,6 +103,12 @@ class OwnColumns:
         return self.frequency * numbers[0] + np.einsum("ij,j->i", self.others, numbers[1:])
 
 
+def farthest_of(columns: np.ndarray | OwnColumns) -> np.ndarray:
+    """How far from zero each column's values go: what one step of its number does to the record that it moves most."""
+    parts = (columns.frequency[:, None], columns.others) if isinstance(columns, OwnColumns) else (columns,)
+    return np.concatenate([np.maximum(part.max(axis=0), -part.min(axis=0)) for part in parts])
+
+
 def nodes_of(numbers: np.ndarray, columns: np.ndarray | OwnColumns, base: np.ndarray) -> Nodes:
     """``base``: what of a record's log scale is not learned."""
     own, acts, along = columns.shape[1], np.arange(1 + SPREAD.size) > 0, np.concatenate([[0.0], np.exp(numbers[2]) * SPREAD])
@@ -265,11 +271,12 @@ class Update:
     that left some out for that and scaled up the rest would take its information from too few pieces, where some directions have none, and which ones it took would hang on what they said. After
     ``rounds`` of them ``found`` is the posterior."""
 
-    def __init__(self, name: str, level: float, columns: int, stretches: int, rounds: int, seed: int, acting: float = ACTING, known: np.ndarray | None = None) -> None:
-        """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``acting``: the prior's middle for the share of records that act. ``known``
+    def __init__(self, name: str, level: float, farthest: np.ndarray, stretches: int, rounds: int, seed: int, acting: float = ACTING, known: np.ndarray | None = None) -> None:
+        """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``farthest`` [columns]: ``farthest_of`` them. ``acting``: the prior's middle for the share of records that act. ``known``
         [2, numbers]: the middle and the standard deviation of each number's prior, NaN for one that isn't given. Then a column's width is learned around 0, and the acting records' log variance has
         its middle where they have all of the expected variance, at the middles of their share and width."""
-        self.numbers, self.seed = start(name, level, columns), seed
+        columns = farthest.size
+        self.numbers, self.seed, self.farthest = start(name, level, columns), seed, farthest
         # Acting records with a log-normal of width 1 and all of the expected variance: the same for every start.
         given, self.spread = (np.full(self.numbers.size, np.nan), None) if known is None else known
         share, width = acting if np.isnan(given[0]) else 1.0 / (1.0 + np.exp(-given[0])), np.nan_to_num(given[2])
@@ -316,9 +323,17 @@ class Update:
         if self.turn >= self.rounds // 2:
             self.late.append((place, slope, fresh, error, count))
             step *= 0.5
-        self.numbers = self.numbers + step * min(1.0, 1.0 / np.abs(step).max())
+        self.numbers = self.numbers + self._held(step)
         self.turn += 1
         return gain
+
+    def _held(self, step: np.ndarray) -> np.ndarray:
+        """The ``step``, shortened where it would move a record's log odds or a log variance by more than 1: slopes say nothing about a law farther away. The four numbers of the trait make up for each
+        other and are shortened together, and so are a column's two, so that one column without information doesn't hold up the rest."""
+        size = np.abs(step) * np.concatenate([np.ones(len(TRAIT)), self.farthest, self.farthest])
+        odds, variances = np.split(size[len(TRAIT) :], 2)
+        most = np.concatenate([np.full(len(TRAIT), size[: len(TRAIT)].max()), np.tile(np.maximum(odds, variances), 2)])
+        return step / np.maximum(most, 1.0)
 
     def found(self) -> dict:
         """The mean of the ``numbers`` that the rounds of the second half ran with, draws of them around it and each column's chance to matter. How far they scatter is from a quadratic averaged over these
