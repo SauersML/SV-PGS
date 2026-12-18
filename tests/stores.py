@@ -124,7 +124,7 @@ def trait_store(root: Path, seed: int, tied: bool = False, counts: tuple[int, in
     return store, *made_up_trait(generator, dosage)
 
 
-def trait_request(store: DosageStore, covariate: np.ndarray, target: np.ndarray, training: np.ndarray, work_dir: Path, **changes: Any) -> FitRequest:
+def trait_request(store: DosageStore, covariate: np.ndarray, target: np.ndarray, training: np.ndarray, work_dir: Path, /, **changes: Any) -> FitRequest:
     """``fit_model.fit``'s request for one quantitative trait on the samples ``training``, adjusted for one covariate, in the folder
     ``work_dir``, which is made; the other samples are held out, and their values are left out of it. ``changes`` replace its fields."""
     work_dir.mkdir(parents=True, exist_ok=True)

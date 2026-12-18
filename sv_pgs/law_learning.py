@@ -26,7 +26,7 @@ import numpy as np
 from sv_pgs import effect_law
 from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.fit_journal import Apart, Gone, arrived, once, pause
+from sv_pgs.fit_journal import Apart, Gone, arrived, midway, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each, to_host
 from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_of, one_read
 from sv_pgs.piece_sweeps import Part, entering
@@ -125,6 +125,13 @@ def standing_bytes(chains: int, members: int, people: int) -> int:
     return chains * (np.dtype(np.float32).itemsize * members + np.dtype(np.float64).itemsize * people)
 
 
+def learning_save_bytes(starts: int, chains: int, members: int, people: int) -> int:
+    """The copy of ``starts`` that is saved, of so many ``chains`` in all: these' effects and residuals, within a read also as its pieces have left them, the effects' sums over each half and how often
+    they were added to."""
+    single, double = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize
+    return chains * (single * members + (single + double) * people) + double * (2 * starts + 1) * members
+
+
 class Starts:
     """The chains of ``count`` starts of a trait, side by side, and all that has an entry for each record: ``learned`` sees numbers, slopes by piece and means, so the same calls can stand for a card.
     What the chains add up at a piece becomes slopes there, so no start holds sums by record. A stretch is what a piece has of the trait's own records: the others say nothing about its law, and a
@@ -143,6 +150,7 @@ class Starts:
         self._total, self._visits = np.zeros((count, 2, members)), np.zeros(members)
         self._parts, self._often = effect_law.pieces_of(len(self.stretches)), (passes * np.bincount(sets))[:, None, None]
         self._slopes: dict[int, list[np.ndarray]] = {}
+        self._midway = False
         self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, NUMBERS)
 
     def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0) -> PieceChains:
@@ -211,8 +219,9 @@ class Starts:
     def read(self, stretches: Sequence[int] | None = None, keep: bool = False) -> None:
         """The ``stretches`` move, and ``slopes`` has theirs; or all do, for their effects alone. Then each start's noise is what its chains leave, for a yes/no trait 1 as before.
         ``keep``: the effects' means in this read count for ``means``."""
-        self._slopes = {}
-        began, main = time.perf_counter(), self.trait.main
+        if not self._midway:
+            self._slopes = {}
+        began, main, self._midway, self.moving.saves = time.perf_counter(), self.trait.main, False, midway()
         pieces = None if stretches is None else [self._pieces[at] for at in stretches]
         residuals = main.gaussian.source.together(one_read, (self.moving, np.repeat(self.noise, self._each), pieces, partial(self._gather, pieces is not None, keep)))
         main.gaussian.count.note(self.count * self._each, "learning")
@@ -251,10 +260,13 @@ class Starts:
         return found
 
     def held(self) -> dict[str, Any]:
-        """All that starts made in the same way need to ``go_on`` elsewhere to the bit, once they ``hold`` the same laws."""
-        return {"chains": self.moving.held(), "noise": self.noise, "total": self._total, "visits": self._visits, "seconds": self.seconds}
+        """All that starts made in the same way need to ``go_on`` elsewhere to the bit, once they ``hold`` the same laws. Within a read that is what its pieces have said so far, too."""
+        chains = self.moving.held()
+        slopes = {"slopes": self._slopes} if "midway" in chains else {}
+        return {"chains": chains, "noise": self.noise, "total": self._total, "visits": self._visits, "seconds": self.seconds, **slopes}
 
-    def go_on(self, chains: dict[str, Any], noise: np.ndarray, total: np.ndarray, visits: np.ndarray, seconds: float) -> None:
+    def go_on(self, chains: dict[str, Any], noise: np.ndarray, total: np.ndarray, visits: np.ndarray, seconds: float, slopes: dict[int, list[np.ndarray]] | None = None) -> None:
+        self._midway, self._slopes = slopes is not None, deepcopy(slopes or {})
         self.moving.go_on(**chains)
         self.noise, self.seconds, self._total[:], self._visits[:] = np.array(noise), seconds, total, visits
 
@@ -271,11 +283,13 @@ class _Standing(Apart):
 
 
 class _Rounds:
-    """The rounds of ``learned``. In a fit that was stopped among them they go on after the last one that its journal has, to the bit (``fit_journal``)."""
+    """The rounds of ``learned``. In a fit that was stopped among them they go on after the last one that its journal has, or within the one after it, to the bit (``fit_journal``)."""
+
+    journal_midway = True
 
     def __init__(self, starts: Starts, names: Sequence[str], updates: list[effect_law.Update], explained: Explained | None, rounds: int, share: int, again: int) -> None:
         self._starts, self._names, self._updates, self._explained, self._again = starts, names, updates, explained, again
-        self._rounds, self._sets, self._found = rounds, starts.rounds(share), list[dict]()
+        self._rounds, self._sets, self._found, self._midway = rounds, starts.rounds(share), list[dict](), False
         self.ways: list[list[dict]] = [[] for _update in updates]
         self._began, self._late = time.perf_counter(), rounds - rounds // 2
         if rounds // 2 < len(self._sets):
@@ -289,11 +303,15 @@ class _Rounds:
         with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
             first, again = 0, self._again
             while True:
-                for turn in range(first, self._rounds):
-                    once("round", partial(self._round, turn, pool), whole=True)
-                    if (standing := arrived()) is not None:
-                        self.journal_take(standing)
+                if not first:
+                    self._arrive()
+                    once("the way to the first laws", self._way, whole=True)
                     pause()
+                for turn in range(first, self._rounds):
+                    self._arrive()
+                    once("round", partial(self._round, turn, pool), whole=True)
+                    pause()
+                self._arrive()
                 # An answer of its own: a fit that goes on later in its rounds doesn't have the laws of these.
                 if not again or once("whether the trait has settled", self._settled, whole=True):
                     return
@@ -323,13 +341,25 @@ class _Rounds:
             self._explained.restart()
         self._starts.means()
 
+    def _arrive(self) -> None:
+        if (standing := arrived()) is not None:
+            self.journal_take(standing)
+
+    def _ready(self, anew: bool) -> None:
+        """The chains draw from the laws as they are now, and a yes/no trait's likelihood is written ``anew``. Where a stopped fit goes on within a read, that was done before it began."""
+        if anew and not self._midway:
+            self._starts.turn()
+        self._midway = False
+        self._starts.hold_at([update.numbers for update in self._updates])
+
+    def _way(self) -> None:
+        """From no effects to those of the first laws."""
+        self._ready(anew=self._rounds < _FIRST_TURN)
+        self._starts.read()
+
     def _round(self, turn: int, pool: ThreadPoolExecutor) -> None:
         starts, updates, keep = self._starts, self._updates, turn >= self._late
-        if turn in (self._rounds // _FIRST_TURN, self._late):
-            starts.turn()
-        starts.hold_at([update.numbers for update in updates])
-        if turn == 0:
-            starts.read()  # the way from no effects to those of the first laws
+        self._ready(anew=turn > 0 and turn in (self._rounds // _FIRST_TURN, self._late))
         moved = range(len(starts.stretches)) if turn == 0 else self._sets[turn % len(self._sets)]
         starts.read(moved, keep=keep)
         if self._explained is not None and keep:
@@ -355,12 +385,14 @@ class _Rounds:
         if isinstance(standing, Gone):  # the rounds ended with an error, and nothing goes on from there
             return
         self._starts.go_on(**standing.starts)
+        self._midway = "slopes" in standing.starts
         for update, own in zip(self._updates, standing.updates, strict=True):
             vars(update).update(deepcopy(own))
         if self._explained is not None:
             vars(self._explained).update(deepcopy(standing.explained))
         self.ways, self._began = standing.ways, time.perf_counter() - standing.seconds
-        self._starts.hold_at([update.before[0] for update in self._updates])  # the laws of the last round
+        if (last := [update.before[0] for update in self._updates if update.before is not None]):
+            self._starts.hold_at(last)  # the laws of the last round
 
 
 def learned(
