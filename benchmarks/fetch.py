@@ -38,11 +38,10 @@ FILES = {
     "ped": File(f"{PANEL}/20130606_g1k_3202_samples_ped_population.txt", "2020-05-25", 97_483, "4e164b717433fc9bfc16e29b20e5b4659b4216185b3275322d421fe3d323c132"),
     "repeats": File(f"{UCSC}/simpleRepeat.txt.gz", "2022-10-19", 29_804_554, "cd8a0d52fcdd254333572e1fd05ce9dea6a5b20396df188d917baae1967c4d3b"),
     "refseq": File(f"{UCSC}/ncbiRefSeqCurated.txt.gz", "2025-08-13", 4_801_131, "67090326b606658bdabdfe5f8dcb97b7943ac802c7945399522be7174ec021ca"),
-    "beagle": File("https://faculty.washington.edu/browning/beagle/beagle.27Feb25.75f.jar", "2025-02-27", 316_844, "7319f4af9638be05c18dcc1bfb8fb41a58a09293507ebf0d54617d0e40df5a70"),
     "maps": File("https://bochet.gcc.biostat.washington.edu/beagle/genetic_maps/plink.GRCh38.map.zip", "2025-11-03", 47_469_980, "521549889b9ce0236142a4fb7db45d3f00035ec645e01465490d55f5b8ef26d6"),
 }
 """The phased 1000 Genomes panel of chromosome 22 with its index, its pedigree, UCSC's tables of tandem repeats and genes,
-and Beagle, which imputes in ``imputed_people``, with its recombination maps."""
+and the recombination maps that come with Beagle."""
 
 
 def sha256(path: Path) -> str:

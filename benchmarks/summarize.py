@@ -34,15 +34,15 @@ OWN_TABLES = {
     "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map",
     "few_cases": "benchmarks.few_cases", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
     "gene_sharing_yes_no": "benchmarks.prior_study.gene_gain", "hunt": "benchmarks.hunt", "learned_laws": "benchmarks.learned_laws",
+    "limits": "benchmarks.limits",
     "one_strong_record": "benchmarks.one_strong_record", "own_class": "benchmarks.prior_study.own_class_tables",
     "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
-    "sv_gain_all_records": "benchmarks.prior_study.sv_gain", "sv_grid": "benchmarks.sv_grid",
-    "wrong_priors": "benchmarks.wrong_priors",
+    "sv_gain_all_records": "benchmarks.prior_study.sv_gain",
     "yardstick": "benchmarks.yardstick", "yeast_crosses": "benchmarks.yeast_crosses", "yeast_strains": "benchmarks.yeast_strains",
 }
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
-FINISHED = {"expression"}
+FINISHED = {"expression", "sv_grid"}
 """Folders whose tables were made by a script that has left. They stay as they are, and the page names the commit that has the script."""
 EUROPEANS = "Trained on Europeans, 10% of the SVs causal, scored in "
 GAIN_CASES = {

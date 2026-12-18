@@ -6,7 +6,8 @@
 the same before it begins, and ends at once where the machine is too small. Memory doesn't grow with the number of traits: a finished one waits on
 the disk.
 
-While it runs, the fit keeps a copy of the genotypes it uses in its folder. How large it gets is in the first line that `--check` says about memory.
+While it runs, the fit keeps a copy of the genotypes it uses in memory. How large that is stands in the first line that `--check` says about memory, and the
+memory for one trait includes it.
 
 ## Stopping and going on
 
