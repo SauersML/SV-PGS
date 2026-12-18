@@ -31,7 +31,7 @@ from benchmarks.averages.learn_on_genotypes import Engine, columns_of, judged, o
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED
 from benchmarks.prior_study.arms import replaced
-from sv_pgs import dual_solve, law_learning, piece_chains, piece_sweeps, posterior_chains, progress, side_by_side
+from sv_pgs import law_learning, piece_chains, piece_sweeps, posterior_chains, progress, side_by_side
 
 DRAWS = 128
 """The states of its posterior that a trait keeps."""
@@ -114,7 +114,7 @@ def together(engine: Engine, columns: Any, base: np.ndarray, count: int, given: 
         fitted[number] = numbers, learned.laws[0]["parts"], posterior.mean
 
     began, worked = time.perf_counter(), time.process_time()
-    with replaced((dual_solve, side_by_side), one_read=reads.timed(dual_solve.one_read)), timed(calls):
+    with replaced((side_by_side,), one_read=reads.timed(side_by_side.one_read)), timed(calls):
         side_by_side.side_by_side(engine.trait.gaussian.source, range(count), count, fit)
     seconds, work = time.perf_counter() - began, time.process_time() - worked
     begun, ended, before, after, beside, pieces, of_traits, of_chains = np.array(reads.spans).T

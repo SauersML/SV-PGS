@@ -4,7 +4,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs import dual_solve
+from sv_pgs import dual_solve, side_by_side
+from sv_pgs.covariates import DualModels
 from sv_pgs.compute_budget import _try_import_cupy
 from tests.budgets import cuda_budget
 from tests.oracles import DenseDualSource
@@ -16,10 +17,10 @@ pytestmark = pytest.mark.cuda
 
 def test_cuda_code_tiles_keep_the_certificate() -> None:
     standardized, codes, means, scales, bounds, covariates, weights, variances, prior_mean, response = _coded_problem(43)
-    source = dual_solve.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, cupy, 1 << 28))
-    models = dual_solve.DualModels(cupy.asarray(weights), cupy.asarray(variances), cupy.asarray(covariates), cupy)
+    source = side_by_side.StreamedDualSource(_CodeTileSource(codes, means, scales, bounds, cupy, 1 << 28))
+    models = DualModels(cupy.asarray(weights), cupy.asarray(variances), cupy.asarray(covariates), cupy)
     right = dual_solve.mean_right_hand_side(models, cupy.asarray(response), cupy.asarray(standardized @ prior_mean))
-    count = dual_solve.PassCount()
+    count = side_by_side.PassCount()
     host_right = cupy.asnumpy(right)
     bound = cupy.asarray(_solve_bound(host_right))
     solved, norms = dual_solve.certified_block_cg(source, models, right, cupy.arange(MODEL_COUNT), bound, count, "test")
@@ -42,9 +43,9 @@ def test_cuda_certified_solve_matches_the_host(problem) -> None:
     results = []
     for array_module in (np, cupy):
         source = DenseDualSource(array_module.asarray(genotypes), bounds, array_module)
-        models = dual_solve.DualModels(array_module.asarray(weights), array_module.asarray(variances), array_module.asarray(covariates), array_module)
+        models = DualModels(array_module.asarray(weights), array_module.asarray(variances), array_module.asarray(covariates), array_module)
         right = dual_solve.mean_right_hand_side(models, array_module.asarray(response), array_module.asarray(genotypes @ prior_mean))
-        count = dual_solve.PassCount()
+        count = side_by_side.PassCount()
         host_right = np.asarray(right.get() if hasattr(right, "get") else right)
         assert np.all(np.isfinite(host_right))
         bound = array_module.asarray(_solve_bound(host_right))
@@ -69,10 +70,10 @@ def test_the_operator_runs_inside_a_tight_device_ledger() -> None:
     columns = 400
     values = generator.standard_normal((samples, columns))
     column_models = np.arange(columns) % MODEL_COUNT
-    host_models = dual_solve.DualModels(weights, variances, covariates, np)
-    expected = dual_solve.apply_operator(DenseDualSource(genotypes, bounds, np), host_models, values, column_models, dual_solve.PassCount(), "host")
+    host_models = DualModels(weights, variances, covariates, np)
+    expected = dual_solve.apply_operator(DenseDualSource(genotypes, bounds, np), host_models, values, column_models, side_by_side.PassCount(), "host")
     source = DenseDualSource(cupy.asarray(genotypes), bounds, cupy)
-    models = dual_solve.DualModels(cupy.asarray(weights), cupy.asarray(variances), cupy.asarray(covariates), cupy)
+    models = DualModels(cupy.asarray(weights), cupy.asarray(variances), cupy.asarray(covariates), cupy)
     device_values = cupy.asarray(values)
     device_columns = cupy.asarray(column_models)
     pool = cupy.get_default_memory_pool()
@@ -83,5 +84,5 @@ def test_the_operator_runs_inside_a_tight_device_ledger() -> None:
     # Every device allocation inside the scope is admitted by the ledger's allocator, which refuses any that would take
     # the device's held bytes past the capacity: the operator completing is the bound holding.
     with memory_scope(cuda_budget(capacity)):
-        got = dual_solve.apply_operator(source, models, device_values, device_columns, dual_solve.PassCount(), "device")
+        got = dual_solve.apply_operator(source, models, device_values, device_columns, side_by_side.PassCount(), "device")
     np.testing.assert_allclose(cupy.asnumpy(got), expected, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(expected))))

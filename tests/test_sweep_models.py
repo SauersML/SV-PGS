@@ -17,8 +17,9 @@ import pytest
 
 from sv_pgs import full_data_fit
 from sv_pgs.compute_budget import _cupy_device_context
+from sv_pgs.covariates import DualModels, column_squares
 from sv_pgs.device_sweep import MOMENTS, PANEL, PanelGrams, PanelSweeps, SweepLayout
-from sv_pgs.dual_solve import DualModels, PassCount, column_squares
+from sv_pgs.side_by_side import PassCount
 from tests.dense_sweep import oracle_sweep, sweep
 from tests.panel_kernels import PlainPanelKernels
 from tests.sweep_problem import sweep_problem

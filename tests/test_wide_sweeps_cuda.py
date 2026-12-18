@@ -10,11 +10,11 @@ import pytest
 
 from sv_pgs import full_data_fit, wide_sweeps
 from sv_pgs.card_genotypes import CardGenotypes
+from sv_pgs.covariates import DualModels, column_squares
 from sv_pgs.device_sweep import MOMENTS
-from sv_pgs.dual_solve import DualModels, column_squares, one_read
 from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.packed_genotypes import PackedGenotypes
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import one_read, side_by_side
 from sv_pgs.tie_members import MemberSplit
 from sv_pgs.wide_sweeps import WideSweeps, card_back_and_there, card_columns, card_spreads, card_squares
 from tests.budgets import detected_cards

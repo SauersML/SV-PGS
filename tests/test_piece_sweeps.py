@@ -13,7 +13,6 @@ import pytest
 from sv_pgs import piece_sweeps
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.device_sweep import MOMENTS
-from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_sweeps import (
@@ -27,6 +26,7 @@ from sv_pgs.piece_sweeps import (
     half_bytes,
 )
 from sv_pgs.shared_crosses import WHOLE, crosses
+from sv_pgs.side_by_side import DualTileSource
 from tests.sweep_problem import sweep_problem
 from tests.test_sweep_models import host_reference
 

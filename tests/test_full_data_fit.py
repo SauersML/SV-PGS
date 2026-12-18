@@ -14,12 +14,12 @@ import numpy as np
 import pytest
 
 from sv_pgs.config import TraitType
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.full_data_fit import scoring_models, stage0_lattice
 from sv_pgs.scale_mixture import scale_mixture_prior
+from sv_pgs.side_by_side import StreamedDualSource
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.trait_data import moment_starts
+from sv_pgs.trait_data import DualGaussian, moment_starts
 from tests.budgets import cpu_budget
 from tests.stores import DRAWS, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, covariate_residual_variance, training_statistics, trait_problem, trait_store
 

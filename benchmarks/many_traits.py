@@ -197,7 +197,7 @@ def fits(work: Path, first: int, count: int, shares: Sequence[float], one_ancest
 
 def sweeps(people: int, records: int, traits: list[int]) -> None:
     from sv_pgs.code_products import CodeBlockTile
-    from sv_pgs.dual_solve import covariate_whitener
+    from sv_pgs.covariates import covariate_whitener
     from sv_pgs.host_kernels import one_processor_free
     from sv_pgs.piece_sweeps import Pieces, PieceSweeps, entering
 

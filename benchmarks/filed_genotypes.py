@@ -25,14 +25,14 @@ import numpy as np
 from benchmarks.card_sweeps import CLASSES, COVARIATES, NODES
 from benchmarks.machine import processor
 from sv_pgs.compute_budget import usable_host_bytes
-from sv_pgs.covariates import Adjusted
+from sv_pgs.covariates import Adjusted, covariate_whitener
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.dual_solve import StreamedDualSource, covariate_whitener
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import PIECE, Pieces
 from sv_pgs.posterior_chains import CHAINS, PASSES
 from sv_pgs.shared_codes import _AT_ONCE, Disk, Filed, SharedCodes, _fill
 from sv_pgs.shared_rows import SharedRows
+from sv_pgs.side_by_side import StreamedDualSource
 from sv_pgs.store_block_source import BLOCK_RECORDS, StoreGenotypeBlockSource
 from sv_pgs.visits import Law
 from tests.budgets import cpu_budget
