@@ -26,6 +26,7 @@ import threading
 from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
+from functools import cached_property
 from pathlib import Path
 from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, cast
 
@@ -45,7 +46,7 @@ from sv_pgs.code_arrays import (
 )
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import VariantClass
-from sv_pgs.finished import IDENTITY_FILE, chromosome_identity
+from sv_pgs.finished import IDENTITY_FILE, chromosome_identity, tree_digest
 from sv_pgs.memory_broker import HOST, begin, broker_for, current_broker
 
 MANIFEST_FILE = "MANIFEST.json"
@@ -460,6 +461,11 @@ class DosageStore:
     @property
     def n_variants(self) -> int:
         return int(self.chromosome_starts[-1])
+
+    @cached_property
+    def digest(self) -> str:
+        """The SHA-256 of the whole store (``tree_digest``), whose files stay as they are while it is open, so every byte is read once."""
+        return tree_digest(self.root)
 
     def half_samples(self) -> tuple[HalfSamples, ...]:
         """Each selected half's sample manifest, in store column order.

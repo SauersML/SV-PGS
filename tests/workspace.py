@@ -434,7 +434,7 @@ class _Recorder:
         certificate = {name: np.zeros(len(models)) for name in ("unresolved", "budget_unresolved", "restored_best", *FINITE_TERMS)}
         certificate |= {name: np.zeros(len(models), dtype=np.int64) for name in ENDING_TERMS} | {"outer_criterion_met": np.ones(len(models), dtype=bool), "untried_weights": np.full(len(models), "")}
         return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), certificate, covariate_columns=np.asarray(request.covariate_columns), provenance=artifact.Provenance(
-            code_digest="synthetic fitter", store_digest=artifact.store_digest(store.root), sites_digest=artifact.sites_digest(store.root),
+            code_digest="synthetic fitter", store_digest=store.digest, sites_digest=artifact.sites_digest(store.root),
             cohort_digest=artifact.cohort_digest(request.research_ids), offset_digest=artifact.offset_digest(offset),
             problem_digest=fit_model.request_problem(request), prior_digest="synthetic prior",
         ))

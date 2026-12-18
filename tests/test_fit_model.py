@@ -15,12 +15,12 @@ import numpy as np
 import pytest
 
 from sv_pgs import fit_model
-from sv_pgs.artifact import cohort_digest, load_model, offset_digest, predict, sites_digest, store_digest, write_predictions
+from sv_pgs.artifact import cohort_digest, load_model, offset_digest, predict, sites_digest, write_predictions
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.finished import IDENTITY_FILE, Unit
+from sv_pgs.finished import IDENTITY_FILE, Unit, tree_digest
 from sv_pgs.fit_model import write_model
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.model_acceptance import FIT_FAILED
@@ -206,7 +206,7 @@ def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path:
             assert model.fit_counts[field.name] == value
         else:
             np.testing.assert_array_equal(model.certificate[field.name], value)
-    assert model.provenance.store_digest == store_digest(store_root)
+    assert model.provenance.store_digest == tree_digest(store_root)
     assert model.provenance.sites_digest == sites_digest(store_root)
     assert model.provenance.cohort_digest == cohort_digest(cohort.research_ids)
     assert model.provenance.offset_digest == offset_digest(None)
@@ -297,8 +297,9 @@ def test_fit_refuses_a_cohort_that_does_not_line_up(tmp_path: Path, store_root: 
 
 def test_the_seed_is_fixed_by_the_store_and_the_cohort(tmp_path: Path, store_root: Path) -> None:
     ids = [f"person{index}" for index in range(5)]
-    assert fit_model.cohort_seed(store_root, ids) == fit_model.cohort_seed(store_root, ids[::-1])
-    assert fit_model.cohort_seed(store_root, ids) != fit_model.cohort_seed(store_root, ids[1:])
+    with DosageStore.open(store_root) as store:
+        assert fit_model.cohort_seed(store, ids) == fit_model.cohort_seed(store, ids[::-1])
+        assert fit_model.cohort_seed(store, ids) != fit_model.cohort_seed(store, ids[1:])
 
 
 def _save_cohort(path: Path, cohort: _Cohort) -> None:
@@ -335,7 +336,8 @@ def test_a_store_goes_through_fit_and_score_to_the_held_out_predictions(tmp_path
     _save_cohort(tmp_path / "cohort.npz", cohort)
     assert write_model(store_root, tmp_path / "cohort.npz", tmp_path / "model", cpu_budget()) == {}
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]
-    assert driver.calls[0]["seed"] == fit_model.cohort_seed(store_root, cohort.research_ids)
+    with DosageStore.open(store_root) as store:
+        assert driver.calls[0]["seed"] == fit_model.cohort_seed(store, cohort.research_ids)
     held_out = ~cohort.training[:, 0]
     np.savez(tmp_path / "people.npz", sample_indices=cohort.store_columns[held_out], covariates=cohort.covariates[held_out],
              covariate_names=np.array(cohort.covariate_names))

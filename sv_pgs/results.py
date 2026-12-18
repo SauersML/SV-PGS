@@ -191,7 +191,7 @@ def _request(store: DosageStore, people: People, folder: Path, traits: Sequence[
     return FitRequest(
         store=store, store_columns=people.store_columns, covariates=design[kept], covariate_names=tuple(names), covariate_columns=np.ones((len(traits), len(names)), dtype=bool),
         targets=targets[kept], training=known & ~held[:, None], model_names=tuple(traits), trait_types=tuple(kinds), research_ids=tuple(people.names), log_variance_offset=None,
-        budget=budget, work_dir=work_folder(folder / FIRST_MODEL), seed=cohort_seed(store.root, people.names),
+        budget=budget, work_dir=work_folder(folder / FIRST_MODEL), seed=cohort_seed(store, people.names),
     ), people
 
 

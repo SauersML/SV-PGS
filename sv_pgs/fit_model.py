@@ -27,7 +27,6 @@ from sv_pgs.artifact import (
     read_arrays,
     save_model,
     sites_digest,
-    store_digest,
 )
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType
@@ -248,9 +247,9 @@ def _restart(request: FitRequest) -> Path:
 
 
 def _memory(request: FitRequest) -> list[Needed]:
-    """What decides the memory of ``request``'s fits. The store's digest, which can take minutes, is needed only where a stopped fit has left its genotypes."""
+    """What decides the memory of ``request``'s fits. The store's digest, for which all of it is read, is needed only where a stopped fit has left its genotypes."""
     restart = _restart(request)
-    store_key = store_digest(request.store.root) if any(restart.glob("*/genotypes")) else None
+    store_key = request.store.digest if any(restart.glob("*/genotypes")) else None
     groups = model_groups(request.targets, request.training, request.trait_types)
     adjusted = np.column_stack([np.ones(request.model_count, dtype=bool), request.covariate_columns])
     reliability = store_log_reliability(request.store, request.log_variance_offset)
@@ -281,7 +280,7 @@ def fit(request: FitRequest) -> FittedModel | None:
     """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later. Each has a fit of its own; then the yes/no traits of the same
     people learn from each other (``related_traits``)."""
     row_count, model_count = request.store_columns.shape[0], request.model_count
-    store_key, sites = store_digest(request.store.root), sites_digest(request.store.root)
+    store_key, sites = request.store.digest, sites_digest(request.store.root)
     identity = fit_identity(request, store_key)
     covariates = np.column_stack([np.ones(row_count), request.covariates])
     fitted = fit_models(
@@ -332,9 +331,9 @@ def fit(request: FitRequest) -> FittedModel | None:
     return result
 
 
-def cohort_seed(store_root: str | Path, research_ids: Sequence[str]) -> int:
+def cohort_seed(store: DosageStore, research_ids: Sequence[str]) -> int:
     """The fit's seed from the store and the cohort, so the same inputs always give the same model."""
-    return int.from_bytes(hashlib.sha256(f"{store_digest(store_root)}\n{cohort_digest(research_ids)}".encode()).digest(), "big")
+    return int.from_bytes(hashlib.sha256(f"{store.digest}\n{cohort_digest(research_ids)}".encode()).digest(), "big")
 
 
 def cohort_request(store_path: str | Path, cohort_path: str | Path, work_dir: Path, budget: ComputeBudget) -> FitRequest:
@@ -367,7 +366,7 @@ def cohort_request(store_path: str | Path, cohort_path: str | Path, work_dir: Pa
         log_variance_offset=None,
         budget=budget,
         work_dir=work_dir,
-        seed=cohort_seed(store_path, research_ids),
+        seed=cohort_seed(store, research_ids),
     )
 
 
