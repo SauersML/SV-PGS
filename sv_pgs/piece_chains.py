@@ -30,7 +30,7 @@ from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _Tables, _tables, genotypes_at, move, shares_of
 from sv_pgs.progress import timing
 from sv_pgs.shared_rows import PEOPLE, column_sums
-from sv_pgs.visits import BLOCK, KINDS, LOTS, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, own_numbers, shared_by_chains
+from sv_pgs.visits import BENT, BLOCK, KINDS, LOTS, OWN_TERMS, SUMS, WORD, Law, Laws, bent, draw, laid, links
 from sv_pgs.yes_no_terms import Asked, Reference, terms_of
 
 
@@ -99,8 +99,8 @@ def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: i
     single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
     of_people = single * len(("weight", "image", "carried")) + double * len(("residual", "weighted by person"))
     at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect"))) + single * BLOCK
-    once = ("middle", "start", "own", "per", "acting", "resting", "drawn", "least", "moved", *SUMS, *LOTS), ("unit", "precise", "at rest", "to act", "node", "linked")
-    on_processor = max(single * ((KINDS + 2) * (nodes + LANES) + len(once[0])) + double * len(once[1]), single * own_numbers(nodes, numbers))
+    once = ("middle", "start", "own", "per", "acting", "resting", "drawn", "least", "moved", *SUMS, *LOTS, *BENT), ("unit", "precise", "at rest", "to act", "node", "linked")
+    on_processor = single * ((KINDS + 2) * (nodes + LANES) + len(once[0])) + double * len(once[1])
     return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, all_workers()) * on_processor * piece
 
 
@@ -243,13 +243,11 @@ def _drawn(
     steps, found = effect.astype(np.float64), np.empty((len(effect), len(SUMS) + first._numbers, members.size))
     keys, sides = np.concatenate([_keys(fit._streams, number) for fit in fits]), np.concatenate([fit._sides for fit in fits])
     signs, left, ends = first._sign[members], np.stack([own.left[here] for own in common.weighed]), np.cumsum([0, *map(len, linked)])
-    for tasks, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect):
-        with in_turns(len(tasks)):
-            launch(
-                draw, tasks, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.stack(partners), laws_here, likelihoods, common.owner,
-                common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, sides, effect, steps, found,
-            )
-        del likelihoods
+    with in_turns(len(effect)):
+        launch(
+            draw, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.stack(partners), laws_here,
+            *bent(terms, common.owner, squares, len(laws_here.counts)), common.owner, common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, sides, effect, steps, found,
+        )
     return effect, steps, found
 
 

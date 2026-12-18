@@ -532,7 +532,7 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
 
     def launch(kernel, first, *arguments):
         if kernel is piece_chains.draw:
-            drawn.append(np.count_nonzero(first >= 0))  # the chains
+            drawn.append(first.shape[1])  # the chains
         return launched(kernel, first, *arguments)
 
     def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
@@ -799,7 +799,7 @@ def test_a_pass_s_random_numbers_follow_their_laws_and_tell_nothing_of_each_othe
     visits._draw_lots(state, np.float32(1.0), lots)
     # A right law is refused once in 10,000 times (Kolmogorov and Smirnov).
     for name, numbers in zip(visits.LOTS, lots.astype(np.float64)):
-        assert stats.kstest(numbers, {"normal": "norm", "wait": "expon"}.get(name, "uniform")).pvalue > 1e-4, name
+        assert stats.kstest(numbers, {"normal": "norm", "wait": "expon", "stay": "expon"}.get(name, "uniform")).pvalue > 1e-4, name
     whole = np.concatenate([lots, np.roll(lots, 1, axis=1), np.roll(lots, lanes.LANES, axis=1), np.square(lots[2:3])]).astype(np.float64)
     # Five standard errors of a correlation of 0: once in two million times for each of the pairs.
     assert np.abs(np.corrcoef(whole) - np.eye(len(whole))).max() < 5.0 / np.sqrt(lots.shape[1])
@@ -829,7 +829,7 @@ def _visited(terms: np.ndarray, pull: float, of_lane: np.ndarray, of_node: np.nd
     for first in range(0, members, visits.BLOCK):
         here = min(visits.BLOCK, members - first)
         visits._visit(
-            first, np.zeros((here, visits.BLOCK), dtype=single), laid, start, nothing, np.ones(members, dtype=single), lots, True, found.effect, found.node, nothing,
+            first, np.zeros((here, visits.BLOCK), dtype=single), laid, None, None, start, nothing, np.ones(members, dtype=single), lots, True, found.effect, found.node, nothing,
             np.zeros((members, 0), dtype=single), np.zeros(0, dtype=single), np.empty(nodes, dtype=single), np.empty(nodes, dtype=single), np.zeros(visits.BLOCK, dtype=single), np.empty(here, dtype=single),
             found.tally, found.seen,
         )
@@ -872,7 +872,7 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
     effect, sums = np.zeros(1, dtype=np.float32), np.empty((len(SUMS) + 1, 1))
     visits._passes(
         np.zeros((1, 1), dtype=np.int16), np.zeros((1, visits.BLOCK), dtype=np.float32), np.zeros((1, 0), dtype=np.float32), 0, none[:0], none, np.zeros((1, 1), dtype=np.uint64), laws, 0, 0.0,
-        np.zeros(1), 1.0, one, none, one, np.full((1, 1), product, dtype=np.float32), 0, 1, passes, 5, np.float32(1.0), effect, sums,
+        None, np.zeros(1), 1.0, one, none, one, np.full((1, 1), product, dtype=np.float32), 0, 1, passes, 5, np.float32(1.0), effect, sums,
     )
     np.testing.assert_allclose(sums[SUMS.index("variance"), 0] / passes, density @ np.exp(grid), rtol=1e-5)
     np.testing.assert_allclose(sums[-1, 0] / passes, density @ rates, rtol=1e-5, atol=1e-5)
