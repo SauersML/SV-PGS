@@ -13,7 +13,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from all_of_us import measurement_model, output_tables
+from all_of_us import cli, measurement_model, output_tables
 from all_of_us.config import ARMS, BASELINE_DIRECTORY, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import final_store
 from all_of_us.fit import fit_budget, region_records, structural_records
@@ -21,14 +21,15 @@ from all_of_us.held_out import write_baseline_scores
 from all_of_us.mirror import push
 from all_of_us.output_tables import check_exportable, read_table
 from all_of_us.people import read_cohort
-from all_of_us.phenotypes import prepare_sample_table
+from all_of_us.phenotypes import prepare_sample_table, write_own_table
 from all_of_us.trait_definitions import disease_named, trait_named
 from all_of_us.trait_queries import phenotype_fingerprint
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, run_pipeline
-from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES, read_config
+from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES, read_config, step_versions
 from all_of_us.traits import phenotype_inputs, phenotypes_step
 from benchmarks import profile_log
 from benchmarks.bench_real import aou_rivals
+from launcher.workspace.cloud import same_versions
 from sv_pgs import artifact, fit_model
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore, HalfSamples, VARIANT_CLASS_LEGEND, encode_dosage_milli
@@ -509,6 +510,15 @@ def test_a_trait_can_come_from_a_table_of_ones_own_and_changes_no_other(workspac
     values, given = dict(zip(cohort.research_ids, cohort.targets[:, 0].tolist())), {person: value for person, value, _age, _sex in rows}
     assert all(values[person] == given[person] if person in given else np.isnan(values[person]) for person in values) and np.isfinite(cohort.targets).any()
 
+    # A new version of the traits from the health records makes nothing again for a run with only its own table.
+    versions = {name: step_versions(_STEPS[STEP_NAMES.index("phenotypes")], one) for name, one in (("plain", plain), ("both", both), ("alone", alone))}
+    assert {name: set(held) for name, held in versions.items()} == {
+        "plain": {"phenotypes of traits"}, "both": {"phenotypes of traits", "phenotypes of trait_tables"}, "alone": {"phenotypes of trait_tables"},
+    }
+    for config, held in ((plain, versions["plain"]), (both, versions["both"]), (alone, versions["alone"])):
+        raw = {"diseases": [], "traits": [{"name": name, "table": "/t.tsv"} if name in config.trait_tables else name for name in config.traits]}
+        assert same_versions("phenotypes", {"versions": held}, STEP_VERSIONS, raw)
+
     # The table's content is in the key, and its path isn't.
     moved = _own_table(tmp_path / "moved.tsv", rows)
     other = _own_table(tmp_path / "other.tsv", [(persons[0], 1.0, 50, "male"), *rows])
@@ -518,13 +528,13 @@ def test_a_trait_can_come_from_a_table_of_ones_own_and_changes_no_other(workspac
 
 @pytest.mark.parametrize("rows, columns, said", [
     ([("1", 2.5, 40, "male")], "person value age sex", "lacks the columns ['research_id']"),
-    ([("1", 2.5, 40, "male"), ("2", "", 40, "male")], "research_id value age sex", "line 3 of"),
-    ([("1", "high", 40, "male")], "research_id value age sex", "a number as value"),
-    ([("1", "inf", 40, "male")], "research_id value age sex", "a number as value"),
-    ([("1", 2.5, 1980, "male")], "research_id value age sex", "an age in years"),
-    ([("", 2.5, 40, "male")], "research_id value age sex", "needs a research ID"),
-    ([("1", 2.5, 40, "45880669")], "research_id value age sex", "sex is female or male"),
-    ([("1", 2.5, 40, "male"), ("1", 2.7, 41, "male")], "research_id value age sex", "line 3 of"),
+    ([("1", 2.5, 40, "male"), ("2", "", 40, "male"), ("3", "NA", 40, "")], "research_id value age sex", "a value that is no number in line 3, 4."),
+    ([("1", 2.5, 40, "male"), *(("", 2.5, 40, "male") for _line in range(12))], "research_id value age sex", "no research ID in line 3, 4, 5, 6, 7, 8, 9, 10, 11, 12 and others"),
+    ([("1", "inf", 40, "male")], "research_id value age sex", "a value that is no number in line 2"),
+    ([("1", 2.5, 1980, "male"), ("", 2.5, 40, "male")], "research_id value age sex", "an age that isn't one in years in line 2; no research ID in line 3."),
+    ([("1", 2.5, 40, "45880669"), ("2", 2.5, 40, "")], "research_id value age sex", "nobody whose sex is female or male"),
+    ([("1", 2.5, 40, "male"), ("1", 2.7, 41, "male")], "research_id value age sex", "a person who has a line above in line 3."),
+    ([("1", 2.5, 40, "male"), ("2", 2.5, 40, '"male'), ("3", 2.5, 40, "male")], "research_id value age sex", "quotation mark"),
 ])
 def test_a_table_of_ones_own_that_is_wrong_is_told_by_its_line_alone(workspace, tmp_path, rows, columns, said) -> None:
     synthetic, _client = workspace
@@ -533,6 +543,28 @@ def test_a_table_of_ones_own_that_is_wrong_is_told_by_its_line_alone(workspace, 
     with pytest.raises(ValueError, match=re.escape(said)) as raised:
         phenotypes_step(SimpleNamespace(config=dataclasses.replace(config, run_directory=tmp_path / "run"), bindings=None, mirror=None), made)
     assert "2.5" not in str(raised.value) and not (made / "my_ldl.tsv").exists()
+    # The run stops at its start, before the store, and the command that checks a table says the same.
+    stopped = dataclasses.replace(config, run_directory=tmp_path / "stopped")
+    with pytest.raises(ValueError, match=re.escape(said)):
+        run_pipeline(stopped, None, BUDGET, through="samples")
+    assert not any((tmp_path / "stopped").iterdir())
+    with pytest.raises(SystemExit, match=re.escape(said)):
+        cli.main(["table", str(tmp_path / "own.tsv")])
+
+
+def test_a_table_of_ones_own_keeps_people_whose_sex_is_not_recorded(tmp_path, capsys) -> None:
+    rows = [("1", 2.5, 40, "male"), ("2", 1.5, 50, "female"), ("3", 0.5, 60, ""), ("4", 0.25, 70, "Prefer not to say")]
+    write_own_table(Path(_own_table(tmp_path / "own.tsv", rows)["table"]), tmp_path / "made.tsv")
+    made = read_table(tmp_path / "made.tsv")
+    assert [(row["sex_at_birth_concept_id"], float(row["age_at_measurement_x_female"])) for row in made] == [("male", 0), ("female", 50), ("", 0), ("", 0)]
+    assert cli.main(["table", str(tmp_path / "own.tsv")]) == 0 and capsys.readouterr().out.endswith("own.tsv is right: 1-20 (suppressed) people\n")
+
+
+def test_a_run_with_only_tables_of_ones_own_asks_the_database_nothing(workspace, tmp_path, capsys) -> None:
+    synthetic, _client = workspace
+    raw = {**synthetic.raw, "diseases": [], "traits": [_own_table(tmp_path / "own.tsv", [("1", 2.5, 40, "male")])], "panel": None}
+    (tmp_path / "config.json").write_text(json.dumps(raw))
+    assert cli.main(["queries", "--config", str(tmp_path / "config.json")]) == 0 and "no database queries" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("entry, said", [

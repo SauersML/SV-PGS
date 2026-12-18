@@ -235,7 +235,10 @@ def records(cloud: Gcloud, held: dict) -> dict:
 def same_versions(step: str, record: dict, wanted: dict, config: dict) -> bool | None:
     """Whether a finished step's ``record`` names the versions a commit writes (``wanted``, its ``step_versions``) of what the
     run's ``config`` lists; None for a record that names none."""
-    names = [name for name in wanted if name == step or (name.startswith(f"{step} of ") and config.get(name.rpartition(" ")[2]))]
+    traits = config.get("traits") or []
+    # A trait is a name, or an entry with a table of the user's own.
+    listed = {**config, "traits": [name for name in traits if isinstance(name, str)], "trait_tables": [entry for entry in traits if not isinstance(entry, str)]}
+    names = [name for name in wanted if name == step or (name.startswith(f"{step} of ") and listed.get(name.rpartition(" ")[2]))]
     return record["versions"] == {name: wanted[name] for name in names} if record.get("versions") else None
 
 

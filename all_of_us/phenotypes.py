@@ -196,33 +196,56 @@ def prepare_sample_table(definition: DiseaseDefinition | MeasurementDefinition, 
 
 OWN_TABLE = ("research_id", "value", "age", "sex")
 """The columns of a user's own table of a measured trait."""
+SEXES = ("female", "male")
+TOLD = 10
+"""How many wrong lines of a table are named at once: enough to see what is wrong with it."""
+
+
+def read_own_table(source: Path) -> list[tuple[Any, ...]]:
+    """The people of a user's own table ``source`` of a measured trait, as its sample table has them: tab-separated, OWN_TABLE's columns among its own,
+    one line for each person who has a value, which is taken as it is. Another word than SEXES is an unrecorded sex, as it is in the health
+    records' traits. What is wrong is told at once, by its lines, never by a person or a value."""
+    if not source.is_file():
+        raise ValueError(f"there is no table {source} on this machine. A job reads the ops bucket under /mnt/disks/ops.")
+    people: dict[str, tuple[Any, ...]] = {}
+    wrong: dict[str, list[int]] = {}
+    with source.open(newline="", encoding="utf-8-sig") as handle:
+        rows = csv.DictReader(handle, delimiter="\t", strict=True)
+        try:
+            if missing := [name for name in OWN_TABLE if name not in (rows.fieldnames or ())]:
+                raise ValueError(f"{source} lacks the columns {missing}; it needs {', '.join(OWN_TABLE)}, with tabs between them.")
+            for row in rows:
+                person, sex = ((row[name] or "").strip() for name in ("research_id", "sex"))
+                value, age = (_number(row[name]) for name in ("value", "age"))
+                found = [what for what, so in (
+                    ("no research ID", not person), ("a person who has a line above", person != "" and person in people), ("a value that is no number", not np.isfinite(value)),
+                    ("an age that isn't one in years", not 0.0 < age < OLDEST_AGE),
+                ) if so]
+                for what in found:
+                    wrong.setdefault(what, []).append(rows.line_num)
+                people[person] = (person, value, age, age * age, age if sex == "female" else 0.0, sex if sex in SEXES else "")
+        except csv.Error as error:
+            raise ValueError(f"line {rows.line_num} of {source} has a quotation mark without its other one, or another fault of form: {error}.") from None
+    if wrong:
+        told = "; ".join(f"{what} in line {', '.join(map(str, lines[:TOLD]))}{' and others' if len(lines) > TOLD else ''}" for what, lines in wrong.items())
+        raise ValueError(f"{source} has {told}. Give each person one line, and leave out a person without a value.")
+    if not any(person[-1] for person in people.values()):
+        raise ValueError(f"{source} has nobody whose sex is {' or '.join(SEXES)}: write it with these words.")
+    return list(people.values())
+
+
+def _number(text: str | None) -> float:
+    try:
+        return float(text or "")
+    except ValueError:
+        return np.nan
 
 
 def write_own_table(source: Path, table: Path) -> None:
-    """A measured trait's sample table and its metadata from the user's own table ``source``: tab-separated, OWN_TABLE's columns among its own, one
-    row for each person who has a value, which is taken as it is. What is wrong is told by its line, never by the person or the value."""
-    if not source.is_file():
-        raise ValueError(f"there is no table {source}.")
-    people: dict[str, tuple[Any, ...]] = {}
-    with source.open(newline="", encoding="utf-8-sig") as handle:
-        rows = csv.DictReader(handle, delimiter="\t")
-        if missing := [name for name in OWN_TABLE if name not in (rows.fieldnames or ())]:
-            raise ValueError(f"{source} lacks the columns {missing}; it needs {', '.join(OWN_TABLE)}, with tabs between them.")
-        for row in rows:
-            line, person = f"line {rows.line_num} of {source}", (row["research_id"] or "").strip()
-            try:
-                value, age = float(row["value"] or ""), float(row["age"] or "")
-            except ValueError:
-                value = age = np.nan
-            if not person or not np.isfinite(value) or not 0.0 < age < OLDEST_AGE:
-                raise ValueError(f"{line} needs a research ID, a number as value and an age in years. Leave out a person without a value.")
-            if row["sex"] not in ("female", "male"):
-                raise ValueError(f"{line}: sex is female or male.")
-            if person in people:
-                raise ValueError(f"{line} has a person again who has a line above. Give each person one value.")
-            people[person] = (person, value, age, age * age, age if row["sex"] == "female" else 0.0, row["sex"])
+    """A measured trait's sample table and its metadata from the user's own table (``read_own_table``)."""
+    people = read_own_table(source)
     with table.open("w", encoding="utf-8", newline="") as handle:
-        csv.writer(handle, delimiter="\t").writerows([("person_id", "target", *TRAIT_COVARIATES), *people.values()])
+        csv.writer(handle, delimiter="\t").writerows([("person_id", "target", *TRAIT_COVARIATES), *people])
     metadata = {"covariate_columns": TRAIT_COVARIATES, "target_definition": "the values of the user's own table, as they are"}
     table.with_name(table.name + ".metadata.json").write_text(json.dumps(metadata, indent=2), encoding="utf-8")
 
