@@ -25,7 +25,8 @@ from scipy.interpolate import BSpline
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.config import VariantClass
-from sv_pgs.effect_law import FREQUENCY_SLOPE, OwnColumns
+from sv_pgs.effect_law import CODING, FREQUENCY_SLOPE, TRAIT, OwnColumns
+from sv_pgs.gene_changes import CODING_BASE, OTHER_PROTEIN, OUTSIDE, SAME_PROTEIN
 from sv_pgs.finished import named_digest
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.scale_mixture import AnnotationGroup, _sum_to_zero_rows
@@ -268,6 +269,8 @@ class _LawColumn(NamedTuple):
     mean: float
     spread: float = 1.0
     """What they are divided by."""
+    known: tuple[float, float] = (np.nan, np.nan)
+    """The mean and the standard deviation of the published prior of the log of its factor, NaN where none is."""
 
 
 def _law_annotation(name: str, values: np.ndarray, legend: Sequence[str] | None) -> list[_LawColumn]:
@@ -278,8 +281,10 @@ def _law_annotation(name: str, values: np.ndarray, legend: Sequence[str] | None)
         codes = np.asarray(values).astype(np.int64)
         level = np.where((codes < 0) | (codes >= len(legend)), len(legend), codes).astype(np.min_scalar_type(len(legend)))
         counts = np.bincount(level, minlength=len(legend) + 1)
+        # What is published compares with a variant outside exons, so it holds where the levels do.
+        published = dict.fromkeys((SAME_PROTEIN, CODING_BASE, OTHER_PROTEIN), CODING) if name == "gene_change" and [*legend, "missing"][np.argmax(counts)] == OUTSIDE else {}
         return [
-            _LawColumn(f"{name} {label}", lambda rows, code=code: level[rows] == code, counts[code] / len(level))
+            _LawColumn(f"{name} {label}", lambda rows, code=code: level[rows] == code, counts[code] / len(level), known=published.get(label, (np.nan, np.nan)))
             for code, label in enumerate([*legend, "missing"]) if counts[code] and code != np.argmax(counts)
         ]
     known = np.isfinite(values)
@@ -329,6 +334,8 @@ class LawColumns:
     """What every column is divided by once its mean is taken off."""
     level: float
     """The log of the scale's mean."""
+    known: F64Array
+    """What is known of a law's numbers before any trait, as ``effect_law.Update`` takes it [2, numbers]. Half of a published factor is in how often a variant acts and half in how much, each on its own."""
     others: F64Array
     """Those after the frequency, of all records [records, columns - 1]: every trait has these, less their means and over their spreads."""
     _log_reliability: F64Array
@@ -354,9 +361,11 @@ class LawColumns:
         others -= means
         others /= spreads
         frequency, scale = _frequency_and_scale(variance, people, log_reliability)
+        middle, width = np.array([(np.nan, np.nan), *(column.known for column in columns)]).T
+        half = np.stack([0.5 * middle, np.sqrt(0.5) * width])
         return cls(
             names=(_ALWAYS[0], *(column.name for column in columns)), means=np.append(frequency.mean(), means), spreads=np.append(1.0, spreads),
-            level=float(np.log(np.exp(scale).mean())), others=others, _log_reliability=log_reliability,
+            level=float(np.log(np.exp(scale).mean())), known=np.hstack([np.full((2, len(TRAIT)), np.nan), half, half]), others=others, _log_reliability=log_reliability,
         )
 
     @cached_property

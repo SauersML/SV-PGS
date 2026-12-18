@@ -116,3 +116,15 @@ def test_a_fit_whose_residuals_are_not_what_its_effects_leave_stops() -> None:
     trait.design = trait.design * np.array([1.0, 1.0, 1.0, 1.0, -1.0, 1.0])
     with pytest.raises(FloatingPointError, match="aren't what their effects leave"):
         sampled([trait], STATES, 4, paired=0)
+
+
+@pytest.mark.parametrize("away", [0.0, 3.0])
+def test_chains_read_on_until_the_size_of_their_score_is_certain(away: float) -> None:
+    """Free chains of a known spread. They are certain where they began at home, not where that was three deviations of their size away or where a pair stands apart."""
+    random = np.random.default_rng(7)
+    sizes, products = 0.2 * random.standard_normal((64, CHAINS)), 10.0 + random.standard_normal((64, CHAINS))
+    assert posterior_chains._certain(products, sizes, np.full(CHAINS, 0.2 * away), 2) == (away == 0.0)
+    apart = products + np.where(np.arange(CHAINS) < 2, 4.0, 0.0)
+    assert not posterior_chains._certain(apart, sizes, np.zeros(CHAINS), 2)
+    # A score whose size hardly depends on theirs is certain wherever they began.
+    assert posterior_chains._certain(10.0 + 0.01 * (products - 10.0), sizes, np.full(CHAINS, 0.2 * away), 2)

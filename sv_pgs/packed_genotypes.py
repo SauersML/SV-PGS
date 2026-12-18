@@ -122,14 +122,14 @@ class PackedGenotypes:
             )
         self._unseen[slot] = None
 
-    def unpack(self, start: int, stop: int, codes: Any) -> None:
-        """The signed codes of the records ``start`` to ``stop``, whole pieces, into ``codes`` [record][person], whose rows are whole 32-bit words."""
+    def unpack(self, start: int, stop: int, rows: NDArray[np.int32], codes: Any) -> None:
+        """The signed codes of the records ``start`` to ``stop``, whole pieces, each into its row of ``codes`` [.][person] by ``rows``, where -1 leaves it out. A row is whole 32-bit words."""
         first, last = np.searchsorted(self.starts, (start, stop)).tolist()
-        fours = codes.view(self._cupy.uint32)
+        fours, into = codes.view(self._cupy.uint32), self._cupy.asarray(rows)
         for number in range(first, last):
             piece, places = self._pieces[number], self.brought(number, (number + 1) % len(self._pieces))
             kernel("codes", "unpack")((-(-places.words.size // _THREADS),), (_THREADS,), (
-                places.words, places.ahead, places.first, places.others, fours[piece.start - start : piece.stop - start], np.int64(places.words.size),
+                places.words, places.ahead, places.first, places.others, into[piece.start - start :], fours, np.int64(places.words.size),
                 np.int32(math.prod(places.words.shape[1:])), np.int32(fours.shape[1]),
             ))
 

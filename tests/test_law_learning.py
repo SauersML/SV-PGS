@@ -22,7 +22,7 @@ from sv_pgs.trait_data import DualGaussian, MomentStart, Trait
 from sv_pgs.visits import SUMS
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
-from tests.stores import BLOCK_CAP, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, made_up_trait, write_store
+from tests.stores import BLOCK_CAP, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, made_up_trait, statistics_of, write_store
 
 OWN = {"chr19": 150, "chr20": 130}
 """The records that vary among the trait's people, by chromosome."""
@@ -45,7 +45,7 @@ class Made:
         write_store(root, [milli])
         store, self.covariates = DosageStore.open(root), np.column_stack([np.ones(SAMPLES), covariate])
         self.target, self.training = target, np.arange(SAMPLES) < TRAINING
-        self.statistics = store_block_source.compute_product_statistics(store, all_codes(store), self.covariates, target[:, None], 1, cpu_budget(), WORKSPACE_BYTES)
+        self.statistics = statistics_of(store, all_codes(store), self.covariates, target[:, None], 1, cpu_budget(), WORKSPACE_BYTES)
         everywhere, rows = np.concatenate(list(foreign.values())), self.statistics.active_rows
         self.foreign = everywhere[rows]
         # A column that is the same for a record of the trait's own whatever stands beside it.
