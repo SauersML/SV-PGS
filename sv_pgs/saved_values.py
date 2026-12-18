@@ -8,9 +8,11 @@ from collections.abc import Callable
 from enum import Enum
 from importlib import import_module
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import numpy as np
+
+from sv_pgs.memory_broker import HOST_PIECE_BYTES
 
 FORM, ARRAYS = "form.json", "arrays.bin"
 _PACKAGE = "sv_pgs."
@@ -84,16 +86,58 @@ def decode(value: Any, array: Callable[[Any], np.ndarray], other: Callable[[Any]
     return decoded(value)
 
 
+class Settled(np.ndarray):
+    """The view of an array that nobody writes to any more where it is seen."""
+
+
+class Laid(NamedTuple):
+    """A value as its two files hold it: its ``form``, and its ``arrays`` in C order, each with the place where it begins."""
+
+    form: str
+    arrays: list[tuple[int, np.ndarray]]
+
+    @property
+    def nbytes(self) -> int:
+        return sum(array.nbytes for _start, array in self.arrays)
+
+    @property
+    def copied_bytes(self) -> int:
+        return sum(array.nbytes for _start, array in self.arrays if not isinstance(array, Settled))
+
+    def copied(self) -> Laid:
+        """The same in memory of its own, but for what is ``Settled``: what the value's arrays become later doesn't change it."""
+        return self._replace(arrays=[(start, array if isinstance(array, Settled) else np.array(array, order="C")) for start, array in self.arrays])
+
+    def write(self, folder: Path) -> None:
+        with open(folder / ARRAYS, "wb") as file:
+            for start, array in self.arrays:
+                file.write(bytes(start - file.tell()))
+                if array.flags.c_contiguous:
+                    array.tofile(file)
+                    continue
+                rows = max(HOST_PIECE_BYTES // max(array[:1].nbytes, 1), 1)
+                for first in range(0, len(array), rows):  # number by number it would keep every other thread waiting
+                    np.array(array[first : first + rows], order="C").tofile(file)
+        (folder / FORM).write_text(self.form, encoding="utf-8")
+
+
+def laid(value: Any, settled: bool = False) -> Laid:
+    """``settled``: all its arrays are."""
+    arrays, end = list[tuple[int, np.ndarray]](), 0
+
+    def keep(array: np.ndarray) -> list[Any]:
+        nonlocal end
+        start, order = end + -end % max(array.itemsize, 1), "F" if array.flags.f_contiguous and not array.flags.c_contiguous else "C"  # a number begins at a multiple of its size
+        written = array.T if order == "F" else array
+        arrays.append((start, written.view(Settled) if settled else written))
+        end = start + array.nbytes
+        return [start, array.dtype.str, order, *array.shape]
+
+    return Laid(json.dumps(encode(value, keep)), arrays)
+
+
 def write(folder: Path, value: Any) -> None:
-    with open(folder / ARRAYS, "wb") as arrays:
-
-        def keep(array: np.ndarray) -> list[Any]:
-            arrays.write(bytes(-arrays.tell() % max(array.itemsize, 1)))  # a number begins at a multiple of its size
-            start, order = arrays.tell(), "F" if array.flags.f_contiguous and not array.flags.c_contiguous else "C"
-            (array.T if order == "F" else array).tofile(arrays)
-            return [start, array.dtype.str, order, *array.shape]
-
-        (folder / FORM).write_text(json.dumps(encode(value, keep)), encoding="utf-8")
+    laid(value).write(folder)
 
 
 def read(folder: Path, memory: Memory | None = None) -> Any:

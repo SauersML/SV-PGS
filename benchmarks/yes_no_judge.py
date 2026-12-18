@@ -396,6 +396,22 @@ class Ceiling:
 # ---------------------------------------------------------------- the ridge
 
 
+def length(log_odds: np.ndarray, moved: np.ndarray, values: np.ndarray, slope: float, bend: float) -> float:
+    """How far to go along ``moved`` to the highest logistic likelihood less ``slope`` and ``bend`` of the prior there."""
+    low, high, at, first = 0.0, np.inf, 0.0, None
+    for _step in range(60):
+        chance = 1.0 / (1.0 + np.exp(-(log_odds + at * moved)))
+        up = float(moved @ (values - chance)) - slope - at * bend
+        first = up if first is None else first
+        if abs(up) <= 1e-3 * abs(first) and at > 0:
+            break
+        low, high = (at, high) if up > 0 else (low, at)
+        at += up / (float(np.square(moved) @ (chance * (1.0 - chance))) + bend)
+        if not low < at < high:
+            at = 0.5 * (low + high) if high < np.inf else 2.0 * low
+    return at
+
+
 def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowest: float, highest: float) -> tuple[np.ndarray, float]:
     """The effects per dosage on the log odds, and their prior variance: that of the highest evidence between ``lowest`` and ``highest``. Its logarithm is
     looked for in whole steps first, and with the products at that solution in quarters."""
@@ -426,18 +442,25 @@ def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowes
             system = products.copy()
             system[np.diag_indices(count)] += 1.0 / variance
             factor = cho_factor(system, lower=True, overwrite_a=True, check_finite=False)
+            log_odds, last = design @ free + (effects.astype(np.float32) @ dosages).astype(np.float64), None
             for _step in range(200):
-                log_odds = design @ free + (effects.astype(np.float32) @ dosages).astype(np.float64)
                 left = values - chances(log_odds)
-                constant = axes @ left
-                slope = (dosages @ left.astype(np.float32)).astype(np.float64) - middles * left.sum()
-                step = cho_solve(factor, slope - beside.T @ constant - effects / variance, check_finite=False)
-                effects += step
+                constant, slope, rest = axes @ left, (dosages @ left.astype(np.float32)).astype(np.float64) - effects / variance, design.T @ left
+                step = cho_solve(factor, slope - middles * left.sum() - beside.T @ constant, check_finite=False)
                 # The products are those about the records' means, which the constant takes.
-                free += np.linalg.solve(root.T, constant - beside @ step)
-                free[0] -= middles @ step
-                if step @ (products @ step + step / variance) < 1e-6:
+                along = np.linalg.solve(root.T, constant - beside @ step)
+                along[0] -= middles @ step
+                gain = float(step @ slope + along @ rest)
+                if gain < 1e-5:
                     break
+                # The bend is the one at the start, and with few cases it grows with the effects: so each way leaves out the last one, and is gone to its highest point.
+                if last is not None:
+                    more = max(0.0, (gain - float(step @ last[2] + along @ last[3])) / last[4])
+                    step, along = step + more * last[0], along + more * last[1]
+                last = step, along, slope, rest, gain
+                moved = design @ along + (step.astype(np.float32) @ dosages).astype(np.float64)
+                far = length(log_odds, moved, values, float(effects @ step) / variance, float(step @ step) / variance)
+                effects, free, log_odds = effects + far * step, free + far * along, log_odds + far * moved
             else:
                 raise ValueError("the ridge's steps don't settle")
             height = float(values @ log_odds - np.logaddexp(0, log_odds).sum() - 0.5 * effects @ effects / variance - 0.5 * count * np.log(variance) - np.log(np.diag(factor[0])).sum())

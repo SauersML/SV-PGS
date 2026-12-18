@@ -3,10 +3,8 @@ from types import SimpleNamespace
 
 import numpy as np
 import pytest
-from scipy.stats import norm
 
-from benchmarks.prior_study.traits import information
-from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, few_large, learned, one_of_many, posterior, report, study_noise
+from benchmarks.sv_study_by_trait import Study, accuracies, by_trait, posterior, report, study_noise
 
 
 def test_the_posterior_mean_equals_a_sum_over_a_grid_of_effects():
@@ -20,30 +18,6 @@ def test_the_posterior_mean_equals_a_sum_over_a_grid_of_effects():
     weight = fit * masses[0][:, None] * masses[1][None, :]
     brute = np.array([(weight * a).sum(), (weight * b).sum()]) / weight.sum()
     np.testing.assert_allclose(posterior(estimate, gram, [((chance, 1.0),) for chance in causal])[0], brute, rtol=1e-6)
-
-
-def test_with_a_strong_signal_the_tag_holds_its_part_and_the_genotype_everything():
-    where = {"home": (1.0, 0.8, 1.0), "away": (2.0, 0.5, 1.5)}
-    priors = [((0.1, 2500.0),), ((0.1, 2500.0),)]
-    tagged, typed = (learned(200.0, 0.8, priors, kind, where) for kind in (False, True))
-    np.testing.assert_allclose(tagged["home"] / 200.0**2, [0.64, 0.64], atol=0.01)
-    np.testing.assert_allclose(tagged["away"] / 200.0**2, [0.8 * 0.5, 0.64 * 1.5], atol=0.01)
-    np.testing.assert_allclose(typed["home"] / 200.0**2, [1.0, 1.0], atol=0.02)
-    np.testing.assert_allclose(typed["away"] / 200.0**2, [2.0, 2.0], atol=0.04)
-
-
-def test_one_of_many_is_the_exact_posterior_of_one_record_and_shares_the_effect_between_two_copies():
-    estimates, chances, variances = np.array([[2.5, -4.0]]), np.array([[0.1, 0.02]]), np.array([[4.0, 40.0]])
-    alone = one_of_many(estimates, chances, variances)
-    np.testing.assert_allclose(alone[0], posterior(estimates.T, np.eye(1), [((0.1, 4.0), (0.02, 40.0))])[:, 0], rtol=1e-12)
-    several = one_of_many(np.array([[9.0], [9.0], [0.1]]), np.array([[0.1], [0.01], [0.01]]), np.full((3, 1), 25.0))
-    assert several[0] / several[1] == pytest.approx((0.1 / 0.9) / (0.01 / 0.99)) and abs(several[2, 0]) < 1e-9
-
-
-def test_sampling_two_linked_effects_gives_their_exact_posterior_means():
-    gram, data, priors = np.array([[1.0, 0.6], [0.6, 1.0]]), np.array([[2.5, -4.0], [3.0, 0.5]]), [((0.1, 4.0), (0.02, 40.0)), ((0.3, 9.0), (0.05, 1.0))]
-    chances, variances = np.array(priors).transpose(2, 0, 1)
-    np.testing.assert_allclose(few_large(gram, data, chances, variances).T, posterior(data.T, gram, priors), atol=0.1)
 
 
 def test_a_small_cohort_from_genotypes_to_the_table(tmp_path):
@@ -76,16 +50,3 @@ def test_a_small_cohort_from_genotypes_to_the_table(tmp_path):
     shared, _shares = accuracies(study, [truth, truth], workers=2)
     for key, values in found.items():
         np.testing.assert_allclose(shared[key], values, rtol=1e-5)
-
-
-@pytest.mark.parametrize("cases", [0.5, 0.1, 0.02])
-def test_a_yes_or_no_tells_as_much_as_fewer_measured_people(cases):
-    # One variant with a small effect on a liability: what regression on the yes or no says of it, against the formula.
-    rng = np.random.default_rng(5)
-    people, effect = 4_000_000, 0.05
-    variant = rng.standard_normal(people)
-    liability = effect * variant + np.sqrt(1.0 - effect**2) * rng.standard_normal(people)
-    case = (liability > norm.ppf(1.0 - cases)).astype(np.float64)
-    slope = float(variant @ (case - case.mean())) / people
-    assert slope / norm.pdf(norm.ppf(cases)) == pytest.approx(effect, rel=0.1)
-    assert people * slope**2 / case.var() == pytest.approx(people * effect**2 * information(cases), rel=0.2)

@@ -47,7 +47,7 @@ def test_an_array_in_a_file_grows_and_keeps_what_it_has(tmp_path: Path) -> None:
         held.extend(stop - start)
         held.array[start:stop] = expected[start:stop]
     np.testing.assert_array_equal(held.array, expected)
-    assert not any(tmp_path.iterdir())
+    assert all(path.name.startswith(".nfs") for path in tmp_path.iterdir())  # what a network disk calls a file that is open and has no name
     assert held.takes(10) == (20 if disk.is_memory else 0)
 
 

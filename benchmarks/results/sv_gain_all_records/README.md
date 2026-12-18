@@ -1,5 +1,9 @@
 # What do structural variants add when every variant is there and the signal is as weak as in a real trait?
 
+<!-- version -->
+*Made with cd0941b2 (2026-12-16), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *The question and what is expected were written down before the first result. The fits with the package's default prior are still missing.*
 
 **Answer.** The data hold a clear gain from SVs, but a prior with one density for all records finds little of it. With the prior the effects were

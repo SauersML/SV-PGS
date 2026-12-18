@@ -39,6 +39,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs import THREADS_STARTED_TOO_EARLY, law_learning, posterior_chains
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.filed_arrays import free_bytes, on_memory
+from sv_pgs.finished import UNDER_WAY, Unit, clean, discard, empty, facts, named_digest
 from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
 from sv_pgs.saved_fit import FittedPeople, ModelFit, prior_schema_digest
@@ -47,7 +48,6 @@ from sv_pgs.side_by_side import side_by_side
 from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
 from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
 from sv_pgs.config import TraitType
-from sv_pgs.content_identity import named_digest
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable
 from sv_pgs.dual_solve import DualGaussian, DualTileSource, StreamedDualSource
@@ -79,7 +79,6 @@ from sv_pgs.shared_covariates import shared_covariates
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from sv_pgs.shared_codes import Held
 from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
-from sv_pgs.units import UNDER_WAY, Unit, clean, discard, empty, facts
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -289,7 +288,7 @@ def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates:
         people=people, covariates=covariates, genotypes=genotypes.codes, places=genotypes.places, on_memory=on_memory(folder), table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
         chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=budget.cpu_threads, sets=len(sets),
-        traits=max(sets.values()), tables=len(budget.device_ids) != 1,
+        traits=max(sets.values()), tables=not budget.device_ids,
     )
 
 
@@ -590,7 +589,7 @@ def _fit_group(
     - ``now``: the models to fit, by default all; one left out that needs a genetic fit and has none in ``kept`` comes back as None.
     - ``mode_orders``: how many orders a yes/no model's mode search tries after the ridge start (``full_data_fit._mode_mixture``).
     - ``units``: the folder, by default one in ``work_dir``, of Stage 0
-      (``sv_pgs.units``), read again where its facts are the same. A ``store_key`` of None makes it this call's alone. A fit
+      (``sv_pgs.finished``), read again where its facts are the same. A ``store_key`` of None makes it this call's alone. A fit
       that was stopped goes on from its journal there (``fit_journal``), so it is the fit it would have been.
 
     Everything up to the finished models takes each model's covariates in the basis that its own people give (``shared_covariates``): their products are then
@@ -982,7 +981,7 @@ def fit_models(
     models are fitted now, and it returns None unless every other one was there already. ``laws``: for each model the law of its effects, or None where it is learned; only a measured trait's can be
     given, and an ``identity`` has to name it.
 
-    Each finished model is a unit (``sv_pgs.units``) of its own, models/<model>/ in the folder ``restart`` (by default one in
+    Each finished model is a unit (``sv_pgs.finished``) of its own, models/<model>/ in the folder ``restart`` (by default one in
     ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them); without
     an ``identity`` they are this call's alone. A group is taken up again unless every one of its models is there, with the request's ``seed``
     as every group is, so a rerun fits it the same way and a model's start and search orders are those it has alone. Only the missing

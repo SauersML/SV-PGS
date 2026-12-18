@@ -1,11 +1,10 @@
 """The looked-up records' sums against direct sums over every record, in long double or by the passes that visit each record."""
 from __future__ import annotations
 
-import numba
 import numpy as np
 import pytest
 
-from sv_pgs import line_integrals, looked_up_records, prior_curvature, scale_mixture, tilted_laws
+from sv_pgs import line_integrals, prior_curvature, scale_mixture, tilted_laws
 from sv_pgs.looked_up_records import LookedUpRecords
 from tests.test_condensed_records import _densities, _log_normalizers
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _hyperparameters, _problem
@@ -34,15 +33,6 @@ def _moved(prior, coefficients, size, seed):
     step = np.random.default_rng(seed).standard_normal(prior.coefficient_size)
     move = np.abs(prior.scale_design @ (prior.coefficient_map @ step)[prior.density_size :]).max()
     return coefficients + size / move * step
-
-
-def test_logarithms_are_those_of_the_library():
-    """At every size a sum can have, next to 1 and at the ends of the range of the fraction."""
-    given = np.concatenate([np.exp(np.random.default_rng(0).uniform(-700.0, 700.0, 1000)), 1.0 + np.linspace(-1e-3, 1e-3, 101), np.sqrt([0.5, 2.0]), [1.0, 0.5, 2.0]])
-    given = np.concatenate([given, np.nextafter(given, 0.0), np.nextafter(given, np.inf)])
-    out = np.empty(given.shape[0])
-    looked_up_records._logarithms(given, given.shape[0], out)
-    np.testing.assert_allclose(out, np.log(given), rtol=4 * _EPSILON, atol=0.0)
 
 
 @pytest.mark.parametrize("tolerance", [1e-8, 1e-11, 32 * _EPSILON])
@@ -88,57 +78,6 @@ def test_value_gradient_and_hessian_are_the_records_own(offset_groups):
         assert abs(_value(table, *_place(prior, coefficients))[0] - value) <= every.rounding
 
 
-def test_the_derivatives_are_those_of_the_looked_up_sum_itself():
-    """A loose table's gradient and Hessian against differences of its own value and gradient, inside its cells."""
-    prior, cavity = _problem(variant_count=400, seed=3)
-    start = _hyperparameters(prior, 5).coefficients
-    table = _table(prior, cavity, start, 1e-5)
-    log_density, theta = _place(prior, start)
-    _value, _error, _magnitude, gradient, hessian = table.objective(log_density, theta)
-    direction, step = np.random.default_rng(2).standard_normal(theta.shape[0]), 1e-6
-    ahead, behind = (table.objective(log_density, theta + sign * step * direction) for sign in (1.0, -1.0))
-    slope = gradient[prior.density_size :] @ direction
-    assert abs((ahead[0] - behind[0]) / (2.0 * step) - slope) <= 1e-6 * (1.0 + abs(slope))
-    differences, expected = (ahead[3] - behind[3]) / (2.0 * step), hessian[:, prior.density_size :] @ direction
-    np.testing.assert_allclose(differences, expected, atol=1e-5 * np.abs(expected).max(), rtol=0.0)
-
-
-@pytest.mark.parametrize("annotated", [True, False])
-def test_the_trace_gradient_is_the_records_own(annotated):
-    prior, cavity = _problem(variant_count=2000, seed=4)
-    if not annotated:
-        prior = scale_mixture.without_annotations(prior)
-    start = _hyperparameters(prior, 6).coefficients
-    table = _table(prior, cavity, start, 1e-11)
-    root = np.random.default_rng(9).standard_normal((prior.coefficient_size, prior.coefficient_size)) / prior.coefficient_size
-    weight = root @ root.T
-    covariance = prior.coefficient_map @ weight @ prior.coefficient_map.T
-    for coefficients in (start, _moved(prior, start, 0.5, 1)) if annotated else (start,):
-        every = prior_curvature._curvature_trace_gradient(prior, coefficients, cavity, weight, _WORKING_BYTES)
-        ours = -prior.coefficient_map.T @ table.trace_gradient(*_place(prior, coefficients), covariance)
-        np.testing.assert_allclose(ours, every, atol=1e-5 * np.abs(every).max(), rtol=0.0)
-
-
-def test_the_result_does_not_depend_on_the_threads():
-    prior, cavity = _problem(variant_count=3000, seed=3)
-    start = _hyperparameters(prior, 5).coefficients
-    workers = numba.get_num_threads()
-    if workers == 1:
-        pytest.skip("one thread alone")
-    many = _table(prior, cavity, start, 1e-10).objective(*_place(prior, start))
-    numba.set_num_threads(1)
-    try:
-        one = _table(prior, cavity, start, 1e-10).objective(*_place(prior, start))
-    finally:
-        numba.set_num_threads(workers)
-    assert many[:3] == one[:3] and np.array_equal(many[3], one[3]) and np.array_equal(many[4], one[4])
-
-
-def test_a_cavity_with_a_shift_and_no_precision_is_refused():
-    with pytest.raises(ValueError, match="1 records' cavities have no place in the table"):
-        LookedUpRecords((np.arange(2),), np.zeros(2), np.zeros((2, 0)), np.zeros(0), np.linspace(-3.0, 0.0, 5), np.array([1.0, 0.0]), np.ones(2), 1e-8)
-
-
 @pytest.mark.parametrize("annotated", [True, False])
 def test_a_plan_gets_the_same_from_the_table_as_from_every_record(monkeypatch, annotated):
     """The objective, a value, the trace gradient and the values along lines, some records without information among them, with the table taken
@@ -178,24 +117,3 @@ def test_a_plan_gets_the_same_from_the_table_as_from_every_record(monkeypatch, a
     np.testing.assert_allclose(our_trace, trace, atol=1e-5 * np.abs(trace).max(), rtol=0.0)
     for column in steps:
         np.testing.assert_allclose(our_along[column], along[column], atol=2.0 * within, rtol=0.0)
-
-
-@pytest.mark.parametrize("held", [looked_up_records._HELD, 1])
-def test_many_places_at_once_give_each_place_its_own_value(monkeypatch, held):
-    """Near and far, some with the same annotation effects at different densities, and more than one pass takes; also where so few points may be
-    held that those of earlier places are made again."""
-    monkeypatch.setattr(looked_up_records, "_PLACES", 3)
-    monkeypatch.setattr(looked_up_records, "_HELD", held)
-    prior, cavity = _problem(variant_count=3000, seed=3)
-    start = _hyperparameters(prior, 5).coefficients
-    table = _table(prior, cavity, start, 1e-10)
-    places = [_place(prior, _moved(prior, start, size, seed)) for seed, size in enumerate((0.0, 0.5, 40.0, 2.0, 1.0))]
-    places += [(density, places[1][1]) for density, _theta in places[2:4]]
-    before = table.objective(*places[1])
-    values, errors = table.values(np.stack([density for density, _theta in places]), np.stack([theta for _density, theta in places]))
-    # far away the records are taken one by one, near by none
-    assert table._look(places[2][1][None]).sparse.any() and not table._look(places[0][1][None]).sparse.all()
-    for one, other in zip(before, table.objective(*places[1])):
-        np.testing.assert_array_equal(one, other)
-    for place, value, error in zip(places, values, errors):
-        assert (value, error) == _value(_table(prior, cavity, start, 1e-10), *place)

@@ -236,8 +236,9 @@ class Update:
     """The law's numbers from round to round, from slopes alone: it sees neither a genotype nor a product, so every way to sample the effects can use it.
 
     A round runs with the law of ``numbers``. ``take`` gets the slopes of the stretches that moved in it, for each [2, pieces, numbers] (``slopes_of``, with ``pieces``), the two sets free of each
-    other's sampling error, and sets the next numbers. Between two visits a stretch counts with its last slopes, as the quadratic carries them to today's numbers, but only while none of these is
-    further than one step from where they were taken. After ``rounds`` of them ``found`` is the posterior."""
+    other's sampling error, and sets the next numbers. Between two visits a stretch counts with its last slopes, as the quadratic carries them to today's numbers, however far these have gone. A step
+    that left some out for that and scaled up the rest would take its information from too few pieces, where some directions have none, and which ones it took would hang on what they said. After
+    ``rounds`` of them ``found`` is the posterior."""
 
     def __init__(self, name: str, level: float, columns: int, stretches: int, rounds: int, seed: int, acting: float = ACTING, known: np.ndarray | None = None) -> None:
         """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``acting``: the prior's middle for the share of records that act. ``known``
@@ -268,13 +269,11 @@ class Update:
         for at, own in zip(moved, slopes, strict=True):
             self.last[at], self.stood[at] = own, self.numbers
             count += 1
-        near = np.flatnonzero(np.abs(self.stood - self.numbers).max(axis=1) <= 1.0)
-        counted, place, scale = [self.last[at] for at in near], self.stood[near].mean(axis=0), len(self.last) / near.size
-        fresh, slope = scale * information(counted), scale * sum(part.sum(axis=1).mean(axis=0) for part in counted)
+        place, fresh, slope = self.stood.mean(axis=0), information(self.last), sum(part.sum(axis=1).mean(axis=0) for part in self.last)
         self.matrix = fresh if self.matrix is None else 0.7 * self.matrix + 0.3 * fresh
         whole = positive(self.matrix)
         step = posterior(whole, slope + whole @ place, self.centre, 60, self.seed + self.turn, self.spread).mean - self.numbers
-        here, error = slope + whole @ (place - self.numbers), scale**2 * chance_error(counted)
+        here, error = slope + whole @ (place - self.numbers), chance_error(self.last)
         gain = float(here @ step - 0.5 * step @ whole @ step)
         if self.before is not None:
             stood, there, matrix, its_error = self.before

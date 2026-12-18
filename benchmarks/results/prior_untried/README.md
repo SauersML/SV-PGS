@@ -1,5 +1,9 @@
 # Does a fit miss parts of its prior because it never tries them?
 
+<!-- version -->
+*Made with 02bc3f1e (2026-12-16), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *The third part, strong LD, is done. The first two are still being fitted; all of their text was written before any fit was read.*
 
 **Answer.** In strong LD the fit begins at the wrong size of effects, and trying every weight doesn't yet get it out. Begun with one variance per standardized

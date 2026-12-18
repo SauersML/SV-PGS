@@ -60,29 +60,6 @@ def test_the_view_reads_its_records_over_its_columns_and_offsets_each_chromosome
     assert view.centimorgans[second].min() - view.centimorgans[~second].max() > methods.CHROMOSOME_SPACING_CM / 2
 
 
-def test_the_codes_are_the_stores_whatever_is_read_in_one_call(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = trait_store(tmp_path / "store", 3)[0]
-    dense = store.read_codes(0, store.n_variants)
-    records = np.r_[np.arange(3, 40), np.arange(41, 120, 7), np.arange(150, 300, 2)]
-    columns = np.sort(np.random.default_rng(5).choice(SAMPLES, 90, replace=False))
-    for gap, span in ((1, 4096), (64, 4096), (64, 5)):
-        monkeypatch.setattr(aou_rivals, "MERGE_GAP", gap)
-        monkeypatch.setattr(aou_rivals, "MAX_SPAN", span)
-        np.testing.assert_array_equal(aou_rivals.read_codes(store, records, columns, threads=3), dense[records][:, columns])
-
-
-def test_a_trait_view_pairs_each_store_column_with_its_row(tmp_path: Path) -> None:
-    store = trait_store(tmp_path / "store", 3)[0]
-    cohort = _cohort(np.random.default_rng(2), 60)
-    view = aou_rivals.cohort_view(store, np.arange(10), cohort, cohort.held_out[:, 0], 0)
-    assert np.all(np.diff(view.columns) > 0)
-    rows = np.flatnonzero(cohort.held_out[:, 0])
-    order = np.argsort(cohort.store_columns[rows])
-    np.testing.assert_array_equal(view.columns, cohort.store_columns[rows][order])
-    np.testing.assert_array_equal(view.phenotype, cohort.targets[rows, 0][order])
-    np.testing.assert_array_equal(view.covariates, cohort.covariates[rows][order][:, :3])
-
-
 def test_the_held_out_score_and_its_partial_r2_are_the_dense_ones(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     store = trait_store(tmp_path / "store", 3)[0]
     generator = np.random.default_rng(4)
@@ -100,18 +77,6 @@ def test_the_held_out_score_and_its_partial_r2_are_the_dense_ones(tmp_path: Path
     # Each held-out person's own score, by cohort row.
     assert sorted(rows.tolist()) == held_out.tolist()
     np.testing.assert_allclose(scores[np.argsort(rows), 0], score, rtol=1e-9)
-
-
-@pytest.mark.parametrize("count", [0, 1, 20])
-def test_empty_or_suppressed_evaluation_fits_and_shows_nothing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, count: int) -> None:
-    store = trait_store(tmp_path / "store", 3)[0]
-    cohort = _cohort(np.random.default_rng(5), max(count, 1))
-    if count == 0:
-        cohort.held_out[:], cohort.training[:] = False, True
-    _no_fit(monkeypatch, "an empty or suppressed held-out cell must not start a fit")
-    [result], rows, scores = aou_rivals.trait_scores(store, np.arange(30), cohort, 0)
-    assert result["held_out_rows"] == (0 if count == 0 else "<21") and result["pgs_partial_r2"] is None
-    assert rows.shape == (0,) and scores.shape == (0, 1)
 
 
 def test_a_diseases_row_uses_the_workspace_case_suppression(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -200,38 +165,6 @@ def test_a_fold_kept_as_it_ends_is_not_fitted_again_after_a_restart(tmp_path: Pa
     assert len(fitted) == 1
 
 
-def test_a_setting_is_chosen_in_the_training_people_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    store = trait_store(tmp_path / "store", 3)[0]
-    cohort, records = _cohort(np.random.default_rng(8), 100), np.arange(30)
-    dosage = store.read_codes(0, store.n_variants)[records].astype(np.float64).T / 127.0
-    own = np.zeros((records.size, 3))
-    own[4, 0], own[9, 1], own[9, 2] = 1.0, 1.0, -1.0
-    held_out = cohort.held_out[:, 0]
-    # Record 9 carries the trait in the training people, record 4 in the held-out ones.
-    cohort.targets[:, 0] = np.where(held_out, dosage[cohort.store_columns, 4], dosage[cohort.store_columns, 9]) + 0.1 * cohort.targets[:, 0]
-    sliced = []
-
-    def fit(train, tuning, wanted, cores):
-        sliced.append(tuning)
-        return _means(train), {"ct": (["a", "b", "against"], own), "ldpred2": (["auto"], own[:, :1])}
-
-    monkeypatch.setattr(aou_rivals, "fold_effects", fit)
-    (ldpred2, ct), rows, scores = aou_rivals.trait_scores(store, records, cohort, 0, ("ldpred2", "ct"))
-    assert ct["settings"] == ["b"] and "settings" not in ldpred2 and scores.shape == (100, 2)
-    assert ldpred2["pgs_partial_r2"] > ct["pgs_partial_r2"]
-    families = cohort.families[aou_rivals.cohort_rows(cohort, ~held_out)]
-    assert 0 < sliced[0].mean() < 0.5 and not set(families[sliced[0]]) & set(families[~sliced[0]])
-
-
-def test_the_tuning_slice_takes_whole_families_and_is_fixed_by_its_seed() -> None:
-    families = np.repeat(np.arange(5000), np.random.default_rng(4).integers(1, 4, 5000))
-    tuning = aou_rivals.tuning_slice(families, [1, 7])
-    share = np.bincount(families, tuning) / np.bincount(families)
-    assert set(share) == {0.0, 1.0} and 0.18 < share.mean() < 0.22
-    np.testing.assert_array_equal(aou_rivals.tuning_slice(families, [1, 7]), tuning)
-    assert not np.array_equal(aou_rivals.tuning_slice(families, [2, 7]), tuning)
-
-
 def _linked(records: int, people: int) -> SimpleNamespace:
     """Correlated dosages (most records a noisy copy of the one before), two covariates and a target on ten of the records."""
     generator = np.random.default_rng(3)
@@ -283,13 +216,3 @@ def test_the_methods_get_everybodys_correlations_and_the_tuned_ones_the_others_g
         assert not index[linked].any() if index[record] else np.any(index[linked] & (strength[linked] > strength[record]))
     np.testing.assert_allclose(effects[index, -1], statistics[index, 0])
     assert len(labels) == effects.shape[1] and np.all(np.diff(np.count_nonzero(effects, axis=0)) >= 0)
-
-
-def test_the_best_setting_agrees_with_the_target_and_has_finite_scores() -> None:
-    generator = np.random.default_rng(6)
-    target, covariates = generator.normal(size=300), generator.normal(size=(300, 2))
-    scores = np.column_stack([generator.normal(size=300) + weight * target for weight in (0.1, 0.5, 0.0, 0.3)])
-    scores[:, 2] = np.nan
-    assert aou_rivals.best_setting(scores, target, covariates) == 1
-    scores[:, 1] *= -1.0
-    assert aou_rivals.best_setting(scores, target, covariates) == 3

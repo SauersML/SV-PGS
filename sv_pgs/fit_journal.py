@@ -12,32 +12,43 @@ written once and only while the fit holds it. What nothing held any more is ``Go
 
 A search in another process has its answers here too (``carried``). What it holds of the fit's arrays, it holds here (``own_process``).
 
-A journal is written where the fit says it can go on from there (``pause``), as units (``units``): the newest course whose arrays are all there counts."""
+A journal is saved where the fit says it can go on from there (``pause``), and within a read of the genotypes where its owner says so (``midway``), as units (``units``): the newest course whose
+arrays are all there counts. The fit waits while what it has is copied in memory. A thread beside it writes the copy, and only then what came before goes."""
 from __future__ import annotations
 
 import contextlib
 import functools
 import gc
+import threading
 import time
 import weakref
 from collections.abc import Callable, Iterator, Mapping
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from importlib import import_module
 from pathlib import Path
 from types import FunctionType
-from typing import Any
+from typing import Any, ClassVar
 
 import numpy as np
 
-from sv_pgs.phase_timer import timing
+from sv_pgs.finished import Unit, discard, empty
+from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.phase_timer import GB, timing
 from sv_pgs.progress import log
-from sv_pgs.saved_values import Memory, decode, encode, read, write
+from sv_pgs.saved_values import Laid, Memory, decode, encode, laid, read
 from sv_pgs.shared_arrays import shared
-from sv_pgs.units import Unit, discard, empty
+
+EVERY = 420.0
+"""The seconds from one save of a fit to the next. A stop shall cost a quarter of an hour at most, and to these seven minutes come the writing, the minute after which a folder is sent to its mirror, and
+the way there."""
 
 SHARE = 0.01
-"""The most of a fit's time that writing its journals may take."""
+"""The most of a fit's time in which it may wait for its saves."""
+
+_COPY = threading.Lock()
+"""Whoever saves has it until the save is written: the fits of a process take turns, so that their memory holds one copy at a time."""
 
 
 class OtherCourse(RuntimeError):
@@ -45,7 +56,9 @@ class OtherCourse(RuntimeError):
 
 
 class Apart:
-    """A value that is written once, by itself, for as long as the fit holds it."""
+    """A value that is written once, by itself, for as long as the fit holds it. Unless it is ``settled``, its arrays can change after a save, which then has a copy."""
+
+    settled: ClassVar[bool] = False
 
 
 class Gone:
@@ -196,7 +209,10 @@ class Journal(_Course):
         # What the answer that is written down names, held until then.
         self._mentioned: dict[int, Apart] = {}
         self._saves, self._running, self._new = 0, False, False
-        self._began, self._seconds, self._last = time.monotonic(), 0.0, 0.0
+        # When the last save began, how long the fit waited for it, and how long it took to write.
+        self._saved, self._waited, self._wrote = time.monotonic(), 0.0, 0.0
+        self._writer = ThreadPoolExecutor(1, thread_name_prefix="fit journal")
+        self._writing: Future[None] | None = None
         self._load()
         self._left = sum(answer.count() for answer in self._answers)
         if self._left:
@@ -231,7 +247,7 @@ class Journal(_Course):
             raise error
         if keeps:
             self._lasting |= self._mentioned.keys()
-            self.save()
+            self.save(waits=True)
         self._mentioned.clear()
         return value
 
@@ -285,34 +301,96 @@ class Journal(_Course):
                 discard(place)
 
     def pause(self) -> None:
-        if self._whole is None and self._new and (self._seconds + self._last) * len(_OPEN) <= SHARE * (time.monotonic() - self._began):
+        if self._writing is not None and self._writing.done():
+            self._writing.result()  # raises what went wrong
+        if self._whole is None and self._new and self._is_time():
             self.save()
 
-    def save(self) -> None:
+    def midway(self) -> Callable[[], None]:
+        owner = next((own for own in reversed(self._owners) if own is not None), None)
+        return self._save_midway if getattr(owner, "journal_midway", False) else _nothing
+
+    def _save_midway(self) -> None:
+        # An error here would be that of every fit in the read. After a save that failed the next ``pause`` has it.
+        if self._is_time() and (self._writing is None or self._writing.done() and self._writing.exception() is None):
+            self.save()
+
+    def _is_time(self) -> bool:
+        # Where writing takes long, every other fit of the process has its turn before this one's next.
+        return time.monotonic() - self._saved >= max(EVERY, self._waited / SHARE, len(_OPEN) * self._wrote)
+
+    def save(self, waits: bool = False) -> None:
+        """Without ``waits`` nothing is saved while this fit's last save is written, or the copy of another's."""
+        if not waits and (_COPY.locked() or self._writing is not None and not self._writing.done()):
+            return
+        if waits and self._writing is not None:
+            self._writing.result()  # raises what went wrong
         began = time.monotonic()
+        number, new, course, needed = self._taken()
+        size, copied, broker = sum(own.copied_bytes for own in new.values()), True, current_broker()
+        with contextlib.ExitStack() as room:
+            if size:
+                if not _COPY.acquire(blocking=waits):
+                    return
+                room.callback(_COPY.release)
+                # Where a copy has no room it would push tables out, which take longer to make than this to write. So the fit waits.
+                copied = broker is None or broker.admits(HOST, size)
+                if broker is not None and copied:
+                    room.enter_context(broker.reserve(HOST, size, "a save of a fit, until it is written"))
+                if copied:
+                    new = {name: own.copied() for name, own in new.items()}
+            given = room.pop_all()
+            try:
+                self._writing = self._writer.submit(self._write, number, new, course, needed, given)
+            except BaseException:
+                given.close()
+                raise
+        if not copied:
+            wait([self._writing])
+        self._saves, self._running, self._new = number, False, False
+        self._saved, self._waited = began, time.monotonic() - began
+        timing("fit_journal", self._waited, saves=number, answers=len(self._answers), copied=f"{copied * size / GB:.3f}")
+
+    def _taken(self) -> tuple[int, dict[int, Laid], Laid, set[int]]:
+        """The fit as it is now: the save's number, what is written with it, its course, and all the numbers that this needs."""
         # What only reference cycles still hold isn't needed.
         gc.collect()
-        held = {number: value for number, reference in list(self._values.items()) if isinstance(value := reference(), Apart)}
-        self._saves += 1
+        held: dict[int, Any] = {number: value for number, reference in list(self._values.items()) if isinstance(value := reference(), Apart)}
+        number = self._saves + 1
         # Under a number of its own: its memory is free again once it is taken, which that of the answers isn't.
         running = next((found for owner in reversed(self._owners) if owner is not None and (found := owner.journal_running()) is not None), None)
         if running is not None:
-            held[-self._saves] = running
+            held[-number] = running
         needed = held.keys() | self._lasting
-        self._values = {number: reference for number, reference in self._values.items() if reference() is not None}
-        for number in sorted(needed - self._written):
-            with self._unit(f"held{number}").make() as folder:
-                write(folder, held[number])
-        with self._unit(f"course{self._saves}").make(held=sorted(needed)) as folder:
-            write(folder, (self._answers, self._lasting))
-        for place in self._courses()[1:]:
-            discard(place)
-        for number in self._written - needed:
-            discard(self._unit(f"held{number}").place)
-        self._written, self._running, self._new = set(needed), False, False
-        self._last = time.monotonic() - began
-        self._seconds += self._last
-        timing("fit_journal", self._last, saves=self._saves, answers=len(self._answers), held=len(needed))
+        self._values = {name: reference for name, reference in self._values.items() if reference() is not None}
+        new = {name: laid(held[name], settled=isinstance(held[name], Apart) and held[name].settled) for name in sorted(needed - self._written)}
+        # The answers' own arrays are the journal's, and nobody changes them.
+        return number, new, laid((self._answers, self._lasting)), needed
+
+    def _write(self, save: int, new: dict[int, Laid], course: Laid, needed: set[int], room: contextlib.ExitStack) -> None:
+        began, size = time.monotonic(), sum(own.nbytes for own in new.values())
+        with room:
+            try:
+                for number, value in new.items():
+                    with self._unit(f"held{number}").make() as folder:
+                        value.write(folder)
+                with self._unit(f"course{save}").make(held=sorted(needed)) as folder:
+                    course.write(folder)
+                for place in self._courses()[1:]:
+                    discard(place)
+                for number in self._written - needed:
+                    discard(self._unit(f"held{number}").place)
+                self._written = needed
+            finally:
+                new.clear()
+        self._wrote = time.monotonic() - began
+        log(f"fit journal: {self._folder.name}: save {save}, {size / GB:.3f} GB, is on the disk after {self._wrote:.1f} s")
+
+    def close(self) -> None:
+        """What is being written is on the disk afterwards."""
+        self._writer.shutdown()
+        if self._writing is not None and (error := self._writing.exception()) is not None:
+            log(f"fit journal: {self._folder.name}: the last save could not be written: {error}")
 
     def arrived(self, memory: Memory | None) -> Any:
         if self._left or not self._running:
@@ -322,9 +400,13 @@ class Journal(_Course):
 
 
 _OPEN: weakref.WeakSet[Journal] = weakref.WeakSet()
-"""The journals that are written now. They share the time, since each fit that writes keeps those in step with it waiting."""
+"""The journals that are kept now."""
 
 _CURRENT: ContextVar[Any] = ContextVar("fit_journal", default=None)
+
+
+def _nothing() -> None:
+    pass
 
 
 def _error(error: Exception) -> list[str]:
@@ -376,9 +458,16 @@ def tell(value: Any, act: str, *arguments: Any) -> None:
 
 
 def pause() -> None:
-    """The fit can go on from here: its journal is written, unless that would take more than its ``SHARE`` of the time."""
+    """The fit can go on from here: its journal is saved if it is time."""
     if (journal := _CURRENT.get()) is not None:
         journal.pause()
+
+
+def midway() -> Callable[[], None]:
+    """What a read of the genotypes may call between its blocks, in any thread while the fit waits for the read: the journal is saved there if it is time and the calculation's owner has
+    ``journal_midway``, which says that its ``journal_running`` holds how far a read has come."""
+    journal = _CURRENT.get()
+    return journal.midway() if isinstance(journal, Journal) else _nothing
 
 
 def arrived(memory: Memory | None = None) -> Any:
@@ -399,6 +488,7 @@ def keeping(folder: Path, facts: Mapping[str, str]) -> Iterator[None]:
     finally:
         _CURRENT.reset(before)
         _OPEN.discard(journal)
+        journal.close()
 
 
 def carried(function: Callable[..., Any], arguments: tuple[Any, ...]) -> tuple[Callable[..., Any], tuple[Any, ...]]:

@@ -1,5 +1,9 @@
 # Should the search for the prior keep its trials for as long as it climbs?
 
+<!-- version -->
+*Made with 1b18cd89 (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** Not in this form: it fails the rule set before. With about 40 cases among 2,000 people, four of ten diseases gain a certificate and one loses its own, but
 one disease loses 0.030 in r2, more than the 0.02 allowed. The mean falls by 0.005 (95% -0.0115 to +0.0014), so whether it lowers the mean is not certain.
 

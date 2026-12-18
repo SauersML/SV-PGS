@@ -20,13 +20,13 @@ import numpy as np
 from sv_pgs.band_solve import RANK
 from sv_pgs.dosage_store import VariantTable
 from sv_pgs.effect_law import SPREAD
-from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
-from sv_pgs.law_learning import NUMBERS, laws_bytes, standing_bytes
+from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, state_bytes, turn_bytes
+from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.phase_timer import GB
 from sv_pgs.piece_chains import chains_bytes, explained_bytes, widest_set
 from sv_pgs.piece_sweeps import PIECE, own_table_bytes, table_bytes
-from sv_pgs.posterior_chains import summing_bytes
+from sv_pgs.posterior_chains import sampling_save_bytes, summing_bytes
 from sv_pgs.product_statistics import BLOCK_RECORDS
 from sv_pgs.shared_rows import sums_bytes
 
@@ -73,6 +73,8 @@ _POINTS = ("where it stands", "where a weight was released", "where a polish lef
 """The fixed points that a search goes back to: each has its cavities' precision once a record beside its state (``fit_bytes``)."""
 _COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliability", "a column on its way to its place")
 """What a set's columns of its laws take while they are filled, beside themselves (``annotation_design.LawColumns.at``)."""
+_SWEPT_ARRAYS = ("its divergence", "its mean", "its variance", "its shift")
+"""What a save of a search copies once a record (``piece_sweeps.PieceSweeps.standing``)."""
 
 
 
@@ -80,7 +82,7 @@ class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes in the run's folder, which is ``on_memory`` where that has no disk, and ``places`` those that say
     where each record's are (``shared_codes.Held``), ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
-    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does unless one card has them.
+    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does without a card.
     A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
 
     people: int
@@ -189,8 +191,9 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
     # Beside others on the processors each has a process, for as long as the group runs.
     processes = seats if seats > 1 and not on_card else 0
     searching = seats * search_bytes(size, on_card) + curvature_bytes(size, on_card)
+    saved = 0 if on_card else _FLOAT_BYTES * (len(_SWEPT_ARRAYS) * size.records + size.people)  # one fit's at a time (``fit_journal``)
     # A set's models come after each other, so no more sets are held than there are fits side by side.
-    return once_bytes(size) + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
+    return once_bytes(size) + saved + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
 
 
 def learned_bytes(size: FitSize, learning: Learning) -> int:
@@ -204,13 +207,15 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     sampled = chains_bytes(learning.sampling, records, people, nodes) + laws_bytes(starts, records, learning=False) + beside
     # While a piece is drawn each trait can have a table of its own people's correlations.
     drawn = np.dtype(np.int16).itemsize * min(PIECE, records) ** 2 if size.tables else 0
-    traits = learning.traits * (fit_bytes(records, people, 0, 1) + max(learned, sampled) + drawn)
+    # No prior is searched, so a model is its state alone. Each fit has a thread of its own, which works by pieces as the others do.
+    traits = learning.traits * (state_bytes(people, records, 0) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(own) + explained_bytes(records, size.covariates))
+    saved = max(learning_save_bytes(starts, chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
     together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
     # A group's only set has its columns before the first law is learned.
-    return once_bytes(size, together) + known + sets + (made + traits if size.sets > 1 else max(made, traits))
+    return once_bytes(size, together) + saved + known + sets + (made + traits if size.sets > 1 else max(made, traits))
 
 
 def kept_bytes(size: FitSize, learning: Learning) -> int:

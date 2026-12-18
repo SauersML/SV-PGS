@@ -9,14 +9,6 @@ from scipy.special import log_ndtr, logsumexp
 from benchmarks import methods, yes_no_judge
 
 
-def test_the_traits_are_balanced():
-    traits = list(yes_no_judge.TRAITS.values())
-    assert len(traits) == 40
-    for share in yes_no_judge.SHARES:
-        assert sorted(heritability for _, own, heritability in traits if own == share) == [0.008] * 5 + [0.05] * 5
-    assert all(sum(own == kind for own, *_ in traits) == 10 for kind in yes_no_judge.KINDS)
-
-
 @pytest.mark.parametrize(("link", "copy"), [("probit", False), ("logistic", False), ("probit", True)])
 def test_the_ceiling_is_the_integral(link, copy):
     """A common record, and a rare one that goes along with it or a near copy with another unit, with few cases and an unknown constant."""

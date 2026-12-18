@@ -24,9 +24,9 @@ from sv_pgs.artifact import NonFinitePredictions, model_part
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.model_acceptance import require_scorable, unscorable_codes
+from sv_pgs.finished import Unit, facts
+from sv_pgs.model_acceptance import failures, require_scorable, unscorable_codes
 from sv_pgs.phase_timer import timing
-from sv_pgs.units import Unit, facts
 
 LOGGER = logging.getLogger(__name__)
 
@@ -207,9 +207,18 @@ def _arm_scores(run: Run, directory: Path, step_key: str, cohort: Cohort, arm: s
     """Write one arm's scores into its ``columns`` [cohort rows, models], and return its record (``arm_scores``). As many traits
     share a read of the store as the host's memory holds models (``score_batches``); a batch that does not fit after all, or has
     a score that is not finite, is made again a trait at a time. Whole batches are kept and the record lists them, so a later driver
-    joins them without the store. Each arm is batched alone, so two jobs of one arm each give the same values as one of both."""
+    joins them without the store. Each arm is batched alone, so two jobs of one arm each give the same values as one of both.
+
+    A trait whose fit failed is named in the log with the fit's reasons. They can count people, so no table repeats them."""
     begun = time.perf_counter()
     traits = scored_traits(run, cohort, arm)
+    for trait in sorted(set(range(len(cohort.trait_names))) - set(traits)):
+        fitted = saved_model(run, arm, cohort.trait_names[trait]).record()["values"]
+        reasons = zip(fitted["models"], failures(fitted["refusals"], len(fitted["models"])))
+        LOGGER.error(
+            "workspace pipeline: %s FAILED in the %s arm and is neither scored nor reported; %s",
+            cohort.trait_names[trait], arm, "; ".join(f"{model}: {reason}" for model, reason in reasons if reason),
+        )
     scored = arm_scores(directory, step_key, arm, [cohort.trait_names[trait] for trait in traits], (cohort.store_columns.size, len(cohort.model_names)))
     plan = None if scored.record() is None else json.loads((scored.place / ARM_SCORES).read_text(encoding="utf-8"))
     if plan is None:
@@ -313,8 +322,6 @@ def score_step(run: Run, directory: Path) -> dict[str, Any] | None:
     unscorable = _fit_verdicts(run, cohort, unscorable=True)
     quarantined = {name: list(arms) for name, arms in unscorable.items()}
     uncertified = {name: arms for name, arms in _fit_verdicts(run, cohort, unscorable=False).items() if name not in unscorable}
-    for trait_name, arms in quarantined.items():
-        LOGGER.warning("workspace pipeline: %s is not scored or reported: its %s fit cannot be scored", trait_name, "; ".join(arms))
     for trait_name, arms in uncertified.items():
         LOGGER.warning("workspace pipeline: %s is scored and reported, uncertified: %s", trait_name, "; ".join(arms))
     columns = _score_columns(cohort, ARMS)

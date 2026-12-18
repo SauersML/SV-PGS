@@ -1,5 +1,9 @@
 # Can the effects' law be learned from the test statistics alone, without a fit?
 
+<!-- version -->
+*This page doesn't say with which version of the package its numbers were made.*
+<!-- /version -->
+
 **Answer.** Not well enough at 10,000 people and 10,000 records. With annotations the learned law's r2 was .047, .197 and .069 below the true law's on three simulated traits, and .020 to .052 below that of the same
 learner without annotations. Without them it was .003, .014 and .173 below the best that is possible without annotations. There is one draw of each trait, so these are
 examples and no averages.

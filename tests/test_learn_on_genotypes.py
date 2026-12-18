@@ -139,7 +139,7 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_said_of_i
 
 
 @pytest.mark.parametrize("trait", ["made_up", "ill"])
-def test_a_learner_that_is_stopped_after_every_round_ends_as_one_that_never_was(cohort: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait: str) -> None:
+def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_never_was(cohort: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait: str) -> None:
     """To the bit, also where as many rounds follow again, and so do its chains where they go on with the last laws."""
     done, rounds, judged = [], 6, law_learning.verdict
     monkeypatch.setattr(law_learning, "verdict", lambda *given: judged(*given)._replace(settled=False))
@@ -156,7 +156,9 @@ def test_a_learner_that_is_stopped_after_every_round_ends_as_one_that_never_was(
 
         expected = found()
         ended, stops = stopped_at_every_save(tmp_path, found, monkeypatch)
-        assert _bits(ended) == _bits(expected) and stops == 2 * rounds + 1  # and once more with all that they left
+        # A read for the way to the first laws and one a round, a stop after each block that has pieces and after each read, and once more with all that they left.
+        reads, blocks = 2 * rounds + 1, np.count_nonzero(engine.main.pieces.of_block)
+        assert blocks > 1 and _bits(ended) == _bits(expected) and stops == reads * (blocks + 1) + 1
         done.append(True)
 
     with learn_on_genotypes.opened(cohort, cohort / "store", trait) as problem:

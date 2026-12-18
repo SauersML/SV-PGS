@@ -16,14 +16,15 @@ import pytest
 from sv_pgs import fit_journal, law_learning, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian
+from sv_pgs.finished import Unit
 from sv_pgs.fit_journal import Gone, Journal, OtherCourse, carried, keeping, kept, named, once, pause, recorded, tell
 from sv_pgs.fit_model import fit
 from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
+from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.own_process import OwnProcess
-from sv_pgs.saved_values import encode
+from sv_pgs.saved_values import Laid, encode
 from sv_pgs.shared_arrays import place_of
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.units import Unit
 from tests.stores import DRAWS, TRAINING, trait_problem, trait_request, trait_store
 from tests.test_binary_streamed import _problem
 
@@ -45,15 +46,15 @@ def stopped_at_every_save(folder: Path, run: Callable[[], Any], monkeypatch: pyt
     """What ``run`` returns that writes its journal wherever it may, is stopped after ``every`` so many of these and begun again; and how often it was stopped."""
     save, saves, stops = Journal.save, 0, 0
 
-    def stopping(journal: Journal) -> None:
+    def stopping(journal: Journal, waits: bool = False) -> None:
         nonlocal saves
-        save(journal)
+        save(journal, waits=True)
         saves += 1
         if saves % every == 0:
             raise _Stop
 
     with monkeypatch.context() as patched:
-        patched.setattr(fit_journal, "SHARE", np.inf)
+        patched.setattr(Journal, "_is_time", lambda _journal: True)
         patched.setattr(Journal, "save", stopping)
         while True:
             try:
@@ -235,6 +236,110 @@ def test_a_newer_save_that_did_not_come_back_whole_is_passed_over_and_goes(tmp_p
     assert sorted(place.name for place in tmp_path.iterdir()) == ["course4", "held0", "held1", "held2", "held3"]
 
 
+class _Written:
+    """The writing of saves, which waits at each file until it ``may`` go on, and raises ``error`` in place of the one with the number ``fails``."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, fails: int | None = None, error: BaseException | None = None) -> None:
+        self.may, self.begun, self.count, self._fails, self._error, self._write = threading.Event(), threading.Event(), 0, fails, error, Laid.write
+        monkeypatch.setattr(Laid, "write", lambda laid, folder: self.write(laid, folder))
+
+    def write(self, laid: Laid, folder: Path) -> None:
+        self.begun.set()
+        assert self.may.wait(60)
+        self.count += 1
+        if self._error is not None and self.count - 1 == self._fails:
+            (folder / "half").write_bytes(b"half")
+            raise self._error
+        self._write(laid, folder)
+
+
+def test_a_fit_goes_on_while_its_save_is_written_and_the_save_is_what_it_was_then(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Also where a kept value changes afterwards, as what a learner leaves does."""
+    written = _Written(monkeypatch)
+    with keeping(tmp_path, FACTS):
+        large = once("answer", lambda: _large(np.arange(5.0)), keeps=True)
+        assert written.begun.wait(60)
+        large.image[:] = -1.0
+        assert once("next", lambda: 3) == 3 and not list(tmp_path.glob("course*"))
+        written.may.set()
+    with keeping(tmp_path, FACTS):
+        np.testing.assert_array_equal(once("answer", lambda: None).image, np.arange(5.0))
+        assert once("next", lambda: 4) == 4  # which came after the save
+
+
+def test_one_fit_at_a_time_holds_a_copy_and_the_others_save_afterwards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    written = _Written(monkeypatch)
+    monkeypatch.setattr(Journal, "_is_time", lambda _journal: True)
+    with keeping(tmp_path / "other", FACTS):
+        other = fit_journal._CURRENT.get()
+        held = [other.kept(lambda: _large(np.ones(3)))]
+        with keeping(tmp_path / "one", FACTS):
+            held.append(kept(lambda: _large(np.ones(3))))
+            once("answer", lambda: 1)
+            pause()
+            assert written.begun.wait(60)
+            other.once("answer", lambda: 2)
+            other.pause()
+            assert other._saves == 0
+            written.may.set()
+        pause()
+        assert other._saves == 1
+    assert (tmp_path / "other" / "course1").is_dir()
+
+
+def test_a_save_without_room_for_a_copy_is_on_the_disk_before_the_fit_goes_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    broker = MemoryBroker({HOST: 100})
+    monkeypatch.setattr(fit_journal, "current_broker", lambda: broker)
+    with keeping(tmp_path, FACTS):
+        once("small", lambda: _large(np.ones(2)), keeps=True)
+        once("large", lambda: _large(np.ones(50)), keeps=True)
+        assert (tmp_path / "course2").is_dir()
+    assert not broker.leases
+
+
+@pytest.mark.parametrize("fails", range(6))
+def test_a_stop_while_a_save_is_written_leaves_the_one_before(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, fails: int) -> None:
+    """In each of its files, and once all are there but those of the save before aren't gone."""
+    made: list[int] = []
+
+    def answer(number: int) -> _Component:
+        made.append(number)
+        return _large(np.full(2, float(number)))
+
+    def course() -> list[float]:
+        with keeping(tmp_path, FACTS):
+            found = [once("answer", functools.partial(answer, number), keeps=True).image[0] for number in range(3)]
+            fit_journal._CURRENT.get().save(waits=True)
+            return found
+
+    with monkeypatch.context() as patched:
+        _Written(patched, fails, _Stop()).may.set()
+        with pytest.raises(_Stop):
+            course()
+    before = len(made)
+    assert course() == [0.0, 1.0, 2.0] and made[before:] == list(range(fails // 2, 3))
+    with monkeypatch.context() as patched:
+
+        def stopping(_place: Path) -> None:
+            raise _Stop
+
+        patched.setattr(fit_journal, "discard", stopping)
+        with pytest.raises(_Stop), keeping(tmp_path, FACTS):
+            for number in range(4):
+                once("answer", functools.partial(answer, number), keeps=True)
+            fit_journal._CURRENT.get().save(waits=True)
+    assert len(list(tmp_path.glob("course*"))) == 2
+    assert course() == [0.0, 1.0, 2.0] and made[-1] == 3
+
+
+def test_a_save_that_cannot_be_written_ends_the_fit_at_its_next_pause(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    _Written(monkeypatch, 0, OSError("no space left")).may.set()
+    with pytest.raises(OSError, match="no space left"), keeping(tmp_path, FACTS):
+        once("answer", lambda: 1, keeps=True)
+        fit_journal._CURRENT.get()._writer.shutdown()
+        pause()
+
+
 def _measured(tmp_path: Path) -> Callable[[], Any]:
     problem = trait_problem(tmp_path, 7)
     return lambda: problem.fit(engine=_fit)
@@ -307,7 +412,7 @@ def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_m
     expected = run("undisturbed", 3)
     assert len(begun) == 3
     with monkeypatch.context() as patched:
-        patched.setattr(fit_journal, "SHARE", np.inf)
+        patched.setattr(Journal, "_is_time", lambda _journal: True)
         patched.setattr(stage2_wiring, "_keep", keeping_one)
         with pytest.raises(_Stop):
             run("stopped", 2)

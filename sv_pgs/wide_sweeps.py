@@ -82,11 +82,6 @@ class CardCodes:
         genotypes, on_card = self._held(source).genotypes, self.on_card(weights)
         return genotypes, People(self.cupy, covariates, on_card, on_card[:0], np.arange(0))
 
-    def tables(self, source: Any) -> Callable[[int], np.ndarray]:
-        """What brings a piece's correlations to the host, in its members' own order: those that the sweeps go by, times the members' ``signs`` on both sides."""
-        tables, place, widths = self._held(source).tables, np.argsort(self._order), np.diff(self._pieces.bounds)
-        return lambda piece: _on_host(tables[place[piece]], widths[piece])
-
     def _held(self, source: Any) -> CardSweeps:
         if self._sweeps is None:
             self._sweeps = self._loaded(source)
@@ -131,11 +126,6 @@ class CardCodes:
             )
 
 
-def _on_host(table: Any, count: int) -> np.ndarray:
-    """The correlations of a block's ``count`` records from its ``table`` on the card, whose whole rows come without a copy there."""
-    return np.ascontiguousarray(to_host(table[:count])[:, :count])
-
-
 _FIRST = threading.Lock()
 """Fits side by side ask for their codes at any time, and the first one's are for all."""
 
@@ -152,11 +142,6 @@ def card_codes(source: Any, pieces: Pieces, group: np.ndarray, sign: np.ndarray)
         if codes is None:
             codes = held[pieces.key] = CardCodes(cupy, pieces, group, sign, source.sample_count)
         return codes
-
-
-def card_tables(source: Any, wanted: Sequence[CardCodes]) -> BlockWork:
-    """``CardCodes.tables`` of each of ``wanted``."""
-    return BlockWork(answers=lambda: [codes.tables(source) for codes in wanted])
 
 
 class _Images:

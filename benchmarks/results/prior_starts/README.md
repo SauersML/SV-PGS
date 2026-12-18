@@ -1,5 +1,9 @@
 # Does the fit miss a better prior because of where its search starts?
 
+<!-- version -->
+*Made with a4c61bcf (2026-12-16), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** No. From a better starting density four traits in strong LD end at most 4.1 nats higher, and r2 doesn't change (mean -.0007, from .4789), while a
 simpler search on the same data reaches .545. The likely reason was found afterwards and is not shown here: the simpler search assumes another size of effects,
 which the fit could only learn with its curve over frequency, and it never tried that curve.

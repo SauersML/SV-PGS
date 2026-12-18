@@ -17,8 +17,8 @@ from all_of_us.phenotypes import reportable_count
 from all_of_us.run import Run, each, genotype_file_fingerprint, write_json
 from all_of_us.sample_crosswalk import SampleCrosswalk, store_research_ids
 from sv_pgs._typing import I64Array
-from sv_pgs.content_identity import bytes_digest
 from sv_pgs.dosage_store import HalfSamples
+from sv_pgs.finished import bytes_digest
 
 def header_samples(path: Path) -> tuple[str, ...]:
     reader = VCF(str(path))

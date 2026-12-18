@@ -1,5 +1,9 @@
 # How accurate are scores within each population of a study with several and mixed populations?
 
+<!-- version -->
+*Made with c27ced7e (2026-12-17), the newest of 13 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 **Answer.** With few acting variants and the same effects in everybody, nearly as accurate in the small populations as in Europeans. Where effects correlate by 0.7
 between populations, r2 falls from 0.94 to 0.49 in East Asians (100,000 people, few acting variants), and every tool loses about as much. In a small fit, effects of each
 ancestry's own win much of it back when the signal is clear. The package has none yet. Only 3 of the package's 337 fits converged.

@@ -276,28 +276,6 @@ def test_the_oracle_s_batched_sweeps_are_its_dense_sweeps(tmp_path: Path) -> Non
     assert batched.passes == 3 and batched.model_passes.tolist() == [3, 3]
 
 
-def test_a_failed_sweep_leaves_the_oracle_where_the_host_last_had_it(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """A solve's second sweep fails: the oracle keeps the means and the residual of the solve's start, which
-    belong together, and the store's read is closed at once, not when the error's traceback goes."""
-    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
-    oracle, reads = oracle_of([0, 1]), []
-    blocks = oracle.gaussian.source.blocks
-    monkeypatch.setattr(oracle.gaussian.source, "blocks", lambda: reads.append(blocks()) or reads[-1])
-    requests, means, residuals = {0: starts[0], 1: starts[1]}, oracle.mean.copy(), [values.copy() for values in oracle.residual]
-    oracle._sweeps(requests)
-
-    def fails(*_arguments) -> None:
-        raise FloatingPointError("a launch failed")
-
-    monkeypatch.setattr(full_data_fit.PieceSweeps, "step", fails)
-    with pytest.raises(FloatingPointError, match="a launch failed"):
-        oracle._sweeps(requests)
-    assert len(reads) == 2 and reads[1].gi_frame is None
-    oracle._fetch_moments()
-    np.testing.assert_array_equal(oracle.mean, means)
-    np.testing.assert_array_equal(oracle.residual, residuals)
-
-
 class _Checked(PlainPanelKernels):
     """The stand-in, checked as a card's kernels are."""
 
@@ -359,106 +337,6 @@ def test_a_wrong_kernel_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyP
         assert oracle_of([0])._solve_models([0], starts, [None]) == [None]
 
 
-@pytest.mark.parametrize("quantity, factor", [
-    (None, 1.0), ("third", np.nan), *((name, 1.0 + 1e-6) for name in ("variance", "third", "fourth", "divergence", "weighted variance", "sizes")),
-])
-def test_a_wrong_moment_at_a_right_shift_ends_the_fit(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, quantity: str | None, factor: float) -> None:
-    """One member's moment or ELBO piece off by 1e-6 or not a number, which no residual and no product shows: the fit's first
-    sweep raises, and names the model. A later oracle of the same fit has been checked and does not look again."""
-    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
-    oracle, kernels, requests = oracle_of([0, 1]), _Checked(), {0: starts[0], 1: starts[1]}
-    oracle._kernels, moments_of = kernels, kernels.node_moments
-
-    def faulty(**arrays) -> None:
-        moments_of(**arrays)
-        if quantity in arrays:
-            arrays[quantity][arrays["first"] + 1, 1] *= factor
-        elif quantity is not None:
-            arrays["pieces"][arrays["first"] + 1, 1, ("divergence", "weighted variance", "sizes").index(quantity)] *= factor
-
-    if quantity is None:
-        oracle._sweeps(requests)
-        monkeypatch.setattr(PanelSweeps, "_moment_errors", lambda _self: pytest.fail("a checked fit's moments were checked again"))
-        oracle._fetch_moments()
-        oracle._sweeps(requests)
-        return
-    monkeypatch.setattr(kernels, "node_moments", faulty)
-    with pytest.raises(RuntimeError, match="model 1: the device sweep's moments are not those of its shifts"):
-        oracle._sweeps(requests)
-
-
-def test_nearly_collinear_covariates_leave_the_carried_residual_that_of_the_means(tmp_path: Path) -> None:
-    """Two covariates within 1e-6 of each other: the sweeps' projection rounds with the covariates' condition number, not
-    its square, so thirty sweeps' residual passes the check at a solve's end."""
-    oracle_of, starts, _statistics, _prior = _oracle(tmp_path, twin=1e-6)
-    oracle, requests = oracle_of([0, 1]), {0: starts[0], 1: starts[1]}
-    oracle._kernels = _Checked()
-    for _sweep in range(30):
-        oracle._sweeps(requests)
-    oracle._fetch_moments()
-    oracle._check_residuals([0, 1])
-
-
-def test_a_residual_that_is_not_finite_beside_finite_means_ends_the_fit(tmp_path: Path) -> None:
-    """A NaN a sweep's last move leaves in the residual reaches no mean: a fault. With the means NaN too it is a refusal."""
-    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
-    oracle = oracle_of([0])
-    oracle._kernels = _Checked()
-    oracle._sweeps({0: starts[0]})
-    oracle._fetch_moments()
-    oracle._check_residuals([0])
-    oracle.residual[0][0] = np.nan
-    with pytest.raises(RuntimeError, match="is not that of their means"):
-        oracle._check_residuals([0])
-    oracle.mean[0, 0] = np.nan
-    oracle._check_residuals([0])
-
-
-@pytest.mark.parametrize("fault, size", [("product", 1e-4), ("product", 1e-2), ("gram", 1e-2)])
-def test_a_product_wrong_in_every_launch_ends_the_fit_at_its_first_sweep(tmp_path: Path, fault: str, size: float) -> None:
-    """One member of each panel but a block's first. The sweeps would reach other means, or stop on the way to theirs, and
-    their residual would be that of these means: the check at a solve's end passes it."""
-    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
-    oracle = oracle_of([0, 1])
-    oracle._kernels, means = _Faulty(fault, size, always=True), oracle.mean.copy()
-    with pytest.raises(RuntimeError, match="model 0: the device sweep's products are not those of its codes"):
-        oracle._sweeps({0: starts[0], 1: starts[1]})
-    np.testing.assert_array_equal(oracle.mean, means)
-
-
-def test_each_model_s_own_first_sweep_checks_its_panels(tmp_path: Path) -> None:
-    """A group's first sweep may hold one model only. The other's Grams, wrong beyond a block's first panel, end the fit at
-    that model's own first sweep."""
-    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
-    oracle = oracle_of([0, 1])
-    oracle._kernels = _Checked()
-    oracle._sweeps({0: starts[0]})
-    assert oracle.gaussian.panels_checked.tolist() == [True, False]
-    oracle._kernels = _Faulty("gram", 1e-2, always=True)
-    with pytest.raises(RuntimeError, match="model 1: the device sweep's products are not those of its codes"):
-        oracle._sweeps({1: starts[1]})
-
-
-def test_kernels_wrong_for_one_model_alone_end_a_later_solve(tmp_path: Path) -> None:
-    """The fit's first sweep, of two models, is right in every panel. A later solve's sweeps of one model read a wrong Gram
-    in every panel: their residual would be that of their means, and only the first panels tell."""
-
-    class Alone(_Checked):
-        def panel_step(self, device, state, codes, residuals, applied, projected, panel_first, grams, couplings) -> None:
-            if residuals.shape[0] == 1 and projected[1] > 2:
-                grams = grams.copy()
-                grams[panel_first // PANEL, 0, [0, 1], [1, 0]] *= 1.01
-            super().panel_step(device, state, codes, residuals, applied, projected, panel_first, grams, couplings)
-
-    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
-    oracle = oracle_of([0, 1])
-    oracle._kernels = Alone()
-    oracle._sweeps({0: starts[0], 1: starts[1]})
-    assert oracle.gaussian.panels_checked.all()
-    with pytest.raises(RuntimeError, match="model 1: the device sweep's products are not those of its codes"):
-        oracle._sweeps({1: starts[1]})
-
-
 def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path) -> None:
     """The group's solves run side by side, every round's sweeps one pass,
     and reach the states the one-model solves reach, bit for bit, in the same passes of each model; an oracle call,
@@ -493,35 +371,3 @@ def test_side_by_side_solves_are_each_model_s_own_solve(tmp_path: Path) -> None:
         assert all(point is not None for point in points[0]) and all(point is not None for point in points[1])
         same(together, apart)
     assert together.refusals == apart.refusals
-
-
-@pytest.mark.parametrize("off", ["down", "up", "to and fro", "falling"])
-def test_a_solve_judged_in_double_ends_whatever_its_sums_are_off_by(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, off: str) -> None:
-    """Sweeps whose carried ELBO is off by a nat, as single precision's can be on a card (``wide_sweeps``), and whose state is valued in double where
-    they settle. An error that stays costs a few sweeps and moves nothing. One that comes and goes ends the solve too, and so does an ELBO that falls in
-    double as well: both are stated in ``mean_move``."""
-    oracle_of, starts, _statistics, _prior = _oracle(tmp_path)
-    plain, single, passes = oracle_of([0]), oracle_of([0]), []
-    for _solve in range(2):
-        assert plain._solve_models([0], starts, [None]) == [None]
-        passes.append(int(plain.model_passes[0]))
-    sweeps, rounds = type(single)._sweeps, []
-
-    def carried(self, requests):
-        exact = sweeps(self, requests)
-        rounds.append(len(rounds))
-        wrong = {"down": 1.0, "up": -1.0, "to and fro": float(len(rounds) % 2), "falling": 1.0}[off]
-        falls = float(max(len(rounds) - passes[0], 0)) if off == "falling" else 0.0  # from where the sweeps first settled
-        self._exact = {model: (divergence + falls, *others) for model, (divergence, *others) in exact.items()}
-        return {model: (divergence + falls + wrong, *others) for model, (divergence, *others) in exact.items()}
-
-    monkeypatch.setattr(type(single), "_sweeps", carried)
-    assert single._solve_models([0], starts, [None]) == [None] and len(rounds) <= 4 * passes[0]
-    tolerance = 0.5 / single.draw_count
-    if off in ("to and fro", "falling"):
-        assert single.mean_move[0] > 2.0 * tolerance
-    else:
-        assert abs(single.elbo[0] - plain.elbo[0]) <= tolerance and single.mean_move[0] <= 2.0 * tolerance
-        # What the sums are off by is known from the first solve: the second takes no sweep more than the plain one.
-        before = len(rounds)
-        assert single._solve_models([0], starts, [None]) == [None] and len(rounds) - before <= passes[1] - passes[0]

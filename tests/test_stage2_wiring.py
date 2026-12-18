@@ -20,6 +20,7 @@ from threadpoolctl import threadpool_info, threadpool_limits
 
 from sv_pgs import fit_model, full_data_fit, law_learning, memory_broker, null_fit, prior_search, stage2_wiring, tilted_laws
 from sv_pgs.artifact import load_model, predict, save_model
+from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import (
@@ -33,6 +34,7 @@ from sv_pgs.dosage_store import (
     write_dosage_store,
 )
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
+from sv_pgs.finished import discard
 from sv_pgs.fit_memory import FitSize, curvature_bytes, design_bytes, modes_bytes, once_bytes, search_bytes, set_bytes, unasked_bytes
 from sv_pgs.full_data_fit import card_bytes, fit_bytes, order_bytes
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST_PIECE_BYTES, TooLittleMemory
@@ -40,7 +42,6 @@ from sv_pgs.model_acceptance import acceptance, ending_notes, failures
 from sv_pgs.product_statistics import compute_product_statistics
 from sv_pgs.stage2_wiring import Memory, fit_places, host_beside_card, host_memory
 from sv_pgs.training_codes import TrainingCodes
-from sv_pgs.units import discard
 from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import trait_request, trait_store, write_store
@@ -353,20 +354,23 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
         expected_noise = float(np.sum((targets[training] - expected) ** 2) / (rows - 1))
         np.testing.assert_allclose(fitted.noise_variance, [expected_noise], rtol=1e-12, atol=1e-12)
     # The covariate-only model saves, loads and scores like any other: every person gets the covariate prediction.
+    covariates = np.zeros((samples, 0)) if covariate is None else covariate[:, None]
     model = fit_model.fit(
         fit_model.FitRequest(
-            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=np.zeros((samples, 0)),
-            covariate_names=(), covariate_columns=np.zeros((1, 0), dtype=bool), targets=targets[:, None],
+            store=store, store_columns=np.arange(samples, dtype=np.int64), covariates=covariates,
+            covariate_names=("covariate",)[: covariates.shape[1]], covariate_columns=np.ones((1, covariates.shape[1]), dtype=bool), targets=targets[:, None],
             training=training[:, None], model_names=("trait/fold0",), trait_types=(TraitType.QUANTITATIVE,),
             research_ids=tuple(f"person{index}" for index in range(samples)), log_variance_offset=None,
             budget=cpu_budget(), work_dir=_made(tmp_path / "fit"), seed=2,
         )
     )
     save_model(tmp_path / "model", model)
-    prediction = predict(load_model(tmp_path / "model"), store, np.arange(samples), np.zeros((samples, 0)), cpu_budget())
-    np.testing.assert_allclose(prediction.predictive_mean[:, 0], expected, rtol=0.0, atol=1e-12)
-    # Its predictive variance is the noise's plus the intercept's own posterior variance, sigma^2 / n.
-    np.testing.assert_allclose(prediction.predictive_variance[:, 0], model.noise_variance[0] * (1.0 + 1.0 / rows), rtol=1e-12, atol=0.0)
+    prediction = predict(load_model(tmp_path / "model"), store, np.arange(samples), covariates, cpu_budget())
+    design = np.column_stack([np.ones(samples), covariates])
+    np.testing.assert_allclose(prediction.predictive_mean[:, 0], design @ expected, rtol=0.0, atol=1e-12)
+    # Its predictive variance is the noise's plus that of the covariates' own coefficients, sigma^2 / n for the constant alone.
+    own = np.einsum("ij,ji->i", design, np.linalg.solve(design[training].T @ design[training], design.T))
+    np.testing.assert_allclose(prediction.predictive_variance[:, 0], model.noise_variance[0] * (1.0 + own), rtol=1e-12, atol=0.0)
     assert expected_noise == 0.0 or abs(model.noise_variance[0] - expected_noise) <= 1e-12
 
 
@@ -699,6 +703,29 @@ def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkey
     room, people, none = failures(fitted.certificate.refusals, 3)
     assert "no room (stub)" in room and "no residual degrees of freedom" in people and not none
     assert [scoring.store_rows.size > 0 for scoring in fitted.scoring] == [False, False, True]
+
+
+def test_the_commands_fit_and_score_a_trait_beside_one_that_cannot_be_fitted(tmp_path: Path, one_fixed_point, capsys: pytest.CaptureFixture[str]) -> None:
+    """Two traits, the first with no more training people than covariates. The second has its scores, the first no column, and
+    both commands name it with the reason and say by their exit status that it is missing."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    people, names = np.arange(store.n_samples), np.array(["covariate"])
+    np.savez(
+        tmp_path / "cohort.npz", research_ids=np.array([f"person{person}" for person in people]), store_columns=people, covariates=covariate[:, None],
+        covariate_names=names, covariate_columns=np.ones((2, 1), dtype=bool), targets=np.column_stack([trait, trait]),
+        training=np.column_stack([people < 2, people >= 10]), model_names=np.array(["few", "many"]), trait_types=np.array(["quantitative"] * 2),
+    )
+    np.savez(tmp_path / "people.npz", sample_indices=people[:10], covariates=covariate[:10, None], covariate_names=names)
+    model, held_out, scores = str(tmp_path / "model"), str(tmp_path / "people.npz"), tmp_path / "scores.npz"
+    assert main(["fit", str(store.root), str(tmp_path / "cohort.npz"), model]) == FAILED_FITS
+    assert main(["score", model, str(store.root), held_out, str(scores)]) == FAILED_FITS
+    fitted, scored = (line for line in capsys.readouterr().err.splitlines() if line.startswith(("sv-pgs fit: ", "sv-pgs score: ")))
+    with np.load(scores) as written:
+        assert (written["model_names"].tolist(), written["failed"].tolist()) == (["many"], ["few"])
+        (reason,) = written["failed_reasons"].tolist()
+        assert written["genetic_mean"].shape == (10, 1) and np.all(np.isfinite(written["genetic_mean"])) and np.ptp(written["genetic_mean"]) > 0.0
+    assert "no residual degrees of freedom" in reason
+    assert fitted == f"sv-pgs fit: few FAILED, its model has no effects: {reason}" and scored == f"sv-pgs score: few FAILED, its model has no effects: {reason}"
 
 
 @pytest.mark.parametrize("trait_type", [TraitType.QUANTITATIVE, TraitType.BINARY])
