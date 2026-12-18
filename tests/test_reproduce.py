@@ -76,11 +76,10 @@ def test_the_small_version_is_held_to_its_own_number(results: Path, monkeypatch:
     assert _command(monkeypatch, "--quick") == 1
 
 
-def test_a_step_that_fails_ends_it(results: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+def test_a_step_that_fails_ends_it(results: Path, monkeypatch: pytest.MonkeyPatch, capfd: pytest.CaptureFixture[str]) -> None:
     (results / "gain" / "run.toml").write_text(RECIPE.replace("echo {seed}", "false | cat; echo {seed}"))
-    monkeypatch.setattr(sys, "argv", ["reproduce", "gain"])
-    with pytest.raises(reproduce.subprocess.CalledProcessError):
-        reproduce.main()
+    assert _command(monkeypatch, "gain") == 1
+    assert "FAILED" in capfd.readouterr().out
 
 
 def test_every_recipe_can_be_read() -> None:
