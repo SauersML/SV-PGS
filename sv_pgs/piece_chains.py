@@ -21,6 +21,7 @@ from typing import Any, NamedTuple
 
 import numba
 import numpy as np
+from scipy.special import bdtr
 
 from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
@@ -132,6 +133,12 @@ def explained_bytes(members: int, covariates: int) -> int:
 _FEW, _MOST = 0.25, 0.75
 """A piece is taken in twice as many parts where a yes/no trait's people take fewer of its steps than the first, and in half as many where more than the second: chosen by hand, half of them about being what moves a chain the
 farthest for its time."""
+
+_STUCK = 0.05
+"""A yes/no trait's people take a smaller share of a chain's steps only where its likelihood is written about something else than the chain is at. Then it stands still, and what it says isn't the posterior."""
+
+_BY_CHANCE = 1e-4
+"""How seldom a chain that takes ``_FEW`` of its steps may have taken as few of those it was asked for as one that is said to stand still."""
 
 _SMALLEST = 8
 """The members of a part, at least. With so few of them a likelihood written about other log odds is off by what these few do to each other alone."""
@@ -536,7 +543,7 @@ class PieceChains:
 
     def stay(self) -> None:
         """From now on a yes/no trait's chains move in the same way whatever they do: each piece in as many parts as now, its likelihood written about the chains' mean effects as they are now."""
-        self.settling = False
+        self.settling, self.taken[:] = False, 0
         for place in range(len(self.models) if self.asks else 0):
             self.middle[place] = self.effect[self._owner == place].mean(axis=0)
 
@@ -613,11 +620,16 @@ class PieceChains:
                 self.taken[2:, k] += 1, new
 
     def took(self) -> np.ndarray:
-        """How often the people of each yes/no trait's chain took the steps of a piece that they were asked for since the last call, and its new coefficients of the covariates, as a share [2, chains]."""
-        asked = np.maximum(self.taken[[0, 2]], 1)
-        shares = self.taken[[1, 3]] / asked
-        self.taken[:] = 0
-        return shares
+        """Since the chains were made or began to ``stay``: how often the people of each yes/no trait's chain took the steps of a piece that they were asked for, and its new coefficients of the covariates, as a share [2,
+        chains]."""
+        return self.taken[[1, 3]] / np.maximum(self.taken[[0, 2]], 1)
+
+    def moves_on(self, when: str) -> None:
+        """An error where some chain of a yes/no trait stands still, as far as it has been asked often enough to tell."""
+        asked, took = self.taken[:2]
+        still = (took < _STUCK * asked) & (bdtr(took, asked, _FEW) < _BY_CHANCE)
+        if self.asks and still.any():
+            raise FloatingPointError(f"the people of a yes/no trait took {took[still].sum()} of {asked[still].sum()} steps of {still.sum()} of its chains {when}: its likelihood is written too far from where they are")
 
     def measured(self) -> np.ndarray:
         """r'r and r'target of each chain [2, chains]: with the target's own square they give a measured trait's noise, and what a factor of the effects changes."""

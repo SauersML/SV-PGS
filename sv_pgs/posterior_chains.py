@@ -293,6 +293,8 @@ class _Sampling:
                 self._drawn = first + chains
             if read == burn - 1:
                 moving.restart()  # here, not before the next read: a fit that goes on within that one has sums from it
+            if read == burn + reads - 1:
+                moving.moves_on("while its posterior was drawn")
 
         for read in range(burn + reads):
             self._go_on(moving, arrived())
