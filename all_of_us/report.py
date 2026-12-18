@@ -15,7 +15,6 @@ from scipy import stats
 
 from all_of_us import held_out_comparison, probability_calibration
 from all_of_us.config import ARMS, WorkspaceConfig
-from all_of_us.effects import CONFIDENCE_LEVEL, with_interval
 from all_of_us.held_out import (
     HeldOutCell,
     STACKING_SPLITS,
@@ -29,7 +28,7 @@ from all_of_us.held_out import (
     scored_folds,
     stacked_scores,
 )
-from all_of_us.held_out_comparison import Measured, auc, covariance, mean_of, partial_r2s, weighted_sum
+from all_of_us.held_out_comparison import Measured, auc, covariance, mean_of, partial_r2_interval, partial_r2s, relative_gain, weighted_sum, with_interval
 from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.phenotypes import is_small
@@ -258,7 +257,7 @@ def _comparison(metric: str, candidate: Measured, baseline: Measured, fold_count
     gain = _gain(metric, candidate, baseline)
     single = fold_count == 1
     test = (gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score))) if single else ("", "")
-    relative = held_out_comparison.relative_gain(candidate, baseline, CONFIDENCE_LEVEL) if metric == "pgs_partial_r2" else ("", "", "")
+    relative = relative_gain(candidate, baseline) if metric == "pgs_partial_r2" else ("", "", "")
     values = (*with_interval(gain.estimate, gain.standard_error), *test, *relative, _inference(gain, fold_count))
     return values, gain if single and np.isfinite(gain.z_score) and gain.standard_error > 0.0 else None
 
@@ -281,7 +280,7 @@ def _trait_rows(run: Run, cohort: Cohort, trait: int, reading: _Reading, certifi
                 values: tuple[Any, ...] = ()
                 if method in found:
                     one = found[method]
-                    ends = held_out_comparison.partial_r2_interval(one, CONFIDENCE_LEVEL) if metric.endswith("r2") else with_interval(one.estimate, one.standard_error)[2:]
+                    ends = partial_r2_interval(one) if metric.endswith("r2") else with_interval(one.estimate, one.standard_error)[2:]
                     values = (one.estimate, one.standard_error, *ends, _inference(one, len(folds)))
                 accuracy.append(ACCURACY.row(name, method, cell, level, *counts, metric, *values))
             if metric not in COMPARED or cell not in ("all", "ancestry"):

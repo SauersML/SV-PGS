@@ -11,6 +11,7 @@ import csv
 import itertools
 import json
 import logging
+from collections import Counter
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -18,7 +19,7 @@ from typing import Any, TypeAlias
 
 import numpy as np
 
-from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS, is_small, reportable_count
+from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS, is_small, reportable_count, suppressed_levels
 
 LOGGER = logging.getLogger(__name__)
 EXPORTABLE_FILE = "_EXPORTABLE.json"
@@ -94,41 +95,22 @@ EFFECTS_BY_CLASS = Table(
 share of the genetic variance is no sum over its records: see GENETIC_VARIANCE."""
 GENETIC_VARIANCE = Table("genetic_variance.tsv", "trait", "n", labels="quantity", values="value", cell=("all", "all"))
 """The variance of the all-rows ``with_sv`` model's genetic score over the trait's n observed cohort rows, split between
-its structural part and the rest (``genetic_variance_decomposition``)."""
-_POSTERIOR = "posterior_enrichment posterior_enrichment_standard_error posterior_enrichment_ci_low posterior_enrichment_ci_high"
-POSTERIOR_BY_LENGTH = Table(
-    "posterior_by_length.tsv", "trait arm variant_class length_bin", "variants", values=f"posterior_second_moment {_POSTERIOR}",
+its structural part and the rest (``genetic_variance_decomposition``). The structural share is of this score's variance, not of the trait's."""
+EFFECTS_BY_TYPE = Table(
+    "effects_by_type.tsv", "trait arm variant_type", "variants", labels="quantity", values="estimate left_of_prior chance_it_matters", notes="status note",
 )
-"""Per class and length bin, its records' mean E[beta^2 | data] on standardized genotypes, and that relative to the SNVs' mean, with a
-delete-one-block jackknife. Records keep their other annotations, so this is no effect of length alone."""
-POSTERIOR_ENRICHMENT = Table(
-    "posterior_enrichment.tsv", "trait arm variant_class", "variants",
-    values=f"posterior_second_moment {_POSTERIOR} posterior_share posterior_share_ci_low posterior_share_ci_high "
-    "variant_share heritability_enrichment heritability_enrichment_ci_low heritability_enrichment_ci_high",
-)
-"""The same per class, and the heritability enrichment of Finucane et al. 2015 (Nat Genet 47:1228) read from the posterior. No table
-has the learned prior's variance: it is no estimate of heritability (docs/model.md)."""
-EFFECT_BY_FREQUENCY = Table(
-    "effect_by_frequency.tsv", "trait arm variant_class frequency_bin", "variants", values="heterozygosity posterior_second_moment_per_allele",
-)
-"""Per class and minor allele frequency bin, the mean 2p(1 - p) and the posterior second moment of one allele's effect."""
-_DIFFERENCE = "alpha_minus_snv alpha_minus_snv_standard_error alpha_minus_snv_ci_low alpha_minus_snv_ci_high"
-FREQUENCY_ALPHA = Table(
-    "frequency_alpha.tsv", "trait arm variant_class", "variants",
-    values=f"frequency_bins posterior_alpha posterior_alpha_standard_error posterior_alpha_ci_low posterior_alpha_ci_high {_DIFFERENCE}",
-    notes="interpretation",
-)
-"""Per class, alpha (Speed et al. 2012, AJHG 91:1011): the record-weighted slope of log per-allele effect variance on log mean
-2p(1 - p), after the data. Descriptive: the prior's frequency term is shared by every class."""
+"""What each arm's all-rows model says of each type of variant: the package's own report (``sv_pgs.effects_by_type``; docs/formats.md says what each
+quantity is and how far to trust it), over people drawn from the cohort. Numbers of variants among the quantities are estimates, not counts of
+records. For a disease no variance is given, since its share of cases in the population isn't known here."""
 LOCUS_VARIANCE = Table(
-    "locus_variance.tsv", "trait arm locus kind chromosome start end variant_class variants rare_left_out genetic_variance genome_share window_share"
+    "locus_variance.tsv", "trait arm locus kind chromosome start end variant_type variants rare_left_out genetic_variance genome_share window_share"
 )
-"""Per panel window and class, the all-rows model's summed E[beta^2 | data] on standardized genotypes, LD aside. Records with
+"""Per panel window and type, the all-rows model's summed E[beta^2 | data] on standardized genotypes, LD aside. Records with
 under 21 expected carriers are only counted, in ``rare_left_out`` (``locus_variance``)."""
 TABLES = {
     table.name: table for table in (
         ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, META_ANALYSIS, TRAIT_COVARIANCE, HETEROGENEITY,
-        EFFECTS_BY_CLASS, GENETIC_VARIANCE, POSTERIOR_BY_LENGTH, POSTERIOR_ENRICHMENT, EFFECT_BY_FREQUENCY, FREQUENCY_ALPHA,
+        EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, GENETIC_VARIANCE,
         LOCUS_VARIANCE,
     )
 }
@@ -152,6 +134,21 @@ def hidden_counts(count: int, binary: bool, hidden: str = "rows") -> tuple[str, 
 def hidden_records(count: int) -> str:
     """A hidden summary's record count, as a hidden cell's rows."""
     return hidden_counts(count, False)[0]
+
+
+def hidden_nodes(leaves: Mapping[tuple[Any, ...], int]) -> set[tuple[Any, ...]]:
+    """The nodes whose counts stay hidden in trees whose ``leaves`` are counted, all equally deep and each named by its path: a root that is small,
+    everything below a hidden node, and below a shown one the children that ``suppressed_levels`` names. So all that the shown counts of the trees
+    give beyond themselves is the sum of a shown node's hidden children, and that is 21 or more."""
+    counts: Counter[tuple[Any, ...]] = Counter()
+    for path, count in leaves.items():
+        for depth in range(1, len(path) + 1):
+            counts[path[:depth]] += count
+    hidden = {path for path, count in counts.items() if len(path) == 1 and is_small(count)}
+    for parent in sorted(counts, key=len):
+        children = {path: (count,) for path, count in counts.items() if path[:-1] == parent}
+        hidden |= set(children) if parent in hidden else suppressed_levels(children)
+    return hidden
 
 
 def values_shown(count: int, cases: int | None) -> bool:

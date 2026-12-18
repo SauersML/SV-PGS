@@ -22,6 +22,16 @@ from scipy import special, stats
 from sv_pgs._typing import NDArray
 from sv_pgs.covariates import column_space
 
+CONFIDENCE_LEVEL = 0.95
+"""The two-sided level of every interval the tables give."""
+HALF_WIDTH = float(stats.norm.ppf((1.0 + CONFIDENCE_LEVEL) / 2.0))
+"""How many standard errors a normal interval reaches to each side."""
+
+
+def with_interval(estimate: float, standard_error: float) -> tuple[float, float, float, float]:
+    """An estimate, its standard error, and the two ends of its normal interval."""
+    return estimate, standard_error, estimate - HALF_WIDTH * standard_error, estimate + HALF_WIDTH * standard_error
+
 
 @dataclass(frozen=True)
 class PairedComparison:
@@ -159,20 +169,20 @@ def partial_r2s(outcome: NDArray, scores: NDArray, covariates: NDArray, clusters
     return found
 
 
-def partial_r2_interval(partial_r2: Measured, level: float) -> tuple[float, float]:
-    """The ends of a partial R^2's interval at ``level``: those of its correlation on Fisher's scale (1921), squared, so they stay within 0
+def partial_r2_interval(partial_r2: Measured) -> tuple[float, float]:
+    """The ends of a partial R^2's interval: those of its correlation on Fisher's scale (1921), squared, so they stay within 0
     and 1, and the lower one is 0 where the correlation may be. The correlation's error is that of the shares over 2 r."""
     correlation = np.sqrt(partial_r2.estimate)
     with np.errstate(divide="ignore", invalid="ignore"):
-        half = stats.norm.ppf((1.0 + level) / 2.0) * np.linalg.norm(partial_r2.shares) / (2.0 * correlation * (1.0 - correlation**2))
+        half = HALF_WIDTH * np.linalg.norm(partial_r2.shares) / (2.0 * correlation * (1.0 - correlation**2))
         low, high = np.tanh(np.arctanh(correlation) - half), np.tanh(np.arctanh(correlation) + half)
     return float(np.maximum(low, 0.0) ** 2), float(high**2)
 
 
-def relative_gain(candidate: Measured, baseline: Measured, level: float) -> tuple[float, float, float]:
-    """The candidate's estimate over the baseline's, less 1, and the ends of its interval at ``level``: the ratios that the two estimates'
+def relative_gain(candidate: Measured, baseline: Measured) -> tuple[float, float, float]:
+    """The candidate's estimate over the baseline's, less 1, and the ends of its interval: the ratios that the two estimates'
     errors don't rule out (Fieller 1954). They have no ends, NaN here, where the baseline's own estimate may be 0."""
-    squared = stats.norm.ppf((1.0 + level) / 2.0) ** 2
+    squared = HALF_WIDTH**2
     (candidate_variance, shared), (_shared, baseline_variance) = covariance((candidate, baseline))
     first, second = candidate.estimate, baseline.estimate
     # (first - ratio second)^2 <= squared Var(first - ratio second), a quadratic in the ratio.

@@ -12,8 +12,7 @@ from scipy import stats
 
 from all_of_us import held_out_comparison
 from all_of_us.config import ARMS
-from all_of_us.effects import with_interval
-from all_of_us.held_out_comparison import Measured, covariance, weighted_sum
+from all_of_us.held_out_comparison import Measured, covariance, weighted_sum, with_interval
 from all_of_us.output_tables import HETEROGENEITY, META_ANALYSIS, Rows, TRAIT_COVARIANCE, cases_text, number_text
 from all_of_us.people import Cohort
 from all_of_us.phenotypes import reportable_count, reportable_partition

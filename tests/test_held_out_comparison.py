@@ -232,10 +232,10 @@ def test_the_intervals_of_a_partial_r2_and_of_a_ratio_hold_the_truth(people: int
     for _ in range(1000):
         outcome, scores, covariates, families = _two_scores(rng, people, columns, strength)
         baseline, candidate = partial_r2s(outcome, scores, covariates, families)
-        low, high = partial_r2_interval(baseline, 0.95)
+        low, high = partial_r2_interval(baseline)
         assert 0.0 <= low <= baseline.estimate <= high <= 1.0
         held.append(low <= strength <= high)
-        gain, smallest, largest = relative_gain(candidate, baseline, 0.95)
+        gain, smallest, largest = relative_gain(candidate, baseline)
         if np.isfinite(smallest):
             assert smallest <= gain <= largest
             ratios.append(smallest <= 0.0 <= largest)
