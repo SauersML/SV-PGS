@@ -395,7 +395,9 @@ def _read_through(
         each(pool, add, range(0, every.size, step))
 
 
-REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "assumed_low", "assumed_high", "left_of_prior", "chance_it_matters", "note")
+OF_THE_LAW = ("assumed_low", "assumed_high", "left_of_prior", "chance_it_matters")
+"""The columns that only the rows of the law's own numbers (``SHARED``) fill."""
+REPORT = ("model", "status", "type", "variants", "quantity", "estimate", *OF_THE_LAW, "note")
 REPORT_PEOPLE = 5_000
 """The most people over whom the report takes its variances. The variance of a score over so many has a standard error of about 2%, sqrt(2 / 5,000)."""
 STATUS = "experimental, no interval"
@@ -505,7 +507,7 @@ def effect_report(
         for (place, index), (tally, values) in zip(asked, read, strict=True)
     }
     return [
-        [line for index, name in enumerate(model.model_names) for line in lines.get((place, index), [(name, STATUS, ALL, model.scoring[index].store_rows.size, "genetic_variance", *[np.nan] * 5, NOTHING)])]
+        [line for index, name in enumerate(model.model_names) for line in lines.get((place, index), [(name, STATUS, ALL, model.scoring[index].store_rows.size, "genetic_variance", np.nan, *np.full(len(OF_THE_LAW), np.nan), NOTHING)])]
         for place, model in enumerate(models)
     ]
 
@@ -529,7 +531,7 @@ def _lines(model: FittedModel, index: int, tally: Tally, covariance: F64Array, p
         column = (OF_REPEATS if group == REPEAT else LEARNED).get(quantity)
         notes = [UNDETERMINED] if open_ratio else [SHARED[column].followed() if column in told else STARTS[quantity]] if column else []
         notes += [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled)
-        lines.append((model.model_names[index], STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, *[np.nan] * 4, "; ".join(notes)))
+        lines.append((model.model_names[index], STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, *np.full(len(OF_THE_LAW), np.nan), "; ".join(notes)))
     for column, shared in SHARED.items():
         if column in told and shared.group in counts:
             low, high = shared.in_unit(np.array(told[column][:2])).tolist()
