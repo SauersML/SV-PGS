@@ -1,1 +1,1 @@
-{"name": "exact1-exact", "run": "50235766775", "time": 1797584274, "state": "started", "sha": "e42d988b6099d9fd12d8b939f9fb61e76585ac18", "minutes": 15, "waited": 4609}
+{"name": "exact1-exact", "run": "50235766775", "time": 1797584275, "state": "answered", "sha": "e42d988b6099d9fd12d8b939f9fb61e76585ac18", "minutes": 15, "waited": 4609, "machine": "4 x Intel(R) Xeon(R) 6975P-C", "exit": 0, "seconds": 179, "prepared": 0, "out": 0, "free": 93398507520}
