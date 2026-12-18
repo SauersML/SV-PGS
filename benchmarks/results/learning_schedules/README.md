@@ -52,6 +52,30 @@ Fixed before the run: the rule by scores goes if (1) it passes a law that loses 
 Since then the package has stopped going on after 65 rounds, so the rule decides what a fit says of itself and no longer when it ends, and for a measured trait it asks about the average over the starts with a limit of .01. This table doesn't test that limit.
 **Yes/no traits aren't answered here:** the fits we had made for them had wrong correlations between rare records, and don't count.
 
+## How many reads after the law is learned?
+
+**Four, all of which count.** Until now a measured trait's chains had ten reads of the genotypes under the learned law, and the first two didn't count. The chains have
+settled under that law while they learned it, so nothing has to be left out.
+
+The bar was fixed before the numbers: r2 at most .001 lower than with 2 + 8 reads on average, .0015 at the end of the mean's 90% interval and .005 in any trait, and at
+most .01 fewer people with their true score in the 90% intervals. 100,000 people, 16 chains in pairs, measured traits. Left: eight traits that no earlier trial had
+used, with 100,000 records. Right: whole fits of one trait with a million records, the mean of two seeds.
+
+| Left out + kept | r2, 100,000 records | Worst trait | People held | r2, a million | People held |
+|---|---|---|---|---|---|
+| 0 + 1 | -.0029 (.0026) | -.0187 | -.021 | -.0015 | -.016 |
+| 0 + 2 | -.0016 (.0012) | -.0087 | -.007 | -.0007 | -.005 |
+| **0 + 4** | **-.0001 (.0008)** | **-.0036** | **-.001** | **-.0003** | **-.000** |
+| 2 + 4 | +.0003 (.0005) | -.0017 | -.003 | -.0004 | -.000 |
+| 0 + 8 | -.0000 (.0003) | -.0020 | -.001 | -.0001 | -.001 |
+
+- **What each kind of record explains** is read from the same draws. With 0 + 4 reads its mean lies .20 of its posterior's deviation from that of 2 + 8, and to neither side.
+- **At a million records** ten reads took 187 and 190 seconds on 16 processors of an EPYC 7763, learning 188 in the second fit. Four take two fifths of that.
+- **Shorter learning isn't enough.** On six other traits 33 rounds in place of 65 lose .0015 of r2 (.0006), 17 lose .0063 (.0011).
+- **Not shown:** yes/no traits, whose reads are counted apart, and chains that go on from an earlier fit's.
+
+`reads_after_learning.tsv` has every trait. The scripts are in the commit that brought this section, benchmarks/reads_after_learning.py and reads_after_learning_whole.py.
+
 ## What this doesn't show
 
 - Averages over traits: there is one draw of each, and each learned law comes from one chain.
