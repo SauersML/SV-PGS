@@ -30,7 +30,7 @@ from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _QUANTITIES, _UNIT, PIECE, Par
 from sv_pgs.progress import timing
 from sv_pgs.shared_crosses import all_or_nothing
 from sv_pgs.shared_rows import SharedRows
-from sv_pgs.visits import SUMS, _KINDS, _LANES, _OWN, _WORD, Law, _Laws, _Own, _draw, all_measured, laid, links
+from sv_pgs.visits import KINDS, LANES, OWN_TERMS, SUMS, WORD, Law, Laws, Likelihoods, all_measured, draw, laid, links
 from sv_pgs.yes_no_terms import Asked, Reference, terms_of
 
 
@@ -82,7 +82,7 @@ def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: i
     single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
     of_people = single * len(("weight", "image", "carried")) + double * len(("mask", "residual", "weighted", "weighted by person"))
     at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
-    on_processor = single * (_KINDS + 2) * (nodes + _LANES)
+    on_processor = single * (KINDS + 2) * (nodes + LANES)
     return common_bytes(members) + chains * (single * members + of_people * samples + at_piece * piece) + min(chains, numba.get_num_threads()) * on_processor * piece
 
 
@@ -93,8 +93,8 @@ def averaging_bytes(sets: int, members: int) -> int:
 
 def explained_bytes(members: int, covariates: int) -> int:
     """The host's bytes of what one set of ``covariates`` explains of each member (``_loads``), the loads filled up to whole lanes, and of who may trade places beside it (``links``)."""
-    row = np.dtype(np.int64).itemsize + np.dtype(np.uint64).itemsize * -(-min(PIECE, members) // _WORD)
-    return members * (np.dtype(np.float32).itemsize * -(-covariates // _LANES) * _LANES + np.dtype(np.float64).itemsize + row)
+    row = np.dtype(np.int64).itemsize + np.dtype(np.uint64).itemsize * -(-min(PIECE, members) // WORD)
+    return members * (np.dtype(np.float32).itemsize * -(-covariates // LANES) * LANES + np.dtype(np.float64).itemsize + row)
 
 
 _HELD = ("effect", "sums", "sizes", "visits")
@@ -147,7 +147,7 @@ class _Weighed:
 
     def __init__(self, tables: _Tables, weights: np.ndarray, adjusted: Adjusted, members: int) -> None:
         self.tables, self.weights, self.everybody, self._directions = tables, weights, adjusted.everybody, adjusted.directions_among(weights)
-        self.lanes, broker = -(-self._directions.shape[1] // _LANES) * _LANES, current_broker()
+        self.lanes, broker = -(-self._directions.shape[1] // LANES) * LANES, current_broker()
         if broker is not None:
             broker.reserve(HOST, explained_bytes(members, self.lanes), "what covariates explain of each record, and its partners beside them").release_with(self)
         self.load, self.left = np.zeros((members, self.lanes), dtype=np.float32), np.empty(members)
@@ -161,7 +161,7 @@ class _Weighed:
 
 
 class _Common(NamedTuple):
-    """What the chains of one or several fits have together for a read, as the loop takes it (``_draw``)."""
+    """What the chains of one or several fits have together for a read, as the loop takes it (``draw``)."""
 
     weighed: list[_Weighed]
     tables: list[_Tables]
@@ -196,7 +196,7 @@ def _drawn(
     fits: Sequence[PieceChains], common: _Common, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray,
 ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     """The passes of every chain of the ``fits`` over a piece, with their ``products`` [records, chains]: its members' effects and how far each went [chains, members], and the sums over the
-    passes that count (``_draw``)."""
+    passes that count (``draw``)."""
     width, first = here.stop - here.start, fits[0]
     tables, loads = np.empty((len(common.tables), width, width), dtype=np.int16), np.zeros((len(common.weighed), width, int(common.lanes.max())), dtype=np.float32)
     for source, into in zip(common.tables, tables):
@@ -217,8 +217,8 @@ def _drawn(
             if trait in fit._own:
                 terms.append(fit._own[trait][:, here])
     if terms:
-        likelihoods = _Own(np.array(which, dtype=np.int64), np.stack(terms))
-    laws_here = _Laws(
+        likelihoods = Likelihoods(np.array(which, dtype=np.int64), np.stack(terms))
+    laws_here = Laws(
         *common.laid, np.stack([fit._models.classes[one][here] for fit in fits for one in fit._first]), np.stack([law.log_scale[members] for law in laws]),
         np.stack([np.ones(members.size) if law.acting is None else law.acting[members] for law in laws]),
     )
@@ -228,7 +228,7 @@ def _drawn(
         [np.random.SeedSequence([fit._seed, trait, chain, fit.reads, number]).generate_state(1)[0] for fit in fits for trait, chain in fit._names.tolist()], dtype=np.int64,
     )
     launch(
-        _draw, products, genotypes.record, first._signs[here], tables, common.among, loads, common.lanes, np.stack([own.left[here] for own in common.weighed]), np.concatenate(linked),
+        draw, products, genotypes.record, first._signs[here], tables, common.among, loads, common.lanes, np.stack([own.left[here] for own in common.weighed]), np.concatenate(linked),
         np.cumsum([0, *map(len, linked)]), np.concatenate(partners), laws_here, likelihoods, common.owner, common.covered, common.sizes, squares, common.noise, first._before, first._passes,
         keys, effect, steps, found,
     )
@@ -336,9 +336,9 @@ class PieceChains(PieceSweeps):
         self._told = {trait: set[int]() for trait in self._about}  # the pieces whose records have said what they have to about it
         self._asked = dict[int, Asked]()  # while there are others
         if broker is not None and self._about:
-            of_member = np.dtype(np.float32).itemsize * len(_OWN) + np.dtype(np.float64).itemsize
+            of_member = np.dtype(np.float32).itemsize * len(OWN_TERMS) + np.dtype(np.float64).itemsize
             broker.reserve(HOST, len(self._about) * members * of_member, "the likelihoods that a yes/no trait's records have by themselves").release_with(self)
-        self._own = {trait: np.zeros((len(_OWN), members), dtype=np.float32) for trait in self._about}
+        self._own = {trait: np.zeros((len(OWN_TERMS), members), dtype=np.float32) for trait in self._about}
         squares = {trait: np.zeros(members) for trait in self._about}
         self._models = replace(state, squares=tuple(squares.get(trait, given) for trait, given in zip(self._names[:, 0].tolist(), state.squares, strict=True)))
 
@@ -543,7 +543,7 @@ class PieceChains(PieceSweeps):
             self._asked[trait] = Asked.about(self._about[trait], self._covariates[:, self._models.columns[first]])
         found = terms_of(genotypes.codes, self._asked[trait]).of(genotypes.record, self._signs[here])
         self._models.squares[first][here] = found.square
-        for into, name in zip(self._own[trait], _OWN, strict=True):
+        for into, name in zip(self._own[trait], OWN_TERMS, strict=True):
             into[here] = getattr(found, name)
         self._told[trait].add(number)
         if len(self._told[trait]) == len(self._pieces.bounds) - 1:

@@ -510,7 +510,7 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
     moving = [[None, None, numbers[::2]], [numbers[1:], None, None], [None, None, None]]
 
     def launch(kernel, products, *arguments):
-        if kernel is piece_chains._draw:
+        if kernel is piece_chains.draw:
             drawn.append(products.shape[1])
         return launched(kernel, products, *arguments)
 

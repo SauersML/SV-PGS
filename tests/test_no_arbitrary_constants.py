@@ -187,7 +187,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('piece_sweeps.py', 'PieceSweeps._advance'): ('definitional', frozenset({4}), 'the sums of a walk: C, S, Q~ and the size of the terms of C'),
     ('piece_chains.py', '_TOGETHER'): ('derived', frozenset({256}), 'measured at 100,000 people and records on 16 processors: a trait took 36 s with 256 chains in a set, 40 s with 1,024 and 53 to 56 s with its own 32. A chain has the same bits in each, so it changes the time alone'),
     ('visits.py', 'LINKED'): ('derived', frozenset({0.3}), 'which trades are proposed. The chains have the same posterior with any value; it changes how soon they cross between linked records'),
-    ('visits.py', '_LANES'): ('derived', frozenset({8}), 'the single-precision numbers in the 256-bit registers of AVX2; it changes the time, and which of equal nodes a random number picks'),
+    ('visits.py', 'LANES'): ('derived', frozenset({8}), 'the single-precision numbers in the 256-bit registers of AVX2; it changes the time, and which of equal nodes a random number picks'),
     ('host_kernels.py', '_ROUNDS'): ('definitional', frozenset({1.5, 23}), 'the bits of a single-precision number after its first (IEEE 754): from 2^23 on they are whole numbers'),
     ('host_kernels.py', '(_PER_LN2, _LN2_HIGH, _LN2_LOW)'): ('math', frozenset({0.693359375}), '355/512, log 2 to 9 bits (Cephes, expf.c)'),
     ('host_kernels.py', '_SERIES'): ('math', frozenset({6, 24, 120, 720, 5040}), 'the factorials 3! to 7! of the exponential series'),

@@ -30,17 +30,17 @@ LINKED = 0.3
 NO_EFFECT = float(np.log(np.finfo(np.float64).tiny))
 """The log variance of a record without an effect. Its draws are 0 in the chains' single precision, and no other record trades effects with it."""
 
-_WORD = np.iinfo(np.uint64).bits
+WORD = np.iinfo(np.uint64).bits
 """A member's partners are bits, so many to a word (``links``)."""
 
-_LANES = 8
+LANES = 8
 """The single-precision numbers that a processor takes at once: a member's nodes are filled up to whole ones."""
 
 _TERMS = ("level", "loss", "share", "root")
 """What a member's laws take of each node, in single precision: the ``share`` of 1 / omega that is its variance once it is seen (``piece_sweeps._nodes``), the ``loss``
 1 - share, less the member's least, and its weight at a shift of 0 as the ``root`` times the exponential of the ``level``, which counts from the member's largest."""
 
-_KINDS = len(_TERMS)
+KINDS = len(_TERMS)
 
 _LEAST = np.sqrt(np.finfo(np.float32).tiny)
 """A precision below this adds nothing to a node's own, so it counts as this one, and the shares stay numbers of single precision."""
@@ -71,10 +71,10 @@ def _weigh(half, level, loss, share, root, weights, powers):
 
 @compiled(nogil=True)
 def _drawn_node(weights, uniform):
-    """A node by its weight: first which of the ``_LANES`` lanes, whose sums a processor makes at once, then which of its nodes. One whose weight rounding hides in the sum has none and is never drawn: it can
+    """A node by its weight: first which of the ``LANES`` lanes, whose sums a processor makes at once, then which of its nodes. One whose weight rounding hides in the sum has none and is never drawn: it can
     be a place behind the law's own nodes, or the outermost point of a line. The last of the others takes what rounding leaves over."""
     a = b = c = d = e = f = g = h = np.float32(0.0)
-    for at in range(0, weights.shape[0], _LANES):
+    for at in range(0, weights.shape[0], LANES):
         a += weights[at]
         b += weights[at + 1]
         c += weights[at + 2]
@@ -88,14 +88,14 @@ def _drawn_node(weights, uniform):
     for own in lanes:
         total += own
     target, reached, left, lane = uniform * total, 0.0, 0.0, 0
-    for one in range(_LANES):
+    for one in range(LANES):
         if total + lanes[one] > total:
             lane, left = one, target - reached
             reached += lanes[one]
             if reached > target:
                 break
     node, whole, within = lane, np.float32(lanes[lane]), np.float32(0.0)
-    for at in range(lane, weights.shape[0], _LANES):
+    for at in range(lane, weights.shape[0], LANES):
         if whole + weights[at] > whole:
             node = at
             within += weights[at]
@@ -119,7 +119,7 @@ class Law(NamedTuple):
     stretches: np.ndarray | None = None
 
 
-class _Laws(NamedTuple):
+class Laws(NamedTuple):
     """All traits' laws beside each other as the loop takes them, those of the members of one piece: [trait, ...], ``counts`` the nodes that are a trait's own."""
 
     log_density: np.ndarray
@@ -133,24 +133,24 @@ class _Laws(NamedTuple):
     acting: np.ndarray
 
 
-class _Own(NamedTuple):
-    """The likelihoods that yes/no traits' records have by themselves, those of the members of one piece: ``which`` [traits] is a trait's row in the ``terms`` [rows, ``_OWN``, members], -1 for a measured one's."""
+class Likelihoods(NamedTuple):
+    """The likelihoods that yes/no traits' records have by themselves, those of the members of one piece: ``which`` [traits] is a trait's row in the ``terms`` [rows, ``OWN_TERMS``, members], -1 for a measured one's."""
 
     which: np.ndarray
     terms: np.ndarray
 
 
-_OWN = tuple(name for name in Terms._fields if name != "square")
+OWN_TERMS = tuple(name for name in Terms._fields if name != "square")
 """What a member has beside its square."""
 
 
-def all_measured(traits: int, members: int) -> _Own:
+def all_measured(traits: int, members: int) -> Likelihoods:
     """That none of the ``traits`` is a yes/no one."""
-    return _Own(np.full(traits, -1, dtype=np.int64), np.empty((0, len(_OWN), members), dtype=np.float32))
+    return Likelihoods(np.full(traits, -1, dtype=np.int64), np.empty((0, len(OWN_TERMS), members), dtype=np.float32))
 
 
 def laid(laws: Sequence[Law], numbers: int = 0) -> tuple[np.ndarray, ...]:
-    """The fields of ``_Laws`` that all pieces share. A shorter lattice ends in zeros, which the loop doesn't read."""
+    """The fields of ``Laws`` that all pieces share. A shorter lattice ends in zeros, which the loop doesn't read."""
     counts, shape = np.array([law.grid.shape[1] for law in laws], dtype=np.int64), (len(laws), max(law.grid.shape[0] for law in laws))
     nodes = int(counts.max())
     log_density, grid, acts = np.zeros((*shape, nodes)), np.zeros((*shape, nodes)), np.ones((len(laws), nodes), dtype=np.bool_)
@@ -244,7 +244,7 @@ def _partner(own, number):
     word = own[at]
     for _before in range(number):
         word &= word - np.uint64(1)  # takes the lowest one away
-    return at * _WORD + _ones((word & (~word + np.uint64(1))) - np.uint64(1))
+    return at * WORD + _ones((word & (~word + np.uint64(1))) - np.uint64(1))
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -374,10 +374,10 @@ def _own_passes(
     products, k, record, signs, table, load, linked, partners, squares, terms, classes, log_density, grid, acts, log_scale, acting, resting, rates, stretches, before, passes, root,
     effect, moved, way, sums,
 ):
-    """The passes of a yes/no trait's chain (``_draw``). An effect lies under one of the narrow nodes, ``node``, or at a point of all wide ones together, -1. The points are the same for all members; each
+    """The passes of a yes/no trait's chain (``draw``). An effect lies under one of the narrow nodes, ``node``, or at a point of all wide ones together, -1. The points are the same for all members; each
     goes only as far out as its own law and likelihood, beside what the others are now or without them. ``size``: how many of a member's units its effect of 1 is, and ``per`` how many units a product of 1 with the residuals shifts it."""
     members, count, numbers = effect.shape[0], grid.shape[1], rates.shape[0]
-    nodes, summed = -(-count // _LANES) * _LANES, sums.shape[0] - numbers
+    nodes, summed = -(-count // LANES) * LANES, sums.shape[0] - numbers
     size, per, widest, node = np.empty(members), np.empty(members), np.zeros(members), np.zeros(members, dtype=np.int64)
     law, close, curve, reach, ends = np.empty((members, 2, count)), np.zeros((members, 2, nodes), dtype=np.float32), np.empty((len(CURVE), members)), 0.0, np.zeros(members)
     in_units(terms, curve)
@@ -411,7 +411,7 @@ def _own_passes(
         if points[j]:
             here = slice(first[j], first[j] + points[j])
             _wide_masses(far, apart, half, law[j, 0], law[j, 1], rates, stretches, mass[j, here], slopes[j, :, here])
-    longest = -(-(nodes + line.shape[0]) // _LANES) * _LANES
+    longest = -(-(nodes + line.shape[0]) // LANES) * LANES
     weights, lines, powers = np.empty(longest, dtype=np.float32), np.empty(longest, dtype=np.float32), np.empty(longest, dtype=np.float32)
     exponents, tight, centre = np.empty(longest, dtype=np.int32), np.empty(nodes, dtype=np.float32), np.empty(nodes, dtype=np.float32)
     seen = np.zeros((members if numbers else 0, 2, longest), dtype=np.float32)
@@ -430,7 +430,7 @@ def _own_passes(
                 sums[3, j] += at + squares[j] * held
                 if numbers:
                     _count_own(weights[:whole], np.float32(1.0 / total), tight, centre, steep, seen[j])
-            filled = -(-whole // _LANES) * _LANES
+            filled = -(-whole // LANES) * LANES
             weights[whole:filled] = 0.0
             chosen = _drawn_node(weights[:filled], np.random.random())
             if chosen < nodes:
@@ -451,7 +451,7 @@ def _own_passes(
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _draw(products, record, signs, tables, among, loads, lanes, left, linked, ends, partners, laws, own, owner, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
+def draw(products, record, signs, tables, among, loads, lanes, left, linked, ends, partners, laws, own, owner, covered, sizes, squares, noise, before, passes, keys, effect, steps, found):
     """``before`` and ``passes`` Gibbs passes of every chain over a piece, trades after each, under the law of the chain's ``owner`` with its ``sizes`` added to all log
     variances: ``effect`` [chains, members] in place, the ``steps`` from what stands there, and in ``found`` [chains, ``SUMS`` and then the law's numbers, members]
     the sums of the ``passes``. ``loads`` with their ``lanes``, what is ``left`` (``_loads``) and who may trade (``links``) are by set of people's weights and covariates, and ``covered`` [traits] says
@@ -476,8 +476,8 @@ def _draw(products, record, signs, tables, among, loads, lanes, left, linked, en
                 resting, laws.rates[t], laws.stretches[t], before, passes, root, mine, moved, way, sums,
             )
         else:
-            node, nodes, least = np.zeros(members, dtype=np.int32), -(-count // _LANES) * _LANES, np.empty(members)
-            terms, weights, powers = np.empty((members, _KINDS, nodes), dtype=np.float32), np.empty(nodes, dtype=np.float32), np.empty(nodes, dtype=np.float32)
+            node, nodes, least = np.zeros(members, dtype=np.int32), -(-count // LANES) * LANES, np.empty(members)
+            terms, weights, powers = np.empty((members, KINDS, nodes), dtype=np.float32), np.empty(nodes, dtype=np.float32), np.empty(nodes, dtype=np.float32)
             seen = np.zeros((members if numbers else 0, 2, nodes), dtype=np.float32)
             _lay_out(squares[k], log_scale, classes, log_density, grid, acts, acting, resting, count, s, terms, least)
             for turn in range(before + passes):
@@ -516,7 +516,7 @@ def _mark(table, least, partners):
     for j in range(table.shape[0]):
         for i in range(table.shape[0]):
             if i != j and abs(np.int64(table[j, i])) > least:
-                partners[j, i // _WORD] |= np.uint64(1) << np.uint64(i % _WORD)
+                partners[j, i // WORD] |= np.uint64(1) << np.uint64(i % WORD)
 
 
 def links(tables: Iterable[np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -525,7 +525,7 @@ def links(tables: Iterable[np.ndarray]) -> tuple[np.ndarray, np.ndarray, np.ndar
     stretch than the piece would only have more words."""
     linked, partners = list[np.ndarray](), list[np.ndarray]()
     for table in tables:
-        partners.append(np.zeros((table.shape[0], -(-table.shape[0] // _WORD)), dtype=np.uint64))
+        partners.append(np.zeros((table.shape[0], -(-table.shape[0] // WORD)), dtype=np.uint64))
         _mark(table, int(LINKED / _UNIT), partners[-1])
         linked.append(np.flatnonzero(partners[-1].any(axis=1)))
     return np.concatenate(linked), np.cumsum([0, *map(len, linked)]), np.stack(partners)
