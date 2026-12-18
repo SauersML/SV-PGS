@@ -43,7 +43,7 @@ STARTS = ("few", "wide")
 ROUNDS, SHARE = 65, 8
 """How many rounds a law gets at first, and that an eighth of the pieces moves in each: nine passes over the genome, as the first round reads everything twice."""
 
-AGAIN = 3
+AGAIN = 0
 """How often a trait that hasn't settled gets as many rounds again as it has had: 520 in all at most."""
 
 PASSES = 10
