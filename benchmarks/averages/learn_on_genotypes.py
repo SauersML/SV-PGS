@@ -167,7 +167,8 @@ def opened(cohort: Path, store: Path, name: str) -> Iterator[Problem]:
 
 
 def judged(problem: Problem, engine: Engine, means: np.ndarray) -> list[dict[str, float]]:
-    """Of each start's halves [starts, halves, records]: the r2 of their mean, and that of endlessly many such chains."""
+    """Of each start's halves [starts, halves, records]: the r2 of their mean, and that of endlessly many such chains, neither of them a number in a trait that nothing explains; and the variance of the
+    score of their mean over the trait's own, which is the damage there."""
     starts, halves, _records = means.shape
     effects, order = (means / engine.scales).reshape(starts * halves, -1).astype(np.float32), np.argsort(engine.rows)
     scores = np.zeros((len(effects), problem.test.size))
@@ -176,7 +177,10 @@ def judged(problem: Problem, engine: Engine, means: np.ndarray) -> list[dict[str
     covariates = problem.covariates[problem.test]
     truth = beyond(covariates, problem.genetic[problem.test])
     of_starts = np.stack([score_beyond(covariates, score) for score in scores]).reshape(starts, halves, -1)
-    return [{"r2": round(r2_of(own, truth), 5), "endless": round(noiseless(own, truth), 5)} for own in of_starts]
+    whole = float(np.square(beyond(covariates, problem.values[problem.test])).sum())
+    varies = [float(np.square(engine.unit * own.mean(axis=0)).sum()) / whole for own in of_starts]
+    with np.errstate(invalid="ignore"):
+        return [{"r2": round(r2_of(own, truth), 5), "endless": round(noiseless(own, truth), 5), "varies": round(least, 6)} for own, least in zip(of_starts, varies, strict=True)]
 
 
 def columns_of(problem: Problem, engine: Engine, more: list[str]) -> tuple[LawColumns, effect_law.OwnColumns, np.ndarray]:

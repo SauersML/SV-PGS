@@ -56,6 +56,7 @@ def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_
         assert own["with the true law"]["r2"] > (0.5 if trait == "made_up" else 0.3), own
         for reached in (own, own["from the last rounds"]):
             assert abs(reached["r2"] - own["with the true law"]["r2"]) < 0.1, own
+            assert 0.0 < reached["varies"] < 1.0, own
         assert abs(own["way"][-1]["noise"] - (0.5 if trait == "made_up" else 1.0)) < 0.15, own
         # Nobody's log odds go where no chance is left to tell apart: a chain that runs away gets there.
         assert all(at["farthest"] is None if trait == "made_up" else 0.0 < at["farthest"] < 20.0 for at in own["way"]), own
