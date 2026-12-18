@@ -162,11 +162,12 @@ class Gcloud:
         """A job's tasks as Batch lists them."""
         return self._json(["batch", "tasks", "list", f"--job={name}", f"--project={project}", f"--location={region}"]) or []
 
-    def reserved(self) -> dict:
-        """The study's ledger's jobs, by name (budget_guard.py)."""
-        text = self.read(budget_guard.LEDGER)
+    def reserved(self, run: str = "") -> dict:
+        """The jobs of the study's ledger, or of ``run``'s own, by name (budget_guard.py)."""
+        ledger = budget_guard.ledger_of(run)
+        text = self.read(ledger)
         if text is None:
-            raise Unavailable(f"the study has no ledger at {self.url(budget_guard.LEDGER)} (budget_guard.py)")
+            raise Unavailable(f"there is no ledger at {self.url(ledger)} (budget_guard.py)")
         return json.loads(text)["jobs"]
 
 

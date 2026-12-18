@@ -5,7 +5,8 @@ A question is the ref refs/ask/questions/NAME, which only somebody who may push 
 commit it asks about), ``minutes`` (its time limit) and ``order`` (0: the check of main, 1: main is broken, 2: the rest). Its answer is the ref refs/ask/answers/NAME:
 ``state.json``, ``log``, and what the question left in $OUT. While a question is being answered its answer says "started", so a second runner takes another
 one. Nearly all questions take less than ``FIRST`` seconds, whatever their limit says. So one that isn't done by then while others wait is ended, its answer
-says "long", and it is asked again, with its whole limit, when no question waits that hasn't had its first turn. The runners ``LASTING`` take these before all new ones and
+says "long", and it is asked again, with its whole limit, when no question waits that hasn't had its first turn. One with a file ``long`` is known to take
+more, so it goes there at once. The runners ``LASTING`` take these before all new ones and
 end nothing early, so they always get on. The runner ``QUICK`` leaves them to the others unless none takes them. Refs outside refs/heads and refs/tags start no workflow, and no clone fetches them. Whoever asked deletes the answer once it is read; what nobody
 fetched goes after two days.
 
@@ -114,19 +115,19 @@ def look() -> list[tuple[str, str, str, bool]]:
     for line in mail("for-each-ref", "--format=%(objectname) %(refname) %(creatordate:unix)", "refs/ask/questions").stdout.splitlines():
         oid, ref, when = line.split()
         name = ref.removeprefix("refs/ask/questions/")
-        long = False
+        order, minutes, known = (mail("show", f"{oid}:{file}").stdout.strip() for file in ("order", "minutes", "long"))
+        long, since = bool(known), int(when)
         if old := taken.get(name, ""):  # someone is at it, unless that runner has died
             mail("fetch", "-q", "--no-tags", ORIGIN, old)
             try:
                 said = json.loads(mail("show", f"{old}:state.json").stdout)
                 if said["state"] == "started" and time.time() < said["time"] + 60 * said["minutes"] + 600:
                     continue
-                long = said["state"] == "long"
-                if long and MACHINE == QUICK and time.time() < said["time"] + ALONE:
-                    continue
+                long, since = long or said["state"] == "long", said["time"]
             except (ValueError, KeyError):
                 pass
-        order, minutes = (mail("show", f"{oid}:{file}").stdout.strip() for file in ("order", "minutes"))
+        if long and MACHINE == QUICK and time.time() < since + ALONE:
+            continue
         found.append((order, long != (MACHINE in LASTING), int(when) + 60 * int(minutes), name, oid, old, long))
     return [entry[3:] for entry in sorted(found)]
 

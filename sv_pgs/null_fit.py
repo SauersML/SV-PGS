@@ -12,11 +12,11 @@ from sv_pgs.config import TraitType
 from sv_pgs.covariates import column_space, covariance_root
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.full_data_fit import FitCertificate, state_digest
 from sv_pgs.model_acceptance import FIT_FAILED
 from sv_pgs.progress import log
 from sv_pgs.saved_fit import ModelFit, prior_schema_digest
 from sv_pgs.scale_mixture import MixtureHyperparameters
+from sv_pgs.trait_fit import FitCertificate, state_digest
 
 _EPSILON = float(np.finfo(np.float64).eps)
 

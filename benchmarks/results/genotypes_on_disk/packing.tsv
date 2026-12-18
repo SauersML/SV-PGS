@@ -1,0 +1,17 @@
+commit	held_in	seconds	seconds_per_million_records	load
+d5b27305	memory	20.8	79.5	56
+d5b27305	file	21.8	83.2	47
+d5b27305	file	22.5	85.7	42
+d5b27305	memory	21.2	80.7	43
+36eb5205	memory	9.8	37.5	49
+36eb5205	file	11.0	42.1	49
+36eb5205	file	11.4	43.7	49
+36eb5205	memory	9.6	36.6	48
+36eb5205	memory	9.4	35.9	49
+36eb5205	file	11.5	44.1	52
+36eb5205	file	11.0	42.1	53
+36eb5205	memory	9.5	36.2	55
+d5b27305	memory	21.9	83.6	59
+d5b27305	file	25.2	96.1	46
+d5b27305	file	25.6	97.6	33
+d5b27305	memory	20.0	76.3	28

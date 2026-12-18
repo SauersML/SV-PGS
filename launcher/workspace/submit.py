@@ -70,6 +70,8 @@ JOB = {
                   "of the same STAGED_SOURCE, keeps them and fits the others"),
     "SPEND_ROUND": ("|[a-z][a-z0-9-]*", "", "the name of the round whose jobs share SPEND_CAP_USD; the job's own when empty"),
     "SPEND_CAP_USD": (r"|[0-9]+(\.[0-9]+)?", "", "the most in dollars that they, or this job and those that go on from it, can cost together; what this job alone can when empty"),
+    "QUERY_CAP_USD": (r"[0-9]+(\.[0-9]+)?", "10", "the most in dollars that the run's database queries can cost together in one attempt, on top of its machines: beyond it none of them runs"),
+    "OWN_CAP": ("|1", "", f"1 where the job counts against its run's own cap, at most ${budget_guard.OWN_CAP_USD} (budget_guard.py cap --run RUN_ID), and not against the study's"),
     "REFIT": ("|1", "", "1 where the job may set a finished fit aside and fit again: a person is asked"),
     "AFTER_SCRIPT": (r"|(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh", "", "a .sh file of the staged source, run once the run is finished, such as benchmarks/bench_real/aou_rivals.sh"),
 }
@@ -150,7 +152,7 @@ def task_script(job: str, settings: dict) -> str:
     """run_step.sh behind the settings it reads, and the likelihood for ``expected``. The mounts let it key an input file by its object's generation
     (sv_pgs/finished.py) instead of a pass over its bytes, terabytes for the imputed and GATK-SV calls."""
     values = {
-        **{name: settings[name] for name in TASK}, "DISEASE_LIKELIHOOD": settings.get("DISEASE_LIKELIHOOD", ""), "UV_EXTRAS": GPU_EXTRAS if uses_gpus(job, settings) else "",
+        **{name: settings[name] for name in TASK}, "QUERY_CAP_USD": settings["QUERY_CAP_USD"], "DISEASE_LIKELIHOOD": settings.get("DISEASE_LIKELIHOOD", ""), "UV_EXTRAS": GPU_EXTRAS if uses_gpus(job, settings) else "",
         "SVPGS_GCS_MOUNTS": json.dumps({folder: f"gs://{bucket}" for folder, bucket in mounts(settings).items()}),
     }
     return "".join(f"{name}={shlex.quote(value)}\n" for name, value in values.items()) + (HERE / "run_step.sh").read_text(encoding="utf-8")
@@ -285,6 +287,8 @@ def agreed(settings: dict, most_usd: float, config: dict) -> bool:
     if base and (left := left_in(cloud, base)):
         print(left)
     print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {settings['DISEASE_LIKELIHOOD']}." if "fit" in steps and config else ""))
+    if any(why[name] for name in shown if name == "phenotypes"):
+        print(f"Its database queries come on top, at most ${settings['QUERY_CAP_USD']} (QUERY_CAP_USD) in each attempt that still lacks tables. all-of-us queries says beforehand what they cost, free of charge.")
     # A step made again before the fit also ends the fit that read it, in a job that goes no further than that step.
     fits = [name for name in again if name.rpartition("/")[2] == "fit"] + lost
     if not settings["REFIT"] and not (fits and any(why[name] for name in shown if name in {*PREPARED, *fits})):
@@ -317,7 +321,8 @@ def main() -> None:
     try:
         settings = settings_of(job, os.environ)
         spec = job_spec(job, settings)
-        budget_guard.read()  # a ledger that cannot be read is named before a person is asked anything
+        own = settings["RUN_ID"] if settings["OWN_CAP"] else ""
+        budget_guard.read(own)  # a ledger that cannot be read is named before a person is asked anything
         refuse_a_second_job(settings, jobs := budget_guard.jobs())
         print(f"{job} job {settings['BUDGET_SLOT']} of {settings['RUN_ID']}, through {settings['THROUGH']}: {settings['TASK_COUNT']} task(s), "
               f"at most {int(settings['MAX_RETRIES']) + 1} attempts of {settings['MAX_RUN_HOURS']} hours")
@@ -334,7 +339,7 @@ def main() -> None:
             script, described = Path(folder) / "run_step.sh", Path(folder) / "job.json"
             script.write_text(task_script(job, settings), encoding="utf-8")
             described.write_text(json.dumps(spec), encoding="utf-8")
-            budget_guard.submit(name, described, (str(script), f"gs://{settings['OPS_BUCKET']}/{launcher_of(settings)}/run_step.sh"), settings["SPEND_ROUND"], float(settings["SPEND_CAP_USD"]))
+            budget_guard.submit(name, described, (str(script), f"gs://{settings['OPS_BUCKET']}/{launcher_of(settings)}/run_step.sh"), settings["SPEND_ROUND"], float(settings["SPEND_CAP_USD"]), own)
         print(f"To have it go on by itself when its machines are taken away: {HERE / 'follow.sh'} start {record(settings)}")
     except (RoundError, budget_guard.BudgetError, budget_guard.GcloudError) as error:
         sys.exit(f"submit: {error}")

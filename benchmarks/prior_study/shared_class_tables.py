@@ -19,7 +19,7 @@ METHODS = (*WAYS, *GROUPS)
 SETTING = ("people", "heritability", "size", "world")
 TOLD = ("others_odds", "others_size", "odds", "size")
 """The numbers a trait learns: its other records' log odds and log variance, and the class's distance in both."""
-COLUMNS = (*SETTING, "cohort", "trait", "kind", "true_odds", "with_effect", "class_part", *METHODS, *(f"{name}_far_less_near" for name in METHODS),
+COLUMNS = (*SETTING, "cohort", "trait", "kind", "true_odds", "true_distance_odds", "true_distance_size", "with_effect", "class_part", *METHODS, *(f"{name}_far_less_near" for name in METHODS),
            *(f"{name}_{part}" for name in ("of_1", "all_15") for part in TOLD), "odd_15_chance")
 PAIRS = (*((name, "together") for name in METHODS if name != "together"), *((name, "of_1") for name in GROUPS if name != "of_1"),
          ("odd_15", "of_15"), ("all_15", "of_15"), ("all_60", "of_60"), ("best", "given"))

@@ -17,8 +17,9 @@ from pathlib import Path
 import numba
 import numpy as np
 
-from benchmarks.prior_study.related_diseases import BURN, HERITABILITY, SWEEPS, Study, alone, in_groups, joined, matrices, observed, odds_per_liability, report, scored
-from benchmarks.prior_study.shared_places import ACTIVE, COPIES, SEED, Region, _move
+from benchmarks.prior_study.related_diseases import (
+    ACTIVE, BURN, COPIES, HERITABILITY, SEED, SWEEPS, Region, Study, _move, alone, in_groups, joined, matrices, observed, odds_per_liability, report, scored,
+)
 
 TRAITS, FAMILY = 100, 10
 CASES = np.geomspace(0.2, 0.001, FAMILY)

@@ -28,7 +28,7 @@ from tests.test_stage2_wiring import _fit
 def test_a_fit_is_the_same_with_less_memory(tmp_path: Path, kind: TraitType, traits: int, amounts: tuple[int, ...], capfd: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch) -> None:
     """To the bit, whatever number of ``amounts`` megabytes it is given beside the least that it asks for."""
     sizes: list[FitSize] = []
-    monkeypatch.setattr(stage2_wiring, "request_size", lambda *request, sized=stage2_wiring.request_size: sizes.append(sized(*request)) or sizes[-1])
+    monkeypatch.setattr(stage2_wiring, "request_size", lambda *request, sized=stage2_wiring.request_size, **more: sizes.append(sized(*request, **more)) or sizes[-1])
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7, counts=(1_100, 300))
     noise = np.random.default_rng(8).normal(0.0, 0.3 * np.std(trait), (store.n_samples, traits)) * np.arange(traits)
     targets = trait[:, None] + noise

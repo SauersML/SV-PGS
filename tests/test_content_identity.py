@@ -6,6 +6,7 @@ import os
 from pathlib import Path
 from types import SimpleNamespace
 
+import numpy as np
 import pytest
 
 from sv_pgs import finished
@@ -56,6 +57,17 @@ def test_a_file_off_the_mounts_is_hashed_byte_by_byte(bucket_objects, tmp_path: 
     path.write_bytes(b"locaL bytes")
     os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
     assert file_digest(path) == hashlib.sha256(b"locaL bytes").hexdigest()
+
+
+@pytest.mark.parametrize("size", [0, 1, 1_000, 25_017])
+def test_a_file_that_is_read_in_pieces_has_the_digest_of_its_bytes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: int) -> None:
+    """More pieces than are on their way at a time, each in several reads, as a mounted folder may give them."""
+    monkeypatch.setattr(finished, "_AT_ONCE", 1_000)
+    read = os.pread
+    monkeypatch.setattr(os, "pread", lambda descriptor, count, start: read(descriptor, min(count, 300), start))
+    content = np.random.default_rng(size).bytes(size)
+    (tmp_path / "file").write_bytes(content)
+    assert file_digest(tmp_path / "file") == hashlib.sha256(content).hexdigest()
 
 
 def _serial_tree_digest(root: Path) -> str:

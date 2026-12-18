@@ -29,9 +29,8 @@ from threadpoolctl import threadpool_limits
 
 from scipy.special import stdtrit
 
-from benchmarks.prior_study.related_diseases import HERITABILITY, Study, odds_per_liability, scored
+from benchmarks.prior_study.related_diseases import ACTIVE, HERITABILITY, Region, Study, odds_per_liability, scored
 from benchmarks.prior_study.shared_effects import CASES, SCENARIOS, SHARE, families, simulated
-from benchmarks.prior_study.shared_places import ACTIVE, Region
 
 SWEEPS, BURN = 200, 200
 DRAWS, WATCHED = 40, 100

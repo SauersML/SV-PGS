@@ -24,6 +24,8 @@ from all_of_us.trait_queries import phenotype_fingerprint, queries_of, query_row
 if TYPE_CHECKING:
     from google.cloud import bigquery
 
+    from all_of_us.query_cost import LimitedClient
+
 LOGGER = logging.getLogger(__name__)
 
 
@@ -159,7 +161,7 @@ regressing T on (x, K) shrinks the genetic coefficient to beta sigma_v^2 / (a^2 
 person's precision, is target_reliability's."""
 
 
-def prepare_sample_table(definition: DiseaseDefinition | MeasurementDefinition, table: Path, client: bigquery.Client) -> None:
+def prepare_sample_table(definition: DiseaseDefinition | MeasurementDefinition, table: Path, client: bigquery.Client | LimitedClient) -> None:
     """The definition's people, a row each, in ``table``; beside it its query (.sql) and what the table was made from
     (.metadata.json): the definition and the query's parameters as they are, the CDR, and counts that no participant shows in."""
     query, *of_criteria = queries_of(definition)
@@ -219,8 +221,8 @@ def _trait_table(definition: MeasurementDefinition, rows: Iterable[Mapping[str, 
         "target_definition": (
             "E[T_i | occasions] and 1 - Var(T_i | occasions) / tau^2 under the per-occasion model "
             "z_ij = h(y_ij) = d_ij'gamma + T_i + e_ij (phenotype_measurement): h a learned Box-Cox "
-            "transform, T_i ~ N(0, tau^2), e_ij normal of a few learned sizes, each with its learned "
-            "share of the readings; d_ij: intercept, age, age squared, sex at birth, age x female. Averaged over the "
+            "transform, T_i ~ N(0, tau^2), e_ij normal, or of a learned "
+            "share of the readings with a much wider normal error; d_ij: intercept, age, age squared, sex at birth, age x female. Averaged over the "
             "level's share of a reading's variance, every share as likely as another before the readings"
         ),
         **summary,

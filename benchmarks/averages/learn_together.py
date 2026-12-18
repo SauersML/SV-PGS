@@ -134,7 +134,7 @@ def main() -> None:
     parser.add_argument("work", type=Path)
     parser.add_argument("--traits", type=int, nargs="+", default=[1, 4, 15])
     parser.add_argument("--rounds", type=learn_law.schedule, default=(law_learning.ROUNDS, law_learning.SHARE), help="ROUNDS/SHARE")
-    parser.add_argument("--first", type=int, default=law_learning.FIRST)
+    parser.add_argument("--first", type=int)
     parser.add_argument("--seed", type=int, default=11)
     given = parser.parse_args()
 

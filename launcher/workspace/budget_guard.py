@@ -1,12 +1,14 @@
-"""The study's one money ledger: what every job of every run has cost or can still cost, against a cap a person typed.
+"""The study's money ledger: what every job of every run has cost or can still cost, against a cap a person typed.
 
     python3 launcher/workspace/budget_guard.py show                 # spent, reserved and left
     python3 launcher/workspace/budget_guard.py cap                  # type the cap (first, what the study has cost so far)
     python3 launcher/workspace/budget_guard.py settle --job NAME    # type what a job cost that Batch no longer shows
 
+With ``--run RUN`` each is about that run's own ledger, for a small run: its jobs with OWN_CAP=1 are held by its cap alone.
+
 ``submit``, which submit.py calls, is the only way this repository starts a job. An ended job counts at what its VMs cost, any other, also one that Batch
 does not show, at the most it can (``most``). A ledger that is absent or cannot be read stops everything: nothing is taken as zero.
-The provider enforces none of this; what jobs don't cover (storage, queries, late bills) is paid from NON_JOB_USD of the cap.
+The provider enforces none of this; what jobs don't cover (storage, queries, late bills) is paid from NON_JOB_USD of the study's cap.
 PROJECT_ID, REGION and OPS_BUCKET come from the environment."""
 from __future__ import annotations
 
@@ -31,6 +33,8 @@ except ImportError:  # run as a script, from its own directory
 
 LEDGER = "_ledger.json"
 NON_JOB_USD = 750
+OWN_CAP_USD = 50
+"""The most that a run's own cap can be. It keeps nothing back for storage and queries, so a run that may cost more counts in the study's ledger."""
 STARTUP_HOURS = 1
 """An allowance for each attempt's VM before its task runs: its maxRunDuration does not count that time."""
 ENDED = ("SUCCEEDED", "FAILED", "CANCELLED")
@@ -60,8 +64,13 @@ def _in_region() -> list:
     return [f"--project={os.environ['PROJECT_ID']}", f"--location={os.environ['REGION']}"]
 
 
-def _url() -> str:
-    return f"gs://{os.environ['OPS_BUCKET']}/svpgs/{LEDGER}"
+def ledger_of(run: str) -> str:
+    """The object under svpgs/ that holds ``run``'s own ledger, or the study's where ``run`` is empty."""
+    return f"{run}/{LEDGER}" if run else LEDGER
+
+
+def _url(run: str) -> str:
+    return f"gs://{os.environ['OPS_BUCKET']}/svpgs/{ledger_of(run)}"
 
 
 def amount(value) -> float:
@@ -118,16 +127,18 @@ def so_far(job: dict) -> float:
         return hourly(*spend.shape_of(job)) * int(job["taskGroups"][0].get("taskCount", 1)) * hours
 
 
-def read() -> tuple:
-    """The ledger's generation and the ledger. The generation is read first: a write in between makes ours fail."""
+def read(run: str = "") -> tuple:
+    """The generation of the study's ledger, or of ``run``'s own, and the ledger. The generation is read first: a write in between makes ours fail."""
     try:
-        generation = int(json.loads(gcloud("storage", "objects", "describe", _url(), "--format=json"))["generation"])
-        ledger = json.loads(gcloud("storage", "cat", _url()))
+        generation = int(json.loads(gcloud("storage", "objects", "describe", _url(run), "--format=json"))["generation"])
+        ledger = json.loads(gcloud("storage", "cat", _url(run)))
+        if ledger.get("run", "") != run:
+            raise ValueError(f"it is the ledger of {ledger.get('run') or 'the study'}")
         for value in (ledger["cap_usd"], ledger["before_usd"], ledger["opened_at"], *(entry.get("cost_usd", entry["most_usd"]) for entry in ledger["jobs"].values())):
             amount(value)
     except (GcloudError, ValueError, KeyError, TypeError, AttributeError) as error:
-        raise BudgetError(f"the study's ledger {_url()} was not read, so what it has spent is unknown and nothing is started "
-                          f"(budget_guard.py cap opens one where there is none): {error}") from error
+        raise BudgetError(f"{'the run' if run else 'the study'}'s ledger {_url(run)} was not read, so what it has spent is unknown and nothing is started "
+                          f"(budget_guard.py cap{run and f' --run {run}'} opens one where there is none): {error}") from error
     return generation, ledger
 
 
@@ -137,7 +148,7 @@ def write(ledger: dict, generation: int) -> bool:
         path = Path(temporary) / LEDGER
         path.write_text(json.dumps(ledger, indent=1, sort_keys=True) + "\n", encoding="utf-8")
         try:
-            gcloud("storage", "cp", str(path), _url(), f"--if-generation-match={generation}")
+            gcloud("storage", "cp", str(path), _url(ledger.get("run", "")), f"--if-generation-match={generation}")
         except GcloudError as error:
             if PRECONDITION.search(str(error)):
                 return False
@@ -145,10 +156,10 @@ def write(ledger: dict, generation: int) -> bool:
     return True
 
 
-def update(change) -> dict:
-    """``change`` applied to the ledger, read again each time another launcher wrote it first."""
+def update(change, run: str = "") -> dict:
+    """``change`` applied to the study's ledger, or to ``run``'s own, read again each time another launcher wrote it first."""
     while True:
-        generation, ledger = read()
+        generation, ledger = read(run)
         change(ledger)
         if write(ledger, generation):
             return ledger
@@ -160,9 +171,11 @@ def jobs() -> list:
 
 
 def bring_up_to_date(ledger: dict) -> None:
-    """Every job Batch lists that the ledger lacks entered at the most it can cost, and every ended one at what it cost.
-    A job that had ended before the ledger was opened is in ``before_usd``."""
+    """Every job Batch lists that the ledger lacks entered at the most it can cost, and every ended one at what it cost: a run's own
+    ledger takes the run's, the study's takes all. A job that had ended before the ledger was opened is in ``before_usd``."""
     for job in jobs():
+        if "run" in ledger and spend.run_of(job)[0] != ledger["run"]:
+            continue
         name, ended = job["name"].rsplit("/", 1)[-1], job.get("status", {}).get("state") in ENDED
         if name not in ledger["jobs"]:
             if ended and spend.moment(job["createTime"]).timestamp() < ledger["opened_at"]:
@@ -180,9 +193,10 @@ def left(ledger: dict) -> tuple:
     entries = ledger["jobs"].values()
     spent = ledger["before_usd"] + math.fsum(entry["cost_usd"] for entry in entries if "cost_usd" in entry)
     open_jobs = [entry["most_usd"] for entry in entries if "cost_usd" not in entry]
-    remaining = ledger["cap_usd"] - NON_JOB_USD - spent - math.fsum(open_jobs)
+    kept, whose, beside = (0, f"{ledger['run']}'s own", "; storage and queries come on top") if "run" in ledger else (NON_JOB_USD, "the study's", "")
+    remaining = ledger["cap_usd"] - kept - spent - math.fsum(open_jobs)
     return remaining, (f"${spent:.2f} spent, ${math.fsum(open_jobs):.2f} reserved for {len(open_jobs)} jobs not known to have ended, "
-                       f"${NON_JOB_USD} kept for storage and queries, ${remaining:.2f} left of the study's ${ledger['cap_usd']:.2f}")
+                       + (f"${kept} kept for storage and queries, " if kept else "") + f"${remaining:.2f} left of {whose} ${ledger['cap_usd']:.2f}{beside}")
 
 
 def within(costs: list, cap_usd: float) -> bool:
@@ -190,20 +204,20 @@ def within(costs: list, cap_usd: float) -> bool:
     return math.fsum(costs) <= cap_usd
 
 
-def submit(name: str, spec: Path, upload, shared: str, cap_usd: float) -> None:
-    """The job reserved in the ledger, ``upload``'s file copied to its URL, and the job submitted, unless the jobs of ``shared``, its round, can cost more
-    than ``cap_usd`` with it. The reservation is taken back only where the submission failed and Batch says it has no such job."""
+def submit(name: str, spec: Path, upload, shared: str, cap_usd: float, run: str = "") -> None:
+    """The job reserved in the study's ledger, or in ``run``'s own, ``upload``'s file copied to its URL, and the job submitted, unless the jobs of ``shared``,
+    its round, can cost more than ``cap_usd`` with it. The reservation is taken back only where the submission failed and Batch says it has no such job."""
     entry = {"most_usd": most(json.loads(spec.read_text(encoding="utf-8"))), "reserved_at": time.time(), "id": uuid.uuid4().hex, "round": shared}
 
     def reserve(ledger: dict) -> None:
         bring_up_to_date(ledger)
         # Ours already: the write that gcloud reported as refused was its own, sent twice.
         if ledger["jobs"].setdefault(name, entry) != entry:
-            raise BudgetError(f"{name} is already in the study's ledger: a job's name is used once")
+            raise BudgetError(f"{name} is already in the ledger: a job's name is used once")
         remaining, shown = left(ledger)
         if remaining < 0:
             raise BudgetError(f"{name} can cost ${entry['most_usd']:.2f}, ${-remaining:.2f} more than is left, so it is not started. With it: {shown}. "
-                              "Only the study's owner raises the cap (budget_guard.py cap)")
+                              f"Only the study's owner raises the cap (budget_guard.py cap{run and f' --run {run}'})")
         costs = [job.get("cost_usd", job["most_usd"]) for job in ledger["jobs"].values() if job.get("round") == shared]
         if not within(costs, cap_usd):
             raise BudgetError(f"{name} can cost ${entry['most_usd']:.2f}, ${math.fsum(costs) - cap_usd:.2f} more than is left of the ${cap_usd:.2f} for {shared} (spend_cap_usd), "
@@ -213,7 +227,7 @@ def submit(name: str, spec: Path, upload, shared: str, cap_usd: float) -> None:
         if ledger["jobs"].get(name) == entry:
             del ledger["jobs"][name]
 
-    print(f"{name} can cost at most ${entry['most_usd']:.2f}; with it, {left(update(reserve))[1]}", flush=True)
+    print(f"{name} can cost at most ${entry['most_usd']:.2f}; with it, {left(update(reserve, run))[1]}", flush=True)
     try:
         if upload:
             gcloud("storage", "cp", *upload)
@@ -223,7 +237,7 @@ def submit(name: str, spec: Path, upload, shared: str, cap_usd: float) -> None:
             gcloud("batch", "jobs", "describe", name, *_in_region())
         except GcloudError as shown:
             if ABSENT.search(str(shown)):
-                update(release)
+                update(release, run)
                 raise BudgetError(f"{name} was not submitted, and its reservation is taken back: {error}") from None
         raise BudgetError(f"submitting {name} failed and Batch may have it: its reservation stays ({error})") from None
 
@@ -235,22 +249,27 @@ def typed(question: str) -> float:
     return amount(float(input(question)))
 
 
-def set_cap() -> dict:
+def set_cap(run: str) -> dict:
+    """The study's cap, or ``run``'s own, typed by a person. A ledger is opened where there is none: every job of a run counts in the run's own."""
     try:
-        generation, ledger = read()
+        generation, ledger = read(run)
     except BudgetError as error:
         if not (isinstance(error.__cause__, GcloudError) and ABSENT.search(str(error.__cause__))):
             raise
-        generation, ledger = 0, {"opened_at": time.time(), "jobs": {}, "before_usd": typed(
+        generation, ledger = 0, {"run": run, "opened_at": 0, "jobs": {}, "before_usd": 0} if run else {"opened_at": time.time(), "jobs": {}, "before_usd": typed(
             "What the study has cost so far, in dollars (Cloud Billing's total, and what spend.py shows for the days it still lacks): ")}
-    ledger["cap_usd"] = typed(f"The most the whole study may cost, in dollars, ${NON_JOB_USD} of it kept for storage and queries (now {ledger.get('cap_usd', 'not set')}): ")
+    asked = (f"The most that the jobs of {run} may cost together, in dollars, up to {OWN_CAP_USD}; storage and queries come on top" if run else
+             f"The most the whole study may cost, in dollars, ${NON_JOB_USD} of it kept for storage and queries")
+    ledger["cap_usd"] = typed(f"{asked} (now {ledger.get('cap_usd', 'not set')}): ")
+    if run and ledger["cap_usd"] > OWN_CAP_USD:
+        raise BudgetError(f"a run's own cap is at most ${OWN_CAP_USD}: one that may cost more counts in the study's ledger, without OWN_CAP")
     bring_up_to_date(ledger)
     if not write(ledger, generation):
         raise BudgetError("another launcher changed the ledger meanwhile: type the cap again")
     return ledger
 
 
-def settle(name: str) -> dict:
+def settle(name: str, run: str) -> dict:
     """What a job that is over cost, typed by a person: one whose cost Batch's record does not give, or no longer."""
     name = name.rsplit("/", 1)[-1]
     try:
@@ -266,20 +285,21 @@ def settle(name: str) -> dict:
     def change(ledger: dict) -> None:
         ledger["jobs"][name] = {"most_usd": usd, **ledger["jobs"].get(name, {}), "cost_usd": usd}
 
-    return update(change)
+    return update(change, run)
 
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("action", choices=("show", "cap", "settle"))
     parser.add_argument("--job", help="settle: the job's name in Batch.")
+    parser.add_argument("--run", default="", help="A run's RUN_ID: its own ledger, not the study's.")
     args = parser.parse_args()
     try:
         if args.action == "show":
-            _generation, ledger = read()
+            _generation, ledger = read(args.run)
             bring_up_to_date(ledger)
         else:
-            ledger = set_cap() if args.action == "cap" else settle(args.job)
+            ledger = set_cap(args.run) if args.action == "cap" else settle(args.job, args.run)
         print(left(ledger)[1])
     except (ValueError, KeyError, GcloudError) as error:
         sys.exit(f"budget_guard: {error}")

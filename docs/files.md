@@ -32,11 +32,13 @@ A line for each person, with the columns' names in the first line; tabs, semicol
 | Column | |
 |---|---|
 | `id` | the person's name in the genotype files. `IID` does as well |
-| the traits | a number; or 0 and 1, `no` and `yes`, `control` and `case`, or PLINK's 1 and 2 for a yes/no trait. PLINK's 0 and -9 for a missing value have to be `NA` |
+| the traits | a number; or 0 and 1, `no` and `yes`, `control` and `case`, or PLINK's 1 and 2 for a yes/no trait. PLINK's 0 for a missing value has to be `NA`; its -9 is known where nobody else is below 0 |
 | the covariates | a number, or a word for a group, such as `female` or a centre's name |
 | `family` | optional, `FID` does as well: people with the same one are held out together or not at all |
 
-Write `NA` where a value isn't known. Who lacks a trait doesn't count for it; who lacks a covariate is left out of the fit.
+Write `NA` where a value isn't known. Who lacks a trait doesn't count for it; who lacks a covariate is left out of the fit. Somebody with several lines counts once,
+with the mean of the numbers and nothing where the words differ. A trait that is the same for everybody is left out, and the others are fitted.
+Where one person's value outweighs all others, as a height of 1750000 does, the fit says so: such a value hides everybody else's.
 
 **A table of new people**, for `sv-pgs score`, writes groups and yes/no traits as the table of the fit did. A group that the fit doesn't know is refused: `male` isn't `M`, and where a covariate has only two numbers, such as a
 sex of `1` and `2`, a `0` isn't one of them. But a table in which everybody has a `1` fits both ways of writing, so words such as `female` are safer. Somebody from a centre that wasn't

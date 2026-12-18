@@ -133,21 +133,28 @@ def in_interval(true: np.ndarray, score: np.ndarray, variance: np.ndarray) -> fl
     return float((np.abs(true - score) <= norm.ppf(0.5 + compare_commits.INTERVAL / 2) * np.sqrt(variance)).mean())
 
 
+def expected_auc(values: np.ndarray, risk: np.ndarray) -> float:
+    """The AUC of ``values`` on average over the cases that people with these true risks could have become."""
+    values, place = np.unique(values, return_inverse=True)
+    cases, controls = (np.bincount(place, weights, minlength=values.size) for weights in (risk, 1 - risk))
+    return float(cases @ (np.cumsum(controls) - controls / 2) / (cases.sum() * controls.sum()))
+
+
+def expected_log_loss(log_odds: np.ndarray, risk: np.ndarray) -> float:
+    return float((np.logaddexp(0, log_odds) - risk * log_odds).mean())
+
+
 def against_the_risk(risk: np.ndarray, covariates: np.ndarray, scores: Mapping[str, np.ndarray], alone: np.ndarray) -> dict[str, float]:
     """What a yes/no trait's AUC, log loss and slope would be on average over the cases that people with these true risks
     could have become; with few cases the drawn ones say little. The slope is that of the genetic score on the log odds.
     ``alone`` are the log odds from the covariates only: what the score saves is counted from there."""
-    def loss(log_odds: np.ndarray) -> float:
-        return float((np.logaddexp(0, log_odds) - risk * log_odds).mean())
-
     score = judge.score_beyond(covariates, scores["genetic_mean"])
-    values, place = np.unique(score, return_inverse=True)
-    cases, controls = (np.bincount(place, weights, minlength=values.size) for weights in (risk, 1 - risk))
-    found = {"expected_auc": float(cases @ (np.cumsum(controls) - controls / 2) / (cases.sum() * controls.sum()))}
+    found = {"expected_auc": expected_auc(score, risk)}
     if "predictive_mean" in scores:
         predicted, true = (np.log(mean) - np.log1p(-mean) for mean in (scores["predictive_mean"], risk))
         beyond = score_on_the_log_odds(covariates, scores)
-        found |= {"expected_log_loss": loss(predicted), "log_loss_saved": loss(alone) - loss(predicted), "score_size": float(beyond.std() / judge.beyond(covariates, true).std())}
+        lost = expected_log_loss(predicted, risk)
+        found |= {"expected_log_loss": lost, "log_loss_saved": expected_log_loss(alone, risk) - lost, "score_size": float(beyond.std() / judge.beyond(covariates, true).std())}
         if "genetic_variance" in scores:
             found["in_interval"] = in_interval(judge.beyond(covariates, true), score, scores["genetic_variance"])
         if beyond.any():
