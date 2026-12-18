@@ -6,22 +6,23 @@ from concurrent.futures import ThreadPoolExecutor
 import numpy as np
 
 from benchmarks.averages import joint_law
-from sv_pgs.effect_law import MATTERS, PRIOR_SPREAD, SHARES, SPREAD, WIDTHS
+from sv_pgs.effect_law import MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS
 from tests.test_averages import products_of
 
 
 def test_where_the_data_say_nothing_the_law_goes_where_its_prior_does():
     """Every step of the law keeps the prior: effects are drawn anew from the law, the law from the effects, and nothing else is known."""
     records, columns, rounds = 40, np.random.default_rng(1).standard_normal((40, 2)), 6000
-    centre = np.array([-1.0, 0.5, 0.0, -2.0, 0.0, 0.0, 0.0, 0.0])
+    centre, first = np.array([-1.0, 0.5, 0.0, -2.0, -1.0, 1.0, 0.0, 0.0, 0.0, 0.0]), len(TRAIT)
 
     def one(seed: int) -> np.ndarray:
         rng = np.random.default_rng(seed)
         law, kept = joint_law.LawChain(centre, joint_law.Prior(centre), columns, np.zeros(records), rng), []
         for turn in range(rounds):
             numbers = law.numbers
-            acts = rng.random(records) < 1.0 / (1.0 + np.exp(-(numbers[0] + columns @ numbers[4:6])))
-            place = np.where(acts, numbers[1] + np.exp(numbers[2]) * SPREAD[rng.choice(SPREAD.size, records, p=SHARES)], numbers[3]) + columns @ numbers[6:]
+            acts = rng.random(records) < 1.0 / (1.0 + np.exp(-(numbers[0] + columns @ numbers[first : first + 2])))
+            middle = numbers[1] + numbers[5] * (rng.random(records) < 1.0 / (1.0 + np.exp(-numbers[4])))
+            place = np.where(acts, middle + np.exp(numbers[2]) * SPREAD[rng.choice(SPREAD.size, records, p=SHARES)], numbers[3]) + columns @ numbers[first + 2 :]
             square = np.exp(place) * np.square(rng.standard_normal(records))
             square *= law.size(0.0, 0.0) ** 2
             if turn < rounds // 10:
@@ -37,8 +38,8 @@ def test_where_the_data_say_nothing_the_law_goes_where_its_prior_does():
     width = 0.5 * WIDTHS[0] + 0.5 * MATTERS @ WIDTHS[1:]
     expected = np.concatenate([centre, [0.5, 0.5, width, width]])
     assert (np.abs(middles - expected) < 4.5 * error + 1e-3).all(), (middles, expected, error)
-    np.testing.assert_allclose(found[:, :, :4].std(axis=(0, 1)), PRIOR_SPREAD, rtol=0.15)
-    assert (error[:4] < 0.15 * PRIOR_SPREAD).all(), error
+    np.testing.assert_allclose(found[:, :, :first].std(axis=(0, 1)), PRIOR_SPREAD, rtol=0.15)
+    assert (error[:first] < 0.15 * PRIOR_SPREAD).all(), error
 
 
 def test_a_chain_of_effects_and_law_finds_the_acting_records_and_leaves_noise_alone():

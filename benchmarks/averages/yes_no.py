@@ -23,7 +23,7 @@ from benchmarks.averages.learn_law import Law, Mixture, Products, numbers_only
 from benchmarks.law_test import Trait, pieces
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.compiled import compiled
-from sv_pgs.effect_law import SHARES, SPREAD
+from sv_pgs.effect_law import by_node
 
 CHAINS = 8
 SEEN = 1.0
@@ -184,14 +184,15 @@ def _anew(codes, middle, cases, odds, effect, variance, log_weight, chance, othe
 
 
 @compiled(nogil=True, error_model="numpy", fastmath={"reassoc", "contract"})
-def sampled(codes, middle, cases, noise, design, values, gram, rows, pairs, chosen, variance, log_weight, along, effect, odds, sweeps, burn, seed):
+def sampled(codes, middle, cases, noise, design, values, gram, rows, pairs, chosen, variance, log_weight, rates, stretches, effect, odds, sweeps, burn, seed):
     """Moves one chain, its ``effect`` and everybody's log odds ``odds``, through sweeps of the records ``rows``. The law, ``pairs`` and ``chosen``, the running sum of how often a record is drawn anew, go by the
     place in ``rows``.
     Gives for each of these the sums over the sweeps that count of ``learn_law.sampled``'s slopes, in both halves, and of its effect's mean given all else. At the first record where something isn't a
     number it stops, before that spreads to the others, and gives this record's mean as none."""
     np.random.seed(seed)
     count, people, size = rows.size, values.size, variance.shape[1]
-    slopes, mean, weight, left, within, score, none = np.zeros((2, 4, count)), np.zeros(count), np.empty(people), np.empty(people), np.empty(size), np.empty(size), np.zeros(size)
+    numbers = rates.shape[1]
+    slopes, mean, weight, left, within, score, none = np.zeros((2, numbers, count)), np.zeros(count), np.empty(people), np.empty(people), np.empty(size), np.empty(size), np.zeros(size)
     for turn in range(sweeps):
         half = 2 * max(turn - burn, 0) // (sweeps - burn)
         for i in range(people):
@@ -229,12 +230,10 @@ def sampled(codes, middle, cases, noise, design, values, gram, rows, pairs, chos
                     part = score[m] / total
                     mean[at] += part * within[m] * pull
                     slope = 0.5 * part * ((within[m] + (within[m] * pull) ** 2) / variance[at, m] - 1.0)
-                    if m == 0:
-                        slopes[half, 0, at] += np.exp(log_weight[at, 0]) - part
-                        slopes[half, 3, at] += slope
-                    else:
-                        slopes[half, 1, at] += slope
-                        slopes[half, 2, at] += slope * along[at, m]
+                    for number in range(numbers):
+                        slopes[half, number, at] += rates[at, number, m] * part + stretches[at, number, m] * slope
+                if numbers:
+                    slopes[half, 0, at] -= 1.0 - np.exp(log_weight[at, 0])
             reach, m = np.random.random() * total, 0
             while m < size - 1 and reach > score[m]:
                 reach -= score[m]
@@ -288,11 +287,13 @@ def sampled(codes, middle, cases, noise, design, values, gram, rows, pairs, chos
     return slopes, mean
 
 
-def parts_of(chance: np.ndarray, middle: np.ndarray, width: float | np.ndarray, small: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """``learn_law.Law`` as each part's variance and weight for every record, and how far its log variance goes with the log width. The first part is for records that don't act. ``width`` may be each
-    record's own."""
-    along = np.multiply.outer(np.broadcast_to(width, chance.shape), np.append(0.0, SPREAD))
-    return np.exp(np.column_stack([small, middle[:, None] + along[:, 1:]])), np.column_stack([1.0 - chance, chance[:, None] * SHARES]), along
+def parts_of(law: Law) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """Each part's variance and weight for every record [records, parts], and how the logarithms of its weight and its variance change with the law's own numbers [records, numbers, parts]
+    (``effect_law.Nodes``). The first part is for records that don't act."""
+    own, which = np.unique(np.atleast_2d(law.own), axis=0, return_inverse=True)
+    whose, chance = np.broadcast_to(which.ravel(), law.acting.size), law.acting[:, None]
+    acts, log_weight, log_variance, rates, stretches = (np.stack(part)[whose] for part in zip(*map(by_node, own)))
+    return np.exp(law.log_scale[:, None] + log_variance), np.exp(log_weight) * np.where(acts, chance, 1.0 - chance), rates, stretches
 
 
 def without_records(values: np.ndarray, design: np.ndarray) -> np.ndarray:
@@ -367,11 +368,12 @@ class YesNo(Products):
         return (effect, odds) if self.chains == 1 else (np.tile(effect, (self.chains, 1)), np.tile(odds, (self.chains, 1)))
 
     def priors(self, law: Law | Mixture) -> Callable[[int], tuple]:
-        variance, weight, along = (law.variance, law.weight, np.zeros_like(law.weight)) if isinstance(law, Mixture) else parts_of(*law)
+        none = np.zeros((len(law.weight), 0, law.weight.shape[1])) if isinstance(law, Mixture) else None
+        variance, weight, rates, stretches = parts_of(law) if none is None else (law.variance, law.weight, none, none)
         variance, log_weight, rows = variance * np.exp(self.per_deviation())[:, None], np.log(np.maximum(weight, 1e-300)), self.stretches
         if not np.isfinite(variance).all():
             raise ValueError(f"the law gives {np.count_nonzero(~np.isfinite(variance).all(axis=1))} of {len(variance)} records an effect of no finite variance")
-        return lambda at: (variance[rows[at]], log_weight[rows[at]], along[rows[at]])
+        return lambda at: (variance[rows[at]], log_weight[rows[at]], rates[rows[at]], stretches[rows[at]])
 
     def swept(self, prior: Callable[[int], tuple], effect: np.ndarray, explained: np.ndarray, burn: int, sweeps: int, seed: int, pool: ThreadPoolExecutor, share: int = 1, first: int = 0) -> tuple[list[np.ndarray], np.ndarray]:
         """``explained`` holds everybody's log odds. Every chain makes ``burn`` sweeps of its own, and its part of the ``sweeps``. The halves of the slopes are those of the chains, or of one chain's sweeps."""

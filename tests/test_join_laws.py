@@ -60,5 +60,5 @@ def test_a_trait_is_told_what_the_others_share_and_an_odd_one_keeps_its_wide_pri
     file.write_text(json.dumps({"a_0": named(ordinary[0], ordinary[1], columns)}))
     known = known_of(file, "a_0", columns)
     assert known is not None
-    assert np.isnan(known[:, [1, 3]]).all()
-    np.testing.assert_allclose(known[:, [0, 2, 4, 5, 6, 7]], ordinary[:2], atol=1e-5)
+    assert np.isnan(known[:, [1, 3, 4, 5]]).all()
+    np.testing.assert_allclose(known[:, [0, 2, 6, 7, 8, 9]], ordinary[:2], atol=1e-5)

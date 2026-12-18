@@ -72,8 +72,10 @@ place of the genome, without the correction above.
 
 ## A measured trait's law of effects
 
-It is learned from samples of the effects, without a fixed point (`effect_law`, `law_learning`). Record $j$ acts with chance $p_j$, and then $\beta_j\sim N(0,u_je^t)$ with $t$ normal; otherwise its variance is one
-small number times $u_j$. Four numbers say this for the trait, and every column $d_j$ of the records (`annotation_design.LawColumns`: frequency, structural variants, repeats, short indels, annotations) adds one number times
+It is learned from samples of the effects, without a fixed point (`effect_law`, `law_learning`). Record $j$ acts with chance $p_j$, and then $\beta_j\sim N(0,u_je^t)$ with $t$ from one of two
+normal densities of the same width; otherwise its variance is one small number times $u_j$. Two, because a trait can have a few strong effects on top of very many weak ones, and one density wide enough for both
+shrinks each of them wrongly. Six numbers say this for the trait: the odds of acting, the first density's middle and the width, the small variance, the odds of the second density among the records that act, and how
+far its middle lies from the first's. And every column $d_j$ of the records (`annotation_design.LawColumns`: frequency, structural variants, repeats, short indels, annotations) adds one number times
 $d_j$ to $\mathrm{logit}\,p_j$ and one to $\log u_j$. While chains sample the effects at the numbers $x$, the mean over them of each effect's own slope is that of the exact evidence,
 
 $$\nabla_x\log p(y\mid x)=E\Big[\sum_j\nabla_x\log p(\beta_j\mid x)\,\Big|\,y,x\Big],$$

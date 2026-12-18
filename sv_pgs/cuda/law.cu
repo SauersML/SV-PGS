@@ -13,7 +13,7 @@
 // ``laws``: one thread a record and law, 4 COLUMNS operations; bytes written: 8. ``slopes``: one block of TERMS threads a set and part. Bytes a group: 4 (NUMBERS + 1) for
 // each record and column of the chains, read once into the card's cache, 4 a record and trait, and 4 (COLUMNS - 1) a record.
 //
-// Constants from the caller: LAWS (what draw sums before the slopes), NUMBERS (4: log odds of acting, log variance, log width, log small variance), COLUMNS, PARTS.
+// Constants from the caller: LAWS (what draw sums before the slopes), NUMBERS (log odds of acting, log variance, log width, log small variance, and what comes after them), COLUMNS, PARTS.
 // Shapes: frequencies [trait]: where its own are, [number]; others [number][COLUMNS - 1]; numbers [trait][TERMS]; bases [trait]: where its own are, [number], what of a
 // log variance isn't learned, and for a record that isn't the trait's the log variance of no effect. Such a one leaves its chance to act as it was and no other slope, so its annotations are times 0. acting, log_scale [number][trait];
 // laws [LAWS + NUMBERS][column][record of the group]; members [record of the group]: its number among all; borders [kind][piece][PARTS + 1]: the records of the
@@ -21,7 +21,7 @@
 // owner [column]: its trait; sums [set][stretch][PARTS][TERMS].
 
 #define TERMS (NUMBERS + 2 * COLUMNS)
-#if NUMBERS != 4
+#if NUMBERS < 4
 #error "the annotations' slopes are made of those in the log odds, the variance and the small variance"
 #endif
 #if COLUMNS < 1

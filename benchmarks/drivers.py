@@ -210,7 +210,7 @@ def drawn_law(study: Study, flat: bool) -> GivenLaw:
         variance = variance / np.exp(study.annotated)
         variance = variance * np.sum(study.causal * study.variance * study.spread) / np.sum(study.causal * variance * study.spread)
     # A log-normal without width, and next to nothing for a record that doesn't act. The one column is the record's own log odds of acting.
-    numbers, odds = np.array([0.0, 0.0, -20.0, -30.0, 1.0, 0.0]), (np.log(chance) - np.log1p(-chance))[:, None]
+    numbers, odds = np.array([0.0, 0.0, -20.0, -30.0, 0.0, 0.0, 1.0, 0.0]), (np.log(chance) - np.log1p(-chance))[:, None]
 
     def law(rows: np.ndarray, scales: np.ndarray, left: np.ndarray) -> Nodes:
         return nodes_of(numbers, odds[rows], np.log(variance[rows]) + 2 * np.log(scales / CODES_PER_ALLELE) + np.log(np.maximum(left, np.finfo(np.float64).tiny)))

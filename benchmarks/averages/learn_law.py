@@ -36,7 +36,7 @@ from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
 from sv_pgs.annotation_design import LawColumns, standardized_terms
 from sv_pgs.compiled import compiled
-from sv_pgs.effect_law import FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors, level_of, nodes_of, slopes_of
+from sv_pgs.effect_law import FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, TRAIT, WIDTHS, Nodes, OwnColumns, Update, by_node, factors, level_of, nodes_of, second_moment, slopes_of
 
 REGION = 1500
 SIDE_BY_SIDE = 4
@@ -44,27 +44,28 @@ SIDE_BY_SIDE = 4
 LINK = 0.3
 ALL = 16.0
 """The log odds of acting where every record does."""
-STEPS = (1.0, 0.5, 0.15, 5.0)
+STEPS = (1.0, 0.5, 0.15, 5.0, 1.0, 0.5)
 """The largest of a walk between two laws, in each of ``TRAIT``. The small variance moves only where it is too small to be seen."""
 STILL = -30.0
 """The offset of a record that doesn't vary: it says nothing and explains nothing."""
 
 
 @compiled(nogil=True, error_model="numpy")
-def sampled(gram, products, omega, noise, chance, middle, width, small, pairs, effect, sweeps, burn, seed):
-    """Gibbs sweeps over a stretch's effects, with exchanges between linked records after each; ``products`` and ``omega`` are over the noise. Moves ``effect`` and gives
-    for every record in each half of the sweeps the mean of: acting or not, less the chance; the slopes in the log variance, in the width and in the small variance. And the products left over, and
+def sampled(gram, products, omega, noise, acting, log_scale, acts, node_weight, node_variance, rates, stretches, pairs, effect, sweeps, burn, seed):
+    """Gibbs sweeps over a stretch's effects, with exchanges between linked records after each; ``products`` and ``omega`` are over the noise, and the law is as in
+    ``effect_law.Nodes``. Moves ``effect`` and gives for every record in each half of the sweeps the mean of its slopes in the law's own numbers [halves, numbers, records]. And the products left over, and
     the effects' means given the others."""
     np.random.seed(seed)
-    count, size = omega.shape[0], SPREAD.shape[0] + 1
+    count, size = omega.shape[0], acts.shape[0]
     variance, within, height, log_weight = np.empty((count, size)), np.empty((count, size)), np.empty((count, size)), np.empty((count, size))
     for j in range(count):
         for m in range(size):
-            variance[j, m] = np.exp(small[j] if m == 0 else middle[j] + width * SPREAD[m - 1])
-            log = np.log(1.0 - chance[j]) if m == 0 else np.log(chance[j] * SHARES[m - 1])
+            variance[j, m] = np.exp(log_scale[j] + node_variance[m])
+            log = np.log(acting[j] if acts[m] else 1.0 - acting[j]) + node_weight[m]
             within[j, m] = variance[j, m] / (1.0 + variance[j, m] * omega[j])
             height[j, m], log_weight[j, m] = log - 0.5 * np.log1p(variance[j, m] * omega[j]), log - 0.5 * np.log(variance[j, m])
-    field, score, mean, slopes, kept = np.empty(count, np.float32), np.empty(size), np.zeros(count), np.zeros((2, 4, count)), sweeps - burn
+    field, score, mean, kept, turns = np.empty(count, np.float32), np.empty(size), np.zeros(count), sweeps - burn, np.zeros(2)
+    often, bent, slopes = np.zeros((2, count, size)), np.zeros((2, count, size)), np.zeros((2, rates.shape[0], count))
     for turn in range(sweeps):
         if turn % 100 == 0:
             exact = products.copy()
@@ -74,6 +75,8 @@ def sampled(gram, products, omega, noise, chance, middle, width, small, pairs, e
             for i in range(count):
                 field[i] = exact[i]
         half = 2 * max(turn - burn, 0) // kept
+        if turn >= burn:
+            turns[half] += 1.0
         for j in range(count):
             shift = field[j] + omega[j] * effect[j]
             square, top, total = 0.5 * shift * shift, -1e300, 0.0
@@ -88,13 +91,8 @@ def sampled(gram, products, omega, noise, chance, middle, width, small, pairs, e
                 for m in range(size):
                     part = score[m] / total
                     centre += part * within[j, m]
-                    slope = 0.5 * part * ((within[j, m] + (within[j, m] * shift) ** 2) / variance[j, m] - 1.0)
-                    if m == 0:
-                        slopes[half, 0, j] += 1.0 - part - chance[j]
-                        slopes[half, 3, j] += slope
-                    else:
-                        slopes[half, 1, j] += slope
-                        slopes[half, 2, j] += slope * SPREAD[m - 1] * width
+                    often[half, j, m] += part
+                    bent[half, j, m] += 0.5 * part * ((within[j, m] + (within[j, m] * shift) ** 2) / variance[j, m] - 1.0)
                 mean[j] += centre * shift
             reach, m = np.random.random() * total, 0
             while m < size - 1 and reach > score[m]:
@@ -124,11 +122,33 @@ def sampled(gram, products, omega, noise, chance, middle, width, small, pairs, e
                 effect[j], effect[k] = new_j, new_k
                 for i in range(count):
                     field[i] -= gram[j, i] * np.float32(step_j / noise) + gram[k, i] * np.float32(step_k / noise)
+    for half in range(2):
+        for number in range(rates.shape[0]):
+            for j in range(count):
+                for m in range(size):
+                    slopes[half, number, j] += rates[number, m] * often[half, j, m] + stretches[number, m] * bent[half, j, m]
+        for j in range(count):
+            slopes[half, 0, j] -= turns[half] * acting[j]
     return 2.0 * slopes / kept, field, mean / kept
 
 
-Law = tuple[np.ndarray, np.ndarray, float, np.ndarray]
-"""Every record's chance to act, middle of the log variance per standard deviation if it does, its width, and every record's small one."""
+@dataclass(frozen=True)
+class Law:
+    """One of ``effect_law``'s form in which each record can have any chance to act."""
+
+    acting: np.ndarray
+    log_scale: np.ndarray
+    """[records] both, as in ``effect_law.Nodes``"""
+    own: np.ndarray
+    """The numbers of ``TRAIT``; the first isn't read, for ``acting`` says it. A yes/no trait's sampler also takes a row of them for every record."""
+
+    def nodes(self) -> Nodes:
+        return Nodes(self.acting, self.log_scale, *by_node(self.own))
+
+
+def one_class(width: float, small: float) -> np.ndarray:
+    """``Law.own`` of a single log-normal of this ``width`` around 0: two classes that are the same. ``small``: the log variance of the records that don't act."""
+    return np.array([0.0, 0.0, np.log(width), small, 0.0, 0.0])
 
 
 @dataclass(frozen=True)
@@ -142,7 +162,7 @@ class Mixture:
 
 def each(numbers: np.ndarray, columns: np.ndarray, base: np.ndarray) -> Law:
     nodes = nodes_of(numbers, columns, base)
-    return nodes.acting, numbers[1] + nodes.log_scale, float(np.exp(numbers[2])), numbers[3] + nodes.log_scale
+    return Law(nodes.acting, nodes.log_scale, numbers[: len(TRAIT)])
 
 
 @dataclass(frozen=True)
@@ -191,8 +211,8 @@ class Products:
 
     def priors(self, law: Law) -> Callable[[int], tuple]:
         """The law of each stretch's records, its variances in the products' unit, as ``step`` takes it. Whoever holds the law for several rounds caches it."""
-        (chance, middle, width, small), to_code, rows = law, self.per_deviation(), self.stretches
-        return lambda at: (chance[rows[at]], middle[rows[at]] + to_code[rows[at]], width, small[rows[at]] + to_code[rows[at]])
+        own, to_code, rows = by_node(law.own), self.per_deviation(), self.stretches
+        return lambda at: (law.acting[rows[at]], law.log_scale[rows[at]] + to_code[rows[at]], *own)
 
     def step(self, at: int, gram: np.ndarray, products: np.ndarray, noise: float, prior: tuple, effect: np.ndarray, sweeps: int, burn: int, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """``sampled`` in one stretch."""
@@ -262,7 +282,7 @@ def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
         gain = update.take(moved, [slopes_of(own, columns[products.stretches[at]], update.pieces) for own, at in zip(parts, moved, strict=True)])
         promised.append(round(gain, 1))
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
-            way.append({"round": turn, "promised": round(gain, 2), "noise": round(products.noise(explained), 5), "numbers": np.round(update.numbers[:4], 2).tolist()})
+            way.append({"round": turn, "promised": round(gain, 2), "noise": round(products.noise(explained), 5), "numbers": np.round(update.numbers[: len(TRAIT)], 2).tolist()})
     return {**update.found(), "way": way, "promised": promised, "seconds": round(time.perf_counter() - began, 1)}
 
 
@@ -289,13 +309,15 @@ def offsets(gram: np.ndarray, spread: np.ndarray, left: np.ndarray) -> np.ndarra
 
 def log_normal(place: float, width: float, offset: np.ndarray) -> Law:
     """Every record acts, with one log-normal for the effect per allele, placed as the package's prior."""
-    return np.full(offset.size, 1.0 / (1.0 + np.exp(-ALL))), place + offset, width, np.full(offset.size, -60.0)
+    return Law(np.full(offset.size, 1.0 / (1.0 + np.exp(-ALL))), place + offset, one_class(width, -60.0))
 
 
 def numbers_of(law: Law) -> np.ndarray:
-    """[4, records], in the order of ``sampled``'s slopes."""
-    chance, middle, width, small = law
-    return np.stack([np.log(chance / (1.0 - chance)), middle, np.full(chance.size, np.log(width)), small])
+    """[numbers of ``TRAIT``, records], in the order of ``sampled``'s slopes."""
+    found = np.repeat(law.own[:, None], law.acting.size, axis=1)
+    found[0] = np.log(law.acting / (1.0 - law.acting))
+    found[[1, 3]] += law.log_scale
+    return found
 
 
 def walk(stops: list[Law]) -> tuple[list[Law], list[int]]:
@@ -305,8 +327,8 @@ def walk(stops: list[Law]) -> tuple[list[Law], list[int]]:
         begin, change = numbers_of(first), numbers_of(second) - numbers_of(first)
         count = int(np.ceil(max(float(np.abs(change[row]).max()) / size for row, size in enumerate(STEPS))))
         for at in range(1, count + 1):
-            odds, middle, width, small = begin + change * at / count
-            laws.append((1.0 / (1.0 + np.exp(-odds)), middle, float(np.exp(width[0])), small))
+            part = at / count
+            laws.append(Law(1.0 / (1.0 + np.exp(-(begin[0] + part * change[0]))), first.log_scale + part * (second.log_scale - first.log_scale), first.own + part * (second.own - first.own)))
         places.append(len(laws) - 1)
     return laws, places
 
@@ -317,7 +339,7 @@ def heights(products: Products, laws: list[Law], rounds: int, sweeps: int, pool:
     (effect, explained), borders = products.start(), [rows[0] for rows in products.stretches]
     found, before, means, noises = [np.zeros((2, len(borders)))], None, [], []
     for at, law in enumerate(laws):
-        slopes, total, kept, prior = np.zeros((2, 4, len(products.gram))), np.zeros(len(products.gram)), rounds - rounds // 5, cache(products.priors(law))
+        slopes, total, kept, prior = np.zeros((2, len(TRAIT), len(products.gram))), np.zeros(len(products.gram)), rounds - rounds // 5, cache(products.priors(law))
         for turn in range(rounds):
             parts, mean = products.swept(prior, effect, explained, 0, sweeps, seed + 1000 * (at * rounds + turn), pool)
             if turn >= rounds // 5:
@@ -348,7 +370,7 @@ def true_law(file: Path, trait: Trait, products: Products) -> Law | Mixture | No
         place = share[:, 1:] @ places / np.maximum(chance, 1e-300)
         if (share[:, 1:] @ np.square(places) / np.maximum(chance, 1e-300) - np.square(place)).max() <= 0.01:
             middle = np.log(np.maximum(np.exp(place) * size, 1e-30))
-            return np.clip(chance, 1e-12, 1.0 - 1e-12), middle, 1e-3, middle - 16.0
+            return Law(np.clip(chance, 1e-12, 1.0 - 1e-12), middle, one_class(1e-3, -16.0))
     if trait.cases is None:
         return None
     each_part = variance * size[:, None]
@@ -357,27 +379,27 @@ def true_law(file: Path, trait: Trait, products: Products) -> Law | Mixture | No
 
 def in_form(law: Law, columns: np.ndarray, base: np.ndarray, varies: np.ndarray, small: float) -> np.ndarray:
     """The numbers of the learner's own form that come closest to a law in which a record acts or doesn't: least squares over the records that vary, weighed by their chance to act. Whatever the
-    columns can't say, a step in frequency for one, is left out. The width is a half, which the data hardly tell from none, and ``small`` the log small variance."""
-    chance, middle = law[:2]
+    columns can't say, a step in frequency for one, is left out. The width is a half, which the data hardly tell from none, both classes are the same, and ``small`` is the log small variance."""
+    chance, middle = law.acting, law.log_scale + law.own[1]
     weight, width = np.sqrt(chance * varies), 0.5
     table = np.column_stack([np.ones(chance.size), columns[:]]) * weight[:, None]
     odds, sizes = (np.linalg.lstsq(table, weight * values, rcond=1e-8)[0] for values in (np.log(chance / (1.0 - chance)), middle - base))
-    return np.concatenate([[odds[0], sizes[0] - 0.5 * width**2, np.log(width), small], odds[1:], sizes[1:]])
+    return np.concatenate([[odds[0], sizes[0] - 0.5 * width**2, np.log(width), small, 0.0, 0.0], odds[1:], sizes[1:]])
 
 
 def log_prior(numbers: np.ndarray, centre: np.ndarray) -> float:
     """The log density of the learner's prior at some numbers, up to a constant. Every column counts as one that matters: the narrow prior of the others is high, but holds no more than half."""
-    own = (numbers.size - 4) // 2
-    squares = np.square(numbers[4 : 4 + own]) + np.square(numbers[4 + own :])
+    trait, columns = np.split(numbers, [len(TRAIT)])
+    squares = np.square(columns.reshape(2, -1)).sum(axis=0)
     columns = np.log((MATTERS / np.square(WIDTHS[1:]) * np.exp(-0.5 * squares[:, None] / np.square(WIDTHS[1:]))).sum(axis=1))
-    return float(columns.sum() - 0.5 * np.square((numbers[:4] - centre[:4]) / PRIOR_SPREAD).sum())
+    return float(columns.sum() - 0.5 * np.square((trait - centre[: len(TRAIT)]) / PRIOR_SPREAD).sum())
 
 
 def told(found: dict, names: Sequence[str]) -> dict:
     """The numbers with their standard errors, and what each column does to the expected variance: the factor per unit, or for frequency the power per allele, with its 95 % interval, and the chance that the column matters."""
-    numbers, errors, count = found["numbers"], found["draws"].std(axis=0), len(names)
+    numbers, errors = found["numbers"], found["draws"].std(axis=0)
     row = {name: [round(float(numbers[at]), 2), round(float(errors[at]), 2)] for at, name in enumerate(TRAIT)} | {"moved": found["moved"], "chance": np.round(found["chance"], 2).tolist()}
-    for name, interval, odds, variance, matters in zip(names, factors(found).T, numbers[4:], numbers[4 + count :], found["matters"]):
+    for name, interval, odds, variance, matters in zip(names, factors(found).T, *np.split(numbers[len(TRAIT) :], 2), found["matters"]):
         said = {"power": np.round(interval + FREQUENCY_SLOPE[0], 3).tolist()} if name == "frequency" else {"factor": [float(f"{value:.3g}") for value in np.exp(interval)]}
         row[name] = {**said, "odds": round(float(odds), 2), "variance": round(float(variance), 2), "matters": round(float(matters), 2)}
     return row
@@ -409,12 +431,12 @@ def known_of(file: Path | None, trait: str, names: Sequence[str]) -> np.ndarray 
 
 def write(path: Path, found: dict, design: LawColumns, columns: np.ndarray, base: np.ndarray, people: int, diagonal: np.ndarray, label: str, r2: float) -> None:
     """The law as ``law_test`` reads it, in the trait's own unit per allele, and its numbers with all that they go with (``LawColumns``)."""
-    chance, middle, width, small = each(found["numbers"], columns, base)
+    law = each(found["numbers"], columns, base).nodes()
     _mean, *ends = factors(found) + np.where(np.arange(columns.shape[1]) == 0, FREQUENCY_SLOPE[0], 0.0)
     ends = [np.where(np.arange(end.size) == 0, end, np.exp(end)) for end in ends]
-    variance = np.exp(np.concatenate([[found["numbers"][3]], found["numbers"][1] + width * SPREAD]))
-    scale = np.exp(small - found["numbers"][3]) * CODES_PER_ALLELE**2 * people / np.maximum(diagonal, 1.0) * (diagonal > 0.0)
-    write_law(path, np.column_stack([1.0 - chance, chance[:, None] * SHARES]), np.arange(chance.size), variance, scale, "trait", label=label, commit=commit(), seconds=found["seconds"], converged=True, r2_fit=round(r2, 5),
+    share = np.exp(law.log_weight) * np.where(law.acts, law.acting[:, None], 1.0 - law.acting[:, None])
+    scale = np.exp(law.log_scale) * CODES_PER_ALLELE**2 * people / np.maximum(diagonal, 1.0) * (diagonal > 0.0)
+    write_law(path, share, np.arange(len(share)), np.exp(law.log_variance), scale, "trait", label=label, commit=commit(), seconds=found["seconds"], converged=True, r2_fit=round(r2, 5),
               names=np.array(design.names), means=design.means, spreads=design.spreads, level=design.level, low=ends[0], high=ends[1], numbers=found["numbers"], matrix=found["matrix"], linear=found["linear"], linear_error=found["linear_error"], by_round=found["by_round"])
 
 
@@ -462,11 +484,10 @@ def main() -> None:
             products = products_of(1)
             if given.walk:
                 truth = true_law(given.cohort / "laws" / f"{name}.true.npz", trait, products)
-                if not isinstance(truth, tuple):
+                if not isinstance(truth, Law):
                     raise ValueError(f"{name}: a walk needs a true law in which a record acts or doesn't")
-                middle = np.where(offset == STILL, STILL - 20.0, truth[1])
-                truth = truth[0], middle, 0.05, middle - 16.0
-                expected = float((truth[0] * np.exp(truth[1])).sum())
+                truth = Law(truth.acting, np.where(offset == STILL, STILL - 20.0, truth.log_scale), one_class(0.05, -16.0))
+                expected = float((truth.acting * np.exp(truth.log_scale)).sum())
                 centre = Update("few", products.level(), columns.shape[1], 1, 1, 0).centre
                 for number, path in enumerate(given.walk):
                     words, stops = path.split(","), []
@@ -476,11 +497,11 @@ def main() -> None:
                             stops.append(truth)
                         elif not _at:
                             numbers = in_form(truth, columns, base, offset != STILL, centre[3] - PRIOR_SPREAD[3]) if word == "form" else np.load(given.out / f"{name}.{word}.npz")["numbers"]
-                            print("PRIOR", name, word, round(log_prior(numbers, centre), 1), "numbers", np.round(numbers[:4], 2).tolist(), "columns", dict(zip(design.names, np.round(numbers[4:].reshape(2, -1).T, 2).tolist())), flush=True)
+                            print("PRIOR", name, word, round(log_prior(numbers, centre), 1), "numbers", np.round(numbers[: len(TRAIT)], 2).tolist(), "columns", dict(zip(design.names, np.round(numbers[len(TRAIT) :].reshape(2, -1).T, 2).tolist())), flush=True)
                             stops.append(each(numbers, columns, base))
                         else:
                             stops.append(log_normal(float(place) if place else np.log(expected / np.exp(offset).sum()) - 0.5 * float(width) ** 2, float(width), offset))
-                        print("STOP", name, word, "expected variance in all", round(float((stops[-1][0] * np.exp(stops[-1][1] + 0.5 * stops[-1][2] ** 2)).sum()), 5), "middle", round(float(np.mean(stops[-1][1] - offset)), 2), flush=True)
+                        print("STOP", name, word, "expected variance in all", round(float(second_moment(stops[-1].nodes()).sum()), 5), "middle", round(float(np.mean(stops[-1].log_scale + stops[-1].own[1] - offset)), 2), flush=True)
                     for way in ("there", "back"):
                         laws, places = walk(stops if way == "there" else stops[::-1])
                         found, means, noises = heights(products, laws, given.rounds[0][0], given.sweeps, pool, 11 + 1_000_000 * number + (0 if way == "there" else 500_000))

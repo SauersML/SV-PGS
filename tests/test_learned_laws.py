@@ -40,8 +40,8 @@ def test_a_fit_under_each_law_scores_and_tells_what_it_learned(haplotypes, law):
 
 
 def test_a_learned_law_is_summed_over_the_traits_own_records(monkeypatch):
-    numbers = np.array([0.0, np.log(2.0), -20.0, np.log(0.1), np.log(3.0), np.log(5.0)])  # a unit of the column makes acting three times as likely, in odds, and an effect's variance five times as large
-    found = SimpleNamespace(laws=[{"numbers": numbers, "matrix": np.eye(6), "linear": numbers, "linear_error": np.eye(6)}], chains=SimpleNamespace(trait=SimpleNamespace(own=np.array([True, True, False]))))
+    numbers = np.array([0.0, np.log(2.0), -20.0, np.log(0.1), 0.0, 0.0, np.log(3.0), np.log(5.0)])  # a unit of the column makes acting three times as likely, in odds, and an effect's variance five times as large
+    found = SimpleNamespace(laws=[{"numbers": numbers, "matrix": np.eye(8), "linear": numbers, "linear_error": np.eye(8)}], chains=SimpleNamespace(trait=SimpleNamespace(own=np.array([True, True, False]))))
     monkeypatch.setattr(drivers.law_learning, "learn", lambda *_given, **_options: found)
     with drivers.laws_at_records() as seen:
         assert drivers.law_learning.learn(None, np.array([[0.0], [1.0], [7.0]]), np.log([1.0, 0.5, 9.0]), seed=1) is found

@@ -1,7 +1,8 @@
 """The law of a trait's effects, and how its numbers are learned from samples of the effects.
 
-A record acts with chance p and its effect then has a variance per standard deviation that is log-normal; otherwise its variance is one small number. Four numbers say this for the trait: p,
-the middle and the width of the log-normal, and the small variance. Every column of the records (frequency, structural variants, annotations) has two more: what it adds to the log odds of
+A record acts with chance p and its effect then has a variance per standard deviation from one of two log-normals of the same width; otherwise its variance is one small number. Six numbers say this
+for the trait: p, the first log-normal's middle and the width, the small variance, the odds of the second class among the records that act, and how much larger its variance is. Two classes, for a
+trait can have a few strong effects on top of very many weak ones: one log-normal that has to hold both is so wide that it shrinks each of them wrongly. Every column of the records (frequency, structural variants, annotations) has two more: what it adds to the log odds of
 acting and to the log variance.
 
 A sampler of the effects with the law held gives the slope of the exact log evidence in all numbers: each record's own part is its conditional mean, given the effects of the others. The slopes of
@@ -20,18 +21,23 @@ from scipy.special import log_ndtr
 
 from sv_pgs.compiled import compiled
 
-TRAIT = ("log odds of acting", "log variance", "log width", "log small variance")
-SPREAD = np.arange(-4.5, 4.51, 0.5)
-"""The nodes of the log-normal, in its widths: fewer than one record in 100,000 lies beyond the last, though at a width of 4.2 it would have a quarter of the expected variance."""
+TRAIT = ("log odds of acting", "log variance", "log width", "log small variance", "log odds of the second class", "log ratio of its variance")
+SPREAD = np.arange(-4.5, 4.51, 1.0)
+"""The nodes of a log-normal, in its widths: fewer than one record in 100,000 lies beyond the last, though at a width of 4.2 it would have a quarter of the expected variance. With twice as many the
+r2 is the same, and a pass takes longer."""
 SHARES = np.exp(-0.5 * SPREAD**2) / np.exp(-0.5 * SPREAD**2).sum()
+NODES = 1 + 2 * SPREAD.size
+"""A law's: one for the records that don't act, and those of both classes."""
 # How finely a stretch of records is cut for the information, chosen by hand: cut so that the information's own error is smallest, which its scatter between
 # stretches says.
 PIECES, FEWEST = 6, 25
 """How many pieces of a stretch give a slope of their own for the information, and the fewest records in one. A small cohort has more pieces a stretch, so that there are ``ENOUGH`` in all."""
 # The pieces of a whole cohort for the information, chosen by hand: as many as its own error asks for, as with PIECES.
 ENOUGH = 400
-# How far traits lie apart in their own four numbers, chosen by hand: learn it from the traits of a cohort.
-PRIOR_SPREAD = np.array([2.5, 3.0, 0.7, 3.0])
+# How far traits lie apart in their own numbers, chosen by hand: learn it from the traits of a cohort.
+PRIOR_SPREAD = np.array([2.5, 3.0, 0.7, 3.0, 2.5, 3.0])
+# Chosen by hand: the middle of the prior for the second class, one record in 21 of those that act with 20 times the variance: learn it from the traits of a cohort.
+SECOND = (-3.0, 3.0)
 # Chosen by hand: the middle of the prior for the share of records that act, from published numbers of real traits at one density of records: learn it from the
 # traits of a cohort.
 ACTING = 0.0013
@@ -60,7 +66,7 @@ difference lies 2 standard deviations off: learn it from the traits of a cohort.
 
 @dataclass(frozen=True)
 class Nodes:
-    """The law as a loop over nodes takes it, and what its four numbers do to a node. A record's weight of a node is the node's times the record's chance to act where the node belongs to acting,
+    """The law as a loop over nodes takes it, and what its own numbers do to a node. A record's weight of a node is the node's times the record's chance to act where the node belongs to acting,
     and times 1 less the chance elsewhere; its variance per standard deviation is the node's times its own scale.
 
     The slope of a record's log evidence in number r is the mean over its nodes, by their weight once the record is seen, of rate + stretch x 1/2 share ((1 - share) h^2 / omega - 1), with
@@ -75,7 +81,7 @@ class Nodes:
     """[nodes] all three"""
     rates: np.ndarray
     stretches: np.ndarray
-    """[4, nodes]: how a node's log weight and log variance change with each number of ``TRAIT``."""
+    """[numbers of ``TRAIT``, nodes]: how a node's log weight and log variance change with each of these numbers."""
 
     def at(self, records: np.ndarray | slice) -> Nodes:
         """The law of these records alone."""
@@ -109,11 +115,20 @@ class OwnColumns:
 
 def nodes_of(numbers: np.ndarray, columns: np.ndarray | OwnColumns, base: np.ndarray) -> Nodes:
     """``base``: what of a record's log scale is not learned."""
-    own, acts, along = columns.shape[1], np.arange(1 + SPREAD.size) > 0, np.concatenate([[0.0], np.exp(numbers[2]) * SPREAD])
-    odds, none = numbers[0] + columns @ numbers[4 : 4 + own], np.zeros(acts.size)
+    first, second = len(TRAIT), len(TRAIT) + columns.shape[1]
+    odds = numbers[0] + columns @ numbers[first:second]
     # Keeps the logarithms of a chance and of 1 less the chance finite; no data tell so small a chance from 0.
-    return Nodes(np.clip(1.0 / (1.0 + np.exp(-odds)), 1e-12, 1.0 - 1e-12), base + columns @ numbers[4 + own :], acts, np.log(np.concatenate([[1.0], SHARES])), np.where(acts, numbers[1], numbers[3]) + along,
-                 np.stack([acts, none, none, none]), np.stack([none, acts, along, ~acts]))
+    return Nodes(np.clip(1.0 / (1.0 + np.exp(-odds)), 1e-12, 1.0 - 1e-12), base + columns @ numbers[second:], *by_node(numbers))
+
+
+def by_node(numbers: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """``Nodes``' fields from ``acts`` on, from a law's own numbers (``TRAIT``): the node of the records that don't act, then those of the first class and those of the second."""
+    of = np.repeat([0, 1, 2], [1, SPREAD.size, SPREAD.size])
+    acts, second, none, along = of > 0, of == 2, np.zeros(NODES), np.concatenate([[0.0], *2 * [np.exp(numbers[2]) * SPREAD]])
+    log_weight = np.concatenate([[0.0], np.log(SHARES) - np.logaddexp(0.0, numbers[4]), np.log(SHARES) - np.logaddexp(0.0, -numbers[4])])
+    # A share's logarithm changes with its log odds by what is left of 1, the other's by as much less.
+    among = np.where(acts, second - 1.0 / (1.0 + np.exp(-numbers[4])), 0.0)
+    return acts, log_weight, np.where(acts, numbers[1] + second * numbers[5], numbers[3]) + along, np.stack([acts, none, none, none, among, none]), np.stack([none, acts, along, ~acts, none, second])
 
 
 def second_moment(law: Nodes) -> np.ndarray:
@@ -149,7 +164,7 @@ def _add_slopes(parts, columns, borders, found):
 
 
 def slopes_of(parts: np.ndarray, columns: np.ndarray, pieces: int) -> np.ndarray:
-    """[halves, pieces, numbers] from a sampler's slopes of one region's records, [halves, 4, records] in the order of ``TRAIT``."""
+    """[halves, pieces, numbers] from a sampler's slopes of one region's records, [halves, numbers of ``TRAIT``, records]."""
     borders = borders_of(len(columns), pieces)
     found = np.zeros((len(parts), borders.size - 1, len(TRAIT) + 2 * columns.shape[1]))
     _add_slopes(parts, columns, borders, found)
@@ -235,9 +250,8 @@ def _over_widths(matrix, pull, precision, learned, widths, matters, rng, burn, t
         covariance = np.linalg.inv(within)
         mean = covariance @ pull
         for column in learned:
-            # 4, 1e-9: the four numbers of TRAIT that stand before the columns'; and 1e-9 keeps the logarithms of the share finite, which with a thousand
-            # columns comes so near 0 or 1 once in a million draws.
-            i, j = 4 + column, 4 + (size - 4) // 2 + column
+            # 1e-9: keeps the logarithms of the share finite, which with a thousand columns comes so near 0 or 1 once in a million draws.
+            i, j = size - 2 * columns + column, size - columns + column
             a, b, c = covariance[i, i], 0.5 * (covariance[i, j] + covariance[j, i]), covariance[j, j]
             det = a * c - b * b
             own = 1.0 / square[at[column]]
@@ -284,11 +298,10 @@ def posterior(matrix: np.ndarray, linear: np.ndarray, centre: np.ndarray, count:
     """The numbers where the log evidence is -1/2 x'Mx + b'x, averaged over each column's width and over the share of columns that matter, uniform beforehand. ``count`` Gibbs sweeps over the
     widths, each drawn with all numbers integrated out. ``spread``, by number: the standard deviation of its prior around ``centre`` where that is known, NaN for ``PRIOR_SPREAD``
     or, in a column, a width that is learned. A column whose spread is known counts as one that matters, and not in the share."""
-    # 4, 10: a tenth of the sweeps over the widths goes before those that count, chosen by hand: end both by the sampler's own error (the four numbers of TRAIT
-    # stand before the columns').
-    rng, columns = np.random.default_rng(seed), (centre.size - 4) // 2
+    # 10: a tenth of the sweeps over the widths goes before those that count, chosen by hand: end both by the sampler's own error.
+    rng, columns = np.random.default_rng(seed), (centre.size - len(TRAIT)) // 2
     known = np.full(centre.size, np.nan) if spread is None else spread
-    learned = np.flatnonzero(np.isnan(known[4 : 4 + columns]))
+    learned = np.flatnonzero(np.isnan(known[len(TRAIT) : len(TRAIT) + columns]))
     precision = np.where(np.isnan(known), np.concatenate([PRIOR_SPREAD, np.full(2 * columns, WIDTHS[WIDTHS.size // 2])]), known) ** -2.0
     total, matters, draws = np.zeros(centre.size), np.zeros(columns), np.empty((count, centre.size))
     _over_widths(np.ascontiguousarray(matrix), linear - matrix @ centre, precision, learned, WIDTHS, MATTERS, rng, max(count // 10, 10), total, matters, draws)
@@ -305,10 +318,12 @@ def level_of(above: float, squares: float, per_variance: float) -> float:
 
 def start(name: str, mean: float, columns: int) -> np.ndarray:
     """``mean``: an effect's expected variance per standard deviation."""
-    # 0.003, 0.2, 0.95, 4.2, 0.05: where the learning begins, three laws chosen by hand to lie on different sides of the answer: begin at one that the products'
+    # 0.03, 0.2, 0.95, 4.2, 0.05: where the learning begins, three laws chosen by hand to lie on different sides of the answer: begin at one that the products'
     # own fourth powers give.
-    chance, width = {"few": (0.003, 1.0), "many": (0.2, 1.0), "wide": (0.95, 4.2)}[name]
-    first = np.array([np.log(chance / (1.0 - chance)), np.log(mean / chance) - 0.5 * width**2, np.log(width), np.log(0.05 * mean)])
+    chance, width = {"few": (0.03, 1.0), "many": (0.2, 1.0), "wide": (0.95, 4.2)}[name]
+    # -4, 4: of the acting records one in 55, with 55 times the variance, chosen by hand. From "few" and "many" 15 to 500 strong effects on 20,000 weak ones then find the law of highest evidence;
+    # with one acting record in 300 for "few", 150 strong ones took the first class and the weak ones were lost.
+    first = np.array([np.log(chance / (1.0 - chance)), np.log(mean / chance) - 0.5 * width**2, np.log(width), np.log(0.05 * mean), -4.0, 4.0])
     return np.concatenate([first, np.zeros(2 * columns)])
 
 
@@ -322,14 +337,14 @@ class Update:
 
     def __init__(self, name: str, level: float, columns: int, stretches: int, rounds: int, seed: int, known: np.ndarray | None = None) -> None:
         """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``known``
-        [2, numbers]: the middle and the standard deviation of each number's prior, NaN for one that isn't given. Then a column's width is learned around 0, and the acting records' log variance has
-        its middle where they have all of the expected variance, at the middles of their share and width."""
+        [2, numbers]: the middle and the standard deviation of each number's prior, NaN for one that isn't given. Then a column's width is learned around 0, and the first class's log variance has
+        its middle where it has all of the expected variance, at the middles of their share and width."""
         self.numbers, self.seed = start(name, level, columns), seed
         # Acting records with a log-normal of width 1 and all of the expected variance: the same for every start.
         given, self.spread = (np.full(self.numbers.size, np.nan), None) if known is None else known
         share, width = ACTING if np.isnan(given[0]) else 1.0 / (1.0 + np.exp(-given[0])), np.nan_to_num(given[2])
         # The middle of the prior for the small variance, a twentieth of the expected one, chosen by hand: learn it from the traits of a cohort.
-        middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * level)], np.zeros(2 * columns)])
+        middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * level), *SECOND], np.zeros(2 * columns)])
         self.centre = np.where(np.isnan(given), middles, given)
         self.pieces = pieces_of(stretches)
         self.by_round: list[np.ndarray] = []
@@ -399,7 +414,7 @@ class Update:
         moved = (where[half:].mean(axis=0) - where[:half].mean(axis=0)) / found.draws.std(axis=0)
         error, around = errors[near].mean(axis=0) * len(self.last) / counts[near].sum(), np.cov(found.draws.T)
         chance = np.sqrt(np.maximum(np.diag(around @ error @ around), 0.0) / np.diag(around))
-        return {"numbers": numbers, "by_round": np.array(self.by_round), "draws": found.draws + (numbers - found.mean), "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist(),
+        return {"numbers": numbers, "by_round": np.array(self.by_round), "draws": found.draws + (numbers - found.mean), "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[: len(TRAIT)], 2).tolist(),
                 "prior": factors({"draws": unseen.draws, "matters": unseen.matters}), "near": int(near.sum()), "away": round(float(np.abs(found.mean - where[-1]).max()), 2), "drops": self.drops}
 
 
@@ -432,6 +447,7 @@ class SavedLaw:
 def factors(found: dict) -> np.ndarray:
     """What each column does to the log of the expected variance per unit: [mean, low, high] with the 95 % interval, by column."""
     draws, count = found["draws"], found["matters"].size
-    logs = draws[:, 4 : 4 + count] / (1.0 + np.exp(draws[:, :1])) + draws[:, 4 + count :]
+    first = len(TRAIT)
+    logs = draws[:, first : first + count] / (1.0 + np.exp(draws[:, :1])) + draws[:, first + count :]
     # The ends of the 95% interval that is reported; no fit reads them.
     return np.stack([logs.mean(axis=0), *np.quantile(logs, [0.025, 0.975], axis=0)])

@@ -12,7 +12,7 @@ from sv_pgs import law_learning, posterior_chains
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.artifact import FittedModel, load_model, model_subset, save_model
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
-from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw, nodes_of
+from sv_pgs.effect_law import FREQUENCY_SLOPE, TRAIT, SavedLaw, nodes_of
 from sv_pgs.fit_model import fit
 from sv_pgs.learned_fit import GivenLaw
 from sv_pgs.stage2_wiring import _dosage_variance, _law_columns, _LawRecords
@@ -34,7 +34,7 @@ def _scores(store, scoring) -> np.ndarray:
 
 def _half_acting(variance: float) -> GivenLaw:
     """Half of the records act, with this variance per standard deviation, and the others' is a thousandth of it."""
-    numbers = np.log([1.0, variance, 0.5, variance / 1e3])
+    numbers = np.append(np.log([1.0, variance, 0.5, variance / 1e3]), [0.0, 0.0])
     return lambda rows, _scales, _left: nodes_of(numbers, np.zeros((rows.size, 0)), np.zeros(rows.size))
 
 
@@ -47,11 +47,11 @@ def test_a_measured_trait_s_law_is_learned_from_two_starts_and_saved_with_its_ve
     assert learning >= law_learning.ROUNDS and sampling >= posterior_chains.READS_ON
     law, terms = fitted.hyperparameters[0], fitted.certificate
     assert isinstance(law, SavedLaw) and law.starts.tolist() == list(law_learning.STARTS) and law.columns[:3].tolist() == ["frequency", "SV", "SV length"]
-    assert law.numbers.shape == (2, 4 + 2 * law.columns.size) and law.factors.shape == (2, law.columns.size, 3) and np.isfinite(law.numbers).all()
+    assert law.numbers.shape == (2, len(TRAIT) + 2 * law.columns.size) and law.factors.shape == (2, law.columns.size, 3) and np.isfinite(law.numbers).all()
     assert np.all((law.factors[:, :, 1] <= law.factors[:, :, 0]) & (law.factors[:, :, 0] <= law.factors[:, :, 2]))
     # From the start's own law on, a step a round.
     assert law.by_round.shape == (2, law_learning.ROUNDS, law.numbers.shape[1])
-    np.testing.assert_allclose(law.by_round[:, 0, 0], np.log([0.003 / 0.997, 0.2 / 0.8]))
+    np.testing.assert_allclose(law.by_round[:, 0, 0], np.log([0.03 / 0.97, 0.2 / 0.8]))
     assert 0.0 < np.abs(np.diff(law.by_round, axis=1)).max() < 1.0 + 1e-9
     assert law.prior.shape == (law.columns.size, 3) and np.all((law.prior[:, 1] < 0.0) & (law.prior[:, 2] > 0.0))
     assert all(np.isfinite(terms[name][0]) for name in ("law_apart", "law_apart_error", "law_evidence", "law_chance", "law_change", "law_change_error", "law_alike", "law_drift", "chains_error")) and terms["sampled"][0]

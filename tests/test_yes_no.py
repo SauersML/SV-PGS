@@ -93,13 +93,13 @@ def compared(folder, people=1200, sweeps=60_000, way=_one_by_one):
     """The effects' means on the log odds per standard error, from the products and from the people, and the latter's two halves."""
     codes, values, design = _cohort(folder, people)
     gram, count = np.load(folder / "gram.npy"), len(codes)
-    law = np.full(count, 0.5), np.full(count, -9.0), 0.7, np.full(count, -12.0)
+    law = learn_law.Law(np.full(count, 0.5), np.zeros(count), np.array([0.0, -9.0, np.log(0.7), -12.0, -1.0, 1.5]))
     with ThreadPoolExecutor(1) as pool:
         products = yes_no.YesNo.read(folder, law_test.Trait(folder, "ill"), gram)
         noise = products.noise(np.zeros(1))
         found = way(products, law, pool) / noise
-    own = np.exp(np.column_stack([law[3], law[1][:, None] + law[2] * effect_law.SPREAD]) + products.per_deviation()[:, None]) / noise**2
-    log_weight = np.log(np.concatenate([[0.5], 0.5 * effect_law.SHARES])) - 0.5 * np.log(own)
+    own = np.exp(law.nodes().log_variance + products.per_deviation()[:, None]) / noise**2
+    log_weight = np.log(0.5) + law.nodes().log_weight - 0.5 * np.log(own)
     error = 1.0 / np.sqrt(np.diag(gram).astype(float) * noise)
     halves = _by_people(codes, values, design, own, log_weight, np.concatenate([error, np.array([0.12, 0.25]) * np.sqrt(1200 / people)]), np.argwhere(np.triu(np.corrcoef(codes) > 0.6, 1)), sweeps, 7)
     return found / error, halves.mean(axis=0) / error, halves / error
@@ -132,7 +132,7 @@ def small(folder, seed, share, variance, people=90, count=200):
         products = _read(folder, own, values, np.zeros((people, 0)))
         noise = products.noise(np.zeros(1))
         middle = np.full(count, np.log(variance / count * noise**2))
-        found = learn_law.means_of(products, [(np.full(count, 1.0 - 1e-12), middle, 1e-3, middle - 16.0)], 1500, 5, pool) / noise
+        found = learn_law.means_of(products, [learn_law.Law(np.full(count, 1.0 - 1e-12), middle, learn_law.one_class(1e-3, -16.0))], 1500, 5, pool) / noise
     each, error = variance / count / (own * 127.0).var(axis=1), 1.0 / np.sqrt(noise * people * (own * 127.0).var(axis=1))
     exact = _by_people((own - own.mean(axis=1, keepdims=True)) * 127.0, values, np.ones((1, people)), each[:, None], np.zeros((count, 1)), np.append(np.minimum(error, np.sqrt(each)), 0.3), np.zeros((0, 2), dtype=np.int64), 30_000, seed)
     return found @ codes[:, people:], exact.mean(axis=0) @ codes[:, people:], exact @ codes[:, people:]
@@ -156,7 +156,7 @@ def test_few_cases_and_many_rare_records_stay_numbers_under_a_wide_law(tmp_path)
         codes[record + 1] = codes[record]
     codes[200:] = rng.random((20, people)) < 0.2
     mean = 1e-4
-    law = np.full(220, 0.95), np.full(220, np.log(mean / 0.95) - 0.5 * 4.2**2), 4.2, np.full(220, np.log(0.05 * mean))
+    law = learn_law.Law(np.full(220, 0.95), np.zeros(220), effect_law.start("wide", mean, 0))
     with ThreadPoolExecutor(1) as pool:
         products = _read(tmp_path, codes, values, covariates)
         odds = learn_law.means_of(products, [law], 60, 3, pool) / products.noise(np.zeros(1)) * 127.0
@@ -182,11 +182,11 @@ def test_what_is_not_a_number_ends_the_fit_and_names_its_round_and_record(tmp_pa
             assert raised.value.__notes__ == [where]
 
 
-def test_a_given_law_of_many_parts_is_sampled_like_the_same_one_in_four_numbers(tmp_path):
+def test_a_given_law_of_many_parts_is_sampled_like_the_same_one_in_a_few_numbers(tmp_path):
     codes, _values, _design = _cohort(tmp_path, 1200)
     gram, trait, count = np.load(tmp_path / "gram.npy"), law_test.Trait(tmp_path, "ill"), len(codes)
-    law = np.full(count, 0.5), np.full(count, -9.0), 0.7, np.full(count, -12.0)
-    variance, weight, _along = yes_no.parts_of(*law)
+    law = learn_law.Law(np.full(count, 0.5), np.zeros(count), np.array([0.0, -9.0, np.log(0.7), -12.0, -1.0, 1.5]))
+    variance, weight, _rates, _stretches = yes_no.parts_of(law)
     law_test.write_law(tmp_path / "given.npz", weight[:1], np.zeros(count, dtype=np.int64), variance[0], 127.0**2 * 1200 / np.diag(gram).astype(float), "trait")
     with ThreadPoolExecutor(1) as pool:
         products = yes_no.YesNo.read(tmp_path, trait, gram)
@@ -199,42 +199,43 @@ def test_a_law_that_has_run_away_ends_with_its_reason(tmp_path):
     products, law = yes_no.YesNo.read(tmp_path, law_test.Trait(tmp_path, "ill"), np.load(tmp_path / "gram.npy")), np.full(len(codes), -9.0)
     law[:2] = 1000.0, np.nan
     with pytest.raises(ValueError, match="2 of 14 records an effect of no finite variance"):
-        products.priors((np.full(len(codes), 0.5), law, 0.7, np.full(len(codes), -12.0)))
+        products.priors(learn_law.Law(np.full(len(codes), 0.5), law, learn_law.one_class(0.7, -3.0)))
 
 
 def _one_record(people, carriers, cases_among_them, cases, law, sweeps, copies=1):
-    """The means over many sweeps of the effect of a record with one allele in each carrier, on the log odds, and of its slopes in the law's four numbers; and the same as sums over the effect and the
-    constant. ``law`` is one of the log odds: chance, log variance, width, log small variance."""
-    (chance, middle, width, small), values, codes = law, np.zeros(people), np.zeros((copies, people), dtype=np.uint8)
+    """The means over many sweeps of the effect of a record with one allele in each carrier, on the log odds, and of its slopes in the law's own numbers; and the same as sums over the effect and the
+    constant. ``law`` is one of the log odds: chance, log variance, width, log small variance, log odds of the second class and log ratio of its variance."""
+    (chance, middle, width, *others), values, codes = law, np.zeros(people), np.zeros((copies, people), dtype=np.uint8)
     codes[:, :carriers], values[:cases_among_them], values[carriers : carriers + cases - cases_among_them] = 127, 1.0, 1.0
     apart = codes[0] - codes[0].mean()
     products = yes_no.YesNo.of(codes, np.zeros((people, 0)), values, np.full((copies, copies), apart @ apart, dtype=np.float32))
     noise = products.noise(np.zeros(1))
     to_unit = 2.0 * np.log(noise / 127.0) - products.per_deviation()[0]
-    given = np.full(copies, chance), np.full(copies, middle + to_unit), width, np.full(copies, small + to_unit)
+    given = learn_law.Law(np.full(copies, chance), np.full(copies, to_unit), np.array([0.0, middle, np.log(width), *others]))
     with ThreadPoolExecutor(4) as pool:
         (slopes,), means = products.swept(products.priors(given), *products.start(), sweeps // 80, sweeps, 5, pool)
     constant = np.log(cases / (people - cases)) + np.linspace(-9.0, 9.0, 181) / np.sqrt(cases * (1.0 - cases / people))
-    even, total, mean, turned = np.arange(-9.0, 9.0001, 0.02), 0.0, 0.0, np.zeros(4)
+    even, total, mean, turned = np.arange(-9.0, 9.0001, 0.02), 0.0, 0.0, np.zeros(len(effect_law.TRAIT))
 
     def height(effect):
         own = constant + effect[:, None]
         return (cases * constant - (people - carriers) * np.logaddexp(0.0, constant) + cases_among_them * effect[:, None] - carriers * np.logaddexp(0.0, own))
 
     top = height(np.linspace(-5.0, 10.0, 301)).max()
-    for part, (share, log_variance) in enumerate(zip(np.append(1.0 - chance, chance * effect_law.SHARES), np.append(small, middle + width * effect_law.SPREAD), strict=True)):
+    acts, log_weight, log_variances, rates, stretches = effect_law.by_node(given.own)
+    for share, log_variance, rate, stretch in zip(np.exp(log_weight) * np.where(acts, chance, 1.0 - chance), log_variances, rates.T, stretches.T, strict=True):
         effect = even * np.exp(0.5 * log_variance)
         here = share * np.exp(-0.5 * even**2) * np.exp(height(effect) - top).sum(axis=1)
         total, mean, slope = total + here.sum(), mean + here @ effect, 0.5 * here @ (even**2 - 1.0)
-        turned += np.array([here.sum(), slope, slope * width * effect_law.SPREAD[part - 1], 0.0]) if part else np.array([0.0, 0.0, 0.0, slope])
-    return np.append(means * 127.0 / noise, slopes.mean(axis=0)[:, 0] + np.array([chance, 0.0, 0.0, 0.0])), np.append(mean, turned) / total
+        turned += rate * here.sum() + stretch * slope
+    return np.append(means * 127.0 / noise, slopes.mean(axis=0)[:, 0] + chance * np.eye(turned.size)[0]), np.append(mean, turned) / total
 
 
 @pytest.mark.parametrize(("people", "carriers", "among_them", "cases", "law"), [
-    (2000, 100, 7, 20, (0.003, 1.4, 0.3, -12.0)),  # as likely none as a strong one
-    (2000, 10, 2, 20, (0.01, 1.0, 1.0, -8.0)),
-    (2000, 60, 0, 40, (0.3, 0.5, 1.0, -8.0)),  # flat to one side
-    (3000, 1200, 276, 600, (0.02, -2.5, 1.0, -9.0)),
+    (2000, 100, 7, 20, (0.003, 1.4, 0.3, -12.0, 0.0, 0.0)),  # as likely none as a strong one
+    (2000, 10, 2, 20, (0.01, 0.5, 1.0, -8.0, -1.0, 1.5)),
+    (2000, 60, 0, 40, (0.3, 0.5, 1.0, -8.0, 0.0, 0.0)),  # flat to one side
+    (3000, 1200, 276, 600, (0.02, -4.0, 0.7, -9.0, -1.0, 2.5)),
 ])
 def test_the_effect_of_one_record_and_its_slopes_are_the_sums_over_effect_and_constant(people, carriers, among_them, cases, law):
     found, exact = _one_record(people, carriers, among_them, cases, law, 40_000)
@@ -248,7 +249,7 @@ def test_copies_have_an_effect_equally_often_however_small_it_is_where_they_do_n
     codes[:, :200], values[:45], values[200:460] = 127, 1.0, 1.0
     products = yes_no.YesNo.of(codes, np.zeros((people, 0)), values, np.full((2, 2), np.square(codes[0] - codes[0].mean()).sum(), dtype=np.float32))
     to_unit = 2.0 * np.log(products.noise(np.zeros(1)) / 127.0) - products.per_deviation()[0]
-    law = np.full(2, 0.05), np.full(2, to_unit), 0.5, np.array([-16.0, -10.0]) + to_unit
+    law = learn_law.Law(np.full(2, 0.05), np.full(2, to_unit), np.stack([learn_law.one_class(0.5, small) for small in (-16.0, -10.0)]))
     with ThreadPoolExecutor(4) as pool:
         (slopes,), _means = products.swept(products.priors(law), *products.start(), 200, 40_000, 5, pool)
     acting = 0.05 + slopes[:, 0].mean(axis=0)

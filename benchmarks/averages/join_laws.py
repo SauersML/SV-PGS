@@ -25,7 +25,7 @@ import numpy as np
 from sv_pgs.effect_law import ACTING, MATTERS, PRIOR_SPREAD, TRAIT, WIDTHS
 
 
-SHAPE, OWN = [0, 2], [1, 3]
+SHAPE, OWN = [0, 2], [1, 3, 4, 5]
 """The numbers of ``TRAIT`` that traits share, and those that stay each trait's own."""
 REFERENCE = ("names", "means", "spreads", "level")
 """What a law's numbers go with (``LawColumns``)."""

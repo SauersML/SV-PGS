@@ -92,7 +92,7 @@ def growing(count: int, first: int) -> list[Sequence[int]]:
 
 def nothing_yet(trait: Trait, reference: Reference | None = None) -> Model:
     """The trait without effects; its chains bring their laws, of as many nodes as this one has. ``reference``: what a yes/no trait's likelihood is written about."""
-    adjusted, nodes = trait.gaussian.adjusted, np.zeros((1, 1 + effect_law.SPREAD.size))
+    adjusted, nodes = trait.gaussian.adjusted, np.zeros((1, effect_law.NODES))
     law = Law(nodes, nodes, np.broadcast_to(0.0, trait.own.size))
     return Model(adjusted, trait.root, trait.target, trait.gaussian.unit_factor[0], trait.squares, law) if reference is None else Model.yes_no(adjusted, reference, law)
 

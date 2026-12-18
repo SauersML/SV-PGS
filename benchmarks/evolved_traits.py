@@ -478,7 +478,7 @@ def learned_law(model: Any) -> dict[str, object] | None:
     law = model.hyperparameters[0]
     if not len(getattr(law, "starts", ())):
         return None
-    return {"starts": law.starts.tolist(), "columns": law.columns.tolist(), "numbers": np.round(law.numbers[:, :4], 3).tolist(), "matters": np.round(law.matters, 3).tolist(), "rounds": law.by_round.shape[1],
+    return {"starts": law.starts.tolist(), "columns": law.columns.tolist(), "numbers": np.round(law.numbers[:, : -2 * law.columns.size], 3).tolist(), "matters": np.round(law.matters, 3).tolist(), "rounds": law.by_round.shape[1],
             **{name: float(model.certificate[f"law_{name}"][0]) for name in ("apart", "evidence", "drift")}}
 
 

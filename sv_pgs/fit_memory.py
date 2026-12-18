@@ -20,7 +20,7 @@ import numpy as np
 
 from sv_pgs.band_solve import RANK
 from sv_pgs.dosage_store import VariantTable
-from sv_pgs.effect_law import SPREAD
+from sv_pgs.effect_law import NODES
 from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
@@ -241,7 +241,7 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     """The most that fits hold at once whose laws are learned, ``learning.traits`` of them in the same reads."""
     records, people = size.records, size.people
     own = size._replace(annotations=2)  # each record's frequency and scale among the set's people
-    starts, chains, nodes = learning.starts, learning.starts * learning.chains, 1 + SPREAD.size
+    starts, chains, nodes = learning.starts, learning.starts * learning.chains, NODES
     learned = chains_bytes(chains, records, people, nodes, NUMBERS) + laws_bytes(starts, records)
     # The chains that learned are gone when the others are made. Where they stood is held until these have it, and their sums come later.
     beside = max(standing_bytes(chains, records, people), summing_bytes(starts, records))

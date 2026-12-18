@@ -42,7 +42,7 @@ from benchmarks.prior_regions import SEED
 from benchmarks.simulate import CODES_PER_ALLELE
 from benchmarks.variant_effects import SOURCE, known
 from sv_pgs import law_learning, posterior_chains
-from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE
+from sv_pgs.effect_law import FREQUENCY_SLOPE, TRAIT, second_moment
 from sv_pgs.effects_by_type import ALL, Layout, Tally, quantities, variant_types
 from sv_pgs.fit_model import DRAW_COUNT
 
@@ -97,7 +97,7 @@ def in_package(cohort: Path, store: Path, name: str, seed: int) -> tuple[law_lea
             began, (_design, columns, base) = time.perf_counter(), learn_on_genotypes.columns_of(problem, engine, [])
             learned, draws = law_learning.learn(engine.trait, columns, base, seed=seed), np.zeros((engine.rows.size, DRAW_COUNT), dtype=np.float32)
             print("SETTLED", name, json.dumps({
-                "laws": [np.round(one["numbers"][:4], 2).tolist() for one in learned.laws], "away": [one["away"] for one in learned.laws], "near": [one["near"] for one in learned.laws],
+                "laws": [np.round(one["numbers"][: len(TRAIT)], 2).tolist() for one in learned.laws], "away": [one["away"] for one in learned.laws], "near": [one["near"] for one in learned.laws],
                 "rounds": learned.laws[0]["rounds"], **learned.verdict._asdict()}), flush=True)
             learned.chains.hold_at([one["numbers"] for one in learned.laws])
             posterior_chains.sample_further(learned.chains, draws, seed)
@@ -113,9 +113,8 @@ def in_package(cohort: Path, store: Path, name: str, seed: int) -> tuple[law_lea
 
 def expected(law: Law, structural: np.ndarray) -> dict[str, float]:
     """What a law expects of all records together: the share that acts, the genetic value's variance without LD, and the part of it in structural variants."""
-    chance, middle, width, small = law
-    variance = chance * np.exp(middle + 0.5 * width**2) + (1.0 - chance) * np.exp(small)
-    return {"acting": float(np.mean(chance)), "genetic_variance": float(variance.sum()), "structural_share": float(variance[structural].sum() / variance.sum())}
+    variance = second_moment(law.nodes())
+    return {"acting": float(np.mean(law.acting)), "genetic_variance": float(variance.sum()), "structural_share": float(variance[structural].sum() / variance.sum())}
 
 
 def said(draws: np.ndarray, names: Sequence[str]) -> dict[str, np.ndarray]:
@@ -210,7 +209,7 @@ def main() -> None:
 
             write("true law", 0, 1, 0.0, [[law] * given.laws] * 2)
             for start, (rounds, share) in product(given.starts, given.rounds):
-                learned = learn(products, columns, base, start, rounds, given.sweeps, pool, 11, share, ACTING)
+                learned = learn(products, columns, base, start, rounds, given.sweeps, pool, 11, share)
                 chosen = learned["draws"][np.linspace(0, len(learned["draws"]) - 1, 2 * given.laws).astype(int)]
                 write(start, rounds, share, learned["seconds"], [[each(numbers, columns, base) for numbers in chosen[copy::2]] for copy in range(2)], numbers=learned["draws"])
             if given.joint is not None:

@@ -10,7 +10,7 @@ import pytest
 from sv_pgs import law_learning
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.artifact import load_model, save_model
-from sv_pgs.effect_law import SavedLaw, nodes_of
+from sv_pgs.effect_law import TRAIT, SavedLaw, nodes_of
 from sv_pgs.first_fit import Ended, moved_law
 from sv_pgs.fit_model import fit
 from sv_pgs.posterior_chains import CHAINS
@@ -33,7 +33,7 @@ def test_a_law_says_the_same_of_every_record_in_the_numbers_of_other_people() ->
     everybody, some = np.arange(records), np.flatnonzero(rng.random(records) < 0.9)
     first_variance, variance = (2.0 * frequency * (1.0 - frequency) * np.exp(0.1 * rng.normal(size=records)) for _fit in range(2))
     first, second = columns(first_variance, 400, some), columns(variance, 500, everybody)
-    numbers = rng.normal(size=(2, 4 + 2 * len(first.names)))
+    numbers = rng.normal(size=(2, len(TRAIT) + 2 * len(first.names)))
     none = np.zeros((2, len(first.names)))
     law = SavedLaw(
         starts=np.array(["few", "many"]), columns=np.array(first.names), means=first.means, spreads=first.spreads, level=np.array([first.level]), numbers=numbers, matters=none,

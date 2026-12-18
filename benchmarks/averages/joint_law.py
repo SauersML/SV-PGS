@@ -40,7 +40,7 @@ from benchmarks.judge import score_beyond
 from benchmarks.law_test import Trait, commit
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.compiled import compiled
-from sv_pgs.effect_law import FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors, nodes_of, second_moment
+from sv_pgs.effect_law import FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, TRAIT, WIDTHS, OwnColumns, Update, by_node, factors, nodes_of, second_moment
 from sv_pgs.prior_average import HERITABILITY_MEDIAN_ODDS, law_heritability
 
 SWEEPS = 5
@@ -61,34 +61,30 @@ class Alone:
 
 
 @compiled(nogil=True, error_model="numpy")
-def said_of(square, odds, scale, middle, width, small, slopes):
-    """The log density of the effects under a law, and in ``slopes`` [4, records] each record's slope of it in the numbers of ``TRAIT``. ``square``: each effect's square per standard deviation."""
-    count, size, total = square.shape[0], SPREAD.shape[0], 0.0
-    inverse, constant, part = np.empty(size), np.empty(size), np.empty(size)
-    for m in range(size):
-        place = middle + width * SPREAD[m]
-        inverse[m], constant[m] = np.exp(-place), np.log(SHARES[m]) - 0.5 * place
-    inverse_small = np.exp(-small)
+def said_of(square, odds, scale, acts, log_weight, log_variance, rates, stretches, slopes):
+    """The log density of the effects under a law (``effect_law.by_node``), and in ``slopes`` [numbers, records] each record's slope of it in the numbers of ``TRAIT``. ``square``: each effect's square per
+    standard deviation."""
+    count, size, total = square.shape[0], acts.shape[0], 0.0
+    inverse, constant, part = np.exp(-log_variance), log_weight - 0.5 * log_variance, np.empty(size)
     for j in range(count):
         own = square[j] * np.exp(-scale[j])
         act, rest = -np.log1p(np.exp(-odds[j])), -np.log1p(np.exp(odds[j]))
-        other, top = rest - 0.5 * (small + own * inverse_small), -1e300
+        top, whole = -1e300, 0.0
         for m in range(size):
-            part[m] = act + constant[m] - 0.5 * own * inverse[m]
+            part[m] = (act if acts[m] else rest) + constant[m] - 0.5 * own * inverse[m]
             top = max(top, part[m])
-        top, whole = max(top, other), 0.0
         for m in range(size):
             part[m] = np.exp(part[m] - top)
             whole += part[m]
-        acting, other = whole, np.exp(other - top)
-        whole += other
         total += top + np.log(whole) - 0.5 * scale[j]
-        slopes[0, j], slopes[1, j], slopes[2, j] = acting / whole - 1.0 / (1.0 + np.exp(-odds[j])), 0.0, 0.0
+        for number in range(rates.shape[0]):
+            slopes[number, j] = 0.0
         for m in range(size):
-            slope = 0.5 * part[m] / whole * (own * inverse[m] - 1.0)
-            slopes[1, j] += slope
-            slopes[2, j] += slope * SPREAD[m] * width
-        slopes[3, j] = 0.5 * other / whole * (own * inverse_small - 1.0)
+            often = part[m] / whole
+            slope = 0.5 * often * (own * inverse[m] - 1.0)
+            for number in range(rates.shape[0]):
+                slopes[number, j] += rates[number, m] * often + stretches[number, m] * slope
+        slopes[0, j] -= 1.0 / (1.0 + np.exp(-odds[j]))
     return total
 
 
@@ -99,12 +95,12 @@ class Prior:
     centre: np.ndarray
     """[numbers]"""
     spread: np.ndarray = field(default_factory=PRIOR_SPREAD.copy)
-    """The normal density's standard deviations of the four numbers of ``TRAIT``."""
+    """The normal density's standard deviations of the numbers of ``TRAIT``."""
     others: Sequence[Callable[[np.ndarray], float]] = ()
     """Log densities of all the numbers beside the normal ones, up to a constant; -inf is allowed. A step only has to weigh them, so none needs a slope."""
 
     def of(self, numbers: np.ndarray) -> float:
-        return float(-0.5 * np.square((numbers[:4] - self.centre[:4]) / self.spread).sum()) + sum(other(numbers) for other in self.others)
+        return float(-0.5 * np.square((numbers[: len(TRAIT)] - self.centre[: len(TRAIT)]) / self.spread).sum()) + sum(other(numbers) for other in self.others)
 
 
 def limit(columns: np.ndarray, base: np.ndarray, unexplained: float) -> Callable[[np.ndarray], float]:
@@ -151,13 +147,13 @@ class LawChain:
         """The prior of the last few numbers, for it may take long."""
 
     def density(self, numbers: np.ndarray, square: np.ndarray) -> tuple[float, np.ndarray]:
-        """The log density of the effects, and each record's slope of it [4, records]."""
-        slopes = np.empty((4, square.size))
-        return said_of(square, numbers[0] + self.columns @ numbers[4 : 4 + self.count], self.base + self.columns @ numbers[4 + self.count :], numbers[1], np.exp(numbers[2]), numbers[3], slopes), slopes
+        """The log density of the effects, and each record's slope of it [numbers of ``TRAIT``, records]."""
+        slopes, (odds, scale) = np.empty((len(TRAIT), square.size)), np.split(numbers[len(TRAIT) :], 2)
+        return said_of(square, numbers[0] + self.columns @ odds, self.base + self.columns @ scale, *by_node(numbers), slopes), slopes
 
     def prior(self, numbers: np.ndarray, width: np.ndarray) -> float:
         """Of the numbers at the columns' ``width``, up to what changes with neither."""
-        pairs = np.square(numbers[4:].reshape(2, -1)).sum(axis=0)
+        pairs = np.square(numbers[len(TRAIT) :].reshape(2, -1)).sum(axis=0)
         return self.known(numbers) - float((0.5 * pairs / np.square(WIDTHS[width]) + 2.0 * np.log(WIDTHS[width])).sum())
 
     def known(self, numbers: np.ndarray) -> float:
@@ -207,12 +203,12 @@ class LawChain:
                 self.numbers, here, pull, self.taken = there, found, its_pull, self.taken + 1
         chances = self.chances()
         for column in range(self.count):
-            log = chances - 0.5 * np.square(self.numbers[[4 + column, 4 + self.count + column]]).sum() / np.square(WIDTHS) - 2.0 * np.log(WIDTHS)
+            log = chances - 0.5 * np.square(self.numbers[[len(TRAIT) + column, len(TRAIT) + self.count + column]]).sum() / np.square(WIDTHS) - 2.0 * np.log(WIDTHS)
             reach = np.cumsum(np.exp(log - log.max()))
             self.width[column] = min(int(np.searchsorted(reach, rng.random() * reach[-1])), WIDTHS.size - 1)
         # The pair in units of its width stays, so that its own prior does: what counts are the effects and the width's chance.
         column, to, there = int(rng.integers(self.count)), int(rng.integers(WIDTHS.size)), self.numbers.copy()
-        there[[4 + column, 4 + self.count + column]] *= WIDTHS[to] / WIDTHS[self.width[column]]
+        there[[len(TRAIT) + column, len(TRAIT) + self.count + column]] *= WIDTHS[to] / WIDTHS[self.width[column]]
         others = self.known(there) - self.known(self.numbers)
         if np.log(rng.random()) < self.density(there, square)[0] - here + others + chances[to] - chances[self.width[column]]:
             self.numbers, self.width[column] = there, to

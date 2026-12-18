@@ -40,7 +40,7 @@ from benchmarks.averages.yes_no import YesNo
 from benchmarks.judge import score_beyond
 from benchmarks.machine import processor
 from benchmarks.law_test import Trait, commit
-from sv_pgs.effect_law import Update, slopes_of
+from sv_pgs.effect_law import TRAIT, Update, by_node, slopes_of
 
 SIZES = ((10, 1), (3, 1), (1, 1), (1, 3), (1, 10), (10, 10))
 """Into how many parts the records are cut for a law of their own, and how many draws share one."""
@@ -70,15 +70,15 @@ class Learner:
 
 
 class Laws:
-    """Every chain's law, whose width may differ between stretches."""
+    """Every chain's law, whose own numbers may differ between stretches."""
 
     def __init__(self, chains: int, products: Products) -> None:
         self.stretches, records = products.stretches, len(products.gram)
-        self.chance, self.middle, self.small, self.width = np.empty((chains, records)), np.empty((chains, records)), np.empty((chains, records)), np.empty((chains, len(products.stretches)))
+        self.acting, self.log_scale, self.own = np.empty((chains, records)), np.empty((chains, records)), np.empty((chains, len(products.stretches), len(TRAIT)))
 
     def put(self, chains: Sequence[int], stretches: range, law: Law, rows: slice) -> None:
         for chain in chains:
-            self.chance[chain, rows], self.middle[chain, rows], self.width[chain, stretches.start : stretches.stop], self.small[chain, rows] = law
+            self.acting[chain, rows], self.log_scale[chain, rows], self.own[chain, stretches.start : stretches.stop] = law.acting, law.log_scale, law.own
 
 
 def rows_of(products: Products, stretches: range) -> slice:
@@ -90,7 +90,7 @@ def alone(products: list[YesNo], laws: Laws, effects: np.ndarray, odds: np.ndarr
     means, slopes, sizes = np.zeros_like(effects), {}, [rows.size for rows in products[0].stretches]
 
     def one(chain: int) -> None:
-        own, law = products[chain], (laws.chance[chain], laws.middle[chain], np.repeat(laws.width[chain], sizes), laws.small[chain])
+        own, law = products[chain], Law(laws.acting[chain], laws.log_scale[chain], np.repeat(laws.own[chain], sizes, axis=0))
         found, means[chain] = own.swept(own.priors(law), effects[chain], odds[chain], burn, sweeps, seed + 1000 * chain, Alone())
         if pieces is not None:
             slopes.update({(chain, at): slopes_of(part, columns[own.stretches[at]], int(pieces[chain, at])) for at, part in enumerate(found)})
@@ -113,7 +113,7 @@ def swept(products: list[Products], laws: Laws, effects: np.ndarray, explained: 
         here, noise, to_code = slice(rows[0], rows[-1] + 1), noises[chain], deviations[rows[0] : rows[-1] + 1]
         mine = effects[chain, here].copy()
         pull = (own.scores[here] - reach[here, chain] + blocks[at] @ mine.astype(np.float32)) / noise
-        law = laws.chance[chain, here], laws.middle[chain, here] + to_code, float(laws.width[chain, at]), laws.small[chain, here] + to_code
+        law = laws.acting[chain, here], laws.log_scale[chain, here] + to_code, *by_node(laws.own[chain, at])
         found, field, means[chain, here] = own.step(at, blocks[at], pull, noise, law, mine, burn + sweeps, burn, seed + 1000 * chain + at)
         effects[chain, here] = mine
         explained[chain, at] = mine @ (own.scores[here] + noise * field)
@@ -306,7 +306,7 @@ def one_kind(given: argparse.Namespace, kind: str, drawn: list[str], gram: np.nd
         for parts, together, chain in asked:
             (r2, lost), *alone = judged[chain]
             draw = order[chain]
-            (true_r2, true_lost), numbers = judged[own + draw][0], [law["numbers"][:4].round(2).tolist() for learner, law in zip(learners, found) if chain in learner.chains]
+            (true_r2, true_lost), numbers = judged[own + draw][0], [law["numbers"][: len(TRAIT)].round(2).tolist() for learner, law in zip(learners, found) if chain in learner.chains]
             learned_from = ("" if together == "true" else 0) if parts == "" else round(len(gram) * together / parts)
             table.writerow([kind, drawn[draw].rpartition("_")[2], traits[draw].cases or "", people, learned_from, parts, together, round(r2, 6), round(true_r2, 6), round(lost, 7), round(true_lost, 7),
                             *(round(one[0], 6) for one in alone), json.dumps(numbers if len(numbers) == 1 else []), lasted, peak, len(os.sched_getaffinity(0)), processor(), commit(), 2 * given.laws or 1])

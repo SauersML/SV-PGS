@@ -12,21 +12,25 @@ from sv_pgs import effect_law
 
 
 def test_the_nodes_of_a_law_give_the_slopes_of_the_sampler():
-    """Records without a neighbour, so a sweep's slopes hold no chance: ``Nodes`` says in words of nodes what ``sampled`` calculates."""
+    """Records without a neighbour, so a sweep's slopes hold no chance: they are the change of each record's log evidence with every one of the law's own numbers, by differences."""
     rng, count = np.random.default_rng(6), 40
     columns = np.stack([rng.standard_normal(count), rng.random(count) < 0.3], axis=1)
-    numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.5, -1.0, 0.3, 0.8])
+    numbers = np.array([-2.0, -9.0, 0.4, -13.0, -1.5, 2.5, 0.5, -1.0, 0.3, 0.8])
     omega, shift = rng.uniform(2e3, 5e4, count), rng.normal(0.0, 400.0, count)
     base = rng.normal(0.0, 0.5, count)
-    nodes, law = effect_law.nodes_of(numbers, columns, base), learn_law.each(numbers, columns, base)
-    slopes, _field, _mean = learn_law.sampled(np.diag(omega).astype(np.float32), shift, omega, 1.0, *law, np.zeros((0, 2), dtype=np.int64), np.zeros(count), 2, 0, 1)
-    seen = np.exp(nodes.log_scale[:, None] + nodes.log_variance) * omega[:, None]
-    share = seen / (1.0 + seen)
-    weight = np.exp(nodes.log_weight) * np.where(nodes.acts, nodes.acting[:, None], 1.0 - nodes.acting[:, None]) * np.sqrt(1.0 - share) * np.exp(0.5 * share * np.square(shift)[:, None] / omega[:, None])
-    weight /= weight.sum(axis=1, keepdims=True)
-    inner = 0.5 * share * ((1.0 - share) * np.square(shift)[:, None] / omega[:, None] - 1.0)
-    expected = np.stack([(weight * (rate + stretch * inner)).sum(axis=1) for rate, stretch in zip(nodes.rates, nodes.stretches)])
-    expected[0] -= nodes.acting
+    law = learn_law.each(numbers, columns, base)
+    slopes, _field, _mean = learn_law.sampled(
+        np.diag(omega).astype(np.float32), shift, omega, 1.0, law.acting, law.log_scale, *effect_law.by_node(law.own), np.zeros((0, 2), dtype=np.int64), np.zeros(count), 2, 0, 1)
+
+    def evidence(at: np.ndarray) -> np.ndarray:
+        nodes = effect_law.nodes_of(at, columns, base)
+        seen = np.exp(nodes.log_scale[:, None] + nodes.log_variance) * omega[:, None]
+        share = seen / (1.0 + seen)
+        weight = np.exp(nodes.log_weight) * np.where(nodes.acts, nodes.acting[:, None], 1.0 - nodes.acting[:, None])
+        return np.log((weight * np.sqrt(1.0 - share) * np.exp(0.5 * share * np.square(shift)[:, None] / omega[:, None])).sum(axis=1))
+
+    np.testing.assert_allclose(np.exp(effect_law.by_node(numbers)[1][1:]).reshape(2, -1).sum(axis=1), 1.0 / (1.0 + np.exp([-1.5, 1.5])))
+    expected = np.stack([(evidence(numbers + 1e-4 * one) - evidence(numbers - 1e-4 * one)) / 2e-4 for one in np.eye(numbers.size)[: len(effect_law.TRAIT)]])
     for half in slopes:
         np.testing.assert_allclose(half, expected, rtol=2e-3, atol=1e-3)
 
@@ -39,8 +43,8 @@ def test_a_record_that_hardly_varies_in_the_fit_has_the_variance_per_allele_of_o
     spread = learn_law.spread_of(products.gram, people)
     np.testing.assert_allclose(spread, inside, rtol=1e-6)
     _design, columns, base = learn_law.columns_of({"annotation_names": np.array([], dtype=str), "kind": np.zeros(inside.size, dtype=np.int64), "sv_length": np.ones(inside.size)}, spread, people)
-    numbers = np.array([-2.0, -9.0, 0.4, -13.0, 0.0, 0.0, 0.0, -1.5, 0.0, 0.0])
-    _chance, middle, _width, _small = products.priors(learn_law.each(numbers, columns, base))(0)
+    numbers = np.array([-2.0, -9.0, 0.4, -13.0, -3.0, 3.0, 0.0, 0.0, 0.0, -1.5, 0.0, 0.0])
+    _acting, middle, *_own = products.priors(learn_law.each(numbers, columns, base))(0)
     np.testing.assert_allclose(np.diff(middle[:4]), -2.0 * np.diff(np.log(np.maximum(inside[:4], (1.0 - 1.0 / people) / people))), rtol=1e-5)
     assert middle[4] < middle[:4].min()
 
@@ -103,11 +107,11 @@ def test_the_law_handed_out_is_one_among_those_that_the_rounds_ran_with():
 
 def test_the_columns_posterior_is_the_sum_over_all_their_widths():
     """Two columns, one that matters and one with a slope of 2.3 standard errors by chance, linked with each other and with the trait's own numbers."""
-    rng, centre = np.random.default_rng(4), np.array([-4.6, -7.0, 0.0, -12.0, 0.0, 0.0, 0.0, 0.0])
-    root = rng.normal(0.0, 1.0, (40, 8)) * np.array([3.0, 3.0, 1.0, 0.1, 2.0, 0.7, 2.0, 0.7])
+    rng, centre = np.random.default_rng(4), np.array([-4.6, -7.0, 0.0, -12.0, -3.0, 3.0, 0.0, 0.0, 0.0, 0.0])
+    root = rng.normal(0.0, 1.0, (40, 10)) * np.array([3.0, 3.0, 1.0, 0.1, 0.5, 0.5, 2.0, 0.7, 2.0, 0.7])
     matrix = root.T @ root
-    linear = matrix @ (centre + np.array([0.3, -0.4, 0.2, 0.0, 1.2, 0.35, 0.8, 0.35]))
-    pull, total, weight, matters = linear - matrix @ centre, np.zeros(8), 0.0, np.zeros(2)
+    linear = matrix @ (centre + np.array([0.3, -0.4, 0.2, 0.0, 0.5, -0.4, 1.2, 0.35, 0.8, 0.35]))
+    pull, total, weight, matters = linear - matrix @ centre, np.zeros(10), 0.0, np.zeros(2)
     prior = np.concatenate([[0.0], np.log(effect_law.MATTERS)])
     for first, one in enumerate(effect_law.WIDTHS):
         for second, other in enumerate(effect_law.WIDTHS):
