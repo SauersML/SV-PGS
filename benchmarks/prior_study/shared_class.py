@@ -77,92 +77,88 @@ def told_both(place, sums) -> float:
 
 @numba.njit(cache=True, nogil=True)
 def of_a_trait(place, sums, middle, spread, odd) -> float:
-    """The log density of a trait's numbers given its effects. ``middle`` and ``spread`` say where the traits lie, first in the other records' log odds, then in the distance."""
-    before = -0.5 * ((place[0, 0] - middle[0, 0]) / spread[0]) ** 2 - 0.5 * (place[0, 1] / SIZE_SPREAD) ** 2
+    """The log density of a trait's numbers given its effects. ``middle`` and ``spread`` say where the traits' distances lie."""
+    before = -0.5 * ((place[0, 0] - CENTRE) / ODDS_SPREAD) ** 2 - 0.5 * (place[0, 1] / SIZE_SPREAD) ** 2
     for part in range(2):
-        before -= 0.5 * (place[1, part] ** 2 if odd else ((place[1, part] - middle[1, part]) / spread[1]) ** 2)
+        before -= 0.5 * (place[1, part] ** 2 if odd else ((place[1, part] - middle[part]) / spread) ** 2)
     return before + told_both(place, sums)
 
 
 @numba.njit(cache=True, nogil=True)
-def learn(place, sums, middle, spread, reach, odd, shape, column, mixed) -> None:
-    """Moves in place all numbers of the prior by steps that keep their law given the effects. ``reach`` is the middles' own standard deviation.
-    The traits share the other records' log odds if ``shape``, and the distance if ``column``. ``odd`` says which traits don't follow its
-    middle; without ``mixed`` none ever is. Where ``spread[1]`` is infinite the distances are given and stay."""
+def learn(place, sums, middle, widths, odd, column, mixed) -> None:
+    """Moves in place all numbers of the prior by steps that keep their law given the effects. ``widths`` are the standard deviations of the traits'
+    distances around their ``middle``, and of the middle around 0. The traits learn all these together if ``column``. ``odd`` says which traits
+    don't follow the middle; without ``mixed`` none ever is. Where the first width is infinite the distances are given and stay."""
     for _step in range(STEPS):
         for t in range(len(place)):
-            now, near = of_a_trait(place[t], sums[t], middle, spread, odd[t]), 1.0 if odd[t] else spread[1]
+            now, near = of_a_trait(place[t], sums[t], middle, widths[0], odd[t]), 1.0 if odd[t] else widths[0]
             for move in range(3 if np.isfinite(near) else 1):  # both at one distance, the others alone, the class alone
                 effects = sums[t, 0, 1] * (move != 2) + sums[t, 1, 1] * (move != 1)
                 for part in range(2):
-                    sharp = 1.0 + effects + (move > 0) / near**2 + (move != 2) * (part == 0) / spread[0] ** 2
+                    sharp = 1.0 + effects + (move > 0) / near**2 + (move != 2) * (part == 0) / ODDS_SPREAD**2
                     step = 2.4 / np.sqrt(sharp) * np.random.standard_normal()
                     others, own = place[t, 0, part], place[t, 1, part]
                     if move != 2:
                         place[t, 0, part] += step
                     if move > 0:
                         place[t, 1, part] += step if move == 2 else -step
-                    then = of_a_trait(place[t], sums[t], middle, spread, odd[t])
+                    then = of_a_trait(place[t], sums[t], middle, widths[0], odd[t])
                     if np.log(np.random.random()) < then - now:
                         now = then
                     else:
                         place[t, 0, part], place[t, 1, part] = others, own
-        if shape:
-            everyone = np.arange(len(place))
-            middle[0, 0] = _new_middle(place, sums, everyone, 0, 0, spread[0], CENTRE, reach[0])
-            spread[0] = _new_spread(place, sums, everyone, 0, 1, middle[0], spread[0])
         if column:
             for t in range(len(place) if mixed else 0):
                 # To the other side where the trait is, and then with a new distance from there: a narrow side is hardly ever entered by chance.
-                _change_side(place, sums, middle[1], spread[1], odd, t, False)
-                _change_side(place, sums, middle[1], spread[1], odd, t, True)
+                _change_side(place, sums, middle, widths[0], odd, t, False)
+                _change_side(place, sums, middle, widths[0], odd, t, True)
             crowd = np.flatnonzero(~odd)
             for part in range(2):
-                middle[1, part] = _new_middle(place, sums, crowd, 1, part, spread[1], 0.0, reach[1])
-            spread[1] = _new_spread(place, sums, crowd, 1, 2, middle[1], spread[1])
-            reach[1] = _drawn_width(np.sum(middle[1] ** 2), 2)
+                middle[part] = _new_middle(place, sums, crowd, part, widths[0], widths[1])
+            widths[0] = _new_spread(place, sums, crowd, middle, widths[0])
+            widths[1] = _drawn_width(np.sum(middle**2), 2)
 
 
 @numba.njit(cache=True, nogil=True)
-def _new_middle(place, sums, who, row, part, spread, centre, reach) -> float:
-    """The middle of the traits ``who`` in the number ``place[:, row, part]``: drawn given them, and then moved with all of them, for where they lie close around it, it can't leave them behind."""
-    total, sharp, effects = centre / reach**2, who.size / spread**2 + 1.0 / reach**2, 0.0
+def _new_middle(place, sums, who, part, spread, reach) -> float:
+    """The middle of the distances of the traits ``who``: drawn given them, and then moved with all of them, for where they lie close around it, it can't leave them behind."""
+    total, sharp, effects = 0.0, who.size / spread**2 + 1.0 / reach**2, 0.0
     for t in who:
-        total += place[t, row, part] / spread**2
-        effects += sums[t, 0, 1] * (row == 0) + sums[t, 1, 1]
+        total += place[t, 1, part] / spread**2
+        effects += sums[t, 1, 1]
     middle = total / sharp + np.random.standard_normal() / np.sqrt(sharp)
     step = 2.4 / np.sqrt(1.0 + effects + 1.0 / reach**2) * np.random.standard_normal()
-    change = -0.5 * ((middle + step - centre) ** 2 - (middle - centre) ** 2) / reach**2
+    change = -0.5 * ((middle + step) ** 2 - middle**2) / reach**2
     for t in who:
         change -= told_both(place[t], sums[t])
-        place[t, row, part] += step
+        place[t, 1, part] += step
         change += told_both(place[t], sums[t])
     if np.log(np.random.random()) < change:
         return middle + step
     for t in who:
-        place[t, row, part] -= step
+        place[t, 1, part] -= step
     return middle
 
 
 @numba.njit(cache=True, nogil=True)
-def _new_spread(place, sums, who, row, parts, middle, spread) -> float:
-    """The spread of the traits ``who`` around the ``middle`` of a row's first ``parts`` numbers: drawn given them, and then moved with them, each at as many spreads from the middle as before."""
+def _new_spread(place, sums, who, middle, spread) -> float:
+    """The spread of the distances of the traits ``who`` around their ``middle``: drawn given them, and then moved with them, each at as many spreads from the middle as before."""
     squares, change = 0.0, 0.0
     for t in who:
-        for part in range(parts):
-            squares += (place[t, row, part] - middle[part]) ** 2
-    spread = _drawn_width(squares, parts * who.size)
+        for part in range(2):
+            squares += (place[t, 1, part] - middle[part]) ** 2
+    spread = _drawn_width(squares, 2 * who.size)
     other = WIDTHS[np.random.randint(WIDTHS.size)]
     for t in who:
         change -= told_both(place[t], sums[t])
-        for part in range(parts):
-            place[t, row, part] = middle[part] + (place[t, row, part] - middle[part]) * other / spread
+        for part in range(2):
+            place[t, 1, part] = middle[part] + (place[t, 1, part] - middle[part]) * other / spread
         change += told_both(place[t], sums[t])
     if np.log(np.random.random()) < change:
         return other
     for t in who:
-        for part in range(parts):
-            place[t, row, part] = middle[part] + (place[t, row, part] - middle[part]) * spread / other
+        for part in range(2):
+            place[t, 1, part] = middle[part] + (place[t, 1, part] - middle[part]) * spread / other
     return spread
 
 
@@ -208,7 +204,7 @@ def rescale(beta, field, score, gram, noise, group, place, middle, spread, odd, 
             square += beta[j] * (score[j] - field[j])
     row, around, width = 0, 0.0, SIZE_SPREAD
     if alone:
-        row, around, width = 1, 0.0 if odd else middle[1, 1], 1.0 if odd else spread[1]
+        row, around, width = 1, 0.0 if odd else middle[1], 1.0 if odd else spread
     now = place[row, 1]
     change = -0.5 * ((now + step - around) ** 2 - (now - around) ** 2) / width**2
     if np.log(np.random.random()) >= change + (more * pull - 0.5 * more * more * square) / noise:
@@ -220,14 +216,14 @@ def rescale(beta, field, score, gram, noise, group, place, middle, spread, odd, 
 
 
 @numba.njit(cache=True, nogil=True)
-def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, mixed, starts, partners, burn, sweeps, seed):
+def shared_mean(gram, scores, noise, level, group, start, wide, column, mixed, starts, partners, burn, sweeps, seed):
     """[traits, records] every effect's posterior mean, [traits, 2, 2] the mean of ``told_both``'s numbers, and each trait's chance to be odd.
     ``start`` [traits, 2, 2] is where the numbers begin, and ``wide`` the distance's spread, which stays unless ``column``; for the rest see ``learn``."""
     np.random.seed(seed)
     traits, records = scores.shape
     beta, which, field, tally = np.zeros((traits, records)), np.zeros((traits, records), dtype=np.int64), scores.copy(), np.zeros((traits, 3, records))
     conditional, offset, causal, variance = np.zeros((traits, 1, records)), np.full((traits, 1, records), -np.inf), np.empty(records), np.empty(records)
-    place, sums, middle, spread, reach = start.copy(), np.zeros((traits, 2, 3)), np.array([[CENTRE, 0.0], [0.0, 0.0]]), np.array([ODDS_SPREAD, wide]), np.array([ODDS_SPREAD, 1.0])
+    place, sums, middle, widths = start.copy(), np.zeros((traits, 2, 3)), np.zeros(2), np.array([wide, 1.0])
     learned, odd, chance = np.zeros((traits, 2, 2)), np.zeros(traits, dtype=np.bool_), np.zeros(traits)
     room = int(np.diff(starts).max())
     here, there = np.empty(room), np.empty(room)
@@ -235,9 +231,9 @@ def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, m
         for t in range(traits if sweep >= 0 else 0):
             sweep_once(field[t], gram, noise, offset[t], conditional[t], beta[t], which[t], starts, partners, here, there, tally[t], sweep >= burn)
             for _again in range(2):
-                rescale(beta[t], field[t], scores[t], gram, noise, group, place[t], middle, spread, odd[t], False)
+                rescale(beta[t], field[t], scores[t], gram, noise, group, place[t], middle, widths[0], odd[t], False)
                 if np.isfinite(wide):
-                    rescale(beta[t], field[t], scores[t], gram, noise, group, place[t], middle, spread, odd[t], True)
+                    rescale(beta[t], field[t], scores[t], gram, noise, group, place[t], middle, widths[0], odd[t], True)
             sums[t] = 0.0
             for j in range(records):
                 if level[j] > 0.0:
@@ -246,7 +242,7 @@ def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, m
                         sums[t, group[j], 1] += 1.0
                         sums[t, group[j], 2] += beta[t, j] ** 2 / level[j]
         if sweep >= 0:
-            learn(place, sums, middle, spread, reach, odd, shape, column, mixed)
+            learn(place, sums, middle, widths, odd, column, mixed)
         for t in range(traits):
             both = np.array([[place[t, 0, 0], place[t, 0, 1]], [place[t, 0, 0] + place[t, 1, 0], place[t, 0, 1] + place[t, 1, 1]]])
             share, times = np.minimum(1.0 / (1.0 + np.exp(-both[:, 0])), 1.0 - 1e-12), np.exp(both[:, 1])
@@ -256,6 +252,8 @@ def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, m
         if sweep >= burn:
             learned += place
             chance += odd
+    # Whether each field still belongs to its effects. Not every chain that runs off is found: with a score that no trait of these people could have, one
+    # whose variance had grown by e^35 got through.
     for t in range(traits):
         rest = scores[t].copy()
         for j in np.flatnonzero(beta[t]):
@@ -331,7 +329,7 @@ def main() -> None:
                 if way in ("together", "given"):
                     start[:, 1] = drawing["distance"][members] if way == "given" else 0.0
                 wide = {"together": HELD, "given": HELD, "own": ANY}.get(way, 1.0)
-                mean, learned, odd = shared_mean(single, score, noise, level, drawing["group"], start, wide, False, way in GROUPS, way.startswith("odd"), *places, burn, args.sweeps, seed)
+                mean, learned, odd = shared_mean(single, score, noise, level, drawing["group"], start, wide, way in GROUPS, way.startswith("odd"), *places, burn, args.sweeps, seed)
                 found.append(np.column_stack([learned.reshape(count, 4), odd]))
             shown.append(mean.astype(np.float32) @ held)
         return shown, np.mean(found, axis=0) if found else np.full((count, 5), np.nan)
