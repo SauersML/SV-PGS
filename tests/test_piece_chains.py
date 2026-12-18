@@ -563,8 +563,8 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
             drawn.append(products.shape[1])
         return launched(kernel, products, *arguments)
 
-    def begun(trait: int, source: Source) -> PieceChains:
-        return chains_over(problem, [chains_of(part_of(problem, trait, pieces), counts[trait])], [trait], source=source, sets=range(counts[trait]), passes=2, seed=3)
+    def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
+        return chains_over(problem, [chains_of(part_of(problem, trait, pieces), counts[trait])], [trait], source=source, sets=range(counts[trait]), passes=passes, seed=3)
 
     def noise(trait: int) -> np.ndarray:
         return np.full(counts[trait], problem["noise"][trait])
@@ -582,14 +582,12 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
         assert_same(chains, others)
         np.testing.assert_array_equal(chains.visits, others.visits)
     assert len(numbers) > 2 and drawn == [5, *[9] * (len(numbers) - 1), *[7] * len(numbers), *[2] * len(numbers), *(9 if number % 2 == 0 else 6 for number in numbers)]
-    # No set has more chains than a product takes in one tile, and no fit is in two.
-    monkeypatch.setattr(piece_chains, "_WIDTHS", (6,))
-    assert [[together.index(own) for own in those] for those in piece_chains._alike(together)] == [[0, 2], [1]]
-    # Both sets pass a piece before the next one comes.
+    # One with other passes is a set of its own, and both sets pass a piece before the next one comes.
+    other, by_itself = begun(1, source, passes=3), begun(1, Source(), passes=3)
     drawn.clear()
-    in_one_read(source, problem, [(chains, noise(trait), None) for trait, chains in enumerate(together)])
+    in_one_read(source, problem, [(chains, noise(trait), None) for chains, trait in ((together[0], 0), (other, 1), (together[2], 2))])
     assert drawn == [5, 4] * len(numbers) and len(numbers) > len(problem["bounds"])
-    for trait, (chains, others) in enumerate(zip(alone, together, strict=True)):
+    for chains, others, trait in ((alone[0], together[0], 0), (by_itself, other, 1), (alone[2], together[2], 2)):
         read(chains, problem, noise(trait))
         assert_same(chains, others)
 

@@ -33,7 +33,7 @@ from sv_pgs.phase_timer import timing
 from sv_pgs.piece_sweeps import _BY_MODEL, _MEAN, _UNIT, PIECE, Part, PieceSweeps, _add_row, _Genotypes, _largest, _nodes, _Tables, shares_of
 from sv_pgs.shared_covariates import Adjusted
 from sv_pgs.shared_crosses import all_or_nothing
-from sv_pgs.shared_rows import _WIDTHS, SharedRows
+from sv_pgs.shared_rows import SharedRows
 from sv_pgs.single_precision import _exponentials
 from sv_pgs.yes_no_terms import (
     BEYOND, CURVE, NARROW, Asked, Reference, Terms, _end, _heights, _law_at, _leaning, _peak, _points, _together, _wide_masses, in_units, terms_of,
@@ -614,11 +614,10 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[
 
 
 def _alike(wanted: Sequence[PieceChains]) -> list[list[PieceChains]]:
-    """The fits whose chains can go through a piece as one set, in sets of no more chains than a product takes in one tile: a wider one costs as much for each."""
+    """The fits whose chains can go through a piece as one set. A processor draws whole chains, so the more there are in a set, the less of the time some wait for its last ones."""
     sets: list[list[PieceChains]] = []
     for chains in wanted:
-        room = _WIDTHS[0] - chains.model_count
-        found = next((own for own in sets if sum(other.model_count for other in own) <= room and own[0].goes_with(chains)), None)
+        found = next((own for own in sets if own[0].goes_with(chains)), None)
         if found is None:
             sets.append([chains])
         else:
