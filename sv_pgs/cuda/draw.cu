@@ -135,10 +135,10 @@ extern "C" __global__ void draw(
                 Curve curve = {};
                 Drawn drawn = {};
                 if (lane < last) {
-                    unsigned words[4] = {(unsigned)own_members[own], count_of, (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
+                    unsigned words[4] = {(unsigned)own_members[own], count_of, (unsigned)names[3 * column], (unsigned)names[3 * column + 1]};
                     random_words(words, (unsigned)seed, (unsigned)(seed >> 32));
                     chance = unit_of(words[0]);
-                    given = sqrtf(-2.0f * logf(unit_of(words[1]))) * cospif(2.0f * unit_of(words[2]));
+                    given = (float)names[3 * column + 2] * sqrtf(-2.0f * logf(unit_of(words[1]))) * cospif(2.0f * unit_of(words[2]));
                     t = state[own].x;
                     held = state[own].y;
                     root = scale[own].x;
@@ -249,13 +249,14 @@ extern "C" __global__ void draw(
             int one = -1, other = -1;
             float chance = 0.0f, link = 0.0f;
             if (first + lane < count) {  // the highest bit tells these random numbers from the draws'
-                unsigned words[4] = {(unsigned)own_members[first + lane] | 0x80000000u, count_of, (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
+                unsigned words[4] = {(unsigned)own_members[first + lane] | 0x80000000u, count_of, (unsigned)names[3 * column], (unsigned)names[3 * column + 1]};
                 random_words(words, (unsigned)seed, (unsigned)(seed >> 32));
                 const int proposed = (int)__umulhi(words[0], (unsigned)count);
                 const unsigned* const linked = own_links + proposed * (WIDTH / 32);
                 int among_all = 0;
                 for (int word = 0; word < WIDTH / 32; ++word) among_all += __popc(linked[word]);
-                if (among_all > 0) {
+                // With chance one half a pass leaves its first one out: two identical records alone in a piece would change places and back again each time.
+                if (among_all > 0 && (first + lane > 0 || words[3] >> 31)) {
                     int left = (int)__umulhi(words[1], (unsigned)among_all), at = 0;  // so many partners come before the one that is proposed
                     for (int here = __popc(linked[0]); left >= here; here = __popc(linked[++at])) left -= here;
                     unsigned bits = linked[at];

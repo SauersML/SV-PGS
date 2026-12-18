@@ -384,7 +384,7 @@ class _Shared:
                 state = learning.state.beside(cupy, count * place + start)
                 card.sampling = CardSampler(
                     cupy, learning.layouts, state, None, cupy.zeros((learning.effect.shape[0], place.size), dtype=np.float32), names=names, sets=2 * place + 2 * number // each,
-                    passes=asked[0][1], seed=self._asked[0].seed,
+                    passes=asked[0][1], seed=self._asked[0].seed, paired=not self._yes_no,
                 )
             for own in places:
                 columns = self._samples(own).columns

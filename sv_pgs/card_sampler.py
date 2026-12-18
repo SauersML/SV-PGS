@@ -286,7 +286,8 @@ EVERY = Own(slice(None), slice(None))
 class CardSampler:
     """Chains over ``layouts``, which take turns, from the effects [record][column], in float32, whose residuals ``state`` holds: ``piece_chains.PieceChains`` on a card.
 
-    ``names`` [column][2] are each column's trait and chain: with the ``seed`` they alone decide its random numbers. ``sets`` [column]: the set of ``sums`` that it adds to,
+    ``names`` [column][2] are each column's trait and chain: with the ``seed`` they alone decide its random numbers. ``paired``: chains 2m and 2m + 1 take those of the first, the second one with the normal
+    numbers' signs turned, as in ``PieceChains``. ``sets`` [column]: the set of ``sums`` that it adds to,
     [``SUMS`` and then the law's ``numbers``][kept record][set]. At a read a chain goes ``before`` times through a piece and then ``passes`` times more, which count. ``sizes``
     [column] is what a chain adds to the log variance of all its effects. The ``prior`` may be another one at every read.
 
@@ -296,11 +297,18 @@ class CardSampler:
 
     def __init__(
         self, cupy: Any, layouts: Sequence[Layout], state: People, prior: Prior, effect: Any, *, names: np.ndarray, sets: np.ndarray, passes: int, seed: int,
-        before: int = 0, numbers: int = 0,
+        before: int = 0, numbers: int = 0, paired: bool = False,
     ) -> None:
         self.layouts, self.state, self.prior, self.effect, self.sizes = layouts, state, prior, effect, np.zeros(effect.shape[1])
         self._owner = to_host(state.owner)
-        self._names, self._sets, self._chains = cupy.asarray(names, dtype=np.int32), cupy.asarray(sets, dtype=np.int32), np.bincount(sets)
+        self._sets, self._chains = cupy.asarray(sets, dtype=np.int32), np.bincount(sets)
+        numbered = np.column_stack([names, np.ones(len(names), dtype=np.int64)])  # whose random numbers each column takes, and the sign of its normal ones
+        if paired:
+            first = numbered[::2]
+            if np.any(first[:, 1] % 2) or not np.array_equal(numbered[1::2], first + [0, 1, 0]) or not np.array_equal(sets[::2], sets[1::2]):
+                raise ValueError("a pair is two chains of one trait beside each other, with an even number and the next one, that add to one set")
+            numbered[1::2] = first * [1, 1, -1]
+        self._names = cupy.asarray(numbered, dtype=np.int32)
         self.kept, self._visits = layouts[0].kept, [np.zeros((len(layout.members), self._chains.size), dtype=np.int64) for layout in layouts]
         """How often each of a set's chains has added the laws of a layout's group, on whichever card."""
         self._cupy, self._before, self._passes, self._numbers, self._seed, self.reads = cupy, before, passes, numbers, seed, np.zeros(effect.shape[1], dtype=np.int64)

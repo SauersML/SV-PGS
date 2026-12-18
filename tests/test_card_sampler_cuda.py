@@ -69,7 +69,7 @@ def _problem(members: int, seed: int, people: int = PEOPLE, dosages: bool = True
     return codes, group, sign, means, scales, covariates, weights, np.stack(residuals), rows
 
 
-def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, chains: int, shared: int = 1, beside: int = 1, before: int = 0, share: Share | None = None, **more: np.ndarray):
+def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarray, chains: int, shared: int = 1, beside: int = 1, before: int = 0, share: Share | None = None, paired: bool = False, **more: np.ndarray):
     """``chains`` of each trait, ``shared`` of them to a set of sums, and the residuals without any effect. ``density`` [class][node], ``log_scale`` [record], the
     classes in turn; a part of every variance is the chains' own size. ``more``: what else a ``Prior`` has, without the axis of the traits. With a ``share`` they are one card's."""
     codes, group, sign, means, scales, covariates, weights, residuals, rows = problem
@@ -87,7 +87,7 @@ def _chains(problem, density: np.ndarray, grid: np.ndarray, log_scale: np.ndarra
     np.testing.assert_allclose(prior.squares.get(), np.stack([np.sum(own**2, axis=1) for own in rows], axis=1), rtol=2e-4, atol=1e-3)
     sampler = CardSampler(
         cupy, layouts, state, prior, cupy.zeros((records, owner.size), dtype=np.float32), names=np.column_stack([owner, np.tile(np.arange(chains), TRAITS)]),
-        sets=np.arange(owner.size) // shared, passes=PASSES, seed=5, before=before, numbers=len(more.get("rates", ())),
+        sets=np.arange(owner.size) // shared, passes=PASSES, seed=5, before=before, numbers=len(more.get("rates", ())), paired=paired,
     )
     sampler.sizes[:] = SIZE
     return sampler, targets
@@ -328,6 +328,37 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
             print("trait", trait, what, "card", one.mean(axis=0), "processors", other.mean(axis=0), "off in standard errors", off)
             assert np.abs(off).max() <= 4.5
             assert error.max() <= (0.01 if what.startswith("slope") else 0.05 * np.abs(other.mean(axis=0)).max())
+
+
+def test_the_second_chain_of_a_pair_is_the_first_one_with_the_normal_numbers_turned_round(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The first has the bits that it has without a partner. Where nothing is measured the second is its exact negative, trades between linked records included."""
+    monkeypatch.setattr(card_sampler, "PIECE", 256)
+    problem, grid, chains = _problem(300, 5, dosages=False), np.linspace(-12.0, -4.0, 6), 8
+    *others, residuals, rows = problem
+    for given in (problem, (*others, np.zeros_like(residuals), rows)):
+        effects = []
+        for paired in (True, False):
+            sampler, _targets = _chains(given, np.full((1, 6), 1.0 / 6.0), grid, np.zeros(300), chains, shared=2, paired=paired)
+            for _read in range(3):
+                sampler.read(np.repeat(NOISE, chains))
+            effects.append(sampler.effect.get())
+        np.testing.assert_array_equal(effects[0][:, ::2], effects[1][:, ::2])
+        assert np.all(np.any(effects[0][:, 1::2] != effects[1][:, 1::2], axis=0))
+    np.testing.assert_array_equal(effects[0][:, 1::2], -effects[0][:, ::2])
+
+
+def test_two_identical_records_alone_in_a_piece_share_their_effect_evenly() -> None:
+    """Only trades move it from one to the other, for nearly all of it is in one of them at a time."""
+    rng, chains = np.random.default_rng(6), 200
+    codes = 127 * (rng.binomial(2, 0.4, (1, PEOPLE)).astype(np.int8) - 1)
+    row = np.repeat((codes - codes.mean()) / codes.std(), 2, axis=0)
+    residual = 0.3 * row[0] + rng.standard_normal(PEOPLE)
+    problem = codes, np.zeros(2, dtype=np.int64), np.ones(2), codes.mean(axis=1), codes.std(axis=1), np.ones((1, PEOPLE)), np.ones((TRAITS, PEOPLE)), np.stack([residual - residual.mean()] * TRAITS), [row] * TRAITS
+    sampler, _targets = _chains(problem, np.array([[0.99, 0.01]]), np.array([-16.0, -2.0]), np.zeros(2), chains)
+    for _read in range(20):
+        sampler.read(np.ones(TRAITS * chains))
+    first, second = sampler.effect.get()
+    assert abs(np.mean(first / (first + second)) - 0.5) < 4 * 0.5 / np.sqrt(first.size)
 
 
 def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_part(monkeypatch: pytest.MonkeyPatch) -> None:
