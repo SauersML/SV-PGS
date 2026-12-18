@@ -17,6 +17,7 @@ from sv_pgs.memory_broker import to_host
 from sv_pgs.piece_sweeps import _UNIT
 from sv_pgs.visits import LINKED
 
+# A launch's threads: eight warps of 32, as everywhere; no result depends on it.
 _THREADS = 256
 WORD = np.iinfo(np.uint32).bits
 """A record's partners for a trade are bits, so many to a word."""

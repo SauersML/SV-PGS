@@ -73,6 +73,7 @@ def _core_kind_and_length(ref: str, alt: str, minimum_change: int) -> tuple[str,
     max(10, 10% of the REF core), an insertion in the mirror case, else complex. The length is that of the core lost or
     gained, or the longer core of a complex pair."""
     _, ref_core, alt_core = trimmed_allele_cores(ref, alt)
+    # 10, 0.1: imputation strata near-pure rule max(10, 10%) (lrma-strata scripts/finalqc/strata_build.py classify).
     deletion = ref_core - alt_core >= minimum_change and alt_core <= max(10.0, 0.1 * ref_core)
     insertion = alt_core - ref_core >= minimum_change and ref_core <= max(10.0, 0.1 * alt_core)
     if deletion or alt_core == 0:

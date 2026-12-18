@@ -119,6 +119,8 @@ def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[
     return BlockWork(block=block, answers=lambda: [chains.end() for chains, *_rest in wanted], in_order=True, looks_at=looking([chains.looks_at for chains, *_rest in wanted]))
 
 
+# Measured at 100,000 people and records on 16 processors: a trait took 36 s with 256 chains in a set, 40 s with 1,024 and 53 to 56 s with its own 32. A chain
+# has the same bits in each, so it changes the time alone.
 _TOGETHER = 256
 """The most chains in a set of several fits. A processor draws whole chains, so the more there are, the less of the time some wait for the last ones; but the residuals of very many side by side take longer."""
 

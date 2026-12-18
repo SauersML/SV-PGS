@@ -95,6 +95,7 @@ def _resolve_version_info() -> tuple[str, str]:
     return pkg_ver, git_sha
 
 
+# The first exit status that is free: 0 is success, 1 an uncaught error, 2 a usage error (argparse).
 FAILED_FITS = 3
 """The exit status of a command that wrote its output, but without some traits, which have no fit."""
 
@@ -159,6 +160,7 @@ def run(command: Callable[[list[str] | None], int], argv: list[str] | None, pack
         detail = str(exc).strip()
         sys.stderr.write(f"[sv-pgs] interrupted{': ' + detail if detail else ''}\n")
         sys.stderr.flush()
+        # POSIX exit status 128 + SIGINT.
         return 130
 
 

@@ -17,6 +17,7 @@ from typing import Protocol
 
 import google_crc32c
 
+# Google's client: how long it resumes one broken read, an hour for its own 120 s; no result depends on it.
 DOWNLOAD_SECONDS = 3600.0
 """How long a broken read is resumed from its last byte. The client's own 120 s would end a whole step's download for one stalled
 stream, and without an end a machine would be paid for that waits."""

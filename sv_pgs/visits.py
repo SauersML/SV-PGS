@@ -24,6 +24,7 @@ from sv_pgs.yes_no_terms import (
 SUMS = ("mean", "square of the mean", "variance", "shift")
 """What the sums of a set are over its chains' passes over a member: of the conditional law's mean, its square, the variance and the shift h."""
 
+# Which trades are proposed. The chains have the same posterior with any value; it changes how soon they cross between linked records.
 LINKED = 0.3
 """Members with a correlation above this, beside the covariates, may trade places."""
 
@@ -33,6 +34,7 @@ NO_EFFECT = float(np.log(np.finfo(np.float64).tiny))
 WORD = np.iinfo(np.uint64).bits
 """A member's partners are bits, so many to a word (``links``)."""
 
+# The single-precision numbers in the 256-bit registers of AVX2; it changes the time, and which of equal nodes a random number picks.
 LANES = 8
 """The single-precision numbers that a processor takes at once: a member's nodes are filled up to whole ones."""
 
@@ -170,6 +172,7 @@ def laid(laws: Sequence[Law], numbers: int = 0) -> tuple[np.ndarray, ...]:
 @compiled(nogil=True, error_model="numpy")
 def _lay_out(squares, log_scale, classes, log_density, grid, acts, acting, resting, count, noise, terms, least):
     """``terms`` [members, ``_TERMS``, nodes] at a noise, and the ``least`` loss of each member. Those behind the ``count`` nodes of the law have no weight."""
+    # The rows of scratch that piece_sweeps._nodes names.
     scratch = np.empty((5, count))
     level, share, root, small = scratch[0], scratch[1], scratch[2], scratch[3]
     for j in range(squares.shape[0]):
@@ -219,6 +222,8 @@ def _worth(log_density, acts, acting, resting, node):
 @compiled(nogil=True)
 def _ones(word):
     """How many bits of a ``word`` are set: of every two, of every four and of every byte side by side; the product adds up the bytes (Warren, Hacker's Delight, section 5-1)."""
+    # 0x5555555555555555, 0x3333333333333333, 4, 0xf0f0f0f0f0f0f0f, 0x101010101010101, 56: the masks and shifts that count the ones of a word of 64 bits
+    # (Warren, Hacker's Delight, section 5-1).
     word = word - ((word >> np.uint64(1)) & np.uint64(0x5555555555555555))
     word = (word & np.uint64(0x3333333333333333)) + ((word >> np.uint64(2)) & np.uint64(0x3333333333333333))
     word = (word + (word >> np.uint64(4))) & np.uint64(0x0F0F0F0F0F0F0F0F)
