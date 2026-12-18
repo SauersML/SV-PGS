@@ -32,8 +32,8 @@ from sv_pgs.shared_rows import SharedRows
 NEIGHBOURS = "neighbours.npz"
 """The file beside a model that holds them."""
 
-KEPT = 8
-"""Neighbours kept for each variant."""
+KEPT = 4
+"""Neighbours kept for each variant. In held-out founders of the 1000 Genomes, chromosome 22, single changed letters brought back .74 of the variance of SVs that people lack where four were kept, .72 with two and .76 with eight."""
 
 CARRIED = 0.99
 """The variants with neighbours are the fewest that carry this share of a score's variance: the others together are worth less than what people differ by for want of the neighbours' last digits."""
