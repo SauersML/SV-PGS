@@ -1,7 +1,8 @@
 """Whether a trait's learned law of effects and its score have settled, told by the chains of starts that begin far from each other.
 
 After each read a chain holds what its effects explain of every person, so no other read is needed. What is handed out is the average over all chains of all starts. A measured trait has settled where
-that average no longer changes by more than ``CHANGE`` from the first half of the counted reads to the second. Of 30 fits of measured traits whose true law is known, 23 had a start that still moved, two
+that average no longer changes by more than ``CHANGE`` from the first half of the counted reads to the second, and doesn't lose more than that by a start that is stuck: the halves of such a start agree,
+and only another start shows it. Where the trait tells two laws apart and one start is right, the average over two loses a quarter of what lies between them. Of 30 fits of measured traits whose true law is known, 23 had a start that still moved, two
 starts that differed or a law that no round had seen. They lost .0039 of r2 to the true law and the other seven .0018, which chance alone can do: none of the three says that a score is bad.
 
 A yes/no trait is asked about each start, as nobody has made that comparison for one. Three things keep it from being settled: two starts whose scores differ by more than chance though the trait tells
@@ -53,7 +54,7 @@ LOSS = 0.002
 
 # How much the score of a measured trait may still change, chosen by hand: less than another seed changes it, measured at the size of the fit.
 CHANGE = 0.01
-"""The r2 that a measured trait's score may lose from one half of the counted reads to the other. Two fits of the same data with other random numbers had r2 that differed by .013 (root mean square, 15
+"""The r2 that a measured trait's score may lose from one half of the counted reads to the other, or by a start that is stuck. Two fits of the same data with other random numbers had r2 that differed by .013 (root mean square, 15
 measured traits of 10,000 people and 10,000 records)."""
 
 ERRORS = 3.0
@@ -236,6 +237,9 @@ def verdict(starts: Sequence[str], explained: Explained, laws: Sequence[dict]) -
             remark = f"the trait allows the laws of {names} alike, {told:.2g} nats apart, and its score depends on which is taken: {differ}"
         elif explained.by_start:
             reasons.append(f"the starts {names} give different scores: {differ}, and the trait tells their laws apart, by {told:.2g} nats")
+        elif (loses := (1.0 - 1.0 / len(starts)) ** 2) * (apart - ERRORS * error) > CHANGE:
+            reasons.append(f"one of the starts {names} is stuck, as the trait tells their laws apart, by {told:.2g} nats: where the other is right, the score loses {loses * apart:.2g} of r2, "
+                           f"{loses * error:.1g} either way")
     went = [tuple(value / size if size > 0.0 else 0.0 for value in _went(way, ways[at - 1])) for at, way in enumerate(ways)]
     # One chain of each start together: such means share no chain, so they are as free of each other's error as chains are.
     change, change_error = (value / size if size > 0.0 else 0.0 for value in _went(ways.mean(axis=0), ways[0] - ways[1]))
