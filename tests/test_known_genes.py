@@ -46,7 +46,7 @@ def in_place(bases: str) -> list[tuple]:
     # The first two start before the coding sequence and reach over its first part.
     for first, lost, gained, change in (
         (shift + 50, 300, 100, "copy lost"), (shift + 51, 300, 1_000, "copy lost"), (coding[40], 300, 1_000, "copy lost"), (coding[41], 300, 280, "copy lost"),
-        (coding[42], 3, 3, "amino acids"), (coding[45], 5, 2, "amino acids"), (shift + 215, 60, 200, "outside exons"),
+        (coding[42], 3, 3, "amino acids"), (coding[45], 14, 11, "amino acids"), (shift + 215, 60, 200, "outside exons"),
     ):
         gone = bases[first : first + lost]
         rows.append((first, bases[first - 1] + gone, bases[first - 1] + other[gone[0]] + "A" * (gained - 2) + other[gone[-1]], ".", [], change, 0.0, ""))
