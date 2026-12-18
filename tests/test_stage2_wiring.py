@@ -21,13 +21,14 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import discard
+from sv_pgs.fit_memory import FitSize, Learning
 from sv_pgs.fit_model import write_model
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, failures
 from sv_pgs.shared_codes import TrainingCodes
 from sv_pgs.store_block_source import compute_product_statistics
 from tests.engine_support import patch_engine
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import trait_request, trait_store, write_store
 
 
@@ -485,6 +486,24 @@ def test_a_trait_s_prior_is_in_the_scale_of_the_group_also_where_all_its_records
     wide, narrow = (np.std(values[varying], axis=1) for values in (codes, codes[:, counted]))
     assert np.max(np.abs(np.log(wide / narrow))) > 0.05
     np.testing.assert_allclose(prior.log_variance_offset - own.offsets, 2.0 * np.log(wide / narrow), atol=1e-9)
+
+
+@pytest.mark.parametrize("cards", [1, 4])
+def test_a_measured_trait_that_no_card_has_room_for_is_refused_with_what_the_fit_says_at_first(cards: int) -> None:
+    size = FitSize(people=100_000, covariates=12, genotypes=25 * 10**9, table=1 << 20, annotations=9, chromosomes=(1_000_000,), threads=2)
+    learning, budget = Learning(starts=2, chains=4, columns=12, sampling=32, traits=100, own=100), cuda_budget(*[30 * 10**9] * cards, host_bytes=10**13)
+    said = stage2_wiring.forecast(size, 100, 1, budget, learning)
+    needed, whose = re.search(r"and (\d+\.\d) GB of (the|each) graphics card's memory$", said[2]).groups()
+    assert "100 measured traits" in said[0] and "raphics card" in said[1] and re.search(r"room for (all|up to) \d+ at once\.", said[3])
+    stage2_wiring.require_memory(size, 1, budget, learning)
+    # The smallest card decides.
+    small = dataclasses.replace(budget, device_bytes=(*budget.device_bytes[1:], 10**9))
+    with pytest.raises(TooLittleMemory, match=rf"need {needed} GB of {whose} graphics card's memory, and 1\.0 GB are free"):
+        stage2_wiring.require_memory(size, 1, small, learning)
+
+
+def test_a_batch_has_only_traits_that_share_their_reads_and_no_more_than_have_room() -> None:
+    assert stage2_wiring._batches(range(6), 2, "abaabc".__getitem__) == [[0, 2], [3], [1, 4], [5]]
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:

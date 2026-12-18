@@ -29,7 +29,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import second_moment
 from sv_pgs.fit_journal import Apart, arrived, once, pause
 from sv_pgs.host_kernels import launch
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.piece_chains import Model, PieceChains, averaging_bytes
 from sv_pgs.piece_sweeps import _MEAN
 from sv_pgs.prior_average import expected_heritability, law_heritability, size_prior
@@ -180,7 +180,7 @@ def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN, st
 
 def _moved_to(effects: F32Array, moving: Any, trait: Trait) -> Any:
     """The chains ``moving`` with these ``effects``: one read of the genotypes says what they leave of the target."""
-    moving.go_on(**(moving.held() | {"effect": effects, "residuals": trait.target - trait.explained(effects.T)}))
+    moving.go_on(**(moving.held() | {"effect": effects, "residuals": trait.target - to_host(trait.explained(effects.T))}))
     return moving
 
 
