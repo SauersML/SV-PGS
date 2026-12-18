@@ -77,7 +77,7 @@ from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
 )
-from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, read_together
+from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, reading_bytes
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -316,7 +316,7 @@ def request_size(
     if not candidates.shape[0]:
         return None
     # Some records at a time are read as bytes, also those that say how small all become.
-    reading = read_together(store, candidates.shape[0]) * store.n_samples
+    reading = reading_bytes(store, candidates.shape[0])
     if reading > budget.host_bytes:
         raise TooLittleMemory(f"reading {store.n_samples:,} people's genotypes takes {reading / GB:.1f} GB of memory at a time, and {budget.host_bytes / GB:.1f} GB are free")
     unit = None if store_key is None else _genotypes(_units(restart, widest), store_key, candidates, columns)
