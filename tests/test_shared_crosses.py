@@ -92,3 +92,39 @@ def test_two_groups_of_records_have_the_products_of_their_codes(people: int, siz
 def test_records_of_one_kind_alone_have_their_products_too(exceptions: float) -> None:
     codes = _cohort(exceptions, True)
     np.testing.assert_array_equal(covariances(crosses(_both(codes)[1])), of_codes(codes))
+
+
+@pytest.mark.parametrize("turned", [False, True])
+def test_records_of_few_people_who_weigh_little_go_together_only_as_their_codes_do(turned: bool) -> None:
+    """In a disease of one in a hundred most people weigh far less than the largest weight. Two rare records that share nobody have no more to do with each other in the table than in truth, and no
+    direction has less than no variance but for the common records' rounding. ``turned``: with 127 as the commonest code."""
+    rng = np.random.default_rng(8)
+    codes, few = _cohort(0.0, True).astype(np.int64), np.arange(0, VARIANTS, 3)
+    codes[few] = -127
+    for record in few:
+        codes[record, rng.choice(codes.shape[1], rng.choice([3, 4, 6, 10, 20, 40]), replace=False)] = 0
+    codes = (-codes if turned else codes).astype(np.int8)
+    chance = 1.0 / (1.0 + np.exp(5.2 - 1.17 * rng.standard_normal(codes.shape[1])))
+    weights = chance * (1.0 - chance)
+    shares = np.rint(WHOLE * weights / weights.max()).astype(np.int32)
+
+    def correlations(covariance: np.ndarray) -> np.ndarray:
+        own = np.diag(covariance)
+        root = np.where(own > 0.0, 1.0 / np.sqrt(np.where(own > 0.0, own, 1.0)), 0.0)
+        return covariance * np.outer(root, root)
+
+    values, by_share = codes.astype(np.float64), shares / WHOLE
+    centred = values - (values @ by_share / by_share.sum())[:, None]
+    exact, rows = correlations((centred * by_share) @ centred.T), _both(codes)[1]
+    carriers = (codes[few] == 0).astype(np.int64)
+    alone, among_few = carriers @ carriers.T == 0, np.ix_(few, few)
+    found = correlations(covariances(crosses(rows, shares)))
+    assert np.abs(found - exact)[among_few][alone].max() < 0.01
+    assert np.linalg.eigvalsh(found[among_few]).min() > -0.001
+    # What the lines of the common records still lose to whole codes has no direction: by chance about twice the root of their number, 870, times .001.
+    assert np.linalg.eigvalsh(found).min() > -0.1
+    # The same across a border.
+    left, right = (SharedRows(rows.packed, rows.place[own], rows.means[own], rows.scales[own]) for own in (few[::2], few[1::2]))
+    apart = products_between(left, right, shares) - values[few[::2]] @ (values[few[1::2]] * by_share).T
+    # One code at the most for each carrier of the right one, times 127.
+    assert np.all(np.abs(apart) <= 127 * carriers[1::2].sum(axis=1) + 1.0)

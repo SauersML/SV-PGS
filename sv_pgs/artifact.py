@@ -418,6 +418,8 @@ def load_model(path: str | Path) -> FittedModel:
         return _read_model(directory, json.loads(source.read_text(encoding="utf-8")))
     except InputError:
         raise
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise InputError(f"{directory} is not a model: there is no {error.filename}.") from error
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         # arrays.npz has passed its checksum before any of it is used, so what does not fit together is model.json's.
         raise InputError(f"{source} is damaged: {type(error).__name__}: {error}") from error

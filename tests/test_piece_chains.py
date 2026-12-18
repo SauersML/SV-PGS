@@ -530,7 +530,7 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
 
     def launch(kernel, first, *arguments):
         if kernel is piece_chains.draw:
-            drawn.append(len(first))  # the chains
+            drawn.append(np.count_nonzero(first >= 0))  # the chains
         return launched(kernel, first, *arguments)
 
     def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
