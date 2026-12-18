@@ -1,1 +1,1 @@
-{"name": "rehearsal-kept-kept", "run": "50232844685", "time": 1797576305, "state": "started", "sha": "a044f93f358580752ab38e6d47a9481891c2e2e1", "minutes": 15, "waited": 608}
+{"name": "rehearsal-kept-kept", "run": "50232844685", "time": 1797576306, "state": "answered", "sha": "a044f93f358580752ab38e6d47a9481891c2e2e1", "minutes": 15, "waited": 608, "machine": "4 x AMD EPYC 9V45 96-Core Processor", "exit": 1, "seconds": 113, "prepared": 0, "out": 0, "free": 89708072960}

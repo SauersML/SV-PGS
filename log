@@ -1,0 +1,1007 @@
+============================= test session starts ==============================
+platform linux -- Python 3.12.16, pytest-9.0.2, pluggy-1.6.0
+rootdir: /home/runner/work/SV-PGS/SV-PGS
+configfile: pyproject.toml
+plugins: xdist-3.9.0
+created: 4/4 workers
+4 workers [67 items]
+
+..............................F...................................[2026-12-18 06:46:37 | 1m30s | peak 377 MB | 179 MB] still at progress.py:160 _name_long_steps
+.      [100%]
+=================================== FAILURES ===================================
+________ test_a_fit_does_not_go_on_with_other_columns_of_its_covariates ________
+[gw1] linux -- Python 3.12.16 /home/question/venv/bin/python
+
+tmp_path = PosixPath('/home/runner/work/_temp/tmp/pytest-of-question/pytest-0/popen-gw1/test_a_fit_does_not_go_on_with0')
+monkeypatch = <_pytest.monkeypatch.MonkeyPatch object at 0x7f8a9f6957c0>
+capsys = <_pytest.capture.CaptureFixture object at 0x7f8a9f6959a0>
+
+    def test_a_fit_does_not_go_on_with_other_columns_of_its_covariates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+        """The mirror has a save but not the columns it is for, and the next machine makes them with other signs."""
+        run = _measured_with_two_covariates(tmp_path)
+    
+        def stopping(journal: Journal, waits: bool = False, save: Callable[..., None] = Journal.save) -> None:
+            save(journal, waits=True)
+            raise _Stop
+    
+        with monkeypatch.context() as patched:
+            patched.setattr(Journal, "_is_time", lambda _journal: True)
+            patched.setattr(Journal, "save", stopping)
+            with pytest.raises(_Stop):
+                run("stopped")
+        discard(tmp_path / "stopped" / "restart" / "model0" / "covariates")
+        with _another_processor(monkeypatch, numba.get_num_threads()):
+            found = run("stopped")
+        told = "".join(capsys.readouterr())
+        assert "changed: basis" in told and "goes on after" not in told
+>       assert _bits(found) == _bits(run("undisturbed"))
+E       assert '{\n "tuple":...]\n  }\n ]\n}' == '{\n "tuple":...]\n  }\n ]\n}'
+E         
+E         Skipping 2715 identical leading characters in diff, use -v to show
+E         Skipping 2681 identical trailing characters in diff, use -v to show
+E           
+E         -         "b3767f7f7541d99c53c7304e05f59e03358be8ca090f942fba5378b3a78fd14f"
+E         +         "1fa9c809a7e683d00e5d0bdacfeafc89d85121b840ed158b52f02fc6f8eadb21"
+E                  ]
+E                 },
+E                 "draw_spread": null,
+E                 "constant": null,
+E                 "missing_variance": 0.0
+E                }
+E               }
+E              ]
+E             },
+E             {
+E              "tuple": [
+E               {
+E                "made": "effect_law.SavedLaw",
+E                "fields": {
+E                 "starts": {
+E                  "array": [
+E                   "<U4",
+E                   [
+E                    2
+E                   ],
+E                   "d31ad55fc4581a21864afb381ff8e55bb161e32faced5377c28bb1e0fd68fa42"
+E                  ]
+E                 },
+E                 "columns": {
+E                  "array": [
+E                   "<U11",
+E                   [
+E                    4
+E                   ],
+E                   "70ade4b9ee60e469436611009be30aee5cdddf9e605e4b90ad243302ef58b095"
+E                  ]
+E                 },
+E                 "means": {
+E                  "array": [
+E                   "<f8",
+E                   [
+E                    4
+E                   ],
+E                   "b71b1c19b60319d32414b69c01d17d2c90fe2050a7ae90da0bf47bb937559eda"
+E                  ]
+E                 },
+E                 "spreads": {
+E                  "array": [
+E                   "<f8",
+E                   [
+E                    4
+E                   ],
+E                   "c914e8188e43fff1c96e25283e15b252af0d9f39b469f2d1518915802c756d18"
+E                  ]
+E                 },
+E                 "level": {
+E                  "array": [
+E                   "<f8",
+E                   [
+E                    1
+E                   ],
+E                   "ef2a49def8b15748801c678b6956f8ac0e1b83121f220e23dbe0ea42a2c6cbc8"
+E                  ]
+E                 },
+E                 "numbers": {
+E                  "array": [
+E                   "<f8",
+E                   [
+E                    2,
+E                    12
+E                   ],
+E                   "e9d58ad0d70acb6792a83141e8b4fa542a6c321d09187150de84d923abaaf130"
+E                  ]
+E                 },
+E                 "matters": {
+E                  "array": [
+E                   "<f8",
+E                   [
+E                    2,
+E                    4
+E                   ],
+E                   "de9791b28ff8c16c860cbc53297e902117bc9ea736f4d7e65ff8cb94b67664ec"
+E                  ]
+E                 },
+E                 "factors": {
+E                  "array": [
+E                   "<f8",
+E                   [
+E                    2,
+E                    4,
+E                    3
+E                   ],
+E                   "cdf950818f2f9b31a008d85b5d229494d7e95d8ed0689d3f8f48cf767870b2b4"
+E                  ]
+E                 },
+E                 "prior": {
+E                  "array": [
+E                   "<f8",
+E                   [
+E                    4,
+E                    3
+E                   ],
+E                   "ce63718418bba63aa03ed6dea1968594c2f56ab06164ca60f8c7c6c83457c38a"
+E                  ]
+E                 },
+E                 "by_round": {
+E                  "array": [
+E                   "<f8",
+E                   [
+E                    2,
+E                    65,
+E                    12
+E                   ],
+E                   "7545aa38f012a9af433f2ee58f0533563be6ea735d0d5b6ff2d86ce2c36ba815"
+E                  ]
+E                 }
+E                }
+E               }
+E              ]
+E             },
+E             {
+E              "dict": [
+E               [
+E                "remaining_gain",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "newton_decrement",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "smoothing_gradient",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "stationarity_steps",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1,
+E                   0
+E                  ],
+E                  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+E                 ]
+E                }
+E               ],
+E               [
+E                "stationarity_steps_count",
+E                {
+E                 "array": [
+E                  "<i8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "stationarity_errors",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1,
+E                   0
+E                  ],
+E                  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+E                 ]
+E                }
+E               ],
+E               [
+E                "stationarity_errors_count",
+E                {
+E                 "array": [
+E                  "<i8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "mean_move",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "draw_tolerance",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "19330939750a0d709a81ea043d9b982f080e99caf0ffe496fdc14d5f95a3b7ec"
+E                 ]
+E                }
+E               ],
+E               [
+E                "noise_gain",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "effective_effects",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19"
+E                 ]
+E                }
+E               ],
+E               [
+E                "outer_iterations",
+E                {
+E                 "array": [
+E                  "<i8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "halvings",
+E                {
+E                 "array": [
+E                  "<i8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "prediction_move",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "prediction_tolerance",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "unresolved",
+E                {
+E                 "array": [
+E                  "<i8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "outer_history",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1,
+E                   0
+E                  ],
+E                  "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+E                 ]
+E                }
+E               ],
+E               [
+E                "outer_history_count",
+E                {
+E                 "array": [
+E                  "<i8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "prior_settled",
+E                {
+E                 "array": [
+E                  "|b1",
+E                  [
+E                   1
+E                  ],
+E                  "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+E                 ]
+E                }
+E               ],
+E               [
+E                "outer_criterion_met",
+E                {
+E                 "array": [
+E                  "|b1",
+E                  [
+E                   1
+E                  ],
+E                  "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+E                 ]
+E                }
+E               ],
+E               [
+E                "sampled",
+E                {
+E                 "array": [
+E                  "|b1",
+E                  [
+E                   1
+E                  ],
+E                  "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+E                 ]
+E                }
+E               ],
+E               [
+E                "chains_error",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "81c77ba484c3089059a451d00ebf76b71adcd3889446851305fd95c5dc38d5c6"
+E                 ]
+E                }
+E               ],
+E               [
+E                "restored_best",
+E                {
+E                 "array": [
+E                  "|b1",
+E                  [
+E                   1
+E                  ],
+E                  "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
+E                 ]
+E                }
+E               ],
+E               [
+E                "budget_unresolved",
+E                {
+E                 "array": [
+E                  "<i8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "mixture_components",
+E                {
+E                 "array": [
+E                  "<i8",
+E                  [
+E                   1
+E                  ],
+E                  "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+E                 ]
+E                }
+E               ],
+E               [
+E                "best_other",
+E                {
+E                 "array": [
+E                  "<f8",
+E                  [
+E                   1
+E                  ],
+E                  "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19"
+E                 ]
+E                }
+E               ],
+E               [
+E                "state_digest",
+E                {
+E                 "array": [
+E                  "|u1",
+E                  [
+E                   1,
+E                   32
+E                  ],
+E         -        "3feb364ef743a051e672a13a28a43afc446615e3f41ff63c92bb5d40bda4639b"
+E         +        "736891c3953c427460f5fb39387fb05998132d85ba2545da9b4b13d1dad69c3d"
+E                 ]
+
+tests/test_fit_journal.py:405: AssertionError
+----------------------------- Captured stderr call -----------------------------
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 176 MB] stage2 wiring: no quality column, so all 320 records are taken as measured exactly (r^2 = 1)
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 176 MB] stage2 wiring: 1 models in 1 groups
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 176 MB] fit: 400 people, 320 records, 1 measured trait; genotypes 0.0 GB in memory
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 176 MB] fit: all of it runs on 2 processors
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 176 MB] fit: one trait after the other, however many: 1.2 GB
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 176 MB] fit: free here: 2.1 GB. With more memory than that, more run side by side, which is faster.
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 176 MB] stage2 wiring: group 1 of 1: models 0 on the genotypes of 400 people
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 176 MB] stage2 wiring: fitting model 0: no finished one is there yet
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 177 MB] timing: genotype_read 0.0 s gb=0.0001497
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 177 MB] stage2 wiring: making Stage 0 of 400 people in stage0: no finished one is there yet
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 177 MB] stage0: 318 active variants, 318 reduced columns in 2 blocks in 0.0s
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 177 MB] timing: stage0 0.0 s blocks=2 first_pass=0.002121
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 177 MB] stage2 wiring: making Stage 0 of 400 people in stage0-0: no finished one is there yet
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 177 MB] stage0: 318 active variants, 318 reduced columns in 2 blocks in 0.0s
+[2026-12-18 06:45:11 | 4.3s | peak 370 MB | 177 MB] timing: stage0 0.0 s blocks=2 first_pass=0.002039
+[2026-12-18 06:45:11 | 4.4s | peak 370 MB | 177 MB] stage2 wiring: the law of a trait's effects has 4 columns: frequency, SV, SV length, has_pl true
+[2026-12-18 06:45:11 | 4.4s | peak 370 MB | 177 MB] stage2 wiring: these fits take up to 1.2 GB of the 2.1 GB that are free, 1 at a time; with 1.2 GB no tables are made twice
+[2026-12-18 06:45:11 | 4.4s | peak 370 MB | 177 MB] stage2 wiring: 1 models to fit, 1 side by side, 1 orders of a mode search and 1 curvatures at a time
+[2026-12-18 06:45:12 | 4.5s | peak 370 MB | 177 MB] the fit's genotypes are kept for a restart: 0.0 GB, written in 0 s beside the fit
+[2026-12-18 06:45:12 | 4.5s | peak 370 MB | 177 MB] learning how large effects are: round 1 of 65, about 0.3s left for these rounds
+[2026-12-18 06:45:12 | 4.5s | peak 370 MB | 177 MB] the effects' law, round 1 of 65: 0.0 s, 0.0 s of them in reads; the next step promises 33.30 nats at most; log odds of acting, log variance, log width, log small variance: few -5.81, -1.22, 0, -9.53; many -1.39, -5.42, 0, -9.53
+[2026-12-18 06:45:12 | 4.6s | peak 370 MB | 177 MB] learning how large effects are: round 11 of 65, about 0.3s left for these rounds
+[2026-12-18 06:45:12 | 4.6s | peak 370 MB | 177 MB] the effects' law, round 11 of 65: 0.1 s, 0.1 s of them in reads; the next step promises 2.25 nats at most; log odds of acting, log variance, log width, log small variance: few -3.58, -3.12, -0.186, -8.71; many -4.5, -2.67, -0.283, -8.97
+[2026-12-18 06:45:12 | 4.7s | peak 370 MB | 177 MB] learning how large effects are: round 21 of 65, about 0.3s left for these rounds
+[2026-12-18 06:45:12 | 4.7s | peak 370 MB | 177 MB] the effects' law, round 21 of 65: 0.2 s, 0.2 s of them in reads; the next step promises 1.02 nats at most; log odds of acting, log variance, log width, log small variance: few -3.22, -3.95, -0.272, -9.6; many -3.29, -3.79, -0.178, -8.86
+[2026-12-18 06:45:12 | 4.7s | peak 370 MB | 177 MB] learning how large effects are: round 31 of 65, about 0.2s left for these rounds
+[2026-12-18 06:45:12 | 4.7s | peak 370 MB | 177 MB] the effects' law, round 31 of 65: 0.3 s, 0.2 s of them in reads; the next step promises 2.76 nats at most; log odds of acting, log variance, log width, log small variance: few -3.66, -3.22, -0.226, -10.4; many -3.93, -2.46, -0.235, -8.27
+[2026-12-18 06:45:12 | 4.8s | peak 370 MB | 177 MB] learning how large effects are: round 41 of 65, about 0.1s left for these rounds
+[2026-12-18 06:45:12 | 4.8s | peak 370 MB | 177 MB] the effects' law, round 41 of 65: 0.3 s, 0.3 s of them in reads; the next step promises 2.15 nats at most; log odds of acting, log variance, log width, log small variance: few -2.98, -3.38, -0.228, -9.43; many -2.39, -3.46, -0.177, -9.03
+[2026-12-18 06:45:12 | 4.9s | peak 370 MB | 177 MB] learning how large effects are: round 51 of 65, about 0.1s left for these rounds
+[2026-12-18 06:45:12 | 4.9s | peak 370 MB | 177 MB] the effects' law, round 51 of 65: 0.5 s, 0.4 s of them in reads; the next step promises 2.65 nats at most; log odds of acting, log variance, log width, log small variance: few -2.89, -3.6, -0.186, -9.45; many -3.01, -3.51, -0.233, -9.6
+[2026-12-18 06:45:12 | 5.0s | peak 370 MB | 177 MB] learning how large effects are: round 61 of 65, about 0.0s left for these rounds
+[2026-12-18 06:45:12 | 5.0s | peak 370 MB | 177 MB] the effects' law, round 61 of 65: 0.5 s, 0.4 s of them in reads; the next step promises 0.30 nats at most; log odds of acting, log variance, log width, log small variance: few -2.99, -3.49, -0.284, -10.3; many -3.36, -3.73, -0.238, -9.91
+[2026-12-18 06:45:12 | 5.0s | peak 370 MB | 177 MB] the effects' law, round 65 of 65: 0.6 s, 0.4 s of them in reads; the next step promises 5.08 nats at most; log odds of acting, log variance, log width, log small variance: few -2.78, -3.57, -0.266, -9.66; many -3.39, -3.4, -0.296, -10.2
+[2026-12-18 06:45:12 | 5.1s | peak 370 MB | 177 MB] timing: fit_journal 0.0 s saves=1 answers=1 copied=0.000
+[2026-12-18 06:45:12 | 5.1s | peak 370 MB | 177 MB] fit journal: 0: save 1, 0.000 GB, is on the disk after 0.0 s
+[2026-12-18 06:45:12 | 5.1s | peak 371 MB | 179 MB] the effects' law from the start few: log odds of acting -2.93, log variance -3.57, log width -0.234, log small variance -9.88; columns that matter: none
+[2026-12-18 06:45:12 | 5.1s | peak 371 MB | 179 MB] the effects' law from the start many: log odds of acting -3.01, log variance -3.52, log width -0.241, log small variance -9.65; columns that matter: none
+[2026-12-18 06:45:12 | 5.1s | peak 371 MB | 179 MB] the effects' law has settled; from the first to the second half of the counted reads the score changed by 0.00022 of r2 (0.001 either way; correlation 1.000) and that of one start by 0.0026 at most; the starts are -1e-05 of r2 apart, a law lies 0.7 steps from its last round at most, and in the last quarter of the rounds a number went 0.23 standard errors
+[2026-12-18 06:45:12 | 5.1s | peak 371 MB | 179 MB] timing: law_learning 0.6 s models=1 reads=66
+[2026-12-18 06:45:12 | 5.3s | peak 371 MB | 179 MB] posterior: 16 chains, 8 reads of 10 passes that count; noise 0.505575 from 0.531791 at first; variances times 0.943, 0.32 either way in the log; the chains' error is 0.000149 of the score's variance
+[2026-12-18 06:45:12 | 5.3s | peak 371 MB | 179 MB] timing: fit_journal 0.0 s saves=2 answers=2 copied=0.000
+[2026-12-18 06:45:12 | 5.3s | peak 371 MB | 179 MB] timing: posterior_chains 0.2 s models=1 reads=10
+[2026-12-18 06:45:12 | 5.3s | peak 371 MB | 179 MB] fit journal: 0: save 2, 0.000 GB, is on the disk after 0.0 s
+[2026-12-18 06:45:12 | 5.3s | peak 372 MB | 179 MB] stage2 wiring: 318 reduced columns in 2 blocks, 400 training samples, 1 models on 1 sets of people and covariates
+[2026-12-18 06:45:12 | 5.3s | peak 371 MB | 173 MB] stage2 wiring: completed models 0 in 1.026 seconds
+=============================== warnings summary ===============================
+tests/test_units.py: 15 warnings
+  /home/runner/work/SV-PGS/SV-PGS/tests/test_units.py:29: DeprecationWarning: This process (pid=53297) is multi-threaded, use of fork() may lead to deadlocks in the child.
+    child = os.fork()
+
+-- Docs: https://docs.pytest.org/en/stable/how-to/capture-warnings.html
+============================= slowest 10 durations =============================
+49.84s call     tests/test_fit_journal.py::test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was[_measured]
+49.36s call     tests/test_fit_journal.py::test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was[_yes_or_no]
+14.92s call     tests/test_fit_journal.py::test_fits_side_by_side_go_on_too
+12.85s call     tests/test_fit_journal.py::test_a_trait_whose_law_is_learned_goes_on_too
+7.69s call     tests/test_fit_journal.py::test_a_calculation_in_another_process_goes_on_as_well
+6.74s call     tests/test_units.py::test_a_stop_between_any_two_writes_leaves_the_old_unit_the_new_one_or_none
+5.70s call     tests/test_fit_journal.py::test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_may_be_smaller
+3.99s call     tests/test_fit_journal.py::test_a_fit_does_not_go_on_with_other_columns_of_its_covariates
+3.50s call     tests/test_fit_journal.py::test_a_stopped_calculation_goes_on_with_the_answers_it_had
+3.26s call     tests/test_fit_journal.py::test_a_fit_goes_on_on_another_type_of_processor
+=========================== short test summary info ============================
+FAILED tests/test_fit_journal.py::test_a_fit_does_not_go_on_with_other_columns_of_its_covariates - assert '{\n "tuple":...]\n  }\n ]\n}' == '{\n "tuple":...]\n  }\n ]\n}'
+  
+  Skipping 2715 identical leading characters in diff, use -v to show
+  Skipping 2681 identical trailing characters in diff, use -v to show
+    
+  -         "b3767f7f7541d99c53c7304e05f59e03358be8ca090f942fba5378b3a78fd14f"
+  +         "1fa9c809a7e683d00e5d0bdacfeafc89d85121b840ed158b52f02fc6f8eadb21"
+           ]
+          },
+          "draw_spread": null,
+          "constant": null,
+          "missing_variance": 0.0
+         }
+        }
+       ]
+      },
+      {
+       "tuple": [
+        {
+         "made": "effect_law.SavedLaw",
+         "fields": {
+          "starts": {
+           "array": [
+            "<U4",
+            [
+             2
+            ],
+            "d31ad55fc4581a21864afb381ff8e55bb161e32faced5377c28bb1e0fd68fa42"
+           ]
+          },
+          "columns": {
+           "array": [
+            "<U11",
+            [
+             4
+            ],
+            "70ade4b9ee60e469436611009be30aee5cdddf9e605e4b90ad243302ef58b095"
+           ]
+          },
+          "means": {
+           "array": [
+            "<f8",
+            [
+             4
+            ],
+            "b71b1c19b60319d32414b69c01d17d2c90fe2050a7ae90da0bf47bb937559eda"
+           ]
+          },
+          "spreads": {
+           "array": [
+            "<f8",
+            [
+             4
+            ],
+            "c914e8188e43fff1c96e25283e15b252af0d9f39b469f2d1518915802c756d18"
+           ]
+          },
+          "level": {
+           "array": [
+            "<f8",
+            [
+             1
+            ],
+            "ef2a49def8b15748801c678b6956f8ac0e1b83121f220e23dbe0ea42a2c6cbc8"
+           ]
+          },
+          "numbers": {
+           "array": [
+            "<f8",
+            [
+             2,
+             12
+            ],
+            "e9d58ad0d70acb6792a83141e8b4fa542a6c321d09187150de84d923abaaf130"
+           ]
+          },
+          "matters": {
+           "array": [
+            "<f8",
+            [
+             2,
+             4
+            ],
+            "de9791b28ff8c16c860cbc53297e902117bc9ea736f4d7e65ff8cb94b67664ec"
+           ]
+          },
+          "factors": {
+           "array": [
+            "<f8",
+            [
+             2,
+             4,
+             3
+            ],
+            "cdf950818f2f9b31a008d85b5d229494d7e95d8ed0689d3f8f48cf767870b2b4"
+           ]
+          },
+          "prior": {
+           "array": [
+            "<f8",
+            [
+             4,
+             3
+            ],
+            "ce63718418bba63aa03ed6dea1968594c2f56ab06164ca60f8c7c6c83457c38a"
+           ]
+          },
+          "by_round": {
+           "array": [
+            "<f8",
+            [
+             2,
+             65,
+             12
+            ],
+            "7545aa38f012a9af433f2ee58f0533563be6ea735d0d5b6ff2d86ce2c36ba815"
+           ]
+          }
+         }
+        }
+       ]
+      },
+      {
+       "dict": [
+        [
+         "remaining_gain",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "newton_decrement",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "smoothing_gradient",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "stationarity_steps",
+         {
+          "array": [
+           "<f8",
+           [
+            1,
+            0
+           ],
+           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+         }
+        ],
+        [
+         "stationarity_steps_count",
+         {
+          "array": [
+           "<i8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "stationarity_errors",
+         {
+          "array": [
+           "<f8",
+           [
+            1,
+            0
+           ],
+           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+         }
+        ],
+        [
+         "stationarity_errors_count",
+         {
+          "array": [
+           "<i8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "mean_move",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "draw_tolerance",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "19330939750a0d709a81ea043d9b982f080e99caf0ffe496fdc14d5f95a3b7ec"
+          ]
+         }
+        ],
+        [
+         "noise_gain",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "effective_effects",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19"
+          ]
+         }
+        ],
+        [
+         "outer_iterations",
+         {
+          "array": [
+           "<i8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "halvings",
+         {
+          "array": [
+           "<i8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "prediction_move",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "prediction_tolerance",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "unresolved",
+         {
+          "array": [
+           "<i8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "outer_history",
+         {
+          "array": [
+           "<f8",
+           [
+            1,
+            0
+           ],
+           "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+          ]
+         }
+        ],
+        [
+         "outer_history_count",
+         {
+          "array": [
+           "<i8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "prior_settled",
+         {
+          "array": [
+           "|b1",
+           [
+            1
+           ],
+           "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+          ]
+         }
+        ],
+        [
+         "outer_criterion_met",
+         {
+          "array": [
+           "|b1",
+           [
+            1
+           ],
+           "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+          ]
+         }
+        ],
+        [
+         "sampled",
+         {
+          "array": [
+           "|b1",
+           [
+            1
+           ],
+           "4bf5122f344554c53bde2ebb8cd2b7e3d1600ad631c385a5d7cce23c7785459a"
+          ]
+         }
+        ],
+        [
+         "chains_error",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "81c77ba484c3089059a451d00ebf76b71adcd3889446851305fd95c5dc38d5c6"
+          ]
+         }
+        ],
+        [
+         "restored_best",
+         {
+          "array": [
+           "|b1",
+           [
+            1
+           ],
+           "6e340b9cffb37a989ca544e6bb780a2c78901d3fb33738768511a30617afa01d"
+          ]
+         }
+        ],
+        [
+         "budget_unresolved",
+         {
+          "array": [
+           "<i8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "mixture_components",
+         {
+          "array": [
+           "<i8",
+           [
+            1
+           ],
+           "af5570f5a1810b7af78caf4bc70a660f0df51e42baf91d4de5b2328de0e83dfc"
+          ]
+         }
+        ],
+        [
+         "best_other",
+         {
+          "array": [
+           "<f8",
+           [
+            1
+           ],
+           "74999fd28ab18ccca2bee199f260d19764603a3c78353d773d16d215eebe8e19"
+          ]
+         }
+        ],
+        [
+         "state_digest",
+         {
+          "array": [
+           "|u1",
+           [
+            1,
+            32
+           ],
+  -        "3feb364ef743a051e672a13a28a43afc446615e3f41ff63c92bb5d40bda4639b"
+  +        "736891c3953c427460f5fb39387fb05998132d85ba2545da9b4b13d1dad69c3d"
+          ]
+============ 1 failed, 66 passed, 15 warnings in 109.97s (0:01:49) =============
