@@ -5343,3 +5343,99 @@ share	0.05	30	all	10000	10000	all	exact, size in classes from annotations	all	.6
 share	0.05	30	all	10000	10000	all	exact, true size in classes	all	.638	1.07				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.8917	.3654	.6204	.8858
 share	0.05	31	all	10000	10000	all	exact, size in classes from annotations	all	.7381	1.009				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9621	.5065	.7077	.928
 share	0.05	31	all	10000	10000	all	exact, true size in classes	all	.7436	1.017				1	ee1f0360			AMD EPYC 7763 64-Core Processor		.9629	.5227	.7077	.928
+share	0.05	0	all	10000	10000	all	exact, density shifted by annotations	all	.6975	.9766				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.663	.8783
+share	0.05	1	all	10000	10000	all	exact, density shifted by annotations	all	.5905	1.001				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5151	.5272
+share	0.05	2	all	10000	10000	all	exact, density shifted by annotations	all	.8382	1.0244				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8234	.9714
+share	0.05	3	all	10000	10000	all	exact, density shifted by annotations	all	.8387	1.0132				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8309	.9671
+share	0.05	4	all	10000	10000	all	exact, density shifted by annotations	all	.5662	1.0311				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5021	.7256
+share	0.05	5	all	10000	10000	all	exact, density shifted by annotations	all	.4611	1.03				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.3902	.6071
+share	0.05	6	all	10000	10000	all	exact, density shifted by annotations	all	.814	.993				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8077	.9779
+share	0.05	7	all	10000	10000	all	exact, density shifted by annotations	all	.8709	.974				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8574	.9802
+share	0.05	8	all	10000	10000	all	exact, density shifted by annotations	all	.7159	1.0933				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6433	.8285
+share	0.05	9	all	10000	10000	all	exact, density shifted by annotations	all	.6606	.9495				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6357	.9434
+share	0.05	10	all	10000	10000	all	exact, density shifted by annotations	all	.6434	.9776				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6061	.8551
+share	0.05	11	all	10000	10000	all	exact, density shifted by annotations	all	.8241	.9935				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8076	.9701
+share	0.05	12	all	10000	10000	all	exact, density shifted by annotations	all	.8679	.9969				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8664	.9696
+share	0.05	13	all	10000	10000	all	exact, density shifted by annotations	all	.6888	1.0322				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6342	.8024
+share	0.05	14	all	10000	10000	all	exact, density shifted by annotations	all	.664	1.0915				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.635	.9262
+share	0.05	15	all	10000	10000	all	exact, density shifted by annotations	all	.6266	1.0637				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5536	.5183
+share	0.05	16	all	10000	10000	all	exact, density shifted by annotations	all	.7314	1.0246				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7257	.9525
+share	0.05	17	all	10000	10000	all	exact, density shifted by annotations	all	.9182	1.0077				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.899	.9805
+share	0.05	18	all	10000	10000	all	exact, density shifted by annotations	all	.7329	.8577				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7029	.9197
+share	0.05	19	all	10000	10000	all	exact, density shifted by annotations	all	.7144	1.009				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7066	.9097
+share	0.05	20	all	10000	10000	all	exact, density shifted by annotations	all	.8037	.9453				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7806	.9381
+share	0.05	21	all	10000	10000	all	exact, density shifted by annotations	all	.5645	.9762				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5046	.7177
+share	0.05	22	all	10000	10000	all	exact, density shifted by annotations	all	.5837	1.0009				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.542	.8982
+share	0.05	23	all	10000	10000	all	exact, density shifted by annotations	all	.7974	1.0105				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7836	.9753
+share	0.05	24	all	10000	10000	all	exact, density shifted by annotations	all	.4646	.8453				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.4625	.691
+share	0.05	25	all	10000	10000	all	exact, density shifted by annotations	all	.6672	1.0781				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6439	.8753
+share	0.05	26	all	10000	10000	all	exact, density shifted by annotations	all	.8172	1.0249				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8146	.9733
+share	0.05	27	all	10000	10000	all	exact, density shifted by annotations	all	.7382	1.0488				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7113	.8706
+share	0.05	28	all	10000	10000	all	exact, density shifted by annotations	all	.5959	1.0769				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5293	.7058
+share	0.05	29	all	10000	10000	all	exact, density shifted by annotations	all	.7983	.9473				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7871	.968
+share	0.05	30	all	10000	10000	all	exact, density shifted by annotations	all	.6709	1.0591				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6204	.8858
+share	0.05	31	all	10000	10000	all	exact, density shifted by annotations	all	.7485	1.0207				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7077	.928
+share	0.05	0	all	10000	10000	all	exact, density without a shift	all	.6599	.9644				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.663	.8783
+share	0.05	1	all	10000	10000	all	exact, density without a shift	all	.5121	.9521				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5151	.5272
+share	0.05	2	all	10000	10000	all	exact, density without a shift	all	.8273	1.0147				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8234	.9714
+share	0.05	3	all	10000	10000	all	exact, density without a shift	all	.8313	1.0099				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8309	.9671
+share	0.05	4	all	10000	10000	all	exact, density without a shift	all	.5059	1.0144				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5021	.7256
+share	0.05	5	all	10000	10000	all	exact, density without a shift	all	.378	1.0016				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.3902	.6071
+share	0.05	6	all	10000	10000	all	exact, density without a shift	all	.8055	.999				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8077	.9779
+share	0.05	7	all	10000	10000	all	exact, density without a shift	all	.855	.9782				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8574	.9802
+share	0.05	8	all	10000	10000	all	exact, density without a shift	all	.6502	1.0475				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6433	.8285
+share	0.05	9	all	10000	10000	all	exact, density without a shift	all	.6358	.9405				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6357	.9434
+share	0.05	10	all	10000	10000	all	exact, density without a shift	all	.6076	.9752				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6061	.8551
+share	0.05	11	all	10000	10000	all	exact, density without a shift	all	.8095	.9941				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8076	.9701
+share	0.05	12	all	10000	10000	all	exact, density without a shift	all	.8663	.9987				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8664	.9696
+share	0.05	13	all	10000	10000	all	exact, density without a shift	all	.6302	1.0115				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6342	.8024
+share	0.05	14	all	10000	10000	all	exact, density without a shift	all	.6265	1.0893				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.635	.9262
+share	0.05	15	all	10000	10000	all	exact, density without a shift	all	.5649	1.0468				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5536	.5183
+share	0.05	16	all	10000	10000	all	exact, density without a shift	all	.7261	1.036				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7257	.9525
+share	0.05	17	all	10000	10000	all	exact, density without a shift	all	.9002	.9995				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.899	.9805
+share	0.05	18	all	10000	10000	all	exact, density without a shift	all	.7052	.861				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7029	.9197
+share	0.05	19	all	10000	10000	all	exact, density without a shift	all	.714	1.0147				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7066	.9097
+share	0.05	20	all	10000	10000	all	exact, density without a shift	all	.7809	.9356				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7806	.9381
+share	0.05	21	all	10000	10000	all	exact, density without a shift	all	.508	.9271				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5046	.7177
+share	0.05	22	all	10000	10000	all	exact, density without a shift	all	.5417	.9598				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.542	.8982
+share	0.05	23	all	10000	10000	all	exact, density without a shift	all	.7872	1.0071				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7836	.9753
+share	0.05	24	all	10000	10000	all	exact, density without a shift	all	.4614	.9231				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.4625	.691
+share	0.05	25	all	10000	10000	all	exact, density without a shift	all	.6499	1.0704				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6439	.8753
+share	0.05	26	all	10000	10000	all	exact, density without a shift	all	.8148	1.0349				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8146	.9733
+share	0.05	27	all	10000	10000	all	exact, density without a shift	all	.7096	1.0446				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7113	.8706
+share	0.05	28	all	10000	10000	all	exact, density without a shift	all	.539	1.0772				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5293	.7058
+share	0.05	29	all	10000	10000	all	exact, density without a shift	all	.7885	.967				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7871	.968
+share	0.05	30	all	10000	10000	all	exact, density without a shift	all	.6217	1.0745				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6204	.8858
+share	0.05	31	all	10000	10000	all	exact, density without a shift	all	.7111	.9975				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7077	.928
+share	0.05	0	all	10000	10000	all	exact, density shifted by the true size	all	.6971	.9668				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.663	.8783
+share	0.05	1	all	10000	10000	all	exact, density shifted by the true size	all	.5874	.9853				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5151	.5272
+share	0.05	2	all	10000	10000	all	exact, density shifted by the true size	all	.8261	1.0137				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8234	.9714
+share	0.05	3	all	10000	10000	all	exact, density shifted by the true size	all	.8418	1.004				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8309	.9671
+share	0.05	4	all	10000	10000	all	exact, density shifted by the true size	all	.547	1.0171				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5021	.7256
+share	0.05	5	all	10000	10000	all	exact, density shifted by the true size	all	.4727	1.0261				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.3902	.6071
+share	0.05	6	all	10000	10000	all	exact, density shifted by the true size	all	.7966	.9773				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8077	.9779
+share	0.05	7	all	10000	10000	all	exact, density shifted by the true size	all	.865	.97				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8574	.9802
+share	0.05	8	all	10000	10000	all	exact, density shifted by the true size	all	.6917	1.062				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6433	.8285
+share	0.05	9	all	10000	10000	all	exact, density shifted by the true size	all	.669	.9567				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6357	.9434
+share	0.05	10	all	10000	10000	all	exact, density shifted by the true size	all	.6271	.9439				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6061	.8551
+share	0.05	11	all	10000	10000	all	exact, density shifted by the true size	all	.827	.9997				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8076	.9701
+share	0.05	12	all	10000	10000	all	exact, density shifted by the true size	all	.8722	.9787				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8664	.9696
+share	0.05	13	all	10000	10000	all	exact, density shifted by the true size	all	.6622	.9899				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6342	.8024
+share	0.05	14	all	10000	10000	all	exact, density shifted by the true size	all	.671	1.0597				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.635	.9262
+share	0.05	15	all	10000	10000	all	exact, density shifted by the true size	all	.5713	1.0098				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5536	.5183
+share	0.05	16	all	10000	10000	all	exact, density shifted by the true size	all	.7203	1.005				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7257	.9525
+share	0.05	17	all	10000	10000	all	exact, density shifted by the true size	all	.912	1.0051				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.899	.9805
+share	0.05	18	all	10000	10000	all	exact, density shifted by the true size	all	.7156	.8345				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7029	.9197
+share	0.05	19	all	10000	10000	all	exact, density shifted by the true size	all	.6902	.9715				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7066	.9097
+share	0.05	20	all	10000	10000	all	exact, density shifted by the true size	all	.8049	.9431				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7806	.9381
+share	0.05	21	all	10000	10000	all	exact, density shifted by the true size	all	.5554	.955				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5046	.7177
+share	0.05	22	all	10000	10000	all	exact, density shifted by the true size	all	.5631	.9674				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.542	.8982
+share	0.05	23	all	10000	10000	all	exact, density shifted by the true size	all	.8014	1.0103				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7836	.9753
+share	0.05	24	all	10000	10000	all	exact, density shifted by the true size	all	.4586	.8403				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.4625	.691
+share	0.05	25	all	10000	10000	all	exact, density shifted by the true size	all	.6474	1.0548				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6439	.8753
+share	0.05	26	all	10000	10000	all	exact, density shifted by the true size	all	.823	1.0298				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.8146	.9733
+share	0.05	27	all	10000	10000	all	exact, density shifted by the true size	all	.7384	1.0486				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7113	.8706
+share	0.05	28	all	10000	10000	all	exact, density shifted by the true size	all	.561	1.0283				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.5293	.7058
+share	0.05	29	all	10000	10000	all	exact, density shifted by the true size	all	.8014	.9642				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7871	.968
+share	0.05	30	all	10000	10000	all	exact, density shifted by the true size	all	.6265	1.0231				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.6204	.8858
+share	0.05	31	all	10000	10000	all	exact, density shifted by the true size	all	.7455	1.0044				1	a3d97b7a			AMD EPYC 7763 64-Core Processor				.7077	.928

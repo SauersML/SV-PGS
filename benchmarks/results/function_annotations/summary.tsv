@@ -31,6 +31,18 @@ share	0.05	all	10000	all	all	r2	exact, true size in classes	32	0.68552	0.023331	
 share	0.05	all	10000	all	all	slope	exact, true size in classes	32	0.99771	0.0090287				0		ee1f0360
 share	0.05	all	10000	all	all	r2_svs	exact, true size in classes	32	0.87825	0.022918				0		ee1f0360
 share	0.05	all	10000	all	all	r2_small	exact, true size in classes	32	0.43754	0.023003				0		ee1f0360
+share	0.05	all	10000	all	all	r2	exact, density shifted by annotations	32	0.70986	0.020508				0		a3d97b7a
+share	0.05	all	10000	all	all	slope	exact, density shifted by annotations	32	1.0055	0.0099669				0		a3d97b7a
+share	0.05	all	10000	all	all	r2_svs	exact, density shifted by annotations	0						32	32 not measured	
+share	0.05	all	10000	all	all	r2_small	exact, density shifted by annotations	0						32	32 not measured	
+share	0.05	all	10000	all	all	r2	exact, density without a shift	32	0.67892	0.023455				0		a3d97b7a
+share	0.05	all	10000	all	all	slope	exact, density without a shift	32	0.999	0.0089757				0		a3d97b7a
+share	0.05	all	10000	all	all	r2_svs	exact, density without a shift	0						32	32 not measured	
+share	0.05	all	10000	all	all	r2_small	exact, density without a shift	0						32	32 not measured	
+share	0.05	all	10000	all	all	r2	exact, density shifted by the true size	32	0.69968	0.021361				0		a3d97b7a
+share	0.05	all	10000	all	all	slope	exact, density shifted by the true size	32	0.98894	0.0091005				0		a3d97b7a
+share	0.05	all	10000	all	all	r2_svs	exact, density shifted by the true size	0						32	32 not measured	
+share	0.05	all	10000	all	all	r2_small	exact, density shifted by the true size	0						32	32 not measured	
 share	0.05	all	10000	all	all	r2	exact, true prior - exact, averages	32	0.046297	0.0051963				0		a173cbb7
 share	0.05	all	10000	all	all	r2 per r2_base	exact, true prior - exact, averages	32	0.068292	0.0095574	0.06			0		a173cbb7
 share	0.05	all	10000	all	all	r2_svs	exact, true prior - exact, averages	32	0.064419	0.013834				0		a173cbb7
@@ -45,6 +57,9 @@ share	0.05	all	10000	all	all	r2	exact, true size alone - exact, one for all	32	0
 share	0.05	all	10000	all	all	r2	exact, size alone from annotations - exact, one for all	32	0.017556	0.0037407	0.05			0		f5243ea7
 share	0.05	all	10000	all	all	r2	exact, true size in classes - exact, averages	32	0.0076	0.0040288	0.036			0		ee1f0360 a173cbb7
 share	0.05	all	10000	all	all	r2	exact, size in classes from annotations - exact, averages	32	0.0078094	0.0027304	0.028			0		ee1f0360 a173cbb7
+share	0.05	all	10000	all	all	r2	exact, density shifted by annotations - exact, averages	32	0.031934	0.004266				0		a3d97b7a a173cbb7
+share	0.05	all	10000	all	all	r2	exact, annotations - exact, density shifted by annotations	32	0.0052531	0.0017534				0		a173cbb7 a3d97b7a
+share	0.05	all	10000	all	all	r2	exact, density without a shift - exact, averages	32	0.00099375	0.00082884				0		a3d97b7a a173cbb7
 share	0.05	all	10000	AFR_admixed	all	r2	exact, annotations	32	0.65525	0.02318				0		a173cbb7
 share	0.05	all	10000	AFR_admixed	all	slope	exact, annotations	32	1.0071	0.01213				0		a173cbb7
 share	0.05	all	10000	AFR_admixed	all	r2_svs	exact, annotations	32	0.92891	0.01395				0		a173cbb7
@@ -1211,13 +1226,3 @@ size	0.007	all	99999	SAS	all	r2 per r2_base	exact, annotations - exact, averages
 size	0.007	all	99999	SAS	all	r2_svs	exact, annotations - exact, averages	32	0.034397	0.0078394				0		a173cbb7
 size	0.007	all	99999	SAS	all	r2_svs per r2_svs_base	exact, annotations - exact, averages	32	0.037308	0.0089438				0		a173cbb7
 size	0.007	all	99999	SAS	all	r2_small	exact, annotations - exact, averages	32	0.027138	0.0074781				0		a173cbb7
-share	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.02				not measured	
-share	0.05	all	10000	all	all	r2	every weight tried, useless - every weight tried, none	0			-0.0005				not measured	
-share, 200 cases	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.0				not measured	
-share, 1000 cases	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.01				not measured	
-share, 5000 cases	0.05	all	10000	all	all	r2 per r2_base	every weight tried, all annotations - every weight tried, none	0			0.02				not measured	
-share	0.05	all	10000	all	all	r2 per r2_base	every weight tried, three annotations - every weight tried, none	0			0.015				not measured	
-share	0.05	all	10000	all	all	r2 per r2_base	every weight tried, class of SVs - every weight tried, none	0			0.04				not measured	
-share	0.05	all	10000	all	all	r2 per r2_base	every weight tried, three annotations and class of SVs - every weight tried, three annotations	0			0.03				not measured	
-share	0.05	all	10000	all	all	r2 per r2_base	density by length, none - main, none	0			0.025				not measured	
-share	0.05	all	10000	all	all	r2 per r2_base	density by length, three annotations - main, three annotations	0			0.02				not measured	
