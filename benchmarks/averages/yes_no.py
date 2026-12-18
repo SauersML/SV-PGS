@@ -285,6 +285,8 @@ def parts_of(chance: np.ndarray, middle: np.ndarray, width: float, small: np.nda
 def laid(omega: np.ndarray, scale: np.ndarray, near: float, variance: np.ndarray, weight: np.ndarray, along: np.ndarray) -> tuple:
     """A law of such parts as ``sampled`` takes it, for records with the information ``omega`` and ``scale`` units to an effect of 1, whose likelihoods have no peak beyond ``near``."""
     size = variance * np.square(scale)[:, None]
+    if not np.isfinite(size).all():
+        raise ValueError(f"the law gives {np.count_nonzero(~np.isfinite(size).all(axis=1))} of {len(size)} records an effect of no finite variance")
     far, apart = points(near, max(near, LAST * float(np.sqrt(size.max()))))
     return far, omega, scale, 1.0 - weight[:, 0], along, *on_points(far, apart, size, weight, along), size, np.log(np.maximum(weight, 1e-300)) - 0.5 * np.log(size)
 
