@@ -4,6 +4,8 @@
 *Made with 6424fcc7 (2026-12-18), the newest of 7 versions here.*
 <!-- /version -->
 
+*The answer is about `0c139f4c`, from before a measured trait's effects were sampled, so nothing here says how the package does now. The fits of `6424fcc7` are still coming in.*
+
 **Answer.** Not by the bar set here. The one version fitted, `0c139f4c`, misses it at 10,000 and at 30,000 people; at 100,000 only one seed of six is complete, too few for a verdict. It is
 surely behind ridge regression where many variants act: by 0.019 in r2 for a measured trait with 10,000 people and by 0.037 with 30,000. Over all ten kinds of trait at heritability 0.05 it is
 surely ahead of every single tool that ran, but not of the tool that is best on each trait. At heritability 0.008 it is not surely ahead of logistic ridge regression. Its scores are too small in most kinds.
@@ -103,7 +105,7 @@ their effects and noise. The slope of yes/no traits is that of the true risk's l
    another tool's mean is higher is listed too, sure or not.
 3. **The right size:** its mean slope lies between 0.9 and 1.1 in every kind of trait where its mean `r2` is at least 0.05.
 4. **Every fit ends,** and none is empty where ridge or logistic ridge regression has an `r2` of at least 0.01. (Found afterwards: this counts too much, because `r2` doesn't see a score's size. Of
-   the 18 empty fits with 10,000 people at heritability 0.008, ridge regression's own score is empty on 13; [`silent`](../silent) lists them. The condition stays as it was written, and its reason in `bar.tsv` also counts the empty fits where a ridge's score isn't empty.)
+   the 18 empty fits with 10,000 people at heritability 0.008, ridge regression's own score is empty on 13; `silent` at 7b27ce2f lists them. The condition stays as it was written, and its reason in `bar.tsv` also counts the empty fits where a ridge's score isn't empty.)
 5. **Fast enough:** its median time and memory are at most BayesR's, the tool that is most like it.
 
 ## What is expected

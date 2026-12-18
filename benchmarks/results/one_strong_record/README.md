@@ -9,7 +9,7 @@ it since b85dbb88, a fit loses 2 of the 133 signals that can be found. Three sta
 another one, lost 62 and three lost 26 or 28. Whether a sweep updates the records in pieces of 1,024 or in panels of 32 makes no difference that these data sets can show.
 
 **Question.** Few people and one record with a fifth of the trait's variance: a search that begins and ends at "no effect" loses the whole signal, r2 near 0 instead of near 1. In a mean over
-ordinary traits that hardly shows. [`prior_one_start`](../prior_one_start) found one start to be enough
+ordinary traits that hardly shows. `prior_one_start` at 7b27ce2f found one start to be enough
 without linkage disequilibrium, and left open what happens with it.
 
 **Compared.** 144 data sets, each a function of its seed: 140 people in training and 500 to score, 2,877 records, one of them causal, heritability .2. How

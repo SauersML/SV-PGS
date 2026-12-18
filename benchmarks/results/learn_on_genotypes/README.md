@@ -99,7 +99,7 @@ reads of ten passes, shifted in the direction in which it had moved over the las
 - Yes/no traits. The learner takes them by now, but none is measured here.
 - The standard errors count the 32 pairs as independent, but the two starts of a trait share its people and effects.
 
-**Again.** The first cohort is the small one of [`law_from_statistics`](../law_from_statistics/README.md), with eight draws of each kind:
+**Again.** The first cohort is the small one of `law_from_statistics` at 7b27ce2f, with eight draws of each kind:
 
     uv run --with msprime python -m benchmarks.simulate 100k 1 SOURCE
     uv run python -m benchmarks.law_test cohort SOURCE COHORT --people 10000 --records 10000

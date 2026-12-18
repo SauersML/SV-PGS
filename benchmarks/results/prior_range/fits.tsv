@@ -1,5 +1,0 @@
-scenario	heritability	seed	trained	people	records	variants	method	scored	r2	slope	converged	seconds	peak_gb	cores	commit	tool	python	processor	evidence	seconds_first_pass	note
-sparse	0.05	0	all	10000	10000	all	one place	all	0.5247	0.962436	no			7	ff8ccc4d		3.12	AMD EPYC 9534	-13970.85641	402.1	
-sparse	0.05	0	all	10000	10000	all	whole range	all						7	57d7bfb4		3.12	AMD EPYC 9534	-13970.62873	2482.9	over its limit of 3,900 s
-annotated	0.05	0	all	10000	10000	all	one place	all	0.627694	1.06977	no			7	ff8ccc4d		3.12	AMD EPYC 9534	-13983.58255	308.2	
-annotated	0.05	0	all	10000	10000	all	whole range	all						7	57d7bfb4		3.12	AMD EPYC 9534	-13983.75923	1941.6	over its limit of 3,900 s

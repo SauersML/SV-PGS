@@ -1,6 +1,0 @@
-scenario	heritability	trained	people	scored	measure	what	predicted	commit
-dense_ld_10pct_causal	0.2	all	3000	all	r2	learned - base	0.060	
-dense_ld_10pct_causal_slope_-0.7	0.2	all	3000	all	r2	learned - base	0.030	
-dense_ld_10pct_causal_slope_-0.38	0.2	all	3000	all	r2	learned - base	0.010	
-dense_ld_10pct_causal_slope_0	0.2	all	3000	all	r2	learned - base	0.000	
-the_82_traits		all		all	r2	learned - base	0.001	

@@ -211,7 +211,7 @@ is there to be gained, and that a fit finds it. In r2 of the genes' part, everyb
   .010 (.017) in Europeans and .059 (.038) in East Asians. Which group gains most is not settled by this.
 - **At strength 10** both keep .576 (.053) in the carriers and .400 (.057) in the never seen, own effects only .341 and 0.
 
-Of these 1,152 fits 12 didn't converge. They stay in the means, and the converged ones stand beside them in `summary.tsv`. The yes/no traits are in [`gene_sharing_yes_no`](../gene_sharing_yes_no/README.md).
+Of these 1,152 fits 12 didn't converge. They stay in the means, and the converged ones stand beside them in `summary.tsv`. The yes/no traits are in `gene_sharing_yes_no` at 7b27ce2f.
 
 ## Calculate the best scores again
 

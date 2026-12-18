@@ -1,9 +1,0 @@
-first	second	measure	per
-full_all_tried	full	r2	
-per_genotype	full	r2	
-per_genotype	full_all_tried	r2	
-ridge	full	r2	
-true_prior	full	r2	
-per_genotype	full	criterion	
-search_end	full	r2	
-search_end	highest_bound	r2	

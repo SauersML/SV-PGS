@@ -1,4 +1,0 @@
-scenario	heritability	trained	people	scored	measure	what	predicted	low	high	commit
-binary_20	0.05	all	10000	all	r2	sweeps_true_scales - sweeps_learned_prior_true_level		0.03		
-binary_20	0.05	all	10000	all	r2	sweeps_learned_prior_true_level - sweeps_learned_prior	0.01			
-binary_20	0.05	all	10000	all	r2	sweeps_true_density - sweeps_learned_prior_true_level			0.01	

@@ -1,9 +1,0 @@
-first	second	measure	per
-averaged	known	coverage	
-averaged	known	r2	
-averaged	true_prior	coverage	
-averaged	true_prior	r2	
-full_table_term	averaged	coverage	
-full_table_term	averaged	r2	
-full_table_term	true_prior	coverage	
-full_table_term	true_prior	r2	

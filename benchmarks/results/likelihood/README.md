@@ -1,5 +1,11 @@
 # Should a disease be fitted with the yes/no likelihood, or as if 0 and 1 were measurements?
 
+<!-- version -->
+*Made with f87fb18e (2026-12-17), the newest of 2 versions here.*
+<!-- /version -->
+
+*The table is from before yes/no fits were repaired, so nothing here says how the package does now.*
+
 **Answer.** The yes/no likelihood for now; a second run after the repair of yes/no fits decides. The biobank template uses it. The table is the first run, before the repair of V: all 240 pairs, 48 at each share of cases,
 were fitted with fb93d5f6.
 

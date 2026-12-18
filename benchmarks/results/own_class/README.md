@@ -1,8 +1,6 @@
 # How many structural variants does it take before a prior of their own pays?
 
-<!-- version -->
-*Made with e976bc07 (2026-12-16), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
-<!-- /version -->
+*Nothing here comes from the package's fit: every score is an exact posterior mean.*
 
 *Everything from "What is compared" to "How it will be read" was written before the fits that it speaks of. Known before: on 16 traits with 176 SVs that differ as in the row `apart`, at
 heritability .05, exact learning with a share and a variance for the SVs of their own came .061 closer to the best possible r2 than with one for all.*
