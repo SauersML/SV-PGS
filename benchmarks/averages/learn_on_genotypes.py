@@ -163,17 +163,21 @@ def opened(cohort: Path, store: Path, name: str) -> Iterator[Problem]:
         )
 
 
-def judged(problem: Problem, engine: Engine, means: np.ndarray) -> list[dict[str, float]]:
-    """Of each start's halves [starts, halves, records]: the r2 of their mean, and that of endlessly many such chains, neither of them a number in a trait that nothing explains; and the variance of the
-    score of their mean over the trait's own, which is the damage there."""
+def scores_of(problem: Problem, engine: Engine, means: np.ndarray) -> np.ndarray:
+    """The scores of the people outside the fit beyond the covariates, by each start's halves [starts, halves, people], with these ``means`` [starts, halves, records]."""
     starts, halves, _records = means.shape
     effects, order = (means / engine.scales).reshape(starts * halves, -1).astype(np.float32), np.argsort(engine.rows)
     scores = np.zeros((len(effects), problem.test.size))
     for part, codes in codes_of(problem.store, engine.rows[order], problem.test):
         scores += effects[:, order[part]] @ (codes.astype(np.float32) - np.float32(ZERO_CODE))
-    covariates = problem.covariates[problem.test]
+    return np.stack([score_beyond(problem.covariates[problem.test], score) for score in scores]).reshape(starts, halves, -1)
+
+
+def judged(problem: Problem, engine: Engine, means: np.ndarray) -> list[dict[str, float]]:
+    """Of each start's halves [starts, halves, records]: the r2 of their mean, and that of endlessly many such chains, neither of them a number in a trait that nothing explains; and the variance of the
+    score of their mean over the trait's own, which is the damage there."""
+    covariates, of_starts = problem.covariates[problem.test], scores_of(problem, engine, means)
     truth = beyond(covariates, problem.genetic[problem.test])
-    of_starts = np.stack([score_beyond(covariates, score) for score in scores]).reshape(starts, halves, -1)
     whole = float(np.square(beyond(covariates, problem.values[problem.test])).sum())
     varies = [float(np.square(engine.unit * own.mean(axis=0)).sum()) / whole for own in of_starts]
     with np.errstate(invalid="ignore"):
