@@ -29,6 +29,7 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageSt
 from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, tile_rows
 from sv_pgs.effect_law import FREQUENCY_SLOPE
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.memory_broker import each
 from sv_pgs.store_rows import StoreRowReader
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
@@ -347,7 +348,7 @@ def drawn(
         tally.add(start, variance, variance * (unit[start:stop] ** 2)[:, None], law.random_weights(start, stop))
 
     with ThreadPoolExecutor(workers) as pool, threadpool_limits(1, user_api="blas"):
-        list(pool.map(add, range(0, law.shape[0], step)))
+        each(pool, add, range(0, law.shape[0], step))
     return tally, values
 
 

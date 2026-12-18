@@ -52,7 +52,7 @@ from threadpoolctl import threadpool_limits
 from sv_pgs._typing import F32Array, F64Array
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import BlockWork, DualTileSource
-from sv_pgs.memory_broker import to_host
+from sv_pgs.memory_broker import each, to_host
 from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces
 
 _SIDE = 64
@@ -117,7 +117,7 @@ def linked_effects(
     # Each piece has a thread of its own, and none for its matrix products.
     with ThreadPoolExecutor(numba.get_num_threads()) as pool, threadpool_limits(1, user_api="blas"):
         while True:
-            found = list(pool.map(lambda piece, part, own, scale: _inverted(_filled(table_of(piece), part, own, scale)), range(len(parts)), parts, across, scales))
+            found = each(pool, lambda piece, part, own, scale: _inverted(_filled(table_of(piece), part, own, scale)), range(len(parts)), parts, across, scales)
             values, pivots, negative = map(np.array, zip(*(one[:-1] for one in found)))
             if np.any(negative):
                 return LinkedEffects(np.nan, np.full(shares.shape, np.nan), pivots, int(np.sum(negative)))
