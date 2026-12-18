@@ -3,8 +3,8 @@ a new disk (https://docs.cloud.google.com/batch/docs/create-run-job-storage): ``
 while the driver runs and once more after it, and the driver brings back what it reads (``run.Run.find``, ``fetch_units``,
 ``fetch_restart``).
 
-That state is made of units, each a set of files and the record that marks them whole: a completed step's directory, what a
-begun step has finished (``units``, ``_chromosomes``), what a stopped fit goes on from (``units``), and the same of each region's run. A record
+That state is made of units (``finished``), each a set of files and the record that marks them whole: a completed step's directory, what a
+begun step has finished (``_chromosomes``), what a stopped fit goes on from, and the same of each region's run. A record
 is sent after its files and removed before one of them is replaced, so a unit without a record is never brought back; everything
 else is made again.
 

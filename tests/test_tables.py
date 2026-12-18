@@ -103,10 +103,10 @@ def test_groups_become_columns_that_new_people_get_too(tmp_path: Path) -> None:
 
 
 @pytest.mark.parametrize("written, said", [
-    ("male female male", "the covariate sex is 'male' for 2 people, and the fit knows only M, F"),
-    ("m f NA", "is 'm' for 1 people"),
-    ("1 2 1", "is '1' for 2 people"),
-    ("M F X", "is 'X' for 1 people"),
+    ("male female male", "the covariate sex is female, male here, and M, F in the table of the fit, which doesn't have 'male', the value of 2 of 3 here"),
+    ("m f NA", "doesn't have 'm', the value of 1 of 3"),
+    ("1 2 1", "doesn't have '1', the value of 2 of 3"),
+    ("M F X", "doesn't have 'X', the value of 1 of 3"),
 ])
 def test_a_group_that_the_fit_does_not_know_is_refused(tmp_path: Path, written: str, said: str) -> None:
     """It would count as the group that the others are compared with."""
@@ -115,7 +115,7 @@ def test_a_group_that_the_fit_does_not_know_is_refused(tmp_path: Path, written: 
         people.as_fitted(["sex=F"], {"sex": ["M", "F"]})
 
 
-@pytest.mark.parametrize("written, said", [("0 1 1", "is '0' for 1 people, and the fit knows only 1, 2"), ("3 3 1", "is '3' for 2 people"), ("M F M", "is 'M' for 2 people"), ("2.0 1 NA", None), ("2 2 2", None)])
+@pytest.mark.parametrize("written, said", [("0 1 1", "is 0, 1 here, and 1, 2 in the table of the fit, which doesn't have '0', the value of 1 of 3"), ("3 3 1", "doesn't have '3', the value of 2 of 3"), ("M F M", "doesn't have 'M', the value of 2 of 3"), ("2.0 1 NA", None), ("2 2 2", None)])
 def test_a_covariate_of_two_numbers_has_the_same_two_for_new_people(tmp_path: Path, written: str, said: str | None) -> None:
     """A sex that is 1 or 2 in the one table and 0 or 1 in the other would move everybody's prediction."""
     (tmp_path / "fit").mkdir()

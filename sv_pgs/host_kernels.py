@@ -7,6 +7,7 @@ import os
 import threading
 import time
 from collections.abc import Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, nullcontext
 from functools import cache
 from pathlib import Path
@@ -66,11 +67,29 @@ def _blas() -> ThreadpoolController:
     return ThreadpoolController().select(user_api="blas")
 
 
-def _launch_blas(kernel, *arguments):
-    """``launch`` for a kernel whose workers call BLAS, on one thread each."""
+@contextmanager
+def _blas_alone() -> Iterator[None]:
+    """No other parallel kernel runs meanwhile, and every BLAS call takes one thread."""
     # inside the launch lock: a limit that another thread's outlived would restore one thread for good
     with LAUNCH, nullcontext() if all(library.num_threads == 1 for library in _blas().lib_controllers) else _blas().limit(limits=1):
+        yield
+
+
+def _launch_blas(kernel, *arguments):
+    """``launch`` for a kernel whose workers call BLAS, on one thread each."""
+    with _blas_alone():
         return kernel(*arguments)
+
+
+@contextmanager
+def each_alone() -> Iterator[ThreadPoolExecutor]:
+    """As many threads as loops have workers, for work that runs on one each, BLAS calls and all. It may start no parallel loop: that would wait for this to end."""
+    with _blas_alone():
+        threads = ThreadPoolExecutor(all_workers(), thread_name_prefix="alone")
+        try:
+            yield threads
+        finally:  # after an error nobody wants the rest
+            threads.shutdown(cancel_futures=True)
 
 
 @contextmanager
@@ -113,11 +132,11 @@ def all_workers() -> int:
 
 
 @contextmanager
-def in_turns(tasks: int) -> Iterator[None]:
-    """For ``tasks`` of about the same length that don't wait for each other: ``all_workers`` where these are done a turn sooner. 16 chains need two turns on 15 workers and one on 16. If something else has
-    the last processor all the while, a turn there lasts as long as two."""
-    workers, every = numba.get_num_threads(), all_workers()
-    numba.set_num_threads(every if -(-tasks // every) < -(-tasks // workers) else workers)
+def whole_team() -> Iterator[None]:
+    """Every loop in it starts ``all_workers`` threads, for loops that take turns all the time. OpenMP ends a thread at a loop with fewer than the one before and makes a new one at the next with more, which has to
+    find a processor first. A loop that should leave one free has a task fewer than threads: the last one sleeps."""
+    workers = numba.get_num_threads()
+    numba.set_num_threads(all_workers())
     try:
         yield
     finally:

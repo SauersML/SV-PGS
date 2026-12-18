@@ -44,9 +44,12 @@ _DIGIT_MASK = (1 << DIGIT_BITS) - 1
 INT32_EXACT_DIGIT_ROWS = (2**31 - 1) // (SIGNED_CODE_OFFSET * _DIGIT_HALF)
 """Largest sample count whose int32 sum of ``s_i d_i`` (|d| <= 64) cannot overflow (264,208)."""
 
-# 8, 4: byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
+# 8, 4: the itemsizes of float64 and int32.
 _FLOAT64_BYTES = 8
 _INT32_BYTES = 4
+# The digits, and 4 fp64 buffers of the split and the sums.
+_SPLIT_BYTES = OPERAND_DIGITS + 4 * _FLOAT64_BYTES
+"""What an entry of an operand takes while it is split into ``OPERAND_DIGITS`` digits and multiplied."""
 
 
 # 3, 10, 72: cudaDataType and cublasComputeType_t values (library_types.h, cublas_api.h).
@@ -71,12 +74,6 @@ def int8_products(cupy: ModuleType, left: Any, right: Any, output: Any) -> None:
         one.ctypes.data, left.data.ptr, _CUDA_R_8I, max(left.strides[0], depth), right.data.ptr, _CUDA_R_8I, max(right.strides[0], depth),
         zero.ctypes.data, output.data.ptr, _CUDA_R_32I, max(output.strides[0] // output.itemsize, rows), _CUBLAS_COMPUTE_32I, _CUBLAS_GEMM_DEFAULT,
     )
-
-
-def _digit_working_bytes(digit_count: int) -> int:
-    """Bytes per entry for the digits and the fp64 buffers of the split and the sums, more than the split itself needs."""
-    # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
-    return digit_count + 4 * _FLOAT64_BYTES
 
 
 _FLOAT64_ROUNDING = float(np.finfo(np.float64).eps) / 2
@@ -558,17 +555,16 @@ class CodeBlockTile:
         return max(1, grantable(self._array_module, columns * per_column_bytes) // max(per_column_bytes, 1))
 
     def _codes_times(self, operand: Any) -> Any:
-        """S @ operand, [n, K] to [p_b, K] in float64. On a device a block of columns at a time (``_column_block``), whose room holds
-        the operand's padded copy, the integer products, three fp64 terms of the recombination and one chunk's digits."""
+        """S @ operand, [n, K] to [p_b, K] in float64, on a device a block of columns at a time (``_column_block``)."""
         xp = self._array_module
         columns = int(operand.shape[1])
         if columns > 1:
             variants, samples = (int(extent) for extent in self._codes.shape)
-            # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
+            # A column's operand and its padded copy, its total and three fp64 terms of the recombination, its integer products and one chunk's digits.
             per_column = (
                 2 * _FLOAT64_BYTES * samples
                 + variants * (4 * _FLOAT64_BYTES + OPERAND_DIGITS * _INT32_BYTES)
-                + _digit_working_bytes(OPERAND_DIGITS) * min(samples, INT32_EXACT_DIGIT_ROWS)
+                + _SPLIT_BYTES * min(samples, INT32_EXACT_DIGIT_ROWS)
             )
             out = xp.empty((self._variant_count, columns), dtype=xp.float64)
             width = self._column_block(columns, per_column)
@@ -589,20 +585,18 @@ class CodeBlockTile:
         operand_bytes = _FLOAT64_BYTES * columns * samples
         # fixed: the operand, the total, the integer products and two fp64 recombination terms;
         # per sample: the digit split of its operand row
-        # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
         fixed = operand_bytes + variants * columns * (3 * _FLOAT64_BYTES + OPERAND_DIGITS * _INT32_BYTES)
-        chunk = self._sample_chunk(fixed, _digit_working_bytes(OPERAND_DIGITS) * columns, INT32_EXACT_DIGIT_ROWS)
+        chunk = self._sample_chunk(fixed, _SPLIT_BYTES * columns, INT32_EXACT_DIGIT_ROWS)
         chunks = ((start, min(start + chunk, samples), *operand_digits(padded[start : start + chunk], xp)) for start in range(0, samples, chunk))
         return self._digit_block_products(self._codes, chunks, columns, OPERAND_DIGITS)[: self._variant_count]
 
     def _digit_products(self, left_codes: Any, chunks: list[tuple[int, int, Any, Any]], columns: int, digit_count: int) -> Any:
         """sum over a prepared operand's sample chunks of left_codes @ chunk, from its digits (CUDA); [p_b, K]. A block
-        of columns at a time (``_column_block``): per column the block's total, its integer products, three fp64
-        recombination terms live at once (``recombine_digit_products``) and its digits gathered from every chunk (twice: the gather and its column-major copy)."""
+        of columns at a time (``_column_block``)."""
         xp = self._array_module
         variants = int(left_codes.shape[0])
         chunk_rows = sum(stop - start for start, stop, _, _ in chunks)
-        # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
+        # A column's total and three fp64 terms of the recombination, its integer products, and its digits of every chunk, gathered and then column-major.
         per_column = variants * (4 * _FLOAT64_BYTES + digit_count * _INT32_BYTES) + 2 * digit_count * chunk_rows
         out = xp.empty((variants, columns), dtype=xp.float64) if columns > 1 else None
         width = self._column_block(columns, per_column)
@@ -647,7 +641,6 @@ class CodeBlockTile:
         self._check_operand(operand)
         variants = int(self._codes.shape[0])
         # fixed: the total, the integer products and two fp64 recombination terms
-        # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
         self._require_workspace(variants * operand.columns * (3 * _FLOAT64_BYTES + operand.digit_count * _INT32_BYTES))
         return self._digit_products(self._codes, operand.chunks, operand.columns, operand.digit_count)[: self._variant_count]
 
@@ -656,10 +649,9 @@ class CodeBlockTile:
         self._check_operand(operand)
         xp = self._array_module
         variants = int(self._codes.shape[0])
+        code_bytes = int(self._codes.size)
         # fixed: the int16 squares, their two int8 halves, the total, the integer products and two
         # fp64 recombination terms
-        code_bytes = int(self._codes.size)
-        # Byte accounting of this module's arrays: itemsizes and the number of simultaneously live arrays.
         self._require_workspace(4 * code_bytes + variants * operand.columns * (3 * _FLOAT64_BYTES + operand.digit_count * _INT32_BYTES))
         (high, high_weight), (low, low_weight) = _square_digits(xp, self._codes)
         return (

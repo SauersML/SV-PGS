@@ -43,7 +43,7 @@ def _turned(record: Record) -> Record:
     return chromosome, position, name, alt, (ref,), 1 - carried
 
 
-def _import(folder: Path, name: str, records: list[Record], people: np.ndarray) -> Path:
+def _import(folder: Path, name: str, records: list[Record], people: np.ndarray, build: str | None = None) -> Path:
     """The store of a VCF of these records for some of the people."""
     lines = [
         "##fileformat=VCFv4.2", "##contig=<ID=chr1>", "##contig=<ID=chr2>", '##INFO=<ID=SVTYPE,Number=1,Type=String,Description="t">', '##INFO=<ID=SVLEN,Number=1,Type=Integer,Description="l">',
@@ -55,7 +55,7 @@ def _import(folder: Path, name: str, records: list[Record], people: np.ndarray) 
         values = [f"./.:{carried[person]}" if carried.ndim == 1 else f"{carried[person, 0]}|{carried[person, 1]}:." for person in people]
         lines.append("\t".join([chromosome, str(position), own, ref, ",".join(alts), ".", ".", facts, "GT:CN", *values]))
     (folder / f"{name}.vcf").write_text("\n".join(lines) + "\n")
-    import_genotypes([folder / f"{name}.vcf"], folder / name, None, 1, 1 << 30)
+    import_genotypes([folder / f"{name}.vcf"], folder / name, None, 1, 1 << 30, build)
     return folder / name
 
 
@@ -81,7 +81,7 @@ def test_the_same_people_have_the_same_scores_from_files_that_say_it_otherwise(t
     with DosageStore.open(store) as own, DosageStore.open(new) as others:
         with pytest.raises(InputError, match="different variant layout"):
             predict(model, others, np.arange(12), covariates[people], cpu_budget())
-        moved, said = carried_over(model, store / SITES_FILE, others, new / SITES_FILE)
+        moved, said = carried_over(model, store / SITES_FILE, others, new / SITES_FILE, None)
         read = np.union1d(*(scoring.store_rows for scoring in model.scoring)).size
         assert said[0].startswith(f"{read} of the {read} records") and all("carry all of" in line for line in said[-2:])
         expected, found = predict(model, own, np.arange(12), covariates, cpu_budget()), predict(moved, others, np.arange(12), covariates[people], cpu_budget())
@@ -99,7 +99,7 @@ def test_what_a_file_lacks_adds_nothing_and_makes_the_range_wider(tmp_path: Path
     new = _import(tmp_path, "new", strand + records[3:26] + records[29:], np.arange(PEOPLE))
     lacking = [*MIRRORED, 26, 27, 28]
     with DosageStore.open(store) as own, DosageStore.open(new) as others:
-        moved, said = carried_over(model, store / SITES_FILE, others, new / SITES_FILE)
+        moved, said = carried_over(model, store / SITES_FILE, others, new / SITES_FILE, None)
         codes = np.array(own.read_codes(0, own.n_variants)).astype(float) - 127.0
         there = predict(moved, others, np.arange(PEOPLE), np.zeros((PEOPLE, 2)), cpu_budget())
         known = predict(replace(moved, scoring=tuple(replace(scoring, missing_variance=0.0) for scoring in moved.scoring)), others, np.arange(PEOPLE), np.zeros((PEOPLE, 2)), cpu_budget())
@@ -143,7 +143,7 @@ def test_a_file_with_letters_for_structural_variants_has_all_of_them(tmp_path: P
         means = np.array(own.read_codes(0, own.n_variants)).mean(axis=1) - 127.0
         reads = (np.arange(10, 30), model.scoring[1].store_rows)
         model = replace(model, scoring=tuple(replace(scoring, store_rows=rows, signed_means=means[rows]) for scoring, rows in zip(model.scoring, reads, strict=True)))
-        moved, said = carried_over(model, tmp_path / "own" / SITES_FILE, others, tmp_path / "new" / SITES_FILE)
+        moved, said = carried_over(model, tmp_path / "own" / SITES_FILE, others, tmp_path / "new" / SITES_FILE, None)
         expected, found = (predict(one, store, everybody, covariates, cpu_budget()).genetic.means for one, store in ((model, own), (moved, others)))
     if told_by == "nothing":
         assert "0 of its 18 structural variants" in said[0] and any("The 18 structural variants that are missing carry at most" in line for line in said)
@@ -156,7 +156,11 @@ def test_a_file_of_another_genome_build_is_refused(tmp_path: Path) -> None:
     records, store, model = _fitted(tmp_path)
     new = _import(tmp_path, "new", [(*record[:3], "C", ("A",), record[-1]) for record in records[:18]] + records[18:20], np.arange(PEOPLE))
     with DosageStore.open(new) as others, pytest.raises(InputError, match="same genome build"):
-        carried_over(model, store / SITES_FILE, others, new / SITES_FILE)
+        carried_over(model, store / SITES_FILE, others, new / SITES_FILE, None)
+    # Where both say their build, no record is compared.
+    named, new = _import(tmp_path, "named", records, np.arange(PEOPLE), "GRCh38"), _import(tmp_path, "older", records[:-1], np.arange(PEOPLE), "GRCh37")
+    with DosageStore.open(new) as others, pytest.raises(InputError, match="older is of the genome build GRCh37 and the model of GRCh38"):
+        carried_over(_model(np.random.default_rng(2), named), named / SITES_FILE, others, new / SITES_FILE, None)
 
 
 @pytest.mark.parametrize("listed", [0.0, 0.1, 1.0])

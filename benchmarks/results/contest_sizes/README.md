@@ -82,6 +82,9 @@ Two more rows stand beside the tools in `gaps.tsv`. The bar uses neither.
 | `6424fcc7` | learns a measured trait's law and takes its posterior means from samples of the effects; measured traits only | no: `0c139f4c` was read on them |
 
 **`6424fcc7`, written on 18 December 2026 at 01:22 (US Central), before its first fit.** It fits the measured traits of all four settings, each on the type of processor the other tools had for that seed.
+**Changed on 18 December 2026 at 09:52,** before any fit it concerns and before any `r2` of this version was read here: nine seeds (338 and 339 with 10,000 people, 332 and 333 with 30,000, all but 334 with 99,999)
+had their other fits on an EPYC 7702, which our computer hardly offers any more. This version fits them on an EPYC 7763 or whatever is free. Their `r2` and slopes count, their seconds are compared with nobody's.
+One more fit, seed 334 with 30,000 people and few acting variants, stopped because the shared disk was full; that says nothing about the method, so it is made again and doesn't count as failed.
 The bar is judged for `6424fcc7` as below, but over the two measured kinds alone, at every setting on which all tools and this version have ended. Yes/no traits wait for a version that samples them too.
 Expected in `r2`: with many acting variants at most 0.005 behind ridge regression at every setting, where `0c139f4c` was up to 0.037 behind; with few acting variants level with LDpred2 at 10,000 people and ahead
 of it with 30,000; slopes from 0.9 to 1.1 at heritability 0.05, and still above 1.1 at 0.008. If ridge regression stays surely ahead anywhere, that is a fault of how this version learns, and it goes on top of this page.

@@ -1,7 +1,7 @@
 # How far is each part of a fit from what the hardware can do?
 
 <!-- version -->
-*Made with 8508695d (2026-12-18), the newest of 8 versions here.*
+*Made with 6cd1f14a (2026-12-18), the newest of 10 versions here.*
 <!-- /version -->
 
 **Answer.** About ten times. A whole fit of a measured trait of 100,000 people with a million records takes 337 seconds where 16 processors of the same machine need about 35 to move its bytes and do its

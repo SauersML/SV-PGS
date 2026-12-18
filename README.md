@@ -6,10 +6,10 @@ model, SNVs and short indels as well as structural variants and copy numbers, an
 **Worth it** if you have structural variants for the same people, called or imputed, and thousands of people. In simulations an SV adds its full effect to a score once the number of
 people times the share of the trait's variance that it explains is about 30: with 100,000 people, an SV that explains 0.03% ([when SVs help](docs/when_svs_help.md)).
 
-**Not worth it** if your SVs act no more often and no more strongly than other variants: then not even the best possible score gains from them. For traits in which very many variants have a small effect,
-LDpred2 explained 0.014 more of the variance in our [comparison](benchmarks/results/yardstick/README.md), which was made with an earlier version.
+**Not worth it** if your SVs act no more often and no more strongly than other variants: then not even the best possible score gains from them.
 
-**Not finished:** yes/no traits with few cases, where ridge regression finds more today, and every statement of how sure a score or an effect is. Both are being repaired. How long a fit of 100,000 people
+**Not finished:** yes/no traits with few cases, where ridge regression finds more today; many annotations that say nothing about the trait, where LDpred2, which uses none, explained 0.036 more of the variance
+in one setting of our [comparison](benchmarks/results/yardstick/README.md); and every statement of how sure a score or an effect is. All three are being repaired. How long a fit of 100,000 people
 with millions of variants takes hasn't been measured yet.
 
 ## Install
@@ -61,8 +61,8 @@ For people of other ancestries a score can be much worse: in simulations one fro
 
 ## Your own files
 
-- **Genotypes:** VCF, BCF, PLINK 1 (`.bed`) or BGEN; several files at once if you have one for each chromosome. Imputed genotypes must be dosages, not best guesses.
-- **SVs** in a VCF are recognised by themselves. For PLINK and BGEN, `--svs` takes a table with the columns `id`, `type` and `length`, and `--build GRCh38` says that the positions are of that genome build, for which a fit knows what each variant does to genes.
+- **Genotypes:** VCF, BCF, PLINK 1 (`.bed`) or BGEN; several files at once if you have one for each chromosome. Imputed genotypes must be dosages, not best guesses. The genome build is recognised by itself; for GRCh38 (hg38) a fit knows what each variant does to genes.
+- **SVs** in a VCF are recognised by themselves. For PLINK and BGEN, `--svs` takes a table with the columns `id`, `type` and `length`.
 - **People:** a table with a column `id`, the traits and the covariates, and `NA` where a value isn't known. A yes/no trait is 1 or 0. Always give age, sex and the first principal components of the genotypes (`plink2 --pca` makes them) as covariates.
 - **Relatives:** give them the same value in a column `family`, so that they are held out together. Otherwise the score looks better than it is.
 - **New people:** a store and a table of their own, as in the example, with the covariates written as in the fit's table. `score` finds the variants by position and alleles, and says how much of the score

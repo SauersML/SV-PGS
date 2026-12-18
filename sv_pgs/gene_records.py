@@ -20,7 +20,7 @@ import numpy as np
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray, U8Array
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore, StoreRowReader, VariantTable
-from sv_pgs.draw_laws import SampledDraws
+from sv_pgs.draw_laws import SampledDraws, ThroughGenes
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
 
 GENE_EFFECTS = ("trait", "variant", "chromosome", "position", "kind", "genes", "effect", "error", "own", "through_genes")
@@ -192,30 +192,37 @@ class WithGenes:
         total = np.asarray(effects[changed], dtype=np.float64)
         np.add.at(total, line, share[:, None] * np.asarray(law.effects[of], dtype=np.float64))
         effects[changed] = total
-        mean, through = moved(law.mean, share), np.zeros(rows.size)
-        np.add.at(through, at, share * law.mean[of])
+        mean = moved(law.mean, share)
         positive, variance = np.zeros((2, rows.size))
         positive[kept], variance[kept] = law.positive[variants], law.variance[variants]
         # The two effects of a variant aren't independent, given the genotypes: together only the draws know them.
         # ``draw_spread`` times a draw's distance from the draws' mean is its distance from the effects; without it the draws lie about the effects themselves.
         away = total - mean[changed, None] if scoring.draw_spread is None else scoring.draw_spread * (total - total.mean(axis=1, keepdims=True))
         positive[changed], variance[changed] = (mean[changed, None] + away > 0.0).mean(axis=1), np.square(away).mean(axis=1)
+        by_member = np.argsort(at, kind="stable")
+        through = ThroughGenes(at[by_member], np.searchsorted(genes, of[by_member]), share[by_member], np.asarray(law.effects[genes]), np.asarray(law.mean[genes]))
         return replace(
             scoring, store_rows=rows, signed_means=means, signed_scales=scales, coefficients=moved(scoring.coefficients, share),
-            posterior_draws=SampledDraws(np.asarray(effects), mean, variance, positive, moved(law.prior_variance, share**2), law.key, through_genes=through),
+            posterior_draws=SampledDraws(np.asarray(effects), mean, variance, positive, moved(law.prior_variance, share**2), law.key, genes=through),
         )
+
+
+def changed_genes(store: DosageStore) -> dict[int, str]:
+    """Which genes each row of ``store`` takes a working copy from, with a minus before the name, or adds one to; nothing for the others."""
+    genes: dict[int, list[str]] = {}
+    for row, gene, copies in store.gene_copies or ():
+        genes.setdefault(row, []).append(f"{'-' if copies < 0 else '+'}{gene}")
+    return {row: ",".join(names) for row, names in genes.items()}
 
 
 def gene_effects(names: Sequence[str], models: Sequence[ScoringModel], store: DosageStore) -> Iterator[tuple[object, ...]]:
     """For each trait and each variant of ``store`` that takes away or adds a working copy of a gene: which genes, a minus before one that it takes away, its effect per allele with the standard error,
     and what of the effect is the variant's own and what it shares with all that change the same genes."""
-    genes: dict[int, list[str]] = {}
-    for row, gene, copies in store.gene_copies or ():
-        genes.setdefault(row, []).append(f"{'-' if copies < 0 else '+'}{gene}")
+    genes = changed_genes(store)
     table, among = store.variant_table, np.array(sorted(genes), dtype=np.int64)
     for name, model in zip(names, models, strict=True):
         law = model.posterior_draws
-        if law.through_genes is None:
+        if law.genes is None:
             continue
         there = np.flatnonzero(np.isin(model.store_rows, among))
         rows = model.store_rows[there]
@@ -224,4 +231,4 @@ def gene_effects(names: Sequence[str], models: Sequence[ScoringModel], store: Do
         for at, (row, variant) in enumerate(zip(rows.tolist(), table.variant_ids(rows), strict=True)):
             chromosome = store.chromosomes[int(np.searchsorted(store.chromosome_starts, row, side="right")) - 1]
             kind = VARIANT_CLASSES[int(table.variant_class[row])].value
-            yield name, variant, chromosome, int(table.position[row]), kind, ",".join(genes[row]), whole[at], error[at], whole[at] - through[at], through[at]
+            yield name, variant, chromosome, int(table.position[row]), kind, genes[row], whole[at], error[at], whole[at] - through[at], through[at]

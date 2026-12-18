@@ -4,4 +4,4 @@ cores = 4
 memory_gb = 8
 
 [[step]]
-run = "python -m benchmarks.one_strong_record $OUT/fits.tsv --method now --workers 4"
+run = "python -m benchmarks.one_strong_record $OUT/fits.tsv --method now --seeds 0 144 --workers 4"

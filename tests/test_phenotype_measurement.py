@@ -102,6 +102,9 @@ def test_the_readings_sums_match_a_dense_grid_on_any_number_of_workers():
     arguments = (residuals, first, 4.0, np.log(_SHARES), _VARIANCES)
     posterior = level_posterior(*arguments)
     levels = np.linspace(-20.0, 20.0, 4001)
+    # An error's square under a normal level at a distance d: the step errs by the stated part of (d + v 2 pi / step)^2 + v, at most twice
+    # 1 + (2 pi / c)^2 of the square's mean d^2 + v, and by the stated part of the sum it is divided by.
+    of_squares = 3.0 * _stated_error(50) * (1.0 + (2.0 * np.pi / _level_step(50)) ** 2)
     for person in range(50):
         own = slice(first[person], first[person + 1])
         errors = residuals[own][:, None] - levels
@@ -111,7 +114,7 @@ def test_the_readings_sums_match_a_dense_grid_on_any_number_of_workers():
         shares = joint / joint.sum(axis=2, keepdims=True) * (weights / weights.sum())[:, None]
         np.testing.assert_allclose(posterior.shares[:, own], shares.sum(axis=1).T, rtol=0.0, atol=1e-5)
         np.testing.assert_allclose(posterior.pull[own], np.sum(shares * errors[..., None] / _VARIANCES, axis=(1, 2)), rtol=0.0, atol=1e-5)
-        np.testing.assert_allclose(posterior.squares[:, own], np.sum(shares * np.square(errors)[..., None], axis=1).T, rtol=1e-5, atol=1e-5)
+        np.testing.assert_allclose(posterior.squares[:, own], np.sum(shares * np.square(errors)[..., None], axis=1).T, rtol=of_squares, atol=0.0)
     workers = numba.get_num_threads()
     numba.set_num_threads(1)
     try:
@@ -182,9 +185,23 @@ def test_a_fit_ends_at_the_same_maximum_wherever_it_begins(gross_share):
     reached = model.fit(model.start(1.0))
     assert reached.variances.size == 1 + (gross_share > 0.0)
     starts = [model.start(exponent) for exponent in (-2.0, 0.0, 3.0)] + [model.start(1.0) for _place in range(2)]
-    starts[3][model.ratio_place], starts[4][model.ratio_place + 1] = -40.0, -30.0
+    starts[3][model.ratio_place], starts[4][model.ratio_place + 1] = -40.0, 0.0
     for start in starts:
         assert abs(model.fit(start).value - reached.value) < 4.0 * FIT_TOLERANCE, start
+
+
+def test_a_noise_far_below_the_levels_variance_gets_a_further_size():
+    """Two readings that are nearly one make the rounding, and the noise that begins there, a 1e-25th of the level's variance."""
+    person_index, values, _gross_values, design, _gross = _simulated(200, 4.0, 1.0, seed=12)
+    values[1] = values[0] + 1e-12
+    model = _Model(_as_recorded(person_index, values, design))
+    parameters = model.start(1.0)
+    parameters[model.ratio_place + 1] = 0.0
+    parameters[model.ratio_place] = np.log(4.0 / model.at(parameters).rounding)
+    point = model.at(parameters)
+    assert point.rounding < 1e-24 and point.level_variance == pytest.approx(4.0)
+    assert np.all(np.isfinite(model.grown(point)))
+    assert abs(model.fit(parameters).value - model.fit(model.start(1.0)).value) < 4.0 * FIT_TOLERANCE
 
 
 def test_a_fit_that_ends_short_of_its_maximum_says_so(monkeypatch, caplog):
@@ -334,7 +351,7 @@ def test_equal_rounded_readings_do_not_choose_the_transform():
         rounding = model._rounding(box_cox(values, exponent)[1]).mean()
         assert -0.5 * np.log(2.0 * np.pi * rounding) <= -np.mean(box_cox(values, exponent)[1])  # the densities' bound, a reading
         # From a law with a tenth of the readings at the lowest variance.
-        spiked = np.append(model.start(exponent), [np.log(0.1 / 0.9), np.log(rounding) - 5.0])
+        spiked = np.append(model.start(exponent), [np.log(0.1 / 0.9), 0.0])
         reached[exponent] = model.evidence(model.fit(spiked))
     assert reached[1.0] > reached[0.0] + 0.5
 

@@ -1,7 +1,7 @@
 # Does the report say rightly how much each type of variant matters, and how sure that is?
 
 <!-- version -->
-*Made with e47f38c8 (2026-12-17), the newest of 3 versions here.*
+*Made with 9f40f03d (2026-12-18), the newest of 6 versions here.*
 <!-- /version -->
 
 **Answer.** Not yet. With 10,000 people the 90% range of the genetic variance in deletions holds the truth in 21 of 37 simulated traits, and of all structural variants (SVs) in 22; under the true law of the effects it is 32 and 31.
@@ -34,6 +34,35 @@ of all effects then say how much variance each type of variant has among the peo
 - **More rounds don't mend it.** With 10,000 people 28 of the 37 fits had settled, and deletions hold in 15 of these and in 6 of the other 9.
 - **Drawing the law mends the types, not the total.** With `package's laws` the ranges of SVs hold, but the total then lies far too high: 2.0 times the truth with 10,000 people, 1.2 times with 100,000.
 
+**Would laws of their own for the chains mend it?** Not enough, and they cost accuracy. In 96 traits, eight of each of the twelve kinds, with 10,000 people and records, the package's 16 chains went on from where they stood,
+each under another law drawn from the learner's estimate of its error, with the overall size drawn as always. `own 16` is that once, `own 32` twice with other laws. In `wide 32` SVs also have a wider prior: their factor always
+matters, and beforehand its logarithm has the standard deviation log 9 around no difference. In how many of the 96 traits the 90% range of the genetic variance holds, and below that its median width for all SVs in units of
+the whole genetic variance, and r2 in people outside the fit (paired standard error):
+
+| Type | `package` | `own 16` | `own 32` | `wide 32` | `true law` |
+|---|---|---|---|---|---|
+| all | 83 | 88 | 93 | 89 | 86 |
+| all SVs | 53 | 79 | 81 | 88 | 86 |
+| deletions | 55 | 75 | 78 | 82 | 86 |
+| duplications | 77 | 80 | 85 | 87 | 88 |
+| insertions | 69 | 86 | 86 | 89 | 88 |
+| repeats | 86 | 92 | 92 | 91 | 93 |
+| SNVs | 82 | 88 | 91 | 94 | 87 |
+| short indels | 73 | 84 | 85 | 87 | 90 |
+| all SVs' share | 46 | 68 | 70 | 85 | 86 |
+| deletions' share | 52 | 69 | 72 | 80 | 86 |
+| width for all SVs | .08 | .18 | .21 | .24 | .23 |
+| r2 less the package's | 0 | -.0116 (.0029) | -.0146 (.0032) | -.0105 (.0035) | |
+
+- **None of them passes the rule.** Deletions hold in 75 and 78 of 96 where 81 are needed, and with `own 32` the total holds in 93 where 92 are the most. `wide 32` fails by
+  SNVs (94) and by deletions' share. The bar for r2, set beforehand, was a loss of at most .002 and two paired errors: all three lose more.
+- **Most of what is left comes from the prior.** Of the 21 deletions that `own 16` misses, the truth lies above the range in 21. In ten of the twelve kinds SVs are nine times as strong as other variants. One trait says little about that,
+  and the learner's prior takes them for like the others. The wider prior brings most of it back, but in the 16 traits where SVs are like the others it gives them 5.7 times their true variance (the package 2.0, the true law 1.4).
+- **Many of the drawn laws are far off.** In the median trait the 16 laws together expect 44 times the true variance of all records, the package's two middles 0.84 times. That this is what costs r2 is a guess.
+- **Effects and law drawn in turn** (`joint`: 16 chains of 300 rounds, half from each start) say nothing here. By a limit set beforehand, 1.2 for the scatter of all chains over that within one, the chains agree in none of the 13 traits that
+  the time allowed. In these the range for all SVs holds in 8, the package's in 7, that of `own 16` in 10 and the true law's in 12.
+- **Time.** On 16 processors the package learns and samples in 5.6 s a trait, 16 more laws take 3.4 s, and the joint chain 7.4 minutes.
+
 **The means.** The sum of the posterior means over the sum of the truths, with the posterior error in brackets. With 100,000 people these are the nine settled traits:
 
 | Type | 10,000: package | true law | 100,000: package | true law |
@@ -62,6 +91,9 @@ of all effects then say how much variance each type of variant has among the peo
 **The files.** `coverage.tsv` counts for each set of draws, type and quantity how often the ranges hold (`held_90`, `held_95`), how often the truth lies above or below the 90% range, and the means and medians over the truths; `excess` is by how many
 posterior standard deviations the truths' sum lies above the means'. `traits.tsv` has the genetic variance and SVs' share for each trait: the truth, and the 2.5, 50 and 97.5% points of the draws.
 
+`own_laws.tsv` is the table of the 96 traits, and of the 13 of the joint chain, for each quantity: `means` is the sum of the means over that of the truths, `width` the median width of the 90% range (in units of the whole genetic variance
+for a variance, the upper end over the lower for a ratio).
+
 **Again.** At the tag `experiment/slopes_of_varying_records/96f00d39`, which is 591f4350 with one repair of the benchmark: the true slopes leave out records that don't vary in training. Main has that repair as e47f38c8. The cohorts are those of
 [`learn_on_genotypes`](../learn_on_genotypes/README.md):
 
@@ -80,3 +112,12 @@ The large cohort is made without `--people` and `--records`:
     uv run python -m benchmarks.averages.type_coverage OUT/large.tsv
 
 On 16 processors the small one took 38 minutes and the large one 108. Both runs had more traits on their list and were stopped at that time, so the last trait of each is incomplete. The large one holds the products of all records, 40 GB.
+
+The laws of their own ran on 6424fcc7 and the joint chain at the tag `experiment/people_decide_in_the_joint_chain/014c008d`, with `own_laws.py`, `own_joint.py` and `own_table.py` from `benchmarks/averages` in commit 9f40f03d, which main no longer has.
+The heads of the first two hold the rules. They took 65 and 105 minutes on 16 processors:
+
+    T=$(for s in 0 1 2 3 4 5 6 7; do for k in measured published none_sparse sparse wide_sparse against_sparse weak dense none_dense faint wide_dense against_dense; do echo ${k}_$s; done; done)
+    uv run python -m benchmarks.averages.own_laws SMALL OUT/own.tsv $T --starts --laws 10 --store SMALL/work/store > OUT/own.out
+    uv run python -m benchmarks.averages.own_joint SMALL OUT/joint.tsv $T --starts --laws 10 --joint 300/16 > OUT/joint.out
+    uv run python -m benchmarks.averages.own_table OUT/own.tsv OUT/own.out
+    uv run python -m benchmarks.averages.own_table OUT/own.tsv,OUT/joint.tsv OUT/own.out,OUT/joint.out "true law,package,own 16,joint"

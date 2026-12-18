@@ -571,7 +571,7 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
 
     def launch(kernel, first, *arguments):
         if kernel is piece_chains.draw:
-            drawn.append(np.count_nonzero(first >= 0))  # the chains
+            drawn.append(first.shape[1])  # the chains whose products they are
         return launched(kernel, first, *arguments)
 
     def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
@@ -721,17 +721,21 @@ def test_the_second_chain_of_a_pair_is_the_first_one_with_the_normal_numbers_tur
 
 
 def test_a_pair_stays_together() -> None:
-    """In one set of sums, or the halves would say too little of an average's error. And a yes/no trait's chains come without pairs."""
+    """In one set of sums, or the halves would say too little of an average's error."""
     problem = linked_problem(5)
     model = model_of(problem)
     for count, sets in ((4, [0, 0, 0, 1]), (3, [0, 0, 1])):
         with pytest.raises(ValueError, match="a pair is two chains"):
             chains_over(problem, {0: (model, count)}, sets=sets, passes=1, seed=1, paired=True)
-    with pytest.raises(ValueError, match="without pairs"):
-        chains_over(problem, {0: (model._replace(reference=SimpleNamespace()), 4)}, sets=[0, 0, 1, 1], passes=1, seed=1, paired=True)
     paired, single = (chains_over(problem, {0: (model, 4)}, sets=[0, 0, 1, 1], passes=1, seed=1, paired=own) for own in (True, False))
     with pytest.raises(ValueError, match="go on from single ones"):
         paired.go_on(**single.held())
+
+
+def test_a_likelihood_written_about_a_reference_has_no_chains_of_this_kind() -> None:
+    problem = linked_problem(5)
+    with pytest.raises(ValueError, match="have chains of their own"):
+        chains_over(problem, {0: (model_of(problem)._replace(reference=SimpleNamespace()), 4)}, sets=range(4), passes=1, seed=1)
 
 
 def test_chains_go_on_elsewhere_to_the_bit() -> None:
