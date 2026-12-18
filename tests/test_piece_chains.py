@@ -270,7 +270,7 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
     for traits in ([0], [1], [2], [0, 1], [1, 0], [2, 1], [1, 2, 0]):
         chains = chains_over(problem, [parts[trait] for trait in traits], traits, adjusted, sets=range(len(traits)), passes=1, seed=1)
         read(chains, problem, np.ones(len(traits)))
-        assert len(chains._weighed) == len(traits) and len({id(own.tables) for own in chains._weighed}) == len({trait == 2 for trait in traits})
+        assert len(chains._common.weighed) == len(traits) and len({id(own.tables) for own in chains._common.weighed}) == len({trait == 2 for trait in traits})
         for trait, own in zip(sorted(traits), chains._by_trait, strict=True):
             np.testing.assert_allclose(own.left, beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
             (linked, _ends, (partners,)), = own.links.values()
@@ -299,8 +299,8 @@ def test_what_people_s_weights_make_is_one_for_all_chains_on_a_source_for_as_lon
 
     source = Source()
     one, other = begun(source, 1), begun(source, 2)
-    held, = one._weighed
-    assert other._weighed == [held]
+    held, = one._common.weighed
+    assert other._common.weighed == [held]
     assert_same(other, begun(Source(), 2))
     there = weakref.ref(held)
     del held, one
