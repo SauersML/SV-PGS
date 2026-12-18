@@ -278,7 +278,7 @@ def _add_rows(typingctx, target, t, values, source, lanes):
 
 @intrinsic
 def _add_list(typingctx, target, t, far, rule, code, person, first, stop, tile, lanes):
-    """target[t] += the sum of far[``rule``, code[e]] tile[person[e]] over the entries e from ``first`` to ``stop``."""
+    """target[t] += the sum of far[``rule``, code[e]] tile[person[e]] over the entries e from ``first`` to ``stop``. Without a ``person`` the entries are the tile's rows in turn."""
     def generated(context, builder, signature, arguments):
         (own, kind), at, (ways, of_ways), way, (codes, of_codes), (people, of_people), begin, end, (rows, of_rows), _lanes = zip(arguments, signature.args)
         at, way, begin, end = (context.cast(builder, *number, types.intp) for number in (at, way, begin, end))
@@ -287,7 +287,7 @@ def _add_list(typingctx, target, t, far, rule, code, person, first, stop, tile, 
             e = builder.add(begin, e)
             byte = builder.zext(builder.load(_entry(context, builder, of_codes, codes, e)), way.type)
             value = builder.load(cgutils.get_item_pointer(context, builder, of_ways, arrayobj.make_array(of_ways)(context, builder, ways), [way, byte]))
-            place = context.cast(builder, builder.load(_entry(context, builder, of_people, people, e)), of_people.dtype, types.intp)
+            place = e if isinstance(of_people, types.NoneType) else context.cast(builder, builder.load(_entry(context, builder, of_people, people, e)), of_people.dtype, types.intp)
             return value, _row(context, builder, of_rows, rows, place, lanes)
 
         _add_sum(context, builder, kind, lanes, _row(context, builder, kind, own, at, lanes), builder.sub(end, begin), term)
@@ -395,8 +395,7 @@ def _back_block(form, part, g, b, far, tile, held, sums, total, lanes):
             continue
         rule, line = _rule(form, low + j), form.line[low + j]
         if line >= 0:
-            for i in range(tile.shape[0]):
-                _put(total, j, far[rule, np.int64(form.plain[line, start + i]) & (_CODES - 1)], tile, i, lanes)
+            _add_list(total, j, far, rule, form.plain[line, start:stop], None, 0, tile.shape[0], tile, lanes)
         else:
             _add_list(total, j, far, rule, form.code, form.person, own, e, tile, lanes)
 
@@ -476,29 +475,27 @@ def _run_values(form, part, r, power, steps, values, lanes):
 
 
 class Noted(NamedTuple):
-    """What the tables of a ``Part``'s runs have beside the variants' commonest codes, which count 0: the ``row`` of the parts, the variant whose code it is (``place``) and how far that is from the commonest
-    (``much``), run by run in the tables' order, a run's from ``PART`` times its first row on and up to ``until`` [run]."""
+    """What the tables of a ``Part``'s runs have beside the variants' commonest codes, which count 0: a ``row`` of the parts and the ``code`` it has, record by record. A run's begin at ``PART`` times its first
+    row, those of its record s end at ``until`` [run, s], where the next one's begin."""
 
     until: NDArray[np.int64]
     row: NDArray[np.int32]
-    place: NDArray[np.int32]
-    much: NDArray[np.float32]
+    code: NDArray[np.int8]
 
 
 @compiled(nogil=True)
 def _note(form, part, r, noted):
     """The entries of run ``r``."""
     u, at = part.runs[r], part.ahead[r] * PART
-    for q in range(PARTS):
-        for t in range(form.edges[u, q], form.edges[u, q + 1]):
-            for j in range(PART):
-                variant = part.slot[r, q * PART + j]
-                if variant >= 0:
-                    value = np.int64(form.table[form.few[u] + t, j]) - form.base[form.slot[u, q * PART + j]]
-                    if value != 0:
-                        noted.row[at], noted.place[at], noted.much[at] = part.ahead[r] + t, variant, value
-                        at += 1
-    noted.until[r] = at
+    for s in range(RUN):
+        if part.slot[r, s] >= 0:
+            base, q = form.base[form.slot[u, s]], s // PART
+            for t in range(form.edges[u, q], form.edges[u, q + 1]):
+                code = np.int64(form.table[form.few[u] + t, s % PART])
+                if code != base:
+                    noted.row[at], noted.code[at] = part.ahead[r] + t, code
+                    at += 1
+        noted.until[r, s] = at
 
 
 @compiled(nogil=True)
@@ -763,8 +760,11 @@ def _hand_over_people(form, far, leaving, steps, entering, noted, s, blocks, col
             if entering.mine[g, j] >= 0:
                 _put(into, entering.mine[g, j], 1.0, total, g * GROUP + j, lanes)
     for r in range(entering.runs.shape[0]):
-        for at in range(entering.ahead[r] * PART, noted.until[r]):
-            _put(into, np.int64(noted.place[at]), noted.much[at], rows, np.int64(noted.row[at]), lanes)
+        at = entering.ahead[r] * PART
+        for s in range(RUN):
+            own, at = at, noted.until[r, s]
+            if entering.slot[r, s] >= 0:  # a table's codes count from the base, as a list's do for a record in no run
+                _add_list(into, entering.slot[r, s], far, form.base[form.slot[entering.runs[r], s]] & (_CODES - 1), noted.code, noted.row, own, at, rows, lanes)
 
 
 @compiled(nogil=True)
@@ -1073,11 +1073,10 @@ def handed_over(
     with workers_for(known.samples * (scale.size + factor.size) * chosen.size):
         # Kept whatever its size: every piece of a read asks for the same.
         of_people = lanes * (stretches.size - 1) * factor.size
-        size = -(-(of_runs + threads * desk + of_people + 3 * entries) // singles)  # 3: ``Noted``'s arrays with a number an entry
+        size = -(-(of_runs + threads * desk + of_people + 2 * entries) // singles)  # ``Noted``'s two arrays
         threads, room = numba.get_num_threads(), _kept.setdefault(known.packed, _Kept()).of(size, current_broker()).view(np.float32)
         values, desks, found, rest = np.split(room, np.cumsum([of_runs, threads * desk, of_people]))
-        row, place, much = (rest[number * entries : (number + 1) * entries] for number in range(3))
-        noted = Noted(np.empty(of_entering.runs.size, dtype=np.int64), row.view(np.int32), place.view(np.int32), much)
+        noted = Noted(np.empty((of_entering.runs.size, RUN), dtype=np.int64), rest[:entries].view(np.int32), rest[entries : 2 * entries].view(np.int8))
         moved = _tiled(steps, scale, wide, np.float32)
         if begun is not None:
             begun()
