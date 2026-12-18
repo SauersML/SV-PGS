@@ -1,5 +1,9 @@
 # Where does benefit from structural variants get lost between the raw calls and the score?
 
+<!-- version -->
+*Made with 41ce36a2 (2026-12-17), the newest of 9 versions here.*
+<!-- /version -->
+
 **Answer.** Mostly in the law of the effects that a trait learns, as far as is known; four places have no number yet. Where structural variants (SVs) hold a tenth of the genetic variance, 0.1 in r2 is all they can bring. A measured trait with weak SVs lost .016 (standard error .002) of it, and a yes/no trait with 200 cases .010 (.002). Both were measured before today's learner, which hasn't been compared with and without SVs. With 1% cases the whole score reached an r2 of .11 where .18 was possible, and how much of that is due to SVs is being measured. Rare SVs that hit the same gene have no shared effect, which costs at most .009. Not telling the fit what an SV does to a gene costs about .005 (.001) of the .1, if effects follow function as strongly as published.
 
 **One scale.** Each loss is given as the r2 with the true genetic value that is lost where SVs hold a tenth of the genetic variance. What share they hold in real traits isn't known. Losses of the whole score, SVs or not, can't

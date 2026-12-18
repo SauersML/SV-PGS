@@ -3,10 +3,10 @@
 Made by `python -m benchmarks.index` from the pages, the results' folders and git's history. Don't edit it. **Nothing here was run again for it:** a
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
-- **44 of 95 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
+- **44 of 97 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
 - **7 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
-- **63 of the 67 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
+- **63 of the 69 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
 - **37 of 79 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
@@ -44,7 +44,7 @@ the fits that stored theirs, each on the cores it had.
 | [function_annotations](results/function_annotations) | `prior_study/cohort.py`, `function_prior.py` at 44169056 | a3d97b7a, ee1f0360, f5243ea7 and 2 more | 2026-12-17 | 0 to 31 | made-up traits on public 1000 Genomes haplotypes, and public tables of the human genome |  | doesn't say how long it takes |
 | [function_expression](results/function_expression) | `bench_real/fetch_mage.py` at 44169056, `function_expression.py` at 44169056 |  |  |  | public 1000 Genomes genotypes and MAGE expression |  | names no commit; doesn't say how long it takes |
 | [gene_columns](results/gene_columns) | `prior_study/gene_prediction.py` | ff92a7e3 | 2026-12-16 |  |  |  | has no command; no answer yet; doesn't say what the data are; doesn't say how long it takes |
-| [gene_sharing](results/gene_sharing) | `prior_study/gene_gain.py`, `prior_study/gene_prediction.py`, `prior_study/genes.py` | ff92a7e3, 03d2e24f, f79859e6 and 1 more | 2026-12-16 | 0 to 31 | made up | 64.5 h in 1152 fits | has no command; no answer yet |
+| [gene_sharing](results/gene_sharing) | `gene_ceiling.py`, `prior_study/gene_gain.py`, `prior_study/gene_prediction.py`, `prior_study/genes.py` | ff92a7e3, 03d2e24f, f79859e6 and 1 more | 2026-12-16 | 0 to 31 | made up | 64.5 h in 1152 fits | has no command; no answer yet |
 | [gene_sharing_expression](results/gene_sharing_expression) | `bench_real/fetch_mage.py` at 44169056, `breaking_variants.py` at 44169056 |  |  |  | public 1000 Genomes genotypes and MAGE expression | the page says 22 minutes | names no commit |
 | [gene_sharing_yes_no](results/gene_sharing_yes_no) |  | 59accff7 | 2026-12-16 | 0 to 15 | made up | 3.65 h in 192 fits | names no script |
 | [harmless](results/harmless) | `harmless.py` | 2ba1e8b8, ecf34d31 | 2026-12-17 | 0 to 9 |  | 18.1 h in 2276 fits | doesn't say what the data are |
@@ -57,7 +57,7 @@ the fits that stored theirs, each on the cores it had.
 | [learn_on_genotypes](results/learn_on_genotypes) | `averages/learn_law.py`, `averages/learn_on_genotypes.py`, `law_test.py`, `run_commit.py`, `averages/slope_shift.py` at 29a9f076 | 35b6215d, 810c95fe, 17d09b91 and 1 more | 2026-12-17 | 0 to 7 | made up | 1.6 h in 136 fits | 810c95fe: the learned law of a measured trait ran away, so its r2, intervals and laws don't count; 35b6215d, 810c95fe: a measured trait's learned law had too much variance where covariates explain a record; 810c95fe: a law learned outside the package took its scale from everybody, not from the people of the fit; 17d09b91, fda3bdd7: the penalty weights were judged by another evidence, so compare these fits only with each other |
 | [learning_schedules](results/learning_schedules) | `law_test.py`, `averages/learn_law.py` | d74448e6 | 2026-12-17 |  | made up | 0.259 h in 30 fits | d74448e6: the penalty weights were judged by another evidence, so compare these fits only with each other |
 | [likelihood](results/likelihood) | `likelihood.py` |  |  |  |  |  | no answer yet, no fits here, and no version named |
-| [limits](results/limits) | `summarize.py` | 906c0c47, b08edabc, 11dfdba0 and 3 more | 2026-12-17 |  |  | 0.269 h in 56 fits | 11dfdba0, ea08d964: the learned law of a measured trait ran away, so its r2, intervals and laws don't count; b08edabc, 11dfdba0, ea08d964, 76b07aec, c112d02f: a measured trait's learned law had too much variance where covariates explain a record; doesn't say what the data are |
+| [limits](results/limits) | `summarize.py` | 906c0c47, 73a17071, b08edabc and 4 more | 2026-12-17 |  |  | 0.343 h in 82 fits | 11dfdba0, ea08d964: the learned law of a measured trait ran away, so its r2, intervals and laws don't count; b08edabc, 11dfdba0, ea08d964, 76b07aec, c112d02f: a measured trait's learned law had too much variance where covariates explain a record; doesn't say what the data are |
 | [look_beyond](results/look_beyond) | `look_beyond.py` at 472f826c | f7c632fd | 2026-12-17 | 100 to 159 |  | the page says half an hour | f7c632fd: a measured trait's learned law had too much variance where covariates explain a record; f7c632fd: structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357; doesn't say what the data are |
 | [medium_svs](results/medium_svs) | `prior_study/medium_svs.py` | 00588216, a4c4258a | 2026-12-16 |  | traits made up on public 1000 Genomes haplotypes |  | doesn't say how long it takes |
 | [million_records](results/million_records) | `panel_parts.py`, `panel_cohort.py`, `million_ridge.py` at ae6d5bb3, `million_logistic_ridge.py` at ae6d5bb3, `run_commit.py`, `million_sweeps.py` at ae6d5bb3 | ddc6839d, ad9e7b4e, b6c83605 and 1 more | 2026-12-17 | 0 to 99, 20261217 | traits made up on public 1000 Genomes haplotypes | 58.1 h in 381 fits |  |
@@ -99,9 +99,11 @@ the fits that stored theirs, each on the cores it had.
 | [sv_gain](results/sv_gain) | `prior_study/sv_gain.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py`, `prior_study/tagging.py` | 13864218 | 2026-12-16 | 0 to 17 | traits made up on public 1000 Genomes haplotypes | 113 h in 1008 fits |  |
 | [sv_gain_all_records](results/sv_gain_all_records) |  | cd0941b2, a941fb4e, c38a9884 and 1 more | 2026-12-16 | 200 to 215 |  | 146 h in 1536 fits | names no script; doesn't say what the data are |
 | [sv_grid](results/sv_grid) | `sv_grid_theory.py` at 44169056, `sv_grid.py` at c22111b7 | c22111b7 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes | 46 h in 116 fits |  |
+| [sv_losses](results/sv_losses) | `averages/sv_in_law.py`, `sv_sites.py`, `sv_losses.py` | 41ce36a2, f908de81, 591f4350 and 6 more | 2026-12-17 |  | made up |  | f908de81, b08edabc: a measured trait's learned law had too much variance where covariates explain a record; doesn't say how long it takes |
 | [sv_pays](results/sv_pays) | `prior_study/altered.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 125a8730, `sv_pays.py` at 125a8730, `prior_study/arms.py` | a6be28f8, c03e1396, b69653a6 and 1 more | 2026-12-16 | 0 to 17 | made-up traits on public 1000 Genomes haplotypes | 21 h on 8 cores |  |
 | [theory](results/theory) | `theory_score.py` at 44169056, `sv_study_prediction.py` at experiment/theory, `prior_study/cohort.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 44169056 | 52db1e10, 8330be9f, 008bbbd0 and 3 more | 2026-12-16 | 0 to 13, 200 to 215 | made-up traits on public 1000 Genomes haplotypes | 3 h on 16 cores |  |
 | [time_law](results/time_law) | `time_law.py` at 2831ead6, `factor_spread.py` at b833ed38 | b833ed38, 9a2e9299, 8eabc60f and 3 more | 2026-12-16 | 0 to 2 | made up | 4.66 h in 928 fits |  |
+| [traits_in_one_read](results/traits_in_one_read) | `averages/traits_beside.py` at 6eeda0b6 | 73a17071, 5568d390 | 2026-12-17 | 0 |  | 1.15 h in 27 fits | 5568d390: a measured trait's learned law had too much variance where covariates explain a record; 5568d390: a law learned outside the package took its scale from everybody, not from the people of the fit; doesn't say what the data are |
 | [trial_budget](results/trial_budget) | `rare_disease.py`, `contest.py` | 1b18cd89, caf32d97 | 2026-12-17 | 0 to 9 | made up | 3.53 h in 22 fits |  |
 | [variant_effects](results/variant_effects) | `run.py`, `variant_effects.py`, `panel_people.py`, `evolve.py`, `evolved_traits.py`, `sv_links.py` at 6e511b4a | d74448e6, b2fd9e43, 6e511b4a | 2026-12-17 |  | made up | the page says 4 minutes |  |
 | [weak_signal](results/weak_signal) | `prior_study/convergence.py` at bf1e0094 | bf1e0094 | 2026-12-16 | 0 to 4 | made-up traits on public 1000 Genomes haplotypes | the page says 3 to 83 minutes |  |
@@ -120,8 +122,8 @@ One row for each section with measured numbers: the results it links to, and how
 
 | Page | Section | With numbers | Rests on |
 | --- | --- | --- | --- |
-| [README.md](../README.md) | SV-PGS | 1 | [when_svs_help.md](../docs/when_svs_help.md) |
-| [README.md](../README.md) | Try it | 1 | [files.md](../docs/files.md); its own commands |
+| [README.md](../README.md) | SV-PGS | 1 | yardstick: 1 open; [when_svs_help.md](../docs/when_svs_help.md) |
+| [README.md](../README.md) | Try it | 1 | [what_drives_accuracy.md](../docs/what_drives_accuracy.md); [files.md](../docs/files.md); its own commands |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What drives accuracy | 2 | ceilings |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 1. It matters most whom the score was trained on | 1 | sv_gain |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 2. A variant counts once it is strong enough to be found | 3 | ceilings |
@@ -134,12 +136,12 @@ One row for each section with measured numbers: the results it links to, and how
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | Results | 8 | sv_pays; sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | How well SNPs predict SVs in real people | 2 | expression; sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | What this can't show | 1 | sv_gain |
-| [docs/files.md](../docs/files.md) | `accuracy.tsv`: how good the score is in the people held out | 1 | no source: “Column --- --- trait , kind the trait, and …” |
+| [docs/files.md](../docs/files.md) | `accuracy.tsv`: how good the first model is in the people held out from it | 1 | no source: “Column --- --- trait , kind the trait, and …” |
 | [docs/files.md](../docs/files.md) | `held_out_scores.tsv`, and the table that `sv-pgs score` writes | 2 | correctness: 5 open |
 | [docs/files.md](../docs/files.md) | `variant_types.tsv`: what each type of variant contributes | 3 | variant_effects; evolved_traits: 1 open |
 | [docs/running.md](../docs/running.md) | Graphics cards | 1 | no source: “There is nothing to choose: the commands use every …” |
-| [docs/running.md](../docs/running.md) | What each variant does: `sv-pgs annotate STORE TABLES` | 1 | no source: “Before a fit, a store can be told what …” |
-| [docs/formats.md](../docs/formats.md) | What each variant does: `sv-pgs annotate` | 2 | no source: “writes annotations into a store that sv-pgs import made, …”; no source: “--- --- gene_change what happens to a gene, the …” |
+| [docs/running.md](../docs/running.md) | What each variant does to genes | 1 | no source: “sv-pgs annotate STORE TABLES before the fit adds more: …” |
+| [docs/formats.md](../docs/formats.md) | What each variant does | 2 | no source: “writes annotations into a store that sv-pgs import made, …”; no source: “--- --- gene_change what happens to a gene, the …” |
 | [docs/formats.md](../docs/formats.md) | The scores | 3 | correctness: 5 open |
 | [docs/biobank.md](../docs/biobank.md) | Choices | 1 | likelihood: 1 open |
 | [benchmarks/README.md](../benchmarks/README.md) | Benchmarks | 1 | no source: “Question Where Data --- --- --- Is a version …” |
