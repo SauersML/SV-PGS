@@ -173,7 +173,8 @@ EPYC 9534 that others used as well, at loads of 33 to 44. All four converged; r2
 | Products back in the learning | 2,940 | 4.3, 4.0 | 2.8, 2.8 |
 | **The whole fit** |  | **179, 160** | **157, 147** |
 
-Threads that wait for the last one of a pass now take up to about a fifth of the processors' time in the passes of the learning.
+Threads that wait for the last one of a pass took up to about a fifth of the processors' time in the passes of the learning then. So the people are no longer cut into 48 equal stretches: each stretch takes a twenty-fourth of the
+blocks left, and the last ones are a block each. On 15 threads a pass takes 5 to 8 % less time than before (medians, 8 and 16 chains, two places of the genome, a busy machine). No whole fit has been timed with this cut.
 
 ## A visit of the draws of a measured trait
 

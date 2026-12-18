@@ -38,10 +38,10 @@ _TASKS = 24
 # Rows of 64 columns, 34 MB: the sums of about fifty groups of 512 records, one task each; it orders the terms of a sum and changes nothing else.
 _ROOM = 65_536
 """The rows of one tile that the sums may always take, 34 MB. Up to so much is kept from one product to the next (``_Kept``)."""
-# In how many stretches the people of a hand-over go, chosen by hand: three for each of 16 threads, so that few wait for the last. Each multiplies the parts' tables once more. It orders the terms of a sum
-# and changes nothing else.
-_STRETCHES = 48
-"""``handed_over`` adds people up in at most so many tasks a tile, each with sums of its own."""
+# Which part of the blocks left a stretch of people takes in a hand-over: a twenty-fourth, and the last ones a block each, with which threads end together. At 100,000 people a pass took 5 to 8 % less time than
+# with the 48 equal stretches before; a thirty-second and a forty-eighth mostly took more, for a stretch costs about a fifth of a block beside its blocks. It orders the terms of a sum and changes nothing else.
+_SHARE = 24
+"""``handed_over`` adds people up in stretches, a task a tile each, with sums of its own (``_stretches``)."""
 _FAST = {"contract"}
 """No sum may change its order: a column has the same bits alone and beside others, whatever the number of lanes."""
 
@@ -583,29 +583,30 @@ def give_way(_context):
 
 
 @compiled(nogil=True)
-def _next(taken, first, last, home):
-    """The next free of the tasks from ``first`` to ``last``, or -1. Each thread has its own share of them, the same people in every product, so that
-    they stay in its cache; ``home`` begins with its own and then helps the others. ``taken`` counts what is gone of each share."""
+def _next(taken, first, last, home, dealt):
+    """The next free of the tasks from ``first`` to ``last``, or -1. Each thread has its own share of them, the same people in every product, so that they stay in its cache: neighbours, or every so many-th
+    where they are ``dealt`` out, so that each begins with one of the first. ``home`` begins with its own and then helps the others. ``taken`` counts what is gone of each share."""
     shares = taken.shape[0] // _LINE
     for beside in range(shares):
         at = (home + beside) % shares
-        low, high = first + (last - first) * at // shares, first + (last - first) * (at + 1) // shares
-        if load(taken, at * _LINE) < high - low:
-            task = low + add(taken, at * _LINE, 1)
+        low = first + (at if dealt else (last - first) * at // shares)
+        high, step = last if dealt else first + (last - first) * (at + 1) // shares, shares if dealt else 1
+        if low + step * load(taken, at * _LINE) < high:
+            task = low + step * add(taken, at * _LINE, 1)
             if task < high:
                 return task
     return -1
 
 
 @compiled(nogil=True)
-def _next_in_order(taken, ended, ends, home):
+def _next_in_order(taken, ended, ends, home, dealt):
     """The next free task, or -1. They are of several kinds, each ``ends`` [kind] where the next one's begin, and none of a kind is given out before all of the kinds before it have ``ended``. ``taken`` [kind]
-    is ``_next``'s."""
+    and ``dealt`` are ``_next``'s."""
     first = 0
     for kind in range(ends.shape[0]):
         while load(ended, 0) < first:  # the last ones are in other threads' hands
             give_way()
-        task = _next(taken[kind], first, ends[kind], home)
+        task = _next(taken[kind], first, ends[kind], home, dealt)
         if task >= 0:
             return task
         first = ends[kind]
@@ -626,7 +627,7 @@ def _back_of(lanes):
         taken, ended = np.zeros((ends.shape[0], threads * _LINE), np.int64), np.zeros(_LINE, np.int64)
         for thread in numba.prange(threads):
             while True:
-                task = _next_in_order(taken, ended, ends, np.int64(thread))
+                task = _next_in_order(taken, ended, ends, np.int64(thread), False)
                 if task < 0:
                     break
                 # A thread's share of the first tasks are neighbouring people, for all tiles and groups.
@@ -673,7 +674,7 @@ def _forward_of(lanes):
         taken, ended = np.zeros((ends.shape[0], threads * _LINE), np.int64), np.zeros(_LINE, np.int64)
         for thread in numba.prange(threads):
             while True:
-                task = _next_in_order(taken, ended, ends, np.int64(thread))
+                task = _next_in_order(taken, ended, ends, np.int64(thread), False)
                 if task < 0:
                     break
                 c, own = task % wide.shape[0], task // wide.shape[0]
@@ -810,7 +811,7 @@ def _hand_over_of(lanes):
         taken, ended = np.zeros((ends.shape[0], threads * _LINE), np.int64), np.zeros(_LINE, np.int64)
         for thread in numba.prange(threads):
             while True:
-                task = _next_in_order(taken, ended, ends, np.int64(thread))
+                task = _next_in_order(taken, ended, ends, np.int64(thread), True)
                 if task < 0:
                     break
                 column, width = wide[task % tiles, 0], len(lanes)
@@ -1045,6 +1046,14 @@ class SharedRows:
         return out.T
 
 
+def _stretches(blocks: int) -> NDArray[np.int64]:
+    """Where the stretches of ``blocks`` blocks of people begin in a hand-over, and where the last ends: each takes a ``_SHARE``-th of those left, but one at least."""
+    ends = [0]
+    while ends[-1] < blocks:
+        ends.append(ends[-1] + max(1, (blocks - ends[-1]) // _SHARE))
+    return np.array(ends)
+
+
 def _nobody(rows: SharedRows) -> Part:
     """None of the records that ``rows``' genotypes hold."""
     return _part(rows._form, np.zeros(0, dtype=np.int64))
@@ -1067,8 +1076,7 @@ def handed_over(
     if carried.shape[0] != known.samples or people.shape[0] != known.samples or steps.shape[1] != chosen.size or along.shape != (people.shape[2] - 1, chosen.size):
         raise ValueError(f"{carried.shape}, {people.shape}, {steps.shape} and {along.shape} don't fit {chosen.size} columns of {known.samples} people")
     wide, threads, form = SharedRows._tiles(chosen.size), numba.get_num_threads(), known._form
-    lanes, blocks = int(wide[-1].sum()), form.counts.shape[1]
-    stretches = np.linspace(0, blocks, min(blocks, _STRETCHES) + 1).astype(np.int64)
+    lanes, stretches = int(wide[-1].sum()), _stretches(form.counts.shape[1])
     # What the leaving runs' rows are worth, what each thread works on, and what each stretch adds to the products.
     of_runs, desk = lanes * int(of_leaving.ahead[-1]), int(wide[:, 1].max()) * (3 * form.people + int(of_entering.ahead[-1]) + of_entering.groups.size * GROUP)
     out, whole, sums = np.empty((factor.size, chosen.size)), np.zeros(chosen.size), np.zeros((stretches.size - 1, chosen.size))
