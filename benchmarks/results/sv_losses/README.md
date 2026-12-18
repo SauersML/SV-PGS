@@ -34,7 +34,7 @@ medians of published traits.
 |  | The same for the whole score, all variants | Not only the SVs' part. It is the loss against the true law, so the most that a law shared by many traits could win, not what it would win | .0009 | .0032 | limit .0048 | limit .0034 | no | not worth building for measured traits. At 5 and 1% cases it is open until the fits of yes/no traits are repaired and have been run |
 | 5 | People whose SVs were called in another way | A model finds its SVs in somebody's files by position and end, length, ID or bases. One that was called with other ends, or that has its bases in one file and is called `<DEL>` in the other, counts as missing | .0002 | .0001 | 0 | 0 | no | not worth building: the small variants beside an SV tell nearly all that such a record would |
 | 6 | Limits on frequency and quality in the fit | The package has none. Since bfbc9aee the biobank run's template leaves out SVs with a frequency under .0001 or an r2 under .1 | .0001 | 0 | 0 | 0 | no | to be lowered once the variants of a gene share an effect |
-|  | The same for the whole score, all variants | The template also leaves out small variants under .01, and with them nearly all that break a gene | .0052 (.0003) | .0022 (.0002) | .0010 (.0001) | .0004 | no | proposed: small variants that break a gene get the SVs' limit. Then .0002 is lost for a measured trait |
+|  | The same for the whole score, all variants | The template also leaves out small variants under .01, and with them nearly all that break a gene | .0052 (.0003) | .0022 (.0002) | .0010 (.0001) | .0004 | no | proposed: small variants that break a gene get the SVs' limit. Then .0002 is lost for a measured trait. By gnomAD's exomes that adds about 7,800 variants on chromosomes 1 to 22, scaled from 243 on two of them (`gene_breaking.tsv`) |
 | 7 | How sure one person's genotype is | The fit takes one r2 for each record, not a doubt for each person | 0 | 0 | 0 | 0 | no | not worth building |
 |  | SVs called in only some of the people | Who wasn't called gets the mean of their ancestry group, or the imputed SV's value where there is one, not what the neighbours say of the SV | limit .0037 | limit .0007 | limit .0002 | 0 | no | none planned; the step before the fit stays as it is |
 |  | SVs that change what a neighbour does | Effects add up in the model | limit .0009 | limit .0002 | limit .0001 | 0 | no | not worth building |
@@ -87,11 +87,14 @@ deviation of its genotype, as if all of them acted alike. *By chance* is the sam
 
 These are larger, because the traits had less to learn from. All but the first and the last were measured before the learning step of 591f4350.
 
-- **8,000 people, SVs as weak as small variants:** where SVs hold a tenth of the genetic variance, a fit that knows the true law gains .038 (.004) from them and one that learns it .028 (.003). The learned one is .010 (.002) behind, where it was .016
-  before. With SVs three times as strong the two gain .040 and .039, and SVs that do nothing cost .0006 (.0005). Told how much the strength of SVs differs in published traits, the learner gains .002 (.001) more. 49 studies, fits at 0e9b6f0e; the gain
-  with the true law comes from [`sv_grid`](../sv_grid), from people drawn in the same way but not the same ones. A gain is the difference between two fits, so the true law's isn't an upper limit. The same fit with another seed moves by .002 to .003.
+- **8,000 people, an SV that acts is as strong as a small variant that acts:** where SVs hold a tenth of the genetic variance, a fit that knows the true law gains .038 (.004) from them and one that learns it .028 (.003). The learned one is .010 (.002)
+  behind, where it was .016 before. With acting SVs three times as strong, and fewer of them, the two gain .040 and .039, and SVs that do nothing cost .0006 (.0005). 49 studies, fits at 0e9b6f0e; the gain with the true law comes from
+  [`sv_grid`](../sv_grid), from people drawn in the same way but not the same ones. A gain is the difference between two fits, so the true law's isn't an upper limit. The same fit with another seed moves by .002 to .003.
   `attainable.tsv` has these and the studies of evolved traits, with the people times the heritability of each: 170 to 440. A measured trait with 100,000 people has 23,000, spread over the whole genome. None of these studies is near that,
   so what a learned law costs there is in the table above, not here.
+- **SVs aren't weak in those studies.** 11 of about 40 SVs act there and 100 of about 5,800 small variants. So an SV has 16 times the variance that another record can be expected to have, or 7.6 times where SVs hold a twentieth.
+- **The published spread of the SVs' strength, given to the learner:** it gains .0023 (.0009) with many acting SVs, .0006 (.0005) with few strong ones, .0014 (.0005) in both together, and nothing (.0001, .0004) where no SV acts (`weak_svs.tsv`).
+  In 864 other made-up traits (4358dbc75) the same spread gained .0023 (.0006) where an SV has nine times the variance of like records, and lost .0017 (.0007) where it has no more than they have. So it isn't used for single traits.
 - **10,000 people, 200 cases:** where SVs hold a tenth of the variance, .010 (.002) of the .038 that they could bring was lost ([`sv_pays`](../sv_pays)).
 - **100,000 people, 1% cases, one piece of the genome:** withdrawn. An r2 of .107 where the true law reaches .18 stood here, from b08edabc. Fits of yes/no traits on processors have had wrong tables since 07be93f8, so neither number
   counts. Both, and how much of the loss is due to SVs, are measured again after the repair (`benchmarks/averages/sv_in_law.py`).
@@ -131,6 +134,15 @@ The rows on limits and those on people outside the study come from later ones:
     python -m benchmarks.gene_limits --out limits.tsv
     git checkout 4eb9673002
     python -m benchmarks.called_twice PANGENIE GATKSV PANEL PED --out called_twice.tsv
+
+The count of small variants that break a gene, and the fits with the published spread, after `sv_grid places` has made its places:
+
+    git checkout 722f9e8a7d
+    python -m benchmarks.gene_breaking chr21 chr22 --out gene_breaking.tsv
+    git checkout 0e9b6f0e
+    git checkout d5bfafdcee -- benchmarks/sv_grid.py
+    git checkout 722f9e8a7d -- benchmarks/weak_svs.py
+    python -m benchmarks.weak_svs FOLDER/panel PLACES 0 STUDY ...     `weak_svs.tsv`
 
 The trial with the length of repeats needs two files from later commits:
 
