@@ -831,7 +831,7 @@ class PieceChains(PieceSweeps):
         self._laid = laid(list(self.laws.values()), self._numbers)
 
     def end(self) -> np.ndarray:
-        """After the last block: the residuals [chains, n]. The log has a line where products that traits go by had to be made again."""
+        """After the last block: the residuals [chains, n]. The log has a line where tables that traits go by had to be made again."""
         self._close()
         again, seconds = map(sum, zip(*(tables.made_again() for tables in self._made_from)))
         if again:
