@@ -16,9 +16,10 @@ A record's effect on a yes/no trait is drawn from the likelihood that it has by 
 from __future__ import annotations
 
 import weakref
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from dataclasses import fields, replace
 from functools import cached_property
+from itertools import zip_longest
 from typing import Any, NamedTuple
 
 import numba
@@ -603,16 +604,40 @@ def explained_bytes(members: int, covariates: int) -> int:
 _HELD = ("effect", "sums", "sizes", "visits")
 
 
-def one_read(source: Any, wanted: list[tuple[PieceSweeps, np.ndarray]]) -> BlockWork:
-    """A sweep of each of ``wanted`` at its noise, all in one read of the genotypes."""
-    for sweeps, noise in wanted:
-        sweeps.begin(noise)
+Gather = Callable[[int, np.ndarray, np.ndarray], None]
+
+
+def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[int] | None, Gather | None]]) -> BlockWork:
+    """A read for each of ``wanted``, with what its ``PieceChains.begin`` takes, all in one read of the genotypes."""
+    for chains, noise, pieces, gather in wanted:
+        chains.begin(noise, pieces, gather)
+    sets = [own[0].by_itself() if len(own) == 1 else _OneSet(own) for own in _alike([chains for chains, *_rest in wanted])]
 
     def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
-        for sweeps, _noise in wanted:
-            sweeps.step(start, tile)
+        # All sets are at a piece before the next one comes, so what is kept of a piece is needed in one go.
+        for _numbers in zip_longest(*(own.through(start, tile) for own in sets)):
+            pass
+        for chains, *_rest in wanted:
+            chains.passed()
 
-    return BlockWork(block=block, answers=lambda: [sweeps.end() for sweeps, _noise in wanted], in_order=True, looks_at=looking([sweeps.looks_at for sweeps, _noise in wanted]))
+    return BlockWork(block=block, answers=lambda: [chains.end() for chains, *_rest in wanted], in_order=True, looks_at=looking([chains.looks_at for chains, *_rest in wanted]))
+
+
+_TOGETHER = 256
+"""The most chains in a set of several fits. A processor draws whole chains, so the more there are, the less of the time some wait for the last ones; but the residuals of very many side by side take longer."""
+
+
+def _alike(wanted: Sequence[PieceChains]) -> list[list[PieceChains]]:
+    """The fits whose chains can go through a piece as one set, in sets of at most ``_TOGETHER`` chains or of one fit."""
+    sets: list[list[PieceChains]] = []
+    for chains in wanted:
+        room = _TOGETHER - chains.model_count
+        found = next((own for own in sets if sum(other.model_count for other in own) <= room and own[0].goes_with(chains)), None)
+        if found is None:
+            sets.append([chains])
+        else:
+            found.append(chains)
+    return sets
 
 
 class _Weighed:
@@ -634,6 +659,121 @@ class _Weighed:
             self.load[here, : load.shape[1]], self.links[number] = load, links([_beside(table, load, self.left[here])])
 
 
+class _Common(NamedTuple):
+    """What the chains of one or several fits have together for a read, as the loop takes it (``_draw``)."""
+
+    weighed: list[_Weighed]
+    tables: list[_Tables]
+    covered: np.ndarray
+    """[traits]: which of ``weighed`` is a trait's."""
+    among: np.ndarray
+    """[weighed]: which of ``tables`` it goes by."""
+    lanes: np.ndarray
+    owner: np.ndarray
+    """[chains]: each one's trait."""
+    laid: tuple[np.ndarray, ...]
+    sizes: np.ndarray
+    noise: np.ndarray
+    of: list[slice]
+    """Each fit's chains among all."""
+
+    @classmethod
+    def each_other(cls, fits: Sequence[PieceChains]) -> _Common:
+        by_trait = [own for fit in fits for own in fit.weighed]
+        weighed = list(dict.fromkeys(by_trait))
+        tables = list(dict.fromkeys(own.tables for own in weighed))
+        traits, ends = np.cumsum([0, *(len(fit.laws) for fit in fits)]), np.cumsum([0, *(fit.model_count for fit in fits)]).tolist()
+        return cls(
+            weighed, tables, np.array([weighed.index(own) for own in by_trait], dtype=np.int64), np.array([tables.index(own.tables) for own in weighed], dtype=np.int64),
+            np.array([own.lanes for own in weighed], dtype=np.int64), np.concatenate([fit._owner + before for fit, before in zip(fits, traits)]),
+            laid([law for fit in fits for law in fit.laws.values()], fits[0]._numbers), np.concatenate([fit.sizes for fit in fits]), np.concatenate([fit._noise for fit in fits]),
+            [slice(first, last) for first, last in zip(ends, ends[1:])],
+        )
+
+
+def _drawn(fits: Sequence[PieceChains], common: _Common, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray) -> np.ndarray:
+    """The passes of every chain of the ``fits`` over a piece, with their ``products`` [records, chains]: its members' steps [chains, members]."""
+    width, first = here.stop - here.start, fits[0]
+    tables, loads = np.empty((len(common.tables), width, width), dtype=np.int16), np.zeros((len(common.weighed), width, int(common.lanes.max())), dtype=np.float32)
+    for source, into in zip(common.tables, tables):
+        source.of(number, genotypes.codes, genotypes.record)
+        into[:] = source.table(number)
+    for own, among, load in zip(common.weighed, common.among.tolist(), loads):
+        own.at(number, here, genotypes, tables[among])
+        load[:, : own.lanes] = own.load[here]
+    linked, _ends, partners = zip(*(own.links[number] for own in common.weighed))
+    laws, members = [law for fit in fits for law in fit.laws.values()], first._pieces.members[here]
+    likelihoods, which, terms = all_measured(len(laws), members.size), list[int](), list[np.ndarray]()
+    for fit in fits:
+        for trait, told in fit._told.items():
+            if number not in told:
+                fit._tell(trait, number, here, genotypes)
+        for trait in fit.laws:
+            which.append(len(terms) if trait in fit._own else -1)
+            if trait in fit._own:
+                terms.append(fit._own[trait][:, here])
+    if terms:
+        likelihoods = _Own(np.array(which, dtype=np.int64), np.stack(terms))
+    laws_here = _Laws(
+        *common.laid, np.stack([fit._models.classes[one][here] for fit in fits for one in fit._first]), np.stack([law.log_scale[members] for law in laws]),
+        np.stack([np.ones(members.size) if law.acting is None else law.acting[members] for law in laws]),
+    )
+    effect, squares = np.concatenate([fit.effect.take(members, axis=1) for fit in fits]), np.stack([values[here] for fit in fits for values in fit._models.squares])
+    steps, found = effect.astype(np.float64), np.empty((len(effect), len(SUMS) + first._numbers, members.size))
+    keys = np.array(
+        [np.random.SeedSequence([fit._seed, trait, chain, fit.reads, number]).generate_state(1)[0] for fit in fits for trait, chain in fit._names.tolist()], dtype=np.int64,
+    )
+    launch(
+        _draw, products, genotypes.record, first._signs[here], tables, common.among, loads, common.lanes, np.stack([own.left[here] for own in common.weighed]), np.concatenate(linked),
+        np.cumsum([0, *map(len, linked)]), np.concatenate(partners), laws_here, likelihoods, common.owner, common.covered, common.sizes, squares, common.noise, first._before, first._passes,
+        keys, effect, steps, found,
+    )
+    for fit, its in zip(fits, common.of):
+        fit._take(number, members, effect[its], found[its])
+    return steps
+
+
+class _OneSet(PieceSweeps):
+    """The chains of several ``fits`` as one set for a read that all of them have begun. What a step changes for all people is in one array, of which each fit has its columns: so one product
+    serves a piece for all of them, and no processor waits while another fit's few chains are drawn. Each chain has the bits that it has alone."""
+
+    def __init__(self, fits: Sequence[PieceChains]) -> None:
+        self._fits, self._commons = list(fits), dict[tuple[int, ...], _Common]()
+        self._signs, self._covariates = fits[0]._signs, fits[0]._covariates
+        self._counts, width = np.concatenate([fit._counts for fit in fits]), max(fit._owns.shape[1] for fit in fits)
+        more = [width - fit._owns.shape[1] for fit in fits]
+        self._owns = np.concatenate([np.pad(fit._owns, ((0, 0), (0, own)), constant_values=-1) for fit, own in zip(fits, more)])
+        self._factors = np.concatenate([np.pad(fit._factors, ((0, 0), (0, own), (0, own))) for fit, own in zip(fits, more)])
+        for name in ("_carried", "_weights", "_image", "_sums"):
+            whole, first = np.ascontiguousarray(np.concatenate([getattr(fit, name) for fit in fits], axis=-1)), 0
+            setattr(self, name, whole)
+            for fit in fits:
+                setattr(fit, name, whole[..., first : first + fit.model_count])
+                first += fit.model_count
+
+    @property
+    def model_count(self) -> int:
+        return self._counts.size
+
+    def through(self, start: int, tile: Any) -> Iterator[int]:
+        for number, *_same in zip(*(fit._of_block() for fit in self._fits), strict=True):
+            movers = tuple(at for at, fit in enumerate(self._fits) if number in fit._moving)
+            if movers:
+                self._sweep_those(movers, number, *self._fits[movers[0]]._there(number, start, tile))
+            yield number
+
+    def _sweep_those(self, movers: tuple[int, ...], number: int, here: slice, genotypes: _Genotypes) -> None:
+        """A piece that only the fits ``movers`` move in this read, or all."""
+        fits = [self._fits[at] for at in movers]
+        if movers not in self._commons:
+            self._commons[movers] = _Common.each_other(fits)
+        ends = np.cumsum([0, *(fit.model_count for fit in self._fits)])
+        chains = np.concatenate([np.arange(ends[at], ends[at + 1]) for at in movers])
+        carried = self._carried if chains.size == self.model_count else np.ascontiguousarray(self._carried[:, chains])
+        products = genotypes.codes.back(carried, self._sums[chains], np.float32)
+        self._move_by(genotypes, here, chains, _drawn(fits, self._commons[movers], number, here, genotypes, products))
+
+
 class PieceChains(PieceSweeps):
     """The models of ``parts`` as chains, each from the means its ``Part`` holds: ``begin``, ``step`` and ``end`` as for sweeps, at ``end`` the residuals alone.
 
@@ -644,7 +784,7 @@ class PieceChains(PieceSweeps):
     ``yes_no`` [trait]: what the likelihood of each yes/no trait is written about at first. Its ``Part`` has the weights, factors and residuals of this ``Reference``. Its squares come from the reads.
 
     All chains that read from one ``source`` have the tables together where their people have the same weights, whichever fit they belong to; with the same covariates also what these explain of each
-    record and the partners beside them (``_Weighed``)."""
+    record and the partners beside them (``_Weighed``). Those that ask for the same read also go through its pieces as one set where they can (``_OneSet``)."""
 
     _KEPT_IN = np.float32
 
@@ -672,13 +812,13 @@ class PieceChains(PieceSweeps):
             into[:] = own[_MEAN, place]
         self.sizes = np.zeros(self.model_count)
         self.visits = np.zeros((int(self._sets.max()) + 1, len(self._pieces.bounds) - 1), dtype=np.int64)
-        self._gather: Callable[[int, np.ndarray, np.ndarray], None] | None = None
+        self._gather: Gather | None = None
         self._before, self._passes, self._numbers, self._seed, self.reads = before, passes, numbers, seed, 0
         # Within a read: whether one goes on, the pieces that had moved where it began in the middle, and what may save the fit after a block.
         self._reads_now, self._before_it = False, 0
         self._midway: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None
         self.saves: Callable[[], None] | None = None
-        self._adjusted, self._weighed = list(adjusted), list[_Weighed]()
+        self._adjusted, self._common = list(adjusted), None
         self._by_trait: list[_Weighed | None] = [None] * traits.size
         self._about = dict(yes_no or {})
         self._told = {trait: set[int]() for trait in self._about}  # the pieces whose records have said what they have to about it
@@ -767,7 +907,7 @@ class PieceChains(PieceSweeps):
     def read(self, noise: np.ndarray) -> np.ndarray:
         """One read of all genotypes, each chain at its ``noise``: the residuals [chains, n]."""
         self.saves = midway()
-        return self._source.together(one_read, (self, noise))
+        return self._source.together(one_read, (self, noise, None, None))
 
     def held(self) -> dict[str, Any]:
         """All that chains of the same names, seed and laws need to ``go_on`` elsewhere to the bit, as it stands until the next read or, within one, until its next block. What the records say about a
@@ -806,9 +946,9 @@ class PieceChains(PieceSweeps):
         in_use = self._source.kept().setdefault((_Weighed, self._pieces.key), weakref.WeakSet())
         weights = [np.square(mask) for mask in self._models.masks[self._first]]
         changed = [trait for trait, (own, now) in enumerate(zip(self._by_trait, weights)) if own is None or not np.array_equal(own.weights, now)]
+        self._common = None
         for trait in changed:
             self._by_trait[trait] = None
-        self._weighed = []
         for trait in changed:
             adjusted, there = self._adjusted[trait], [own for own in in_use if np.array_equal(own.weights, weights[trait])]
             # The same covariates are one array for everybody (``shared_covariates``), whoever has the trait.
@@ -824,13 +964,20 @@ class PieceChains(PieceSweeps):
                 found = _Weighed(tables, weights[trait], adjusted, self.effect.shape[1])
                 in_use.add(found)
             self._by_trait[trait] = found
-        self._weighed = list(dict.fromkeys(self._by_trait))
-        self._covered = np.array([self._weighed.index(own) for own in self._by_trait], dtype=np.int64)
-        self._lanes = np.array([own.lanes for own in self._weighed], dtype=np.int64)
-        self._made_from = list(dict.fromkeys(own.tables for own in self._weighed))
-        self._among = np.array([self._made_from.index(own.tables) for own in self._weighed], dtype=np.int64)
 
-    def begin(self, noise: np.ndarray, pieces: Sequence[int] | None = None, gather: Callable[[int, np.ndarray, np.ndarray], None] | None = None) -> None:
+    def goes_with(self, other: PieceChains) -> bool:
+        """Whether both can go through a piece as one set: the same members, passes and numbers of the law, and covariates from one array."""
+        own, its = ((chains._pieces.key, chains._before, chains._passes, chains._numbers) for chains in (self, other))
+        return own == its and all(
+            getattr(self, name) is getattr(other, name) or np.array_equal(getattr(self, name), getattr(other, name)) for name in ("_rows", "_signs", "_covariates")
+        )
+
+    def by_itself(self) -> PieceChains:
+        """Its own columns of what it had with others in an earlier read (``_OneSet``)."""
+        self._weights, self._image = np.ascontiguousarray(self._weights), np.ascontiguousarray(self._image)
+        return self
+
+    def begin(self, noise: np.ndarray, pieces: Sequence[int] | None = None, gather: Gather | None = None) -> None:
         """A read begins, each chain at its ``noise``, 1 for a yes/no trait. Only ``pieces`` move, or all; the effects of the others stay in the residuals.
 
         ``gather`` takes what the sums and the visits else would count, after each piece: its number, its members and their part of the sums, over this read alone."""
@@ -840,22 +987,22 @@ class PieceChains(PieceSweeps):
         self._weigh_anew()
         self._open(noise, pieces)
         self._carried = self._carried.astype(np.float32)
+        self._common = _Common.each_other([self])
         self._of_read, self._reads_now, self._before_it = self._moving, True, 0
         if self._midway is not None:
             (moved, self._carried[:], self._sums[:]), self._midway = self._midway, None
             self._before_it = int(moved)
             self._moving = frozenset(piece for piece in self._moving if piece >= moved)
 
-    def step(self, start: int, tile: Any) -> None:
-        super().step(start, tile)
+    def passed(self) -> None:
+        """A block is done for all chains of the read. The fit may be saved here, but not before a read that began in its middle has come farther."""
         if self.saves is not None and self._next > self._before_it:
             self.saves()
-        self._laid = laid(list(self.laws.values()), self._numbers)
 
     def end(self) -> np.ndarray:
         """After the last block: the residuals [chains, n]. The log has a line where tables that traits go by had to be made again."""
         self._close()
-        again, seconds = map(sum, zip(*(tables.made_again() for tables in self._made_from)))
+        again, seconds = map(sum, zip(*(tables.made_again() for tables in self._common.tables)))
         if again:
             timing("tables_again", seconds, pieces=again)
         self.reads += 1
@@ -865,11 +1012,11 @@ class PieceChains(PieceSweeps):
         return self.residuals()
 
     def _genotypes(self, number: int, codes: SharedRows, rows: np.ndarray) -> _Genotypes:
-        return self._weighed[0].tables.of(number, codes, rows)
+        return self._common.tables[0].of(number, codes, rows)
 
     def _sweep_piece(self, number: int, here: slice, genotypes: _Genotypes) -> None:
         products = genotypes.codes.back(self._carried, self._sums, np.float32)
-        self._move_by(genotypes, here, np.arange(self.model_count), self._drawn(number, here, genotypes, products))
+        self._move_by(genotypes, here, np.arange(self.model_count), _drawn([self], self._common, number, here, genotypes, products))
 
     def _tell(self, trait: int, number: int, here: slice, genotypes: _Genotypes) -> None:
         """What the records of a piece say of a yes/no ``trait`` about its reference."""
@@ -884,36 +1031,8 @@ class PieceChains(PieceSweeps):
         if len(self._told[trait]) == len(self._pieces.bounds) - 1:
             del self._asked[trait]
 
-    def _drawn(self, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray) -> np.ndarray:
-        """Every chain's passes over a piece: its members' steps [chains, members]."""
-        width = here.stop - here.start
-        tables, loads = np.empty((len(self._made_from), width, width), dtype=np.int16), np.zeros((len(self._weighed), width, int(self._lanes.max())), dtype=np.float32)
-        for source, into in zip(self._made_from, tables):
-            source.of(number, genotypes.codes, genotypes.record)
-            into[:] = source.table(number)
-        for own, among, load in zip(self._weighed, self._among.tolist(), loads):
-            own.at(number, here, genotypes, tables[among])
-            load[:, : own.lanes] = own.load[here]
-        linked, _ends, partners = zip(*(own.links[number] for own in self._weighed))
-        for trait, told in self._told.items():
-            if number not in told:
-                self._tell(trait, number, here, genotypes)
-        state, laws, members = self._models, self.laws.values(), self._pieces.members[here]
-        likelihoods = all_measured(len(self.laws), members.size)
-        if self._own:
-            rows = {trait: row for row, trait in enumerate(self._own)}
-            likelihoods = _Own(np.array([rows.get(trait, -1) for trait in self.laws], dtype=np.int64), np.stack([values[:, here] for values in self._own.values()]))
-        laws_here = _Laws(
-            *self._laid, np.stack([state.classes[one][here] for one in self._first]), np.stack([law.log_scale[members] for law in laws]),
-            np.stack([np.ones(members.size) if law.acting is None else law.acting[members] for law in laws]),
-        )
-        effect, squares = self.effect.take(members, axis=1), np.stack([values[here] for values in state.squares])
-        steps, found = effect.astype(np.float64), np.empty((self.model_count, len(SUMS) + self._numbers, members.size))
-        keys = np.array([np.random.SeedSequence([self._seed, trait, chain, self.reads, number]).generate_state(1)[0] for trait, chain in self._names.tolist()], dtype=np.int64)
-        launch(
-            _draw, products, genotypes.record, self._signs[here], tables, self._among, loads, self._lanes,
-            np.stack([own.left[here] for own in self._weighed]), np.concatenate(linked), np.cumsum([0, *map(len, linked)]), np.concatenate(partners), laws_here, likelihoods, self._owner, self._covered, self.sizes, squares, self._noise, self._before, self._passes, keys, effect, steps, found,
-        )
+    def _take(self, number: int, members: np.ndarray, effect: np.ndarray, found: np.ndarray) -> None:
+        """The ``effect`` [chains, members] that the draws of a piece left, and their sums, ``found`` [chains, ``SUMS`` and then the law's numbers, members]."""
         self.effect[:, members] = effect
         if self._gather is None:
             for one, into in zip(found, self._sets):
@@ -923,4 +1042,3 @@ class PieceChains(PieceSweeps):
             for one, into in zip(found, self._sets):
                 of_sets[into] += one
             self._gather(number, members, of_sets)
-        return steps

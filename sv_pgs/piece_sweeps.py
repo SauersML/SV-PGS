@@ -26,7 +26,7 @@ import hashlib
 import time
 from dataclasses import dataclass, fields, replace
 from functools import cached_property
-from typing import Any, Callable, NamedTuple, Sequence
+from typing import Any, Callable, Iterator, NamedTuple, Sequence
 
 import numba
 import numpy as np
@@ -726,18 +726,31 @@ class PieceSweeps:
 
     def step(self, start: int, tile: Any) -> None:
         """The next block, whose first column is ``start``."""
+        for _number in self.through(start, tile):
+            pass
+
+    def through(self, start: int, tile: Any) -> Iterator[int]:
+        """``step`` piece by piece: the number of each, moved or not, when it is done."""
+        for number in self._of_block():
+            if number in self._moving:
+                self._sweep_piece(number, *self._there(number, start, tile))
+            yield number
+
+    def _of_block(self) -> range:
+        """The numbers of the next block's pieces."""
         count = next(self._ahead, None)
         if count is None:
             raise ValueError("a sweep has no block left")
-        for number in range(self._next, self._next + count):
-            if number not in self._moving:
-                continue
-            here = slice(*self._pieces.bounds[number : number + 2])
-            rows = self._rows[here] - start
-            if rows.min() < 0 or rows.max() >= tile.host_codes.place.shape[0]:
-                raise ValueError("a block's tile is not where the sweep's pieces place it")
-            self._sweep_piece(number, here, self._genotypes(number, tile.host_codes, rows))
         self._next += count
+        return range(self._next - count, self._next)
+
+    def _there(self, number: int, start: int, tile: Any) -> tuple[slice, _Genotypes]:
+        """Where the members of the piece ``number`` are, and their genotypes in the block's ``tile``, whose first column is ``start``."""
+        here = slice(*self._pieces.bounds[number : number + 2])
+        rows = self._rows[here] - start
+        if rows.min() < 0 or rows.max() >= tile.host_codes.place.shape[0]:
+            raise ValueError("a block's tile is not where the sweep's pieces place it")
+        return here, self._genotypes(number, tile.host_codes, rows)
 
     def end(self) -> tuple[np.ndarray, np.ndarray]:
         """After the last block: (the residuals [M, n], the totals [M, ``PIECE_COLUMNS``] of the ELBO's pieces)."""

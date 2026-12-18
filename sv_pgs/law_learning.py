@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import os
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import nullcontext
 from copy import deepcopy
@@ -26,10 +26,9 @@ import numpy as np
 from sv_pgs import effect_law
 from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.fit_journal import Apart, Gone, arrived, midway, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each, to_host
-from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_of
+from sv_pgs.piece_chains import NO_EFFECT, SUMS, Law, PieceChains, chains_of, one_read
 from sv_pgs.piece_sweeps import Part, entering
 from sv_pgs.progress import log
 from sv_pgs.scale_mixture import MomentStart
@@ -106,20 +105,6 @@ def nothing_yet(main: Any, reference: Reference | None = None) -> Part:
         main.pieces, masks=masks, residuals=residuals, columns=main.gaussian.adjusted.columns, factors=[factor], classes=np.zeros(members, dtype=np.int64),
         log_density=np.zeros((1, 1, nodes)), grid=np.zeros((1, 1, nodes)), log_scale=none, squares=main.member_squares[:, :1], mean=none, shift=none,
     )
-
-
-Gather = Callable[[int, np.ndarray, np.ndarray], None]
-
-
-def one_read(_source: Any, wanted: list[tuple[PieceChains, np.ndarray, Sequence[int] | None, Gather | None]]) -> BlockWork:
-    for chains, noise, pieces, gather in wanted:
-        chains.begin(noise, pieces, gather)
-
-    def block(start: int, _stop: int, tile: Any, _shared: dict, _rows: dict) -> None:
-        for chains, *_rest in wanted:
-            chains.step(start, tile)
-
-    return BlockWork(block=block, answers=lambda: [chains.end() for chains, *_rest in wanted], in_order=True, looks_at=looking([chains.looks_at for chains, *_rest in wanted]))
 
 
 _LAW_ARRAYS = ("its scale", "its chance to act", "its scale as the chains draw by it")
