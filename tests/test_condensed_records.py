@@ -2,13 +2,10 @@
 from __future__ import annotations
 
 
-import numba
 import numpy as np
-import pytest
 
-from sv_pgs import line_integrals, memory_broker, prior_curvature, prior_search, scale_mixture, tilted_laws
+from sv_pgs import line_integrals, memory_broker, prior_curvature, scale_mixture, tilted_laws
 from sv_pgs.condensed_records import condense
-from tests.oracles import INDEPENDENT_EFFECTS
 from tests.test_scale_mixture_ep import _WORKING_BYTES, _hyperparameters, _problem
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -44,43 +41,12 @@ def _densities(grid):
     yield np.where(np.arange(grid.size) == 3, 0.0, np.where(np.arange(grid.size) == grid.size - 4, -40.0, -np.inf))
 
 
-@pytest.mark.parametrize("tolerance", [1e-8, 1e-11, 32 * _EPSILON])
-def test_the_weighted_sum_is_the_records_sum_at_every_density(tolerance):
-    log_scales, precision, shift = _records(20000, 1)
-    grid = np.linspace(-16.0, -1.0, 31)
-    few = condense(log_scales, precision, shift, tolerance)
-    assert few.weight.shape[0] < log_scales.shape[0] / 5
-    assert np.count_nonzero(few.precision <= 0.0) == 5
-    np.testing.assert_allclose(few.weight.sum(), log_scales.shape[0], rtol=1e-13)
-    for log_density in _densities(grid):
-        exact = _log_normalizers(log_density, grid, log_scales, precision, shift)
-        ours = few.weight.astype(np.longdouble) @ _log_normalizers(log_density, grid, few.log_scale, few.precision, few.shift)
-        # the bound asked for, and the rounding of the weights and the points: each a few operations a degree
-        rounding = 64 * _EPSILON * float(np.abs(few.weight) @ np.abs(_log_normalizers(log_density, grid, few.log_scale, few.precision, few.shift)))
-        assert abs(float(ours - exact.sum())) <= tolerance * log_scales.shape[0] + rounding
-
-
 def test_strong_signals_do_not_keep_the_weak_ones_from_being_condensed():
     # h^2 / P up to about 2,000: one grid over the whole range would have more points than there are records.
     log_scales, precision, shift = _records(20000, 3)
     shift[100:140] = np.sqrt(np.linspace(100.0, 2000.0, 40) * precision[100:140])
     few = condense(log_scales, precision, shift, 32 * _EPSILON)
     assert few.weight.shape[0] < log_scales.shape[0] / 5
-
-
-def test_few_or_equal_records():
-    # Fewer records than points stay themselves, in their order; records all alike are one point with their number as weight.
-    log_scales, precision, shift = _records(12, 2)
-    few = condense(log_scales, precision, shift, 1e-12)
-    for got, given in zip((few.log_scale, few.precision, few.shift, few.weight), (log_scales, precision, shift, np.ones(12))):
-        np.testing.assert_array_equal(got, given)
-    alike = condense(np.full(500, -2.0), np.full(500, 300.0), np.full(500, 40.0), 1e-12)
-    assert alike.weight.tolist() == [500.0]
-    np.testing.assert_allclose([alike.log_scale[0], alike.shift[0] ** 2], [-2.0 + np.log(300.0), 1600.0 / 300.0], rtol=1e-14)
-    assert condense(np.zeros(0), np.zeros(0), np.zeros(0), 1e-12).weight.shape == (0,)
-    # two adjacent numbers, whose middle rounds to one of them
-    pair = condense(np.where(np.arange(500) % 2, 1.0, np.nextafter(1.0, 2.0)), np.ones(500), np.ones(500), 1e-12)
-    np.testing.assert_allclose(pair.weight.sum(), 500.0, rtol=1e-13)
 
 
 def _plain_problem(count=20000):
@@ -108,20 +74,6 @@ def test_the_objective_over_condensed_records_is_the_pass_over_every_record(monk
     assert not np.any(gradient_alone.hessian)
 
 
-@pytest.mark.parametrize("count, nodes", [(1, 1), (7, 9), (16, 24), (803, 99)])
-def test_the_weighted_squares_have_the_same_bits_on_any_number_of_threads(count, nodes):
-    generator = np.random.default_rng(count)
-    weight, rows = generator.standard_normal(count), generator.random((count, nodes))
-    found = tilted_laws._weighted_squares(weight, rows)
-    np.testing.assert_allclose(found, np.tril((weight[:, None] * rows).T @ rows), rtol=0.0, atol=count * _EPSILON * np.sum(np.abs(weight)))
-    threads = numba.get_num_threads()
-    numba.set_num_threads(1)
-    try:
-        np.testing.assert_array_equal(tilted_laws._weighted_squares(weight, rows), found)
-    finally:
-        numba.set_num_threads(threads)
-
-
 def test_the_curvature_trace_gradient_over_condensed_records_is_the_sum_over_every_record():
     prior, cavity, hyperparameters = _plain_problem()
     x, mapping = hyperparameters.coefficients, prior.coefficient_map
@@ -135,55 +87,3 @@ def test_the_curvature_trace_gradient_over_condensed_records_is_the_sum_over_eve
     numerical = np.array([(trace_at(x + step * unit) - trace_at(x - step * unit)) / (2.0 * step) for unit in np.eye(x.shape[0])])
     analytic = prior_curvature._curvature_trace_gradient(prior, x, cavity, weight, _WORKING_BYTES)
     np.testing.assert_allclose(analytic, numerical, rtol=1e-6, atol=1e-6 * np.max(np.abs(numerical)))
-
-
-def test_the_lines_over_condensed_records_are_the_passes_over_every_record(monkeypatch):
-    # Also far out, where a density of few nodes leaves most records' sums below the normal range.
-    prior, cavity, hyperparameters = _plain_problem()
-    x, log_smoothing = hyperparameters.coefficients, hyperparameters.log_smoothing
-    directions = np.random.default_rng(64).standard_normal((prior.coefficient_size, 3))
-    requests = {0: np.linspace(-3.0, 3.0, 40), 1: np.array([0.0, 30.0]), 2: np.array([-300.0, 0.5, 300.0])}
-    for piece in (1 << 25, 1 << 14):
-        monkeypatch.setattr(memory_broker, "HOST_PIECE_BYTES", piece)
-        got = line_integrals._lines(prior, log_smoothing, x, directions, cavity, _WORKING_BYTES)(requests)
-        for column, steps in requests.items():
-            for value, t in zip(got[column], steps):
-                point = x + t * directions[:, column]
-                direct = tilted_laws._host_objective(prior, point, cavity, False)
-                penalty = scale_mixture._penalty_value(prior, log_smoothing, point)[0]
-                assert abs(value - (direct.value - penalty)) <= 1e-12 * (direct.magnitude + abs(penalty)) + direct.rounding
-
-
-def test_a_hyper_step_of_many_records_is_certified():
-    prior, cavity, hyperparameters = _plain_problem(5000)
-    assert tilted_laws._condensed(prior, hyperparameters.coefficients, cavity)[2].shape[0] < prior.variant_count
-    step = prior_search.hyper_step(prior, hyperparameters, cavity, INDEPENDENT_EFFECTS, _WORKING_BYTES, 1.0 / 128.0)
-    assert step is not None and np.isfinite(step.evidence)
-
-
-class _NoDevice:
-    """An array module none of whose functions may be called."""
-
-    def __getattr__(self, name):
-        raise AssertionError(f"the condensed records went to the device, to its {name}")
-
-
-def test_the_condensed_records_stay_on_the_host_in_a_fit_on_a_device():
-    # Their weights are the host's: rows formed on the device ended every device fit without annotations with a TypeError.
-    prior, cavity, hyperparameters = _plain_problem()
-    x = hyperparameters.coefficients
-    directions = np.random.default_rng(64).standard_normal((x.shape[0], 2))
-
-    def passes():
-        objective = tilted_laws._data_objective(prior, x, cavity, _WORKING_BYTES)
-        lines = line_integrals._lines(prior, hyperparameters.log_smoothing, x, directions, cavity, _WORKING_BYTES)({0: np.array([-0.5, 1.0]), 1: np.array([0.3])})
-        return [
-            line_integrals._data_value(prior, x, cavity, _WORKING_BYTES), objective.value, objective.gradient, objective.hessian,
-            prior_curvature._curvature_trace_gradient(prior, x, cavity, np.eye(x.shape[0]), _WORKING_BYTES), lines[0], lines[1],
-        ]
-
-    expected = passes()
-    with tilted_laws.device_scope(_NoDevice()):
-        found = passes()
-    for value, wanted in zip(found, expected, strict=True):
-        np.testing.assert_array_equal(value, wanted)

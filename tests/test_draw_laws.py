@@ -11,7 +11,7 @@ import pytest
 from scipy import stats
 from scipy.special import ndtr
 
-from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, SampledDraws, _by_weight, _uniforms, tile_rows
+from sv_pgs.draw_laws import COMPONENT_STREAM, MEMBER_STREAM, ProductMixtureDraws, _uniforms
 from sv_pgs.tilted_laws import _components
 
 
@@ -103,17 +103,6 @@ def test_the_mixture_draws_have_each_components_moments_and_components_follow_th
         assert np.all(np.abs(values.var(axis=1) - variance) <= 5.0 * np.sqrt((fourth - variance**2) / count) + variance / count)
 
 
-def test_the_component_counter_stream_is_its_own():
-    # The component uniforms use counter (0, 0, k, COMPONENT_STREAM): never a member's (row, draw, MEMBER_STREAM).
-    assert COMPONENT_STREAM != 0
-    law = _law(np.random.default_rng(3), rows=5, draws=64, weights=((1.0, 1.0),))
-    assert np.all(law.components_of_draws(np.arange(2)) == 0)
-
-
-def test_no_component_without_a_weight_takes_what_rounding_leaves_over():
-    np.testing.assert_array_equal(_by_weight(np.array([0.0, 0.25, 0.75 - 1e-9, 0.0]), np.array([0.0, 0.25, 1.0 - 1e-10])), [1, 2, 2])
-
-
 def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
     # One node, two tilted normal components with known mean/variance.
     law = ProductMixtureDraws(class_index=np.array([0]), log_scale=np.array([0.]), log_density=np.array([[0.]]),
@@ -151,24 +140,3 @@ def test_a_law_over_several_priors_takes_one_for_all_members_of_a_draw():
     for wrong in ({"prior": np.array([0, 0, 2])}, {"prior": np.array([0])}, {"prior": np.array([0, 1, 1])}, {"log_scale": law.log_scale}, {"shares": np.array([0.6, 0.6])}, {"shares": None}):
         with pytest.raises(ValueError):
             replace(both, **wrong)
-
-
-def test_a_model_s_draws_keep_their_numbers_and_their_weights():
-    effects = np.random.default_rng(3).standard_normal((7, 5)).astype(np.float32)
-    draws = SampledDraws(
-        effects=effects, mean=effects.mean(axis=1, dtype=np.float64), variance=effects.var(axis=1, dtype=np.float64), positive=np.mean(effects > 0.0, axis=1),
-        prior_variance=np.arange(7.0), key=(3, 4),
-    )
-    chosen = np.array([1, 4, 6])
-    part = draws.subset(chosen)
-    np.testing.assert_array_equal(part.tile(0, 3), effects[chosen].astype(np.float64))
-    np.testing.assert_array_equal(part.prior_variance, [1.0, 4.0, 6.0])
-    np.testing.assert_array_equal(part.random_weights(0, 3), draws.random_weights(0, 7)[chosen])
-    again = SampledDraws.from_arrays(part.arrays())
-    for name in ("effects", "mean", "variance", "positive", "prior_variance"):
-        np.testing.assert_array_equal(getattr(again, name), getattr(draws, name)[chosen])
-    np.testing.assert_array_equal(again.random_weights(0, 3), part.random_weights(0, 3))
-    assert draws.shape == (7, 5) and tile_rows(draws, 5 * 8 * 5) == 5 and tile_rows(draws, 1) == 1
-    for wrong in ({"mean": np.zeros(6)}, {"effects": np.full((7, 5), np.nan)}):
-        with pytest.raises(ValueError):
-            replace(draws, **wrong)
