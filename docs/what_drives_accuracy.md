@@ -70,34 +70,47 @@ genotypes bring: 0.09 of 0.22 where they matter most. SVs that were called in on
 eighth, 0.013 ± 0.001 of 0.106, and show no effects where there are none. That was measured with a simpler model, one
 variance for each kind of variant.
 
+Over 102 small simulated studies, in which SVs hold up to 80% of the genetic variance, they add 0.032 of r2 (95% interval
+0.019 to 0.044; fit of 667d2a80, 18 December). In the third of the studies with the fewest errors in the SVs' genotypes it
+is 0.051 (0.024 to 0.078), in the third with the most 0.010 (-0.004 to 0.025).
+
 In real people nothing of this has been seen yet: over the expression of 319 genes in 730 people SVs added -0.0001 of
 the variance on average (95% interval -0.008 to 0.003).
 
 - **How sure:** shown, on 17 traits for the fit and 64 for each row of the table. With every neighbour, on 16 traits, it
   is shown that one density gains no more than 0.0005; that 0.013 could be had is a hint. The sizes in the table aren't
   sure: only one in seven of the SVs' neighbours was there, which makes the gain too large, and the simulated people are
-  mosaics of few haplotypes, which makes it too small.
+  mosaics of few haplotypes, which makes it too small. That fewer errors in the SVs' genotypes help is likely: the
+  thirds differ in other things too.
 - **What follows:** the rule in [`when_svs_help.md`](when_svs_help.md).
 - **Where:** [`sv_gain`](../benchmarks/results/sv_gain), [`contest`](../benchmarks/results/contest),
   [`ceilings`](../benchmarks/results/ceilings), [`called_svs`](../benchmarks/results/called_svs),
   [`sv_gain_all_records`](../benchmarks/results/sv_gain_all_records),
-  [`expression`](../benchmarks/results/expression), `summary.tsv`.
+  [`expression`](../benchmarks/results/expression), `summary.tsv`; [`drivers`](../benchmarks/results/drivers).
 
 ## 4. In a small study, a measured trait loses most by what the fit has to learn
 
-A fit learns from the trait itself how many variants have an effect and how large the effects are. With 1,000 people
-that costs 0.015 to 0.067 of r2, against the same fit that is told, and more without linkage disequilibrium (LD) than
-with it. The rest costs next to nothing: told the law of the effects, the fit's r2 is within 0.005 of the exact answer's.
+Over 102 simulated studies of 1,000 to 8,000 people r2 is 0.450, where the best possible score has 0.490 and ridge
+regression 0.333. So the fit loses 0.039 (95% interval 0.031 to 0.048), more where the heritability is low: 0.054 in the
+third of the studies with the lowest, 0.019 in that with the highest. Its lead over ridge regression is largest where few
+variants have an effect: 0.165 in the third with the fewest, 0.082 in that with the most.
+
+Most of the loss is in the learning. A fit learns from the trait itself how many variants have an effect and how large the
+effects are. With 1,000 people that costs 0.015 to 0.067 of r2, against the same fit that is told, and more without
+linkage disequilibrium (LD) than with it. The rest costs next to nothing: told the law of the effects, the fit's r2 is within 0.005 of the exact answer's.
 With 100,000 people and 100,000 variants r2 under the learned law is within 0.006 of that under the true one.
 
 The learning can also fail. In 3 of 480 traits it ended at 41 times the true variance or far more, all three in strong
 LD where every variant has an effect, and the fit still counted as converged.
 
-- **How sure:** shown for 1,000 people and 600 variants, on 60 traits in each of eight settings, with the fit as it was
-  when it began to sample the effects; how it learns has changed since. For 100,000 people a hint, from two traits.
-- **What follows:** a 90% interval of a person's score holds the truth in 81 to 89% of the people. Trust the interval
-  of a single SV less: where every variant has an effect it holds 64 to 70%.
-- **Where:** [`correctness`](../benchmarks/results/correctness), `sampled.tsv`;
+- **How sure:** the loss is shown, on 241 traits, with the fit of 667d2a80 (18 December). That it lies in the learning is
+  shown for 1,000 people and 600 variants, on 60 traits in each of eight settings, with the fit as it was when it began to sample the effects;
+  how it learns has changed since. For 100,000 people it is a hint, from two traits.
+- **What follows:** with 2,000 people and a heritability of 0.5 a 90% interval of a person's score holds the truth for 89
+  to 91% of new people. With 1,000 people and a heritability of 0.05 or 0.2 it held 81 to 89%, with the older fit. Trust
+  the interval of a single SV less: where every variant has an effect it held 64 to 70%.
+- **Where:** [`drivers`](../benchmarks/results/drivers); [`correctness`](../benchmarks/results/correctness), `sampled.tsv`;
+  [`ranges_of_scores`](../benchmarks/results/ranges_of_scores);
   [`learn_on_genotypes`](../benchmarks/results/learn_on_genotypes).
 
 ## 5. For yes/no traits the fit learns too little, and ridge regression can be better
