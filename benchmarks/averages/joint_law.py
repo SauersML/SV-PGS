@@ -240,12 +240,12 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     varies = np.flatnonzero(np.diag(products.gram) > 0.0)
     law = LawChain(update.numbers if one is None else one, Prior(update.centre) if before is None else before, np.ascontiguousarray(columns[varies]), np.ascontiguousarray(base[varies]), np.random.default_rng(seed))
     effect, explained, borders, burn = np.zeros(count), np.zeros(len(products.stretches)), [rows[0] for rows in products.stretches], rounds // 3
-    total, early, draws, matters, states = np.zeros(count), np.zeros(count), [], np.zeros(columns.shape[1]), []
+    total, early, squares, draws, matters, states = np.zeros(count), np.zeros(count), [], [], np.zeros(columns.shape[1]), []
     chosen = set(np.linspace(rounds - 1, burn, STATES).astype(int).tolist())
     for turn in range(rounds):
         if turn in (burn // 5, burn) and not measured:
-            products, effect = products.about(early / max(burn // 5 if turn < burn else burn - burn // 5, 1), effect)
-            early = np.zeros(count)
+            products, effect = products.about(early / max(len(squares), 1), effect, float(np.mean(squares or [0.0])))
+            early, squares = np.zeros(count), []
         try:
             _slopes, means = swept(products, products.priors(each(law.numbers, columns, base)), effect, explained, 0, SWEEPS, seed + 1000 * turn, Alone())
         except ValueError as error:
@@ -269,6 +269,7 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
             matters += law.width > 0
         else:
             early += products.per_code(means)
+            squares.append(products.apart(effect, explained))
     kept = rounds - burn
     return {"mean": total / kept, "states": np.array(states), "draws": np.array(draws), "matters": matters / kept, "taken": law.taken / max(law.tried, 1), "noise": products.noise(explained)}
 
