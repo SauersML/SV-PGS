@@ -96,22 +96,18 @@ def cohort(work: Path, seed: int) -> None:
 
 def _scored(work: Path, name: str, first: int, targets: np.ndarray, binary: bool, scale: np.ndarray) -> None:
     """``work``/NAME_FIRST.npz: everybody's genetic score [people, traits] times ``scale``, and what the fits of ``targets`` say about themselves."""
+    from benchmarks import fitting
     from sv_pgs.artifact import predict_models
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.fit_model import FitRequest, fit
+    from sv_pgs.fit_model import fit
 
     people, budget, count = np.load(work / "people.npz"), detect_compute_budget(), targets.shape[1]
     training, covariates, store, folder = people["training"], people["covariates"], DosageStore.open(work / "store"), work / f"{name}_fits_{first}_{count}"
     folder.mkdir(exist_ok=True)
     started = time.perf_counter()
-    model = fit(FitRequest(
-        store=store, store_columns=np.arange(training.size), covariates=covariates, covariate_names=tuple(map(str, people["covariate_names"])),
-        covariate_columns=np.ones((count, covariates.shape[1]), dtype=bool), targets=np.where(training[:, None], targets, np.nan), training=np.repeat(training[:, None], count, axis=1),
-        model_names=tuple(f"trait{first + number}" for number in range(count)), trait_types=(TraitType.BINARY if binary else TraitType.QUANTITATIVE,) * count,
-        research_ids=tuple(f"person{row}" for row in range(training.size)), log_variance_offset=None, budget=budget, work_dir=folder, seed=1,
-    ))
+    model = fit(fitting.request(store, covariates, targets, training, trait_types=(TraitType.BINARY if binary else TraitType.QUANTITATIVE,) * count, budget=budget, work_dir=folder, seed=1))
     seconds, fitted = time.perf_counter() - started, [name not in model.failed for name in model.model_names]
     scores = np.zeros((training.size, count))
     if any(fitted):

@@ -16,7 +16,6 @@ import contextlib
 import json
 import os
 import resource
-import tempfile
 import time
 from collections.abc import Callable, Iterator
 from pathlib import Path
@@ -24,6 +23,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from benchmarks import fitting
 from benchmarks.averages import learn_law
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.judge import beyond, score_beyond
@@ -34,11 +34,9 @@ from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law, law_learning, stage2_wiring
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.binary_likelihood import BernoulliSites
-from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian
-from sv_pgs.fit_model import DRAW_COUNT
 from sv_pgs.trait_data import MomentStart, Trait, moment_starts, moments_on_log_odds
 
 
@@ -124,13 +122,11 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
     covariates = np.column_stack([np.ones(problem.training.size), problem.covariates[problem.training]])
     where = {"_device": lambda budget, _trait_type: budget} if on_card else {}
     with (
-        replaced(stage2_wiring, fit_from_samples=begun, _target_view=seen, **where),
-        tempfile.TemporaryDirectory(prefix="learn_on_genotypes_", ignore_cleanup_errors=True) as place, contextlib.suppress(Seen),
+        replaced(stage2_wiring, fit_from_samples=begun, _target_view=seen, **where), contextlib.suppress(Seen),
     ):
-        stage2_wiring.fit_models(
-            store=problem.store, store_columns=problem.training, covariates=covariates, covariate_columns=np.ones((values.shape[1], covariates.shape[1]), dtype=bool), targets=values,
-            training=np.ones(values.shape, dtype=bool), trait_types=[TraitType.QUANTITATIVE] * values.shape[1], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place),
-            seed=seed, draw_count=DRAW_COUNT, identity={"store": "this call's"}, first=[0],
+        fitting.inside(
+            problem.store, problem.training, covariates, values, seed=seed,
+            trait_types=[TraitType.QUANTITATIVE] * values.shape[1], identity={"store": "this call's"}, first=[0],
         )
     if not ended:
         raise RuntimeError("the package refused the trait before its fit began")

@@ -71,7 +71,6 @@ SPACING, NODES, BELOW = 1.0, 10, 24
 """The relation's lattice of log variances per allele: ``NODES`` steps down from its top, and a node without effect ``BELOW`` steps down."""
 CHAINS, BURN, SWEEPS = 2, 500, 2_500
 MEMORY = 6_000_000_000
-COVARIATES = ("age", "sex")
 
 
 @dataclasses.dataclass(frozen=True)
@@ -406,11 +405,11 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     ``annotated``: the law knows the variants' frequencies, types and lengths, and nothing of genes and exons. With the true
     ``effects`` of a measured trait, also what the report on types of variants makes of the fit (``reported``)."""
     from all_of_us.effects import variant_effects
+    from benchmarks import fitting
     from sv_pgs.artifact import predict, save_model
     from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.fit_model import FitRequest, fit
+    from sv_pgs.fit_model import fit
     from sv_pgs.model_acceptance import found_nothing, subset_refusals
 
     count, everybody = people.genotypes.shape
@@ -421,7 +420,6 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         codes[records["kind"] >= SVS] = 0
     if given is not None:
         records |= {"record": np.arange(count, dtype=np.float64), "annotation_names": np.array(["record"])}
-    names = (*COVARIATES, *(f"group{place}" for place in range(people.covariates.shape[1] - len(COVARIATES))))
     budget = dataclasses.replace(detect_compute_budget(), host_bytes=MEMORY)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         root = Path(scratch)
@@ -434,12 +432,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         peak_gb(start=True)
         started = time.perf_counter()
         with DosageStore.open(root / "store") as store, open(written, "w", buffering=1) as log, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
-            model = fit(FitRequest(
-                store=store, store_columns=np.arange(everybody), covariates=people.covariates, covariate_names=names, covariate_columns=np.ones((1, len(names)), dtype=bool),
-                targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),
-                trait_types=(TraitType.BINARY if np.unique(outcome).size == 2 else TraitType.QUANTITATIVE,), research_ids=tuple(f"p{person}" for person in range(everybody)),
-                log_variance_offset=None, annotated_prior=annotated, budget=budget, work_dir=root / "work", seed=seed,
-            ))
+            model = fit(fitting.request(store, people.covariates, outcome[:, None], training, annotated_prior=annotated, budget=budget, work_dir=root / "work", seed=seed))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predict(model, store, np.flatnonzero(~training)[:10], people.covariates[~training][:10], budget)  # the scores below are from the effects; this only has to work
         save_model(root / "model", model)

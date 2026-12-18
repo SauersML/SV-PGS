@@ -54,7 +54,6 @@ import os
 import re
 import resource
 import subprocess
-import tempfile
 import time
 from collections.abc import Iterator
 from concurrent.futures import ThreadPoolExecutor
@@ -439,12 +438,10 @@ def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, wo
 
 def learn(folder: Path, store_folder: Path, name: str, out: Path, label: str) -> None:
     """The installed package's fit of one yes/no trait, as it is, and the law it ends with. A measured trait's fit learns a law from each of two starts: ``averages.learn_on_genotypes`` writes those."""
+    from benchmarks import fitting
     from benchmarks.prior_study.arms import replaced
     from sv_pgs import stage2_wiring
-    from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.fit_model import DRAW_COUNT
     from sv_pgs.scale_mixture import class_log_density, log_scale
 
     trait, covariates, kept = Trait(folder, name), np.load(folder / "people.npz")["covariates"], {}
@@ -465,14 +462,9 @@ def learn(folder: Path, store_folder: Path, name: str, out: Path, label: str) ->
     design, values = np.column_stack([np.ones(training.size), covariates[training]]), trait.values[training][:, None]
     began = time.perf_counter()
     with (
-        DosageStore.open(store_folder) as store, tempfile.TemporaryDirectory(prefix="law_test_", ignore_cleanup_errors=True) as place,
-        replaced(stage2_wiring, load_statistics=loaded, scoring_models=scored),
+        DosageStore.open(store_folder) as store, replaced(stage2_wiring, load_statistics=loaded, scoring_models=scored),
     ):
-        fit = stage2_wiring.fit_models(
-            store=store, store_columns=training, covariates=design, covariate_columns=np.ones((1, design.shape[1]), dtype=bool), targets=values, training=np.ones(values.shape, dtype=bool),
-            trait_types=[TraitType.BINARY], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place), seed=0,
-            draw_count=DRAW_COUNT, mode_orders=None,
-        )
+        fit = fitting.inside(store, training, design, values, seed=0)
     seconds, prior, hyperparameters = time.perf_counter() - began, kept["prior"], fit.hyperparameters[0]
     count = np.load(folder / "records.npz")["kind"].size
     if prior.class_index.size != kept["rows"].size:
