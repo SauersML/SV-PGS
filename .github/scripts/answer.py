@@ -6,9 +6,9 @@ commit it asks about), ``minutes`` (its time limit) and ``order`` (0: the check 
 ``state.json``, ``log``, and what the question left in $OUT. While a question is being answered its answer says "started", so a second runner takes another
 one. Nearly all questions take less than ``FIRST`` seconds, whatever their limit says. So one that isn't done by then while others wait is ended, its answer
 says "long", and it is asked again, with its whole limit, when no question waits that hasn't had its first turn. One with a file ``long`` is known to take
-more, so it goes there at once. The runners ``LASTING`` take these before all new ones and
-end nothing early, so they always get on. The runner ``QUICK`` leaves them to the others unless none takes them. Refs outside refs/heads and refs/tags start no workflow, and no clone fetches them. Whoever asked deletes the answer once it is read; what nobody
-fetched goes after two days.
+more, so it goes there at once. The runners ``LASTING`` take these before all new ones and end nothing early, so they always get on. The runner ``QUICK`` takes
+one only if its limit is ``SHORT`` minutes or less, so a short one never waits there for a long one. Refs outside refs/heads and refs/tags start no workflow,
+and no clone fetches them. Whoever asked deletes the answer once it is read; what nobody fetched goes after two days.
 
 Each question finds exactly its commit's files and the packages of its uv.lock, an empty home and an empty $TMPDIR. Only compiled kernels stay, which are
 found by what they are made of. It runs as the user QUESTIONS_AS, who may not use sudo and can't look into this process: the token, which comes in on
@@ -26,7 +26,7 @@ import sys
 import time
 
 IDLE, LONGEST, MINUTES, ROOM = 20 * 60, 4.6 * 3600, 15, 6e9
-FIRST, LASTING, QUICK, ALONE = 180, ("1", "4"), "2", 20 * 60
+FIRST, LASTING, QUICK, SHORT = 180, ("1", "4"), "2", 10
 START, RUN, MACHINE = float(os.environ.get("ANSWERS_SINCE") or time.time()), os.environ.get("GITHUB_RUN_ID", "0"), os.environ.get("MACHINE", "")
 ORIGIN = os.environ.get("ORIGIN") or f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
 TEMP = os.environ["RUNNER_TEMP"]
@@ -116,17 +116,17 @@ def look() -> list[tuple[str, str, str, bool]]:
         oid, ref, when = line.split()
         name = ref.removeprefix("refs/ask/questions/")
         order, minutes, known = (mail("show", f"{oid}:{file}").stdout.strip() for file in ("order", "minutes", "long"))
-        long, since = bool(known), int(when)
+        long = bool(known)
         if old := taken.get(name, ""):  # someone is at it, unless that runner has died
             mail("fetch", "-q", "--no-tags", ORIGIN, old)
             try:
                 said = json.loads(mail("show", f"{old}:state.json").stdout)
                 if said["state"] == "started" and time.time() < said["time"] + 60 * said["minutes"] + 600:
                     continue
-                long, since = long or said["state"] == "long", said["time"]
+                long = long or said["state"] == "long"
             except (ValueError, KeyError):
                 pass
-        if long and MACHINE == QUICK and time.time() < since + ALONE:
+        if long and MACHINE == QUICK and int(minutes) > SHORT:
             continue
         found.append((order, long != (MACHINE in LASTING), int(when) + 60 * int(minutes), name, oid, old, long))
     return [entry[3:] for entry in sorted(found)]
