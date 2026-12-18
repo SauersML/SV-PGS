@@ -64,7 +64,7 @@ def main() -> None:
     def timed(share: Share, records: int) -> None:
         stream = cupy.cuda.get_current_stream()
         order, adjusting = np.arange(records) % made.codes.records, Covariates(cupy, share.placed(cupy, made.covariates.T))
-        packed = PackedGenotypes(cupy, Room(), made.codes, order, np.array([0, records]), share.people)
+        packed = PackedGenotypes(cupy, Room(), made.codes, order, share.people)
         means, scales, classes = made.means[order], made.scales[order], cupy.asarray(np.random.default_rng(3).integers(0, CLASSES, records), dtype=np.int32)
         for beside in given.beside:
             began = time.perf_counter()

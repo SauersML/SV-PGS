@@ -80,15 +80,24 @@ _TABLES = 4
 """The tables ``_count`` counts in by turns."""
 
 
-class Places(NamedTuple):
-    """Some records as a card takes them. ``words`` [record][group of WARP * WORD people][WARP] hold a person's copies in 2 bits, the first in the lowest,
-    or ``_COPIES`` for a code between. Those codes, signed, stand in ``others`` in the order of the people, a record's from ``first`` [record] on, and ``ahead``
-    [record][group] counts its ones in the groups before. ``first`` has one entry more, the last record's end."""
+class Piece(NamedTuple):
+    """A group of records for some whole blocks of people, as a card makes their codes from it (``cuda/shared.cu``): what ``Shared`` has of them, with the places counted from the group's
+    first entry of each array. A run's ``heads`` are where its rows and its tables begin and each part's table from there on, ``spot`` [run][block] where a block's rows do. ``slot`` are the
+    records of a run, by their number in the group (-1: none), and ``alone`` [.][3] those in no run: the number, the commonest code and the line in ``plain`` (-1: none)."""
 
-    first: Any
-    words: Any
-    ahead: Any
-    others: Any
+    split: Any
+    table: Any
+    near: Any
+    plain: Any
+    heads: Any
+    spot: Any
+    begin: Any
+    alone: Any
+    rows: Any
+    slot: Any
+    person: Any
+    counts: Any
+    code: Any
 
 
 class Shared(NamedTuple):
@@ -155,46 +164,6 @@ def stretch(codes, record, start, stop, held):
 def _signed(codes, records, people, out):
     for row in numba.prange(records.shape[0]):
         stretch(codes, records[row], 0, people, out[row])
-
-
-@compiled(parallel=True, nogil=True)
-def _places(codes, records, start, stop, out):
-    for k in numba.prange(records.shape[0]):
-        # Numba leaves out what is written to an array it finds in the tuple, so each record's part is taken first.
-        words, ahead, others, at = out.words[k].reshape(-1), out.ahead[k], out.others[out.first[k] : out.first[k + 1]], 0
-        line = np.full(words.shape[0] * WORD, -SIGNED_CODE_OFFSET, np.int8)
-        stretch(codes, records[k], start, stop, line)
-        for w in range(words.shape[0]):
-            if w % WARP == 0:
-                ahead[w // WARP] = at
-            word, between, part = np.uint32(0), 0, line[w * WORD : (w + 1) * WORD]
-            for i in range(WORD):
-                code = np.int64(part[i]) + SIGNED_CODE_OFFSET
-                other = _differs(code, True, 0)
-                word |= np.uint32((_COPIES if other else code // CODES_PER_DOSAGE) << 2 * i)
-                between += other
-            words[w] = word
-            if between:
-                for i in range(WORD):
-                    if _differs(np.int64(part[i]) + SIGNED_CODE_OFFSET, True, 0):
-                        others[at] = part[i]
-                        at += 1
-
-
-@compiled(parallel=True, nogil=True)
-def _count_between(codes, records, start, stop, counts):
-    for k in numba.prange(records.shape[0]):
-        line, between = np.empty(stop - start, np.int8), 0
-        stretch(codes, records[k], start, stop, line)
-        for i in range(stop - start):
-            between += _differs(np.int64(line[i]) + SIGNED_CODE_OFFSET, True, 0)
-        counts[k] = between
-
-
-@compiled(parallel=True, nogil=True)
-def _add_up(codes, records, start, stop, sums):
-    for k in numba.prange(records.shape[0]):
-        sums[k] = stretch(codes, records[k], start, stop, np.empty(stop - start, np.int8)).sum()
 
 
 @compiled(nogil=True)
@@ -722,26 +691,23 @@ class SharedCodes:
         launch(_signed, self.arrays, records, self.people, out)
         return out
 
-    def fractions_among(self, records: NDArray[np.int64], people: range) -> NDArray[np.int64]:
-        """How many codes of each of ``records`` are no whole number of copies among ``people``."""
-        found = self.fractions[records]
-        if len(people) < self.people:
-            some = np.flatnonzero(found)
-            counts = np.empty(some.size, np.int64)
-            launch(_count_between, self.arrays, records[some], people.start, people.stop, counts)
-            found[some] = counts
-        return found
-
-    def sums_among(self, records: NDArray[np.int64], people: range) -> NDArray[np.int64]:
-        """The sum of the signed codes of each of ``records`` among ``people``."""
-        found = self.sums[records]
-        if len(people) < self.people:
-            launch(_add_up, self.arrays, records, people.start, people.stop, found)
-        return found
-
-    def places(self, records: NDArray[np.int64], out: Places, people: range) -> None:
-        """``records`` as a card takes them for these ``people``, into ``out``, where ``first`` stands already, by their ``fractions_among`` them."""
-        launch(_places, self.arrays, records, people.start, people.stop, out)
+    def piece(self, group: int, people: range) -> Piece:
+        """What a card gets of the records ``group``, for ``people`` that are whole blocks."""
+        codes, records = self.arrays, slice(group * GROUP, min((group + 1) * GROUP, self.records))
+        runs, blocks = slice(codes.runs[group], codes.runs[group + 1]), slice(people.start // PEOPLE, -(-people.stop // PEOPLE) + 1)
+        spot, begin, line = codes.spot[runs], codes.begin[group, blocks], codes.line[records]
+        alone, whole = np.flatnonzero(codes.seat[records] < 0), line[line >= 0]
+        rows, lines = (slice(spot[0, 0], spot[-1, -1]) if spot.size else slice(0)), (slice(whole[0], whole[-1] + 1) if whole.size else slice(0))
+        first, few = codes.first[runs.start], codes.few[runs.start]
+        return Piece(
+            split=codes.split[first : codes.first[runs.stop]], table=codes.table[few : codes.few[runs.stop]], near=codes.near[runs, people.start : people.stop],
+            plain=codes.plain[lines, people.start : people.stop],
+            heads=np.column_stack([codes.first[runs] - first, codes.few[runs] - few, codes.edges[runs, :PARTS]]).astype(np.int32), spot=(spot[:, blocks] - rows.start if spot.size else spot[:, blocks]).astype(np.int32),
+            begin=(begin - begin[0]).astype(np.int32),
+            alone=np.column_stack([alone, codes.base[records][alone], np.where(line[alone] < 0, -1, line[alone] - (lines.start or 0))]).astype(np.int32),
+            rows=codes.rows[rows], slot=np.where(codes.slot[runs] < 0, -1, codes.slot[runs] - records.start).astype(np.int16),
+            person=codes.person[begin[0] : begin[-1]], counts=codes.counts[group, blocks.start : blocks.stop - 1], code=codes.code[begin[0] : begin[-1]],
+        )
 
 
 class HeldRecords(NamedTuple):

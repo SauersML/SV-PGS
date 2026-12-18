@@ -16,16 +16,10 @@
 // COVARIATES is a constant of the caller, the only one: the most covariates that one of the diseases has. ``covariates`` [disease] is where its own are,
 // [COVARIATES][person], 0 past its last one.
 
-#include "packed.h"
+#include "tile.h"
 #include "moves.h"
 
 #define WHOLE 2097152.0f  // 2^21: a column's peak in low's unit
-
-__device__ __forceinline__ unsigned short half_of(const int value)  // exact for |value| <= 2048
-{
-    const unsigned bits = __float_as_uint((float)value);
-    return value == 0 ? 0 : (unsigned short)(((bits >> 16) & 0x8000u) | (((bits & 0x7FFFFFFFu) >> 13) - 0x1C000u));
-}
 
 __device__ __forceinline__ void cut(const float value, const float per_peak, unsigned short* const high_place, unsigned short* const low_place)
 {
@@ -36,77 +30,10 @@ __device__ __forceinline__ void cut(const float value, const float per_peak, uns
 
 // The same form with each piece rounded to its own first 11 digits, so that a value far below the peak keeps all of single precision's. The sums
 // are then no whole numbers: for sums whose terms all have one sign, where the largest term says nothing about the others' weight.
-// ``upwards``, below 2^13, is added to the 13 digits that go: half of 2^13 rounds to the nearest.
-#define NEAREST 0x1000u
-__device__ __forceinline__ float first_digits(const float value, unsigned short* const place, const unsigned upwards = NEAREST)
-{
-    const unsigned bits = __float_as_uint(value) + upwards, size = bits & 0x7FFFFFFFu;
-    const bool any = size >= 0x38800000u;  // float16's least normal number, 2^-14
-    *place = any ? (unsigned short)(((bits >> 16) & 0x8000u) | ((size >> 13) - 0x1C000u)) : 0;
-    return any ? __uint_as_float(bits & 0xFFFFE000u) : 0.0f;
-}
-
 __device__ __forceinline__ void cut_finely(const float value, const float per_peak, unsigned short* const high_place, unsigned short* const low_place)
 {
     const float scaled = value * (per_peak / 2048.0f), high = first_digits(scaled, high_place);
     first_digits((scaled - high) * 2048.0f, low_place);
-}
-
-// What ``decode`` writes: the values, their squares as the sum of two numbers that float16 holds exactly (of a whole genotype the first is all), or their third or fourth
-// powers, those of a dosage rounded to float16.
-#define VALUES 0
-#define SQUARES 1
-#define SQUARES_LOW 2
-#define CUBES 3
-#define FOURTHS 4
-
-__device__ __forceinline__ unsigned short whole_of(const int value, const int what)
-{
-    const int square = value * value;
-    return half_of(what == VALUES ? value : what == SQUARES ? square : what == CUBES ? square * value : what == FOURTHS ? square * square : 0);
-}
-
-__device__ __forceinline__ unsigned short dosage_of(const int code, const int what)
-{
-    if (what >= CUBES) {
-        const float value = (float)code / 128.0f;
-        unsigned short power;
-        first_digits(what == CUBES ? value * value * value : value * value * value * value, &power);
-        return power;
-    }
-    const int square = code * code, whole = what == VALUES ? code : what == SQUARES ? square >> 8 : square & 255;
-    return whole == 0 ? 0 : half_of(whole) - ((what == VALUES ? 7u : what == SQUARES ? 6u : 14u) << 10);
-}
-
-// Records of a packed piece into the tile: ``records[i]`` into row ``rows[i]``. ``ways[i]`` is 4 (shift + 1), 2 more where the record is negated and 1 more where
-// one of its codes is no whole genotype. The people past the ``counted`` ones get 0.
-extern "C" __global__ void decode(
-    const unsigned* const words, const unsigned* const ahead, const long long* const first, const signed char* const others, const int* const records,
-    const int* const rows, const int* const ways, ushort4* const tile, const long long count, const int row_words, const int counted, const int what)
-{
-    const long long at = (long long)blockIdx.x * blockDim.x + threadIdx.x;
-    if (at >= count) return;
-    const int number = (int)(at / row_words), place = (int)(at % row_words), record = records[number], way = ways[number];
-    const long long from = (long long)record * row_words + place;
-    const unsigned word = words[from];
-    unsigned held = __popc(others_in(word));
-    const signed char* other = others + first[record] + ahead[from / 32] + held_before(threadIdx.x & 31, &held);
-    const int sign = way & 2 ? -1 : 1, shift = (way >> 2) - 1, real = counted - 16 * place;
-    unsigned short usual[3], values[16];
-    #pragma unroll
-    for (int copies = 0; copies < 3; ++copies) {
-        const int value = sign * (copies - 1) + shift;
-        usual[copies] = way & 1 ? dosage_of(127 * value, what) : whole_of(value, what);
-    }
-    #pragma unroll
-    for (int i = 0; i < 16; ++i) {
-        const unsigned copies = (word >> (2 * i)) & 3u;
-        values[i] = copies == 0u ? usual[0] : copies == 1u ? usual[1] : copies == 2u ? usual[2] : dosage_of(sign * (int)*other++ + 127 * shift, what);
-        if (i >= real) values[i] = 0;
-    }
-    ushort4* const people = tile + ((long long)rows[number] * row_words + place) * 4;
-    #pragma unroll
-    for (int k = 0; k < 4; ++k) people[k] = make_ushort4(values[4 * k], values[4 * k + 1], values[4 * k + 2], values[4 * k + 3]);
 }
 
 // One piece alone: a value's own first 11 digits.
