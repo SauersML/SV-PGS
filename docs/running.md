@@ -41,7 +41,8 @@ log says why and what the work runs on instead; if you named it, the command end
 
 A fit finds out by itself what each variant does to genes, such as a copy lost or gained by a structural variant, which promoters and enhancers it meets, and how well
 the gene tolerates a loss. It then learns whether that goes with larger effects. The table of genes comes with the package, so there is nothing to fetch. It is for the genome
-build GRCh38 (hg38). A VCF's header tells the build. PLINK and BGEN files don't, and their fits go without these columns, which the log says.
+build GRCh38 (hg38). A VCF's header tells the build. PLINK and BGEN files don't:
+state it with `sv-pgs import --build GRCh38`. Without a known build the fit goes without these columns, and the log says so.
 
 `sv-pgs annotate STORE TABLES` before the fit adds more: how conserved the changed bases are, and whether one replaced base changes the protein. `TABLES` is a folder with the public tables that `sv-pgs annotate --help` lists with their addresses, versions and terms, all for genome build hg38. The largest has
 9.6 GB. A store of another build is refused, because its reference bases differ. [What the columns mean](formats.md#what-each-variant-does).
