@@ -12,6 +12,7 @@ one round happened to like. The numbers at the end, their intervals and each col
 The prior is the same for every start."""
 from __future__ import annotations
 
+import math
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
@@ -43,6 +44,9 @@ WIDTHS = np.concatenate([[0.01], np.exp(np.linspace(np.log(0.05), np.log(4.0), 2
 MATTERS = WIDTHS[1:] * np.exp(-0.5 * np.square(WIDTHS[1:]))
 MATTERS /= MATTERS.sum()
 """Half-normal beforehand, on the even steps of the logarithm."""
+SMALL = 3
+"""The place of the small variance among ``TRAIT``. It is learned as a share of the level, not as a logarithm: near none of it the evidence is a straight line in the variance itself, and the logarithm would
+end wherever its prior or chance puts it. Its prior is that of a column: it hardly matters or it does, as likely as not, and then it is half-normal from 0 on, with a learned width."""
 FREQUENCY_SLOPE = (-0.5, 0.15)
 """The Gaussian prior, mean and standard deviation, of the slope of an effect's log prior variance per allele over log Var(genotype), which the
 search for a prior bends among rare variants (``annotation_design.RARE_VARIANCE``). Published means are -0.35 over 25 traits (Schoech et al. 2019, Nat Commun
@@ -185,18 +189,63 @@ class Posterior:
 
 
 @compiled(nogil=True, error_model="numpy")
-def _over_widths(matrix, pull, precision, learned, widths, matters, rng, burn, total, chosen_often, draws):
+def _log_above(at):
+    """log(2 P(z < at) exp(at^2 / 2)) of a standard normal z: the integral of exp(at s - s^2 / 2) over s > 0, over its value at ``at`` = 0."""
+    if at > -5.0:
+        return 0.5 * at * at + np.log(math.erfc(-at / math.sqrt(2.0)))
+    # Below -5 by the tail's series, right to 1e-4 of itself: the exact one runs out of numbers there.
+    return np.log(2.0 / math.sqrt(2.0 * math.pi) / -at * (1.0 - 1.0 / at**2 + 3.0 / at**4))
+
+
+@compiled(nogil=True, error_model="numpy")
+def _above(at, rng):
+    """The mean of a normal around ``at`` with standard deviation 1, given that it is above 0, and a draw of it."""
+    mean = at + 2.0 / math.sqrt(2.0 * math.pi) * np.exp(-_log_above(at))
+    if at > 0.0:
+        value = -1.0
+        while value <= 0.0:
+            value = at + rng.standard_normal()
+        return mean, value
+    # From an exponential with the rate that is refused least often.
+    rate = 0.5 * (np.sqrt(at * at + 4.0) - at)
+    while True:
+        value = -np.log(1.0 - rng.random()) / rate
+        if rng.random() <= np.exp(-0.5 * (value - at - rate) ** 2):
+            return mean, max(value, 1e-300)
+
+
+@compiled(nogil=True, error_model="numpy")
+def _over_widths(matrix, pull, precision, learned, of_small, widths, matters, rng, burn, total, chosen_often, draws):
     """``burn`` sweeps and one more for each of the ``draws`` [draws, numbers] over the widths of the ``learned`` columns, each drawn with all numbers integrated out. ``precision`` [numbers]:
-    1 / variance of each number's prior, in place; ``total`` gets the sum of the numbers' means and ``chosen_often`` [columns] how often a column mattered."""
+    1 / variance of each number's prior, in place; ``of_small``: whether the small variance's width is learned too; ``total`` gets the sum of the numbers' means and ``chosen_often`` [columns] how often a column mattered."""
     size, columns, choices = pull.size, chosen_often.size, widths.size
     share, at, log = 0.5, np.full(columns, choices // 2), np.empty(choices)
-    square = widths**2
+    square, small = widths**2, choices // 2
     for turn in range(-burn, draws.shape[0]):
+        if of_small:
+            precision[SMALL] = 1.0 / square[small]
         within = matrix.copy()
         for number in range(size):
             within[number, number] += precision[number]
         covariance = np.linalg.inv(within)
         mean = covariance @ pull
+        expected = mean[SMALL]
+        if of_small:
+            # What the evidence says of the small variance with all else integrated out, without its own prior: -1/2 bent s^2 + drawn_to s, for s above 0.
+            bent, drawn_to = max(1.0 / covariance[SMALL, SMALL] - precision[SMALL], 0.0), mean[SMALL] / covariance[SMALL, SMALL]
+            for choice in range(choices):
+                variance = 1.0 / (bent + 1.0 / square[choice])
+                log[choice] = 0.5 * np.log(variance / square[choice]) + _log_above(drawn_to * np.sqrt(variance)) + np.log(0.5 if choice == 0 else 0.5 * matters[choice - 1])
+            chances = np.cumsum(np.exp(log - log.max()))
+            small = min(int(np.searchsorted(chances, rng.random() * chances[-1])), choices - 1)
+            spread = np.sqrt(1.0 / (bent + 1.0 / square[small]))
+            expected, value = _above(drawn_to * spread, rng)
+            expected, value = spread * expected, spread * value
+            # All others given this value.
+            along = covariance[:, SMALL] / covariance[SMALL, SMALL]
+            mean += along * (value - mean[SMALL])
+            covariance -= np.outer(along, covariance[SMALL])
+            covariance[SMALL], covariance[:, SMALL], covariance[SMALL, SMALL] = 0.0, 0.0, 1e-24
         for column in learned:
             # 4, 1e-9: the four numbers of TRAIT that stand before the columns'; and 1e-9 keeps the logarithms of the share finite, which with a thousand
             # columns comes so near 0 or 1 once in a million draws.
@@ -238,9 +287,12 @@ def _over_widths(matrix, pull, precision, learned, widths, matters, rng, burn, t
         share = min(max(rng.beta(1.0 + mattering, 1.0 + learned.size - mattering), 1e-9), 1.0 - 1e-9)
         if turn >= 0:
             total += mean
+            total[SMALL] += expected - mean[SMALL]
             for column in range(columns):
                 chosen_often[column] += at[column] > 0
             draws[turn] = mean + np.linalg.cholesky(0.5 * (covariance + covariance.T)) @ rng.standard_normal(size)
+            if of_small:
+                draws[turn, SMALL] = value
 
 
 def posterior(matrix: np.ndarray, linear: np.ndarray, centre: np.ndarray, count: int, seed: int, spread: np.ndarray | None = None) -> Posterior:
@@ -254,7 +306,7 @@ def posterior(matrix: np.ndarray, linear: np.ndarray, centre: np.ndarray, count:
     learned = np.flatnonzero(np.isnan(known[4 : 4 + columns]))
     precision = np.where(np.isnan(known), np.concatenate([PRIOR_SPREAD, np.full(2 * columns, WIDTHS[WIDTHS.size // 2])]), known) ** -2.0
     total, matters, draws = np.zeros(centre.size), np.zeros(columns), np.empty((count, centre.size))
-    _over_widths(np.ascontiguousarray(matrix), linear - matrix @ centre, precision, learned, WIDTHS, MATTERS, rng, max(count // 10, 10), total, matters, draws)
+    _over_widths(np.ascontiguousarray(matrix), linear - matrix @ centre, precision, learned, bool(np.isnan(known[SMALL])), WIDTHS, MATTERS, rng, max(count // 10, 10), total, matters, draws)
     return Posterior(centre + total / count, centre + draws, matters / count)
 
 
@@ -287,12 +339,11 @@ class Update:
         """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``acting``: the prior's middle for the share of records that act. ``known``
         [2, numbers]: the middle and the standard deviation of each number's prior, NaN for one that isn't given. Then a column's width is learned around 0, and the acting records' log variance has
         its middle where they have all of the expected variance, at the middles of their share and width."""
-        self.numbers, self.seed = start(name, level, columns), seed
+        self.numbers, self.seed, self._level = start(name, level, columns), seed, float(np.log(level))
         # Acting records with a log-normal of width 1 and all of the expected variance: the same for every start.
         given, self.spread = (np.full(self.numbers.size, np.nan), None) if known is None else known
         share, width = acting if np.isnan(given[0]) else 1.0 / (1.0 + np.exp(-given[0])), np.nan_to_num(given[2])
-        # The middle of the prior for the small variance, a twentieth of the expected one, chosen by hand: learn it from the traits of a cohort.
-        middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * level)], np.zeros(2 * columns)])
+        middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, 0.0], np.zeros(2 * columns)])
         self.centre = np.where(np.isnan(given), middles, given)
         self.pieces = pieces_of(stretches)
         self.by_round: list[np.ndarray] = []
@@ -311,35 +362,48 @@ class Update:
         """Of each round in the second half: where it was, its slope, its information, the slope's sampling error and how many stretches moved."""
         self.before: tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray] | None = None
 
+    def _place(self, numbers: np.ndarray) -> np.ndarray:
+        """The numbers with the small variance over the level in place of its logarithm, as the steps have them."""
+        place = numbers.copy()
+        place[..., SMALL] = np.exp(numbers[..., SMALL] - self._level)
+        return place
+
+    def _numbers(self, place: np.ndarray) -> np.ndarray:
+        numbers = place.copy()
+        numbers[..., SMALL] = np.log(place[..., SMALL]) + self._level
+        return numbers
+
     def take(self, moved: Iterable[int], slopes: Iterable[np.ndarray]) -> float:
         """Sets the next numbers and gives the log evidence that the whole step there promises. The first round has to move every stretch."""
         count = 0
         self.by_round.append(self.numbers)
+        stands, unit = self._place(self.numbers), np.ones(self.numbers.size)
+        unit[SMALL] = stands[SMALL]
         for at, own in zip(moved, slopes, strict=True):
-            self.last[at], self.stood[at] = own, self.numbers
+            self.last[at], self.stood[at] = own / unit, stands
             count += 1
         place, fresh, slope = self.stood.mean(axis=0), information(self.last), sum(part.sum(axis=1).mean(axis=0) for part in self.last)
         # 0.7, 0.3, 60: how the information is averaged over rounds and how many sweeps over the widths a step takes, chosen by hand: weigh the rounds by their
         # own errors, and end the sweeps by theirs.
         self.matrix = fresh if self.matrix is None else 0.7 * self.matrix + 0.3 * fresh
         whole = positive(self.matrix)
-        step = posterior(whole, slope + whole @ place, self.centre, 60, self.seed + self.turn, self.spread).mean - self.numbers
-        here, error = slope + whole @ (place - self.numbers), chance_error(self.last)
+        step = posterior(whole, slope + whole @ place, self.centre, 60, self.seed + self.turn, self.spread).mean - stands
+        here, error = slope + whole @ (place - stands), chance_error(self.last)
         gain = float(here @ step - 0.5 * step @ whole @ step)
         if self.before is not None:
             stood, there, matrix, its_error = self.before
-            went = self.numbers - stood
+            went = stands - stood
             self.drops.append([round(float(value), 2) for value in ((there - here) @ went, went @ matrix @ went, np.sqrt(went @ (its_error + error) @ went))])
-        self.before = self.numbers, here, whole, error
+        self.before = stands, here, whole, error
         if self.turn >= self.rounds // 2:
             self.late.append((place, slope, fresh, error, count))
             step *= 0.5
-        self.numbers = self.numbers + step * min(1.0, 1.0 / np.abs(step).max())
+        self.numbers = self._numbers(stands + step * min(1.0, 1.0 / np.abs(step).max()))
         self.turn += 1
         return gain
 
     def found(self) -> dict:
-        """The mean of the ``numbers`` that the rounds of the second half ran with, draws of them around it and each column's chance to matter. How far they scatter is from a quadratic averaged over these
+        """``matrix``, ``linear`` and ``linear_error`` have the small variance over the level, all else its logarithm. The mean of the ``numbers`` that the rounds of the second half ran with, draws of them around it and each column's chance to matter. How far they scatter is from a quadratic averaged over these
         rounds: the trait's log evidence without any prior is -1/2 x'Mx + b'x at the numbers x, with M the ``matrix`` and b ``linear``. A quadratic holds only near the place where its slopes were taken, so a
         round counts for it only if the evidence at the end wouldn't tell its place from the last one; ``near`` is how many do. For the same reason its own best place isn't handed out: where the trait
         says little about a number and the rounds still have a slope, that place is hundreds of steps from any law that a round has tried. ``linear_error`` is the covariance of b's sampling error, and ``chance`` what it does to each number, over the
@@ -353,12 +417,14 @@ class Update:
         linear = slopes[near].mean(axis=0) + whole @ where[near].mean(axis=0)
         # The sweeps over the widths for the posterior at the end, chosen by hand: end them by their own error.
         found, unseen = (posterior(*seen, self.centre, 2000, self.seed, self.spread) for seen in ((whole, linear), (np.zeros_like(whole), np.zeros_like(linear))))
-        numbers = np.mean(self.by_round[-len(where) :], axis=0)
+        numbers = np.mean([self._place(one) for one in self.by_round[-len(where) :]], axis=0)
+        draws = found.draws + (numbers - found.mean)
+        draws[:, SMALL] = found.draws[:, SMALL] * (numbers[SMALL] / found.mean[SMALL])
         half = len(where) // 2
         moved = (where[half:].mean(axis=0) - where[:half].mean(axis=0)) / found.draws.std(axis=0)
         error, around = errors[near].mean(axis=0) * len(self.last) / counts[near].sum(), np.cov(found.draws.T)
         chance = np.sqrt(np.maximum(np.diag(around @ error @ around), 0.0) / np.diag(around))
-        return {"numbers": numbers, "by_round": np.array(self.by_round), "draws": found.draws + (numbers - found.mean), "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist(),
+        return {"numbers": self._numbers(numbers), "by_round": np.array(self.by_round), "draws": self._numbers(draws), "matters": found.matters, "matrix": whole, "linear": linear, "linear_error": error, "chance": chance, "moved": np.round(moved[:4], 2).tolist(),
                 "prior": factors({"draws": unseen.draws, "matters": unseen.matters}), "near": int(near.sum()), "away": round(float(np.abs(found.mean - where[-1]).max()), 2), "drops": self.drops}
 
 
