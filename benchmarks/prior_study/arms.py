@@ -311,7 +311,7 @@ def arm_prior(arm: str, truth: dict | None, quality: np.ndarray, near: float | N
             nodes = np.arange(nodes[0], nodes[-1], GAUSSIAN_SPACING)
         else:
             # The engine's offsets are the columns' log variances less their largest, a level its learned densities take
-            # up (``imputation_reliability.standardized_terms``); the true densities have their own.
+            # up (``annotation_design.standardized_terms``); the true densities have their own.
             if class_index.size != members["rows"].size:
                 raise ValueError("the true prior needs every trait of a fit to have the same records, and so the same people")
             log_variance_offset = members["log_variance"] + np.log(quality[members["rows"]]) + truth["log_scale"][members["rows"]]

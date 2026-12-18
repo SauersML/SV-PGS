@@ -21,7 +21,7 @@ from typing import Any
 import numpy as np
 
 from sv_pgs.memory_broker import TooLittleMemory
-from sv_pgs.phase_timer import GB
+from sv_pgs.progress import GB
 
 _AT_ONCE = 1 << 20
 """The bytes that a thread reads at a time."""

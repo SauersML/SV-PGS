@@ -72,7 +72,7 @@ REGISTRY: dict[tuple[str, str], tuple[str, frozenset[object], str]] = {
     ('fit.py', '_fit_models'): ('unit', frozenset({3600.0}), 'seconds per hour'),
     ('measurement.py', '_group_code_moments'): ('definitional', frozenset({256}), 'the 256 values of an 8-bit store code, the square lookup table'),
     ('tilted_laws.py', '_spend_pass'): ('definitional', frozenset({10}), "a log line at every tenth of a plan's passes; no fit reads it"),
-    ('phase_timer.py', 'GB'): ('unit', frozenset({1e9}), 'bytes per GB'),
+    ('progress.py', 'GB'): ('unit', frozenset({1e9}), 'bytes per GB'),
     ('bucket.py', 'COMPOSE_SOURCES'): ('spec', frozenset({32}), "Cloud Storage's compose: at most 32 source objects into one (cloud.google.com/storage/docs/composite-objects)"),
     ('bucket.py', 'DOWNLOAD_SECONDS'): ('external-config', frozenset({3600.0}), "Google's client: how long it resumes one broken read, an hour for its own 120 s; no result depends on it"),
     ('report.py', 'NULL_VARIANCE'): ('spec', frozenset({1e-12}), "the threshold of the pre-registered test of SV gain (benchmarks/bench_real/SV_GAIN_PRESPEC.txt); it names a fit without signal and enters no table"),
