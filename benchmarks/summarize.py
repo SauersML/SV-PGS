@@ -31,7 +31,7 @@ REPEATED = ", repeated"
 OWN_TABLES = {
     "ancestry": "benchmarks.ancestry", "ceilings": "benchmarks.prior_study.ceiling_tables", "contest": "benchmarks.contest",
     "correctness": "benchmarks.correctness", "drivers": "benchmarks.drivers_map",
-    "expression": "benchmarks.expression_gain", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
+    "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
     "gene_sharing_yes_no": "benchmarks.prior_study.gene_gain", "hunt": "benchmarks.hunt", "learned_laws": "benchmarks.learned_laws",
     "one_strong_record": "benchmarks.one_strong_record", "own_class": "benchmarks.prior_study.own_class_tables",
     "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
@@ -41,6 +41,8 @@ OWN_TABLES = {
 }
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
+FINISHED = {"expression"}
+"""Folders whose tables were made by a script that has left. They stay as they are, and the page names the commit that has the script."""
 EUROPEANS = "Trained on Europeans, 10% of the SVs causal, scored in "
 GAIN_CASES = {
     "1% of the SVs causal": ("sv_10", "0.05", "all", "10000", "all"),
@@ -215,7 +217,7 @@ def made_files(repository: Path, *names: str) -> dict[Path, str]:
     folders = sorted(path.parent for path in (repository / "benchmarks" / "results").glob("*/README.md"))
     if unknown := set(names) - {folder.name for folder in folders}:
         raise ValueError(f"no folder with a README.md in benchmarks/results: {', '.join(sorted(unknown))}")
-    chosen = [folder for folder in folders if not names or folder.name in names]
+    chosen = [folder for folder in folders if folder.name not in FINISHED and (not names or folder.name in names)]
     made = {}
     for folder in chosen:
         own = import_module(OWN_TABLES[folder.name]).tables(folder) if folder.name in OWN_TABLES else {}

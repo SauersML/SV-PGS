@@ -33,18 +33,18 @@ the fits that stored theirs, each on the cores it had.
 | [drivers](results/drivers) | `drivers.py`, `drivers_map.py` |  |  |  | made up |  | no answer yet, no fits here, and no version named |
 | [error_profile](results/error_profile) |  | 00588216, a4c4258a | 2026-12-16 | 0 to 31 | traits made up on public 1000 Genomes haplotypes | 69.2 h in 352 fits | names no script |
 | [estimated_genotypes](results/estimated_genotypes) | `prior_study/cohort.py`, `prior_study/traits.py`, `estimated_genotypes.py` |  |  |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet, no fits here, and no version named |
-| [evolved_traits](results/evolved_traits) | `evolve.py`, `evolved_law.py` at 9bb1103e, `evolved_traits.py`, `law_test.py` | 89faba7a, 6e4ae5e7, 9258a8a8 and 5 more | 2026-12-17 | 0 to 47 | made up | 68.2 h in 2153 fits | git doesn't have 65a65b04; no answer yet |
+| [evolved_traits](results/evolved_traits) | `evolve.py`, `evolved_law.py` at 9bb1103e, `evolved_traits.py`, `law_test.py` | 89faba7a, 65a65b04, 6e4ae5e7 and 5 more | 2026-12-17 | 0 to 47 | made up | 68.2 h in 2153 fits | no answer yet |
 | [exact_posterior](results/exact_posterior) | `prior_study/exact_posterior.py` at e70000a0 | e70000a0, c38a9884 | 2026-12-16 | 200 to 215 | traits made up on public 1000 Genomes haplotypes | 23 h in 384 fits |  |
-| [expression](results/expression) | `expression.py`, `rivals_environment.sh` | 975db33a, c04cf75f | 2026-12-16 | 0 to 4 | public 1000 Genomes genotypes and MAGE expression | 55.8 h in 658 fits |  |
+| [expression](results/expression) | `reproduce.py`, `rivals_environment.sh`, `bench_real/fetch_mage.py` at a7d79ec7, `expression.py` at a7d79ec7, `expression_tagging.py` at a7d79ec7, `contest.py`, `expression_gain.py` at a7d79ec7 | 975db33a, c04cf75f | 2026-12-16 | 0 to 4 | public 1000 Genomes genotypes and MAGE expression | 55.8 h in 658 fits |  |
 | [factorised_posterior](results/factorised_posterior) | `evolved_traits.py`, `factorised.py` at d3ac9a76, `stretches.py` at d3ac9a76 | d3ac9a76, 6e4ae5e7 | 2026-12-17 |  | made up | the page says 2 to 4 minutes | d3ac9a76: the penalty weights were judged by another evidence, so compare these fits only with each other |
 | [few_cases_sources](results/few_cases_sources) | `few_cases_sources.py` | 07a8ce9a | 2026-12-17 |  |  |  | doesn't say what the data are; doesn't say how long it takes |
 | [first_stage](results/first_stage) | `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py`, `prior_study/convergence.py` at 7ebc3d52 | 706add37, 7ebc3d52, 2a82a05d and 9 more | 2026-12-16 | 0 to 7 | made-up traits on public 1000 Genomes haplotypes | 9.47 h in 219 fits |  |
 | [forty_cases](results/forty_cases) | `rare_disease.py`, `contest.py` | 6e763e4f, 1cc1fb89, 361636e6 and 11 more | 2026-12-17 | 0 to 9 | made up | 45.8 h in 272 fits |  |
 | [function_annotations](results/function_annotations) | `prior_study/cohort.py`, `function_prior.py` at 44169056 | a3d97b7a, ee1f0360, f5243ea7 and 2 more | 2026-12-17 | 0 to 31 | made-up traits on public 1000 Genomes haplotypes, and public tables of the human genome |  | doesn't say how long it takes |
-| [function_expression](results/function_expression) | `bench_real/fetch_mage.py`, `function_expression.py` at 44169056 |  |  |  | public 1000 Genomes genotypes and MAGE expression |  | names no commit; doesn't say how long it takes |
+| [function_expression](results/function_expression) | `bench_real/fetch_mage.py` at 44169056, `function_expression.py` at 44169056 |  |  |  | public 1000 Genomes genotypes and MAGE expression |  | names no commit; doesn't say how long it takes |
 | [gene_columns](results/gene_columns) | `prior_study/gene_prediction.py` | ff92a7e3 | 2026-12-16 |  |  |  | has no command; no answer yet; doesn't say what the data are; doesn't say how long it takes |
 | [gene_sharing](results/gene_sharing) | `prior_study/gene_gain.py`, `prior_study/gene_prediction.py`, `prior_study/genes.py` | ff92a7e3, 03d2e24f, f79859e6 and 1 more | 2026-12-16 | 0 to 31 | made up | 64.5 h in 1152 fits | has no command; no answer yet |
-| [gene_sharing_expression](results/gene_sharing_expression) | `bench_real/fetch_mage.py`, `breaking_variants.py` at 44169056 |  |  |  | public 1000 Genomes genotypes and MAGE expression | the page says 22 minutes | names no commit |
+| [gene_sharing_expression](results/gene_sharing_expression) | `bench_real/fetch_mage.py` at 44169056, `breaking_variants.py` at 44169056 |  |  |  | public 1000 Genomes genotypes and MAGE expression | the page says 22 minutes | names no commit |
 | [gene_sharing_yes_no](results/gene_sharing_yes_no) |  | 59accff7 | 2026-12-16 | 0 to 15 | made up | 3.65 h in 192 fits | names no script |
 | [harmless](results/harmless) | `harmless.py` | 2ba1e8b8, ecf34d31 | 2026-12-17 | 0 to 9 |  | 18.1 h in 2276 fits | doesn't say what the data are |
 | [hunt](results/hunt) | `r_environment.sh`, `rivals_environment.sh`, `hunt.py` |  |  |  | made up |  | no answer yet, no fits here, and no version named |
@@ -133,7 +133,7 @@ One row for each section with measured numbers: the results it links to, and how
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | How well SNPs predict SVs in real people | 2 | sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | What this can't show | 1 | sv_gain |
 | [docs/formats.md](../docs/formats.md) | What each variant does: `sv-pgs annotate` | 2 | no source: “writes annotations into a store, from which the prior …”; no source: “--- --- gene_change what happens to a gene, the …” |
-| [docs/formats.md](../docs/formats.md) | What a model says about types of variants: `sv-pgs effects` | 3 | evolved_traits: 2 open |
+| [docs/formats.md](../docs/formats.md) | What a model says about types of variants: `sv-pgs effects` | 3 | evolved_traits: 1 open |
 | [docs/formats.md](../docs/formats.md) | The scores | 3 | correctness: 5 open |
 | [docs/biobank.md](../docs/biobank.md) | Choices | 1 | likelihood: 1 open |
 | [benchmarks/README.md](../benchmarks/README.md) | Benchmarks | 1 | no source: “Question Where Data --- --- --- Is a version …” |
