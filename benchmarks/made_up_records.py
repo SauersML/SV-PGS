@@ -315,9 +315,12 @@ def serve(path: Path, port: int) -> ThreadingHTTPServer:
                 sql = translated(query["query"], _parameters(query.get("queryParameters", [])))
                 with turn:
                     schema = _schema(connection.execute(f"DESCRIBE {sql}").fetchall())
+                    if request["configuration"].get("dryRun"):  # what it would read: the whole database, at most
+                        return self.answer({"kind": "bigquery#job", "jobReference": job, "configuration": request["configuration"], "status": {"state": "DONE"},
+                                            "statistics": {"query": {"totalBytesProcessed": str(path.stat().st_size)}}})
                     jobs[job["jobId"]] = {"schema": schema, "rows": connection.execute(sql).fetchall(), "resource": {
                         "kind": "bigquery#job", "id": f"{job['projectId']}:{job['jobId']}", "jobReference": job, "configuration": {"jobType": "QUERY", "query": query},
-                        "status": {"state": "DONE"}, "statistics": {"query": {"statementType": "SELECT"}},
+                        "status": {"state": "DONE"}, "statistics": {"query": {"statementType": "SELECT", "totalBytesBilled": str(path.stat().st_size)}},
                     }}
             except Exception as error:  # the client shows it as BigQuery's own refusal
                 return self.refuse(f"{type(error).__name__}: {error}")

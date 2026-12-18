@@ -11,7 +11,9 @@ from all_of_us import mirror
 from all_of_us.across_runs import RunsApart, main_number
 from all_of_us.config import ARMS, workspace_bindings
 from all_of_us.pipeline import PART, memory_report, run_pipeline
+from all_of_us.query_cost import LimitedClient, cost_lines, sizes_of
 from all_of_us.run import STEP_NAMES, read_config
+from all_of_us.traits import definitions_of
 from sv_pgs import cli
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.fit_journal import save_soon
@@ -66,6 +68,11 @@ def build_parser() -> argparse.ArgumentParser:
 
     memory_parser = subparsers.add_parser("memory", help="Say how much memory the run's fits take, from its finished steps before the fit. Nothing is made.")
     memory_parser.add_argument("--config", required=True, help="The run config JSON.")
+
+    queries_parser = subparsers.add_parser(
+        "queries", help="Say what the run's database queries cost, each disease's and trait's in dollars. None is run, and asking is free.",
+    )
+    queries_parser.add_argument("--config", required=True, help="The run config JSON.")
 
     push_parser = subparsers.add_parser(
         "push",
@@ -128,6 +135,16 @@ def _main_impl(argv: list[str] | None = None) -> int:
 
     if args.command == "memory":
         print(memory_report(read_config(args.config), workspace_bindings(), detect_compute_budget()))
+        return 0
+
+    if args.command == "queries":
+        client = workspace_bindings().bigquery_client()
+        sizes = sizes_of(client, definitions_of(read_config(args.config)))
+        print("\n".join(cost_lines(sizes)), flush=True)
+        try:
+            LimitedClient(client, sizes)
+        except ValueError as error:
+            raise SystemExit(f"queries: {error}") from None
         return 0
 
     remote, bases = mirror.mirrors(args.mirror, args.base or ())

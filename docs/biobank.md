@@ -5,6 +5,9 @@ export GOOGLE_PROJECT=<project that pays for the queries> WORKSPACE_CDR=<project
 uv run all-of-us workspace-run --config run_config.json
 ```
 
+`uv run all-of-us queries --config run_config.json` says beforehand what the run's database queries cost in dollars, and runs none. A run
+whose queries would cost more than `QUERY_CAP_USD` ($10 where the environment names no other amount) stops before the first one.
+
 `GOOGLE_PROJECT` and `WORKSPACE_CDR` are set already inside the All of Us Researcher Workbench. The config is a JSON file; start
 from [`run_config.template.json`](../launcher/workspace/run_config.template.json) and put a value in place of each `${...}`.
 Every key without a default has to be there, even where its value is null, and an unknown key is refused.

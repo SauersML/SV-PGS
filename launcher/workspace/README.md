@@ -133,6 +133,14 @@ Such a run can have a cap of its own, at most $50, beside the study's. You type 
 
 No job starts that could take the run's jobs over that cap together, and the study's needs no room for them, nor does it have to exist. The
 cap is for machines and their disks. **Storage and database queries come on top**, because nothing is kept back for them as in the study's.
+The queries have a limit of their own, `QUERY_CAP_USD` ($10 if you name none). This says in dollars what they cost, runs none and is free:
+
+    uv run all-of-us queries --config my_run_config.json
+
+**Do this before you submit a job**, or you pay for a machine that then stops at the limit. If the queries cost more, the run stops before the first
+one and nothing is charged. With row-level security BigQuery doesn't say what they cost. Then they run, each with its share of the limit, and one
+that needs more is refused, uncharged. The limit is for one attempt: when a machine is lost during these queries, the next one asks again for
+the tables that weren't finished.
 `budget_guard.py show --run <run>` says what is left. The study's own ledger counts these jobs too, as it does every job that Batch lists.
 
 ## A round

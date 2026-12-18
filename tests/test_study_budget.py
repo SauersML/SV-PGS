@@ -13,6 +13,7 @@ import time
 
 import pytest
 
+from all_of_us.query_cost import QUERY_CAP_USD
 from launcher.workspace import budget_guard as guard, cloud, submit
 from tests.fake_gcloud import install, put, stored
 
@@ -184,6 +185,16 @@ def test_a_small_run_with_a_cap_of_its_own_needs_no_room_in_the_study_s_and_stop
     # A copy of the study's ledger in the run's place is not the run's.
     put(tmp_path, own, stored(tmp_path, LEDGER).read_text())
     _refused(environment, "it is the ledger of the study", OWN_CAP="1", BUDGET_SLOT="third")
+
+
+def test_a_job_that_asks_the_database_says_the_most_its_queries_cost(tmp_path):
+    environment = {**_fake_cloud(tmp_path), "THROUGH": "direct_sv", "GPU_TYPE": "", "MACHINE_TYPE": "c3d-highmem-30"}
+    said = _submit(environment, job="store")
+    assert said.returncode == 0 and "at most $10 (QUERY_CAP_USD)" in said.stdout, said.stderr
+    assert float(submit.JOB["QUERY_CAP_USD"][1]) == QUERY_CAP_USD
+    other = _submit(environment, job="store", RUN_ID="other", QUERY_CAP_USD="2.5")
+    assert "at most $2.5 (QUERY_CAP_USD)" in other.stdout, other.stderr
+    assert "\nQUERY_CAP_USD=2.5\n" in stored(tmp_path, "gs://workspace/svpgs/other/launcher/pilot/run_step.sh").read_text()
 
 
 def test_a_launcher_that_died_halfway_leaves_its_reservation_until_a_person_types_the_cost(tmp_path):
