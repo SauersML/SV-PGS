@@ -105,10 +105,10 @@ def test_the_measured_traits_sampler_is_the_ceilings():
     values -= (values @ basis) @ basis.T
     outcome, gram = 0.4 * values[1] + np.sqrt(noise) * rng.normal(size=people), values @ values.T
     causal, variance = np.array([0.1, 0.3, 0.1, 0.05, 1.0]), np.array([0.1, 0.1, 0.4, 0.1, 0.05])
-    total = np.zeros(records)
-    for _effects in best_score.walk(values.astype(np.float32), basis.astype(np.float32), outcome, gram, noise, causal, variance, linked(gram), 500, 60_000, 1, total):
+    tally, law = np.zeros((3, records)), best_score.one_variance(gram, noise, causal, variance)
+    for _effects in best_score.walk(values.astype(np.float32), basis.astype(np.float32), outcome, gram, noise, law, linked(gram), 500, 60_000, 1, tally):
         pass
-    np.testing.assert_allclose(total / 60_000, posterior_mean(gram, values @ outcome, noise, causal, variance, *linked(gram), 500, 200_000, 2, ALL_GIVEN)[0], atol=0.005)
+    np.testing.assert_allclose(tally[0] / 60_000, posterior_mean(gram, values @ outcome, noise, causal, variance, *linked(gram), 500, 200_000, 2, ALL_GIVEN)[0], atol=0.005)
 
 
 def test_a_failed_fit_leaves_its_cells_empty_and_its_reason():

@@ -12,7 +12,7 @@ written once and only while the fit holds it. What nothing held any more is ``Go
 
 A search in another process has its answers here too (``carried``). What it holds of the fit's arrays, it holds here (``own_process``).
 
-A journal is saved where the fit says it can go on from there (``pause``), and within a read of the genotypes where its owner says so (``midway``), as units (``units``): the newest course whose
+A journal is saved where the fit says it can go on from there (``pause``), and within a read of the genotypes where its owner says so (``midway``), as units (``finished``): the newest course whose
 arrays are all there counts. The fit waits while what it has is copied in memory. A thread beside it writes the copy, and only then what came before goes."""
 from __future__ import annotations
 

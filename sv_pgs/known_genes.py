@@ -19,7 +19,7 @@ import hashlib
 import json
 import os
 import sys
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 
@@ -27,7 +27,7 @@ import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
 from sv_pgs.config import VariantClass
-from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
+from sv_pgs.dosage_store import CHROMOSOMES, VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
 from sv_pgs.finished import NOT_STATED, stated_build
 from sv_pgs.function_annotations import ENDS_ONLY, LEGENDS, SV_KINDS, TABLES, Reference, around, changed_spans, touched
 from sv_pgs.gene_changes import CODING_BASE, GeneChange, Transcript, Variant, gene_table
@@ -38,8 +38,6 @@ FILE = Path(__file__).with_name("known_genes.npz")
 BUILD = "GRCh38"
 SOURCES = ("genes", "tolerance", "elements", "sequence")
 """The public tables (``function_annotations.TABLES``) that the package's is made from."""
-# Human autosomes, chr1 to chr22, and chrX: a store has no others.
-CHROMOSOMES = (*(f"chr{number}" for number in range(1, 23)), "chrX")
 _IN_A_BYTE = 4
 """The bases that stand in one byte of the table: it has 8 bits, and 2 of them tell the 4 letters apart."""
 _COPY_NUMBER, _SNV = (VARIANT_CLASSES.index(kind) for kind in (VariantClass.COPY_NUMBER, VariantClass.SNV))
@@ -122,7 +120,7 @@ def _arrays(reference: Reference) -> dict[str, NDArray]:
     }
 
 
-def write_known_genes(folder: Path, out: Path, chromosomes: Sequence[str] = CHROMOSOMES, processes: int = 1) -> None:
+def write_known_genes(folder: Path, out: Path, chromosomes: Collection[str] = CHROMOSOMES, processes: int = 1) -> None:
     """Make the table ``out`` from the public files in ``folder``, with their addresses, versions, terms and digests in it. The same files give the same bytes."""
     references = [Reference(folder, chrom) for chrom in chromosomes]
     with ProcessPoolExecutor(processes) as pool:

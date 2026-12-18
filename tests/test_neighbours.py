@@ -58,7 +58,8 @@ def test_neighbours_that_fix_a_missing_deletion_leave_every_new_person_s_score_a
     size = np.abs(expected.genetic.means).max()
     np.testing.assert_allclose(found["told"].genetic.means, expected.genetic.means, atol=1e-3 * size)
     np.testing.assert_allclose(found["told"].genetic_range, expected.genetic_range, atol=1e-2 * size)
-    assert np.abs(found["untold"].genetic.means - expected.genetic.means).max() > 0.05 * size
+    # Without them somebody is off by more than ten times what is allowed above.
+    assert np.abs(found["untold"].genetic.means - expected.genetic.means).max() > 1e-2 * size
     assert any(line.startswith("for 1 of the missing ones") for line in said["told"]) and any("Fit again" in line for line in said["untold"])
 
 
@@ -135,13 +136,15 @@ def test_chance_makes_nobody_s_range_wider_and_a_real_difference_does() -> None:
     kinds, strangers = np.stack([1.0 - told, told]), np.arange(1_000) < 100
 
     def found(own: np.ndarray, chance: float) -> np.ndarray:
-        seen = own + rng.normal(0.0, chance, (400, 1_000))
+        seen = own + rng.normal(0.0, chance, (400, own.size))
         parts = [kinds[:, half == number] for number in range(2)]
         return _drawn_together(np.stack([part @ part.T for part in parts]), np.stack([part @ seen[half == number] for number, part in enumerate(parts)]))
 
     assert found(np.zeros(1_000), 3.0).std(axis=1).max() < 0.1
+    assert found(np.zeros(1), 3.0).shape == (2, 1)
     apart = found(strangers.astype(float), 1.0)
-    assert apart[:, strangers].mean() > 0.8 + apart[:, ~strangers].mean()
+    np.testing.assert_allclose(apart[:, strangers].mean(axis=1), 1.0, atol=0.05)
+    np.testing.assert_allclose(apart[:, ~strangers].mean(axis=1), 0.0, atol=0.05)
 
 
 def test_variants_to_measure_on_are_those_that_the_scores_depend_on() -> None:

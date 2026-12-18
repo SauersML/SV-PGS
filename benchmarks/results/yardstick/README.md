@@ -1,50 +1,60 @@
 # How far is SV-PGS behind the best other method where it is weakest?
 
 <!-- version -->
-*Made with 667d2a80 (2026-12-18), the newest of 4 versions here.*
+*Made with a5827f0d (2026-12-18), the newest of 4 versions here.*
 <!-- /version -->
 
-**Answer.** Where a setting is built like a real measured trait in 100,000 people, SV-PGS leads: LDpred2 by .022 of r2 (standard error .008), the elastic net by .029 (.010), ridge regression per allele by .053 (.010) and per standard deviation
-by .087 (.011). In the twelve hard settings, which were chosen because an earlier version looked weak in them, it was behind LDpred2 by .021 and the elastic net by .033; now it leads them by .048 (.003) and .033 (.002).
-**In one setting it is behind:** with 20 annotations that say nothing it loses .029 (.012) to LDpred2 and .016 (.009) to ridge regression, and 18 of its 24 traits there didn't settle. The cause isn't known yet.
+**Answer.** None of the twelve hard settings here is like a real trait studied in 100,000 people. In five settings that are, SV-PGS is ahead of each of the four other methods on average. In the hard ones it is ahead of each on average too since measured traits learn their law from samples (`a5827f0da5`); before that it was behind two of them.
+**It is still behind in one of the twelve: with 20 annotations that say nothing,** by .036 (.013) to LDpred2, .026 (.010) to the elastic net and .023 (.009) to ridge regression.
+With the numbers of real traits `b43345b930` leads LDpred2 by .015 of r2 (standard error .005), the elastic net by .018 (.005), ridge regression by .043 (.009) and ridge regression per standard deviation by .067 (.011). For the most polygenic traits LDpred2 leads, by .014 (.007).
+It is told where genes are, which the others can't use, but it doesn't use it either.
+With 2 % cases a gain of its predicted risks over those from the covariates alone isn't shown.
+All of the lead comes from half of the fits. In the other half the package never tried any of the 17 weights of its prior's finer parts, and there it is level with LDpred2 and the elastic net or slightly behind.
 
-This is 667d2a80 of 18 December 2026, which samples a measured trait's effects and learns their law from the samples. All 432 traits of 180 studies got a score, and 406 settled. What to keep in mind:
+The hard settings were chosen because the package looked weak in them. Before the repair of V it was behind the elastic net by .033 (.006) and LDpred2 by .021 (.006), level with ridge regression (.007 ahead, .006), and ahead of ridge regression per standard deviation by .040 (.007).
+The .021 looks better than most settings do: in one of them, where effects jump in size at a frequency of 2 %, SV-PGS is far ahead of LDpred2, and over the other eleven it is behind by .035. With a learned slope of effect
+size over allele frequency none of the four is ahead on average. Behind the best of the four, picked for each setting after seeing the scores, main is by .050 (.006) and the version with the slope by .017 (.003).
 
-- The other methods' scores are the stored ones from 17 December, on the same people and traits.
-- SV-PGS is told where genes are, and the others can't use that. The version before didn't use it either. How much of the lead it makes now isn't measured.
-- At 667d2a80 no yes/no trait is fitted. What this page says of them is from b43345b9.
-- One hard setting weighs heavily: at the step in effect size SV-PGS leads LDpred2 by .227. Over the other eleven it is .032 (.002).
+*V is the evidence by which the package chooses its prior. In `3103129bd3` and `b94947e44d` it can be far too high; `b43345b930`, from later that day, has the repair.
+The old rows stay.*
 
-## Since effects are sampled
+## Since measured traits learn their law from samples
 
-SV-PGS's r2 less the other method's, with the standard error over the twelve seeds. Above 0 SV-PGS leads. The last but one column is its gain over `3103129bd3`, the first version here, on the traits that both ended.
+The twelve hard settings and the three of measured traits like real ones, fitted with `a5827f0da5` on the same people and traits, against the same stored scores. The loss is the other method's r2 less the package's, with its
+standard error; below 0 the package leads. `Change` is against `3103129bd3`, over the traits that both ended. No fit was stopped or failed. The two diseases weren't fitted again.
 
-| Setting | r2 | LDpred2 | Elastic net | Ridge, per allele | Ridge, per SD | Gain over `3103129bd3` | Not settled |
+| Setting | r2 | Change | Loss to LDpred2 | to the elastic net | to ridge, per allele | to ridge, per SD | Settled |
 |---|---|---|---|---|---|---|---|
-| `strong_ld_rare_large` | .484 | .131 (.009) | .050 (.011) | .133 (.008) | .020 (.002) | .169 (.011) | 0 of 24 |
-| `strong_ld_rare_larger` | .583 | .048 (.004) | .052 (.009) | .051 (.004) | .047 (.005) | .124 (.010) | 0 of 24 |
-| `strong_ld_usual` | .671 | .016 (.003) | .027 (.005) | .015 (.003) | .087 (.007) | .089 (.012) | 0 of 24 |
-| `strong_ld_flat` | .734 | .011 (.003) | .035 (.010) | .002 (.002) | .124 (.008) | .058 (.013) | 0 of 24 |
-| `all_causal` | .549 | .052 (.004) | .028 (.005) | .020 (.003) | .100 (.004) | .068 (.007) | 0 of 24 |
-| `all_causal_weak` | .251 | .010 (.011) | .024 (.007) | -.006 (.010) | .053 (.007) | .014 (.007) | 1 of 24 |
-| `one_size` | .583 | .024 (.006) | .022 (.005) | .021 (.004) | .111 (.006) | .069 (.008) | 0 of 24 |
-| `step_at_frequency` | .552 | .227 (.016) | .037 (.006) | .417 (.017) | .220 (.011) | .084 (.010) | 1 of 24 |
-| `ancestries_apart` | .449 | .008 (.007) | .026 (.006) | .071 (.007) | .111 (.011) | .052 (.006) | 1 of 24 |
-| `middle` | .614 | .030 (.010) | .034 (.008) | .059 (.006) | .142 (.009) | .052 (.005) | 2 of 24 |
-| `useless_annotations` | .539 | -.029 (.012) | -.019 (.011) | -.016 (.009) | .067 (.009) | -.001 (.010) | 18 of 24 |
-| `sv_copies` | .795 | .049 (.008) | .081 (.016) | .123 (.014) | .222 (.011) | .031 (.016) | 0 of 24 |
-| `real_measured` | .220 | .018 (.008) | .019 (.012) | .073 (.015) | .107 (.017) | .010 (.008) | 1 of 48 |
-| `real_most_polygenic` | .316 | .012 (.006) | .039 (.009) | .047 (.009) | .095 (.012) | .034 (.005) | 2 of 48 |
-| `real_strong_ld` | .148 | .035 (.018) | .028 (.016) | .039 (.019) | .059 (.022) | .014 (.016) | 0 of 48 |
-| all twelve hard ones | .567 | .048 (.003) | .033 (.002) | .074 (.003) | .109 (.003) | .068 (.005) | 23 of 288 |
-| the three like real traits | .228 | .022 (.008) | .029 (.010) | .053 (.010) | .087 (.011) | .019 (.007) | 3 of 144 |
+| `strong_ld_rare_large` | .483 | .168 (.011) | -.131 (.008) | -.049 (.011) | -.132 (.008) | -.019 (.002) | 1 |
+| `strong_ld_rare_larger` | .582 | .123 (.011) | -.048 (.004) | -.051 (.009) | -.050 (.004) | -.046 (.005) | 1 |
+| `strong_ld_usual` | .670 | .089 (.013) | -.016 (.003) | -.026 (.005) | -.014 (.003) | -.087 (.007) | 1 |
+| `strong_ld_flat` | .734 | .057 (.013) | -.011 (.003) | -.035 (.010) | -.001 (.002) | -.124 (.008) | 1 |
+| `all_causal` | .549 | .067 (.007) | -.051 (.004) | -.027 (.005) | -.019 (.003) | -.099 (.004) | 1 |
+| `all_causal_weak` | .251 | .013 (.007) | -.010 (.012) | -.023 (.007) | .007 (.010) | -.052 (.007) | .96 |
+| `one_size` | .583 | .068 (.008) | -.023 (.006) | -.021 (.005) | -.021 (.004) | -.110 (.005) | 1 |
+| `step_at_frequency` | .551 | .084 (.010) | -.226 (.016) | -.036 (.006) | -.416 (.017) | -.219 (.011) | .96 |
+| `ancestries_apart` | .450 | .053 (.006) | -.008 (.007) | -.026 (.006) | -.071 (.007) | -.111 (.011) | .96 |
+| `middle` | .613 | .052 (.005) | -.030 (.010) | -.034 (.008) | -.059 (.006) | -.141 (.009) | .92 |
+| `useless_annotations` | .532 | -.012 (.009) | .036 (.013) | .026 (.010) | .023 (.009) | -.060 (.008) | .12 |
+| `sv_copies` | .794 | .029 (.016) | -.048 (.008) | -.079 (.016) | -.122 (.014) | -.221 (.011) | 1 |
+| all twelve | .566 | .066 (.005) | -.047 (.003) | -.032 (.002) | -.073 (.003) | -.107 (.003) | .91 |
+| `real_measured` | .221 | .011 (.008) | -.019 (.009) | -.020 (.012) | -.074 (.015) | -.108 (.018) | .96 |
+| `real_most_polygenic` | .317 | .035 (.005) | -.013 (.006) | -.040 (.009) | -.047 (.009) | -.096 (.012) | .96 |
+| `real_strong_ld` | .150 | .015 (.016) | -.036 (.018) | -.030 (.016) | -.040 (.020) | -.061 (.022) | 1 |
+| the three like real traits | .229 | .020 (.007) | -.023 (.008) | -.030 (.010) | -.054 (.011) | -.088 (.012) | .97 |
 
-To make it again: `python -m benchmarks.reproduce yardstick` ([`run.toml`](run.toml)), an hour on 16 cores. 667d2a80 stands at a tag: `git fetch origin tag try-small-run-6`.
-The seconds in these rows aren't comparable with the older ones, because the fit that should compile the loops beforehand didn't start.
+**Made again with another version.** `667d2a80` fitted the same 432 traits from the command in `run.toml`, in an hour on 16 cores. Its r2 is .0004 higher on average, and in every setting but one within .002.
+In `useless_annotations` it is .007 (.006) higher, which leaves it .029 (.012) behind LDpred2. 406 of the 432 fits settled, and 6 of the 24 there. For the three like real traits it leads LDpred2 by .022 (.008) and ridge regression by .053 (.010).
+Its rows aren't kept here, as they say the same. At 667d2a80 no yes/no trait is fitted.
 
-*Everything from here on is about the versions before, `3103129bd3`, `b94947e44d` and `b43345b930`. V is the evidence by which they chose the prior; in the first two it can be far too high, and the third has the repair.*
+- **Behind** counts where another method is ahead by more than two standard errors and by at least .005. That was fixed before the run, and holds in `useless_annotations` alone, against three of the four.
+  Of 60 comparisons about one would come out so by chance, not three in one setting. These twelve seeds have been read many times, so it is being repeated on fresh ones.
+- **What useless annotations cost:** `middle` has the same numbers but one annotation of noise in place of 20, and the distance to a gene matters there. The package has .613 there and .532 here; LDpred2, which sees no annotation, .584 and .568.
+- **Hardly any fit settles there,** 3 of 24, against 9 in 10 or more everywhere else.
 
 ## In settings like real traits
+
+*Fitted with `b43345b930`, before measured traits learned their law from samples.*
 
 Five settings with as many acting records for each independent piece, and as much signal for each, as published for real traits with 100,000 people (the disease with few cases: 500,000).
 They were chosen by these two numbers alone, before any fit, and stay as they are. Four traits a study, twelve studies a setting. The loss is the other method's r2 less the
@@ -76,7 +86,7 @@ package's, with its standard error; below 0 the package leads. The package is `b
 The disease with few cases
 is the mean of the logarithms of 13 published diseases, five of which were counted by a method that sees mainly large effects.
 
-## Against the best other method of each setting
+## Against the best other method of each setting, before the repair of V
 
 `loss` is the rival's r2 less the package's, with its standard error over studies; below 0 the package leads. Studies with one seed share their people
 in every setting, so the row for all settings has the error of independent seeds. r2 is against the true genetic value of
@@ -127,7 +137,7 @@ those were counted by a method that sees mainly large effects. A setting counts 
 - **Nearest:** `ancestries_apart` has .54 acting records for each piece, but four times too much signal. Main loses .042 (.007) to LDpred2 there.
 - [`pieces.tsv`](pieces.tsv) has these numbers for every study.
 
-## Against each other method by itself
+## Against each other method by itself, before the repair of V
 
 The same loss, against one method in all twelve settings ([`gaps.tsv`](gaps.tsv) has every setting). Nothing is chosen here after seeing the scores but the settings.
 

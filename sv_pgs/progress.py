@@ -53,7 +53,7 @@ helpers: dict[int, Callable[[], int]] = {}
 hasn't any more."""
 
 
-def _sizes(*names: str, process: int | str = "self") -> list[int]:
+def process_sizes(*names: str, process: int | str = "self") -> list[int]:
     """A process's sizes in bytes by their names in /proc/<process>/status."""
     with open(f"/proc/{process}/status", encoding="ascii") as status:
         sizes = dict(line.split(":", 1) for line in status)
@@ -64,17 +64,17 @@ def _sizes(*names: str, process: int | str = "self") -> list[int]:
 def process_bytes() -> int:
     """What this process and its ``helpers`` hold now: its anonymous and shared pages, their anonymous ones, and the shared ones that only they have. The
     kernel can drop a mapped file's pages, so they are left out."""
-    held = sum(_sizes("RssAnon", "RssShmem"))
+    held = sum(process_sizes("RssAnon", "RssShmem"))
     for helper, alone in list(helpers.items()):
         with suppress(FileNotFoundError, ProcessLookupError, KeyError):  # it has just ended
-            held += _sizes("RssAnon", process=helper)[0] + alone()
+            held += process_sizes("RssAnon", process=helper)[0] + alone()
     return held
 
 
 def mem() -> str:
     """The most memory this process has held so far, and what it holds now (``process_bytes``). The highest resident size counts a mapped file's pages
     too, and shows a peak between two lines, which a figure read when a line is printed misses."""
-    peak, = _sizes("VmHWM")
+    peak, = process_sizes("VmHWM")
     return f"peak {peak >> 20} MB | {process_bytes() >> 20} MB"
 
 

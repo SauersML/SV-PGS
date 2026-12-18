@@ -64,3 +64,18 @@ def test_log_odds_and_residuals_are_those_of_the_processors() -> None:
     np.testing.assert_array_equal(again.held()[:, 1], card.held()[:, 1])
     np.testing.assert_array_equal(again.held()[:, others], held[:, others])
     np.testing.assert_array_equal(own.get()[alone], residuals.get()[alone])
+
+
+def test_chains_at_one_place_have_no_variance() -> None:
+    """Where a trait's effects are next to nothing its chains all have the same log odds. What rounding leaves of their spread must not be below 0, or the likelihood about them is no number."""
+    rng, chains = np.random.default_rng(8), 16
+
+    def single(values: np.ndarray) -> object:
+        return cupy.asarray(np.pad(values, ((0, 0), (0, PADDED - PEOPLE))), dtype=np.float32)
+
+    card = LogOdds(cupy, [Covariates(cupy, single(np.ones((1, PEOPLE))))] * 3, (rng.random((3, PEOPLE)) < 0.2).astype(np.float64))
+    residuals = cupy.repeat(card.pull + card.weights * single(rng.normal(0.0, 1e-3, (3, PEOPLE))), chains, axis=0)
+    for _turn in range(2):
+        card.turn(residuals)
+        np.testing.assert_array_equal(card.variance, 0.0)
+        assert np.isfinite(card.held()).all() and np.isfinite(residuals.get()).all()
