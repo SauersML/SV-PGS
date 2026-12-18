@@ -53,7 +53,9 @@ from sv_pgs.variant_typing import trimmed_allele_cores
 # GLIMPSE2 --err-imp of the aou2 imputation.
 IMPUTATION_ERROR_RATE = 1e-3
 # pop keeps at most this many of a bubble's paths per haplotype (max_alleles).
+# pop-glimpse2 max_alleles of the aou2_50k imputation run.
 MAXIMUM_KEPT_PATHS = 10
+# uint32 maximum as the no-locus sentinel.
 NO_LOCUS = np.uint32(0xFFFFFFFF)
 # GP is written to 3 decimals, so its thousandths sum to 1000 within one unit of rounding.
 GENOTYPE_PROBABILITY_SUM_SLACK_MILLI = 1
@@ -104,6 +106,7 @@ def background_milli(kept_paths: NDArray, carrying_paths: NDArray) -> I64Array:
         raise ValueError(f"carrying paths must lie in [0, kept paths] and kept paths in [0, {MAXIMUM_KEPT_PATHS}].")
     odds = IMPUTATION_ERROR_RATE / (1.0 - IMPUTATION_ERROR_RATE)
     background = carrying * odds / (1.0 + kept * odds)
+    # Milli units of a diploid dosage.
     return np.floor(np.column_stack([1000.0 * background, 2000.0 * background]) + 0.5).astype(np.int64)
 
 
@@ -451,6 +454,7 @@ def _round_dosages(dosage, milli):
     """DS [samples, 1] in thousandths into ``milli``; how many samples have none, and how many one outside [0, 2]."""
     missing = outside = 0
     for sample in range(milli.shape[0]):
+        # Milli units of a diploid dosage.
         value = np.rint(np.float64(dosage[sample, 0]) * 1000.0)
         if not np.isfinite(value):
             missing += 1
@@ -468,6 +472,7 @@ def _probability_gaps(milli, probabilities):
     sum_gap = dosage_gap = 0.0
     two_decimals = True
     for sample in range(milli.shape[0]):
+        # 1000: milli units of a diploid dosage.
         reference = np.rint(np.float64(probabilities[sample, 0]) * 1000.0)
         single = np.rint(np.float64(probabilities[sample, 1]) * 1000.0)
         double = np.rint(np.float64(probabilities[sample, 2]) * 1000.0)
@@ -500,6 +505,7 @@ def _gated_dosage_milli(record: Any, path: Path, row: int, slacks: Callable[[boo
     milli = _dosage_milli(record, path, row)
     probabilities = record.format("GP")
     _gate(probabilities is not None, path, row, "GP missing")
+    # Genotype probabilities of a diploid sample at a biallelic record.
     _gate(probabilities.shape[1] == 3, path, row, "GP needs 3 values a sample")
     sum_gap, dosage_gap, two_decimals = _probability_gaps(milli, probabilities)
     _gate(not np.isnan(sum_gap), path, row, "a GP is missing")

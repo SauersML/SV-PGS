@@ -28,22 +28,28 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, training_prevalence
 from sv_pgs.compiled import compiled
 from sv_pgs.dual_solve import covariate_whitener
-from sv_pgs.host_kernels import WIDEST, _growths, _logarithms
+from sv_pgs.exponentials import WIDEST, exponential, growth, logarithm
 from sv_pgs.piece_sweeps import _exponentials, _largest
 
+# A node of .2 standard errors: over 48 laws and 10 records with few cases the likelihood as a parabola across it was off by at most .005 nats.
 NARROW = 0.2**2
 """The variance of a node, in squared units, up to which the likelihood is a parabola across it."""
 
+# Even points one deviation apart sum a normal density to 1e-8; .3 of the size leaves room for the likelihood beside it, and .15 around zero lies below the
+# narrowest wide node.
 _CLOSE, _INNER = 0.3, 0.5
 """How far a point is from the next: ``_CLOSE`` of its size, or of ``_INNER`` around zero, and one unit at most. A sum over a normal density at even points one of its deviations apart is right to 1e-8, and a
 likelihood has no peak narrower than a unit."""
 
+# A normal law has 6e-7 of its mass beyond five deviations; ten standard errors past the best effect a likelihood is e^-50 of its peak, or flat.
 DEVIATIONS, BEYOND = 5.0, 10.0
 """The points go out to so many deviations of the widest node, and further where the likelihood pulls an effect out (``_end``). ``BEYOND`` so many units past the best effect of any record no likelihood has a peak, and they are further apart again."""
 
+# Steps of a fourth-order rule between two points: their error is far below what the sums over the points are off by.
 _PARTS = 8
 """The steps of Runge and Kutta's fourth order from one point to the next."""
 
+# The curve differs from the one at the bound by less than 1e-4 of itself within 30 standard errors, and a smaller c would lose digits of single precision.
 _FLATTEST, _RAREST = 1e-3, 1e-6
 """The least c, per standard error, and the least q. Below them K is what it is at them to single precision."""
 
@@ -146,6 +152,7 @@ class Asked(NamedTuple):
     @classmethod
     def about(cls, reference: Reference, covariates: F64Array) -> Asked:
         weights, spread = reference.weights, reference.chance * (1.0 - reference.chance)
+        # The fourth derivative of log(1 + e^x) is p (1 - p) (1 - 6 p (1 - p)).
         curved = np.column_stack([weights, weights * (1.0 - 2.0 * reference.chance), weights * (1.0 - 6.0 * spread)])
         linear = np.column_stack([curved, reference.pull, weights[:, None] * covariates])
         return cls(linear, linear.sum(axis=0), curved, reference.factor)
@@ -156,6 +163,7 @@ def terms_of(codes: Any, asked: Asked) -> Terms:
     divided by a standard error."""
     linear, whole, curved, factor = asked
     first, shift = codes.back_powers(linear, 1), codes.shift
+    # The third and fourth power of the codes, for the third and fourth derivative.
     powers = np.stack([np.broadcast_to(whole[:3], (first.shape[0], 3)), first[:, :3], *(codes.back_powers(curved, power) for power in (2, 3, 4))])
     products = (first[:, 3:] + shift[:, None] * whole[3:]) / codes.scales[:, None]
     plain = (powers[2, :, 0] + shift * (2.0 * powers[1, :, 0] + shift * whole[0])) / np.square(codes.scales)
@@ -194,9 +202,14 @@ def _peak(pull, bend, share, square):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _end(shift, peak, pull, bend, share, square, variance):
-    """How far out a node of this ``variance`` has effects that count: where its density has lost what the likelihood can win from no effect to its ``peak``, and what ``DEVIATIONS`` cost."""
-    gain = pull * (peak - shift) - _lost(peak, bend, share, square) + _lost(shift, bend, share, square)
+def _gain(shift, peak, pull, bend, share, square):
+    """What the likelihood wins from no effect to its ``peak``."""
+    return pull * (peak - shift) - _lost(peak, bend, share, square) + _lost(shift, bend, share, square)
+
+
+@compiled(nogil=True, error_model="numpy")
+def _end(gain, variance):
+    """How far out a node of this ``variance`` has effects that count: where its density has lost what the likelihood can ``gain``, and what ``DEVIATIONS`` cost."""
     return np.sqrt((DEVIATIONS * DEVIATIONS + 2.0 * max(gain, 0.0)) * variance)
 
 
@@ -209,34 +222,47 @@ def in_units(terms, curve):
         curve[0, j], curve[1, j], curve[2, j], curve[3, j] = pull / within, bend / within, share, 1.0 / (within * within)
 
 
-@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
-def _heights(far, shift, pull, bend, share, square, heights, lines, powers, exponents):
-    """The log likelihood of an effect at each of the points ``far``, but for what is the same at all: ``_lost`` in single precision."""
-    size = np.float32(np.float64(square) / (np.float64(bend) * np.float64(bend) * np.float64(share) * (1.0 - np.float64(share))))
-    for p in range(far.shape[0]):
-        lines[p] = bend * (far[p] + shift)
-        heights[p] = WIDEST if lines[p] > WIDEST else lines[p]
-    _growths(heights, powers)
-    for p in range(far.shape[0]):
-        heights[p] *= share
-    _logarithms(heights, powers, exponents)
-    for p in range(far.shape[0]):
-        over = lines[p] - WIDEST if lines[p] > WIDEST else np.float32(0.0)
-        heights[p] = far[p] * pull - size * ((heights[p] + over) - share * lines[p])
-
-
 @compiled(nogil=True, error_model="numpy")
-def _together(curve, j, i, shift_j, shift_i, link_j, link_i, far_j, far_i):
-    """The log likelihood of two linked effects against none, each in its own unit: one first and then the other, the mean of the two orders. The ``shift`` of each is without the other, which adds its effect
-    times the ``link`` of the one it shifts."""
-    pull_j, bend_j, share_j, square_j = curve[:, j]
-    pull_i, bend_i, share_i, square_i = curve[:, i]
-    beside_j, beside_i = shift_j + link_j * far_i, shift_i + link_i * far_j
-    first = _lost(shift_j, bend_j, share_j, square_j) - _lost(shift_j + far_j, bend_j, share_j, square_j)
-    first += _lost(beside_i, bend_i, share_i, square_i) - _lost(beside_i + far_i, bend_i, share_i, square_i)
-    second = _lost(shift_i, bend_i, share_i, square_i) - _lost(shift_i + far_i, bend_i, share_i, square_i)
-    second += _lost(beside_j, bend_j, share_j, square_j) - _lost(beside_j + far_j, bend_j, share_j, square_j)
-    return far_j * pull_j + far_i * pull_i + 0.5 * (first + second)
+def _scale(bend, share, square):
+    """What ``_lost`` is times, in single precision."""
+    bend, share = np.float64(bend), np.float64(share)
+    return np.float32(np.float64(square) / (bend * bend * share * (1.0 - share)))
+
+
+@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
+def _lost_over(along, share):
+    """``_lost`` over its ``_scale`` in single precision, where c times the way from the reference is ``along``."""
+    within = WIDEST if along > WIDEST else along
+    return (logarithm(share * growth(within)) + (along - within)) - share * along
+
+
+@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
+def _heights(far, shift, pull, bend, share, square, heights):
+    """The log likelihood of an effect at each of the points ``far``, but for what is the same at all: ``_lost`` in single precision."""
+    scale = _scale(bend, share, square)
+    for p in range(far.shape[0]):
+        heights[p] = far[p] * pull - scale * _lost_over(bend * (far[p] + shift), share)
+
+
+_TRADED = 16
+"""The log likelihoods of a trade, six for each of its two effects, filled up to whole lanes."""
+
+
+@compiled(nogil=True, error_model="numpy", fastmath={"reassoc", "contract"})
+def _traded(curve_j, curve_i, shift_j, shift_i, link_j, link_i, far_j, far_i, new_j, new_i, along, share, times):
+    """What two linked effects' log likelihood gains where they go from ``far_j`` and ``far_i`` to ``new_j`` and ``new_i``, each in its own unit: one first and then the other, the mean of the two orders. The ``shift`` of
+    each is without the other, which adds its effect times the ``link`` of the one it shifts. ``along``, ``share`` and ``times`` [``_TRADED``] are filled here."""
+    along[:], share[:], times[:] = np.float32(0.0), np.float32(0.5), np.float32(0.0)
+    of = 0
+    for curve, shift, link, far, new, beside, besides in ((curve_j, shift_j, link_j, far_j, new_j, far_i, new_i), (curve_i, shift_i, link_i, far_i, new_i, far_j, new_j)):
+        held, now, half = shift + link * beside, shift + link * besides, np.float32(0.5) * _scale(curve[1], curve[2], curve[3])
+        for at, sign in ((shift + far, 1.0), (shift + new, -1.0), (now, 1.0), (now + new, -1.0), (held, -1.0), (held + far, 1.0)):
+            along[of], share[of], times[of] = curve[1] * at, curve[2], np.float32(sign) * half
+            of += 1
+    found = np.float32(0.0)
+    for p in range(_TRADED):
+        found += times[p] * _lost_over(along[p], share[p])
+    return (new_j - far_j) * curve_j[0] + (new_i - far_i) * curve_i[0] + np.float64(found)
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -258,6 +284,7 @@ def _points(reach, end):
             second = _apart(at + 0.5 * first / _PARTS, reach)
             third = _apart(at + 0.5 * second / _PARTS, reach)
             fourth = _apart(at + third / _PARTS, reach)
+            # The weights of the classical Runge-Kutta rule.
             at += (first + 2.0 * second + 2.0 * third + fourth) / (6.0 * _PARTS)
         if count == far.shape[0]:
             longer = np.empty(2 * count)
@@ -294,11 +321,17 @@ def _wide_masses(far, apart, half, log_weight, variance, rates, stretches, mass,
             slopes[number, half - p] = slopes[number, half + p] = np.float32(found / total)
 
 
-@compiled(nogil=True, error_model="numpy")
-def _law_at(far, node, log_weight, variance):
-    """The log density of a record's law at an effect under one ``node``, or, below 0, under all wide ones together. None of them: -inf."""
-    found = -np.inf
-    for m in range(variance.shape[0]):
-        if m == node or (node < 0 and variance[m] > NARROW):
-            found = np.logaddexp(found, log_weight[m] - 0.5 * (np.log(variance[m]) + far * far / variance[m]))
-    return found
+@compiled(nogil=True, error_model="numpy", fastmath={"reassoc", "contract"})
+def _law_at(far, node, law, chances):
+    """The log density of a record's ``law`` (``visits.Likelihoods``) at an effect under one ``node``, or, below 0, under all wide ones together. None of them: -inf. ``chances`` [nodes] is filled here."""
+    half = 0.5 * far * far
+    if node >= 0:
+        return law[2, node] - half / law[1, node]
+    for m in range(chances.shape[0]):
+        chances[m] = np.float32(law[2, m] - half / law[1, m] if law[1, m] > NARROW else -np.inf)
+    top, total = _largest(chances), np.float32(0.0)
+    if top == -np.inf:
+        return -np.inf
+    for m in range(chances.shape[0]):
+        total += exponential(chances[m] - top)
+    return np.float64(top) + np.log(np.float64(total))

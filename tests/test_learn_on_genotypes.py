@@ -16,9 +16,9 @@ from benchmarks.judge import beyond
 from sv_pgs import effect_law, law_learning
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.law_learning import PASSES, Starts, averaged, learn, one_read
-from sv_pgs.piece_chains import SUMS
 from sv_pgs.posterior_chains import CHAINS
 from sv_pgs.side_by_side import side_by_side
+from sv_pgs.visits import SUMS
 from tests.stores import SAMPLES, TRAINING, trait_store
 from tests.test_fit_journal import _bits, stopped_at_every_save
 
@@ -52,8 +52,8 @@ def cohort(tmp_path_factory: pytest.TempPathFactory) -> Path:
 def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_path: Path, capsys: pytest.CaptureFixture[str], trait: str) -> None:
     learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(tmp_path), trait, "--rounds", "25/2", "--truth"])
     found = [json.loads(line.split(maxsplit=3)[3]) for line in capsys.readouterr().out.splitlines() if line.startswith("LEARNED")]
-    assert len(found) == 2 and all((tmp_path / f"{trait}.{name}.npz").exists() for name in ("few", "wide"))
-    for name, own in zip(("few", "wide"), found):
+    assert len(found) == 2 and all((tmp_path / f"{trait}.{name}.npz").exists() for name in ("few", "many"))
+    for name, own in zip(("few", "many"), found):
         by_round = np.load(tmp_path / f"{trait}.{name}.npz")["by_round"]
         assert len(by_round) == own["rounds"] and np.allclose(by_round[own["way"][1]["round"] + 1, :4], own["way"][1]["numbers"], atol=0.01), own
         assert own["with the true law"]["r2"] > (0.5 if trait == "made_up" else 0.3), own
@@ -68,7 +68,7 @@ def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_
     outside = ~people["training"]
     genetic = beyond(people["covariates"][outside], np.load(cohort / "traits.npz")["genetic_made_up"][outside])
     # Both starts' chains are in the means under the true law, and each start's r2 is that of its own.
-    for name, r2, bar in (("few", found[0]["r2"], 1e-3), ("wide", found[1]["r2"], 1e-3), ("true", found[0]["with the true law"]["r2"], 0.03)):
+    for name, r2, bar in (("few", found[0]["r2"], 1e-3), ("many", found[1]["r2"], 1e-3), ("true", found[0]["with the true law"]["r2"], 0.03)):
         score = beyond(people["covariates"][outside], np.load(tmp_path / "means" / f"{trait}.{name}.npz")["mean"] @ codes[:, outside])
         assert abs(np.corrcoef(score, genetic)[0, 1] ** 2 - r2) < bar, name
 
@@ -140,9 +140,9 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_said_of_i
         np.testing.assert_array_equal(first, second)
 
 
-@pytest.mark.parametrize("trait", ["made_up", "ill"])
-def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_never_was(cohort: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait: str) -> None:
-    """To the bit, also where as many rounds follow again, and so do its chains where they go on with the last laws."""
+@pytest.mark.parametrize(("trait", "first"), [("made_up", law_learning.FIRST), ("ill", law_learning.FIRST), ("made_up", 1), ("ill", 1)])
+def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_never_was(cohort: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, trait: str, first: int) -> None:
+    """To the bit, also where as many rounds follow again or more of the genome does, and so do its chains where they go on with the last laws."""
     done, rounds, judged = [], 6, law_learning.verdict
     monkeypatch.setattr(law_learning, "verdict", lambda *given: judged(*given)._replace(settled=False))
 
@@ -150,7 +150,7 @@ def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_
         _design, columns, base = learn_on_genotypes.columns_of(problem, engine, [])
 
         def found() -> tuple:
-            learnt = learn(engine.trait, columns, base, seed=3, rounds=rounds, share=2, again=1)
+            learnt = learn(engine.trait, columns, base, seed=3, rounds=rounds, share=2, again=1, first=first)
             laws = [{name: value for name, value in law.items() if name != "seconds"} for law in learnt.laws]
             learnt.chains.read(keep=True)
             return laws, learnt.means, learnt.noise, tuple(learnt.verdict), learnt.chains.means(), learnt.chains.noise
@@ -159,7 +159,7 @@ def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_
         ended, stops = stopped_at_every_save(tmp_path, found, monkeypatch)
         # A read for the way to the first laws and one a round, a stop after each block that has pieces and after each read, and once more with all that they left.
         reads, blocks = 2 * rounds + 1, np.count_nonzero(engine.trait.pieces.of_block)
-        assert blocks > 1 and _bits(ended) == _bits(expected) and stops == reads * (blocks + 1) + 1
+        assert blocks > 1 and _bits(ended) == _bits(expected) and (stops == reads * (blocks + 1) + 1 if first == law_learning.FIRST else stops > 2 * reads)
         done.append(True)
 
     with learn_on_genotypes.opened(cohort, cohort / "store", trait) as problem:

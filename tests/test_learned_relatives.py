@@ -10,7 +10,7 @@ from sv_pgs import related_traits
 from sv_pgs.binary_likelihood import logistic_expectations
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.related_traits import odds_per_liability, with_relatives
+from sv_pgs.related_traits import Pairs, combined, odds_per_liability, with_relatives
 from sv_pgs.saved_fit import FittedPeople
 from tests.oracles import normal_law
 
@@ -138,6 +138,17 @@ def test_each_trait_is_freed_from_its_own_covariates_among_its_own_people() -> N
         np.testing.assert_allclose(left[rows, trait], away @ residual[rows, trait], atol=1e-10)
         assert not left[~counts[:, trait], trait].any()
     np.testing.assert_allclose(covariance, expected * people / counts.sum(), atol=1e-8)
+
+
+def test_the_same_trait_twice_has_bounded_weights() -> None:
+    """Two traits with the very same score, each a perfect relative of the other, beside eight that share nothing."""
+    own = np.full(10, 100.0)
+    covariance, met = np.diag(own), np.diag(own)
+    covariance[0, 1] = covariance[1, 0] = met[0, 1] = met[1, 0] = 100.0
+    weights, chances = combined(Pairs(covariance, met, np.full(10, 10.0)))
+    assert np.all(np.isfinite(weights)) and np.all(np.abs(weights) <= 1.0 + 1e-9)
+    assert chances[0, 1] > 0.9 and weights[0, 0] + weights[0, 1] == pytest.approx(1.0, abs=0.15)
+    assert np.diag(weights)[2:] == pytest.approx(np.ones(8), abs=0.05)
 
 
 def test_each_trait_keeps_its_own_records_and_covariates(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

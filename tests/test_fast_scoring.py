@@ -10,6 +10,7 @@ from dataclasses import replace
 import numpy as np
 import pytest
 from scipy.special import expit
+from threadpoolctl import threadpool_limits
 
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget, detect_compute_budget
@@ -197,6 +198,16 @@ def test_scattered_rows_of_a_store_score_to_their_dense_product(tmp_path, codec)
             chosen = slice(None) if samples is None else samples
             assert_within(scores.means[:, 0], mean_score[chosen], mean_bound[chosen])
             assert_within(scores.variances[:, 0], variance[chosen], variance_bound[chosen])
+
+
+def test_a_long_model_s_offset_is_the_same_to_the_bit_on_any_number_of_blas_threads():
+    random_generator = np.random.default_rng(2)
+    models = two_fold_models(random_codes(random_generator, variant_count=50_000, sample_count=100), random_generator, draw_count=1)
+    offsets = []
+    for threads in (1, 2, 3, 8):
+        with threadpool_limits(threads, user_api="blas"):
+            offsets.append(ScoringPlan.from_models(models).mean_offsets)
+    assert all(np.array_equal(offset, offsets[0]) for offset in offsets)
 
 
 def test_linear_predictor_adds_the_intercept_and_covariates_per_model():

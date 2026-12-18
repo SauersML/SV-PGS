@@ -1,6 +1,7 @@
 """The compiled kernels on disk (sv_pgs/compiled.py): many processes at once, changed sources and damaged files."""
 from __future__ import annotations
 
+import ast
 import importlib
 import itertools
 import os
@@ -11,6 +12,8 @@ import numba
 import numba.core.caching
 import pytest
 from numba.core.dispatcher import Dispatcher
+
+from tests.sources import SOURCES
 
 
 CALLER = """
@@ -149,3 +152,24 @@ def test_processes_that_save_at_the_same_moment_leave_each_variant_its_own(modul
         third = modules(1, 10)
         assert third(2) == 21 and third(2.5) == 26.0
         assert not sum(third.stats.cache_misses.values())
+
+
+def test_a_full_disk_ends_no_run(modules, monkeypatch):
+    def full(self, path):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(numba.core.caching.IndexDataCacheFile, "_open_for_write", full)
+    with pytest.warns(UserWarning, match="outer is not kept on disk"):
+        assert modules(1, 10)(2) == 21
+
+
+def test_no_parallel_kernel_writes_to_an_array_that_it_finds_in_a_tuple():
+    """Numba leaves such a line out without a word where nothing in the loop reads the array again, and the array keeps what was in the memory before."""
+    found = []
+    for path in SOURCES:
+        for kernel in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(kernel, ast.FunctionDef) and any("parallel=True" in ast.unparse(own) for own in kernel.decorator_list):
+                for place in ast.walk(kernel):
+                    if isinstance(place, ast.Subscript) and isinstance(place.ctx, ast.Store) and isinstance(place.value, ast.Attribute):
+                        found.append(f"{path.name}, {kernel.name}: {ast.unparse(place)}")
+    assert not found

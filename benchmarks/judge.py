@@ -1,16 +1,15 @@
 """How good a score is for people outside the fit, written once for every benchmark.
 
-First take the covariates off the truth (``beyond``) and off the score (``score_beyond``), then compare the two (``accuracy``). The truth
-is a made-up trait's genetic value or, where nobody knows that, the trait itself.
+The truth is a made-up trait's genetic value or, where nobody knows that, the trait itself. Where there are covariates, both the truth and
+the score are taken beyond them first.
 """
 import numpy as np
 
-from all_of_us.held_out_comparison import residualized
-
 
 def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
-    """``values`` less their least-squares fit on the intercept and the covariates."""
-    return residualized(values, np.column_stack([np.ones(values.size), covariates]))
+    """``values`` [people, ...] less their least-squares fit on the intercept and the covariates."""
+    design = np.column_stack([np.ones(len(values)), covariates])
+    return values - design @ np.linalg.lstsq(design, values, rcond=None)[0]
 
 
 def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
@@ -22,10 +21,16 @@ def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
 
 
 def accuracy(truth: np.ndarray, score: np.ndarray) -> tuple[float, float]:
-    """The r2 of the two, whose means are off, and the slope of the truth on the score, 1 for a posterior mean. The r2 is negative
-    for a score that points the wrong way, so that chance alone gives 0 on average and not more. Without a score, or without
-    a truth that varies, the r2 is 0 and there is no slope."""
-    if not truth.any() or not score.any():
+    """The squared correlation of the two, and the slope of the truth on the score, 1 for a posterior mean. The square is negative for a
+    score that points the wrong way, so that chance alone gives 0 on average and not more. Where one of them is the same for
+    everybody it is 0, and there is no slope."""
+    if not np.ptp(truth) or not np.ptp(score):
         return 0.0, float("nan")
+    truth, score = (values - values.mean() for values in (np.asarray(truth, dtype=np.float64), np.asarray(score, dtype=np.float64)))
     along, size = float(truth @ score), float(score @ score)
     return along * abs(along) / (size * float(truth @ truth)), along / size
+
+
+def accuracy_beyond(covariates: np.ndarray, truth: np.ndarray, score: np.ndarray) -> tuple[float, float]:
+    """``accuracy`` of what the covariates leave of both."""
+    return accuracy(beyond(covariates, truth), score_beyond(covariates, score))

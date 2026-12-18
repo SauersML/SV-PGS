@@ -9,6 +9,7 @@ from sv_pgs._typing import F64Array
 from sv_pgs.progress import tell
 from sv_pgs.tables import write_packed, write_table
 
+# Sizes of the made-up data, which nothing else reads: a trait can be learned from them, and the files stay small.
 PEOPLE, NEW_PEOPLE, RECORDS = 2_000, 200, 600
 DELETIONS, THEIR_SHARE = 0.1, 0.4
 """The share of the variants that are deletions, and the share of the genetic variance that they hold."""
@@ -38,14 +39,16 @@ def _write_vcf(path: Path, names: list[str], genotypes: F64Array, sites: list[tu
 
 
 def write_example(folder: Path) -> None:
-    """Write ``genotypes.vcf.gz`` and ``people.tsv``, and the same for new people, into the new directory ``folder``."""
+    """Write ``genotypes.vcf.gz`` and ``people.tsv``, and the same for new people, into the new directory ``folder``.
+
+    All values are made up, and no fit reads them from here: ALT alleles are on 0.05 to half of the chromosomes; people are 30 to 80 years old and 175 cm tall, women 13 less, everybody 0.05 less for
+    each year after 55, with a spread of 7; the variants lie 20,000 bases apart from base 20,000,000 on, and a deletion takes 50 to 10,000."""
     folder.mkdir(parents=True)
     rng, everybody = np.random.default_rng(1), PEOPLE + NEW_PEOPLE
     deletion = rng.random(RECORDS) < DELETIONS
     frequency = rng.uniform(0.05, 0.5, RECORDS)
     # A deletion's dosage is what an imputation knows of it; the trait goes by the true genotype.
-    known = np.where(deletion, IMPUTED_R2, 1.0)[:, None]
-    shares = rng.beta(*(np.maximum(part, 1e-9) for part in _beta(frequency[:, None], known)), (RECORDS, 2 * everybody))
+    shares = rng.beta(*_beta(frequency[:, None], IMPUTED_R2), (RECORDS, 2 * everybody))
     shares = np.where(deletion[:, None], shares, rng.random((RECORDS, 2 * everybody)) < frequency[:, None])
     carried = rng.random(shares.shape) < shares
     dosages, genotypes = (values[:, :everybody].astype(np.float64) + values[:, everybody:] for values in (shares, carried))
@@ -74,9 +77,9 @@ def write_example(folder: Path) -> None:
     tell(f"genotypes.vcf.gz and people.tsv are for a fit; new_genotypes.vcf.gz and new_people.tsv are {NEW_PEOPLE} others, whose height isn't known")
 
 
-def _beta(frequency: F64Array, r2: F64Array) -> tuple[F64Array, F64Array]:
+def _beta(frequency: F64Array, r2: float) -> tuple[F64Array, F64Array]:
     """The beta distribution of the chance that a chromosome carries an allele, with this mean, and this share of the genotype's variance."""
-    size = 1.0 / np.minimum(r2, 1.0 - 1e-9) - 1.0
+    size = 1.0 / r2 - 1.0
     return frequency * size, (1.0 - frequency) * size
 
 

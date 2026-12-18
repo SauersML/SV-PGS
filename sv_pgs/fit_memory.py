@@ -33,20 +33,26 @@ from sv_pgs.trait_data import trait_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
+# Chosen by hand: 1 GB: measured (benchmarks.held_memory --plain); replaced once the process's own memory is read before a fit and its compiled kernels' is
+# counted.
 PROCESS_BYTES = 1 << 30
 """What a process takes whatever its data: Python, the libraries, the compiled kernels and the threads' stacks."""
 
+# Chosen by hand: 256 MB: a guess until the first groups have said what theirs hold (their progress lines).
 OWN_PROCESS_BYTES = 1 << 28
 """What the process of a search for a prior takes whatever its data (``own_process``): Python, the libraries and the kernels it uses."""
 
 
+# Chosen by hand: the most of 2,449 measured solves; replaced once a curvature's columns are made in pieces and no longer held for every record.
 CURVATURE_COLUMNS = 189
 """The most columns that one of 2,449 curvatures was solved for."""
 
+# Chosen by hand: the most of 1,336 solves over the records; to be replaced by what fits with the solve over the people have.
 CURVATURE_STRONG = 242
 """The most records that one of 1,336 curvatures solved for by themselves, each with a column over the people beside the others. They were solved over the records; how many a long
 fit has where the solve is over the people isn't known yet."""
 
+# Chosen by hand: three times the most of 2,449 solves over the records; to be replaced by what fits with the solve over the people take.
 CURVATURE_PRODUCTS = 12
 """The products of a curvature's solve, each of which leaves a block of its columns over the people. How many it takes isn't known before it ends. No long fit has been
 counted with the solve over the people yet, so this is three times what the most needed over the records, which had a preparation."""

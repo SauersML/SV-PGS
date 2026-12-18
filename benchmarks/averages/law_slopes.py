@@ -33,7 +33,7 @@ from pathlib import Path
 
 import numpy as np
 
-from benchmarks import simulate
+from benchmarks import judge, simulate
 from sv_pgs.annotation_design import standardized_terms
 from sv_pgs.compiled import compiled
 
@@ -311,7 +311,7 @@ def compare(cohort: Path, out: Path, data: str, take: int, sweeps: int, pairs: l
 
     def scored(means: list[np.ndarray]) -> float:
         score = beyond(people["basis"], sum(mean @ region.held_out for mean, region in zip(means, regions)))
-        return round(float(np.corrcoef(score, people["genetic"])[0, 1] ** 2), 4)
+        return round(judge.accuracy(people["genetic"], score)[0], 4)
 
     shown: set[str] = set()
     with ThreadPoolExecutor(workers) as pool:

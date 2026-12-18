@@ -29,7 +29,8 @@ one of them is worth in the score. ``drift`` says how many of them they went.
 A round goes one step at most, so after few rounds a weak trait's law can be on its way at full pace while its scores hardly change. Such a law lies more than one step beyond its last round (``away``, over
 all numbers), where no slope was ever taken.
 
-Two starts that are stuck in the same wrong place agree, and nothing here sees that."""
+Two starts that are stuck in the same wrong place agree, and nothing here sees that. Nor is it seen where a trait allows several laws and both starts came to the same one: the trait has settled without a
+remark, and the same fit with other random numbers can come to another of them and give another score."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -53,6 +54,8 @@ comparison in 130 that far. For two starts that makes at most one verdict in 45,
 NATS = 3.0
 """The log evidence from which on a trait tells two laws apart: odds of twenty to one."""
 
+# Products between the errors of two starts with C chains have (C - 1)^2 degrees of freedom: nine tell their mean square within half of itself, four or one do
+# not.
 CHAINS = 4
 """The fewest chains of a start that say how far chance takes it."""
 
@@ -172,6 +175,7 @@ def _error(apart: float, first: F64Array, second: F64Array, alone: bool = False)
     # 1 / the number of directions that the chains' error has: the mean square of two errors' product over that of their sizes.
     alike = float(np.sum(np.square(ways[0] @ ways[1].T))) / (count - 1) ** 2 / (chance[0] * chance[1]) if min(chance) > 0.0 else 1.0
     whole = (chance[0] if alone else sum(chance)) / count
+    # The variance of |d + e|^2 for a normal e of covariance S is 2 tr S^2 + 4 d'Sd.
     return float(np.sqrt(alike * (2.0 * count / (count - 1) * whole**2 + 4.0 * max(apart, 0.0) * whole)))
 
 

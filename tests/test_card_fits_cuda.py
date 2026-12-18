@@ -14,14 +14,13 @@ from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.card_sampler import CardSampler
 from sv_pgs.covariates import shared_covariates
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.full_data_fit import moment_starts, moments_on_log_odds
 from sv_pgs.law_learning import CHAINS, PASSES, STARTS, CardStarts, Starts
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.shared_codes import TrainingCodes
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.stage2_wiring import stage2_source
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.trait_data import Trait
+from sv_pgs.trait_data import Trait, moment_starts, moments_on_log_odds
 from tests.budgets import cpu_budget
 from tests.stores import SAMPLES, TRAINING, WORKSPACE_BYTES, trait_store, training_statistics
 from tests.test_sweep_models_cuda import _cuda_budget
@@ -180,12 +179,12 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
         first.hold_at(made.numbers(1))
         first.read()
         first.turn()
-        first.read(first.rounds(2)[1], keep=True)
+        first.read(first.rounds(2, first.parts(1)[0])[1], keep=True)
         learning = first.held()
 
         def ended(starts: CardStarts) -> dict[str, np.ndarray]:
             starts.hold_at(made.numbers(1))
-            starts.read(starts.rounds(2)[0], keep=True)
+            starts.read(starts.rounds(2, starts.parts(1)[0])[0], keep=True)
             explained = starts.explained()
             starts.turn()
             means, chains, noise = starts.means(), starts.copied(posterior_chains.CHAINS, PASSES), np.full(posterior_chains.CHAINS, 1.0 if yes_no else 0.8)
@@ -203,7 +202,7 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
             if trait == 1:
                 starts.go_on(**learning)
             else:
-                starts.read(starts.rounds(2)[1], keep=True)
+                starts.read(starts.rounds(2, starts.parts(1)[0])[1], keep=True)
             return ended(starts)
 
         together = made.beside(range(3), beside)

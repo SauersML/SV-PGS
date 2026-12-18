@@ -20,6 +20,7 @@ from sv_pgs.genotype_files import SITES_FILE, import_genotypes
 from sv_pgs.gpu_guard import is_cuda_error
 from sv_pgs.progress import log, tell
 
+# The first exit status that is free: 0 is success, 1 an uncaught error, 2 a usage error (argparse).
 FAILED_FITS = 3
 """The exit status of a command that wrote its output, but without some traits, which have no fit."""
 GENES_FILE = "genes.tsv.gz"
@@ -186,6 +187,7 @@ def run(command: Callable[[list[str] | None], int], argv: list[str] | None, pack
         detail = str(exc).strip()
         sys.stderr.write(f"[sv-pgs] interrupted{': ' + detail if detail else ''}\n")
         sys.stderr.flush()
+        # POSIX exit status 128 + SIGINT.
         return 130
 
 

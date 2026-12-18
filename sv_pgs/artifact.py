@@ -112,8 +112,6 @@ MODEL_FORMAT = "svpgs-model v13"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
-_RANGES_AT_ONCE = 4096
-"""The people whose draws are copied and sorted together."""
 _DRAW_LAW_PREFIX = "draw_law"
 """Each scoring model's draw law is saved as its arrays under this name: a mixture's parameters, or a sampled posterior's draws themselves."""
 
@@ -590,8 +588,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     ends = np.empty((2, *variances.shape))
 
     def linear_variance(index: int, deviations: F64Array) -> None:
-        for part in np.array_split(np.arange(samples.size), -(-samples.size // _RANGES_AT_ONCE)):
-            ends[:, part, index] = range_of(deviations[:, part[0] : part[-1] + 1].T)
+        ends[..., index] = range_of(deviations.T)
         # A draw moves the linear predictor by its genetic score's and its covariate coefficients' moves together.
         scoring = model.scoring[index]
         deviations += (scoring.covariate_draws - scoring.alpha[:, None]).T @ design.T
@@ -637,15 +634,13 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
     people, prevalence = np.unique(np.asarray(given["sample_indices"], dtype=np.int64)), given.get("prevalence")
     if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
         raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
-    names = model.model_names
+    by_name = {} if prevalence is None else dict(zip(model.model_names, np.asarray(prevalence, dtype=np.float64).tolist()))
     (model,), failed = with_fit([model])
-    if prevalence is not None:
-        prevalence = np.asarray(prevalence)[[names.index(name) for name in model.model_names]]
     with DosageStore.open(store_path) as store:
         _checked_store([model], store)
         if people.size < 2 or people[0] < 0 or people[-1] >= store.n_samples:
             raise InputError(f"{people_path}: sample_indices must be two or more columns of the store's {store.n_samples}.")
-        lines = effect_report(model.model_names, model.scoring, model.hyperparameters, model.noise_variance, np.asarray(model.certificate["prior_settled"], dtype=bool), found_nothing(model.certificate), store, people, prevalence, budget.host_bytes // 2, budget.cpu_threads)
+        lines, = effect_report([model], store, people, by_name, budget.host_bytes // 2, budget.cpu_threads)
     with _staging(output) as staging:
         (staging / output.name).write_text("".join("\t".join(f"{cell:.6g}" if isinstance(cell, float) else str(cell) for cell in line) + "\n" for line in [REPORT, *lines]), encoding="utf-8")
         os.rename(staging / output.name, output)

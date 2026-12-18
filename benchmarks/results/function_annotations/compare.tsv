@@ -9,3 +9,6 @@ exact, true size alone	exact, one for all	r2
 exact, size alone from annotations	exact, one for all	r2	
 exact, true size in classes	exact, averages	r2	
 exact, size in classes from annotations	exact, averages	r2	
+exact, density shifted by annotations	exact, averages	r2	
+exact, annotations	exact, density shifted by annotations	r2	
+exact, density without a shift	exact, averages	r2	

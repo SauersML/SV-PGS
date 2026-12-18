@@ -32,7 +32,7 @@ from scipy.stats import norm
 
 from benchmarks import contest, law_test, rare_disease, simulate
 from benchmarks.evolved_traits import FREQUENCY_BINS, bins_of, types_of
-from benchmarks.judge import beyond, score_beyond
+from benchmarks.judge import accuracy, beyond, score_beyond
 from benchmarks.law_test import CODES_PER_ALLELE, pieces
 
 SEED = 20261218
@@ -479,12 +479,9 @@ def ridge(dosages: np.ndarray, covariates: np.ndarray, values: np.ndarray, lowes
 
 
 def judged(truth: np.ndarray, covariates: np.ndarray, score: np.ndarray) -> dict[str, float]:
-    """``r2`` with the people's true genetic value beyond the covariates, and the slope of the truth on the score, 1 for a posterior mean."""
-    score, both = score_beyond(covariates, score), 0.0
-    if score.any():
-        both = float(score @ truth)
-        return {"r2": both**2 / float(score @ score) / float(truth @ truth), "slope": both / float(score @ score)}
-    return {"r2": 0.0, "slope": 0.0}
+    """``r2`` with the people's true genetic value beyond the covariates, and the slope of the truth on the score, 1 for a posterior mean and here 0 without a score."""
+    r2, slope = accuracy(truth, score_beyond(covariates, score))
+    return {"r2": r2, "slope": float(np.nan_to_num(slope))}
 
 
 def judge(folder: Path, out: Path, names: list[str], workers: int, link: str) -> None:

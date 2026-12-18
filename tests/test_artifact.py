@@ -23,6 +23,7 @@ from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, sites_md5
 from sv_pgs.draw_laws import range_of
 from sv_pgs.effect_law import SavedLaw
+from sv_pgs.effects_by_type import effect_report
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest
 from sv_pgs.fit_model import certificate_parts
@@ -483,6 +484,15 @@ def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_score
                 assert said == [model.model_names[index]] * nothing
 
 
+def test_two_fits_are_reported_together_as_each_is_alone(store_root: Path) -> None:
+    models = [_model(np.random.default_rng(seed), store_root) for seed in (9, 10)]
+    models[1] = replace(models[1], certificate={**models[1].certificate, "effective_effects": np.array([0.0, 5.0])})  # its first trait found nothing
+    with DosageStore.open(store_root) as store:
+        together, first, second = ([[(*row[:5], f"{row[5]:.6g}", *row[6:]) for row in rows] for rows in effect_report(asked, store, np.arange(_SAMPLES), {"t2d/fold0": 0.1}, 10**9, 2)]
+                                   for asked in (models, models[:1], models[1:]))
+    assert str(together) == str(first + second) and [row[-1] for row in together[1] if row[0] == "ldl/fold0"] == ["the fit found no genetic variance it can measure"]
+
+
 def test_the_report_is_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:
     model = _model(np.random.default_rng(9), store_root)
     model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.zeros(2, dtype=bool), "prior_settled": np.array([True, False])}, refusals=())
@@ -517,7 +527,7 @@ def test_the_report_is_a_table_of_the_model_s_types(tmp_path: Path, store_root: 
     assert write_effects(tmp_path / "empty", store_root, tmp_path / "people.npz", tmp_path / "empty.tsv", cpu_budget()) == {}
     empty = [line.split("\t") for line in (tmp_path / "empty.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[0] + "\t")]
     assert [line[2:] for line in empty] == [["all", "20", "genetic_variance", "nan", "nan", "nan", "the fit found no genetic variance it can measure"]]
-    # A trait whose fit failed costs the others nothing, and the file of the people to score will do.
+    # A trait whose fit failed costs the others nothing and is named with its reason, and the file of the people to score will do.
     save_model(tmp_path / "part", replace(model, refusals=("model 0: the fit failed: no start",)))
     np.savez(tmp_path / "scored.npz", sample_indices=np.arange(_SAMPLES), covariates=np.zeros((_SAMPLES, _COVARIATES)), covariate_names=np.array(model.covariate_names),
              prevalence=np.array([np.nan, 0.1]))

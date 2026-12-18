@@ -48,11 +48,14 @@ FAULTS = (
 SAMPLED = "d0c49a9b"
 """From this commit on, 17 December 2026, a measured trait's effects are sampled. A fit from before it says nothing about how the package does now."""
 VERSION = re.compile(r"<!-- version -->\n.*?<!-- /version -->\n\n", re.DOTALL)
-COMMIT = re.compile(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b")
+COMMIT = re.compile(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b|(?<=`)\d{8}(?=`)")
+"""In a text: one with digits alone has to stand as code, or it could be any number."""
 MODULE = re.compile(r"python3? (?:-\S+ )*-m (benchmarks[\w.]*)|\b(benchmarks/[\w/]+\.(?:py|sh|R))\b|\buv run (?:--\S+ \S+ )*python (benchmarks/[\w/]+\.py)")
 TIME = re.compile(r"\b(?:\d[\d,.]*(?: to | or |-))?\d[\d,.]* (?:seconds|minutes|hours|days|core hours)\b|\b(?:an|one|two|three|four|five|half an) (?:hours?|minutes?|days?)\b")
 SEVERAL_LINES = re.compile(r"```.*?```|(?:(?<=\n\n)|(?<=^))(?: {4}[^\n]*\n)+", re.DOTALL)
 """Code: between two fences, or indented after an empty line."""
+COMMAND_AT = re.compile(r"`[^`\n]*\bpython3? -m benchmarks[^`\n]*` at `?[0-9a-f]{8,40}\b")
+"""A command within a sentence, with its commit."""
 MEASURED = re.compile(r"r2|r\^2|AUC|±|standard error|interval|seconds|minutes|hours|\bGB\b|faster|slower|percent|%|times (?:as|the|more|less)|better by|worse by")
 LINK = re.compile(r"\]\((?:[^)]*/)?results/(\w+)")
 DATA = (
@@ -100,6 +103,9 @@ class History:
 
     def holds(self, commit: str, file: str) -> bool:
         return bool((known := self.full(commit)) and git("ls-tree", known, file))
+
+
+PLAN, UNREAD = "no answer yet, no fits here, and no version named", "no answer yet and no fits here, but the page names versions: read it, it can hold numbers"
 
 
 class Result(NamedTuple):
@@ -159,20 +165,27 @@ def scripts_of(name: str, page: str, steps: Sequence[Mapping[str, str]], history
             problems.append(f"`{short}` is in no commit that the page names")
     if not files:
         problems.append("names no script")
-    elif not steps and not any("python" in block for block in SEVERAL_LINES.findall(page)) and "**Again" not in page:
+    elif not steps and not any("python" in block for block in SEVERAL_LINES.findall(page)) and not COMMAND_AT.search(page) and "**Again" not in page:
         problems.append("has no command")
     return shown, problems
 
 
+def without_departed(page: str, answered: str) -> str:
+    """The page without its references to folders that ``ANSWERED.md`` lists: the commit in them says where such a folder stands, and not what made a number here."""
+    names = re.findall(r"\| (\w+) \| [^|\n]+ \|$", answered, re.MULTILINE)
+    return re.sub(rf"`(?:{'|'.join(names)})` at [0-9a-f]{{8,40}}\b", "", page) if names else page
+
+
 def read_result(folder: Path, history: History) -> Result:
     page = VERSION.sub("", (folder / "README.md").read_text(encoding="utf-8"))
+    page = without_departed(page, (REPOSITORY / "benchmarks" / "ANSWERED.md").read_text(encoding="utf-8"))
     rows = list(rows_of(folder))
     recipe = tomllib.loads((folder / "run.toml").read_text(encoding="utf-8")) if (folder / "run.toml").exists() else {}
     scripts, problems = scripts_of(folder.name, page, recipe.get("step", ()), history)
-    fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if COMMIT.fullmatch(word)}
+    fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if re.fullmatch("[0-9a-f]{8,40}", word)}
     known = {commit: history.full(commit) for commit in fitted or {word[:8] for word in COMMIT.findall(page)}}
     age = {commit: number for number, commit in enumerate(history.day)}
-    commits = sorted(known, key=lambda commit: age.get(known[commit] or "", len(age)))
+    commits = sorted(known, key=lambda commit: (age.get(known[commit] or "", len(age)), commit))
     if not commits:
         problems.append("names no commit")
     if lost := [commit for commit in commits if not known[commit]]:
@@ -194,10 +207,10 @@ def read_result(folder: Path, history: History) -> Result:
         time = f"{recipe['hours']:g} h on {recipe['cores']} cores"
     if not time:
         problems.append("doesn't say how long it takes")
-    if not answered and not fitted:  # what a plan lacks isn't missing yet, and the versions it names have no numbers in it
-        problems = ["a plan, no numbers yet"]
+    if not answered and not fitted:  # what a plan lacks isn't missing yet
+        problems = [UNREAD if commits else PLAN]
     return Result(folder.name, scripts, commits, history.day[known[commits[0]]] if commits and known[commits[0]] else "",
-                  any(whole in history.sampled for whole in known.values()), bool(fitted) or answered and bool(re.search("SV-PGS|the package", page)),
+                  any(whole in history.sampled for whole in known.values()), "othing here comes from the package's fit" not in page and (bool(fitted) or answered and bool(re.search("SV-PGS|the package", page))),
                   spread(row.get("seed") or "" for row in rows), data, time, problems)
 
 
@@ -248,7 +261,7 @@ def quotes_of(page: str, text: str) -> Iterator[Quote]:
     for section in re.split(r"\n(?=#{1,4} )", text):
         head = section.splitlines()[0].lstrip("# ") if section.startswith("#") else ""
         near = LINK.findall(section) + ([whole[1]] if whole else [])
-        numbered = [block for block in blocks(section) if re.search(r"\d", block) and MEASURED.search(block)]
+        numbered = [block for block in blocks(section) if re.search(r"\d", re.sub(r"`[^`]*`", "", block)) and MEASURED.search(block)]
         without = [] if near else [" ".join(re.sub(r"[|*`<>#]", " ", block).split()[:9]) for block in numbered]
         if numbered:
             yield Quote(page, head, len(numbered), list(dict.fromkeys(near)), without)
@@ -276,7 +289,8 @@ Made by `python -m benchmarks.index` from the pages, the results' folders and gi
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
 - **{clean} of {len(results)} results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
-- **{sum("a plan" in problem for one in results for problem in one.problems)} are plans** without a number yet.
+- **{sum(one.problems == [PLAN] for one in results)} have no answer, no fits and name no version.** {sum(one.problems == [UNREAD] for one in results)} more have no answer and no fits here, but name versions, so numbers may stand
+  on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
 - **{sum(not one.sampled for one in package)} of the {len(package)} about the package's fits** name no commit since {SAMPLED} (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
 - **{lost} of {numbers} paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and

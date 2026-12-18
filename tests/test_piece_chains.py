@@ -10,16 +10,17 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs import piece_chains, piece_sweeps
+from sv_pgs import exponentials, piece_chains, piece_sweeps, visits
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.covariates import Adjusted, shared_covariates
 from sv_pgs.dual_solve import covariate_whitener
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_chains import SUMS, PieceChains, chains_bytes, chains_of, common_bytes, explained_bytes
+from sv_pgs.piece_chains import PieceChains, chains_bytes, chains_of, common_bytes, explained_bytes
 from sv_pgs.piece_sweeps import Part, Pieces, half_bytes
 from sv_pgs.posterior_chains import _factor, rescaled
 from sv_pgs.shared_crosses import cross_bytes
 from sv_pgs.side_by_side import side_by_side
+from sv_pgs.visits import SUMS
 from tests.test_piece_sweeps import Source, made, part_of
 
 
@@ -84,11 +85,17 @@ def adjusting(problem: dict, own: Adjusted, pieces: Pieces, count: int) -> Part:
     return chains_of(replace(part_of(given, 0, pieces), columns=(own.columns,)), count)
 
 
+def in_one_read(source: Source, problem: dict, wanted: list[tuple]) -> list[np.ndarray]:
+    """``wanted``: chains, their noise and the pieces that move, None for all. Returns the residuals of each."""
+    work = piece_chains.one_read(source, [(*own, None) for own in wanted])
+    for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
+        work.block(start, stop, tile, {}, {})
+    return work.answers()
+
+
 def read(chains: PieceChains, problem: dict, noise: np.ndarray, moving: list[int] | None = None) -> np.ndarray:
-    chains.begin(noise, moving)
-    for (start, _stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
-        chains.step(start, tile)
-    return chains.end()
+    residuals, = in_one_read(chains._source, problem, [(chains, noise, moving)])
+    return residuals
 
 
 @pytest.mark.parametrize("ancestry", [False, True])
@@ -188,8 +195,9 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 def test_a_chain_never_holds_more_than_counted() -> None:
     """Neither while it is made nor in its reads. With many people and few records the people are all that matters; what doesn't grow with the chains goes with the difference, as long as both times
     there are enough of them to make the peak. Each number of chains is measured once before it counts: the room for a product's sums stays with the genotypes, whoever asked for it first, and is counted
-    there (``fit_memory.once_bytes``), and kernels are compiled for some numbers of columns alone."""
-    samples, few, many = 20_000, 80, 160
+    there (``fit_memory.once_bytes``), kernels are compiled for some numbers of columns alone, and the source's tables are there afterwards. To make one takes room for every processor, with
+    many of them more than the beginning of a read does."""
+    samples, few, many, source = 20_000, 80, 160, Source()
     problem = linked_problem(1, samples=samples)
     pieces = Pieces(problem["member_blocks"])
     part = part_of(problem, 0, pieces)
@@ -197,7 +205,7 @@ def test_a_chain_never_holds_more_than_counted() -> None:
     def most(count: int) -> tuple[int, int]:
         tracemalloc.start()
         try:
-            chains = chains_over(problem, [chains_of(part, count)], [0], sets=2 * np.arange(count) // count, passes=1, seed=1)
+            chains = chains_over(problem, [chains_of(part, count)], [0], source=source, sets=2 * np.arange(count) // count, passes=1, seed=1)
             made = tracemalloc.get_traced_memory()[1]
             for _read in range(2):
                 read(chains, problem, np.repeat(problem["noise"], count))
@@ -492,14 +500,6 @@ def test_a_trait_s_chains_have_the_same_bits_beside_one_with_more_covariates() -
     assert_same(run([0]), run([0, 1]), those=slice(0, 3))
 
 
-def in_one_read(source: Source, problem: dict, wanted: list[tuple]) -> None:
-    """``wanted``: chains, their noise and the pieces that move."""
-    work = piece_chains.one_read(source, [(*own, None) for own in wanted])
-    for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
-        work.block(start, stop, tile, {}, {})
-    work.answers()
-
-
 def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each_has_alone(monkeypatch: pytest.MonkeyPatch) -> None:
     """Also where they don't move the same pieces, and where one has read by itself in between."""
     monkeypatch.setattr(piece_sweeps, "PIECE", 50)
@@ -508,10 +508,10 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
     numbers = list(range(len(pieces.bounds) - 1))
     moving = [[None, None, numbers[::2]], [numbers[1:], None, None], [None, None, None]]
 
-    def launch(kernel, products, *arguments):
-        if kernel is piece_chains._draw:
-            drawn.append(products.shape[1])
-        return launched(kernel, products, *arguments)
+    def launch(kernel, first, *arguments):
+        if kernel is piece_chains.draw:
+            drawn.append(first.size)  # the chains
+        return launched(kernel, first, *arguments)
 
     def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
         return chains_over(problem, [chains_of(part_of(problem, trait, pieces), counts[trait])], [trait], source=source, sets=range(counts[trait]), passes=passes, seed=3)
@@ -645,8 +645,7 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
 
 def test_exponentials_are_right_to_the_last_digits_of_single_precision() -> None:
     values = np.concatenate([-np.geomspace(1e-30, 87.0, 5_001), [0.0, -5_000.0, -np.inf]]).astype(np.float32)
-    found = values.copy()
-    piece_chains._exponentials(found, np.empty(values.size, dtype=np.float32))
+    found = np.array([exponentials.exponential(value) for value in values])
     np.testing.assert_allclose(found[:-2], np.exp(values[:-2].astype(np.float64)), rtol=3.0 * np.finfo(np.float32).eps)
     assert np.all((0.0 <= found[-2:]) & (found[-2:] < 1e-37))
 
@@ -659,10 +658,10 @@ def test_a_law_in_single_precision_is_the_law(omega: float, pull: float, log_sca
     piece_sweeps._nodes(omega, log_scale, density, grid, scratch)
     h = pull * np.sqrt(omega)
     _top, mean, variance = piece_sweeps._law(h, omega, scratch)
-    terms = np.empty((1, len(piece_chains._TERMS), 72), dtype=np.float32)
-    piece_chains._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], np.ones(67, dtype=np.bool_), np.zeros(1), np.zeros(1), 67, 1.0, terms, np.empty(1))
-    weights, powers = np.empty(72, dtype=np.float32), np.empty(72, dtype=np.float32)
-    _total, middle, spread = piece_chains._weigh(np.float32(0.5 * pull * pull), *terms[0], weights, powers)
+    terms = np.empty((1, len(visits._TERMS), 72), dtype=np.float32)
+    visits._lay_out(np.array([omega]), np.array([log_scale]), np.zeros(1, dtype=np.uint8), density[None], grid[None], np.ones(67, dtype=np.bool_), np.zeros(1), np.zeros(1), 67, 1.0, terms, np.empty(1))
+    weights = np.empty(72, dtype=np.float32)
+    _total, middle, spread = visits._weigh(np.float32(0.5 * pull * pull), *terms[0], weights)
     np.testing.assert_allclose(weights[:67] / weights.sum(), scratch[3] / scratch[3].sum(), atol=1e-5 + 1e-7 * pull * pull)
     assert not weights[67:].any()
     # A digit of half the squared pull is one of the exponent.
@@ -675,20 +674,40 @@ def test_a_law_in_single_precision_is_the_law(omega: float, pull: float, log_sca
 def test_a_record_that_a_trait_s_people_lack_keeps_its_law(half: float) -> None:
     """Its x'x is 0 and its x'r what rounding leaves, so h^2 / (2 omega) can be anything. The slopes are those of the law alone: the mean of its rates."""
     grid, density, rates = np.linspace(-24.0, 2.0, 64), np.random.default_rng(7).dirichlet(np.ones(64)), np.linspace(-1.0, 3.0, 64)
-    terms, least = np.empty((1, len(piece_chains._TERMS), 64), dtype=np.float32), np.empty(1)
-    piece_chains._lay_out(np.zeros(1), np.zeros(1), np.zeros(1, dtype=np.uint8), np.log(density)[None], grid[None], np.ones(64, dtype=np.bool_), np.zeros(1), np.zeros(1), 64, 1.0, terms, least)
+    terms, least = np.empty((1, len(visits._TERMS), 64), dtype=np.float32), np.empty(1)
+    visits._lay_out(np.zeros(1), np.zeros(1), np.zeros(1, dtype=np.uint8), np.log(density)[None], grid[None], np.ones(64, dtype=np.bool_), np.zeros(1), np.zeros(1), 64, 1.0, terms, least)
     weights, seen = np.empty(64, dtype=np.float32), np.zeros((2, 64), dtype=np.float32)
-    total, middle, _spread = piece_chains._weigh(np.float32(half), *terms[0], weights, np.empty(64, dtype=np.float32))
+    total, middle, _spread = visits._weigh(np.float32(half), *terms[0], weights)
     np.testing.assert_allclose(weights / total, density, atol=1e-6)
-    np.testing.assert_allclose(middle / piece_chains._LEAST, density @ np.exp(grid), rtol=1e-5)
-    piece_chains._count_in(weights, np.float32(1.0 / total), np.float32(2.0 * half / total), seen)
-    np.testing.assert_allclose(piece_chains._slope(rates, np.ones(64), least[0], terms[0, 1], terms[0, 2], seen), density @ rates, rtol=1e-5, atol=1e-5)
+    np.testing.assert_allclose(middle / visits._LEAST, density @ np.exp(grid), rtol=1e-5)
+    visits._count_in(weights, np.float32(1.0 / total), np.float32(2.0 * half / total), seen)
+    np.testing.assert_allclose(visits._slope(rates, np.ones(64), least[0], terms[0, 1], terms[0, 2], seen), density @ rates, rtol=1e-5, atol=1e-5)
 
 
 def test_nodes_are_drawn_as_often_as_their_weights_say() -> None:
     weights = np.array([0.1, 0.0, 0.3, 0.05, 0.0, 0.02, 0.03, 0.1, 0.2, 0.05, 0.15, 0.0, 0.0, 0.0, 0.0, 0.0], dtype=np.float32)
-    drawn = [piece_chains._drawn_node(weights, (at + 0.5) / 20_000) for at in range(20_000)]
+    drawn = [visits._drawn_node(weights, (at + 0.5) / 20_000) for at in range(20_000)]
     np.testing.assert_allclose(np.bincount(drawn, minlength=16) / 20_000, weights, atol=2e-4)
+
+
+def test_no_node_without_a_weight_is_drawn_from_what_rounding_leaves_over() -> None:
+    """A lane whose sum in single precision is above that of its weights, and a number between the two: the walk used to end at the lane's last place, whatever its weight."""
+    weights, tiny = np.zeros(24, dtype=np.float32), np.finfo(np.float32).tiny
+    weights[[0, 8]], weights[16:] = (1.0, 1.5 * 2.0**-24), tiny
+    whole = float(weights[0] + weights[8])
+    between = (1.0 - 2.0**-40) * whole
+    assert between > float(weights[0]) + float(weights[8])
+    for uniform in (1.0 - 2.0**-40, 1.0):
+        assert visits._drawn_node(weights, uniform) == 8
+    assert visits._drawn_node(weights, 0.0) == 0
+    rng = np.random.default_rng(6)
+    for _law in range(2_000):
+        weights = np.where(rng.random(40) < 0.6, tiny, np.exp(rng.normal(0.0, 6.0, 40))).astype(np.float32)
+        lanes = weights.reshape(-1, 8)
+        reached = np.concatenate([before + np.cumsum(lane, dtype=np.float32).astype(np.float64) for lane, before in zip(lanes.T, np.concatenate([[0.0], np.cumsum(lanes.sum(axis=0, dtype=np.float32), dtype=np.float64)]))])
+        for at in reached / reached[-1]:
+            for uniform in (np.nextafter(at, 0.0), min(at, 1.0), min(np.nextafter(at, 2.0), 1.0)):
+                assert weights[visits._drawn_node(weights, uniform)] > tiny
 
 
 @pytest.mark.parametrize("moving", [None, [1]])
@@ -711,9 +730,9 @@ def test_chains_go_on_within_a_read_after_any_of_its_blocks(moving: list[int] | 
     for stop in range(len(blocks)):
         stopped, other = chains(), chains()
         read(stopped, problem, noise)
-        stopped.begin(noise, moving)
-        for (start, _stop), tile in blocks[: stop + 1]:
-            stopped.step(start, tile)
+        work = piece_chains.one_read(stopped._source, [(stopped, noise, moving, None)])
+        for (start, end), tile in blocks[: stop + 1]:
+            work.block(start, end, tile, {}, {})
         other.go_on(**deepcopy(stopped.held()))
         found = after(other)
         assert found.keys() == expected.keys() and "midway" not in found

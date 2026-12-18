@@ -2,6 +2,8 @@
 the number of noise sizes, and gross errors, on simulated people."""
 from __future__ import annotations
 
+import warnings
+
 
 import numba
 import numpy as np
@@ -89,6 +91,23 @@ def _begun(persons: int = 60, seed: int = 15, exponent: float = 1.0) -> tuple[_M
     point = model.at(model.start(exponent), None)
     assert point is not None
     return model, point
+
+
+def test_a_point_with_no_level_variance_or_an_immense_one_is_refused():
+    """A step can take log tau^2 so low that its exponential is 0, or so high that it overflows. One a hundred and fifty orders of
+    magnitude too high is a point like any other, and a bad one."""
+    model, point = _begun()
+
+    def moved(log_ratio: float) -> _Point | None:
+        parameters = point.parameters.copy()
+        parameters[model.ratio_place] = log_ratio
+        return model.at(parameters, point.posterior.grid)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert moved(-1e4) is None and moved(1e4) is None
+        immense = moved(360.0)
+    assert immense is None or immense.value < point.value - 60.0 * 150.0
 
 
 def test_the_sums_match_a_dense_grid_on_any_number_of_workers():
@@ -369,3 +388,14 @@ def test_a_computed_reading_carries_its_recorded_values_resolution_through_its_d
     widths = 1.2 * np.exp(np.mean(np.log(values))) * 0.01 / recorded
     model = _Model(occasions)
     assert model.at(model.start(0.0), None).rounding == pytest.approx(np.mean(np.square(widths)) / (2.0 * np.pi))
+
+
+def test_readings_a_rounding_apart_are_one_reading_for_the_recording_resolution() -> None:
+    # A same-day mean and a unit conversion write 0.15 and 167.64 a rounding away from the recorded values; those gaps
+    # (3e-17, 3e-14) are not a recording resolution, which would put the noise's floor near a variance of 1e-30.
+    values = np.array([0.15, (0.1 + 0.2) / 2, 0.2, 0.25, 66 * 2.54, 167.64, 170.0])
+    occasions = _as_recorded(np.arange(values.size) // 3, values, np.ones((values.size, 1)))
+    assert occasions.resolution == pytest.approx(0.05)
+    # Readings that differ only by rounding have no resolution to show.
+    with pytest.raises(ValueError, match="two distinct values"):
+        _as_recorded(np.array([0, 1]), np.array([0.15, (0.1 + 0.2) / 2]), np.ones((2, 1)))

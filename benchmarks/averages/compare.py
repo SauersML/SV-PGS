@@ -24,7 +24,7 @@ import numpy as np  # noqa: E402
 from scipy.sparse import csr_matrix  # noqa: E402
 from scipy.sparse.csgraph import connected_components  # noqa: E402
 
-from benchmarks import correctness, gibbs  # noqa: E402
+from benchmarks import correctness, gibbs, judge  # noqa: E402
 from benchmarks.averages import problems, solvers  # noqa: E402
 
 LINKED = 0.8
@@ -99,9 +99,8 @@ def one(task: tuple) -> list[dict]:
             score, part = mean @ scored, mean[svs] @ scored[svs]
             if np.std(score) == 0.0:
                 return {"r2": 0.0, "slope": None, "sv_r2": 0.0 if np.std(genetic_svs) > 0.0 else None, "sv_share": None}
-            joint = np.cov(np.stack([genetic, score, part, genetic_svs]))
-            sv_r2 = None if joint[3, 3] == 0.0 else 0.0 if joint[2, 2] == 0.0 else float(joint[2, 3] ** 2 / joint[2, 2] / joint[3, 3])
-            return {"r2": float(joint[0, 1] ** 2 / joint[0, 0] / joint[1, 1]), "slope": float(joint[0, 1] / joint[1, 1]), "sv_r2": sv_r2, "sv_share": float(joint[1, 2] / joint[1, 1])}
+            r2, slope = judge.accuracy(genetic, score)
+            return {"r2": r2, "slope": slope, "sv_r2": judge.accuracy(genetic_svs, part)[0] if np.std(genetic_svs) > 0.0 else None, "sv_share": float(np.cov(score, part)[0, 1] / np.var(score, ddof=1))}
 
         true_share = float(np.cov(genetic_svs, genetic)[0, 1] / np.var(genetic, ddof=1))
         if label:  # another version of the package, by its own fit: its rows go beside the others'

@@ -1,19 +1,19 @@
-"""Quantized dosage store: uint8 ALT-dosage codes in variant-major Zarr v3 shards.
+"""The dosage store: every record's genotypes as codes of one byte, with what is known of the records and the samples.
 
-Layout ("svpgs-store v1")::
+Layout ("svpgs-store v1"), each line ending in a slash an array or a column of its own::
 
     MANIFEST.json                        format, chromosomes, records per chromosome, samples per
                                          half, md5 of each chromosome's (pos, ref_len, alt_len)
-    dosage/half{h}/{chrom}/              uint8 [records, samples_h], sharded by record rows
-    variants/{chrom}/{column}/           1-D columns, one row per record
-    stats/half{h}/{chrom}/{column}/      exact integer per-record sums over the half's samples
+    dosage/half{h}/{chrom}/              the codes [records, samples of the half]
+    variants/{chrom}/{column}/           what is known of each record
+    stats/half{h}/{chrom}/{column}/      exact integer sums over the half's samples, for each record
 
 ``code = (DS_milli * 127 + 500) // 1000`` in [0, 254], so 0, 1 and 2 are exact, the error is at most 1/254, and DS up to
-0.003 is stored as 0 (``store_converter.encoding_flattened`` counts records that lose all of it). 255 is the fill value.
+0.003 is stored as 0 (``store_converter.encoding_flattened`` counts records that lose all of it). No record has a missing value.
 A record's value is ``code / codes_per_unit + value_origin``: 127 and 0 for an ALT count; for a copy number
 floor(254 / its maximum) and minus its modal copy number, so every integer copy number is exact (``copy_number``).
 
-The containers are ``code_arrays``'."""
+Readers get codes and columns from here; how their bytes lie in the files is ``code_arrays``' alone."""
 
 from __future__ import annotations
 
@@ -47,6 +47,7 @@ from sv_pgs.config import VariantClass
 from sv_pgs.memory_broker import HOST, begin, broker_for, current_broker
 
 MANIFEST_FILE = "MANIFEST.json"
+# 127 codes for one copy of the ALT allele, so that the 2,000 thousandths of two copies are code 254.
 CODES_PER_DOSAGE = 127
 MAXIMUM_DOSAGE_MILLI = 2000
 VARIANT_CLASSES = tuple(VariantClass)
@@ -66,6 +67,7 @@ def encode_dosage_milli(dosage_milli: NDArray) -> U8Array:
         raise TypeError(f"dosage_milli must be an integer array; got dtype {milli.dtype}.")
     if milli.size and (int(milli.min()) < 0 or int(milli.max()) > MAXIMUM_DOSAGE_MILLI):
         raise ValueError(f"dosage_milli must lie in [0, {MAXIMUM_DOSAGE_MILLI}].")
+    # round-half-up integer division in milli units.
     return ((milli.astype(np.uint32) * CODES_PER_DOSAGE + 500) // 1000).astype(np.uint8)
 
 
@@ -90,6 +92,7 @@ def statistic_column_directory(root: Path, half_index: int, chromosome: str, col
 
 def chromosome_number(chromosome: str) -> int:
     """Autosome number of a 'chrK' store chromosome."""
+    # Human autosomes chr1-chr22.
     if not chromosome.startswith("chr") or not chromosome[3:].isdigit() or not 1 <= int(chromosome[3:]) <= 22:
         raise ValueError(f"store chromosomes are chr1..chr22; got {chromosome!r}.")
     return int(chromosome[3:])

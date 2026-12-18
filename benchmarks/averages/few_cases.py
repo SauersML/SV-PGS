@@ -12,7 +12,6 @@ import argparse
 import json
 import multiprocessing
 import os
-import tempfile
 import time
 import traceback
 from contextlib import nullcontext
@@ -22,7 +21,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from benchmarks.judge import beyond, score_beyond
+from benchmarks.judge import accuracy, beyond, score_beyond
 
 KINDS = ("measured", "published", "sparse", "dense")
 DRAWS = 8
@@ -52,9 +51,8 @@ def one(task: tuple[Path, Path, Path, str, float, float, int]) -> list[dict]:
 
 
 def fitted(cohort: Path, store_folder: Path, name: str, cases: float, heritability: float, seed: int) -> list[dict]:
+    from benchmarks import fitting
     from sv_pgs import full_data_fit, posterior_chains, stage2_wiring
-    from sv_pgs.compute_budget import detect_compute_budget
-    from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fit_model import DRAW_COUNT
 
@@ -83,23 +81,18 @@ def fitted(cohort: Path, store_folder: Path, name: str, cases: float, heritabili
         return laws
 
     with (
-        DosageStore.open(store_folder) as store, tempfile.TemporaryDirectory(prefix="few_cases_", ignore_cleanup_errors=True) as place,
+        DosageStore.open(store_folder) as store,
         patch.object(full_data_fit, "_average_priors", averaged), patch.object(stage2_wiring, "scoring_models", scored),
     ):
         inside = np.flatnonzero(training)
-        fit = stage2_wiring.fit_models(
-            store=store, store_columns=inside, covariates=np.column_stack([np.ones(inside.size), covariates[inside]]), covariate_columns=np.ones((1, 1 + covariates.shape[1]), dtype=bool),
-            targets=ill[inside][:, None], training=np.ones((inside.size, 1), dtype=bool), trait_types=[TraitType.BINARY], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place),
-            seed=0, draw_count=DRAW_COUNT, mode_orders=None,
-        )
+        fit = fitting.inside(store, inside, np.column_stack([np.ones(inside.size), covariates[inside]]), ill[inside][:, None], seed=0)
     rows = []
     for way, (mean, seconds) in ways.items():
         effects = np.zeros(len(held), dtype=np.float32)
         effects[np.asarray(laws[0].store_rows)] = mean / laws[0].signed_scales
-        score = score_beyond(covariates[~training], effects @ held)
-        both, own = float(score @ truth), float(score @ score)
+        r2, slope = accuracy(truth, score_beyond(covariates[~training], effects @ held))
         rows.append({
-            "trait": name, "cases": cases or round(float(ill.mean()), 4), "ill": int(ill[inside].sum()), "way": way, "r2": both**2 / own / float(truth @ truth) if own > 0.0 else 0.0, "slope": both / own if own > 0.0 else None,
+            "trait": name, "cases": cases or round(float(ill.mean()), 4), "ill": int(ill[inside].sum()), "way": way, "r2": r2, "slope": None if np.isnan(slope) else slope,
             "seconds": round(seconds, 1), "converged": bool(fit.certificate.outer_criterion_met[0]),
         })
     return rows

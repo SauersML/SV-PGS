@@ -1,9 +1,9 @@
 """``learn_law``'s learner on the genotypes themselves, without the products of all records with each other, so for any number of records.
 
-    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--again 3] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
+    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT... [--starts few wide] [--chains 4] [--inner 10] [--rounds 65/8] [--again 3] [--first 96] [--burn 2] [--kept 8] [--truth] [--columns in_exon]
 
 COHORT is a folder of ``law_test`` or of ``panel_cohort``, STORE its genotypes. The learning is the package's (``sv_pgs.law_learning``), from ``--chains`` chains a start, which a round draws ``--inner``
-times over; until the trait has settled, as many rounds follow again as it has had, ``--again`` times at most. The law's columns are ``learn_law``'s; OUT/TRAIT.START.npz is a law for ``law_test test``. OUT/means/TRAIT.START.npz has the ``mean`` of each effect per
+times over; until the trait has settled, as many rounds follow again as it has had, ``--again`` times at most. It begins on ``--first`` pieces of the genome, or on all where that is more than half of them. The law's columns are ``learn_law``'s; OUT/TRAIT.START.npz is a law for ``law_test test``. OUT/means/TRAIT.START.npz has the ``mean`` of each effect per
 dosage under it, for every record of the store, and OUT/means/TRAIT.true.npz under the true law. A yes/no trait's are on the log odds.
 
 Then the laws are held at what was learned, and ``--burn`` reads and ``--kept`` more give the effects' means. ``r2`` is with the genetic value of the people outside the fit, beyond the
@@ -16,14 +16,14 @@ import contextlib
 import json
 import os
 import resource
-import tempfile
 import time
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterator, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
 import numpy as np
 
+from benchmarks import fitting
 from benchmarks.averages import learn_law
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.judge import beyond, score_beyond
@@ -34,14 +34,10 @@ from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law, law_learning, stage2_wiring
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.binary_likelihood import BernoulliSites
-from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.dual_solve import DualGaussian
-from sv_pgs.fit_model import DRAW_COUNT
-from sv_pgs.full_data_fit import moment_starts, moments_on_log_odds
-from sv_pgs.scale_mixture import MomentStart
-from sv_pgs.trait_data import Trait
+from sv_pgs.trait_data import MomentStart, Trait, moment_starts, moments_on_log_odds
 
 
 def yes_or_no(values: np.ndarray) -> bool:
@@ -126,13 +122,11 @@ def on_genotypes(problem: Problem, seed: int, work: Callable[[Engine], None], va
     covariates = np.column_stack([np.ones(problem.training.size), problem.covariates[problem.training]])
     where = {"_device": lambda budget, _trait_type: budget} if on_card else {}
     with (
-        replaced(stage2_wiring, fit_from_samples=begun, _target_view=seen, **where),
-        tempfile.TemporaryDirectory(prefix="learn_on_genotypes_", ignore_cleanup_errors=True) as place, contextlib.suppress(Seen),
+        replaced(stage2_wiring, fit_from_samples=begun, _target_view=seen, **where), contextlib.suppress(Seen),
     ):
-        stage2_wiring.fit_models(
-            store=problem.store, store_columns=problem.training, covariates=covariates, covariate_columns=np.ones((values.shape[1], covariates.shape[1]), dtype=bool), targets=values,
-            training=np.ones(values.shape, dtype=bool), trait_types=[TraitType.QUANTITATIVE] * values.shape[1], log_variance_offset=None, budget=detect_compute_budget(), work_dir=Path(place),
-            seed=seed, draw_count=DRAW_COUNT, identity={"store": "this call's"}, first=[0],
+        fitting.inside(
+            problem.store, problem.training, covariates, values, seed=seed,
+            trait_types=[TraitType.QUANTITATIVE] * values.shape[1], identity={"store": "this call's"}, first=[0],
         )
     if not ended:
         raise RuntimeError("the package refused the trait before its fit began")
@@ -193,6 +187,12 @@ def columns_of(problem: Problem, engine: Engine, more: list[str]) -> tuple[LawCo
     return design, columns, scale + np.log(engine.left)
 
 
+def begun(by_round: np.ndarray, parts: list[tuple[int, int]], names: Sequence[str]) -> dict[str, float]:
+    """The numbers of the law that the rounds with the whole genome begin with, of all ``by_round``: what a part of it has said before."""
+    numbers = by_round[sum(rounds for _pieces, rounds in parts[:-1])]
+    return dict(zip([*effect_law.TRAIT, *(f"{name}, {what}" for what in ("odds", "variance") for name in names)], np.round(numbers, 2).tolist(), strict=True))
+
+
 def write(path: Path, engine: Engine, records: int, found: dict, design: LawColumns, columns: effect_law.OwnColumns, base: np.ndarray, label: str, r2: float) -> None:
     """``learn_law.write`` over every record of the store, for effects on the trait's own values; one that is not in the fit has no effect."""
     whole, scale, diagonal = np.zeros((records, columns.shape[1])), np.zeros(records), np.zeros(records)
@@ -216,7 +216,7 @@ def main(arguments: list[str] | None = None) -> None:
     parser.add_argument("traits", nargs="+")
     parser.add_argument("--starts", nargs="+", default=law_learning.STARTS)
     parser.add_argument("--rounds", type=learn_law.schedule, default=(law_learning.ROUNDS, law_learning.SHARE), help="ROUNDS, or ROUNDS/SHARE")
-    for name, number in (("chains", law_learning.CHAINS), ("inner", law_learning.PASSES), ("again", law_learning.AGAIN), ("burn", 2), ("kept", 8), ("seed", 11)):
+    for name, number in (("chains", law_learning.CHAINS), ("inner", law_learning.PASSES), ("again", law_learning.AGAIN), ("first", law_learning.FIRST), ("burn", 2), ("kept", 8), ("seed", 11)):
         parser.add_argument(f"--{name}", type=int, default=number)
     parser.add_argument("--truth", action="store_true")
     parser.add_argument("--columns", nargs="*", default=[])
@@ -238,7 +238,7 @@ def main(arguments: list[str] | None = None) -> None:
                 }), flush=True)
                 rounds, share = given.rounds
                 found, late, _noise, starts, settled = law_learning.learn(
-                    engine.trait, columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, again=given.again,
+                    engine.trait, columns, base, given.starts, seed=given.seed, rounds=rounds, share=share, chains=given.chains, passes=given.inner, again=given.again, first=given.first,
                 )
                 print("SETTLED", trait, json.dumps(settled._asdict()), flush=True)
                 here = time.perf_counter()
@@ -259,7 +259,7 @@ def main(arguments: list[str] | None = None) -> None:
                     write(given.out / f"{trait}.{name}.npz", engine, records, one, design, columns, base, f"samples on the genotypes, start {name}", reached["r2"])
                     print("LEARNED", trait, name, json.dumps({
                         "rounds": one["rounds"], "share": share, "chains": given.chains, "inner": given.inner, **reached, "from the last rounds": last, "with the true law": best,
-                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "near": one["near"], "away": one["away"], "drops": one["drops"],
+                        "seconds": {"before": round(ready, 1), "learning": one["seconds"], "means": round(averaging, 1)}, "peak_gb": peak(), **learn_law.told(one, design.names), "parts": one["parts"], "begun": begun(one["by_round"], one["parts"], design.names), "near": one["near"], "away": one["away"], "drops": one["drops"],
                         "way": [{"round": at["round"], "promised": round(at["promised"], 2), "noise": round(at["noise"], 5), "farthest": at["farthest"], "numbers": np.round(at["numbers"], 2).tolist()} for at in one["way"]],
                     }), flush=True)
 

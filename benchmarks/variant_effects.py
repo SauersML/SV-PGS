@@ -30,11 +30,12 @@ import numpy as np
 from scipy.stats import norm
 
 from benchmarks import drivers, panel_people
+from benchmarks.drivers_map import APART
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.draw_laws import SampledDraws
-from sv_pgs.effects_by_type import ALL, ALL_STRUCTURAL, SMALL, UNKNOWN, Layout, Tally, covariances, drawn, finding, quantities, variant_types
+from sv_pgs.effects_by_type import ALL, ALL_STRUCTURAL, SMALL, UNKNOWN, Fitted, Layout, Tally, covariances, drawn, finding, quantities, variant_types
 
-WORKING_BYTES = 500_000_000
+WORKING_BYTES = 1_000_000_000
 SOURCE = ("ratio_to_small", "variance_beyond_small", "slope_with_frequency", "slope_with_length")
 """The quantities that are about where effects come from."""
 OVER_PEOPLE = ("genetic_variance", "share")
@@ -183,7 +184,7 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
     for trait in range(study.traits.shape[1]):
         ending = line[fit][trait]
         if fit == "best":
-            settled, law = ending["apart"] <= drivers.APART, Drawn(kept[f"trait{trait}_effects"].T.astype(np.float64))
+            settled, law = ending["apart"] <= APART, Drawn(kept[f"trait{trait}_effects"].T.astype(np.float64))
             fitted, scales = np.arange(law.shape[0]), np.full(law.shape[0], float(CODES_PER_ALLELE))
         elif not kept[f"trait{trait}_store_rows"].size or ending["found_nothing"] == "yes":
             continue
@@ -201,11 +202,12 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
             cases = float(outcome.mean())
             size = cases * (1 - cases) / norm.pdf(norm.isf(cases))
 
-        def genotypes(start: int, stop: int) -> np.ndarray:
-            codes = study.codes[fitted[start:stop]].astype(np.float32)
-            return (codes - codes[:, :training].mean(axis=1, keepdims=True)) / scales[start:stop, None].astype(np.float32)
+        def centred(rows: np.ndarray) -> np.ndarray:
+            codes = study.codes[rows].astype(np.float32)
+            return codes - codes[:, :training].mean(axis=1, keepdims=True)
 
-        tally, everybody = drawn(law, CODES_PER_ALLELE / scales, layout, genotypes, study.codes.shape[1], WORKING_BYTES, 1)
+        per_unit = np.full(len(study.codes), float(CODES_PER_ALLELE))
+        (tally, everybody), = drawn([Fitted(law, fitted, scales, layout)], centred, per_unit, study.codes.shape[1], WORKING_BYTES, 1)
         effects = study.effects[trait][fitted] / liability
         expected = (study.causal * study.variance)[fitted] / liability**2
         structural, small, nearest = np.isin(layout.index, layout.groups().get(ALL_STRUCTURAL, [])), np.isin(types, SMALL), np.zeros(fitted.size)
@@ -227,7 +229,7 @@ def studied(path: Path, line: Mapping[str, Any], panel: Path | None) -> tuple[li
                 rows.append(Row(*study_of(line), fit, people, *about, kind, quantity, found.estimate, found.low, found.high, found.verdict, truth))
 
         split, groups = linked(layout, nearest)
-        fine = drawn(law, CODES_PER_ALLELE / scales, split, lambda start, stop: genotypes(start, stop)[:, :training], training, WORKING_BYTES, 1)[1]
+        (_tally, fine), = drawn([Fitted(law, fitted, scales, split)], lambda rows: centred(rows)[:, :training], per_unit, training, WORKING_BYTES, 1)
         true = np.array([effects[split.index == place] @ study.genotypes[fitted[split.index == place], :training] for place in range(len(split.types))])
         by_draw, truths = carried(fine, groups, size), carried(true[:, :, None], groups, 1.0)
         by_link += [Part(*study_of(line), fit, trait, settled, *key, float(np.mean(values)), float(truths[key][0])) for key, values in by_draw.items()]

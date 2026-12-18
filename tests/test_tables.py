@@ -40,6 +40,13 @@ def test_a_yes_no_trait_is_known_however_it_is_written(tmp_path: Path, written: 
     assert kind == TraitType.BINARY
 
 
+def test_a_measured_minus_nine_is_a_value(tmp_path: Path) -> None:
+    for number, text in enumerate(("-9 -3 4", "-9.0 1 4")):
+        (tmp_path / str(number)).mkdir()
+        values, kind = _people(tmp_path / str(number), "id\tx\n" + "".join(f"{name}\t{value}\n" for name, value in zip(STORE, text.split()))).trait("x")
+        assert values[0] == -9.0 and kind == TraitType.QUANTITATIVE
+
+
 def test_groups_become_columns_that_new_people_get_too(tmp_path: Path) -> None:
     people = _people(tmp_path, "id\tcentre\tage\n007\tnorth\t40\np2\tsouth\t50\np3\tnorth\t60\np4\teast\t\np5\t\t70\n")
     names, values = people.covariates(["centre", "age"])
@@ -67,6 +74,10 @@ def test_the_same_people_are_held_out_in_every_run_and_families_stay_together(tm
     ("id\tx\np2\t1\n", lambda people: people.trait("y"), "no column named 'y'; its columns are id, x"),
     ("id\tx\np2\ttall\n", lambda people: people.trait("x"), "has the value 'tall'"),
     ("id\tx\np2\t-9\np3\t-9\np4\t3.5\n", lambda people: people.trait("x"), "is -9 for 2 people"),
+    ("id\tx\np2\t1\np3\t2\np4\t-9\n", lambda people: people.trait("x"), "is -9 for 1 people"),
+    ("id\tx\np2\t40\np3\t-9\n", lambda people: people.covariates(["x"]), "is -9 for 1 people"),
+    ("id\tx\np2\t40\np3\t?\n", lambda people: people.covariates(["x"]), "has numbers, such as 40, and texts, such as '?'"),
+    ("id\tx\np2\ta\np3\tb\np4\tc\n", lambda people: people.covariates(["x"]), "most people have a text that nobody else has"),
     ("id\tx\np2\t1\n", lambda people: people.held_out("half"), "'half' is neither"),
     ("id\tx\np2\t1\n", lambda people: people.held_out("20"), "a share lies between 0 and 1"),
 ])

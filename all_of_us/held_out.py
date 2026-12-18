@@ -126,6 +126,7 @@ def evaluated_counts(selected: Sequence[I64Array], targets: F64Array, binary: bo
 BOOTSTRAP_RESAMPLES = 2000
 """The resamples behind every held-out partial r^2 interval and paired difference (``partial_r2_tables``): Efron and
 Tibshirani's 1,000 to 2,000 for a percentile interval (An Introduction to the Bootstrap, 1993, section 19.3)."""
+# five-fold cross-fitting of the stacking weights, as in Hastie, Tibshirani and Friedman, The Elements of Statistical Learning (2009), section 7.10.1.
 STACKING_SPLITS = 5
 """The parts a held-out fold's families are dealt into for a stacked score (``stacked_scores``): each part's weights are
 fitted on the other four, so every weight trains on 80% of the fold's held-out people and never on the person it

@@ -1,7 +1,7 @@
 # Is the rewritten search of the prior better than the one in main?
 
 <!-- version -->
-*Made with 268bf873 (2026-12-16), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 268bf873 (2026-12-16), the newest of 4 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 *Everything on this page except the answer and the section "Results" was written before the fits that count were seen, and all but "Changed after

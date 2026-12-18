@@ -55,7 +55,7 @@ from scipy.optimize import brentq
 from scipy.special import expit, logit
 from scipy.stats import mannwhitneyu, norm
 
-from benchmarks import gibbs
+from benchmarks import fitting, gibbs, judge
 from benchmarks.machine import processor
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
@@ -596,8 +596,7 @@ def learned_with(learned: list[tuple], effects: np.ndarray) -> tuple:
 def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     """``arm`` fitted on the scenarios ``folders`` (together where they share a prior), each with what it learned."""
     phenotypes = np.column_stack([np.load(folder / "truth.npz")["phenotype"][cohort.training] for folder in folders])
-    trait_types = [TraitType.BINARY if np.unique(values).size == 2 else TraitType.QUANTITATIVE for values in phenotypes.T]
-    truth, measured = truth_of(folders[0], cohort.measurement), TraitType.QUANTITATIVE in trait_types
+    truth, measured = truth_of(folders[0], cohort.measurement), TraitType.QUANTITATIVE in fitting.kinds(phenotypes)
     if measured and arm not in OF_MEASURED:
         raise ValueError(f"{arm} changes the search for a prior, which a measured trait has none of: its arms are {', '.join(OF_MEASURED)}")
     given = measured and arm == "oracle"
@@ -619,16 +618,9 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
     with tempfile.TemporaryDirectory(prefix="prior_study_", ignore_cleanup_errors=True) as directory:
         work = Path(directory)
         store = write_store(work / "store", cohort, classes, annotations)
-        (work / "fit").mkdir()
         started = time.time()
         with store, contextlib.nullcontext() if given else arm_prior(arm, truth, cohort.quality, near), learning_watched() as seen, laws_learned(seen) as learned:
-            fitted = stage2_wiring.fit_models(
-                store=store, store_columns=np.arange(cohort.training.size), covariates=covariates,
-                covariate_columns=np.ones((len(folders), covariates.shape[1]), dtype=bool), targets=phenotypes,
-                training=np.ones(phenotypes.shape, dtype=bool), trait_types=trait_types, log_variance_offset=None,
-                budget=detect_compute_budget(), work_dir=work / "fit", seed=traits.STUDY_SEED, draw_count=DRAW_COUNT,
-                laws=[true_law(truth)] * len(folders) if given else None,
-            )
+            fitted = fitting.inside(store, np.arange(cohort.training.size), covariates, phenotypes, seed=traits.STUDY_SEED, **{"laws": [true_law(truth)] * len(folders)} if given else {})
         seconds = time.time() - started
     certificate = fitted.certificate
     results = []
@@ -807,15 +799,6 @@ def class_genetic_values(cohort: Cohort, truth: dict) -> np.ndarray:
     return parts
 
 
-def accuracy(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray) -> tuple[float, float]:
-    """The squared correlation of the outcome and the score, both beyond the covariates, and the outcome's slope on it."""
-    beyond = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (outcome, score)]
-    if not np.any(score) or not np.any(outcome):
-        return 0.0, float("nan")
-    product = beyond[0] @ beyond[1]
-    return float(product**2 / ((beyond[0] @ beyond[0]) * (beyond[1] @ beyond[1]))), float(product / (beyond[1] @ beyond[1]))
-
-
 def assess(cohort: Cohort, result: dict) -> dict:
     """One fit against the truth in the test people: accuracy, calibration and interval coverage in all, by ancestry and
     by class, and the prior it learned. The outcome is the true genetic value; ``trait_r2`` is against the trait."""
@@ -832,11 +815,11 @@ def assess(cohort: Cohort, result: dict) -> dict:
 
     def judged(part: int, people: np.ndarray | slice = slice(None)) -> dict[str, float]:
         value, score = values[people, part], means[people, part]
-        r2, slope = accuracy(value, score, covariates[people])
+        r2, slope = judge.accuracy_beyond(covariates[people], value, score)
         return {"r2": r2, "slope": slope, "coverage": float(np.mean((value >= lower[people, part]) & (value <= upper[people, part])))}
 
     record |= {
-        **judged(0), "trait_r2": accuracy(outcome, means[:, 0], covariates)[0], "score_sd": float(means[:, 0].std()),
+        **judged(0), "trait_r2": judge.accuracy_beyond(covariates, outcome, means[:, 0])[0], "score_sd": float(means[:, 0].std()),
         "error_sd": float((values[:, 0] - means[:, 0]).std()), "interval_width": float(np.mean(upper[:, 0] - lower[:, 0])),
     }
     if np.unique(outcome).size == 2:

@@ -16,11 +16,14 @@ from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP
 from sv_pgs.packed_genotypes import PackedGenotypes
 
+# A launch's threads: eight warps of 32, a power of two as the kernels' sums over a block need; no result depends on it.
 _THREADS = 256
+# Eight columns: the values of a thread's 16 people in eight columns take 128 of its 255 registers; no result depends on it.
 _MOST_DIRECTLY = 3
 """The most columns that a block of threads takes from the packed words, as a power of two: 16 people's values of eight fill half of a thread's registers."""
 _HALF, _SINGLE = 2, 0
 """``cudaDataType``."""
+# cublasComputeType_t values (cublas_api.h).
 _SINGLE_SUMS = 74
 """``cublasComputeType_t`` of float32 sums: of float16 factors, on the tensor cores."""
 _VALUES, _SQUARES, _SQUARES_LOW, _CUBES, _FOURTHS = 0, 1, 2, 3, 4
@@ -60,6 +63,7 @@ class Group:
         self.dosages = any(block.dosages for block in blocks)
 
 
+# The 20,000 people of that measurement over its four blocks: what unrelated records correlate by chance goes with records over people.
 PEOPLE_A_BLOCK = 5_000
 """The fewest people for each block that moves at once: what unrelated records have in common by chance goes with records over people."""
 
@@ -125,6 +129,7 @@ class People:
     def _seat(self, cupy: Any, residuals: Any, owner: np.ndarray) -> None:
         columns, own = residuals.shape[0], self.wide
         self.residuals, self.owner = residuals, cupy.asarray(owner, dtype=np.int32)
+        # A chunk's sums before those of the covariates: the residual's largest value and sum, and the curvature.
         self.parts = cupy.empty((columns, max(residuals.shape[1] // GROUP, self.share.chunks[-1].stop), 3 + own))
         self.steps = cupy.empty((columns, own), dtype=np.float32)
         self.peaks, self.totals, self.curvatures = cupy.zeros(columns, dtype=np.float32), cupy.empty(columns), cupy.empty(columns)
@@ -177,6 +182,8 @@ class CardGenotypes:
         block, piece = np.repeat(np.arange(ends.size - 1), np.diff(ends)), np.searchsorted(packed.starts, variants, side="right") - 1
         means, dosage = signs * self._means[variants], packed.fractions[variants] > 0
         # The usual genotype is 0 in the tile: of three equally spaced ones, the one nearest to the mean.
+        # 127, 128, 4: the signed code of a homozygote, whose dosages 0, 1, 2 are -127, 0, 127; the power of two next to it, by which other codes are divided
+        # exactly; and the shift's place in a record's way (cuda/genotypes.cu).
         shifts, unit = -np.rint(means / 127.0), np.where(dosage, 128.0, 127.0)
         order = np.lexsort((variants, piece, block))
         self._records, self._rows, self._ways = (
@@ -403,6 +410,7 @@ class CardGenotypes:
     def _covariates_due(self, state: People, runs: int) -> None:
         """The covariates' step that the last move leaves due, from its sums over so many ``runs`` of people."""
         columns = state.residuals.shape[0]
+        # The CUDA warp width (CUDA C++ Programming Guide, warpSize = 32).
         kernel("genotypes", "covariate_steps", COVARIATES=state.wide)((-(-columns // 32),), (32,), (
             state.parts, state.inverses, state.weighted, state.owner, np.int32(columns), np.int32(runs), state.steps, state.peaks, state.totals,
             state.curvatures,
