@@ -1,1 +1,1 @@
-{"name": "bigquick-big_quick2", "run": "50232844685", "time": 1797584382, "state": "started", "sha": "e6197df7ad322a43e2e1b97d1c4f31168031fcb5", "minutes": 3, "waited": 178}
+{"name": "bigquick-big_quick2", "run": "50232844685", "time": 1797584383, "state": "answered", "sha": "e6197df7ad322a43e2e1b97d1c4f31168031fcb5", "minutes": 3, "waited": 178, "machine": "4 x AMD EPYC 9V45 96-Core Processor", "exit": 0, "seconds": 62, "prepared": 0, "out": 0, "free": 89433915392}
