@@ -276,6 +276,11 @@ def test_the_provenance_identifies_the_whole_fitting_problem(tmp_path: Path, sto
     moved[np.flatnonzero(moved[:, 1])[0], 1] = False
     held = fit_model.fit(_request(store_root, cohort.arguments() | {"training": moved}, tmp_path / "d", 5)).provenance
     assert held.problem_digest != base.problem_digest
+    # People outside training who had no target are now held out, so their genotypes no longer count. Which target they have says nothing.
+    known, other_known = (
+        fit_model.request_problem(_request(store_root, cohort.arguments() | {"targets": np.where(cohort.training, cohort.targets, value)}, tmp_path / "g", 5)) for value in (0.0, 7.0)
+    )
+    assert known == other_known != base.problem_digest
     # The prior schema is the driver's, and the same problem twice gives the same provenance.
     assert base.prior_digest == fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "e", 5)).provenance.prior_digest
     assert base.problem_digest == fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "f", 5)).provenance.problem_digest
