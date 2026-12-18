@@ -26,7 +26,8 @@ results were made from. `python -m benchmarks.bench_real.fetch_mage FOLDER` does
 ## Results
 
 Each experiment has a folder in `results/` with every fit, the tables made from them, and the command that makes it again.
-`results/README.md` explains the files.
+`results/README.md` explains the files. [`INDEX.md`](INDEX.md) says for every one, and for every section of the other pages that
+quotes a number, which script, commits, seeds and data it rests on, how long it takes, and what is missing or known to be wrong.
 
 <!-- results -->
 | Question | Answer | Folder |

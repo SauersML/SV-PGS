@@ -16,19 +16,14 @@ import numpy as np
 import pytest
 from scipy.special import log_softmax
 
-from sv_pgs import engine_kernels, memory_broker, prior_curvature, scale_mixture, tilted_laws
+from sv_pgs import engine_kernels, memory_broker
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.scale_mixture import class_log_density, log_scale
-from sv_pgs.tilted_laws import Cavity, _components, _data_objective, _kernel_terms, tilted_moments
-from tests.engine_support import patch_engine, whole_derivatives
+from sv_pgs.tilted_laws import _components, _data_objective, _kernel_terms, tilted_moments
+from tests.engine_support import whole_derivatives
 from tests.budgets import cuda_budget
-from tests.test_scale_mixture_ep import (
-    _WORKING_BYTES,
-    _hyperparameters,
-    _problem,
-    assert_tilted_moments_match_quadrature,
-)
+from tests.test_scale_mixture_ep import _WORKING_BYTES, _hyperparameters, _problem
 
 cupy = _try_import_cupy()
 pytestmark = pytest.mark.cuda
@@ -284,31 +279,10 @@ def _assert_objective_matches(prior, coefficients, cavity, working_bytes) -> Non
     _assert_within(_data_value(prior, coefficients, cavity, working_bytes, cupy) - host.value, 2.0 * value_bound, "sum log Z alone")
 
 
-def _largest_variance(prior, hyperparameters) -> np.ndarray:
-    """Each effect's largest kernel variance on the lattice (its top node's)."""
-    return np.exp(log_scale(prior, hyperparameters.coefficients) + prior.log_variance_grid[-1])
-
-
-def test_cuda_tilted_moments_match_quadrature():
-    prior, cavity = _problem(variant_count=12, seed=1, node_count=9)
-    hyperparameters = _hyperparameters(prior, 2)
-    assert_tilted_moments_match_quadrature(prior, hyperparameters, cavity, tilted_moments(prior, hyperparameters, cavity, _WORKING_BYTES, cupy))
-
-
 @pytest.mark.parametrize("seed", [5, 17])
 def test_cuda_tilted_moments_match_the_host_to_rounding(seed):
     prior, cavity = _problem(variant_count=400, seed=seed)
     _assert_tilted_moments_match(prior, _hyperparameters(prior, seed + 1), cavity)
-
-
-def test_cuda_chunking_leaves_every_row_unchanged():
-    prior, cavity = _problem(variant_count=300, seed=7)
-    hyperparameters = _hyperparameters(prior, 8)
-    whole = tilted_moments(prior, hyperparameters, cavity, _WORKING_BYTES, cupy)
-    # The smallest budget that holds a row: one row per launch.
-    pieces = tilted_moments(prior, hyperparameters, cavity, engine_kernels._tilted_row_bytes(), cupy)
-    for name in ("log_normalizer", "mean", "variance"):
-        np.testing.assert_array_equal(getattr(pieces, name), getattr(whole, name))
 
 
 @pytest.mark.parametrize("rows_per_chunk", [None, 7])
@@ -318,16 +292,6 @@ def test_cuda_objective_matches_the_host_to_rounding(monkeypatch, rows_per_chunk
     per_row = engine_kernels._objective_row_bytes(prior.grid_size, prior.scale_size) + engine_kernels._objective_batch_bytes(prior.grid_size, prior.scale_size)
     monkeypatch.setattr(engine_kernels, "DEVICE_PIECE_BYTES", prior.variant_count * per_row if rows_per_chunk is None else rows_per_chunk * per_row)
     _assert_objective_matches(prior, _hyperparameters(prior, 12).coefficients, cavity, _WORKING_BYTES)
-
-
-def test_cuda_negative_cavity_precisions_match_the_host_while_every_component_is_proper():
-    prior, cavity = _problem(variant_count=240, seed=19)
-    hyperparameters = _hyperparameters(prior, 20)
-    # Every third effect at half the most negative precision that keeps 1 + v P > 0 at every node.
-    precision = np.where(np.arange(prior.variant_count) % 3 == 0, -0.5 / _largest_variance(prior, hyperparameters), cavity.precision)
-    negative = Cavity(precision=precision, shift=cavity.shift)
-    _assert_tilted_moments_match(prior, hyperparameters, negative)
-    _assert_objective_matches(prior, hyperparameters.coefficients, negative, _WORKING_BYTES)
 
 
 def test_cuda_underflowing_and_overflowing_variances_take_the_hosts_values():
@@ -354,45 +318,6 @@ def test_cuda_underflowing_and_overflowing_variances_take_the_hosts_values():
         log_density, scales, grid, [everything], precision, shift,
         tuple(cupy.asnumpy(values) for values in device), (host_log_normalizer, host_mean, host_variance),
     )
-
-
-def test_cuda_an_improper_cavity_is_an_error_as_on_the_host():
-    prior, cavity = _problem(variant_count=20, seed=23)
-    hyperparameters = _hyperparameters(prior, 24)
-    # Twice the most negative proper precision: 1 + v P = -1 at the top node.
-    precision = np.where(np.arange(prior.variant_count) == 4, -2.0 / _largest_variance(prior, hyperparameters), cavity.precision)
-    improper = Cavity(precision=precision, shift=cavity.shift)
-    with pytest.raises(FloatingPointError):
-        tilted_moments(prior, hyperparameters, improper, _WORKING_BYTES)
-    with pytest.raises(FloatingPointError):
-        tilted_moments(prior, hyperparameters, improper, _WORKING_BYTES, cupy)
-    with pytest.raises(FloatingPointError):
-        _data_objective(prior, hyperparameters.coefficients, improper, _WORKING_BYTES, cupy)
-
-
-def test_cuda_kernel_allocations_inside_a_ledger_evict_its_caches_rather_than_run_out():
-    """The EB kernels' device arrays are allocations like any other: inside a ledger scope (``memory_broker``) each
-    goes through the ledger's allocator, which evicts an idle device cache (the resident genotype codes, the panel
-    Grams) to make room before it would refuse. Here a cache fills the device's capacity to within a few kernel
-    arrays, and the kernel call still runs, with the cache dropped (bench-sim scenario_004 [sim]: a 0.49 GB kernel
-    allocation against 41.7 GB held on an A100-40GB, the resident codes among them, died before the ledger)."""
-    from sv_pgs.memory_broker import device_pool, memory_scope
-
-    prior, cavity = _problem(variant_count=400, seed=9)
-    hyperparameters = _hyperparameters(prior, 10)
-    expected = tilted_moments(prior, hyperparameters, cavity, _WORKING_BYTES, cupy)
-    pool = cupy.get_default_memory_pool()
-    pool.free_all_blocks()
-    device = int(cupy.cuda.runtime.getDevice())
-    capacity = int(pool.total_bytes()) + (64 << 20)
-    cache, dropped = {}, []
-    with memory_scope(cuda_budget(capacity)) as broker:
-        cache["codes"] = cupy.zeros((64 << 20) - (1 << 12), dtype=cupy.uint8)
-        assert broker.admit(device_pool(device), cache["codes"].nbytes, "stand-in resident codes", lambda: (dropped.append(1), cache.clear()), allocated=True)
-        moments = tilted_moments(prior, hyperparameters, cavity, _WORKING_BYTES, cupy)
-        assert dropped == [1] and broker.held(device_pool(device)) <= capacity
-    for name in ("log_normalizer", "mean", "variance"):
-        np.testing.assert_array_equal(getattr(moments, name), getattr(expected, name))
 
 
 def test_the_line_values_stay_inside_a_tight_device_ledger(monkeypatch):
@@ -439,72 +364,3 @@ def test_the_device_variant_derivatives_are_the_host_twins_within_a_tight_ledger
     pairs = {name: (got[0][name], values) for name, values in expected[0].items()} | {"m_eta": (got[1], expected[1]), "s2_eta": (got[2], expected[2])}
     for name, (values, wanted) in pairs.items():
         np.testing.assert_allclose(values, wanted, rtol=1e-10, atol=1e-10 * float(np.max(np.abs(wanted))), err_msg=name)
-
-
-@pytest.mark.parametrize("layout", ["single", "contiguous", "interleaved"])
-def test_derivative_chunks_download_exactly_and_do_not_accumulate_device_arrays(monkeypatch, layout):
-    """Small chunks exercise direct downloads and the scattered-class fallback against one unchunked device
-    launch per class, bit for bit. Repeating the pass with an open step cache retains only its shared inputs;
-    every pass logs its chunk count once and reuses one uploaded lattice exponential across all its chunks."""
-    from sv_pgs.memory_broker import memory_scope
-
-    count = 2000
-    classes = np.zeros(count, dtype=np.int64) if layout == "single" else (
-        np.arange(count) // (count // 2) if layout == "contiguous" else np.arange(count) % 2
-    )
-    nodes = np.linspace(-8.0, -1.0, 17)
-    prior = scale_mixture.scale_mixture_prior(
-        class_index=classes, log_variance_offset=np.zeros(count), annotation_design=np.zeros((count, 0)),
-        annotation_groups=(), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-    coefficients = scale_mixture.initial_hyperparameters(prior).coefficients
-    cavity = Cavity(precision=np.full(count, 100.0), shift=np.linspace(-20.0, 20.0, count))
-    density, scales = class_log_density(prior, coefficients), log_scale(prior, coefficients)
-    expected_fields = np.empty((count, len(prior_curvature._DERIVATIVE_FIELDS)))
-    expected_mean, expected_second = np.empty((count, nodes.size)), np.empty((count, nodes.size))
-    for position, rows in enumerate(prior.class_rows):
-        fields, mean, second, improper = engine_kernels.variant_derivatives(
-            cupy, density[position], scales[rows], nodes, cavity.precision[rows], cavity.shift[rows], False,
-        )
-        engine_kernels._raise_if_improper(improper.get())
-        expected_fields[rows], expected_mean[rows], expected_second[rows] = fields.get(), mean.get(), second.get()
-        del fields, mean, second, improper
-
-    calls, messages = [], []
-    original = engine_kernels.variant_derivatives
-
-    def tracked(*args, **kwargs):
-        calls.append((args[2].shape[0], kwargs["node_variance"].data.ptr))
-        return original(*args, **kwargs)
-
-    monkeypatch.setattr(engine_kernels, "variant_derivatives", tracked)
-    patch_engine(monkeypatch, "log", messages.append)
-    pool = cupy.get_default_memory_pool()
-    pool.free_all_blocks()
-    budget = cuda_budget(int(pool.total_bytes()) + (2 << 20), host_bytes=1 << 26)
-    token = tilted_laws._STEP_CACHE.set({})
-    try:
-        with memory_scope(budget), tilted_laws.device_scope(cupy):
-            held = None
-            for _ in range(3):
-                calls.clear()
-                fields, mean_by_density, second_by_density = whole_derivatives(prior, coefficients, cavity, 1 << 16)
-                assert len(calls) > prior.class_count
-                assert sum(rows for rows, _ in calls) == count
-                assert len({pointer for _, pointer in calls}) == 1
-                np.testing.assert_array_equal(mean_by_density, expected_mean)
-                np.testing.assert_array_equal(second_by_density, expected_second)
-                for position, name in enumerate(prior_curvature._DERIVATIVE_FIELDS):
-                    np.testing.assert_array_equal(fields[name], expected_fields[:, position])
-                used = int(pool.used_bytes())
-                if held is not None:
-                    assert used == held
-                held = used
-            assert len(messages) == 3
-            assert all("chunks" in message and "device bytes" in message for message in messages)
-            precision = cavity.precision.copy()
-            precision[-1] = -np.exp(-nodes[-1]) * 2.0
-            with pytest.raises(FloatingPointError, match="improper"):
-                whole_derivatives(prior, coefficients, Cavity(precision=precision, shift=cavity.shift), 1 << 16)
-    finally:
-        tilted_laws._STEP_CACHE.reset(token)

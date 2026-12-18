@@ -3,6 +3,7 @@ import csv
 import inspect
 import io
 import json
+import time
 from types import SimpleNamespace
 
 import numpy as np
@@ -227,3 +228,14 @@ def test_a_fit_without_effects_says_nothing_about_the_svs_share():
     row = {"svs_posterior": "0.0", "others_posterior": "0.0", "svs_seen": "0.1", "others_seen": "0.3"}
     read = drivers_map.OUTCOMES["SVs' share, told less true"]
     assert read(row) is None and read(row | {"svs_posterior": "0.2", "others_posterior": "0.2"}) == pytest.approx(0.25)
+
+
+def test_a_limit_that_gets_lost_strikes_again(monkeypatch):
+    monkeypatch.setattr(drivers, "AGAIN", 0.1)
+    with pytest.raises(drivers.Stopped), drivers.at_most(1):
+        try:
+            time.sleep(5)
+        except drivers.Stopped:
+            pass  # as code between the fit and its limit may do
+        time.sleep(5)
+        raise AssertionError("the fit went on")

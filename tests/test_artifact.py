@@ -4,12 +4,14 @@ from __future__ import annotations
 
 import dataclasses
 import json
+import shutil
 from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 
+from sv_pgs import artifact
 from sv_pgs.artifact import (
     MODEL_FORMAT,
     FittedModel,
@@ -29,7 +31,7 @@ from sv_pgs.artifact import (
     write_predictions,
 )
 from sv_pgs.binary_likelihood import posterior_predictive_probability
-from sv_pgs.cli import main
+from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.content_identity import named_digest
 from sv_pgs.data import InputError
@@ -271,6 +273,18 @@ def test_the_cohort_digest_ignores_order_and_refuses_repeats() -> None:
         cohort_digest(["a", "a"])
 
 
+def test_the_code_digest_changes_with_a_kernel_of_a_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    package = tmp_path / "sv_pgs"
+    shutil.copytree(Path(artifact.__file__).parent, package, ignore=shutil.ignore_patterns("__pycache__"))
+    monkeypatch.setattr(artifact, "__file__", str(package / "artifact.py"))
+    found = {code_digest()}
+    for name in ("draw.cu", "moves.h"):
+        with open(package / "cuda" / name, "a", encoding="utf-8") as kernel:
+            kernel.write("// another kernel\n")
+        found.add(code_digest())
+    assert len(found) == 3
+
+
 def test_prediction_equals_the_standardized_scores_read_from_the_store(tmp_path: Path, store_root: Path) -> None:
     generator = np.random.default_rng(4)
     model = _model(generator, store_root)
@@ -508,15 +522,17 @@ def test_the_score_command_leaves_out_the_models_whose_fit_failed(tmp_path: Path
     samples, covariates = np.arange(5), np.zeros((5, _COVARIATES))
     np.savez(tmp_path / "people.npz", sample_indices=samples, covariates=covariates, covariate_names=np.array(model.covariate_names))
     for name, met, refusals, status in (
-        ("one", [False, True], ("model 0: the fit failed: no start",), 0), ("both", [False, False], ("model 0: the fit failed: no start", "model 1: the fit failed: no start"), 1),
+        ("one", [False, True], ("model 0: the fit failed: no start",), FAILED_FITS), ("both", [False, False], ("model 0: the fit failed: no start", "model 1: the fit failed: no start"), 1),
     ):
         broken = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array(met)}, refusals=refusals)
         save_model(tmp_path / name, broken)
         assert main(["score", str(tmp_path / name), str(store_root), str(tmp_path / "people.npz"), str(tmp_path / f"{name}.scores.npz")]) == status
-    (refused,) = [line for line in capsys.readouterr().err.splitlines() if "Model cannot be scored: " in line]
-    assert f"{failed} FAILED: " in caplog.text and "no start" in refused
+    lines = capsys.readouterr().err.splitlines()
+    (refused,) = [line for line in lines if "Model cannot be scored: " in line]
+    assert f"{failed} FAILED: " in caplog.text and "no start" in refused and not (tmp_path / "both.scores.npz").exists()
+    assert f"sv-pgs score: {failed} FAILED, its model has no effects: no start" in lines
     with np.load(tmp_path / "one.scores.npz") as scores:
-        assert scores["model_names"].tolist() == [scored]
+        assert (scores["model_names"].tolist(), scores["failed"].tolist(), scores["failed_reasons"].tolist()) == ([scored], [failed], ["no start"])
         expected = predict(model, DosageStore.open(store_root), samples, covariates, cpu_budget())
         np.testing.assert_allclose(scores["genetic_mean"][:, 0], expected.genetic.means[:, 1], rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
 

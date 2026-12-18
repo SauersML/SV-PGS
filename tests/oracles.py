@@ -123,19 +123,6 @@ def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_c
     ))
 
 
-class DenseMoves:
-    """``CavityMoves`` whose Y and W are given."""
-
-    def __init__(self, means: NDArray[np.float64], variances: NDArray[np.float64]) -> None:
-        self.means, self.variances = means, variances
-
-    def sums(self, weight: NDArray[np.float64], by_mean: NDArray[np.float64], by_variance: NDArray[np.float64]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
-        return self.means.T @ (weight[:, None] * self.means), by_mean @ self.means + by_variance @ self.variances
-
-    def columns(self, combinations: NDArray[np.float64], weight: NDArray[np.float64], beside: int) -> NDArray[np.float64]:
-        return np.pad(weight[:, None] * (self.means @ combinations), ((0, 0), (0, beside)))
-
-
 def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> tuple[NDArray[np.float64], float]:
     """Independent effects (orthogonal design, normal means): the cavities do not move with the prior, so B is the fixed-cavity
     curvature."""

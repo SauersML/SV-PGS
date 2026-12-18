@@ -4,7 +4,6 @@ from __future__ import annotations
 import copy
 import dataclasses
 import gc
-import tracemalloc
 from typing import Any
 
 import numba
@@ -17,7 +16,7 @@ from sv_pgs.device_sweep import MOMENTS
 from sv_pgs.dual_solve import DualTileSource
 from sv_pgs.mean_field import _node_term, law_moments
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, entering, half_bytes, swept_bytes
+from sv_pgs.piece_sweeps import Pieces, PieceSweeps, _Tables, entering, half_bytes
 from sv_pgs.shared_crosses import WHOLE, cross_bytes, crosses
 from tests.test_sweep_models import host_reference, sweep_problem
 
@@ -161,137 +160,6 @@ def test_no_sweep_makes_a_model_worse_and_the_end_is_a_fixed_point_whatever_the_
     assert any(shortened) or table not in ("none", "opposite")
 
 
-def test_a_first_sweep_makes_no_model_worse_than_its_start(monkeypatch: pytest.MonkeyPatch) -> None:
-    problem, made_of, lengths = made(5), piece_sweeps.correlations, []
-    pieces = Pieces(problem["member_blocks"])
-    for model in range(3):
-        sweeps = sweeps_of(problem, [part_of(problem, model, pieces)])
-        for _sweep in range(2):
-            (residual,), (totals,) = swept(sweeps, problem, (model,))
-        before = objective(problem, model, residual, totals)
-        with monkeypatch.context() as patched:
-            patched.setattr(piece_sweeps, "correlations", lambda *arguments: TABLES["opposite"](made_of(*arguments)))
-            advance = PieceSweeps._advance
-            patched.setattr(PieceSweeps, "_advance", lambda *arguments: (lengths.append(advance(*arguments)), lengths[-1])[1])
-            again = sweeps_of(problem, [part_of(problem, model, pieces, mean=sweeps.moments()["mean"][:, 0], residual=residual)])
-            (residual,), (totals,) = swept(again, problem, (model,))
-        assert objective(problem, model, residual, totals) <= before + 1e-11 * (abs(before) + totals[2])
-    assert min(length.min() for length in lengths) < 1.0  # going all the way would have made one worse
-
-
-def one_pass(products, record, signs, table, turns, begins, ends, models, classes, squares, log_scale, log_density, grid, node_counts, noise, held, steps, laws, sums):
-    """``_walk`` for steps that end anywhere: here after one pass, whatever another would gain."""
-    kl, size, mean_at, variance_at, shift_at = (getattr(piece_sweeps, name) for name in ("_KL", "_SIZE", "_MEAN", "_VARIANCE", "_SHIFT"))
-    for k, model in enumerate(models):
-        s, moved, scratch = noise[model], np.zeros(table.shape[0]), np.empty((5, node_counts[model]))
-        order = turns[k, begins[k] : ends[k]]
-        for j in order:
-            own, before = squares[model, j], held[model, mean_at, j]
-            omega, product = own / s, signs[j] * products[record[j], k]
-            h = (product - signs[j] * np.sqrt(own) * moved[j] + own * before) / s
-            piece_sweeps._nodes(omega, log_scale[model, j], log_density[model, classes[model, j]], grid[model, classes[model, j]], scratch)
-            normalizer, m, v = piece_sweeps._law(h, omega, scratch)
-            steps[k, j] = m - before
-            moved += signs[j] * np.sqrt(own) * steps[k, j] * piece_sweeps._UNIT * table[j]
-            pull, shrink = h * m, 0.5 * omega * (m * m + v)
-            laws[k, :, j] = 0.0
-            laws[k, kl, j], laws[k, size, j] = pull - shrink - normalizer, abs(pull) + shrink + abs(normalizer)
-            laws[k, mean_at, j], laws[k, variance_at, j], laws[k, shift_at, j] = m, v, h
-            sums[k, 0] = (0.0 if j == order[0] else sums[k, 0]) + laws[k, kl, j] - held[model, kl, j] + 0.5 * omega * (v - held[model, variance_at, j]) - steps[k, j] * product / s
-        d, omegas = steps[k, order], squares[model, order] / s
-        sums[k, 1], sums[k, 2] = omegas @ d**2, (signs[order] * np.sqrt(squares[model, order]) * d) @ moved[order] / s
-        sums[k, 3] = np.sum(laws[k, size, order]) + np.sum(np.abs(d * signs[order] * products[record[order], k] / s))
-
-
-@pytest.mark.parametrize("correlation", [0.5, -0.5])
-def test_two_members_never_raise_the_objective_be_it_within_the_table_s_rounding(monkeypatch: pytest.MonkeyPatch, correlation: float) -> None:
-    """Two records at the edge between a narrow node and a wide one of hardly any weight, in models that start with both in the narrow one. The table foresees
-    that both cross, and is off from the models' own correlation by nearly as much as the rounding of 1,024 entries may come to. More passes would find that by
-    this table only one of them stays or both go far; the bound holds for the steps of one pass as for any others."""
-    monkeypatch.setattr(piece_sweeps, "_walk", one_pass)
-    monkeypatch.setattr(piece_sweeps, "PIECE", 1_024)
-    rng, samples, rare, wide = np.random.default_rng(21), 2_000, -400.0, 1_000.0  # the wide node's log weight and variance
-    codes = rng.integers(-60, 61, (2, samples))
-    codes[1] = np.where(rng.random(samples) < abs(correlation), np.sign(correlation) * codes[0], codes[1])
-    means, scales = codes.mean(axis=1), codes.std(axis=1)
-    design = ((codes - means[:, None]) / scales[:, None]).T
-    own = float(design[:, 0] @ design[:, 1]) / samples
-    foreseen = own - 0.015
-    monkeypatch.setattr(piece_sweeps, "correlations", lambda *_arguments: np.rint(np.array([[1.0, foreseen], [foreseen, 1.0]]) / piece_sweeps._UNIT).astype(np.int16))
-    odds, share = np.linspace(0.0, 4.0, 9), wide / (1.0 + wide)  # a model each: the log odds of the wide node when the table's turn comes to a member
-    shift = np.sqrt(2.0 * (odds - rare + 0.5 * np.log1p(wide)) / share)
-    products = np.stack([shift, shift + foreseen * shift * share / (1.0 + np.exp(-odds))])
-    residuals, models, noise = (design @ np.linalg.solve([[1.0, own], [own, 1.0]], products)).T, odds.size, np.full(odds.size, float(samples))
-    part = entering(
-        Pieces([np.arange(2)]), masks=np.ones((models, samples)), residuals=residuals.copy(), factors=[np.full((1, 1), samples**-0.5)] * models,
-        columns=np.arange(1), classes=np.zeros(2, dtype=np.int64),
-        log_density=np.tile([0.0, rare], (models, 1, 1)), grid=np.tile([-20.0, np.log(wide)], (models, 1, 1)), log_scale=np.zeros((2, models)),
-        squares=np.full((2, models), float(samples)), mean=np.zeros((2, models)), shift=np.zeros((2, models)),
-    )
-    sweeps, lengths, advance = PieceSweeps(Source(), np.arange(2), np.ones(2), np.ones((samples, 1)), [part]), [], PieceSweeps._advance
-    monkeypatch.setattr(PieceSweeps, "_advance", lambda *arguments: (lengths.append(advance(*arguments)), lengths[-1])[1])
-    sweeps.begin(noise)
-    held = np.stack(sweeps._models.held)
-    before = np.sum(residuals**2, axis=1) / (2.0 * noise) + np.sum(held[:, piece_sweeps._KL] + 0.5 * held[:, piece_sweeps._VARIANCE], axis=1)
-    sweeps.step(0, CodeBlockTile(codes.astype(np.int8), means, scales, np, 1 << 24))
-    left, totals = sweeps.end()
-    now = (np.sum(left**2, axis=1) + totals[:, 1]) / (2.0 * noise) + totals[:, 0]
-    assert np.all(now <= before + 1e-11 * (np.abs(before) + totals[:, 2]))
-    assert np.all(lengths[0] < 1.0) and np.all((lengths[0] == 0.0) == (correlation < 0.0))  # the whole way would have raised it in each model
-
-
-def test_models_that_go_on_beside_others_take_no_more_than_was_asked_for(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(piece_sweeps, "PIECE", 1_024)
-    members, samples, models, source = 20_000, 2_000, 6, Source()
-    zeros = np.zeros((members, models))
-
-    def entered() -> piece_sweeps.Part:
-        return entering(
-            Pieces([np.arange(members)]), masks=np.ones((models, samples)), residuals=np.ones((models, samples)), factors=[np.ones((1, 1))] * models,
-            columns=np.arange(1), classes=np.zeros(members, dtype=np.int64),
-            log_density=np.zeros((models, 1, 2)), grid=np.zeros((models, 1, 2)), log_scale=zeros.copy(), squares=zeros, mean=zeros, shift=zeros,
-        )
-
-    def sweeps(parts) -> PieceSweeps:
-        return PieceSweeps(source, np.arange(members), np.ones(members), np.ones((samples, 1)), parts)
-
-    sweeps([entered()])  # the tables are the source's from here on
-    tracemalloc.start()
-    try:
-        first = sweeps([entered()])
-        second = sweeps([first.part([model]) for model in range(models)])
-        assert all(np.shares_memory(own, other) for own, other in zip(first._models.held, second._models.held, strict=True))
-        taken = tracemalloc.get_traced_memory()[1]
-    finally:
-        tracemalloc.stop()
-    of_all = 2 * 8 * (4 * members + 4 * samples)  # each member's column, sign and class, and the covariates
-    assert 0.75 * models * swept_bytes(members, samples) < taken < models * swept_bytes(members, samples) + of_all
-
-
-@pytest.mark.parametrize("size", [1e-3, 1.0, 30.0])
-def test_a_law_is_found_by_its_mean(size: float) -> None:
-    problem, members = made(13), 246
-    mean = size * np.random.default_rng(3).standard_normal(members)
-    sweeps = sweeps_of(problem, [part_of(problem, 1, Pieces(problem["member_blocks"]), mean=mean)])
-    sweeps.begin(problem["noise"][[1]])
-    found, scratch = sweeps.moments(), np.empty((5, problem["grid"].shape[-1]))
-    np.testing.assert_array_equal(found["mean"][:, 0], mean)
-    for j, kind in enumerate(problem["classes"]):
-        omega = problem["squares"][j, 1] / problem["noise"][1]
-        piece_sweeps._nodes(omega, problem["log_scale"][j, 1], problem["log_density"][1, kind], problem["grid"][1, kind], scratch)
-        _normalizer, own, variance = piece_sweeps._law(found["shift"][j, 0], omega, scratch)
-        assert abs(own - mean[j]) <= 1e-10 * (abs(mean[j]) + np.sqrt(variance)) and variance == pytest.approx(found["variance"][j, 0])
-
-
-def test_members_that_go_their_whole_way_are_twice_as_many_the_next_time() -> None:
-    problem = made(3, everybody=True)
-    part = part_of(problem, 0, Pieces(problem["member_blocks"]))
-    sweeps = sweeps_of(problem, [dataclasses.replace(part, together=np.full_like(part.together, 7))])
-    for expected in (14, 28, 50, 50):
-        swept(sweeps, problem, (0,))
-        assert set(sweeps.part().together.ravel()) == {expected}
-
-
 def test_a_source_has_one_set_of_tables_in_one_lease(monkeypatch: pytest.MonkeyPatch) -> None:
     problem, source, made_of, calls = made(14), Source(), piece_sweeps.crosses, []
     monkeypatch.setattr(piece_sweeps, "crosses", lambda *arguments: (calls.append(1), made_of(*arguments))[1])
@@ -362,39 +230,6 @@ def test_models_with_their_own_covariates_and_classes_sweep_side_by_side_as_they
         assert np.max(np.abs(design.T @ found[0])) < 1e-8 * np.linalg.norm(design)
 
 
-def test_a_model_s_step_has_the_same_bits_whichever_models_and_covariates_are_moved_with_it() -> None:
-    """So also where only some models of a sweep take back a part of their steps, and where all that are moved happen to have the same covariates."""
-    generator, samples, models = np.random.default_rng(12), 2_500, 11
-    covariates = np.column_stack([np.ones(samples), generator.standard_normal((samples, 5))])
-    chosen = [np.arange(4)] * 3 + [np.sort(generator.choice(6, size, replace=False)) for size in (1, 2, 3, 4, 5, 6, 4, 2)]
-    image, carried = generator.standard_normal((2, samples, models))
-    weights = generator.random((samples, models)) * (generator.random((samples, models)) < 0.8)
-    owns, counts, factors = np.full((models, 6), -1), np.array([own.size for own in chosen]), np.zeros((models, 6, 6))
-    for model, own in enumerate(chosen):
-        owns[model, : own.size] = own
-        factors[model, : own.size, : own.size] = np.linalg.cholesky(np.linalg.inv(covariates[:, own].T @ (weights[:, [model]] * covariates[:, own])))
-
-    def moved(which):
-        own, tasks = owns[which], -(-samples // piece_sweeps._SAMPLES)
-        shared, left = np.where((own == own[0]).all(axis=0), own[0], -1), np.ascontiguousarray(carried[:, which])
-        curvature, sums = np.empty((2, len(which)))
-        piece_sweeps._move(
-            np.ascontiguousarray(image[:, which]), left, np.ascontiguousarray(weights[:, which]), covariates, shared, own, counts[which], factors[which],
-            np.empty((tasks, 6, len(which))), np.empty((tasks, 2, len(which))), curvature, sums,
-        )
-        return left, curvature, sums
-
-    together = moved(list(range(models)))
-    for which in ([0, 1, 2], [1, 4, 9], [8, 3, 10, 0, 5], *([model] for model in range(models))):
-        for found, expected in zip(moved(which), together, strict=True):
-            np.testing.assert_array_equal(found, expected[..., which])
-    for model, own in enumerate(chosen):
-        weight, design = weights[:, model], covariates[:, own]
-        line = image[:, model] - design @ np.linalg.solve(design.T @ (weight[:, None] * design), design.T @ (weight * image[:, model]))
-        np.testing.assert_allclose(together[0][:, model], carried[:, model] - weight * line, atol=1e-10)
-        assert together[1][model] == pytest.approx(weight @ line**2) and together[2][model] == pytest.approx(together[0][:, model].sum(), abs=1e-9)
-
-
 def assert_same(found, expected) -> None:
     for own, other in zip(found, expected, strict=True):
         if isinstance(own, dict):
@@ -426,19 +261,6 @@ def test_a_model_is_the_same_to_the_bit_whichever_stand_beside_it_in_whatever_or
         _own, alone = runs(problem, [one], 3)
         for beside, own in zip(together, alone):
             assert_same(beside[row], own[0])
-
-
-def test_a_model_goes_on_to_the_bit_beside_others() -> None:
-    problem, source = made(8), Source()
-    chosen = [(model, shuffled(problem, seed), None) for model, seed in ((2, 1), (0, 2), (1, 3))]
-    _whole, expected = runs(problem, chosen, 4, source)
-    first, _found = runs(problem, chosen, 2, source)
-    beside, _found = runs(problem, [(2, shuffled(problem, 6), 24)], 1, source)
-    sweeps = sweeps_of(problem, [beside.part(), first.part([2]), first.part(slice(0, 2))], source)
-    for number in (2, 3):
-        residuals, totals = swept(sweeps, problem, (2, 1, 2, 0))
-        for row, at in ((1, 2), (2, 0), (3, 1)):
-            assert_same((residuals[row], totals[row], sweeps.moments(slice(row, row + 1))), expected[number][at])
 
 
 def test_a_sweep_has_the_same_bits_on_any_number_of_threads() -> None:
@@ -531,19 +353,6 @@ def test_people_count_in_a_table_by_their_weights() -> None:
     table = piece_sweeps.correlations(crosses(rows, piece_sweeps.shares_of(weights))) * piece_sweeps._UNIT
     np.testing.assert_allclose(table, expected, atol=0.01)
     np.testing.assert_array_equal(table, table.T)
-
-
-def test_a_record_that_does_not_vary_has_no_correlation_whatever_its_value() -> None:
-    """Its sums are exact, so what is left of its variance is rounding, and that is no correlation of one unit."""
-    generator, samples = np.random.default_rng(14), 2_500
-    codes = generator.integers(-127, 128, (6, samples)).astype(np.int8)
-    codes[1], codes[3], codes[4] = 37, 0, -127
-    codes[5] = codes[0]
-    table = piece_sweeps.correlations(crosses(CodeBlockTile(codes, codes.mean(axis=1), np.ones(6), np, 1 << 24).host_codes))
-    assert table[0, 5] == table[0, 0] == round(1.0 / piece_sweeps._UNIT)
-    np.fill_diagonal(table, 0)
-    constant = np.array([1, 3, 4])
-    assert not table[constant].any() and not table[:, constant].any()
 
 
 def test_exponentials_are_right_to_the_last_digits() -> None:

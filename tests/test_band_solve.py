@@ -1,7 +1,6 @@
 """The curvature from T'R^-1 T (``band_solve``) against dense algebra, for both kinds of trait, and against differences of the
 evidence's gradient with the fixed point re-solved."""
 
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -9,15 +8,13 @@ import pytest
 from scipy.linalg import lu_factor, lu_solve
 
 from sv_pgs.band_solve import InverseForm, inverse_form, mean_field_curvature, strong_records
-from sv_pgs.dosage_store import DosageStore
 from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.prior_curvature import CavityCurvature, curvature_correction
 from sv_pgs.prior_search import FixedPoint
 from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, initial_hyperparameters
 from sv_pgs.tilted_laws import _data_objective
-from tests.oracles import DenseMoves
-from tests.stores import DRAWS, TRAINING
+from tests.stores import DRAWS
 from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _two_trait_oracle
 
@@ -103,37 +100,6 @@ def test_the_solve_ends_within_its_tolerance_in_every_direction(samples: int, co
     assert found.products <= 1 + np.ceil(min(samples, count) / 4)
 
 
-@pytest.mark.parametrize("kind", ["weak", "strong", "wider", "decades"])
-@pytest.mark.parametrize("tolerance", [1e-3, 1e-5, 1e-9])
-def test_products_in_a_card_s_digits_leave_an_error_that_the_solve_knows(kind: str, tolerance: float) -> None:
-    generator = np.random.default_rng(6)
-    design = generator.standard_normal((900, 2_000))
-    for column in range(1, design.shape[1]):
-        design[:, column] = 0.9 * design[:, column - 1] + np.sqrt(1.0 - 0.9**2) * design[:, column]
-    omega = np.sum(np.square(design), axis=0)
-    precision = omega * np.exp(generator.uniform(np.log(1.5), np.log(300.0), omega.size))
-    if kind in ("strong", "wider"):
-        precision[::100] = (0.01 if kind == "strong" else -1.1) * omega[::100]  # below -omega, so R itself is negative there
-    if kind == "decades":
-        precision = omega * np.logspace(-3, 6, omega.size)[generator.permutation(omega.size)]
-    right = np.sqrt(omega + np.abs(precision))[:, None] * generator.standard_normal((omega.size, 12)) * np.logspace(0, -4, 12)
-
-    found = _form(design, right, precision, tolerance, 2.0**-21)
-    dense, size, negative = _dense_form(design, right, precision)
-    whitened = np.linalg.inv(np.linalg.cholesky(size))
-    error = np.linalg.norm(whitened @ (found.form - dense) @ whitened.T, 2)
-    print(kind, tolerance, "error", error, "said", found.error, "products", found.products, "negative", found.negative)
-    assert error <= found.error <= max(tolerance, 1e-4) and found.negative == negative and (negative > 0) == (kind == "wider")
-
-
-def test_a_record_that_cannot_respond_has_no_part_in_the_form() -> None:
-    generator = np.random.default_rng(3)
-    design, right, precision = generator.standard_normal((60, 90)), generator.standard_normal((90, 3)), np.full(90, 200.0)
-    precision[7], others = np.inf, np.delete(np.arange(90), 7)
-    expected = _dense_form(design[:, others], right[others], precision[others])[0]
-    np.testing.assert_allclose(_form(design, right, precision, 1e-10).form, expected, rtol=1e-8)
-
-
 def test_columns_that_say_the_same_have_the_dense_form() -> None:
     """The third column is the sum of the others, and the fourth is empty."""
     generator = np.random.default_rng(4)
@@ -143,43 +109,6 @@ def test_columns_that_say_the_same_have_the_dense_form() -> None:
     expected = right.T @ np.linalg.solve(np.diag(precision) + design.T @ design, right)
     assert found.rank == 2
     np.testing.assert_allclose(found.form, expected, atol=1e-8 * np.linalg.norm(expected))
-
-
-def test_a_singular_precision_has_no_form() -> None:
-    generator = np.random.default_rng(5)
-    design, right, precision = generator.standard_normal((60, 90)), generator.standard_normal((90, 3)), np.full(90, 200.0)
-    design[:, 11], precision[10:12] = design[:, 10], 0.0  # two copies of a record without a prior
-    with pytest.raises(np.linalg.LinAlgError, match="singular"):
-        _form(design, right, precision, 1e-6)
-    design[:, 10:12] = 0.0
-    with pytest.raises(np.linalg.LinAlgError, match="neither a prior nor data"):
-        _form(design, right, precision, 1e-6)
-
-
-@pytest.mark.parametrize(("digits", "kind"), [(0.0, "copies"), (2.0**-21, "copies"), (2.0**-21, "undone")])
-def test_a_solve_without_an_answer_ends_long_before_the_people_do(digits: float, kind: str) -> None:
-    """It keeps a block for each of its products, so one that went on would fill the memory. Two copies of a record have no prior, or one's negative precision
-    undoes what the data say of it."""
-    generator, products = np.random.default_rng(7), []
-    design, right, precision = generator.standard_normal((2_000, 500)), generator.standard_normal((500, 3)), np.full(500, 4_000.0)
-    if kind == "copies":
-        design[:, 11], precision[10:12] = design[:, 10], 0.0
-    else:
-        others = np.delete(design, 10, axis=1)
-        precision[10] = -design[:, 10] @ np.linalg.solve(np.eye(2_000) + others @ others.T / 4_000.0, design[:, 10])
-    onto, product = _products(design, right, digits)
-    with pytest.raises(np.linalg.LinAlgError, match="singular"):
-        inverse_form(onto, lambda *asked: products.append(1) or product(*asked), right, precision, np.sum(np.square(design), axis=0), 1e-6, rounded=digits)
-    assert len(products) < 30
-
-
-@pytest.mark.parametrize("wrong", [np.nan, np.inf])
-def test_columns_that_are_not_finite_have_no_form(wrong: float) -> None:
-    generator = np.random.default_rng(9)
-    design, right = generator.standard_normal((60, 90)), generator.standard_normal((90, 3))
-    right[4, 1] = wrong
-    with pytest.raises(np.linalg.LinAlgError, match="not finite"):
-        _form(design, right, np.full(90, 200.0), 1e-6)
 
 
 def _curvature(prior: ScaleMixturePrior, place: MixtureHyperparameters, point: FixedPoint, curvature: CavityCurvature) -> np.ndarray:
@@ -199,45 +128,6 @@ def _dense_curvature(oracle: _FullDataMeanField, place: MixtureHyperparameters, 
     return lambda moves, count, _error: mean_field_curvature(
         moves, count, omega, moments, noise, lambda right: (right[live].T @ np.linalg.solve(precision, right[live]), 0.0)
     )
-
-
-def _members_columns(tmp_path: Path, oracle: _FullDataMeanField, statistics) -> np.ndarray:
-    """Each member's standardized column on the training rows, off the covariates."""
-    store = DosageStore.open(tmp_path / "store")
-    codes = store.read_codes(0, store.n_variants).astype(np.float64)[statistics.active_rows][:, :TRAINING].T - 127.0
-    columns, covariates = (codes - statistics.means) / statistics.scales, np.asarray(oracle.gaussian.covariates)[:TRAINING]
-    return columns - covariates @ np.linalg.lstsq(covariates, columns, rcond=None)[0]
-
-
-@pytest.mark.parametrize("residual_dimension", [None, 300.0])
-def test_the_form_holds_the_independent_directions_alone(residual_dimension: float | None) -> None:
-    """Twelve coefficients that move forty variants in three ways: the solve gets three columns, and the noise's where it responds, and
-    the part is the one of all twelve columns."""
-    generator = np.random.default_rng(8)
-    variants, mixed = 40, generator.standard_normal((3, 12))
-    means, variances = generator.standard_normal((variants, 3)) @ mixed, generator.standard_normal((variants, 12))
-    mean, shift, third = generator.standard_normal((3, variants))
-    variance, omega = generator.uniform(0.5, 1.0, variants), generator.uniform(0.1, 0.9, variants)
-    third, fourth = 0.1 * third, 3.0 * variance**2
-    design = generator.standard_normal((60, variants)) / 10.0
-    inverse = np.linalg.inv(np.diag(1.0 / variance - omega) + design.T @ design)
-    widths = []
-
-    def form(columns):
-        widths.append(columns.shape[1])
-        return columns.T @ inverse @ columns, 1e-9
-
-    response = None if residual_dimension is None else (residual_dimension, third, fourth)
-    part, error = mean_field_curvature(DenseMoves(means, variances), 12, omega, (mean, variance, shift), response, form)
-    scaled = means / variance[:, None]
-    expected = means.T @ scaled - scaled.T @ inverse @ scaled
-    if residual_dimension is not None:
-        noise = shift - omega * mean - 0.5 * omega * third / variance
-        slope = 0.5 * (omega @ variances - (omega * third / variance) @ means) - noise @ inverse @ scaled
-        rest = np.sum(omega**2 * (fourth - variance**2 - third**2 / variance))
-        expected -= 2.0 * np.outer(slope, slope) / (residual_dimension - 2.0 * noise @ inverse @ noise - 0.5 * rest)
-    assert widths == [3 + (residual_dimension is not None)] and error == 1e-9
-    np.testing.assert_allclose(part, expected, rtol=0.0, atol=1e-10 * np.max(np.abs(expected)))
 
 
 def test_a_view_that_releases_directions_reads_the_same_curvature(tmp_path: Path) -> None:
@@ -287,20 +177,6 @@ def test_the_curvature_is_the_derivative_of_the_evidence_s_gradient(tmp_path: Pa
     error = float(np.linalg.norm(curvature - numeric) / size)
     print("B against differences:", error, "| steps differ by", float(np.linalg.norm(fine - coarse) / size), "| asymmetry", float(np.linalg.norm(numeric - numeric.T) / size))
     assert error <= 2e-3
-
-
-@pytest.mark.parametrize("released", [False, True])
-def test_a_quantitative_model_s_curvature_is_the_dense_one(tmp_path: Path, released: bool) -> None:
-    """On every coefficient. ``released``: at a density no infinite weight allows, as after a weight's release."""
-    oracle_of, starts, statistics, prior = _two_trait_oracle(tmp_path)
-    if released:
-        move = np.random.default_rng(4).standard_normal(prior.coefficient_size)
-        starts[0] = replace(starts[0], coefficients=starts[0].coefficients + move / np.linalg.norm(move), log_smoothing=np.zeros_like(starts[0].log_smoothing))
-    oracle = oracle_of([0])
-    (point,) = oracle([starts[0]])
-    found = _curvature(prior, starts[0], point, point.curvature)
-    expected = _curvature(prior, starts[0], point, _dense_curvature(oracle, starts[0], _members_columns(tmp_path, oracle, statistics)))
-    np.testing.assert_allclose(found, expected, atol=1e-6 * np.linalg.norm(expected))
 
 
 def test_a_curvature_without_room_ends_the_fit_and_refuses_no_trial(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

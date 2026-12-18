@@ -153,6 +153,10 @@ variants and alleles in the same order and dosage units. Anything else is refuse
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
+A model whose fit failed has no column, and nothing stands in for it: `failed` names it and `failed_reasons` says why. The other
+models are scored as usual. `fit`, `score` and `effects` then write their output, name the failed models once more and end with
+exit status 3 instead of 0. Where every fit failed, `score` and `effects` write nothing and end with 1.
+
 `converged` says, per model, whether its fit settled. A measured trait learns the law of its effects twice, from starts far from each other: it has settled where
 both give the same scores or the trait can't tell the two laws apart, and their numbers have stopped moving. The certificate's `law_apart` is the r2 lost between the two starts, with its standard error
 `law_apart_error`, `law_evidence` the nats by which the trait tells their laws apart, `law_chance` the r2 lost to chance in the chains, and `law_drift` how many standard errors the numbers still moved.
