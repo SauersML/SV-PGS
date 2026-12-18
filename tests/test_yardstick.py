@@ -57,10 +57,10 @@ def test_stored_scores_stand_only_beside_their_own_study(haplotypes, monkeypatch
     monkeypatch.setattr(hunt, "rivals", lambda *_: pytest.fail("the other methods are stored"))
     small = hunt.MIDDLE | {"people": 1_000, "records": 500, "causal": 0.5}
     others = {name: [score(0.25)] * 2 for name in hunt.RIVALS} | {"genetic_variance": hunt.simulate(small, 3).genetic.var(axis=0).tolist()}
-    row = hunt.one(small, 3, {}, 1, 60, False, others)
+    row = hunt.one(small, 3, {}, 1, 60, others)
     assert row["ldpred2"] == others["ldpred2"] and np.allclose(row["genetic_variance"], others["genetic_variance"])
     with pytest.raises(SystemExit, match="not the one whose scores are stored"):
-        hunt.one(small, 4, {}, 1, 60, False, others)
+        hunt.one(small, 4, {}, 1, 60, others)
 
 
 @pytest.mark.parametrize("fails", ["the first", "every other", "none"])

@@ -1,4 +1,4 @@
-"""The hunt for traits where the package loses (``benchmarks/hunt.py``): its studies, where it looks next, and its table."""
+"""The studies where the package may lose (``benchmarks/hunt.py``), and its fits there."""
 import contextlib
 import gzip
 import json
@@ -63,8 +63,3 @@ def test_a_failed_trait_has_its_reason_and_costs_no_other_and_a_stopped_one_has_
     monkeypatch.setattr(hunt.drivers, "package", stopped)
     ended = hunt.fitted(hunt.alone(study, 0), tmp_path / "kept.npz", 60)
     assert not hunt.scored(ended) and ended["why"] == "Stopped: at the limit" and ended["last"] == ["a line"]
-
-
-def test_a_score_that_points_the_wrong_way_is_judged_by_its_size():
-    assert hunt.silent({"r2": -0.0004, "slope": -50.0}) and not hunt.silent({"r2": -0.04, "slope": -0.5})
-    assert hunt.AIMS["share"]({"r2": 0.0}, {"r2": -0.02}) == -1.0

@@ -17,7 +17,7 @@ score beside them, and writes a row for each fit; started again, it goes on wher
 | Is one commit faster, smaller in memory or more accurate than another? | `compare_commits.py` | simulated (`simulate.py`) |
 | How long does a whole fit of 100,000 people take, and where does the time go? | `speed.py`; the fits are in `results/speed_100k/` | simulated (`simulate.py`) |
 | Where is SV-PGS more accurate than the best other methods, and where less? | `contest.py`; the plan is `CONTEST.md` | public 1000 Genomes haplotypes, and gene expression |
-| On which traits does another method beat SV-PGS? | `hunt.py` | simulated (`drivers.py`) |
+| How far is SV-PGS behind the best other method where it is weakest? | `yardstick.py`, on the studies of `hunt.py` | simulated (`drivers.py`) |
 | Does the fit find a single strong signal, or does its search stop before it? | `one_strong_record.py` | simulated |
 | Is the learned prior better than simpler ones, and how far is it from the true one? | `prior_study/`; [its page](prior_study/README.md) says how to make the people and the traits | public 1000 Genomes haplotypes |
 | Do structural variants raise accuracy in All of Us? | `bench_real/` | a finished run of the biobank pipeline, inside the workspace |
@@ -99,7 +99,6 @@ quotes a number, which script, commits, seeds and data it rests on, how long it 
 | With 1,000 or 100 cases among 100,000 people, how close does SV-PGS come to the best possible score, and is it ahead of ridge regression? | Not known yet. | [`few_cases`](results/few_cases) |
 | Should the package learn what the variants of a gene share? | Not known yet. | [`gene_columns`](results/gene_columns) |
 | Do variants that break the same gene in the same way help each other in a polygenic score? | Not known yet. | [`gene_sharing`](results/gene_sharing) |
-| On which traits does another method beat SV-PGS? | Not known yet. | [`hunt`](results/hunt) |
 | Does adding up scores of relatives work with the package's own fits? | Not known yet. | [`related_traits`](results/related_traits) |
 | A hundred diseases related as papers report: what do the rare ones gain? | Not known yet. | [`reported_relations`](results/reported_relations) |
 | What can the traits of one cohort tell each other about a class of variants? | Not known yet. | [`shared_class`](results/shared_class) |
