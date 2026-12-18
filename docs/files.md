@@ -20,8 +20,8 @@ The files of the Python functions and of the biobank pipeline are on [another pa
 - **Structural variants** are recognised in a VCF by their alleles, `SVTYPE`, `SVLEN` and `END`. PLINK and BGEN files can say no more than an allele such as `<DEL>`, in either order:
   without a length a fit takes the SV to be of average length. To say more, give a table with `--svs`, with the columns `id` (as in the genotype file), `type` (`DEL`, `DUP`, `INS`, `INV` and so on) and `length`.
   Letters such as `A` and `B` in place of their alleles will do, also for new people's files: see [below](#new-people-sv-pgs-score-result-new_store-people-scores).
-- **The genome build** is read from a VCF's header, where it gives the length of any chromosome. For other files say it with `--build GRCh38` (or `GRCh37`, `T2T-CHM13`). For
-  GRCh38, also called hg38, a fit knows what each variant does to genes; for the others it does without.
+- **The genome build** is recognised from the positions of common SNVs, for GRCh37 (hg19) and GRCh38 (hg38). Files with fewer than 25 of the known ones can't tell: there it is read from a VCF's header, where it gives the length of a chromosome, or you
+  say it with `--build GRCh38` (or `GRCh37`, `T2T-CHM13`). For GRCh38 a fit knows what each variant does to genes; for the others it does without.
 
 At the end the command says how many variants of each type it found, how well they are imputed, and what it left out and why.
 
@@ -102,13 +102,14 @@ everybody in the fit, so the scores that it gives these people look better than 
 |---|---|
 | `id`, `trait` | |
 | `score` | the genetic score, against the average of the people in the fit: in the trait's own unit, or in log odds for a yes/no trait |
-| `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. **Usually too narrow**, the more so for yes/no traits: see below |
+| `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. **Too narrow for yes/no traits**: see below |
 | `prediction` | what score and covariates say together: the trait, or the chance to have it. `NA` for who lacks a covariate |
 | `observed` | the trait as the table of people has it |
 | `used_as` | what they were to the model that gives the score: `training`, `held out`, `new` for people whom the fit didn't know, or `not told` where the model is a version to give away, which doesn't say who trained it |
 
-**The range isn't repaired yet.** In simulated traits of 1,000 people and 600 variants it held the true genetic value of about 80 to 90% of the people for measured traits and of
-66 to 78% for yes/no traits, where it should be 90% ([the runs](../benchmarks/results/correctness/README.md)).
+**For measured traits the range is about right.** In simulated traits with a heritability of .5, learned from about 700 to 2,000 people, it held the true genetic value of 89 to 93% of new people
+([the runs](../benchmarks/results/ranges_of_scores/README.md)). A trait with little to find in a small study gets less: about 85% with 1,000 people and a heritability of .05.
+**For yes/no traits it is too narrow:** it held 66 to 78% ([the runs](../benchmarks/results/correctness/README.md)).
 
 The chance in `prediction` is that of people like those in the table. Where cases were collected on purpose, it is higher than in the
 population.
@@ -132,6 +133,7 @@ matters more than another, and its numbers don't support any yet.
 |---|---|
 | `genetic_variance` | how much of that variance people's genetic values have |
 | `share` | the type's share of the genetic variance; `share_with_others` is the part of it that it holds together with linked variants of other types |
+| `share_through_genes` | the part of the share that comes through effects which all variants changing the same gene have in common; the rest of the share is the variants' own ([how](model.md)). Only where the fit knew the genes |
 | `share_per_variant` | the share over the type's share of the variants: 1 for an average type |
 | `ratio_to_small` | its mean squared effect over that of SNVs and short indels of the same frequency; no number where the data leave it open by more than a factor of 100 |
 | `variance_beyond_small` | how much more variance its variants have than as many SNVs and short indels of the same frequency would, each variant's counted alone; below 0 if they have less |

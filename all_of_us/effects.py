@@ -42,6 +42,8 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader, V
 from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPEAT, REPORT, REPORT_PEOPLE, SMALL, effect_report, variant_types
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import Unit, facts
+from sv_pgs.gene_records import changed_genes
+from sv_pgs.known_genes import add_gene_columns
 from sv_pgs.model_acceptance import require_scorable
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
@@ -69,6 +71,8 @@ class VariantEffects:
     probability_positive: F64Array
     probability_negative: F64Array
     unit: F64Array
+    through_genes: F64Array
+    """What of the mean a record shares with all that change the same genes (``sv_pgs.gene_records``); the rest is its own."""
 
     @property
     def second_moment(self) -> F64Array:
@@ -85,8 +89,8 @@ def variant_effects(scoring: Any, codes_per_unit: NDArray) -> VariantEffects:
     """The effects of ``scoring`` (a ``fast_scoring.ScoringModel``) at its store rows: what the trait's own data say, without what related traits add to its score (``sv_pgs.related_traits``)."""
     rows, law = np.asarray(scoring.store_rows, dtype=np.int64), scoring.posterior_draws
     unit = np.asarray(codes_per_unit, dtype=np.float64)[rows] / np.asarray(scoring.signed_scales, dtype=np.float64)
-    positive = np.asarray(law.positive, dtype=np.float64)
-    return VariantEffects(rows, np.asarray(law.mean, dtype=np.float64) * unit, np.sqrt(law.variance) * unit, positive, 1.0 - positive, unit)
+    positive, through = np.asarray(law.positive, dtype=np.float64), np.zeros(rows.size) if law.genes is None else law.through_genes * unit
+    return VariantEffects(rows, np.asarray(law.mean, dtype=np.float64) * unit, np.sqrt(law.variance) * unit, positive, 1.0 - positive, unit, through)
 
 
 def length_bins(lengths: F64Array) -> NDArray:
@@ -262,10 +266,12 @@ class _StoreRecords:
     paths: list[RecordPath]
     place: I64Array
     row_sources: NDArray
+    genes: dict[int, str]
     sample_count: int
 
     @classmethod
     def read(cls, store: DosageStore) -> _StoreRecords:
+        add_gene_columns(store)  # as the fit does
         table = store.variant_table
         lengths = record_lengths(table)
         classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
@@ -274,7 +280,7 @@ class _StoreRecords:
         row_sources = np.asarray(ROW_SOURCES, dtype=object)[
             np.asarray(table.annotations[ROW_SOURCE], dtype=np.int64) if ROW_SOURCE in table.annotations else np.zeros(lengths.shape[0], dtype=np.int64)
         ]
-        return cls(table, classes, types, lengths, *record_paths(structural_records(table), types, classes, length_bins(lengths)), row_sources, store.n_samples)
+        return cls(table, classes, types, lengths, *record_paths(structural_records(table), types, classes, length_bins(lengths)), row_sources, changed_genes(store), store.n_samples)
 
 
 def arm_done(directory: Path, step_key: str, arm: str) -> Unit:
@@ -284,7 +290,7 @@ def arm_done(directory: Path, step_key: str, arm: str) -> Unit:
 
 def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffects, binary: bool) -> pd.DataFrame:
     """The per-record table of one model: each fitted record's identity in the store, and its effect with the sign's
-    probabilities. ``binary``: the trait is a disease, whose effects are log odds or, from a Gaussian fit, on its status."""
+    probabilities, what of it is the record's own and what comes through the genes that it changes, and which. ``binary``: the trait is a disease, whose effects are log odds or, from a Gaussian fit, on its status."""
     table, rows = records.table, effects.store_rows
     logistic = scoring.trait_type == TraitType.BINARY
     codes_per_unit = np.asarray(table.codes_per_unit, dtype=np.float64)[rows]
@@ -297,6 +303,9 @@ def _record_effects(records: _StoreRecords, scoring: Any, effects: VariantEffect
         "row_source": records.row_sources[rows],
         "mean_value": (np.asarray(scoring.signed_means) + SIGNED_CODE_OFFSET) / codes_per_unit + np.asarray(table.value_origin)[rows],
         "effect": effects.mean,
+        "effect_own": effects.mean - effects.through_genes,
+        "effect_through_genes": effects.through_genes,
+        "genes": [records.genes.get(row, "") for row in rows.tolist()],
         "posterior_sd": effects.standard_deviation,
         "likelihood": "bernoulli" if logistic else "gaussian",
         "effect_scale": "log_odds" if logistic else "observed_status" if binary else "trait_units",

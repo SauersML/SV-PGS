@@ -237,7 +237,7 @@ def learned_bytes(size: FitSize, learning: Learning) -> int:
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
     sets = min(size.sets, learning.traits) * (set_bytes(own) + explained_bytes(records, size.covariates, people))
-    saved = max(learning_save_bytes(starts, chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
+    saved = max(learning_save_bytes(chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
     together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
     # A group's only set has its columns before the first law is learned.
     return once_bytes(size, together) + saved + known + sets + (made + traits if size.sets > 1 else max(made, traits))

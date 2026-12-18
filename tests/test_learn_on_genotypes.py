@@ -57,9 +57,8 @@ def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_
         by_round = np.load(tmp_path / f"{trait}.{name}.npz")["by_round"]
         assert len(by_round) == own["rounds"] and np.allclose(by_round[own["way"][1]["round"] + 1, :4], own["way"][1]["numbers"], atol=0.01), own
         assert own["with the true law"]["r2"] > (0.5 if trait == "made_up" else 0.3), own
-        for reached in (own, own["from the last rounds"]):
-            assert abs(reached["r2"] - own["with the true law"]["r2"]) < 0.1, own
-            assert 0.0 < reached["varies"] < 1.0, own
+        assert abs(own["r2"] - own["with the true law"]["r2"]) < 0.1, own
+        assert 0.0 < own["varies"] < 1.0, own
         assert abs(own["way"][-1]["noise"] - (0.5 if trait == "made_up" else 1.0)) < 0.15, own
         # Nobody's log odds go where no chance is left to tell apart: a chain that runs away gets there.
         assert all(at["farthest"] is None if trait == "made_up" else 0.0 < at["farthest"] < 20.0 for at in own["way"]), own
@@ -143,9 +142,10 @@ def test_a_record_that_is_not_the_traits_own_has_no_effect_and_nothing_said_of_i
         for unread, said in ((np.nan, 0.0), (50.0, 3.0)):
             noted = effect_law.OwnColumns(np.where(others, said, columns.frequency), np.where(others[:, None], said, columns.others))
             learnt = learn(own, noted, np.where(others, unread, base), seed=3, rounds=6, share=2)
-            assert not learnt.means[:, :, others].any() and np.all(learnt.means[:, :, ~others].any(axis=(0, 1)))
             assert not learnt.chains.moving.effect[:, others].any()
-            found.append((learnt.means, learnt.noise, np.array(learnt.verdict[3:]), *(law["numbers"] for law in learnt.laws)))
+            noise, means = learnt.noise.copy(), averaged(learnt.chains, 0, 1)
+            assert not means[:, :, others].any() and np.all(means[:, :, ~others].any(axis=(0, 1)))
+            found.append((means, noise, np.array(learnt.verdict[3:]), *(law["numbers"] for law in learnt.laws)))
 
     with learn_on_genotypes.opened(cohort, cohort / "store", trait) as problem:
         learn_on_genotypes.on_genotypes(problem, 1, work)
@@ -165,8 +165,9 @@ def test_a_learner_that_is_stopped_after_every_block_and_round_ends_as_one_that_
         def found() -> tuple:
             learnt = learn(engine.trait, columns, base, seed=3, rounds=rounds, share=2, first=first, later=4)
             laws = [{name: value for name, value in law.items() if name != "seconds"} for law in learnt.laws]
+            effects = learnt.chains.moving.effect.copy()
             learnt.chains.read(keep=True)
-            return laws, learnt.means, learnt.noise, tuple(learnt.verdict), learnt.chains.means(), learnt.chains.noise
+            return laws, effects, learnt.noise, tuple(learnt.verdict), learnt.chains.means(), learnt.chains.noise
 
         expected = found()
         ended, stops = stopped_at_every_save(tmp_path, found, monkeypatch)
@@ -192,8 +193,7 @@ def test_a_card_learns_two_traits_at_once(cohort: Path, trait: str) -> None:
             def fit(number: int, seat: Any) -> None:
                 learnt = learn(engine.trait_of(number, seat), columns, base, seed=3, rounds=25, share=2)
                 learnt.chains.hold_at([law["numbers"] for law in learnt.laws])
-                held = averaged(learnt.chains, 2, 8)
-                found[number] = learn_on_genotypes.judged(problem, engine, np.concatenate([held, learnt.means])), learnt.noise, learnt.chains.explained(), learnt.chains.copied(CHAINS, PASSES).states()
+                found[number] = learn_on_genotypes.judged(problem, engine, averaged(learnt.chains, 2, 8)), learnt.noise, learnt.chains.explained(), learnt.chains.copied(CHAINS, PASSES).states()
 
             side_by_side(engine.trait.gaussian.source, range(2), 2, fit)
             if trait == "ill":

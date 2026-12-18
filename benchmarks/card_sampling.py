@@ -7,10 +7,11 @@ Run again whenever a kernel of the sampler or its tables change: a read must not
 The people and genotypes are simulated: runs of records that are nearly copies of each other, minor alleles from .5 to 50 % frequent, and a share of the codes between whole
 genotypes, as imputation leaves them. Every record is on the card, each a copy of one of ``BASE`` different ones. A row is the
 seconds of one read of the genotypes, which draws every effect ``passes`` times, or, where the card is waited for after every launch, the seconds that one
-kernel took in a read. ``to the card`` are the seconds until every record is packed and there. ``layouts`` are those that two layouts with other borders take after that, tables of
+kernel took in a read. ``to the card`` are the seconds until every record is packed and there. ``layout`` are those that the pieces take after that, their tables of
 correlations and partners for trades included, waited for after every launch, with the kernels' own beside them as ``laying out``. ``size and noise`` are those between two reads. With several ``cards`` each has some of the people, and ``crossing`` are the seconds that a read spends on what they give
 each other, the wait for the slowest included, and ``crossing, GB`` what comes to the first card in it. The traits have a yes/no trait's weights, or with ``--lacked`` they
-are measured ones, each of which so large a share of the people lack, others for each. Each has tables of its own, made in every read, but where nobody lacks a measured one: those go by one for all."""
+are measured ones, each of which so large a share of the people lack, others for each. Each has tables of its own, made at the first
+read and kept while the card has room, but where nobody lacks a measured one: those go by one for all."""
 from __future__ import annotations
 
 import argparse
@@ -27,9 +28,10 @@ import numpy as np
 
 from sv_pgs import card_genotypes, card_sampler, card_tables
 from sv_pgs.card_genotypes import CardGenotypes, Covariates, People
-from sv_pgs.card_sampler import CardSampler, Prior, squares, two_layouts
+from sv_pgs.card_sampler import CardSampler, Layout, Prior, squares
 from sv_pgs.card_shares import Share, Shares
-from sv_pgs.compute_budget import _cupy
+from sv_pgs.compute_budget import _cupy, detect_compute_budget
+from sv_pgs.memory_broker import memory_scope
 from sv_pgs.packed_genotypes import PackedGenotypes
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.shared_codes import SharedCodes
@@ -110,7 +112,7 @@ def simulated(cupy: Any, people: int, most: int, fractions: float) -> SimpleName
     covariates = np.column_stack([np.ones(people), host.normal(size=(people, COVARIATES - 1))])
     share = np.resize(CASES, most)[:, None]
     chance = 1.0 / (1.0 + np.exp(-(np.log(share / (1.0 - share)) + 0.5 * covariates[:, 1])))
-    weights = chance * (1.0 - chance)
+    weights = np.square(np.sqrt(chance * (1.0 - chance)).astype(np.float16).astype(np.float64))  # as a card's yes/no traits have them
     residuals = np.sqrt(weights) * genetic.get() + host.normal(size=(most, people))
     for trait in range(most):
         basis = np.linalg.qr(np.sqrt(weights[trait])[:, None] * covariates)[0]
@@ -172,7 +174,7 @@ def main() -> None:
         for beside in given.beside:
             began = time.perf_counter()
             with by_kernel() if share.count == 1 else contextlib.nullcontext({}) as laying:
-                layouts = two_layouts(
+                layout = Layout(
                     cupy, len(share.people), packed, means, scales, np.arange(records), np.ones(records), adjusting, max(given.traits) * given.chains, beside, share,
                 )
                 stream.synchronize()
@@ -185,18 +187,18 @@ def main() -> None:
                         print(f"{name}\t{share.count}\t{records}\t{traits}\t{given.chains}\t{beside}\t{passes}\t{given.lacked}\t{what}\t{repeat}\t{seconds:.4f}", flush=True)
 
                 row("to the card", 1, sent)
-                row("layouts", 1, laid)
+                row("layout", 1, laid)
                 for what, own_seconds in sorted(laying.items(), key=lambda pair: -pair[1]):
                     row(f"laying out: {what}", 1, own_seconds)
                 owner = np.repeat(np.arange(traits), given.chains)
                 state = People(cupy, [adjusting] * traits, share.placed(cupy, weights[:traits]), share.placed(cupy, (np.sqrt(weights) * made.residuals)[owner]), owner, share)
                 prior = Prior(
-                    squares(cupy, layouts[0], state), cupy.zeros((records, traits), dtype=np.float32), classes, cupy.asarray(np.broadcast_to(density / density.sum(), (traits, CLASSES, NODES)), dtype=np.float32),
+                    squares(cupy, layout, state), cupy.zeros((records, traits), dtype=np.float32), classes, cupy.asarray(np.broadcast_to(density / density.sum(), (traits, CLASSES, NODES)), dtype=np.float32),
                     cupy.asarray(np.broadcast_to(np.exp(grid), (traits, NODES)), dtype=np.float32),
                     *((cupy.full((records, traits), 0.02, dtype=np.float32), cupy.asarray(np.tile(grid > -11.0, (traits, 1)), dtype=np.float32), *(2 * [cupy.ones((traits, 4, NODES), dtype=np.float32)]))
                       if given.learning else ()),
                 )
-                sampler = CardSampler(cupy, layouts, state, prior, cupy.zeros((records, columns), dtype=np.float32), names=np.column_stack([owner, np.tile(np.arange(given.chains), traits)]), sets=owner, passes=passes, seed=1, numbers=4 * given.learning)
+                sampler = CardSampler(cupy, layout, state, prior, cupy.zeros((records, columns), dtype=np.float32), names=np.column_stack([owner, np.tile(np.arange(given.chains), traits)]), sets=owner, passes=passes, seed=1, numbers=4 * given.learning)
 
                 def read(sampler: CardSampler) -> float:
                     started = time.perf_counter()
@@ -235,10 +237,11 @@ def main() -> None:
                 print(f"# {records} records, {columns} columns, {beside} beside: the pool holds {cupy.get_default_memory_pool().total_bytes() / 1e9:.1f} GB", file=sys.stderr, flush=True)
                 del state, prior, sampler
                 cupy.get_default_memory_pool().free_all_blocks()
-            del layouts
+            del layout
             cupy.get_default_memory_pool().free_all_blocks()
 
-    Shares(cupy, range(given.cards), people).run(work)
+    with memory_scope(detect_compute_budget()):
+        Shares(cupy, range(given.cards), people).run(work)
 
 
 if __name__ == "__main__":

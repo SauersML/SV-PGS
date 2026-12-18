@@ -9,8 +9,6 @@ middle	0	many	b430d377	learned	0.2273	no	90	297
 middle	0	many	b430d377	true	0.2894	yes		32
 middle	0	many	9258a8a8	learned	0.2440	no	226	844
 middle	0	many	9258a8a8	true	0.2890	yes		35
-middle	0	many	65a65b04	learned	0.2593	no	25	100
-middle	0	many	65a65b04	true	0.2894	yes		50
 middle	4	many	97f42688	learned	0.0584	no	27	134
 middle	4	many	97f42688	true	0.1955	yes		31
 middle	4	many	7d0cd317	learned	0.1316	yes	18	47
@@ -21,8 +19,6 @@ middle	4	many	b430d377	learned	0.0648	no	95	632
 middle	4	many	b430d377	true	0.1955	yes		32
 middle	4	many	9258a8a8	learned	0.1324	no	57	564
 middle	4	many	9258a8a8	true	0.1955	yes		42
-middle	4	many	65a65b04	learned	0.1326	no	31	125
-middle	4	many	65a65b04	true	0.1955	yes		75
 middle	12	some	97f42688	learned	0.3689	yes	18	53
 middle	12	some	97f42688	true	0.5242	yes		30
 middle	12	some	7d0cd317	learned	0.3692	yes	17	59
@@ -33,8 +29,6 @@ middle	12	some	b430d377	learned	0.4105	no	123	566
 middle	12	some	b430d377	true	0.5242	yes		27
 middle	12	some	9258a8a8	learned	0.4100	no	121	1333
 middle	12	some	9258a8a8	true	0.5240	yes		51
-middle	12	some	65a65b04	learned	0.3691	no	23	61
-middle	12	some	65a65b04	true	0.5242	yes		45
 middle	16	many	97f42688	learned	0.1443	no	22	54
 middle	16	many	97f42688	true	0.1911	yes		25
 middle	16	many	7d0cd317	learned	0.1441	yes	10	35
@@ -45,8 +39,6 @@ middle	16	many	b430d377	learned	0.1443	yes	107	234
 middle	16	many	b430d377	true	0.1911	yes		21
 middle	16	many	9258a8a8	learned	0.1443	yes	103	166
 middle	16	many	9258a8a8	true	0.1911	yes		15
-middle	16	many	65a65b04	learned	0.1445	no	31	578
-middle	16	many	65a65b04	true	0.1911	yes		47
 middle	17	few	97f42688	learned	0.7371	no	22	139
 middle	17	few	97f42688	true	0.8158	yes		29
 middle	17	few	7d0cd317	learned	0.7872	yes	18	86
@@ -57,8 +49,6 @@ middle	17	few	b430d377	learned	0.8048	no	60	354
 middle	17	few	b430d377	true	0.8158	yes		31
 middle	17	few	9258a8a8	learned	0.7420	no	191	5230
 middle	17	few	9258a8a8	true	0.8160	yes		35
-middle	17	few	65a65b04	learned	0.7841	no	31	3249
-middle	17	few	65a65b04	true	0.8158	yes		51
 middle	17	some	97f42688	learned	0.6600	yes	19	71
 middle	17	some	97f42688	true	0.6977	yes		27
 middle	17	some	7d0cd317	learned	0.6610	yes	19	53
@@ -69,8 +59,6 @@ middle	17	some	b430d377	learned	0.6609	yes	47	234
 middle	17	some	b430d377	true	0.6977	yes		30
 middle	17	some	9258a8a8	learned	0.6582	yes	33	195
 middle	17	some	9258a8a8	true	0.6977	yes		31
-middle	17	some	65a65b04	learned	0.6622	no	24	176
-middle	17	some	65a65b04	true	0.6977	yes		39
 middle	20	many	97f42688	learned	0.2354	no	21	61
 middle	20	many	97f42688	true	0.2845	yes		27
 middle	20	many	7d0cd317	learned	0.2541	yes	18	29
@@ -81,8 +69,6 @@ middle	20	many	b430d377	learned	0.0000	no	46	409
 middle	20	many	b430d377	true	0.2845	yes		28
 middle	20	many	9258a8a8	learned	0.1693	no	44	622
 middle	20	many	9258a8a8	true	0.2845	yes		44
-middle	20	many	65a65b04	learned	0.2513	no	29	291
-middle	20	many	65a65b04	true	0.2845	yes		46
 middle	21	many	97f42688	learned	0.6660	yes	16	61
 middle	21	many	97f42688	true	0.6620	yes		32
 middle	21	many	7d0cd317	learned	0.6629	yes	24	47
@@ -93,8 +79,6 @@ middle	21	many	b430d377	learned	0.6657	yes	94	179
 middle	21	many	b430d377	true	0.6620	yes		27
 middle	21	many	9258a8a8	learned	0.6657	yes	97	120
 middle	21	many	9258a8a8	true	0.6620	yes		18
-middle	21	many	65a65b04	learned	0.6658	no	24	103
-middle	21	many	65a65b04	true	0.6620	yes		62
 strong	3	few	97f42688	learned	0.0028	no	28	988
 strong	3	few	97f42688	true	0.1019	yes		19
 strong	3	few	7d0cd317	learned	0.0028	yes	12	42
@@ -105,8 +89,6 @@ strong	3	few	b430d377	learned	0.1234	no	47	239
 strong	3	few	b430d377	true	0.1019	yes		18
 strong	3	few	9258a8a8	learned	0.1230	no	55	266
 strong	3	few	9258a8a8	true	0.1020	yes		21
-strong	3	few	65a65b04	learned	0.0028	no	26	1394
-strong	3	few	65a65b04	true	0.1019	yes		34
 strong	6	some	97f42688	learned	0.3556	yes	19	51
 strong	6	some	97f42688	true	0.3616	yes		19
 strong	6	some	7d0cd317	learned	0.3550	yes	22	55
@@ -117,8 +99,6 @@ strong	6	some	b430d377	learned	0.3588	yes	108	348
 strong	6	some	b430d377	true	0.3616	yes		20
 strong	6	some	9258a8a8	learned	0.3587	yes	36	123
 strong	6	some	9258a8a8	true	0.3616	yes		14
-strong	6	some	65a65b04	learned	0.3589	no	24	195
-strong	6	some	65a65b04	true	0.3616	yes		41
 strong	6	many	97f42688	learned	0.1602	yes	16	106
 strong	6	many	97f42688	true	0.1260	yes		22
 strong	6	many	7d0cd317	learned	0.1601	yes	21	43
@@ -129,8 +109,6 @@ strong	6	many	b430d377	learned	0.1599	yes	47	117
 strong	6	many	b430d377	true	0.1260	yes		20
 strong	6	many	9258a8a8	learned	0.1598	yes	51	80
 strong	6	many	9258a8a8	true	0.1260	yes		14
-strong	6	many	65a65b04	learned	0.1597	no	25	72
-strong	6	many	65a65b04	true	0.1260	yes		44
 strong	7	few	97f42688	learned	0.0031	yes	19	45
 strong	7	few	97f42688	true	0.3678	yes		17
 strong	7	few	7d0cd317	learned	0.0031	yes	21	45
@@ -141,8 +119,6 @@ strong	7	few	b430d377	learned	0.3385	no	39	249
 strong	7	few	b430d377	true	0.3678	yes		17
 strong	7	few	9258a8a8	learned	0.3377	yes	35	309
 strong	7	few	9258a8a8	true	0.3678	yes		24
-strong	7	few	65a65b04	learned	0.0032	no	21	63
-strong	7	few	65a65b04	true	0.3678	yes		41
 strong	12	many	97f42688	learned	0.0211	yes	9	27
 strong	12	many	97f42688	true	0.0898	yes		25
 strong	12	many	7d0cd317	learned	0.0211	yes	9	30
@@ -153,8 +129,6 @@ strong	12	many	b430d377	learned	0.0211	no	58	270
 strong	12	many	b430d377	true	0.0898	yes		29
 strong	12	many	9258a8a8	learned	0.0212	no	232	4348
 strong	12	many	9258a8a8	true	0.0898	yes		58
-strong	12	many	65a65b04	learned	0.0212	no	20	61
-strong	12	many	65a65b04	true	0.0898	yes		48
 middle	13	few	97f42688	learned	0.4773	yes	22	106
 middle	13	few	97f42688	true	0.4864	yes		18
 middle	13	few	7d0cd317	learned	0.4768	yes	17	45
@@ -165,8 +139,6 @@ middle	13	few	b430d377	learned	0.5158	no	64	568
 middle	13	few	b430d377	true	0.4864	yes		16
 middle	13	few	9258a8a8	learned	0.5090	no	75	1467
 middle	13	few	9258a8a8	true	0.4860	yes		33
-middle	13	few	65a65b04	learned	0.4775	no	31	138
-middle	13	few	65a65b04	true	0.4864	yes		23
 middle	16	few	97f42688	learned	0.6313	yes	18	61
 middle	16	few	97f42688	true	0.6524	yes		29
 middle	16	few	7d0cd317	learned	0.6315	yes	20	59
@@ -177,8 +149,6 @@ middle	16	few	b430d377	learned	0.7432	no	48	1414
 middle	16	few	b430d377	true	0.6524	yes		25
 middle	16	few	9258a8a8	learned	0.7470	no	50	3646
 middle	16	few	9258a8a8	true	0.6520	yes		46
-middle	16	few	65a65b04	learned	0.6309	no	25	65
-middle	16	few	65a65b04	true	0.6524	yes		37
 middle	20	few	97f42688	learned	0.2980	yes	17	44
 middle	20	few	97f42688	true	0.3052	yes		19
 middle	20	few	7d0cd317	learned	0.2926	yes	18	36
@@ -189,8 +159,6 @@ middle	20	few	b430d377	learned	0.2941	no	28	125
 middle	20	few	b430d377	true	0.3052	yes		19
 middle	20	few	9258a8a8	learned	0.2951	no	35	88
 middle	20	few	9258a8a8	true	0.3052	yes		18
-middle	20	few	65a65b04	learned	0.2987	no	26	56
-middle	20	few	65a65b04	true	0.3052	yes		24
 middle	21	some	97f42688	learned	0.6164	yes	16	47
 middle	21	some	97f42688	true	0.6322	yes		29
 middle	21	some	7d0cd317	learned	0.6165	yes	21	39
@@ -201,8 +169,6 @@ middle	21	some	b430d377	learned	0.6175	no	82	414
 middle	21	some	b430d377	true	0.6322	yes		29
 middle	21	some	9258a8a8	learned	0.6175	no	132	541
 middle	21	some	9258a8a8	true	0.6322	yes		38
-middle	21	some	65a65b04	learned	0.6164	no	25	93
-middle	21	some	65a65b04	true	0.6322	yes		61
 strong	12	some	97f42688	learned	0.3051	yes	17	41
 strong	12	some	97f42688	true	0.3694	yes		25
 strong	12	some	7d0cd317	learned	0.3077	yes	19	43
@@ -213,8 +179,6 @@ strong	12	some	b430d377	learned	0.3813	no	62	3270
 strong	12	some	b430d377	true	0.3694	yes		27
 strong	12	some	9258a8a8	learned	0.3088	no	51	250
 strong	12	some	9258a8a8	true	0.3694	yes		36
-strong	12	some	65a65b04	learned	0.3058	no	25	229
-strong	12	some	65a65b04	true	0.3694	yes		58
 strong	13	few	97f42688	learned	0.5842	yes	16	49
 strong	13	few	97f42688	true	0.6015	yes		23
 strong	13	few	7d0cd317	learned	0.5871	yes	18	45
@@ -225,5 +189,3 @@ strong	13	few	b430d377	learned	0.6325	no	79	373
 strong	13	few	b430d377	true	0.6015	yes		23
 strong	13	few	9258a8a8	learned	0.6325	no	69	210
 strong	13	few	9258a8a8	true	0.6015	yes		15
-strong	13	few	65a65b04	learned	0.5844	no	27	85
-strong	13	few	65a65b04	true	0.6015	yes		46

@@ -40,7 +40,7 @@ from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, StoreRowReader
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET, ScoringModel
-from sv_pgs.genotype_files import CODES
+from sv_pgs.genotype_files import CODES, NOT_STATED
 from sv_pgs.neighbours import _APART, GAUGES, Neighbours
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH, structural_variant_class_from_token
 
@@ -137,6 +137,13 @@ def chromosomes(sites: Path) -> Iterator[tuple[str, list[Allele]]]:
         records = (line.rstrip("\n").split("\t") for line in lines if not line.startswith("#"))
         for chromosome, own in itertools.groupby(records, itemgetter(0)):
             yield chromosome, [_allele(fields) for fields in own]
+
+
+def _build(sites: Path) -> str | None:
+    """The genome build that a store's list of records names; None where it has none."""
+    with gzip.open(sites, "rt", encoding="utf-8") as lines:
+        head = itertools.takewhile(lambda line: line.startswith("#"), lines)
+        return next((build for line in head if line.startswith("##reference=") and (build := line.strip().partition("=")[2]) != NOT_STATED), None)
 
 
 def _number(chromosome: str) -> int:
@@ -416,7 +423,7 @@ def moved(scoring: ScoringModel, found: Found, unlisted: F64Array, neighbours: N
         genetic_variance=scoring.genetic_variance + (between_people if scoring.trait_type == TraitType.BINARY else 0.0),
         posterior_draws=replace(
             law, effects=effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive),
-            through_genes=None if law.through_genes is None else law.through_genes * sign,
+            genes=None if law.genes is None else replace(law.genes, weight=law.genes.weight * sign[law.genes.member]),
         ),
     ), lost / whole if whole else lost
 
@@ -445,6 +452,12 @@ def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Pat
                 f"{listed.parent} has no {listed.name}, the list of its variants with their alleles, so nobody can tell which variants {store.root} shares with the store of the fit. "
                 "`sv-pgs import` writes it: import both stores' files with it, and fit again if the fit's store has none."
             )
+    own, theirs = _build(sites), _build(other)
+    if own and theirs and own != theirs:
+        raise InputError(
+            f"{store.root} is of the genome build {theirs} and the model of {own}, where the same variants have other positions. Bring the new people's files to {own}, for example with "
+            "CrossMap, and import them again."
+        )
     there = ways(chromosomes(sites), chromosomes(other))
     if not there.one_build:
         raise InputError(f"{other.parent} has {np.count_nonzero(there.row >= 0):,} of the model's {there.row.size:,} records. Records are found by chromosome, position and alleles: are both on the same genome build?")

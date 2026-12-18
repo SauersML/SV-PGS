@@ -128,17 +128,20 @@ files, which the forecast doesn't count and the system can take back. The foreca
 The products of a piece of 1,024 records and the steps of the piece before it are one pass over the people. Millions of instructions for one such pass, counted by the processor on one thread: real haplotypes, 100,000 people,
 16 chains, single precision, a trait that everybody has with weight 1. What is needed is calculated from the vectors that a row takes:
 
-| Part | 6bfcb723 | With the notes | Needed |
-|---|---|---|---|
-| Rows of the runs and their parts' tables | 172 | 106 | 67 |
-| Lists of single people | 90 | 63 | 21 |
-| Covariates and weights | 29 | 15 | 5 |
-| People's columns in and out | 18 | 3 | 3 |
-| Around these | 72 | 4 |  |
-| **The whole pass** | **381** | **190** | **95** |
+| Part | 6bfcb723 | With the notes | Lists looked up | Needed |
+|---|---|---|---|---|
+| Rows of the runs and their parts' tables | 172 | 106 | 97 | 67 |
+| Lists of single people | 90 | 63 | 36 | 21 |
+| Covariates and weights | 29 | 15 | 15 | 5 |
+| People's columns in and out | 18 | 3 | 3 | 3 |
+| Around these | 72 | 4 | 3 |  |
+| **The whole pass** | **381** | **190** | **154** | **95** |
 
 The tables of the parts were gone through for each of 48 stretches of people, though most of their entries are a record's commonest code and add nothing. Now the others are noted once a piece. On an EPYC 7763 at a load of 40, a pass took
 6.95 ms on 15 threads before and 4.63 after (medians of four runs at two places of the genome), and 67 and 40 ms on one thread. All 11 million numbers of these passes are the same to the last bit. A whole fit has not been timed with it yet.
+
+Then what an entry of a list adds was looked up in a table, where it had been worked out with two branches and a loop, and a person went to the rows of four runs at once. On the same type of processor, now at a load of
+96, a pass took 5.94 ms on 15 threads before and 3.86 after (medians of four runs), and 42 and 33 ms on one thread, again with the same numbers to the last bit.
 
 ## Eight traits together, 100,000 records
 
