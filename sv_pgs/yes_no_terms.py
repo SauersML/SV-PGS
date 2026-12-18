@@ -29,7 +29,7 @@ from scipy.special import expit
 
 from sv_pgs._typing import BoolArray, F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, logistic_expectations, normal_expectation, training_prevalence
-from sv_pgs.carriers import GROUPS, KEPT, ROOM, StandIns, cells_of, curve_of, stand_ins, steepest
+from sv_pgs.carriers import GROUPS, KEPT, RAREST, ROOM, StandIns, cells_of, curve_of, stand_ins, steepest
 from sv_pgs.compiled import compiled, launch
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.dual_solve import covariate_whitener
@@ -67,6 +67,9 @@ _ROUNDED, _FOUND = 1e-6, 1e-12
 # several nats, and the derivatives by .2 at 1 % cases.
 _FEW = 10_000
 """A record of an allele that up to so many people have is told by its carriers one by one (``carriers``)."""
+
+_DRAWN = 16
+"""In so many even steps the chances of a common allele's groups are drawn together, down to one: a step moves a curve by a sixteenth of what the spread does."""
 
 _SUMS = 2 * GROUPS + 6
 """What is summed over the people for a common allele: y^2 times each power of p that a Gauss rule takes, the third and the fourth derivative, and w x^2, w x^3, x p and x (1 - p), x counted from no allele."""
@@ -205,8 +208,9 @@ def _curve_of(pull, lean, peak, usual, falls, rises, powers, own):
     With shares v of the curvature a group's level is t = 1 - 2 q, and the derivatives are c M and c^2 (3 (M^2 + V) - 1) / 2 for the levels' mean M and variance V. So c^2 (1 - 3 V) is 3 ``lean``^2 - 2 ``peak``,
     which says nothing of c where V is a third. There c is the carriers' genotype, which it is anyway for a rare allele; with one group it is what the derivatives say.
 
-    A group with the share v of the curvature ends with the slopes v / (c q) and v / (c (1 - q)). So with q from 1 / (c ``rises``) to 1 - 1 / (c ``falls``) no curve is steeper than the people's, however far other
-    effects move the record. Both can hold from a c of 1 / ``rises`` + 1 / ``falls`` on. With one chance for all carriers that is their genotype, and q their chance."""
+    The groups end with the slopes v / (c q) and v / (c (1 - q)), which add up to no more than ``rises`` and ``falls``, however far other effects move the record. Where they would, the people's chances differ more than
+    the groups of K do: with rare cases and a constant that follows, K is that of as many alleles as the cases have, each with the allele's frequency for a chance, whatever the people's own chances. So the levels are
+    drawn together, the third derivative kept, until the ends hold. With one level left they do from a c of M c + 2 / ``rises`` and 2 / ``falls`` - M c on."""
     chance, size, shares, levels = np.empty(GROUPS), np.empty(GROUPS), np.zeros(GROUPS), np.zeros(GROUPS)
     _groups(powers, chance, size)
     whole = 0.0
@@ -218,23 +222,27 @@ def _curve_of(pull, lean, peak, usual, falls, rises, powers, own):
         shares[group] /= whole
         middle += shares[group] * levels[group]
     for group in range(GROUPS):
-        spread += shares[group] * (levels[group] - middle) ** 2
-    lowest, highest = 0.0, 0.0
+        levels[group] -= middle
+        spread += shares[group] * levels[group] ** 2
+    towards, bend = lean if usual > 0.0 else -lean, 0.0
+    for step in range(_DRAWN, -1, -1):
+        wide = step / _DRAWN
+        varied = spread * wide * wide
+        known = 1.0 - 3.0 * varied
+        bend = np.sqrt(max((known * (3.0 * lean * lean - 2.0 * peak) + varied * usual * usual) / (known * known + varied), lean * lean, _FLATTEST * _FLATTEST))
+        if step == 0:
+            bend = max(bend, towards + 2.0 / rises, 2.0 / falls - towards)
+        above = below = 0.0
+        for group in range(GROUPS):
+            chance[group] = 0.5 * (1.0 - wide * levels[group] - towards / bend)
+            if shares[group] > 0.0:
+                inside = 0.0 < chance[group] < 1.0
+                above, below = above + (shares[group] / (bend * chance[group]) if inside else np.inf), below + (shares[group] / (bend * (1.0 - chance[group])) if inside else np.inf)
+        if above <= rises and below <= falls:
+            break
+    end = 0.0
     for group in range(GROUPS):
-        if shares[group] > 0.0:
-            lowest, highest = min(lowest, levels[group] - middle), max(highest, levels[group] - middle)
-    known = 1.0 - 3.0 * spread
-    bend = np.sqrt(max((known * (3.0 * lean * lean - 2.0 * peak) + spread * usual * usual) / (known * known + spread), lean * lean, (1.0 / falls + 1.0 / rises) ** 2, _FLATTEST * _FLATTEST))
-    # No level is beyond 1. If the third derivative asks for one, c is larger.
-    towards = lean if usual > 0.0 else -lean
-    if towards > bend * (1.0 - highest) > 0.0:
-        bend = towards / (1.0 - highest)
-    elif -towards > bend * (1.0 + lowest) > 0.0:
-        bend = -towards / (1.0 + lowest)
-    middle = min(max(towards / bend, -1.0 - lowest), 1.0 - highest) - middle
-    end, least, most = 0.0, 1.0 / (bend * rises), 1.0 - 1.0 / (bend * falls)
-    for group in range(GROUPS):
-        chance[group] = min(max(0.5 * (1.0 - levels[group] - middle), least), most)
+        chance[group] = min(max(chance[group], RAREST), 1.0 - RAREST)
         # The people of a group for a c of 1, and the slope that all of them have far out on the side of the pull.
         size[group] = shares[group] / (chance[group] * (1.0 - chance[group]))
         end += size[group] * (1.0 - chance[group] if (pull > 0.0) == (usual > 0.0) else chance[group])

@@ -101,7 +101,8 @@ def test_a_curve_follows_the_covariates_and_unequal_chances(cases: float, varian
             exact = _least_loss(chance, covariates, effect * (codes[record] / CODES_PER_DOSAGE), part)
             if exact < 12.0:
                 off[record, far] = round(yes_no_terms._lost(effect * unit, terms.own[:, record]) - exact, 3), round(exact, 3)
-    assert all(abs(away) < 0.05 + 0.03 * exact for away, exact in off.values()), off
+    missed = {where: found for where, found in off.items() if abs(found[0]) >= 0.05 + 0.03 * found[1]}
+    assert not missed, missed
 
 
 @pytest.mark.parametrize(("carriers", "ill"), [((0, 5), (0, 5)), ((5, 5), (5, 5)), ((5, 5), (3, 4)), ((3, 40), (0, 0)), ((30, 0), (30, 0))])
