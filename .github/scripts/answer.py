@@ -2,16 +2,18 @@
 """Answers questions about commits of this repository, one after another, on a runner that keeps its environment and its compiled kernels.
 
 A question is the ref refs/ask/questions/NAME, which only somebody who may push here can write: a commit with the files ``question.sh``, ``sha`` (the
-commit it asks about), ``minutes`` (its time limit) and ``order`` (1: main is broken, 2: the rest). Its answer is the ref refs/ask/answers/NAME:
+commit it asks about), ``minutes`` (its time limit) and ``order`` (0: the check of main, 1: main is broken, 2: the rest). Its answer is the ref refs/ask/answers/NAME:
 ``state.json``, ``log``, and what the question left in $OUT. While a question is being answered its answer says "started", so a second runner takes another
-one. Refs outside refs/heads and refs/tags start no workflow, and no clone fetches them. Whoever asked deletes the answer once it is read; what nobody
+one. Nearly all questions take less than ``FIRST`` seconds, whatever their limit says. So one that isn't done by then while others wait is ended, its answer
+says "long", and it is asked again, with its whole limit, when no question waits that hasn't had its first turn. The runners ``LASTING`` take these before all new ones and
+end nothing early, so they always get on. The runner ``QUICK`` leaves them to the others unless none takes them. Refs outside refs/heads and refs/tags start no workflow, and no clone fetches them. Whoever asked deletes the answer once it is read; what nobody
 fetched goes after two days.
 
 Each question finds exactly its commit's files and the packages of its uv.lock, an empty home and an empty $TMPDIR. Only compiled kernels stay, which are
 found by what they are made of. It runs as the user QUESTIONS_AS, who may not use sudo and can't look into this process: the token, which comes in on
 standard input, stays with the git that talks to refs/ask. It is offline for uv, so it installs nothing but what is here already. ``PRELUDE`` has the
 commands it gets on top. While none waits, the runner fits the smallest studies at the newest main, so that its kernels are there, and drops that when a
-question comes. It is given back after 20 minutes without a question, before five hours are over, or when its disk is nearly full.
+question comes. Between two questions it goes on as the version of this program that main has by then. It is given back after 20 minutes without a question, before five hours are over, or when its disk is nearly full.
 """
 import json
 import os
@@ -23,10 +25,11 @@ import sys
 import time
 
 IDLE, LONGEST, MINUTES, ROOM = 20 * 60, 4.6 * 3600, 15, 6e9
-START, RUN = time.time(), os.environ.get("GITHUB_RUN_ID", "0")
+FIRST, LASTING, QUICK, ALONE = 180, ("1", "4"), "2", 20 * 60
+START, RUN, MACHINE = float(os.environ.get("ANSWERS_SINCE") or time.time()), os.environ.get("GITHUB_RUN_ID", "0"), os.environ.get("MACHINE", "")
 ORIGIN = os.environ.get("ORIGIN") or f"{os.environ['GITHUB_SERVER_URL']}/{os.environ['GITHUB_REPOSITORY']}"
 TEMP = os.environ["RUNNER_TEMP"]
-MAIL = f"{TEMP}/mail.git"  # questions and answers have a repository of their own here
+MAIL, PROGRAM = f"{TEMP}/mail.git", f"{TEMP}/program.git"  # questions and answers have a repository of their own here, and so has this program
 TOKEN = sys.stdin.readline().strip()
 AS = os.environ.get("QUESTIONS_AS", "")
 KEPT = ("PATH", "LANG", "CI", "UV_PYTHON", "UV_PYTHON_PREFERENCE", "UV_PYTHON_INSTALL_DIR", "UV_PROJECT_ENVIRONMENT", "UV_CACHE_DIR",
@@ -73,8 +76,8 @@ def asked(*command: str, given: str | None = None) -> subprocess.CompletedProces
     return subprocess.run(asker(*command), input=given, capture_output=True, text=True)
 
 
-def mail(*arguments: str) -> subprocess.CompletedProcess:
-    done = subprocess.run(["git", "-C", MAIL, *arguments], capture_output=True, text=True, env=os.environ | WRITER)
+def mail(*arguments: str, of: str = MAIL) -> subprocess.CompletedProcess:
+    done = subprocess.run(["git", "-C", of, *arguments], capture_output=True, text=True, env=os.environ | WRITER)
     if TOKEN:
         done.stderr = done.stderr.replace(TOKEN, "TOKEN")
     return done
@@ -100,8 +103,8 @@ def state(name: str, **facts: object) -> str:
     return folder
 
 
-def look() -> list[tuple[str, str, str]]:
-    """The questions that nobody is answering: name, commit, and the answer to replace. A short one goes before a long one that was asked just before it."""
+def look() -> list[tuple[str, str, str, bool]]:
+    """The questions that nobody is answering: name, commit, the answer to replace, and whether it had its first turn. A short one goes before a long one that was asked just before it."""
     done = mail("fetch", "-q", "--prune", "--no-tags", ORIGIN, "+refs/ask/questions/*:refs/ask/questions/*")
     if done.returncode:
         print("fetch:", done.stderr.strip(), flush=True)
@@ -111,17 +114,21 @@ def look() -> list[tuple[str, str, str]]:
     for line in mail("for-each-ref", "--format=%(objectname) %(refname) %(creatordate:unix)", "refs/ask/questions").stdout.splitlines():
         oid, ref, when = line.split()
         name = ref.removeprefix("refs/ask/questions/")
+        long = False
         if old := taken.get(name, ""):  # someone is at it, unless that runner has died
             mail("fetch", "-q", "--no-tags", ORIGIN, old)
             try:
                 said = json.loads(mail("show", f"{old}:state.json").stdout)
                 if said["state"] == "started" and time.time() < said["time"] + 60 * said["minutes"] + 600:
                     continue
+                long = said["state"] == "long"
+                if long and MACHINE == QUICK and time.time() < said["time"] + ALONE:
+                    continue
             except (ValueError, KeyError):
                 pass
         order, minutes = (mail("show", f"{oid}:{file}").stdout.strip() for file in ("order", "minutes"))
-        found.append((order, int(when) + 60 * int(minutes), name, oid, old))
-    return [(name, oid, old) for _order, _by, name, oid, old in sorted(found)]
+        found.append((order, long != (MACHINE in LASTING), int(when) + 60 * int(minutes), name, oid, old, long))
+    return [entry[3:] for entry in sorted(found)]
 
 
 def sweep() -> None:
@@ -184,7 +191,19 @@ def begun(script: str, name: str, log: object) -> subprocess.Popen:
     return subprocess.Popen(asker("bash", f"{TEMP}/question.sh", ASK=name, UV_OFFLINE="1", **places), stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, start_new_session=True)
 
 
-def answer(name: str, oid: str, old: str) -> None:
+def ended(process: subprocess.Popen, seconds: float, long: bool) -> int | str:
+    """Waits for a question: its exit code, "cut off" at its limit, or "long" after its first turn if another one waits for that."""
+    began = time.time()
+    while (left := began + seconds - time.time()) > 0:
+        try:
+            return process.wait(min(left, 15))
+        except subprocess.TimeoutExpired:
+            if not long and MACHINE not in LASTING and time.time() - began > FIRST and any(not tried for *_, tried in look()):
+                return "long"
+    return "cut off"
+
+
+def answer(name: str, oid: str, old: str, long: bool) -> None:
     part = lambda file: mail("show", f"{oid}:{file}").stdout  # noqa: E731
     sha, minutes = part("sha").strip(), min(int(part("minutes") or MINUTES), MINUTES)
     facts = {"sha": sha, "minutes": minutes, "waited": int(time.time()) - int(mail("show", "-s", "--format=%ct", oid).stdout)}
@@ -200,12 +219,13 @@ def answer(name: str, oid: str, old: str) -> None:
             code: int | str = 128
         else:
             process = begun(part("question.sh"), name, log)
-            try:
-                code = process.wait(60 * minutes)
-            except subprocess.TimeoutExpired:
-                code = "cut off"
+            code = ended(process, 60 * minutes, long)
             end(process, 10 if code == "cut off" else 1)
             own(f"{TEMP}/out", "")
+    if code == "long":
+        print(f"== {name}: goes behind the others after {time.time() - began:.0f} s", flush=True)
+        mail("push", "-q", f"--force-with-lease=refs/ask/answers/{name}:{claim}", ORIGIN, f"{commit(state(name, state='long', **facts), claim)}:refs/ask/answers/{name}")
+        return
     with open(f"{folder}/log", errors="replace") as file:
         text = file.read()
     if len(text) > 4e6:
@@ -235,13 +255,49 @@ def answer(name: str, oid: str, old: str) -> None:
         time.sleep(wait)
 
 
+def newer(at: str) -> str:
+    """The program as main has it at ``at``, if that is another one and can be read."""
+    done = mail("fetch", "-q", "--depth=1", "--no-tags", "--filter=blob:none", "origin", at, of=PROGRAM)
+    text = "" if done.returncode else mail("show", f"{at}:.github/scripts/answer.py", of=PROGRAM).stdout
+    with open(__file__) as file:
+        if not text or text == file.read():
+            return ""
+    try:
+        compile(text, "answer.py", "exec")
+    except SyntaxError as error:
+        print(f"main's version of this program can't be read: {error}", flush=True)
+        return ""
+    return text
+
+
+def go_on_as(text: str) -> None:
+    print("goes on as main's version of this program", flush=True)
+    with open(__file__, "w") as file:
+        file.write(text)
+    out, into = os.pipe()
+    os.write(into, f"{TOKEN}\n".encode())
+    os.close(into)
+    os.dup2(out, 0)
+    os.environ["ANSWERS_SINCE"] = str(START)
+    os.execv(sys.executable, [sys.executable, "-u", __file__])
+
+
 def main() -> None:
-    subprocess.run(["git", "init", "-q", "--bare", MAIL], check=True)
+    for place in (MAIL, PROGRAM):
+        subprocess.run(["git", "init", "-q", "--bare", place], check=True)
+    mail("config", "remote.origin.url", ORIGIN, of=PROGRAM)
     with open(f"{TEMP}/prelude.sh", "w") as file:
         file.write(PRELUDE)
     sweep()
-    last, ahead, at = time.time(), None, ""
+    last, ahead, at, looked = time.time(), None, "", ""
     while time.time() - last < IDLE and time.time() - START < LONGEST and shutil.disk_usage(".").free > ROOM:
+        newest = mail("ls-remote", ORIGIN, "refs/heads/main").stdout[:40]
+        if newest and newest != looked:
+            looked = newest
+            if text := newer(newest):
+                if ahead:
+                    end(ahead, 1)
+                go_on_as(text)
         if waiting := look():
             if ahead:
                 if ahead.poll() is None:
@@ -251,7 +307,6 @@ def main() -> None:
             answer(*waiting[0])
             last = time.time()
             continue
-        newest = mail("ls-remote", ORIGIN, "refs/heads/main").stdout[:40]
         if newest and newest != at and (ahead is None or ahead.poll() is not None):
             at = newest
             if not ready(newest):

@@ -384,7 +384,8 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
     assert not (tmp_path / "model").exists()
     told = capsys.readouterr().err
     assert f"the same command goes on from {tmp_path / '.model.work'}" in told
-    assert all(f"trait {index + 1} of 2 is {name}, with " in told for index, name in enumerate(_cohort(np.random.default_rng(5)).model_names)) and " of them cases" in told
+    names = _cohort(np.random.default_rng(5)).model_names
+    assert all(f"trait {index + 1} of {len(names)} is {name}, with " in told for index, name in enumerate(names)) and " of them cases" in told
     monkeypatch.setattr(_StubDriver, "__call__", resumed)
     assert write_model(*asked) == {}
     assert sorted(path.name for path in tmp_path.iterdir()) == ["cohort.npz", "model", "store"]

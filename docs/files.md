@@ -19,29 +19,51 @@ The files of the Python functions and of the biobank pipeline are on [another pa
 - **A missing genotype** gets the mean of the other people's.
 - **Structural variants** are recognised in a VCF by their alleles, `SVTYPE`, `SVLEN` and `END`. PLINK and BGEN files can't say these:
   give a table with `--svs`, with the columns `id` (as in the genotype file), `type` (`DEL`, `DUP`, `INS`, `INV` and so on) and `length`.
-- **The genome build** is read from a VCF's header, where it gives the length of chromosome 1. For other files say it with `--build GRCh38` (or `GRCh37`, `T2T-CHM13`). For
+- **The genome build** is read from a VCF's header, where it gives the length of any chromosome. For other files say it with `--build GRCh38` (or `GRCh37`, `T2T-CHM13`). For
   GRCh38, also called hg38, a fit knows what each variant does to genes; for the others it does without.
 
 At the end the command says how many variants of each type it found, how well they are imputed, and what it left out and why.
 
 ## People: `people.tsv`
 
-A line for each person, with the columns' names in the first line; tabs, commas or spaces between them.
+A line for each person, with the columns' names in the first line; tabs, semicolons, commas or spaces between them.
 
 | Column | |
 |---|---|
 | `id` | the person's name in the genotype files. `IID` does as well |
-| the traits | a number; or 0 and 1, `no` and `yes`, `control` and `case`, or PLINK's 1 and 2 for a yes/no trait |
+| the traits | a number; or 0 and 1, `no` and `yes`, `control` and `case`, or PLINK's 1 and 2 for a yes/no trait. PLINK's 0 and -9 for a missing value have to be `NA` |
 | the covariates | a number, or a word for a group, such as `female` or a centre's name |
 | `family` | optional, `FID` does as well: people with the same one are held out together or not at all |
 
 Write `NA` where a value isn't known. Who lacks a trait doesn't count for it; who lacks a covariate is left out of the fit.
+
+**A table of new people**, for `sv-pgs score`, writes groups and yes/no traits as the table of the fit did. A group that the fit doesn't know is refused: `male` isn't `M`. Somebody from a centre that wasn't
+in the fit gets `NA` for it, and then a score but no prediction.
 
 **What belongs among the covariates:** age, sex, whatever differs between batches or centres, and the first principal components of the
 genotypes, which `plink2 --pca` makes. Without them a score can learn where people come from instead of what their variants do.
 
 **Relatives** make a score look better than it is if one trains and the other is held out. The fit doesn't look for them. Give them the same
 `family`, or leave one of each pair out.
+
+## A published score: `--published-score FILE`
+
+A trait with few cases says little about its variants by itself. A score that others made from a large study can say more, and the fit can build on it: it learns from your people how much the
+score counts for each of your traits, and their own effects beside it. Give the option once for each score. A score of a related trait does as well.
+
+- **The file** is one of the [PGS Catalog](https://www.pgscatalog.org), as you download it, packed or not. For genotypes on GRCh38 take the one that ends with `_hmPOS_GRCh38.txt.gz`. A file on another
+  build is refused, not converted.
+- **One of your own** has the same form: a line `#genome_build=GRCh38`, then a table with the columns `chr_name`, `chr_position`, `effect_allele`, `other_allele` and `effect_weight`, the weight for each copy
+  of the effect allele. For a yes/no trait these are logarithms of odds ratios.
+- **Association results are no score.** A table with `beta` and `p_value` counts what linked variants share many times over. Give a score that was made from it.
+- **Nobody of your people may have been in the study behind the score.** Then the score knows them already: the accuracy comes out too high, and the score counts for too much in new people as well. No
+  file says who was in a study, so the program can't see it.
+- **The variants** are found by position and both alleles. The command says how many are there and how much of the score they carry. One that your genotypes lack is missing for new people too.
+- **Files that say less are fine too.** If a file names only the effect allele of a single letter, your genotypes tell the other one. If some of its variants name the other strand, they are turned, and those where
+  that can't be seen, with A and T or C and G, count for less, by how often it happens in this file. The command says how many lines it left out and why.
+- **In the model** the score is part of the variants' effects, so `sv-pgs score` needs no file. `summary.txt` says how much each score counts for each trait, with the standard error. A score that says
+  nothing about a trait gets a weight near 0 and costs about as much as one more covariate. Where your people say nothing beyond the published scores that the fit can measure, the trait still has scores
+  from these, but no range, and `summary.txt` says so.
 
 ## The result: `sv-pgs fit STORE PEOPLE RESULT`
 
@@ -78,7 +100,7 @@ everybody in the fit, so the scores that it gives these people look better than 
 | `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. **Usually too narrow**, the more so for yes/no traits: see below |
 | `prediction` | what score and covariates say together: the trait, or the chance to have it. `NA` for who lacks a covariate |
 | `observed` | the trait as the table of people has it |
-| `used_as` | what they were to the model that gives the score: `training`, `held out`, or `new` for people whom the fit didn't know |
+| `used_as` | what they were to the model that gives the score: `training`, `held out`, `new` for people whom the fit didn't know, or `not told` where the model is a version to give away, which doesn't say who trained it |
 
 **The range isn't repaired yet.** In simulated traits of 1,000 people and 600 variants it held the true genetic value of about 80 to 90% of the people for measured traits and of
 66 to 78% for yes/no traits, where it should be 90% ([the runs](../benchmarks/results/correctness/README.md)).
@@ -141,6 +163,7 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 | `people.tsv` | for each trait who trained both models (`training`), who was `held out first` and trained only the final one, and `NA` for who lacks the trait |
 | `model/` | the model for `sv-pgs score`, with every variant. One of another version of the package is refused: fit it again |
 | `first_model/` | the first model, which the accuracy is of. `sv-pgs share` measures its price on it |
+| `columns.tsv` | how the table of people was read, for `sv-pgs score` to read another one alike: which value of a yes/no trait means yes, and the groups of each covariate, first the one that the others are compared with |
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
 | `log.txt` | everything the run said, with times and memory |
 
@@ -166,7 +189,7 @@ The full model holds rare variants, so make this version before you pass it on. 
 - **A variant stays** for a trait if at least `N` of the people who trained it carry the rarer allele. A dosage counts as the nearest number of copies, and of a copy number those count who
   have another one than most.
 - **A trait is left out** if fewer than `N` people trained it, are its cases or aren't, or tell the effect of one of its covariates, such as a small centre. The command says which.
-- **`OUTPUT` holds** `model/` and `sites.vcf.gz` with what stays, `accuracy.tsv` and `summary.txt`, which says how many variants went and what that costs: the accuracy of the first model
+- **`OUTPUT` holds** `model/`, `columns.tsv` and `sites.vcf.gz` with what stays, `accuracy.tsv` and `summary.txt`, which says how many variants went and what that costs: the accuracy of the first model
   without the same variants, in the people held out from it, beside that with all. No table there counts fewer than `N` people, none lists anybody, and the model has no fingerprints of the data.
 
 `sv-pgs score OUTPUT ...` takes it like the result of a fit. What the rare variants would add is missing for everybody, so the range is wider.

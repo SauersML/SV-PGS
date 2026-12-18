@@ -59,6 +59,42 @@ arms belong on the same type of machine.
 A fit holds its genotypes in memory, up to a quarter of a byte for each person and record, and writes them to the run disk once, beside its
 work. A fit that is taken up again reads them from there and not the store. One whose disk has no room for them goes on without that copy.
 
+## On Spot machines
+
+A Spot machine costs about a quarter of the normal price on C3D, and Google may take it away at any moment. A run loses little by that.
+
+**What to type.** The command of a fit, with `PROVISIONING_MODEL=SPOT` and the most that you want to pay, and then the follower:
+
+    MACHINE_TYPE=c3d-highmem-60 GPU_TYPE= RUN_DISK_TYPE=pd-balanced RUN_DISK_GB=2000 PROVISIONING_MODEL=SPOT SPEND_CAP_USD=40 python3 launcher/workspace/submit.py fit
+    launcher/workspace/follow.sh start FILE
+
+`submit.py` names `FILE` at its end. Without the follower Batch replaces a lost machine once (`MAX_RETRIES`), and after that the same `submit.py` command goes on
+where the run was. A round's own follower does the same for all of its jobs.
+
+**What happens when a machine goes.** The next one starts with an empty disk and fetches what it needs from the run's mirror: the finished steps, the finished
+models, and the last save of each model that was being fitted. A fit saves every five minutes, and what is saved is sent within about a minute. So a lost machine costs
+the work since its last save, ten minutes at most by calculation, and the time until the next one is at work. That time isn't measured at full size yet. A machine that is told
+in time uses its last 25 seconds to save and send once more, but nothing depends on that.
+
+The result stays the same. In a test with 2,000 made-up people and one measured trait, `sv-pgs import`, `fit` and `score` were killed ten times in all and went on, also with another number of
+processors: every result file was the same byte for byte, except `summary.txt`, which also differs between two undisturbed runs.
+
+**How many lost machines a fit of 10 hours stands.** As many as the money allows, as long as each job saves something new. Only `max_resubmissions` jobs in a row that save nothing end it.
+Calculated from the list prices in `spend.py`, with a run disk of 2,000 GB:
+
+| | c3d-highmem-30 | c3d-highmem-60 |
+| --- | --- | --- |
+| 10 hours without a loss, Spot | $7.40 | $12.00 |
+| the same at the normal price | $21.10 | $39.50 |
+| each lost machine, if it costs 10 minutes | $.12 | $.20 |
+| each lost machine, if it costs 30 minutes | $.37 | $.60 |
+
+Twenty lost machines at 30 minutes each would turn 10 hours into 20, and $12 into $24 on c3d-highmem-60. That is still less than the normal price.
+
+**Keep the same `MACHINE_TYPE` until a fit of yes/no traits has finished.** On another type of processor such a fit stops at its start and says so. All C3D machines have
+[the same processor](https://docs.cloud.google.com/compute/docs/cpu-platforms), so a new C3D machine always fits. A fit of measured traits also continues on another processor. Going on from a machine with
+GPUs to one without, or back, isn't tested. A machine with less free memory than `fit_memory_gb` is refused before the fit begins.
+
 ## One disease first
 
     RUN_ID=<run> BUDGET_SLOT=first FIT_FIRST=type2_diabetes THROUGH=export python3 launcher/workspace/submit.py fit
@@ -167,6 +203,15 @@ says in one line whether the cap is enough for all jobs side by side. The cap of
 
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.
+
+**The number for all traits.** Each run's report has its own trait alone. Once the runs are finished, this puts them together:
+
+    all-of-us main-number gs://<ops bucket>/svpgs/<run> gs://<ops bucket>/svpgs/<run> ... --out FOLDER
+
+It starts no fit and writes nothing to the bucket. The tables in `FOLDER` are the ones that a single run of all these traits would
+have (`across_traits.tsv`, `trait_covariance.tsv`, `heterogeneity.tsv`). The first row's `relative_gain` is the main number, and its `own_gains` names the traits whose own gain is seen. A trait
+whose run isn't finished is named there and counted among those left out. Runs that don't belong together are refused with the
+reason. If the config's `left_out_people` is a path that this machine doesn't have, `--left-out-people` says where the list lies here.
 
 **The form before.** Up to commit `d12f664a6dd2` each arm had a run of its own, and `submit.sh` submitted the jobs. A run that has begun
 is finished with the commit it was begun with. The `samples` and `store` of such a run serve a new one as its base.

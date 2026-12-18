@@ -1,18 +1,21 @@
 // The log odds that yes/no traits' likelihoods are written about, for many traits at once: ``yes_no_terms.about`` on a card, and what the chains keep of them.
 //
-// A trait's likelihood is written about log odds eta0, where it has the weights w and the slope ``pull`` for each person. A chain with the log odds eta keeps r = w (eta0 - eta) + pull, less what the
+// A trait's likelihood is written about log odds eta0, where it has the weights w and the slope ``pull`` for each person: means over log odds that spread about eta0 as far as the chains still move them, one
+// variance for all people (``variances`` [trait], with the ``steps`` and ``halves`` of its rule: averages.h). ``odds`` and ``moved`` say what it is. A chain with the log odds eta keeps r = w (eta0 - eta) + pull, less what the
 // covariates explain of it. So eta = eta0 + (pull - r) / w. To write the likelihood anew ``odds`` turns every r into eta and gives each trait's mean of them. ``about`` and ``sums`` find the
 // covariates' best coefficients beside that mean, by Newton's steps for all traits together; the caller solves for a step, of as many numbers as covariates. ``slopes``, ``covered`` and
 // ``take_out`` then make the r about the new log odds.
 //
-// Shapes: score, signs, predictor, chance, weights, pull [trait][person]; residuals [trait x chain][person], a trait's chains one after the other; covariates [trait]: where its own are,
+// Shapes: score, signs, predictor, weights, pull, apart [trait][person]; residuals [trait x chain][person], a trait's chains one after the other; covariates [trait]: where its own are,
 // [COVARIATES][person]; coefficients [trait][COVARIATES]; steps [trait x chain][COVARIATES]. signs: 1 for a case, -1 for a control, 0 for who doesn't count and past the last person, who gets 0 everywhere.
 // Sums over people are made for each CHUNK of them, one after the other, so they have the same bits however the chunks are shared among cards.
 //
-// Operations for T traits of N people, with C covariates: ``about`` 2 C + 60 a person and trait, ``sums`` 2 C^2 + 4 C, in double precision: 200 traits, 100,000 people and 20 covariates are 2e10.
+// Operations for T traits of N people, with C covariates: ``about`` 2 C + 40 a node and person of each trait, ``sums`` 2 C^2 + 4 C, in double precision: 200 traits, 100,000 people and 20 covariates are 2e10.
 // Bytes read by ``sums``: 6 C^2 a person and trait, most from the cache, since a block's threads go through the same people.
 //
 // COVARIATES is a constant of the caller.
+
+#include "averages.h"
 
 #define CHUNK 8192
 #define ENTRIES (1 + COVARIATES + COVARIATES * (COVARIATES + 1) / 2)
@@ -24,32 +27,45 @@ __device__ __forceinline__ double line_of(const double* const coefficients, cons
     return line;
 }
 
-// The log odds score + C coefficients, the chance there, the weights and the slope. ``weak`` is the precision of a weak prior of everybody's log odds around ``level``: it keeps them finite where
+// The log odds score + C coefficients, and the weights and the slope there. ``weak`` is the precision of a weak prior of everybody's log odds around ``level``: it keeps them finite where
 // the covariates separate the cases. One block of threads for so many people of a trait.
 extern "C" __global__ void about(
-    const float* const score, const double* const coefficients, const float* const signs, const float* const* const covariates, const double* const levels, const double* const weaks, const int people,
-    float* const predictor, float* const chance, float* const weights, float* const pull)
+    const float* const score, const double* const coefficients, const float* const signs, const float* const* const covariates, const double* const levels, const double* const weaks,
+    const double* const variances, const double* const steps, const int* const halves, const int people, float* const predictor, float* const weights, float* const pull)
 {
     const int person = blockIdx.x * blockDim.x + threadIdx.x, trait = blockIdx.y;
     if (person >= people) return;
     const long long at = (long long)trait * people + person;
     const double sign = signs[at], weak = weaks[trait];
     if (sign == 0.0) {
-        predictor[at] = chance[at] = weights[at] = pull[at] = 0.0f;
+        predictor[at] = weights[at] = pull[at] = 0.0f;
         return;
     }
     const double eta = (double)score[at] + line_of(coefficients + (long long)trait * COVARIATES, covariates[trait], people, person);
-    const double away = 1.0 / (1.0 + exp(sign * eta));  // the chance of the label that this person doesn't have
+    double away[2];  // the chance of the label that this person doesn't have, and its square
+    powers_of<2>(-sign * eta, {sqrt(variances[trait]), steps[trait], halves[trait]}, away);
     predictor[at] = (float)eta;
-    chance[at] = (float)(1.0 / (1.0 + exp(-eta)));
-    weights[at] = (float)(away * (1.0 - away) + weak);
-    pull[at] = (float)(sign * away - weak * (eta - levels[trait]));
+    weights[at] = (float)(away[0] - away[1] + weak);
+    pull[at] = (float)(sign * away[0] - weak * (eta - levels[trait]));
+}
+
+// bends [2][trait][person]: the third and the fourth derivative of log(1 + e^eta), w (1 - 2 p) and w (1 - 6 w) with w = p - p^2, as means like the weights.
+extern "C" __global__ void bends(
+    const float* const predictor, const float* const signs, const double* const variances, const double* const steps, const int* const halves, const int people, const int traits, float* const bends)
+{
+    const int person = blockIdx.x * blockDim.x + threadIdx.x, trait = blockIdx.y;
+    if (person >= people) return;
+    const long long at = (long long)trait * people + person;
+    double p[4] = {0.0, 0.0, 0.0, 0.0};
+    if (signs[at] != 0.0f) powers_of<4>(predictor[at], {sqrt(variances[trait]), steps[trait], halves[trait]}, p);
+    bends[at] = (float)(p[0] - 3.0 * p[1] + 2.0 * p[2]);
+    bends[(long long)traits * people + at] = (float)(p[0] - 7.0 * p[1] + 12.0 * p[2] - 6.0 * p[3]);
 }
 
 // out [chunk][trait][ENTRIES]: the log likelihood at the same log odds, C'pull, and C'WC, of which the pairs i <= j row by row. A thread an entry.
 extern "C" __global__ void sums(
     const float* const score, const double* const coefficients, const float* const signs, const float* const* const covariates, const double* const levels, const double* const weaks,
-    const float* const weights, const float* const pull, const int people, const int traits, double* const out)
+    const double* const variances, const double* const steps, const int* const halves, const float* const weights, const float* const pull, const int people, const int traits, double* const out)
 {
     const int entry = blockIdx.x * blockDim.x + threadIdx.x, trait = blockIdx.y, chunk = blockIdx.z;
     if (entry >= ENTRIES) return;
@@ -59,6 +75,7 @@ extern "C" __global__ void sums(
     while (other >= COVARIATES - one) other -= COVARIATES - one++;
     other += one;
     const int last = (chunk + 1) * CHUNK < people ? (chunk + 1) * CHUNK : people;
+    const Spread spread = {sqrt(variances[trait]), steps[trait], halves[trait]};
     double sum = 0.0;
     for (int person = chunk * CHUNK; person < last; ++person) {
         const long long at = first + person;
@@ -66,29 +83,43 @@ extern "C" __global__ void sums(
             const double sign = signs[at];
             if (sign == 0.0) continue;
             const double eta = (double)score[at] + line_of(coefficients + (long long)trait * COVARIATES, own, people, person), from = eta - levels[trait];
-            sum -= log1p(exp(-fabs(eta))) + (sign * eta < 0.0 ? fabs(eta) : 0.0) + 0.5 * weaks[trait] * from * from;
+            sum -= mean_loss(-sign * eta, spread) + 0.5 * weaks[trait] * from * from;
         } else if (entry <= COVARIATES) sum += (double)pull[at] * (double)own[(long long)(entry - 1) * people + person];
         else sum += (double)weights[at] * (double)own[(long long)one * people + person] * (double)own[(long long)other * people + person];
     }
     out[((long long)chunk * traits + trait) * ENTRIES + entry] = sum;
 }
 
-// Every chain's r becomes its log odds, and score their mean over each trait's chains.
+// Every chain's r becomes its log odds, score their mean over each trait's chains, and ``apart`` their variance.
 extern "C" __global__ void odds(
-    const float* const predictor, const float* const weights, const float* const pull, const int people, const int chains, float* const residuals, float* const score)
+    const float* const predictor, const float* const weights, const float* const pull, const int people, const int chains, float* const residuals, float* const score,
+    float* const apart)
 {
     const int person = blockIdx.x * blockDim.x + threadIdx.x, trait = blockIdx.y;
     if (person >= people) return;
     const long long at = (long long)trait * people + person;
     const double weight = weights[at];
-    double sum = 0.0;
+    double sum = 0.0, squares = 0.0;  // of how far each is from the old ones
     for (int chain = 0; chain < chains; ++chain) {
         float* const own = residuals + ((long long)trait * chains + chain) * people + person;
-        const double eta = weight > 0.0 ? (double)predictor[at] + ((double)pull[at] - (double)*own) / weight : 0.0;
-        *own = (float)eta;
-        sum += eta;
+        const double from = weight > 0.0 ? ((double)pull[at] - (double)*own) / weight : 0.0;
+        *own = (float)((double)predictor[at] + from);
+        sum += from;
+        squares += from * from;
     }
-    score[at] = (float)(sum / chains);
+    score[at] = (float)((double)predictor[at] + sum / chains);
+    apart[at] = (float)((squares - sum * sum / chains) / (chains - 1));
+}
+
+// out [chunk][trait]: the sum of ``apart`` over people. A thread a trait.
+extern "C" __global__ void moved(const float* const apart, const int people, const int traits, double* const out)
+{
+    const int trait = blockIdx.x * blockDim.x + threadIdx.x, chunk = blockIdx.y;
+    if (trait >= traits) return;
+    const int last = (chunk + 1) * CHUNK < people ? (chunk + 1) * CHUNK : people;
+    double sum = 0.0;
+    for (int person = chunk * CHUNK; person < last; ++person) sum += (double)apart[(long long)trait * people + person];
+    out[(long long)chunk * traits + trait] = sum;
 }
 
 // The way back about the new log odds, with the covariates' part still in it.

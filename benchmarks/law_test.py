@@ -40,6 +40,9 @@ A prior made of published numbers fits these by construction, so each has three 
 own enrichments, from 1 to 20 in exons and 1 to 30 in conserved places, even on the log scale (38 would be all of the heritability); ``none_``, where
 nothing but frequency matters, structural variants neither; and ``against_``, where the published factor of one annotation is turned over, conserved
 places in the even draws and exons in the odd ones.
+The ``whole_`` kinds have the signal per record of a real genome, the others about twice that of a measured trait and more than four times that of a
+disease: a heritability of .23 (measured) and .11 (diseases, on the liability scale) in 82 such stretches, the medians of Ge et al. 2017 times 1.3 for what
+whole genomes add. They have the laws of ``sparse`` and ``dense``, and of ``sparse5`` and ``dense5`` with 5 and with 1 % cases. 82 draws are one genome.
 ``quantitative`` is the source's own trait with the law of ``simulate.causal_effects``. Its genetic value comes from the true alleles, not from the
 dosages that every law here is about, so its row ``true`` is the law of the effects on the alleles, rescaled by one slope, and no ceiling: another law
 can be better. It shows what imputation errors do and doesn't count when a version is judged. Draws from ``FINAL`` on are for the last comparison: ``cohort``
@@ -90,6 +93,9 @@ TRAITS = {
 } | {
     annotations + kind: (0.006, cases, (acting / 100_000, 1.0, -0.5, annotations or ENRICHED))
     for annotations in ("", "wide_", "none_", "against_") for kind, cases, acting in (("sparse", None, 140), ("sparse5", 0.05, 65), ("dense", None, 620), ("dense5", 0.05, 370), ("few", 0.01, 16))
+} | {
+    f"whole_{kind}": (heritability / 82, cases, (acting / 100_000, 1.0, -0.5, ENRICHED))
+    for kind, heritability, cases, acting in (("sparse", 0.23, None, 140), ("dense", 0.23, None, 620), ("sparse5", 0.11, 0.05, 65), ("dense5", 0.11, 0.05, 370), ("sparse1", 0.11, 0.01, 65), ("dense1", 0.11, 0.01, 370))
 }
 """Expected heritability beyond the covariates (on the liability scale for a disease), the share of cases, and the law's form. New ones go to the end: a
 trait's draws depend on its place."""
@@ -116,9 +122,10 @@ def commit() -> str:
 # ---------------------------------------------------------------- the traits
 
 
-def smooth(position: np.ndarray, rng: np.random.Generator) -> np.ndarray:
-    """A stationary normal process along the genome."""
-    kept, fresh = np.exp(-np.diff(position, prepend=position[0]) / REACH), rng.standard_normal(position.size)
+def smooth(chromosome: np.ndarray, position: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """A stationary normal process along each chromosome."""
+    same = np.diff(chromosome, prepend=chromosome[0]) == 0
+    kept, fresh = np.where(same, np.exp(-np.diff(position, prepend=position[0]) * same / REACH), 0.0), rng.standard_normal(position.size)
     values = fresh.copy()
     for j in range(1, position.size):
         values[j] = kept[j] * values[j - 1] + np.sqrt(1.0 - kept[j] ** 2) * fresh[j]
@@ -126,8 +133,8 @@ def smooth(position: np.ndarray, rng: np.random.Generator) -> np.ndarray:
 
 
 def annotated(records: dict[str, np.ndarray], rng: np.random.Generator) -> dict[str, np.ndarray]:
-    count, position = records["kind"].size, records["position"]
-    drawn = {"conserved": rng.random(count) < CONSERVED, "activity": smooth(position, rng), "noise_smooth": smooth(position, rng), "noise_normal": rng.standard_normal(count),
+    count, place = records["kind"].size, (records["chromosome"], records["position"])
+    drawn = {"conserved": rng.random(count) < CONSERVED, "activity": smooth(*place, rng), "noise_smooth": smooth(*place, rng), "noise_normal": rng.standard_normal(count),
              "noise_common": rng.random(count) < COMMON, "noise_rare": rng.random(count) < RARE}
     return {**records, **drawn, "annotation_names": np.array([*USEFUL, *USELESS])}
 

@@ -8,9 +8,13 @@
 heritability .05, exact learning with a share and a variance for the SVs of their own came .061 closer to the best possible r2 than with one for all.*
 
 **Answer.** In exact sampling at heritability .05, from about 44 SVs on if they clearly differ from the other records (a tenth has an effect, with ten times the
-variance): r2 rises by .012 (standard error .003) with 44 SVs and by .052 (.010) with 176, and costs about .002 where they don't differ. At heritability .005
-only 176 such SVs pay (.091 (.024)), and 11 or 44 that differ little cost .013 to .017 (.004 to .006). A class that leans on the others
-costs nothing measurable in any case, but at .005 it keeps only a sixth of that gain, so for weak traits neither way is the better default.
+variance): r2 rises by .012 (standard error .003) with 44 SVs and by .052 (.010) with 176, and costs about .002 where they don't differ. A class that leans on the others
+costs nothing measurable there and keeps .98 of the gain. For heritability .005 there is no answer: all ways there had a prior that rules out the true size of an effect.
+
+**The fault at .005,** found on 18 December: every learned prior here holds the variance of an effect for as likely as two effects of ten times the noise make it. At .005 the true variance
+of an ordinary effect is 20 to 55 times smaller, which that prior gives a chance below 1e-8. So the columns for .005 below compare ways that are all wrong about the effects' size, and rules 1 to 3
+say nothing there. At .05 it is 2 to 6 times smaller, with a chance of .14 (`alike`) to .004 (`apart`, 176 SVs); how much that matters there isn't measured. `../shared_class` repeats
+`together`, `own` and leaning alone (`of_1`) at both heritabilities with a wide prior.
 
 ## What was found
 

@@ -1,6 +1,6 @@
 # Real traits of 13,950 yeast offspring: is SV-PGS better than ridge regression, and how long does it take?
 
-*No fit of the package has ended with a score yet. The first stopped before a sweep, because the covariates explain 2,071 of the 310,240 records wholly; such records are left out since 431b6d6c. The split, the rule and the expectations on this page were written before anyone had looked at a score.*
+*Fits end, and no score has been read. In a trial of their cost on 17 December 2026 (57ba366e, cohort `strains`, 4 cores each) 8 of 13 ended, after 10 to 26 minutes and with at most 4.5 GB; 5 were still going after 25 minutes. All 38 traits, each held out in both ways below, would take about 100 core hours or more, and ridge regression has to be fitted again. So eight traits come first, by the rule [below](#eight-traits-first). The split, the rule and the expectations on this page were written before anyone had looked at a score.*
 
 **Question.** With few individuals and very many variants, and linkage as strong as it gets: how much more does SV-PGS
 explain than ridge regression, does it still when whole families are new, and where does its time go?
@@ -35,6 +35,18 @@ outcome's variance within the crosses, so a score of the wrong size loses too.
 2. Ridge itself is checked against what it should reach. If the traits followed its model, with effects of any distribution that is the same for every
    record, its r2 would be the one in `expected.tsv` on average. The table comes from the genotypes and the training outcomes alone.
 3. A fit that fails or runs out of time is named and left out of the means, for both methods. One that ends without having converged counts, and the table says so.
+
+## Eight traits first
+
+*Written on 17 December 2026, before any score was read. Known by then: `expected.tsv`, and how long the fits of the first 13 traits took.*
+
+- **Which traits.** The 38 as they stand in `expected.tsv`, every fifth from the third on: `Caffeine_15mM_2`, `EGTA_5mM_3`, `Fructose_1`, `Magnesium_Chloride_1`, `Neomycin_5mg_mL_2`, `Sucrose_1`, `YNB_ph3_1`, `Zeocin_25ug_mL_3`. The fits of the first two hadn't ended after 25 minutes in the trial; they stay in.
+- **Which fits.** `strains` alone, where one fit scores held-out offspring of all 16 crosses. SV-PGS at f948bbdf2, four fits at a time with 4 cores each, stopped after 45 minutes. Ridge regression on the same offspring.
+- **The interval.** That of rule 1: in each cross the share that SV-PGS explains less the share that ridge explains, averaged over the traits; then the mean of these 16 numbers and Student's 95% interval with 15
+  degrees of freedom. It speaks of these eight traits in other crosses, not of other traits, so each trait's own difference stands beside it.
+- **Fits without a score.** Rule 3 holds: they are named and left out for both methods. With fewer than six traits left there is no answer.
+- **Expected.** The .015 of `predicted.tsv` (.005 to .03).
+- **Afterwards.** If the interval lies above 0, eight fits follow in which whole crosses are new. If not, the first question is why.
 
 ## What was expected
 

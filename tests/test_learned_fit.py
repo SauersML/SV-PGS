@@ -104,7 +104,11 @@ def test_a_law_s_variance_per_allele_goes_by_the_trait_s_own_people_whatever_the
     varies = codes[members[records.places]][:, own]
     left = np.mean(np.square(varies.T - covariates[own] @ np.linalg.lstsq(covariates[own], varies.T, rcond=None)[0]), axis=0)
     assert np.min(left / varies.var(axis=1)) < 0.05
-    per_code = records.scale[records.places] - np.log(left) - FREQUENCY_SLOPE[0] * np.log(varies.var(axis=1))
+    # None counts as rarer than with one allele among these people; the stored dosages of some vary less than that.
+    alleles, people = np.square(varies.std(axis=1) / units[members[records.places]]), np.count_nonzero(own)
+    one = (1.0 - 1.0 / people) / people
+    assert 0 < np.count_nonzero(alleles < one) < alleles.size // 2
+    per_code = records.scale[records.places] - np.log(left) - FREQUENCY_SLOPE[0] * np.log(np.maximum(alleles, one))
     np.testing.assert_allclose(per_code, per_code[0], atol=1e-6)
 
 
@@ -132,7 +136,7 @@ def test_a_long_deletion_is_structural_whether_or_not_the_store_states_its_lengt
         variant_class=kinds, ref_length=np.array([1, 1000, 4, 1]), alt_length=np.array([1, 1, 1, 301]), codes_per_unit=np.full(4, 127.0), annotation_legends={},
         annotations={"sv_length": np.array([1.0, 999.0, 3.0, 300.0])} if stated else {},
     )
-    group = SimpleNamespace(active_rows=np.arange(4), scales=np.array([40.0, 50.0, 60.0, 70.0]))
+    group = SimpleNamespace(active_rows=np.arange(4), scales=np.array([40.0, 50.0, 60.0, 70.0]), sample_count=1000)
     law = _law_columns(SimpleNamespace(variant_table=table), group, np.zeros(4), True)
     step, length = (law.others[:, law.names.index(name) - 1] for name in ("SV", "SV length"))
     np.testing.assert_allclose(step - step[0], [0.0, 1.0, 0.0, 1.0], atol=1e-12)
