@@ -20,14 +20,15 @@ __device__ __forceinline__ float peak_at(const float a, const float odds, const 
     return 0.5f * a * (top / (1.0f + top));
 }
 
-// A walk over every ``apart``-th node from ``from`` on, about 25 operations each: the sums of the weights times the shares' powers 0 to 4.
+// A walk over every ``apart``-th node from ``from`` on, about 25 operations each: the sums of the weights times the shares' powers 0 to 4. A node above the peak's has no
+// weight, and its exponential may be infinite: their product would be no number.
 __device__ __forceinline__ void walk(
     const float a, const float odds, const float peak, const float* density, const float* node_exp, const int nodes, const int from, const int apart, float* const sums)
 {
     float total = 0.0f, one = 0.0f, two = 0.0f, three = 0.0f, four = 0.0f;
     for (int k = from; k < nodes; k += apart) {
         const float ratio = odds * node_exp[k], root = rsqrtf(1.0f + ratio), share = ratio * root * root;
-        const float weight = density[k] * root * expf(0.5f * a * share - peak);
+        const float weight = density[k] > 0.0f ? density[k] * root * expf(0.5f * a * share - peak) : 0.0f;
         const float first = weight * share, second = first * share, third = second * share;
         total += weight; one += first; two += second; three += third; four += third * share;
     }
