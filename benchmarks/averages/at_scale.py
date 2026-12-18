@@ -1,10 +1,10 @@
 """The package's whole fit of a measured trait at real size: seconds and memory of every read, r2 after each of the sampler's, and whether the intervals hold.
 
-    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT LAW [--first PIECES] [--chains 32] [--burn 2] [--reads 8] [--people N]
+    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT LAW [--first PIECES] [--chains 16] [--burn 0] [--reads 4] [--people N]
 
 FOLDER is a cohort as ``prior_regions`` reads it. LAW is ``learned``, as in any fit, or a start of ``effect_law``: then the law is held there, at the level that the learner would begin with and without
 a slope for any column, and as many reads as learn a law go before the sampler. ``--first``, how many pieces of the genome a law begins on (from all at once where that is more than half of them), ``--chains``,
-``--burn`` and ``--reads`` take the place of the package's numbers.
+``--burn`` and ``--reads`` take the place of the package's numbers: the reads after the law is learned that don't count, by itself none, and those that do.
 
 ``LAW``: the numbers with which the rounds with the whole genome begin, those that are learned, and each column's factor in an effect's expected variance, with its 95 % interval.
 ``READ`` is one read of the genotypes: how many ``chains`` and ``pieces`` moved, the seconds in all and in each part, and for the sampler's ``spread between chains``, the variance of a person's score
@@ -100,8 +100,8 @@ def main() -> None:
     parser.add_argument("work", type=Path)
     parser.add_argument("trait")
     parser.add_argument("law", choices=(LEARNED, "few", "many", "wide"))
-    for name in ("chains", "burn", "reads"):
-        parser.add_argument(f"--{name}", type=int, default=getattr(posterior_chains, name.upper()))
+    for name, number in (("chains", posterior_chains.CHAINS), ("burn", 0), ("reads", posterior_chains.READS_ON)):
+        parser.add_argument(f"--{name}", type=int, default=number)
     parser.add_argument("--first", type=int)
     parser.add_argument("--people", type=int)
     given = parser.parse_args()
