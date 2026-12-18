@@ -199,7 +199,7 @@ def _unlisted(found: Found, frequency: F64Array, nobody: BoolArray, people: int)
     return chance
 
 
-def _moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[ScoringModel, float]:
+def moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[ScoringModel, float]:
     """A trait's model on the other store's records, and the part of its score's variance that they carry at least: a missing record counts as if no other said anything about it, but
     linked ones that are there carry much of it."""
     rows, means, scales = scoring.store_rows, scoring.signed_means, scoring.signed_scales
@@ -221,7 +221,7 @@ def _moved(scoring: ScoringModel, found: Found, unlisted: F64Array) -> tuple[Sco
     lost, whole = float(square @ unknown), float(square.sum())
     return replace(
         scoring, store_rows=row[there], signed_means=np.where(each == 1.0, own, (own + SIGNED_CODE_OFFSET) / each - SIGNED_CODE_OFFSET), signed_scales=scales[there] / each,
-        coefficients=sign * scoring.coefficients[there], constant=constant, missing_variance=lost + float(scoring.posterior_draws.variance @ unknown),
+        coefficients=sign * scoring.coefficients[there], constant=constant, missing_variance=scoring.missing_variance + lost + float(scoring.posterior_draws.variance @ unknown),
         # For a yes/no trait it already holds how uncertain all effects are, and lacks how much the missing records differ between people.
         genetic_variance=scoring.genetic_variance + (lost if scoring.trait_type == TraitType.BINARY else 0.0),
         posterior_draws=replace(law, effects=law.effects * sign[:, None].astype(np.float32), mean=law.mean * sign, positive=np.where(turned, 1.0 - law.positive, law.positive)),
@@ -242,7 +242,7 @@ def carried_over(model: FittedModel, sites: Path, store: DosageStore, other: Pat
     nobody = np.zeros(found.row.size, dtype=bool)
     nobody[there] = sums[found.row[there]] == np.where(found.turned[there], MAXIMUM_CODE * store.n_samples, 0)
     unlisted = _unlisted(found, frequency, nobody, store.n_samples)
-    moved, carried = zip(*(_moved(scoring, found, unlisted) for scoring in model.scoring), strict=True)
+    moved, carried = zip(*(moved(scoring, found, unlisted) for scoring in model.scoring), strict=True)
     provenance = replace(model.provenance, sites_digest=layout)
     return replace(model, scoring=moved, provenance=provenance), _said(model.model_names, found, np.isfinite(frequency), unlisted, carried)
 
@@ -259,5 +259,5 @@ def _said(names: tuple[str, ...], found: Found, read: BoolArray, unlisted: F64Ar
         lines.append(f"about {silent:,} of the missing ones were probably left out because nobody here has them, and are counted like that")
     lines += [f"{name}: the records that are there carry {'all' if part == 1.0 else f'at least {math.floor(100.0 * part)}%'} of the score's variance" for name, part in zip(names, carried)]
     if min(carried) < 1.0:
-        lines.append("For the rest everybody gets what is expected, and score_sd and the range are wider by it. Imputing the genotypes first, on a public panel, brings most small variants back")
+        lines.append("For the rest everybody gets what is expected, and the range is wider by it. Imputing the genotypes first, on a public panel, brings most small variants back")
     return lines

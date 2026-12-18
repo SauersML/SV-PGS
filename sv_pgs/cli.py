@@ -1,4 +1,4 @@
-"""The command line: ``sv-pgs import``, ``fit``, ``score``, ``annotate`` and ``example``."""
+"""The command line: ``sv-pgs import``, ``fit``, ``score``, ``share``, ``annotate`` and ``example``."""
 from __future__ import annotations
 
 import argparse
@@ -60,6 +60,16 @@ def build_parser() -> argparse.ArgumentParser:
     scores.add_argument("store", type=Path, metavar="STORE", help="the store with their genotypes: the one of the fit, or one that `sv-pgs import` made of other people's files")
     scores.add_argument("people", type=Path, metavar="PEOPLE", help="a table of the people to score, with a column id and the fit's covariates")
     scores.add_argument("output", type=Path, metavar="SCORES", help="the new table of scores")
+
+    shares = commands.add_parser(
+        "share", help="Write a second version of a model, to give away, without the variants that few people carry.",
+        description="A fitted model lists every variant of the people it was trained on, also those that only one of them carries. This writes a second version without the variants that few people carry, and says what they cost in the people held out. The full model stays as it is.",
+    )
+    shares.add_argument("result", type=Path, metavar="RESULT", help="what `sv-pgs fit` wrote")
+    shares.add_argument("store", type=Path, metavar="STORE", help="the store of the fit")
+    shares.add_argument("people", type=Path, metavar="PEOPLE", help="the table of people of the fit")
+    shares.add_argument("output", type=Path, metavar="OUTPUT", help="the new folder for the version to give away")
+    shares.add_argument("--carriers", required=True, type=int, metavar="N", help="keep a variant if at least so many of the people who trained the model carry it; the rules of your data say how many")
 
     adds = commands.add_parser(
         "annotate", formatter_class=argparse.RawDescriptionHelpFormatter, help="Add to a store what each variant does to genes and regulatory elements (hg38 only).",
@@ -130,6 +140,10 @@ def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
         return {}
     from sv_pgs.results import check_fit, fit_people, score_people
 
+    if args.command == "share":
+        from sv_pgs.share import share_model
+
+        return share_model(args.result, args.store, args.people, args.output, args.carriers, budget)
     if args.command == "score":
         return score_people(args.result, args.store, args.people, args.output, budget)
     if not args.traits:
@@ -167,7 +181,7 @@ def _main_impl(argv: list[str] | None = None) -> int:
         sys.stderr.flush()
         os._exit(1)
     for name, reason in failed.items():
-        sys.stderr.write(f"sv-pgs {args.command}: {name} FAILED, it has no scores: {reason}\n")
+        sys.stderr.write(f"sv-pgs {args.command}: {name} {'is left out' if args.command == 'share' else 'FAILED, it has no scores'}: {reason}\n")
     return FAILED_FITS if failed else 0
 
 
