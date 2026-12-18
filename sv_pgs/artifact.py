@@ -44,7 +44,7 @@ from sv_pgs.fast_scoring import (
     score_genetic,
     score_linear_predictor,
 )
-from sv_pgs.finished import IDENTITY_FILE, layout_digest, named_digest, tree_digest
+from sv_pgs.finished import IDENTITY_FILE, layout_digest, named_digest
 from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
 from sv_pgs.scale_mixture import MixtureHyperparameters
 
@@ -140,11 +140,6 @@ def code_digest() -> str:
         digest.update(path.relative_to(package).as_posix().encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
-
-
-def store_digest(store_root: str | Path) -> str:
-    """SHA-256 binding the complete store, including data and annotation shards."""
-    return tree_digest(store_root)
 
 
 def sites_digest(store_root: str | Path) -> str:
@@ -526,7 +521,7 @@ def _checked_store(models: Sequence[FittedModel], store: DosageStore) -> None:
     """Refuse a store whose records are not the training store's: the same variants, alleles, order and dosage units
     (``finished.layout_digest``). A store that does not record its alleles must be the training store itself."""
     layout = sites_digest(store.root)
-    whole = None if (store.root / IDENTITY_FILE).exists() else store_digest(store.root)
+    whole = None if (store.root / IDENTITY_FILE).exists() else store.digest
     for model in models:
         if layout != model.provenance.sites_digest:
             raise InputError(

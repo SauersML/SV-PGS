@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import threading
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -109,6 +110,13 @@ def made_up_trait(generator: np.random.Generator, dosage: np.ndarray) -> tuple[n
     genetic *= np.sqrt(0.5) / np.std(genetic)
     covariate = generator.standard_normal(dosage.shape[0])
     return covariate, 0.3 * covariate + genetic + np.sqrt(0.5) * generator.standard_normal(dosage.shape[0]), genetic
+
+
+def genotypes_written() -> None:
+    """Waits for the copy of its genotypes that a fit writes beside itself."""
+    for thread in threading.enumerate():
+        if thread.name == "keeping-genotypes":
+            thread.join()
 
 
 def trait_store(root: Path, seed: int, tied: bool = False, counts: tuple[int, int] = (180, 140)):

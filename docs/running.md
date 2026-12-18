@@ -7,7 +7,8 @@ the same before it begins, and ends at once where the machine is too small. Memo
 the disk.
 
 While it runs, the fit keeps a copy of the genotypes it uses in memory. How large that is stands in the first line that `--check` says about memory, and the
-memory for one trait includes it.
+memory for one trait includes it. It is written once to the result's disk too, beside the work, so that a fit that was stopped has it back at once. Where
+that disk has no room for it, the fit goes on without, and after a stop reads the store again.
 
 ## Stopping and going on
 

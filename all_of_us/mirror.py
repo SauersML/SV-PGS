@@ -22,12 +22,11 @@ from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from sv_pgs.finished import RECORD, UNDER_WAY, discard, places, read_record, sync, write_record
+from sv_pgs.finished import AWAY, RECORD, UNDER_WAY, discard, places, read_record, sync, write_record
 from all_of_us.bucket import GcsRemote, Object, Remote, cpus, crc32c, download
 from all_of_us.config import ARMS, REGIONS_DIRECTORY
 from all_of_us.run import (
     ARM_DONE,
-    AWAY,
     BASES,
     BATCHES,
     CARRIED,
@@ -274,10 +273,9 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
         LOGGER.warning("run mirror: %s was not pushed (%s: %s); the push goes on", name, type(error).__name__, error)
         failed.append((name, error))
 
-    def push_units(folder: Path, prefix: str, held: Mapping[str, Object]) -> None:
-        # A finished model first: it is the fit's newest state.
-        found = [place for place in places(folder) if UNDER_WAY not in place.relative_to(folder).parts]
-        send(sorted(found, key=lambda place: (place.name == ARM_DONE, place.parent.name != "models", place)), folder, prefix, held, moved)
+    def push_units(folder: Path, prefix: str, held: Mapping[str, Object], models: Collection[bool] = (True, False)) -> None:
+        found = [place for place in places(folder) if UNDER_WAY not in place.relative_to(folder).parts and (place.parent.name == "models") in models]
+        send(sorted(found, key=lambda place: (place.name == ARM_DONE, place)), folder, prefix, held, moved)
 
     def push_journal(journal: str) -> None:
         """What one fit goes on from. Fits are saved while others' saves are sent, so each is looked up when its turn comes, and what was there before
@@ -316,10 +314,13 @@ def push(run_directory: Path, remote: Remote, bases: Sequence[Remote] = (), arms
         return max((journal for journal in journals if name.startswith(f"{journal}/")), key=len, default=None)
 
     left = _left(run_directory, [name for name in mirrored_names if journal_of(name) is None])
+    # The fit's newest state first: its finished models, then what each fit goes on from. The rest can be made again, and can take minutes to send.
     for prefix, folder in folders.items():
-        push_units(folder, prefix, names[prefix])
+        push_units(folder, prefix, names[prefix], models=(True,))
     for journal in sorted(journals):
         push_journal(journal)
+    for prefix, folder in folders.items():
+        push_units(folder, prefix, names[prefix], models=(False,))
     for step in STEP_NAMES:
         place = run_directory / step
         # A region's link to its run's step is sent by the run's own push.

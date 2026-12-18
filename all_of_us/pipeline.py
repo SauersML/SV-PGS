@@ -252,7 +252,7 @@ _STEPS = (
 
 def _steps(run: Run, steps: Sequence[Step], through: str | None, place: str = "") -> dict[str, dict[str, Any]]:
     """Run ``steps`` in order, through ``through`` when given, and return the summaries of the finished ones, each named after
-    ``place``. A store shard's run ends at the store, of which it makes only a part. The run's opened store is closed at the end,
+    ``place``. A store shard's run ends at the store, of which it makes only a part. The run is closed at the end (``Run.close``),
     however it ends."""
     summaries = {}
     try:
@@ -267,9 +267,7 @@ def _steps(run: Run, steps: Sequence[Step], through: str | None, place: str = ""
             if step.name == through:
                 break
     finally:
-        if run.store is not None:
-            run.store.close()
-            run.store = None
+        run.close()
     return summaries
 
 

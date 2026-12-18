@@ -27,6 +27,8 @@ def places(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> np.ndarray:
                 lines.write(f"22\t{position}\trs{number + 1}\t{ref}\t{alt}\t.\t.\tRS={number + 1};VC=SNV;HD;KGPhase3;CAF=0.6,0.4;COMMON=1\n")
             # Left out: rare beside a common one, the same place on both builds, not on an array, and the same alleles on both strands.
             lines.write(f"22\t{positions[0] + 1}\trs9001\tA\tG\t.\t.\tVC=SNV;HD;CAF=0.99,0.01;COMMON=1\n22\t90000001\trs9002\tA\tG\t.\t.\tVC=SNV;HD;CAF=0.5,0.5;COMMON=1\n")
+            lines.write(f"X\t{positions[0]}\trs9005\tA\tG\t.\t.\tVC=SNV;HD;CAF=0.5,0.5;COMMON=1\nX\t{positions[1]}\trs9006\tT\tG\t.\t.\tVC=SNV;HD;CAF=0.5,0.5;COMMON=1\n")
+            lines.write(f"1\t{positions[0]}\trs9007\tA\tG\t.\t.\tVC=SNV;HD;CAF=0.5,0.5;COMMON=1\n")  # a window with one kind
             lines.write(f"22\t{positions[0] + 2}\trs9003\tA\tG\t.\t.\tVC=SNV;CAF=0.5,0.5;COMMON=1\n22\t{positions[0] + 3}\trs9004\tA\tT\t.\t.\tVC=SNV;HD;CAF=0.5,0.5;COMMON=1\n")
     write_known_places(tmp_path, tmp_path / "places.npz")
     monkeypatch.setattr(genome_build, "FILE", tmp_path / "places.npz")
@@ -44,6 +46,7 @@ def _alleles(rng: np.random.Generator, number: int) -> tuple[str, str]:
 def test_the_table_holds_each_window_s_most_common_snvs_that_have_moved(places: np.ndarray) -> None:
     (older, _change), (newer, change) = genome_build._places(22)
     assert newer.tolist() == places.tolist() and older.tolist() == (places - MOVED).tolist() and change.tolist() == [0, 1] * (SNVS // 2)
+    assert genome_build._places(genome_build.X)[1][0].tolist() == places[:2].tolist() and known_places(1, places, [("A", "G")] * SNVS).tolist() == [[0, 0], [0, 0]]
 
 
 @pytest.mark.parametrize(("build", "moved"), [("GRCh37", MOVED), ("GRCh38", 0)])
