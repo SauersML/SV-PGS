@@ -20,6 +20,7 @@ Distances of an effect are in the record's own unit (``units``): its standard er
 a case is expected among a record's carriers a standard error can be 20 log odds."""
 from __future__ import annotations
 
+import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -526,7 +527,7 @@ class Judge:
     over the short way that they reach. And a wide part draws only the grid's points, while a change of the law leaves an effect between two of them."""
 
     def __init__(self, people: People) -> None:
-        self.people, self.score, self.missed = people, np.zeros(len(people.training)), list[float]()
+        self.people, self.score, self.missed, self.seconds = people, np.zeros(len(people.training)), list[float](), 0.0
         self.height, self.slopes = people.fitted(self.score, np.zeros(people.design.shape[1]))
 
     def stand(self, odds: np.ndarray) -> None:
@@ -536,8 +537,10 @@ class Judge:
 
     def allows(self, step: np.ndarray, first: int, believed: float, rng: np.random.Generator) -> bool:
         """Makes a move by ``step`` in the effects per code of the records from ``first`` on, or not. ``believed``: how far the chain's own likelihood rose by it."""
+        began = time.perf_counter()
         score = self.score + self.people.given(step, first)
         height, slopes = self.people.fitted(score, self.slopes)
+        self.seconds += time.perf_counter() - began
         self.missed.append(height - self.height - believed)
         if not np.log(rng.random()) < self.missed[-1]:
             return False
