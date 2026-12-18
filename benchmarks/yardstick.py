@@ -14,7 +14,6 @@ was stopped or crashed has no r2 and is counted by itself.
 from __future__ import annotations
 
 import argparse
-import json
 import math
 import shutil
 import subprocess
@@ -22,13 +21,13 @@ import tempfile
 import time
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import ProcessPoolExecutor
 from pathlib import Path
 from statistics import NormalDist, fmean, median
 
 import numpy as np
 
-from benchmarks import drivers, hunt
+from benchmarks import drivers, hunt, side_by_side
 from benchmarks.summarize import REPOSITORY, Row, read_table, table_text
 
 FOLDER = REPOSITORY / "benchmarks" / "results" / "yardstick"
@@ -271,10 +270,9 @@ def fit(folder: Path, commits: Mapping[str, str], note: str, settings: Sequence[
             if time.monotonic() < end and any((commit, setting, seed) not in held for commit in short.values()):
                 runner(hunt.MIDDLE | hunt.SETTINGS[setting], seed, {"setting": setting}, others=others.get((setting, seed)))
 
-        with ThreadPoolExecutor(workers) as pool:
-            list(pool.map(one, [(seed, setting) for seed in seeds for setting in settings]))
+        runner.workers.each(one, [(seed, setting) for seed in seeds for setting in settings])
     if out.exists():
-        keep(hunt.read(out), short, note)
+        keep(side_by_side.read(out), short, note)
 
 
 def keep_rivals(studies: Iterable[Mapping], folder: Path = FOLDER) -> None:
@@ -313,7 +311,7 @@ def main() -> None:
     elif given.command == "pieces":
         pieces(given.workers)
     else:
-        keep([study for study in hunt.read(given.lines) if study.get("setting") in EVERY and study["seed"] in SEEDS], dict(given.versions), given.note)
+        keep([study for study in side_by_side.read(given.lines) if study.get("setting") in EVERY and study["seed"] in SEEDS], dict(given.versions), given.note)
     for name, text in tables(FOLDER).items():
         (FOLDER / name).write_text(text, encoding="utf-8")
         print(name, text, sep="\n")
