@@ -105,14 +105,17 @@ def test_a_yes_no_trait_has_its_exact_posterior_under_a_given_law(tmp_path: Path
     found = posterior_chains.sample_further(law_learning.under(disease.trait, disease.law, seed=3), np.empty((2, 4 * CHAINS), dtype=np.float32), 5)
     people, exact = learned_fit._people(disease.trait, found), disease.exact()
     sizes, unit = walks[0].sizes, exact["deviation"]
-    error = sizes.mean(axis=0).std(ddof=1) / np.sqrt(CHAINS)
+    # The chains' own errors, of the mean and, relative to it, of the deviation.
+    squares = np.square(sizes - sizes.mean()).mean(axis=0)
+    error, its_error = sizes.mean(axis=0).std(ddof=1) / np.sqrt(CHAINS), 0.5 * squares.std(ddof=1) / squares.mean() / np.sqrt(CHAINS)
     told = {
-        "size": sizes.mean() - exact["size"][0], "its error": error, "its deviation": sizes.std() / exact["its deviation"][0] - 1.0, "mean": (found.mean - exact["mean"]) / unit,
+        "size": sizes.mean() - exact["size"][0], "its error": error, "its deviation": sizes.std() / exact["its deviation"][0] - 1.0, "with an error of": its_error, "mean": (found.mean - exact["mean"]) / unit,
         "deviation": np.sqrt(found.variance) / unit - 1.0, "covariates": people.alpha - exact["covariates"], "odds": np.abs(people.predictor_mean - exact["odds"]).max(),
         "their variance": (people.predictor_variance - people.covariate_variance).mean() / exact["their variance"][0] - 1.0,
     }
     print("TOLD", {name: np.round(value, 4).tolist() for name, value in told.items()}, {name: np.round(exact[name], 3).tolist() for name in exact if name != "odds"})
-    assert abs(told["size"]) < 5.0 * error + 0.02 and (strength == 1.0 or error < 0.05 and abs(told["its deviation"]) < 0.1), told
+    assert abs(told["size"]) < 4.0 * error and abs(told["its deviation"]) < 4.0 * its_error, told
+    assert strength == 1.0 or error < 0.05 and abs(told["its deviation"]) < 0.1, told
     assert np.abs(told["mean"]).max() < 0.1 and np.abs(told["deviation"]).max() < 0.1, told
     assert np.abs(told["covariates"]).max() < 0.05 and told["odds"] < 0.1 and abs(told["their variance"]) < 0.15, told
 
