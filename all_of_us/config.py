@@ -12,6 +12,7 @@ import numpy as np
 
 from all_of_us import measurement_model
 from all_of_us.cohort import CALLED_SOURCE, LONG_READ_SOURCE
+from all_of_us.output_tables import TABLES
 from all_of_us.trait_definitions import (
     DISEASE_DEFINITIONS,
     MEASUREMENT_DEFINITIONS,
@@ -332,6 +333,8 @@ class WorkspaceConfig:
                 if not accepts(values[key]):
                     raise ValueError(f"{key} must be {what}.")
                 values[key] = convert(values[key])
+        if unknown := sorted(set(values["export"]) - set(TABLES)):
+            raise ValueError(f"export names {', '.join(unknown)}, which no run writes. The tables that can leave the workspace are {', '.join(TABLES)}.")
 
         halves = values["imputed_halves"] = tuple(
             HalfInput(label=str(half["label"]), batches=tuple(str(batch) for batch in half["batches"]), batch_path=str(half["batch_path"]))

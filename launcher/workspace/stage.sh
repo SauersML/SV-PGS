@@ -11,6 +11,7 @@ set -euo pipefail
 : "${OPS_BUCKET:?}" "${RUN_ID:?}"
 config=${1:?usage: stage.sh RUN_CONFIG.json}
 here=$(cd "$(dirname "$0")" && pwd)
+command -v uv > /dev/null || { echo "stage.sh needs uv on the PATH: the jobs build their environment with it" >&2; exit 2; }
 python3 - "$config" "$here/run_config.template.json" <<'PY'
 import json, re, sys
 filled_text = open(sys.argv[1]).read()
@@ -39,6 +40,15 @@ export UV_PYTHON_INSTALL_DIR="$work/python" UV_CACHE_DIR="$work/uv-cache"
 uv python install 3.12
 # Fills the cache; the venv it builds here is not staged (each job builds its own from the cache, offline).
 (cd "$work/source" && UV_PROJECT_ENVIRONMENT="$work/venv" uv sync --frozen --extra gpu --python 3.12)
+# The job's own reader, before anything is sent: what it refuses stops here and not on a paid machine.
+"$work/venv/bin/python" - "$config" <<'PY'
+import sys
+from all_of_us.run import read_config
+try:
+    read_config(sys.argv[1])
+except ValueError as error:
+    sys.exit(f"{sys.argv[1]}: {error}")
+PY
 cp "$config" "$work/run_config.json"
 destination="gs://${OPS_BUCKET}/svpgs/${RUN_ID}"
 # One tarball, which a job reads in one stream rather than file by file over the bucket mount.
