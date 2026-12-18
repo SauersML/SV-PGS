@@ -67,7 +67,7 @@ def test_the_covariances_of_records_are_those_of_their_codes(people: int, chosen
 @pytest.mark.parametrize("people", [3_000, 700])
 @pytest.mark.parametrize("sizes", [(1, 40), (40, 1), (500, 300), (300, 500)])
 def test_two_groups_of_records_have_the_products_of_their_codes(people: int, sizes: tuple[int, int]) -> None:
-    """Of all kinds on both sides, some records in both groups. With shares, each person's rounding of the others' line is below one code."""
+    """Of all kinds on both sides, some records in both groups. With shares, each person's rounding of a line, one record's or the other's, is below one code."""
     codes, rng = _cohort(0.02, True)[:, :people], np.random.default_rng(6)
     codes[::7] = _cohort(0.6, True)[::7, :people]
     rows, others = (_both(codes, np.sort(rng.choice(VARIANTS, size, replace=False)))[1] for size in sizes)
@@ -79,7 +79,8 @@ def test_two_groups_of_records_have_the_products_of_their_codes(people: int, siz
     shares = np.rint(WHOLE * rng.uniform(0.01, 1.0, people)).astype(np.int32)
     found = products_between(rows, others, shares)
     apart = found - left @ (right * (shares / WHOLE)).T
-    assert np.max(np.abs(apart) / np.maximum(np.sqrt(np.square(left).sum(axis=1)), 1.0)[:, None]) < 5.0
+    sizes = np.maximum.outer(*(np.sqrt(np.square(codes).sum(axis=1)) for codes in (left, right)))
+    assert np.max(np.abs(apart) / np.maximum(sizes, 1.0)) < 5.0
     workers = numba.get_num_threads()
     try:
         numba.set_num_threads(1)
