@@ -163,7 +163,7 @@ def test_a_finished_result_is_not_taken_for_that_of_another_file(tmp_path: Path,
     said = (tmp_path / "result_with_score" / SUMMARY).read_text()
     assert f"{model.model_names[0]}: PGS000001 0.5 (0.1)" in said and f"{model.model_names[1]}: PGS000001 0.25 (0.05)" in said
     assert said.count("beyond the published scores the fit found no genetic variance it can measure") == 1
-    assert "5 of its 5 variants are in the store" in said and "only if nobody here was in the study behind PGS000001" in said
+    assert "in the store are 5 of its 5 variants" in said and "only if nobody here was in the study behind PGS000001" in said
     fit_people(*asked)
     written(0.2)
     with pytest.raises(InputError, match="other genotypes, people, traits, covariates or published scores"):
