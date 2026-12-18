@@ -399,8 +399,22 @@ def _taken(rows: SharedRows, codes: NDArray[np.int64], shares: NDArray[np.int32]
 
 
 def products_between(rows: SharedRows, others: SharedRows, shares: NDArray[np.int32] | None = None) -> NDArray[Any]:
-    """S W R' for the signed codes S of ``rows`` and R of ``others`` [rows, others], in whole numbers, where each person counts by their share as in ``crosses``. The others' lines have the shares."""
+    """S W R' for the signed codes S of ``rows`` and R of ``others`` [rows, others], in whole numbers, where each person counts by their share as in ``crosses``.
+
+    A record that is held in lists alone takes its few people of another's line, but a run takes everybody. So a run meets no line of such a record: those among the ``others`` are the ones that add up, and the lines
+    are those of ``rows``."""
     shares = np.full(rows.samples, WHOLE, np.int32) if shares is None else shares
+    form, found = rows.packed.arrays, np.empty((rows.place.size, others.place.size), cross_type(rows.samples) if all_or_nothing(shares) else np.int64)
+    listed = (form.seat[others.place] < 0) & (form.line[others.place] < 0)
+    for which in (listed, ~listed):
+        if which.any():
+            own = SharedRows(others.packed, others.place[which], others.means[which], others.scales[which])
+            found[:, which] = _between(own, rows, shares).T if which is listed else _between(rows, own, shares)
+    return found
+
+
+def _between(rows: SharedRows, others: SharedRows, shares: NDArray[np.int32]) -> NDArray[Any]:
+    """``products_between`` where the lines are those of the ``others``."""
     left, right, found = _side(rows), _side(others), np.empty((rows.place.size, others.place.size), cross_type(rows.samples))
     if all_or_nothing(shares):
         _multiplied(rows, left, others, right, shares, FULL, found.reshape(-1))
