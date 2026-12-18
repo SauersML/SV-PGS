@@ -85,7 +85,7 @@ One row for each section with measured numbers: the results it links to, and how
 | Page | Section | With numbers | Rests on |
 | --- | --- | --- | --- |
 | [README.md](../README.md) | SV-PGS | 1 | yardstick: 2 open; ranges_by_type: 1 open; [when_svs_help.md](../docs/when_svs_help.md) |
-| [README.md](../README.md) | What has been measured | 2 | yardstick: 2 open; drivers; yeast_crosses; speed_100k: 3 open; ranges_of_scores |
+| [README.md](../README.md) | What has been measured | 2 | yardstick: 2 open; contest_sizes: 4 open; drivers; yeast_crosses; speed_100k: 3 open; ranges_of_scores |
 | [README.md](../README.md) | Try it | 2 | [files.md](../docs/files.md); [what_drives_accuracy.md](../docs/what_drives_accuracy.md); its own commands |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | What drives accuracy | 2 | ceilings |
 | [docs/what_drives_accuracy.md](../docs/what_drives_accuracy.md) | 1. It matters most whom the score was trained on | 1 | sv_gain |
