@@ -524,8 +524,7 @@ class PieceChains(PieceSweeps):
             self._asked[trait] = Asked.about(self._about[trait], self._covariates[:, self._models.columns[first]])
         found = terms_of(genotypes.codes, self._asked[trait]).of(genotypes.record, self._signs[here])
         self._models.squares[first][here] = found.square
-        for into, name in zip(self._own[trait], OWN_TERMS, strict=True):
-            into[here] = getattr(found, name)
+        self._own[trait][:, here] = found.own
         self._told[trait].add(number)
         if len(self._told[trait]) == len(self._pieces.bounds) - 1:
             del self._asked[trait]
