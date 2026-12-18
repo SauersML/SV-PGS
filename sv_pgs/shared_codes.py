@@ -798,10 +798,10 @@ def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I6
         reading.release()
 
 
-def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None) -> Held:
+def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit: Unit | None = None, *, keep: bool = False) -> Held:
     """What the codes of all ``candidates`` take once they are held, judged by some of their groups, evenly spread, as many as a chunk has records,
-    or all where there are no more. ``candidates`` and ``columns`` themselves stay as well. The answer is kept beside the ``unit`` for the codes:
-    a fit that is taken up again has it from there, or from that unit, before anything of the store is read."""
+    or all where there are no more. ``candidates`` and ``columns`` themselves stay as well. Told to ``keep`` the answer it writes it beside the ``unit``
+    for the codes, and a fit that is taken up again has it from there, or from that unit, before anything of the store is read."""
     if unit is not None:
         judged = Unit(unit.place.with_name("size_of_genotypes"), unit.facts)
         if (record := unit.record()) is not None:
@@ -816,7 +816,7 @@ def held_bytes(store: DosageStore, candidates: I64Array, columns: I64Array, unit
     _fill(codes, store, sample, columns)
     codes_bytes, places = (part * candidates.shape[0] // sample.shape[0] for part in codes.held)
     found = Held(codes_bytes, places + candidates.nbytes + columns.nbytes)
-    if unit is not None:
+    if unit is not None and keep:
         with judged.make(**found._asdict()):
             pass  # all of it is in the record
     return found

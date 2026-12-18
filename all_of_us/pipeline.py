@@ -134,13 +134,18 @@ def _stop_before_repeating(run: Run, step: Step) -> None:
                 raise RuntimeError(f"{found}, which this run would make again: {_why_again(run, step if reads else kept)}. {kept.if_finished(run.config)}")
 
 
-def _give_up_others(run: Run, step: Step, key: str) -> None:
-    """Make way for ``step`` under ``key``: what is there of it under another key is set aside, on this disk and in the mirror, unless that
-    would repeat finished work (``_stop_before_repeating``). Only the driver does this: a push that finds another key in the mirror
-    refuses to write there."""
+def _in_the_way(run: Run, step: Step, key: str) -> list[tuple[Disk | Remote, str]]:
+    """What is there of ``step`` under another key than ``key``: where, and that key. The run stops where making the step would repeat finished
+    work (``_stop_before_repeating``), before it has asked or written anything else for it."""
     others = [(place, held) for place in run.places(step.name) if (held := key_at(place, step.name)) not in (None, key)]
     if others:
         _stop_before_repeating(run, step)
+    return others
+
+
+def _give_up_others(run: Run, step: Step, others: Sequence[tuple[Disk | Remote, str]]) -> None:
+    """Make way for ``step``: the ``others`` that are ``_in_the_way`` are set aside, on this disk and in the mirror. Only the driver does this: a
+    push that finds another key in the mirror refuses to write there."""
     for place, held in others:
         if isinstance(place, Disk):
             set_aside(place.root / step.name, held)
@@ -183,9 +188,10 @@ def _made(run: Run, step: Step) -> tuple[str, dict[str, Any] | None]:
         return "reused", dict(json.loads(found.record)["summary"])
     if key_at(disk, step.name) is None and place.exists() and any(place.iterdir()):
         raise RuntimeError(f"{place} exists without {KEY_FILE}, so this driver did not write it; move it away first.")
+    others = _in_the_way(run, step, key)
     if step.ready is not None and all(key_at(held, step.name) != key for held in run.places(step.name)):
         step.ready(run)
-    _give_up_others(run, step, key)
+    _give_up_others(run, step, others)
     place.mkdir(parents=True, exist_ok=True)
     (place / KEY_FILE).write_text(key, encoding="utf-8")
     write_marker(run.config, step.name, "started")
