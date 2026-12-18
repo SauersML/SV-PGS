@@ -879,6 +879,37 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
     assert sums[SUMS.index("mean"), 0] == 0.0 and np.isfinite(effect[0])
 
 
+@compiled(error_model="numpy")
+def _passed_on(table: np.ndarray, taken: np.ndarray, moved: np.ndarray, seen: np.ndarray, whole: np.ndarray) -> None:
+    """``moved`` after passes in which the members take the steps ``taken`` [passes, members] block by block, what each had been told of when its turn came, ``seen`` [passes, members], and at the end of each pass, ``whole``."""
+    members, steps, sums = moved.shape[0], np.zeros(moved.shape[0], dtype=np.float32), np.empty((visits.BLOCK, lanes.LANES), dtype=np.float32)
+    for turn in range(taken.shape[0]):
+        for block in range(-(-members // visits.BLOCK)):
+            first, end = visits._border(members, block), visits._border(members, block + 1)
+            visits._tell(table, first, end, steps, sums, moved)
+            seen[turn, first:end] = moved[first:end]
+            visits._move_on(table, first, taken[turn, first:end], moved)
+            steps[first:end] = taken[turn, first:end]
+        for j in range(members):
+            whole[turn, j] = moved[j] + visits._behind(table, j, visits._end_of_block(members, j), steps)
+
+
+@pytest.mark.parametrize("members", [1, 7, 31, 32, 33, 64, 65, 96, 200])
+def test_each_block_is_told_of_every_step_before_its_turn(members: int) -> None:
+    """From half of the table: the steps of the earlier blocks in the same pass and of all others in the last one. After a pass every member has the whole sum, the others' last steps added."""
+    rng, passes = np.random.default_rng(members), 3
+    table = np.tril(rng.integers(-30_000, 30_000, (members, members), dtype=np.int16))
+    table += np.tril(table, -1).T
+    taken = rng.standard_normal((passes, members)).astype(np.float32)
+    seen, whole, block = np.empty((passes, members), dtype=np.float32), np.empty((passes, members), dtype=np.float32), (np.arange(members) - members) // visits.BLOCK
+    _passed_on(table, taken, np.zeros(members, dtype=np.float32), seen, whole)
+    for turn in range(passes):
+        before = taken[:turn].sum(axis=0) + np.where(block < block[:, None], taken[turn], 0.0)
+        # A sum of so many products of single precision is rounded to about 1e-7 of their size.
+        np.testing.assert_allclose(seen[turn], np.sum(table * before, axis=1), atol=1e-6 * 30_000 * members)
+        np.testing.assert_allclose(whole[turn], table.astype(np.float64) @ taken[: turn + 1].sum(axis=0), atol=1e-6 * 30_000 * members)
+
+
 def _weighing(weights: np.ndarray) -> np.ndarray:
     """The terms of a member whose nodes have these ``weights`` whatever its pull."""
     with np.errstate(divide="ignore"):
