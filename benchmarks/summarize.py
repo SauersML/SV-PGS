@@ -35,14 +35,14 @@ OWN_TABLES = {
     "few_cases": "benchmarks.few_cases", "gene_columns": "benchmarks.prior_study.gene_gain", "gene_sharing": "benchmarks.prior_study.gene_gain",
     "gene_sharing_yes_no": "benchmarks.prior_study.gene_gain", "hunt": "benchmarks.hunt", "learned_laws": "benchmarks.learned_laws",
     "limits": "benchmarks.limits",
-    "one_strong_record": "benchmarks.one_strong_record", "own_class": "benchmarks.prior_study.own_class_tables",
+    "one_strong_record": "benchmarks.one_strong_record",
     "speed_100k": "benchmarks.speed", "sv_copies": "benchmarks.prior_study.ceiling_tables", "sv_gain": "benchmarks.prior_study.sv_gain",
     "sv_gain_all_records": "benchmarks.prior_study.sv_gain", "sv_losses": "benchmarks.sv_losses",
     "yardstick": "benchmarks.yardstick", "yeast_crosses": "benchmarks.yeast_crosses", "yeast_strains": "benchmarks.yeast_strains",
 }
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
-FINISHED = {"expression", "sv_grid"}
+FINISHED = {"expression", "own_class", "sv_grid"}
 """Folders whose tables were made by a script that has left. They stay as they are, and the page names the commit that has the script."""
 EUROPEANS = "Trained on Europeans, 10% of the SVs causal, scored in "
 GAIN_CASES = {

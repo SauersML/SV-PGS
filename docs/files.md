@@ -17,8 +17,8 @@ The files of the Python functions and of the biobank pipeline are on [another pa
 - **Imputed genotypes must be dosages.** A best guess hides how unsure it is, and its effects come out too small. How well each variant is
   imputed is read from `DR2`, `R2` or `INFO`; where the file doesn't say, it is estimated from the dosages.
 - **A missing genotype** gets the mean of the other people's.
-- **Structural variants** are recognised in a VCF by their alleles, `SVTYPE`, `SVLEN` and `END`. PLINK and BGEN files can't say these:
-  give a table with `--svs`, with the columns `id` (as in the genotype file), `type` (`DEL`, `DUP`, `INS`, `INV` and so on) and `length`.
+- **Structural variants** are recognised in a VCF by their alleles, `SVTYPE`, `SVLEN` and `END`. PLINK and BGEN files can say no more than an allele such as `<DEL>`, in either order:
+  without a length a fit takes the SV to be of average length. To say more, give a table with `--svs`, with the columns `id` (as in the genotype file), `type` (`DEL`, `DUP`, `INS`, `INV` and so on) and `length`.
   Letters such as `A` and `B` in place of their alleles will do, also for new people's files: see [below](#new-people-sv-pgs-score-result-new_store-people-scores).
 - **The genome build** is read from a VCF's header, where it gives the length of any chromosome. For other files say it with `--build GRCh38` (or `GRCh37`, `T2T-CHM13`). For
   GRCh38, also called hg38, a fit knows what each variant does to genes; for the others it does without.
