@@ -15,20 +15,18 @@ import argparse
 import csv
 
 import numpy as np
-from scipy import stats
 
-from all_of_us import held_out_comparison
 from all_of_us.config import ARMS, workspace_bindings
+from all_of_us.effects import with_interval
 from all_of_us.held_out import HeldOutCell, evaluated_counts, scored_folds
+from all_of_us.held_out_comparison import Measured, auc, partial_r2s, weighted_sum
 from all_of_us.mirror import mirrors
 from all_of_us.output_tables import ARMS_AND_BASELINE, cases_text, values_shown
 from all_of_us.people import read_cohort
 from all_of_us.phenotypes import reportable_count
 from all_of_us.pipeline import region_run
-from all_of_us.report import fold_combined
 from all_of_us.run import Run, read_config
 from all_of_us.score import read_scores
-from sv_pgs.column_space import column_space
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 
@@ -36,20 +34,6 @@ COLUMNS = ARMS_AND_BASELINE.columns
 SCORES = (*ARMS, "ldpred2")
 PAIRS = (("with_sv", "snv_indel"), ("snv_indel", "ldpred2"), ("with_sv", "ldpred2"))
 """The paired differences, each the first score's metric less the second's."""
-INTERVAL_Z = float(stats.norm.ppf(0.975))
-
-
-def partial_r2(outcome: np.ndarray, score: np.ndarray, covariates: np.ndarray, families: np.ndarray) -> tuple[float, float]:
-    """The partial r^2 of ``score`` and its family-clustered standard error."""
-    estimate, influence = held_out_comparison.r2_influence(outcome, score, covariates)
-    return estimate, held_out_comparison.clustered_standard_error(influence, families, column_space(covariates)[1].size)
-
-
-def auc(labels: np.ndarray, score: np.ndarray, families: np.ndarray) -> tuple[float, float]:
-    """The AUC of ``score`` and its family-clustered DeLong standard error: ``paired_delta_auc`` against a constant score,
-    whose AUC is 1/2 and whose placements are all 1/2, so the difference's influence is the score's own."""
-    comparison = held_out_comparison.paired_delta_auc(labels, np.zeros_like(score), score, families)
-    return comparison.estimate + 0.5, comparison.standard_error
 
 
 def trait_rows(cohort, genetic: np.ndarray, trait: int) -> list[tuple[str, ...]]:
@@ -67,33 +51,22 @@ def trait_rows(cohort, genetic: np.ndarray, trait: int) -> list[tuple[str, ...]]
         raise ValueError(f"the arms and LDpred2 scored different held-out people of {name}, so their counts would differ by a few.")
     table: list[tuple[str, ...]] = []
 
-    def single(metric: str, values: np.ndarray, rows: np.ndarray) -> held_out_comparison.PairedComparison:
+    weights = np.array([rows.shape[0] for rows in selected]) / max(count, 1)
+
+    def read(metric: str, rows: np.ndarray) -> list[Measured]:
         if metric == "pgs_partial_r2":
             covariates = cohort.covariates[np.ix_(rows, np.flatnonzero(cohort.covariate_columns[trait]))]
-            return held_out_comparison.comparison_from_estimate(*partial_r2(targets[rows], values, covariates, cohort.families[rows]))
-        return held_out_comparison.comparison_from_estimate(*auc(targets[rows], values, cohort.families[rows]))
-
-    def paired(metric: str, baseline: np.ndarray, candidate: np.ndarray, rows: np.ndarray) -> held_out_comparison.PairedComparison:
-        if metric == "pgs_partial_r2":
-            covariates = cohort.covariates[np.ix_(rows, np.flatnonzero(cohort.covariate_columns[trait]))]
-            return held_out_comparison.paired_delta_r2(targets[rows], baseline, candidate, covariates, cohort.families[rows])
-        return held_out_comparison.paired_delta_auc(targets[rows], baseline, candidate, cohort.families[rows])
-
-    def add(score: str, metric: str, per_fold: list[tuple[int, held_out_comparison.PairedComparison]]) -> None:
-        combined = fold_combined(per_fold)
-        interval = (combined.estimate - INTERVAL_Z * combined.standard_error, combined.estimate + INTERVAL_Z * combined.standard_error)
-        table.append((name, score, *counts, metric, *(f"{value:.6g}" for value in (combined.estimate, combined.standard_error, *interval))))
+            return partial_r2s(targets[rows], genetic[:, rows], covariates, cohort.families[rows])
+        return [auc(targets[rows], score, cohort.families[rows]) for score in genetic[:, rows]]
 
     for metric in ("pgs_partial_r2", "pgs_auc") if binary else ("pgs_partial_r2",):
         if not shown:
             table.extend((name, score, *counts, metric, "", "", "", "") for score in (*SCORES, *(f"{first} - {second}" for first, second in PAIRS)))
             continue
-        for index, score in enumerate(SCORES):
-            add(score, metric, [(rows.shape[0], single(metric, genetic[index, rows], rows)) for rows in selected])
-        for first, second in PAIRS:
-            add(f"{first} - {second}", f"delta_{metric}", [
-                (rows.shape[0], paired(metric, genetic[SCORES.index(second), rows], genetic[SCORES.index(first), rows], rows)) for rows in selected
-            ])
+        found = {score: (metric, weighted_sum(folds, weights)) for score, folds in zip(SCORES, zip(*(read(metric, rows) for rows in selected)))}
+        found |= {f"{first} - {second}": (f"delta_{metric}", found[first][1] - found[second][1]) for first, second in PAIRS}
+        table.extend((name, score, *counts, shown_metric, *(f"{value:.6g}" for value in with_interval(one.estimate, one.standard_error)))
+                     for score, (shown_metric, one) in found.items())
     return table
 
 

@@ -305,3 +305,9 @@ def mean_from_dual(source: DualTileSource, models: DualModels, prior_mean: Any, 
         mean[start:stop] += models.variances[start:stop] * tile.rmatmat(left)
     count.note(int(duals.shape[1]), "mean")
     return mean
+
+
+def partial_r2(outcome: NDArray, score: NDArray, covariates: NDArray) -> float:
+    """The squared correlation of the two residuals of least squares on ``covariates``."""
+    residuals = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (outcome, score)]
+    return float(np.corrcoef(*residuals)[0, 1] ** 2)

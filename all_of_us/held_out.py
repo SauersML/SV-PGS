@@ -13,7 +13,7 @@ from scipy import stats
 from all_of_us import held_out_comparison
 from all_of_us.config import ARMS
 from all_of_us.effects import CONFIDENCE_LEVEL, with_interval
-from all_of_us.held_out_comparison import Measured, covariance, partial_r2s, residualized, weighted_sum
+from all_of_us.held_out_comparison import Measured, covariance, partial_r2s, weighted_sum
 from all_of_us.output_tables import (
     HETEROGENEITY,
     META_ANALYSIS,
@@ -33,16 +33,6 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.artifact import cohort_digest
 
 LOGGER = logging.getLogger(__name__)
-
-
-def partial_r2(target: F64Array, score: F64Array, covariates: F64Array) -> float:
-    """The squared correlation of a score with a target after both are residualized on the covariates."""
-    if not target.size or not all(np.all(np.isfinite(values)) for values in (target, score, covariates)):
-        return float("nan")
-    target_residual, score_residual = residualized(target, covariates), residualized(score, covariates)
-    if np.std(target_residual) == 0.0 or np.std(score_residual) == 0.0:
-        return float("nan")
-    return float(np.corrcoef(target_residual, score_residual)[0, 1] ** 2)
 
 
 @dataclass(frozen=True, slots=True)
@@ -234,13 +224,12 @@ def _partial_r2s(trait: HeldOutTrait, methods: Sequence[str], cell: _ReadCell, f
 def _difference_row(keys: Sequence[str], counts: tuple[str, str], candidate: Measured, baseline: Measured, single_fold: bool) -> tuple[tuple[Any, ...], Measured | None]:
     """PAIRED_DIFFERENCES' row of a ``candidate`` and a ``baseline``, and their difference where the row holds a test, which only a
     ``single_fold``'s does."""
-    difference = weighted_sum((candidate, baseline), (1.0, -1.0))
+    difference = candidate - baseline
     estimate, standard_error, *ends = with_interval(difference.estimate, difference.standard_error)
-    z_score = held_out_comparison.comparison_from_estimate(estimate, standard_error).z_score
-    test = (z_score, 2.0 * stats.norm.sf(abs(z_score))) if single_fold else ("", "")
+    test = (difference.z_score, 2.0 * stats.norm.sf(abs(difference.z_score))) if single_fold else ("", "")
     relative = held_out_comparison.relative_gain(candidate, baseline, CONFIDENCE_LEVEL)
     row = PAIRED_DIFFERENCES.row(*keys, *counts, estimate, standard_error, *ends, *test, *relative, PARTIAL_R2_INFERENCE[single_fold])
-    return row, difference if single_fold and np.isfinite(z_score) and standard_error > 0.0 else None
+    return row, difference if single_fold and np.isfinite(difference.z_score) and standard_error > 0.0 else None
 
 
 def _complete_methods(trait: HeldOutTrait, cells: Sequence[_ReadCell]) -> list[str]:

@@ -4,10 +4,11 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from all_of_us.held_out import partial_r2
-from all_of_us.held_out_comparison import auc_components, paired_delta_auc, paired_delta_r2
+from all_of_us.effects import with_interval
+from all_of_us.held_out_comparison import auc, auc_components, partial_r2s
 from benchmarks.bench_real import aou_compare
 from sv_pgs.config import TraitType
+from tests.oracles import partial_r2
 
 
 def _binary_cohort(generator: np.random.Generator, rows: int) -> tuple[SimpleNamespace, np.ndarray]:
@@ -32,23 +33,22 @@ def test_the_comparison_reads_each_score_as_the_report_does_on_the_same_people()
     outcome, covariates, families = cohort.targets[kept, 0], cohort.covariates[kept], cohort.families[kept]
     assert {row[2] for row in rows.values()} == {str(kept.shape[0])} and {row[3] for row in rows.values()} == {str(int(outcome.sum()))}
     for index, score in enumerate(aou_compare.SCORES):
-        r2, auc = rows[(score, "pgs_partial_r2")], rows[(score, "pgs_auc")]
+        r2, area = rows[(score, "pgs_partial_r2")], rows[(score, "pgs_auc")]
         assert float(r2[5]) == pytest.approx(partial_r2(outcome, genetic[index, kept], covariates), rel=1e-5)
-        assert float(auc[5]) == pytest.approx(auc_components(outcome, genetic[index, kept]).auc, rel=1e-5)
-        for row in (r2, auc):
+        assert float(area[5]) == pytest.approx(auc_components(outcome, genetic[index, kept]).auc, rel=1e-5)
+        for row in (r2, area):
             estimate, error, lower, upper = (float(value) for value in row[5:])
-            assert lower == pytest.approx(estimate - aou_compare.INTERVAL_Z * error, rel=1e-4, abs=1e-9)
-            assert upper == pytest.approx(estimate + aou_compare.INTERVAL_Z * error, rel=1e-4, abs=1e-9)
+            assert (lower, upper) == pytest.approx(with_interval(estimate, error)[2:], rel=1e-4, abs=1e-9)
         # The AUC's clustered DeLong error is close to the unclustered one in families of two unrelated scores' noise.
         components = auc_components(outcome, genetic[index, kept])
         delong = np.sqrt(np.var(components.positive, ddof=1) / components.positive.size + np.var(components.negative, ddof=1) / components.negative.size)
-        assert float(auc[6]) == pytest.approx(delong, rel=0.2)
+        assert float(area[6]) == pytest.approx(delong, rel=0.2)
     for first, second in aou_compare.PAIRS:
         candidate, baseline = genetic[aou_compare.SCORES.index(first), kept], genetic[aou_compare.SCORES.index(second), kept]
-        r2 = paired_delta_r2(outcome, baseline, candidate, covariates, families)
-        auc = paired_delta_auc(outcome, baseline, candidate, families)
-        assert float(rows[(f"{first} - {second}", "delta_pgs_partial_r2")][5]) == pytest.approx(r2.estimate, rel=1e-5)
-        assert float(rows[(f"{first} - {second}", "delta_pgs_auc")][6]) == pytest.approx(auc.standard_error, rel=1e-5)
+        first_r2, second_r2 = partial_r2s(outcome, np.vstack([candidate, baseline]), covariates, families)
+        areas = auc(outcome, candidate, families) - auc(outcome, baseline, families)
+        assert float(rows[(f"{first} - {second}", "delta_pgs_partial_r2")][5]) == pytest.approx(first_r2.estimate - second_r2.estimate, rel=1e-5)
+        assert float(rows[(f"{first} - {second}", "delta_pgs_auc")][6]) == pytest.approx(areas.standard_error, rel=1e-5)
 
 
 def test_the_partial_r2_error_is_the_delta_method_one() -> None:
@@ -57,9 +57,9 @@ def test_the_partial_r2_error_is_the_delta_method_one() -> None:
     count, rho = 20000, 0.3
     outcome = generator.normal(size=count)
     score = rho * outcome + np.sqrt(1.0 - rho**2) * generator.normal(size=count)
-    estimate, error = aou_compare.partial_r2(outcome, score, np.ones((count, 1)), np.arange(count))
-    assert estimate == pytest.approx(rho**2, abs=0.02)
-    assert error == pytest.approx(2.0 * rho * (1.0 - rho**2) / np.sqrt(count), rel=0.1)
+    (found,) = partial_r2s(outcome, score[None], np.ones((count, 1)), np.arange(count))
+    assert found.estimate == pytest.approx(rho**2, abs=0.02)
+    assert found.standard_error == pytest.approx(2.0 * rho * (1.0 - rho**2) / np.sqrt(count), rel=0.1)
 
 
 def test_a_comparison_with_few_cases_shows_no_value() -> None:
@@ -78,9 +78,9 @@ def test_each_fold_is_read_on_its_own_people_and_the_folds_are_weighted_by_their
     rows = {(row[1], row[4]): row for row in aou_compare.trait_rows(cohort, genetic, 0)}
     per_fold = [np.flatnonzero(cohort.folds == fold) for fold in (0, 1)]
     for index, score in enumerate(aou_compare.SCORES):
-        values = [aou_compare.partial_r2(cohort.targets[fold, 0], genetic[index, fold], cohort.covariates[fold], cohort.families[fold]) for fold in per_fold]
-        estimate = (1000 * values[0][0] + 2000 * values[1][0]) / 3000
-        error = np.sqrt((values[0][1] / 3) ** 2 + (2 * values[1][1] / 3) ** 2)
+        small, large = (partial_r2s(cohort.targets[fold, 0], genetic[[index]][:, fold], cohort.covariates[fold], cohort.families[fold])[0] for fold in per_fold)
+        estimate = (1000 * small.estimate + 2000 * large.estimate) / 3000
+        error = np.sqrt((small.standard_error / 3) ** 2 + (2 * large.standard_error / 3) ** 2)
         assert float(rows[(score, "pgs_partial_r2")][5]) == pytest.approx(estimate, rel=1e-5)
         assert float(rows[(score, "pgs_partial_r2")][6]) == pytest.approx(error, rel=1e-5)
         # Not the one pooled correlation of both folds' scores.

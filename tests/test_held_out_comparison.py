@@ -14,13 +14,14 @@ from all_of_us import output_tables
 from all_of_us import report
 from all_of_us.config import ARMS
 from all_of_us.held_out_comparison import (
-    auc_components, covariance, cross_fitted_stack, logistic_recalibration_coefficients, meta_analysis, paired_delta_auc,
-    paired_delta_r2, partial_r2_interval, partial_r2s, relative_gain, weighted_sum,
+    Measured, auc, auc_components, covariance, cross_fitted_stack, logistic_recalibration_coefficients, mean_of, meta_analysis,
+    partial_r2_interval, partial_r2s, relative_gain, weighted_sum,
 )
 from all_of_us.output_tables import read_table
-from all_of_us.probability_calibration import FrozenCalibration, paired_frozen_gain, proper_scores
+from all_of_us.probability_calibration import FrozenCalibration, proper_scores
 from sv_pgs._typing import NDArray
 from sv_pgs.config import TraitType
+from tests.oracles import partial_r2
 
 
 def size_gate(null_z: NDArray, alpha: float = 0.05) -> bool:
@@ -32,18 +33,31 @@ def size_gate(null_z: NDArray, alpha: float = 0.05) -> bool:
     return float(stats.binom.sf(rejections - 1, null_z.shape[0], alpha)) > alpha
 
 
-def test_paired_delta_r2_estimate_is_the_difference_of_squared_correlations():
+def _r2_gain(outcome: NDArray, baseline: NDArray, candidate: NDArray, covariates: NDArray | None = None, families: NDArray | None = None) -> Measured:
+    people = outcome.shape[0]
+    first, second = partial_r2s(
+        outcome, np.vstack([baseline, candidate]), np.ones((people, 1)) if covariates is None else covariates, np.arange(people) if families is None else families
+    )
+    return second - first
+
+
+def _likelihood_gain(labels: NDArray, baseline: NDArray, candidate: NDArray) -> Measured:
+    first, second = (mean_of(proper_scores(labels, logits)["log_loss"], np.arange(labels.shape[0])) for logits in (baseline, candidate))
+    return first - second
+
+
+def test_the_gain_in_r2_is_the_difference_of_squared_correlations():
     rng = np.random.default_rng(0)
     outcome = rng.standard_normal(500)
     baseline = outcome + rng.standard_normal(500) * 2.0
     candidate = outcome + rng.standard_normal(500) * 1.5
-    comparison = paired_delta_r2(outcome, baseline, candidate, np.ones((outcome.size, 1)))
+    comparison = _r2_gain(outcome, baseline, candidate)
     expected = np.corrcoef(outcome, candidate)[0, 1] ** 2 - np.corrcoef(outcome, baseline)[0, 1] ** 2
     assert comparison.estimate == pytest.approx(expected, rel=1e-12)
     assert comparison.z_score > 0.0
 
 
-def test_paired_delta_r2_holds_size_for_equally_accurate_frozen_scores():
+def test_the_gain_in_r2_holds_size_for_equally_accurate_frozen_scores():
     rng = np.random.default_rng(1)
     z_scores = []
     for _ in range(400):
@@ -51,7 +65,7 @@ def test_paired_delta_r2_holds_size_for_equally_accurate_frozen_scores():
         outcome = genetic + rng.standard_normal(2000)
         baseline = genetic + rng.standard_normal(2000) * 0.3
         candidate = genetic + rng.standard_normal(2000) * 0.3
-        z_scores.append(paired_delta_r2(outcome, baseline, candidate, np.ones((outcome.size, 1))).z_score)
+        z_scores.append(_r2_gain(outcome, baseline, candidate).z_score)
     z_scores = np.asarray(z_scores)
     assert 0.85 < float(np.std(z_scores)) < 1.15
     assert size_gate(z_scores)
@@ -72,10 +86,10 @@ def test_the_delta_partial_r2_error_is_the_estimates_spread_with_many_covariates
 
         genetic = series()
         outcome, baseline = genetic + series() + 0.3 * structure, genetic + series() + 0.1 * structure
-        found.append(paired_delta_r2(outcome, baseline, 0.7 * baseline + 0.5 * genetic + 0.3 * series(), covariates, families))
+        found.append(_r2_gain(outcome, baseline, 0.7 * baseline + 0.5 * genetic + 0.3 * series(), covariates, families))
     spread = np.std([result.estimate for result in found], ddof=1)
     assert np.sqrt(np.mean([result.standard_error**2 for result in found])) == pytest.approx(spread, rel=0.1)
-    assert np.isnan(paired_delta_r2(outcome[:21], baseline[:21], genetic[:21], covariates[:21], families[:21]).standard_error)
+    assert np.isnan(_r2_gain(outcome[:21], baseline[:21], genetic[:21], covariates[:21], families[:21]).standard_error)
 
 
 def _held_out_disease(rng: np.random.Generator, people: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -98,10 +112,10 @@ def test_the_frozen_log_likelihood_gain_favours_the_more_informative_score_and_h
         liability, labels, reserved = _held_out_disease(rng, 6000)
         baseline = _frozen(labels, liability + rng.standard_normal(6000), reserved)
         candidate = _frozen(labels, liability + rng.standard_normal(6000), reserved)
-        null_z.append(paired_frozen_gain(labels[~reserved], baseline, candidate).z_score)
+        null_z.append(_likelihood_gain(labels[~reserved], baseline, candidate).z_score)
     assert size_gate(np.asarray(null_z))
     liability, labels, reserved = _held_out_disease(rng, 10000)
-    better = paired_frozen_gain(
+    better = _likelihood_gain(
         labels[~reserved], _frozen(labels, liability + rng.standard_normal(10000) * 2.0, reserved), _frozen(labels, liability, reserved)
     )
     assert better.z_score > 3.0
@@ -121,12 +135,12 @@ def test_a_negated_candidate_loses_log_likelihood_under_frozen_calibration():
 
     assert recalibrated_on_its_own_labels(-baseline) == pytest.approx(recalibrated_on_its_own_labels(baseline), rel=1e-12)
     baseline_logits = _frozen(labels, baseline, reserved)
-    negated = paired_frozen_gain(labels[~reserved], baseline_logits, _frozen(labels, -baseline, reserved))
+    negated = _likelihood_gain(labels[~reserved], baseline_logits, _frozen(labels, -baseline, reserved))
     assert negated.estimate < 0.0 and negated.z_score < -5.0
     calibration = FrozenCalibration.fit(-baseline, labels)
     assert calibration.slope == 0.0 and special.expit(calibration.intercept) == pytest.approx(labels.mean())
     flipped = np.where(reserved, baseline, -baseline)
-    in_evaluation = paired_frozen_gain(labels[~reserved], baseline_logits, _frozen(labels, flipped, reserved))
+    in_evaluation = _likelihood_gain(labels[~reserved], baseline_logits, _frozen(labels, flipped, reserved))
     assert in_evaluation.estimate < 0.0 and in_evaluation.z_score < -5.0
 
 
@@ -156,8 +170,8 @@ def test_logistic_recalibration_terminates_at_the_same_maximum_for_small_offset_
             assert value >= reference - 2.0 * count * unit_roundoff / (1.0 - count * unit_roundoff) * magnitude
 
 
-def _two_scores(rng: np.random.Generator, people: int, columns: int, partial_r2: float) -> tuple[NDArray, NDArray, NDArray, NDArray]:
-    """An outcome, two scores that correlate at 0.8 and have ``partial_r2`` with it each, covariates, and families, a fifth of the people in pairs."""
+def _two_scores(rng: np.random.Generator, people: int, columns: int, strength: float) -> tuple[NDArray, NDArray, NDArray, NDArray]:
+    """An outcome, two scores that correlate at 0.8 and have a partial r^2 of ``strength`` with it each, covariates, and families, a fifth of the people in pairs."""
     families = np.r_[np.arange(people // 5) // 2, np.arange(people // 5, people)]
 
     def normal() -> NDArray:
@@ -166,18 +180,15 @@ def _two_scores(rng: np.random.Generator, people: int, columns: int, partial_r2:
     covariates = np.column_stack([np.ones(people), rng.standard_normal((people, columns - 1))])
     shared = np.sqrt(0.8) * normal()
     scores = np.vstack([shared + np.sqrt(0.2) * normal() for _score in range(2)])
-    weight = np.sqrt(partial_r2) / 1.8
-    outcome = weight * scores.sum(axis=0) + np.sqrt(1.0 - 2.0 * weight * np.sqrt(partial_r2)) * normal() + covariates[:, 1]
+    weight = np.sqrt(strength) / 1.8
+    outcome = weight * scores.sum(axis=0) + np.sqrt(1.0 - 2.0 * weight * np.sqrt(strength)) * normal() + covariates[:, 1]
     return outcome, scores, covariates, families
 
 
-def test_partial_r2s_are_the_least_squares_ones_and_their_differences_are_the_paired_comparison() -> None:
+def test_partial_r2s_are_the_least_squares_ones_and_numbers_of_other_families_are_independent() -> None:
     outcome, scores, covariates, families = _two_scores(np.random.default_rng(3), 500, 6, 0.05)
     baseline, candidate = partial_r2s(outcome, scores, covariates, families)
-    residuals = [values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0] for values in (outcome, *scores)]
-    assert [baseline.estimate, candidate.estimate] == pytest.approx([np.corrcoef(residuals[0], score)[0, 1] ** 2 for score in residuals[1:]], rel=1e-10)
-    difference, paired = weighted_sum((candidate, baseline), (1.0, -1.0)), paired_delta_r2(outcome, *scores, covariates, families)
-    assert (difference.estimate, difference.standard_error) == pytest.approx((paired.estimate, paired.standard_error), rel=1e-10)
+    assert [baseline.estimate, candidate.estimate] == pytest.approx([partial_r2(outcome, score, covariates) for score in scores], rel=1e-10)
     # The same people in two halves: each half's families are its own, so their numbers are independent and a mean's variance is a quarter of the sum.
     halves = [partial_r2s(outcome[rows], scores[:1, rows], covariates[rows], families[rows])[0] for rows in (np.arange(250), np.arange(250, 500))]
     between = covariance(halves)
@@ -186,25 +197,25 @@ def test_partial_r2s_are_the_least_squares_ones_and_their_differences_are_the_pa
     assert all(np.isnan(found.estimate) for found in partial_r2s(outcome, np.vstack([np.full(500, 0.3), covariates @ np.arange(6.0)]), covariates, families))
 
 
-@pytest.mark.parametrize("people, columns, partial_r2", [(1000, 6, 0.0), (1000, 6, 0.004), (1000, 6, 0.1), (43, 21, 0.0), (43, 21, 0.2)])
-def test_the_intervals_of_a_partial_r2_and_of_a_ratio_hold_the_truth(people: int, columns: int, partial_r2: float) -> None:
+@pytest.mark.parametrize("people, columns, strength", [(1000, 6, 0.0), (1000, 6, 0.004), (1000, 6, 0.1), (43, 21, 0.0), (43, 21, 0.2)])
+def test_the_intervals_of_a_partial_r2_and_of_a_ratio_hold_the_truth(people: int, columns: int, strength: float) -> None:
     """At 95 % of the time, 0 included, where the score predicts nothing; and the ratio of two equally good scores is 1."""
     rng, held, ratios = np.random.default_rng(11), [], []
     for _ in range(1000):
-        outcome, scores, covariates, families = _two_scores(rng, people, columns, partial_r2)
+        outcome, scores, covariates, families = _two_scores(rng, people, columns, strength)
         baseline, candidate = partial_r2s(outcome, scores, covariates, families)
         low, high = partial_r2_interval(baseline, 0.95)
         assert 0.0 <= low <= baseline.estimate <= high <= 1.0
-        held.append(low <= partial_r2 <= high)
+        held.append(low <= strength <= high)
         gain, smallest, largest = relative_gain(candidate, baseline, 0.95)
         if np.isfinite(smallest):
             assert smallest <= gain <= largest
             ratios.append(smallest <= 0.0 <= largest)
     assert np.mean(held) == pytest.approx(0.95, abs=0.03)
-    if partial_r2 == 0.1:
+    if strength == 0.1:
         assert len(ratios) > 900 and np.mean(ratios) == pytest.approx(0.95, abs=0.03)
     # A baseline that may predict nothing bounds no ratio.
-    assert partial_r2 > 0.0 or len(ratios) < 50
+    assert strength > 0.0 or len(ratios) < 50
 
 
 def test_meta_analysis_is_inverse_variance_and_dersimonian_laird_on_independent_estimates():
@@ -297,7 +308,7 @@ def _reported(tmp_path, monkeypatch, labels, folds, linear, logits=None, familie
     return SimpleNamespace(summary=_no_quarantine, config=config, budget=SimpleNamespace(host_bytes=1 << 28))
 
 
-def test_the_auc_its_difference_and_both_variances_are_those_of_every_case_control_pair():
+def test_the_auc_its_difference_and_its_variance_are_those_of_every_case_control_pair():
     rng = np.random.default_rng(41)
     labels = np.tile([0., 1., 0.], 20)
     baseline, candidate = np.round(rng.normal(size=(2, 60)) + labels, 1)  # tenths, so scores tie
@@ -310,14 +321,11 @@ def test_the_auc_its_difference_and_both_variances_are_those_of_every_case_contr
     for score in (baseline, candidate):
         assert auc_components(labels, score).auc == pytest.approx(wins(score).mean())
     delta = wins(candidate) - wins(baseline)
-    alone = paired_delta_auc(labels, baseline, candidate)
-    assert alone.estimate == pytest.approx(delta.mean())
-    assert alone.standard_error**2 == pytest.approx(delta.mean(axis=1).var(ddof=1) / 20 + delta.mean(axis=0).var(ddof=1) / 40)
     influence = np.empty(60)
     influence[labels == 1] = (delta.mean(axis=1) - delta.mean()) / 20
     influence[labels == 0] = (delta.mean(axis=0) - delta.mean()) / 40
     totals = influence.reshape(30, 2).sum(axis=1)
-    result = paired_delta_auc(labels, baseline, candidate, families)
+    result = auc(labels, candidate, families) - auc(labels, baseline, families)
     assert result.estimate == pytest.approx(delta.mean())
     assert result.standard_error**2 == pytest.approx(totals @ totals * 30 / 29)
 

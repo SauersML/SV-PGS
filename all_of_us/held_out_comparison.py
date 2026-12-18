@@ -40,6 +40,62 @@ def comparison_from_estimate(estimate: float, standard_error: float) -> PairedCo
     return PairedComparison(estimate, standard_error, z_score)
 
 
+@dataclass(frozen=True, slots=True)
+class Measured:
+    """An estimate and what each of the ``families`` it was read on (their codes, ascending) adds to its error. Families are independent,
+    so the estimate's variance is the sum of its shares' squares, and two estimates' covariance the sum of their products over the
+    families that both have (``covariance``). Whatever is linear in estimates has the same combination of their shares."""
+
+    estimate: float
+    families: NDArray
+    shares: NDArray
+
+    @property
+    def standard_error(self) -> float:
+        return float(np.linalg.norm(self.shares))
+
+    @property
+    def z_score(self) -> float:
+        return comparison_from_estimate(self.estimate, self.standard_error).z_score
+
+    def __sub__(self, other: Measured) -> Measured:
+        return weighted_sum((self, other), (1.0, -1.0))
+
+
+def weighted_sum(parts: Sequence[Measured], weights: Sequence[float] | NDArray) -> Measured:
+    """The sum of ``parts``, each times its weight."""
+    families, place = np.unique(np.concatenate([one.families for one in parts]), return_inverse=True)
+    shares = np.concatenate([weight * one.shares for one, weight in zip(parts, weights, strict=True)])
+    return Measured(float(np.dot(weights, [one.estimate for one in parts])), families, np.bincount(place, weights=shares, minlength=families.size))
+
+
+def covariance(parts: Sequence[Measured]) -> NDArray:
+    """The covariance of the estimates of ``parts``."""
+    families = np.unique(np.concatenate([one.families for one in parts]))
+    shares = np.zeros((len(parts), families.size))
+    for row, one in zip(shares, parts):
+        row[np.searchsorted(families, one.families)] = one.shares
+    return shares @ shares.T
+
+
+def measured(estimate: float, influence: NDArray, clusters: NDArray, rank: int = 1) -> Measured:
+    """``estimate`` and what each family (``clusters``) adds to its error, from its per-sample ``influence`` (summing to that error): the
+    family's sum times sqrt(C / (C - 1) (n - 1) / (n - rank)) for C families and n samples. ``rank`` is the dimension of the span projected
+    out of the outcome and the scores, 1 for their means alone; without it the error is too small by a factor of about
+    sqrt(1 - rank / n), 0.7 for 43 people and 21 covariates. NaN with one family or no direction left."""
+    families, place = np.unique(clusters, return_inverse=True)
+    count, samples = families.size, influence.shape[0]
+    known = count > 1 and samples > rank
+    factor = math.sqrt(count / (count - 1) * (samples - 1) / (samples - rank)) if known else math.nan
+    return Measured(estimate, families, factor * np.bincount(place, weights=influence))
+
+
+def mean_of(values: NDArray, clusters: NDArray) -> Measured:
+    """The mean of per-sample ``values``."""
+    mean = float(np.mean(values))
+    return measured(mean, (values - mean) / values.size, clusters)
+
+
 def _binary_inputs(labels: NDArray, score: NDArray) -> tuple[NDArray, NDArray]:
     labels = np.asarray(labels, dtype=np.float64)
     score = np.asarray(score, dtype=np.float64)
@@ -48,13 +104,6 @@ def _binary_inputs(labels: NDArray, score: NDArray) -> tuple[NDArray, NDArray]:
     if not np.all(np.isfinite(score)) or not np.all((labels == 0.0) | (labels == 1.0)):
         raise ValueError("scores must be finite and labels must be binary (0 or 1)")
     return labels, score
-
-
-def cluster_totals(values: NDArray, clusters: NDArray | None) -> NDArray:
-    """Sum per-sample values within each cluster (family block, coded by a non-negative integer)."""
-    if clusters is None:
-        return np.asarray(values, dtype=np.float64)
-    return np.bincount(clusters, weights=np.asarray(values, dtype=np.float64))
 
 
 def _standardized(values: NDArray) -> NDArray:
@@ -73,55 +122,6 @@ def _correlation_influence(outcome: NDArray, score: NDArray) -> tuple[float, NDA
     return correlation, influence
 
 
-def _family_shares(influence: NDArray, clusters: NDArray | None, rank: int) -> NDArray:
-    """What each family adds to the error of an estimate, from its per-sample ``influence`` (summing to that error): the family's sum
-    times sqrt(C / (C - 1) (n - 1) / (n - rank)) for its C families and n samples. ``rank`` is the dimension of the span projected out of
-    the outcome and the scores, 1 for their means alone; without it the error is too small by a factor of about sqrt(1 - rank / n), 0.7
-    for 43 people and 21 covariates. NaN with one family or no direction left."""
-    samples = influence.shape[0]
-    totals = cluster_totals(influence, clusters)
-    families = samples if clusters is None else np.unique(clusters).shape[0]
-    if families < 2 or samples <= rank:
-        return np.full_like(totals, math.nan)
-    return totals * math.sqrt(families / (families - 1) * (samples - 1) / (samples - rank))
-
-
-def clustered_standard_error(influence: NDArray, clusters: NDArray | None, rank: int) -> float:
-    """The standard error of an estimate from its per-sample ``influence``, whose families are independent (``_family_shares``)."""
-    return float(np.linalg.norm(_family_shares(influence, clusters, rank)))
-
-
-@dataclass(frozen=True, slots=True)
-class Measured:
-    """An estimate and what each of the ``families`` it was read on (their codes, ascending) adds to its error. Families are independent,
-    so the estimate's variance is the sum of its shares' squares, and two estimates' covariance the sum of their products over the
-    families that both have (``covariance``). Whatever is linear in estimates has the same combination of their shares."""
-
-    estimate: float
-    families: NDArray
-    shares: NDArray
-
-    @property
-    def standard_error(self) -> float:
-        return float(np.linalg.norm(self.shares))
-
-
-def weighted_sum(measured: Sequence[Measured], weights: Sequence[float] | NDArray) -> Measured:
-    """The sum of ``measured``, each times its weight."""
-    families, place = np.unique(np.concatenate([one.families for one in measured]), return_inverse=True)
-    shares = np.concatenate([weight * one.shares for one, weight in zip(measured, weights, strict=True)])
-    return Measured(float(np.dot(weights, [one.estimate for one in measured])), families, np.bincount(place, weights=shares, minlength=families.size))
-
-
-def covariance(measured: Sequence[Measured]) -> NDArray:
-    """The covariance of the estimates of ``measured``."""
-    families = np.unique(np.concatenate([one.families for one in measured]))
-    shares = np.zeros((len(measured), families.size))
-    for row, one in zip(shares, measured):
-        row[np.searchsorted(families, one.families)] = one.shares
-    return shares @ shares.T
-
-
 def partial_r2s(outcome: NDArray, scores: NDArray, covariates: NDArray, clusters: NDArray) -> list[Measured]:
     """Each score's [scores, rows] partial R^2 with ``outcome`` given ``covariates`` (whose span holds the intercept). NaN where the rows
     exceed the covariates' rank by fewer than two, or where the outcome or the score keeps no variance beyond rounding: R^2 is then 1 or
@@ -133,20 +133,19 @@ def partial_r2s(outcome: NDArray, scores: NDArray, covariates: NDArray, clusters
     # A sum of n squares has a rounding error of order n eps (Higham, Accuracy and Stability of Numerical Algorithms, 2nd ed., section 3.1).
     variance, own = np.sum(residuals**2, axis=1), np.sum(values**2, axis=1)
     residuals[(variance <= samples * np.finfo(np.float64).eps * own) | (samples - rank < 2)] = 0.0
-    families, place = np.unique(clusters, return_inverse=True)
     found = []
     for score in residuals[1:]:
         correlation, influence = _correlation_influence(residuals[0], score)
-        found.append(Measured(correlation**2, families, _family_shares(2.0 * correlation * influence / samples, place, rank)))
+        found.append(measured(correlation**2, 2.0 * correlation * influence / samples, clusters, rank))
     return found
 
 
-def partial_r2_interval(measured: Measured, level: float) -> tuple[float, float]:
+def partial_r2_interval(partial_r2: Measured, level: float) -> tuple[float, float]:
     """The ends of a partial R^2's interval at ``level``: those of its correlation on Fisher's scale (1921), squared, so they stay within 0
     and 1, and the lower one is 0 where the correlation may be."""
-    correlation = np.sqrt(measured.estimate)
+    correlation = np.sqrt(partial_r2.estimate)
     with np.errstate(divide="ignore", invalid="ignore"):
-        half = stats.norm.ppf((1.0 + level) / 2.0) * measured.standard_error / (2.0 * correlation * (1.0 - correlation**2))
+        half = stats.norm.ppf((1.0 + level) / 2.0) * partial_r2.standard_error / (2.0 * correlation * (1.0 - correlation**2))
         low, high = np.tanh(np.arctanh(correlation) - half), np.tanh(np.arctanh(correlation) + half)
     return float(np.maximum(low, 0.0) ** 2), float(high**2)
 
@@ -168,29 +167,6 @@ def relative_gain(candidate: Measured, baseline: Measured, level: float) -> tupl
 def residualized(values: NDArray, covariates: NDArray) -> NDArray:
     """``values`` less their least-squares projection on ``covariates``."""
     return values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
-
-
-def r2_influence(outcome: NDArray, score: NDArray, covariates: NDArray) -> tuple[float, NDArray]:
-    """The partial R^2 of ``score`` with ``outcome`` given ``covariates`` (whose span holds the intercept), and each
-    sample's influence on it."""
-    correlation, influence = _correlation_influence(residualized(outcome, covariates), residualized(score, covariates))
-    return correlation**2, 2.0 * correlation * influence / outcome.shape[0]
-
-
-def delta_r2_influence(outcome: NDArray, baseline: NDArray, candidate: NDArray, covariates: NDArray) -> tuple[float, NDArray]:
-    """The candidate's partial R^2 less the baseline's, and each sample's influence on the difference."""
-    baseline_r2, baseline_influence = r2_influence(outcome, baseline, covariates)
-    candidate_r2, candidate_influence = r2_influence(outcome, candidate, covariates)
-    return candidate_r2 - baseline_r2, candidate_influence - baseline_influence
-
-
-def paired_delta_r2(
-    outcome: NDArray, baseline: NDArray, candidate: NDArray, covariates: NDArray, clusters: NDArray | None = None
-) -> PairedComparison:
-    """Paired delta partial R^2 on one held-out set that never trained either score, with a family-block
-    influence-function standard error."""
-    delta, influence = delta_r2_influence(outcome, baseline, candidate, covariates)
-    return comparison_from_estimate(delta, clustered_standard_error(influence, clusters, column_space(covariates)[1].size))
 
 
 class RecalibrationSeparationError(ValueError):
@@ -276,48 +252,15 @@ def auc_components(labels: NDArray, score: NDArray) -> AucComponents:
     )
 
 
-def delta_auc_influence(labels: NDArray, baseline: NDArray, candidate: NDArray) -> tuple[float, NDArray]:
-    """DeLong's delta AUC (candidate less baseline) and its per-sample influence: each case's and each control's
-    centred placement difference over their count."""
-    baseline_components = auc_components(labels, baseline)
-    candidate_components = auc_components(labels, candidate)
-    positive_difference = candidate_components.positive - baseline_components.positive
-    negative_difference = candidate_components.negative - baseline_components.negative
+def auc(labels: NDArray, score: NDArray, clusters: NDArray) -> Measured:
+    """The AUC of ``score``. Each case's and each control's share of its error is its centred component over their number, as DeLong's
+    variance has it, and summed within each family, so that related cases and controls count together."""
+    components = auc_components(labels, score)
     positive = np.asarray(labels) == 1
-    influence = np.empty(positive.shape[0], dtype=np.float64)
-    influence[positive] = (positive_difference - positive_difference.mean()) / positive_difference.size
-    influence[~positive] = (negative_difference - negative_difference.mean()) / negative_difference.size
-    return candidate_components.auc - baseline_components.auc, influence
-
-
-def paired_delta_auc(
-    labels: NDArray, baseline: NDArray, candidate: NDArray, clusters: NDArray | None = None,
-) -> PairedComparison:
-    """DeLong's paired difference in AUC. With ``clusters`` the influences are summed within each family, so the variance
-    holds the covariance between related cases and controls, which DeLong's for independent people omits."""
-    positive = np.asarray(labels) == 1
-    positive_count, negative_count = int(positive.sum()), int((~positive).sum())
-    if min(positive_count, negative_count) < 2:
-        return comparison_from_estimate(auc_components(labels, candidate).auc - auc_components(labels, baseline).auc, math.nan)
-    estimate, influence = delta_auc_influence(labels, baseline, candidate)
-    if clusters is None:
-        # DeLong's variance: each class's placement differences' sample variance over its count.
-        variance = sum(
-            float(np.var(influence[members], ddof=1)) * members.sum() for members in (positive, ~positive)
-        )
-        return comparison_from_estimate(estimate, math.sqrt(variance))
-    if np.shape(clusters) != positive.shape:
-        raise ValueError("clusters must be aligned with labels")
-    return comparison_from_estimate(estimate, clustered_standard_error(influence, clusters, 1))
-
-
-def influence_correlation(per_trait_influence: Sequence[NDArray], clusters: NDArray | None) -> NDArray:
-    """The correlation of per-trait statistics, from the covariance of their influences summed within each family. All
-    traits are scored on the same people (an unobserved person's influence is 0), so this needs no bootstrap."""
-    totals = np.stack([cluster_totals(influence, clusters) for influence in per_trait_influence])
-    covariance = totals @ totals.T
-    scale = np.sqrt(np.diag(covariance))
-    return covariance / np.outer(scale, scale)
+    influence = np.empty(positive.shape[0])
+    for members, values in ((positive, components.positive), (~positive, components.negative)):
+        influence[members] = (values - values.mean()) / values.size
+    return measured(components.auc, influence, clusters)
 
 
 def panel_z(per_trait_z: NDArray, weights: NDArray, correlation: NDArray) -> float:

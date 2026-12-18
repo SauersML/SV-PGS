@@ -18,7 +18,6 @@ from all_of_us.held_out import (
     baseline_scores,
     evaluated_counts,
     method_pairs,
-    partial_r2,
     partial_r2_tables,
     scored_folds,
     stacked_scores,
@@ -26,6 +25,7 @@ from all_of_us.held_out import (
 )
 from all_of_us.people import Cohort
 from sv_pgs.config import TraitType
+from tests.oracles import partial_r2
 
 
 def _held_out_traits(generator: np.random.Generator, rows: int) -> tuple[np.ndarray, np.ndarray, np.ndarray, dict]:
