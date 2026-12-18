@@ -312,13 +312,15 @@ def tables(folder: Path) -> dict[str, str]:
 
     for split in ("strains", "crosses"):
         own, parts = (table[table["cohort"].str.startswith(split) & (table["trait"] != SIMULATED)].dropna(subset=both) for table, both in ((traits, ["ridge_r2", "svpgs_r2"]), (crosses, ["ridge", "svpgs"])))
+        if own.empty:
+            continue
         gain = parts["svpgs"] - parts["ridge"]
         say(split, "traits with both fits", float(len(own)))
         say(split, "ridge's r2, mean over traits", float(own["ridge_r2"].mean()))
         say(split, "SV-PGS's r2, mean over traits", float(own["svpgs_r2"].mean()))
         say(split, "ridge's r2 less the expected one, mean over traits", own["ridge_r2"] - own["ridge_expected"])
         say(split, "SV-PGS less ridge, share explained", gain.groupby(parts["cross"]).mean())
-        say(split, "traits for which SV-PGS explains more than ridge, of 38", float((gain.groupby(parts["trait"]).mean() > 0).sum()))
+        say(split, f"traits for which SV-PGS explains more than ridge, of {len(own)}", float((gain.groupby(parts["trait"]).mean() > 0).sum()))
         say(split, "SV-PGS's seconds, median over traits", float(own["svpgs_seconds"].median()))
         if split == "strains":
             say(split, "the authors' loci, share explained", parts.groupby("cross")["authors"].mean())
