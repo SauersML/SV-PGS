@@ -10,7 +10,7 @@ outside the fit, from ``--last`` more rounds with the law held, and that of the 
 The law, its numbers and their learning are ``sv_pgs.effect_law``'s; here are its samples from the table of products, and its judges.
 
 A round goes on with a Gibbs chain of all effects with the law held, a stretch of ``REGION`` neighbouring records at a time and a quarter of the stretches side by side, each with what the others explain
-taken off. The noise is what the effects leave of the trait. A yes/no trait has each record's own likelihood and each person's own chance (``yes_no``). With ``--take`` the law is learned on every so many-th stretch alone, and the others stay in the noise.
+taken off. The noise is what the effects leave of the trait. A yes/no trait's effects are drawn with everybody's own answer (``yes_no``). With ``--take`` the law is learned on every so many-th stretch alone, and the others stay in the noise.
 
 ``--rounds 64/8``: after the first round, which moves every stretch, a round moves one in eight, others each time. The rest stay at their draws and are taken off, so with the law held it is still a chain
 of all effects, in another order; and their last slopes count until they move again. Several schedules are learned one after another and judged with the same chains."""
@@ -183,106 +183,80 @@ class Products:
         plain = np.diag(self.gram).astype(np.float64)
         return np.where(plain > 0.0, -np.log(np.maximum(plain, 1.0) / self.people), 0.0)
 
-    def prior(self, at: int, chance: np.ndarray, middle: np.ndarray, width: float, small: np.ndarray) -> tuple:
-        """The law of a stretch's records, its variances in the products' unit, as ``step`` takes it."""
-        return chance, middle, width, small
+    def start(self, effect: np.ndarray | None = None) -> tuple[np.ndarray, np.ndarray]:
+        """Where a chain begins, without effects if none are given: the effects, and what ``swept`` keeps beside them."""
+        return np.zeros(len(self.gram)) if effect is None else effect.astype(np.float64), np.zeros(len(self.stretches))
 
     def priors(self, law: Law) -> Callable[[int], tuple]:
-        """``prior`` by stretch. Whoever holds the law for several rounds caches it."""
+        """The law of each stretch's records, its variances in the products' unit, as ``step`` takes it. Whoever holds the law for several rounds caches it."""
         (chance, middle, width, small), to_code, rows = law, self.per_deviation(), self.stretches
-        return lambda at: self.prior(at, chance[rows[at]], middle[rows[at]] + to_code[rows[at]], width, small[rows[at]] + to_code[rows[at]])
+        return lambda at: (chance[rows[at]], middle[rows[at]] + to_code[rows[at]], width, small[rows[at]] + to_code[rows[at]])
 
     def step(self, at: int, gram: np.ndarray, products: np.ndarray, noise: float, prior: tuple, effect: np.ndarray, sweeps: int, burn: int, seed: int) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         """``sampled`` in one stretch."""
         omega = np.maximum(np.diag(gram).astype(np.float64), 1e-9) / noise  # a record that is the same in everybody keeps its law and says nothing
         return sampled(gram, products, omega, noise, *prior, self.pairs[at], effect, sweeps, burn, seed)
 
-    def per_code(self, effect: np.ndarray) -> np.ndarray:
-        return effect
-
-    def about(self, means: np.ndarray, effect: np.ndarray, square: float) -> tuple[Products, np.ndarray]:
-        """The products for a likelihood written about the effects ``means``, given per code, and ``effect`` in their unit. ``square``: the sum of the mean ``apart`` over the draws that have these means, which
-        tells how far they lie from them. A measured trait's likelihood is the same parabola about every place."""
-        return self, effect
-
-    def apart(self, effect: np.ndarray, explained: np.ndarray) -> np.ndarray:
-        """Each stretch's part of the sum of squares of what the effects give people, from what it explains of the trait's. True for stretches that have moved since these products were made."""
-        return np.array([2.0 * effect[rows] @ self.scores[rows] for rows in self.stretches]) - explained
-
     def noise(self, explained: np.ndarray) -> float:
         """What the effects leave of the trait's variance, from what each stretch's explain of its square."""
         variance = self.square / self.people
         return float(np.clip(variance - explained.sum() / self.people, 0.05 * variance, variance))
 
+    def swept(self, prior: Callable[[int], tuple], effect: np.ndarray, explained: np.ndarray, burn: int, sweeps: int, seed: int, pool: ThreadPoolExecutor, share: int = 1, first: int = 0) -> tuple[list[np.ndarray], np.ndarray]:
+        """One round of the stretches ``first``, ``first`` + ``share`` and so on: moves ``effect`` and what they ``explained``, and gives their slopes by record and their effects' means."""
+        noise, means = self.noise(explained), np.zeros(len(self.gram))
 
-def swept(products: Products, prior: Callable[[int], tuple], effect: np.ndarray, explained: np.ndarray, burn: int, sweeps: int, seed: int, pool: ThreadPoolExecutor, share: int = 1, first: int = 0) -> tuple[list[np.ndarray], np.ndarray]:
-    """One round of the stretches ``first``, ``first`` + ``share`` and so on: moves ``effect`` and what they ``explained``, and gives their slopes by record and their effects' means."""
-    gram, noise, means = products.gram, products.noise(explained), np.zeros(len(products.gram))
+        def one(at: int, held: np.ndarray) -> np.ndarray:
+            rows = self.stretches[at]
+            here = slice(rows[0], rows[-1] + 1)
+            own, mine = np.ascontiguousarray(self.gram[here, here]), effect[here].copy()
+            pull = (self.scores[here] - self.gram[here] @ held + own @ mine.astype(np.float32)) / noise
+            slopes, field, means[here] = self.step(at, own, pull, noise, prior(at), mine, burn + sweeps, burn, seed + at)
+            effect[here] = mine
+            explained[at] = mine @ (self.scores[here] + noise * field)
+            return slopes
 
-    def one(at: int, held: np.ndarray) -> np.ndarray:
-        rows = products.stretches[at]
-        here = slice(rows[0], rows[-1] + 1)
-        own, mine = np.ascontiguousarray(gram[here, here]), effect[here].copy()
-        pull = (products.scores[here] - gram[here] @ held + own @ mine.astype(np.float32)) / noise
-        slopes, field, means[here] = products.step(at, own, pull, noise, prior(at), mine, burn + sweeps, burn, seed + at)
-        effect[here] = mine
-        explained[at] = mine @ (products.scores[here] + noise * field)
-        return slopes
+        moving, turns = range(first, len(self.stretches), share), -(-SIDE_BY_SIDE // share)
+        found: dict[int, np.ndarray] = {}
+        for turn in range(turns):
+            group = moving[turn::turns]
+            found.update(zip(group, pool.map(one, group, [effect.astype(np.float32)] * len(group))))
+        return [found[at] for at in moving], numbers_only(means, np.arange(means.size))
 
-    moving, turns = range(first, len(products.stretches), share), -(-SIDE_BY_SIDE // share)
-    found: dict[int, np.ndarray] = {}
-    for turn in range(turns):
-        group = moving[turn::turns]
-        found.update(zip(group, pool.map(one, group, [effect.astype(np.float32)] * len(group))))
-    if not np.isfinite(means).all():
-        raise ValueError(f"the effects' means aren't numbers in {np.count_nonzero(~np.isfinite(means))} records, the first of them {np.flatnonzero(~np.isfinite(means))[:10].tolist()}")
-    return [found[at] for at in moving], means
+
+def numbers_only(means: np.ndarray, rows: np.ndarray) -> np.ndarray:
+    """The ``means`` of the records ``rows``, or an error that says where they aren't numbers."""
+    lost = rows[~np.isfinite(means)]
+    if lost.size:
+        raise ValueError(f"the effects' means aren't numbers in {lost.size} records, the first of them {lost[:10].tolist()}")
+    return means
 
 
 def means_of(products: Products, laws: Sequence[Law | Mixture], rounds: int, seed: int, pool: ThreadPoolExecutor, start: np.ndarray | None = None) -> np.ndarray:
-    """The effects' means, averaged over the laws, per code. The ``rounds`` are shared out evenly, and a fifth of each law's is for settling. ``start`` holds the first effects, none if not given.
-    A tenth as many rounds come before with the first law. They count for nothing but the effects that the likelihood is then written about."""
-    effect, explained, total = np.zeros(len(products.gram)) if start is None else start.astype(np.float64), np.zeros(len(products.stretches)), np.zeros(len(products.gram))
-    own, before, early, square, prior = rounds // len(laws), rounds // 10, np.zeros(len(products.gram)), 0.0, cache(products.priors(laws[0]))
-    for turn in range(before):
-        with said(f"round {turn + 1} of {before} before the first law"):
-            early += swept(products, prior, effect, explained, 0, 10, seed + 1000 * (rounds + turn), pool)[1] / before
-        square += products.apart(effect, explained).sum() / before
-    products, effect = products.about(products.per_code(early), effect, square) if before else (products, effect)
+    """The effects' means, averaged over the laws, per code. The ``rounds`` are shared out evenly, and a fifth of each law's is for settling. ``start`` holds the first effects, none if not given."""
+    (effect, explained), total, own = products.start(start), np.zeros(len(products.gram)), rounds // len(laws)
     for place, law in enumerate(laws):
         prior = cache(products.priors(law))
         for turn in range(own):
             with said(f"law {place + 1} of {len(laws)}, round {turn + 1} of {own}"):
-                _slopes, means = swept(products, prior, effect, explained, 0, 10, seed + 1000 * (place * own + turn), pool)
+                _slopes, means = products.swept(prior, effect, explained, 0, 10, seed + 1000 * (place * own + turn), pool)
             if turn >= own // 5:
-                total += products.per_code(means)
+                total += means
     return total / (len(laws) * (own - own // 5))
 
 
 def learn(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int, share: int = 1,
           acting: float = ACTING, known: np.ndarray | None = None, first_numbers: np.ndarray | None = None) -> dict:
-    """What ``Update`` has found with the slopes from the table of products, and the way there. After the first round one stretch in ``share`` moves a round. ``first_numbers`` stand in for the start's.
-    After a twentieth and after half of the rounds the likelihood is written about the effects' means since it was last: the first read finds the strong ones, whose likelihood is only then as wide
-    as their standard error says."""
+    """What ``Update`` has found with the slopes from the draws of the effects, and the way there. After the first round one stretch in ``share`` moves a round. ``first_numbers`` stand in for the start's."""
     began, stretches = time.perf_counter(), len(products.stretches)
     update = Update(name, products.level(), columns.shape[1], stretches, rounds, seed, acting, known)
     update.numbers = update.numbers if first_numbers is None else first_numbers
-    effect, explained, way, promised = np.zeros(len(products.gram)), np.zeros(stretches), [], []
-    (middle, total, times), (square, often) = np.zeros((3, len(products.gram))), np.zeros((2, stretches))
+    (effect, explained), way, promised = products.start(), [], []
     for turn in range(rounds):
-        if turn in (rounds // 20, rounds // 2) and times.any():
-            middle = np.where(times > 0.0, products.per_code(total / np.maximum(times, 1.0)), middle)
-            products, effect = products.about(middle, effect, float((square / np.maximum(often, 1.0)).sum()))
-            (total, times), (square, often) = np.zeros((2, len(products.gram))), np.zeros((2, stretches))
         by, first = (1, 0) if turn == 0 else (share, turn % share)
         with said(f"round {turn + 1} of {rounds}"):
-            parts, means = swept(products, products.priors(each(update.numbers, columns, base)), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
+            parts, _means = products.swept(products.priors(each(update.numbers, columns, base)), effect, explained, sweeps if turn == 0 else sweeps // 8, sweeps, seed + 1000 * turn, pool, by, first)
         moved = range(first, stretches, by)
-        square[moved] += products.apart(effect, explained)[moved]
-        often[moved] += 1.0
-        for at in moved:
-            total[products.stretches[at]] += means[products.stretches[at]]
-            times[products.stretches[at]] += 1.0
         gain = update.take(moved, [slopes_of(own, columns[products.stretches[at]], update.pieces) for own, at in zip(parts, moved, strict=True)])
         promised.append(round(gain, 1))
         if turn % max(rounds // 6, 1) == 0 or turn == rounds - 1:
@@ -331,12 +305,12 @@ def walk(stops: list[Law]) -> tuple[list[Law], list[int]]:
 def heights(products: Products, laws: list[Law], rounds: int, sweeps: int, pool: ThreadPoolExecutor, seed: int) -> tuple[np.ndarray, list[np.ndarray], list[float]]:
     """The exact log evidence of all records together at each law less that at the first, as [laws, halves of the rounds, stretches]: from one to the next it changes by the numbers' change times the slopes'
     average over both. And the effects' means at each law, and the noise. A fifth of the rounds at a law comes before what counts."""
-    effect, explained, borders = np.zeros(len(products.gram)), np.zeros(len(products.stretches)), [rows[0] for rows in products.stretches]
+    (effect, explained), borders = products.start(), [rows[0] for rows in products.stretches]
     found, before, means, noises = [np.zeros((2, len(borders)))], None, [], []
     for at, law in enumerate(laws):
-        slopes, total, kept, prior = np.zeros((2, 4, effect.size)), np.zeros(effect.size), rounds - rounds // 5, cache(products.priors(law))
+        slopes, total, kept, prior = np.zeros((2, 4, len(products.gram))), np.zeros(len(products.gram)), rounds - rounds // 5, cache(products.priors(law))
         for turn in range(rounds):
-            parts, mean = swept(products, prior, effect, explained, 0, sweeps, seed + 1000 * (at * rounds + turn), pool)
+            parts, mean = products.swept(prior, effect, explained, 0, sweeps, seed + 1000 * (at * rounds + turn), pool)
             if turn >= rounds // 5:
                 slopes[2 * (turn - rounds // 5) // kept] += np.concatenate([own.mean(axis=0) for own in parts], axis=1) * 2.0 / kept
                 total += mean / kept
@@ -475,7 +449,7 @@ def main() -> None:
             people = int(trait.training.sum())
 
             def products_of(take: int) -> Products:
-                return Products.of(gram, scores[name], trait.variance * people, people, take) if trait.cases is None else YesNo.read(given.cohort, trait, gram, take, pool)
+                return Products.of(gram, scores[name], trait.variance * people, people, take) if trait.cases is None else YesNo.read(given.cohort, trait, gram, take)
 
             products = products_of(1)
             if given.walk:
@@ -504,7 +478,7 @@ def main() -> None:
                         found, means, noises = heights(products, laws, given.rounds[0][0], given.sweeps, pool, 11 + 1_000_000 * number + (0 if way == "there" else 500_000))
                         found = found - (found[0] if way == "there" else found[-1])
                         for word, at in zip(words if way == "there" else words[::-1], places):
-                            print("WALK", name, way, word, json.dumps({"evidence, error, sampling": summed(found[at]), "r2": round(trait.judged(products.per_code(means[at]).astype(np.float32) @ held)[0], 5), "noise": round(noises[at], 5)}),
+                            print("WALK", name, way, word, json.dumps({"evidence, error, sampling": summed(found[at]), "r2": round(trait.judged(means[at].astype(np.float32) @ held)[0], 5), "noise": round(noises[at], 5)}),
                                   f"[{time.perf_counter() - began:.0f} s]", flush=True)
                 continue
             learned_on = products if given.take == 1 else products_of(given.take)
