@@ -1,7 +1,7 @@
 # Does the score hold for traits that evolved?
 
 <!-- version -->
-*Made with 65a65b04 (2026-12-17), the newest of 7 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+*Made with 6e4ae5e7 (2026-12-17), the newest of 7 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
 *Written before any fit of this folder. The regions and the calibration come first; the calibration looks at the true effects and at no score. The

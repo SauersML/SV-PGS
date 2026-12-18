@@ -12,3 +12,18 @@ python -m benchmarks.run drivers --settings $(python -c 'from benchmarks.drivers
 python -m benchmarks.drivers_map fits $OUT $OUT/run
 python -m benchmarks.variant_effects $OUT/run --out $OUT/variant_effects --workers 8
 """
+
+[[quick]]  # one study of two traits, with all its scores
+commit = "667d2a80226984d9eca7c14b5061d1a77cf00f27"
+with = ["msprime==1.4.5"]
+run = """
+python -m benchmarks.run drivers --settings 6 --threads 4 --out $OUT/run
+python -m benchmarks.drivers_map fits $OUT $OUT/run
+"""
+
+[[expect]]
+table = "fits.tsv"
+row = {point = 6}
+column = "r2"
+value = 0.4656
+within = 0.01

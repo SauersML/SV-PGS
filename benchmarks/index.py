@@ -101,7 +101,7 @@ class History:
         self.sampled = self.since(SAMPLED)
 
     def full(self, commit: str) -> str | None:
-        if "/" in commit:  # a tag
+        if "/" in commit or "-" in commit:  # a tag
             return subprocess.run(["git", "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"], cwd=REPOSITORY, capture_output=True, text=True).stdout.strip() or None
         return next((known for known in self.day if known.startswith(commit)), None)
 
@@ -353,7 +353,7 @@ One row for each section with measured numbers: the results it links to, and how
 
 def tags_missing(pages: Iterable[str], history: History) -> list[str]:
     """The tags that ``pages`` name and this copy of the repository hasn't fetched. What stands at one of them the index can't say."""
-    return sorted(tag for tag in {found for page in pages for found in re.findall(r"experiment/\w+/[0-9a-f]{8}|(?<=origin tag )[\w./-]*\w", page)} if not history.full(tag))
+    return sorted(tag for tag in {found for page in pages for found in re.findall(r"experiment/\w+/[0-9a-f]{8}|(?<=origin tag )[a-z0-9-]+(?=[`\s])", page)} if not history.full(tag))
 
 
 def main() -> None:

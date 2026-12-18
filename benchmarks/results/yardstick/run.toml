@@ -12,9 +12,17 @@ python -m benchmarks.yardstick fit $OUT sampled=667d2a80226984d9eca7c14b5061d1a7
 cp benchmarks/results/yardstick/*.tsv $OUT
 """
 
-[[expect]]  # how far SV-PGS is ahead of the best other method, below 0
-table = "summary.tsv"
-row = {version = "sampled", setting = "real_measured"}
-column = "loss"
-value = -0.0175
-within = 0.005
+[[quick]]  # one study of four traits
+commit = "667d2a80226984d9eca7c14b5061d1a77cf00f27"
+with = ["msprime==1.3.4", "numpy==1.26.4"]
+run = """
+python -m benchmarks.yardstick fit $OUT sampled=667d2a80226984d9eca7c14b5061d1a77cf00f27 --note "effects sampled, law learned from the samples" --settings real_measured --seeds 1000200 1000201 --threads 4
+cp benchmarks/results/yardstick/fits.tsv $OUT
+"""
+
+[[expect]]
+table = "fits.tsv"
+row = {version = "sampled", setting = "real_measured", seed = 1000200}
+column = "r2"
+value = 0.1019
+within = 0.01
