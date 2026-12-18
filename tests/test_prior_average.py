@@ -88,6 +88,21 @@ def test_a_law_s_heritability_and_its_size_s_density_only_move_with_its_variance
         np.testing.assert_allclose(np.diff(densities[1]), np.diff(densities[0]), atol=1e-6)
 
 
+def test_a_size_has_a_density_also_where_the_heritability_it_expects_hardly_moves() -> None:
+    """Under a law of effects far above the noise beside others far below it, the heritability is the chance that any acts, over many sizes. Two of them were the same to the last digit, the log of their
+    difference was no density, and a chain that stood there cost its trait the fit."""
+    records = 300
+    expected = law_heritability(nodes_of(np.array([-7.0, 90.0, 0.0, -90.0]), np.zeros((records, 0)), np.zeros(records)), np.ones(records, dtype=bool))
+    assert expected(-1.0) == pytest.approx(expected(1.0), abs=1e-14)
+    assert -60.0 < expected.with_slope(0.0)[1] < np.log(np.finfo(np.float64).eps)
+    density = size_prior(expected)
+    assert np.isfinite([density(place) for place in np.linspace(-130.0, 130.0, 521)]).all()
+    for place in (-95.0, -88.0, -84.0, 82.0, 86.0):  # where it moves
+        odds, slope = expected.with_slope(place)
+        assert odds == expected(place)
+        assert np.exp(slope) == pytest.approx((expected(place + 1e-3) - expected(place - 1e-3)) / 2e-3, rel=1e-5), place
+
+
 def test_the_size_s_density_is_that_of_the_heritability_it_expects() -> None:
     """A stretch of sizes has the share of ``heritability_prior`` between the heritabilities at its ends."""
     generator, nodes = np.random.default_rng(9), np.linspace(-20.0, 0.0, 41)
