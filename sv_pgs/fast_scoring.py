@@ -73,7 +73,7 @@ class ScoringModel:
     coefficients have the covariance S S', S = ``covariate_spread``: a covariate that hardly varies has a coefficient so uncertain that the rounding of S S' would
     be more than a person's whole variance. ``draw_spread``: the effects have moved since the draws' law was fitted (``related_traits``), and a draw's distance from the draws' own mean, times this,
     is its distance from the effects; None where they are those of the law. In a model carried over to other people's records (``other_records``), ``constant`` is what those it lacks are
-expected to add to everybody's score, the mean one's and each draw's, and ``missing_variance`` how much the score would vary with what isn't known of them."""
+    expected to add to everybody's score, the mean one's and each draw's, and ``missing_variance`` how much the score would vary with what isn't known of them."""
 
     store_rows: I64Array
     signed_means: F64Array

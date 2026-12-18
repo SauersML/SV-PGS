@@ -48,7 +48,8 @@ numbers, the scores and the model as tables that open in any spreadsheet, and `d
 - **SVs** in a VCF are recognised by themselves. For PLINK and BGEN, `--svs` takes a table with the columns `id`, `type` and `length`.
 - **People:** a table with a column `id`, the traits and the covariates, and `NA` where a value isn't known. A yes/no trait is 1 or 0. Always give age, sex and the first principal components of the genotypes as covariates.
 - **Relatives:** give them the same value in a column `family`, so that they are held out together. Otherwise the score looks better than it is.
-- **New people:** `sv-pgs import new.vcf.gz new_store --like store` gives them the variants of the first store, and `score` takes `new_store` in its place.
+- **New people:** `sv-pgs import new.vcf.gz new_store` reads them like the others, and `score` takes `new_store` in place of `store`. It finds the variants by position and alleles, and says how much of the score
+  their files carry at least.
 
 `sv-pgs fit ... --check` says who would be used and how much memory it needs, and stops. A run that was stopped goes on when you give the same command again. [More on running it](docs/running.md).
 

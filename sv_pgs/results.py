@@ -21,7 +21,8 @@ from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, effec
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, save_fit, work_folder
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.model_acceptance import found_nothing
-from sv_pgs.progress import kept_in, tell
+from sv_pgs.other_records import carried_over
+from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.tables import People, missing_by_name, read_table, write_table
 
 MODEL, LOG, PEOPLE, SCORES, ACCURACY, TYPES, SUMMARY = "model", "log.txt", "people.tsv", "held_out_scores.tsv", "accuracy.tsv", "variant_types.tsv", "summary.txt"
@@ -120,9 +121,12 @@ def _score_people(result: Path, store_path: Path, table: Path, output: Path, bes
         place = {name: row for row, name in enumerate(used["id"])}
         used_as = {trait: [used[trait][place[name]] or "new" if name in place else "new" for name in people.names] for trait in model.model_names}
         observed = {trait: people.trait(trait)[0] for trait in model.model_names if trait in people.table and any(people.table[trait])}
+        model, cost = carried_over(model, result / SITES_FILE, store, store_path / SITES_FILE)
+        for line in cost:
+            log(line)
         rows, measured = _scored(model, store, people, np.arange(len(people.names)), covariates, observed, used_as, budget)
     write_table(output, SCORE_COLUMNS, rows)
-    print("\n".join([*_said_of_accuracy(measured, model), *_doubts(model, failed), f"Scores: {output}"]))
+    print("\n".join([*_said_of_accuracy(measured, model), *cost, *_doubts(model, failed), f"Scores: {output}"]))
     if measured:
         write_table(beside, ACCURACY_COLUMNS, measured)
         print(f"Accuracy among the people who didn't train the model: {beside}")
