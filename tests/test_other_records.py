@@ -163,20 +163,21 @@ def test_a_file_of_another_genome_build_is_refused(tmp_path: Path) -> None:
         carried_over(_model(np.random.default_rng(2), named), named / SITES_FILE, others, new / SITES_FILE, None)
 
 
+@pytest.mark.parametrize("copies", [1, 2])
 @pytest.mark.parametrize("listed", [0.0, 0.1, 1.0])
-def test_a_list_of_one_person_s_variants_says_what_that_person_does_not_have(listed: float) -> None:
+def test_a_list_of_one_person_s_variants_says_what_that_person_does_not_have(listed: float, copies: int) -> None:
     """A tenth of the records was never looked for, and of those looked for the ones the person has no allele of are in the file with the chance ``listed``. The dosages
-    expected of the missing ones add up to the true ones."""
+    expected of the missing ones add up to the true ones, also on X, of which a man has one copy."""
     rng, records = np.random.default_rng(6), 40_000
     frequency = rng.uniform(0.01, 0.6, records)
-    dosage = rng.binomial(2, frequency)
+    dosage = rng.binomial(copies, frequency)
     there = (rng.random(records) < 0.9) & ((dosage > 0) | (rng.random(records) < listed))
     row = np.where(there, np.cumsum(there) - 1, -1)
     found = Found(row, np.zeros(records, dtype=bool), np.full(records, SNV), np.zeros(records, dtype=bool), np.ones(records))
-    chance = _unlisted(found, frequency, there & (dosage == 0), 1)
+    chance = _unlisted(found, frequency, there & (dosage == 0), np.full(records, copies))
     assert not chance[there].any()
-    expected, true = ((1.0 - chance) * 2.0 * frequency)[~there].sum(), dosage[~there].sum()
-    assert abs(expected - true) < 5.0 * np.sqrt((2.0 * frequency)[~there].sum())
+    expected, true = ((1.0 - chance) * copies * frequency)[~there].sum(), dosage[~there].sum()
+    assert abs(expected - true) < 5.0 * np.sqrt((copies * frequency)[~there].sum())
 
 
 @pytest.mark.parametrize(("alt", "own", "other", "same"), [
