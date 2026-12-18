@@ -75,7 +75,7 @@ from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
 )
-from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, read_together
+from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, read_together
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -283,7 +283,7 @@ def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates:
     """What decides the memory of fits on ``candidates``, whose packed codes for so many ``people`` are the ``genotypes`` in ``folder``; ``sets`` says how many models each has (``_sets``)."""
     table = store.variant_table
     return FitSize(
-        people=people, covariates=covariates, genotypes=genotypes.codes, places=genotypes.places, on_memory=on_memory(folder), table=table_size(table),
+        people=people, covariates=covariates, genotypes=genotypes.codes, places=genotypes.places, on_memory=True, table=table_size(table),
         annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
         chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=budget.cpu_threads, sets=len(sets),
         traits=max(sets.values()), tables=not budget.device_ids,
@@ -367,7 +367,7 @@ def require_memory(size: FitSize, orders: int, budget: ComputeBudget, learning: 
 def require_room(size: FitSize, folder: Path) -> None:
     """TooLittleMemory where the disk of ``folder`` hasn't room for the genotypes, which a fit writes there before anything else."""
     free = free_bytes(folder)
-    if size.genotypes > free:
+    if size.genotypes > free and not size.on_memory:
         raise TooLittleMemory(f"the genotypes take {size.genotypes / GB:.1f} GB on the disk of {folder}, and {free / GB:.1f} GB are free there")
 
 
