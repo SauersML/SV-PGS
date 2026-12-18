@@ -276,7 +276,7 @@ def test_a_trait_s_trades_are_among_records_linked_beside_its_own_covariates() -
         for trait, own in zip(sorted(traits), chains._by_trait, strict=True):
             np.testing.assert_allclose(own.left, beside_ancestry if trait == 0 else np.ones(4), rtol=1e-9)
             (linked, partners), = own.links.values()
-            assert linked.nbytes + partners.nbytes + own.load.nbytes + own.left.nbytes <= explained_bytes(4, own.lanes)
+            assert linked.nbytes + partners.nbytes + own.load.nbytes + own.left.nbytes <= explained_bytes(4, own.lanes, samples)
             pairs = {(int(j), int(i)) for j in linked for i in named(partners[j])}
             assert pairs == wanted[trait] | {(i, j) for j, i in wanted[trait]}
 
@@ -443,6 +443,24 @@ def test_records_that_follow_the_covariates_have_the_posterior_of_what_these_lea
             assert np.max(error) < 0.05 * np.max(np.abs(expected)), (model, name, error)
 
 
+def test_within_a_read_the_residuals_keep_nothing_of_the_covariates() -> None:
+    """The records follow the covariates, and the second trait's people have weights of their own. After every block, before the end of a read cleans them, the residuals are at right angles to the
+    covariates as far as single precision goes: what comes off with each step is all that these explain of it."""
+    problem, count = ancestry_problem(3), 4
+    chains = chains_over(problem, {trait: (model_of(problem, trait), count) for trait in range(2)}, sets=range(2 * count), passes=4, seed=7)
+    size, moved = np.sqrt(np.sum(np.square(problem["covariates"]), axis=0)), 0
+    for _turn in range(3):
+        work = piece_chains.one_read(chains._source, [(chains, np.repeat(problem["noise"], count), None, None)])
+        for (start, stop), tile in zip(problem["bounds"], problem["tiles"], strict=True):
+            before = chains._under_way.copy()
+            work.block(start, stop, tile, {}, {})
+            carried = chains._under_way.astype(np.float64)
+            moved += not np.array_equal(before, chains._under_way)
+            assert np.max(np.abs(problem["covariates"].T @ carried) / np.outer(size, np.sqrt(np.sum(carried**2, axis=0)))) < 1e-5
+        work.answers()
+    assert moved == 3 * len(problem["bounds"])
+
+
 def assert_residuals(problem: dict, models: np.ndarray, chains: PieceChains, residuals: np.ndarray) -> None:
     for chain, (model, effect) in enumerate(zip(models, chains.states(), strict=True)):
         expected = problem["residuals"][model] - problem["projected"][model] @ effect
@@ -605,15 +623,15 @@ class Tiled(Source):
 def test_a_shared_read_that_breaks_off_is_done_again_from_where_it_was(monkeypatch: pytest.MonkeyPatch, piece: int) -> None:
     """Two fits have no memory left in the middle of moving a piece. Each then reads by itself, and has the bits of a fit whose reads all went well."""
     monkeypatch.setattr(piece_sweeps, "PIECE", 3)
-    problem, moved, launched = linked_problem(3), list[int](), piece_sweeps.launch
+    problem, moved, handing = linked_problem(3), list[int](), piece_chains.handed_over
     noise = np.repeat(problem["noise"], 4)
 
-    def launch(kernel, image, *arguments):
-        if kernel is piece_sweeps._move:
-            moved.append(image.shape[1])
+    def handed_over(leaving, steps, *arguments):
+        if leaving is not None:
+            moved.append(steps.shape[1])
             if len(moved) == piece + 1:
                 raise MemoryError
-        return launched(kernel, image, *arguments)
+        return handing(leaving, steps, *arguments)
 
     def reading(source: Source, trait: int) -> PieceChains:
         chains = chains_over(problem, {trait: (model_of(problem), 4)}, source=source, sets=[0, 0, 1, 1], passes=2, seed=5)
@@ -622,7 +640,7 @@ def test_a_shared_read_that_breaks_off_is_done_again_from_where_it_was(monkeypat
         return chains
 
     whole, found = [reading(Tiled(problem), trait) for trait in range(2)], dict[int, PieceChains]()
-    monkeypatch.setattr(piece_sweeps, "launch", launch)
+    monkeypatch.setattr(piece_chains, "handed_over", handed_over)
     side_by_side(Tiled(problem), range(2), 2, lambda trait, seat: found.update({trait: reading(seat, trait)}))
     assert moved == [8] * (piece + 1) + [4] * 2 * (3 - piece % 3) + [8] * 3 * (2 - piece // 3)
     for trait, chains in enumerate(whole):
