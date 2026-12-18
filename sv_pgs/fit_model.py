@@ -11,7 +11,7 @@ from __future__ import annotations
 import dataclasses
 import hashlib
 from pathlib import Path
-from typing import Sequence
+from typing import Iterable, Sequence
 
 import numpy as np
 
@@ -265,7 +265,7 @@ def _restart(request: FitRequest) -> Path:
     return request.work_dir / "restart" if request.restart_dir is None else request.restart_dir
 
 
-def _memory(request: FitRequest) -> list[Needed]:
+def _memory(request: FitRequest) -> Iterable[Needed]:
     """What decides the memory of ``request``'s fits. The store's digest, for which all of it is read, is needed only where a fit has begun before."""
     restart = _restart(request)
     store_key = request.store.digest if restart.is_dir() else None
@@ -275,14 +275,14 @@ def _memory(request: FitRequest) -> list[Needed]:
     return request_needs(
         request.store, request.store_columns, adjusted, request.training, held_out(request.targets, request.training), groups, np.ones(request.model_count, dtype=bool), request.trait_types,
         reliability, stage2_wiring.kept_orders(MODE_ORDERS if request.mode_orders is None else int(request.mode_orders)), request.budget, restart, store_key,
-    )
+    ).values()
 
 
 def require_memory(request: FitRequest) -> None:
     """TooLittleMemory where the budget doesn't hold ``request``'s fits, or their folder the genotypes, as ``fit`` says it before it begins."""
     for needed in _memory(request):
         stage2_wiring.require_memory(needed.size, needed.orders, needed.budget, needed.learning)
-        stage2_wiring.require_room(needed.size, request.work_dir)
+        stage2_wiring.require_room(needed.size, _restart(request))
 
 
 def needed_memory(request: FitRequest) -> int | None:

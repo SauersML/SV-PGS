@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import dataclasses
 import math
+from collections.abc import Callable
 from typing import NamedTuple
 
 import numpy as np
@@ -86,8 +87,8 @@ _SWEPT_ARRAYS = ("its divergence", "its mean", "its variance", "its shift")
 
 
 class FitSize(NamedTuple):
-    """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes in the run's folder, which is ``on_memory`` where that has no disk, and ``places`` those that say
-    where each record's are (``shared_codes.Held``), ``table`` those of the store's table of records,
+    """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``on_memory`` or in the run's folder (``placed``), and ``places`` those that say where each
+    record's are (``shared_codes.Held``), ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
     the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does without a card.
     A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
@@ -134,6 +135,19 @@ def table_size(table: VariantTable) -> int:
     """The bytes of a store's table of records, with its annotations."""
     values = [getattr(table, field.name) for field in dataclasses.fields(table)]
     return sum(int(array.nbytes) for array in (*values, *table.annotations.values()) if isinstance(array, np.ndarray))
+
+
+# Chosen by hand: .1. In five large fits the count was 3 to 26 % above the most that they held, and other programs may take some of what is free now. It can go once the system gives a fit its memory for good.
+SPARE = 0.1
+"""How much more than a fit's count has to be free for its genotypes to lie in memory."""
+
+
+def placed(size: FitSize, needed: Callable[[FitSize], int], free: int, room: int) -> FitSize:
+    """``size`` with the genotypes in memory where a trait has room beside them, all its tables among what it has ``needed``, and else in a file, for which the disk has ``room``. A read of four traits
+    took a tenth longer from there. Whether many traits, for more of which there is room side by side then, end sooner that way isn't measured yet. A disk without room leaves them in memory if that holds them at all."""
+    inside = size._replace(on_memory=True)
+    spare = SPARE if size.genotypes <= room else 0.0
+    return inside if (1.0 + spare) * needed(inside) <= free else size._replace(on_memory=False)
 
 
 def coming_bytes(size: FitSize) -> int:

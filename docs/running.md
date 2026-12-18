@@ -6,9 +6,12 @@
 the same before it begins, and ends at once where the machine is too small. Memory doesn't grow with the number of traits: a finished one waits on
 the disk.
 
-While it runs, the fit keeps a copy of the genotypes it uses in memory. How large that is stands in the first line that `--check` says about memory, and the
-memory for one trait includes it. It is written once to the result's disk too, beside the work, so that a fit that was stopped has it back at once. Where
-that disk has no room for it, the fit goes on without, and after a stop reads the store again.
+While it runs, the fit keeps a small copy of the genotypes it uses, in memory if one trait has room beside it. Otherwise the fit reads it from a file in the result's folder,
+which takes about a tenth longer and far less memory. The first line that `--check` says about memory tells which of the two it is on this machine and how large the copy is. A fit
+that goes on on another machine chooses anew, with the same result.
+
+A copy in memory is written once to the result's disk too, so that a fit that was stopped has it back at once. Where that disk has no room for it, the fit goes on without, and after
+a stop reads the store again. A fit that needs the file and finds no room for it says so before it begins.
 
 ## Stopping and going on
 
