@@ -3,8 +3,8 @@
 Made by `python -m benchmarks.index` from the pages, the results' folders and git's history. Don't edit it. **Nothing here was run again for it:** a
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
-- **44 of 95 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
-- **8 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
+- **44 of 94 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
+- **7 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
 - **63 of the 66 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
@@ -99,7 +99,6 @@ the fits that stored theirs, each on the cores it had.
 | [sv_gain_all_records](results/sv_gain_all_records) |  | cd0941b2, a941fb4e, c38a9884 and 1 more | 2026-12-16 | 200 to 215 |  | 146 h in 1536 fits | names no script; doesn't say what the data are |
 | [sv_grid](results/sv_grid) | `sv_grid_theory.py` at 44169056 | c22111b7 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes | 46 h in 116 fits |  |
 | [sv_pays](results/sv_pays) | `prior_study/altered.py`, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 125a8730, `sv_pays.py` at 125a8730, `prior_study/arms.py` | a6be28f8, c03e1396, b69653a6 and 1 more | 2026-12-16 | 0 to 17 | made-up traits on public 1000 Genomes haplotypes | 21 h on 8 cores |  |
-| [sv_tagging](results/sv_tagging) |  |  |  |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet, no fits here, and no version named |
 | [theory](results/theory) | `theory_score.py` at 44169056, `sv_study_prediction.py` at experiment/theory, `prior_study/cohort.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 44169056 | 52db1e10, 8330be9f, 008bbbd0 and 3 more | 2026-12-16 | 0 to 13, 200 to 215 | made-up traits on public 1000 Genomes haplotypes | 3 h on 16 cores |  |
 | [time_law](results/time_law) | `time_law.py` at 2831ead6, `factor_spread.py` at b833ed38 | b833ed38, 9a2e9299, 8eabc60f and 3 more | 2026-12-16 | 0 to 2 | made up | 4.66 h in 928 fits |  |
 | [trial_budget](results/trial_budget) | `rare_disease.py`, `contest.py` | 1b18cd89, caf32d97 | 2026-12-17 | 0 to 9 | made up | 3.53 h in 22 fits |  |
@@ -132,7 +131,7 @@ One row for each section with measured numbers: the results it links to, and how
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | The rule | 2 | sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | What was simulated | 2 | sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | Results | 8 | sv_pays; sv_gain |
-| [docs/when_svs_help.md](../docs/when_svs_help.md) | How well SNPs predict SVs in real people | 2 | sv_gain |
+| [docs/when_svs_help.md](../docs/when_svs_help.md) | How well SNPs predict SVs in real people | 2 | expression; sv_gain |
 | [docs/when_svs_help.md](../docs/when_svs_help.md) | What this can't show | 1 | sv_gain |
 | [docs/files.md](../docs/files.md) | `accuracy.tsv`: how good the score is in the people held out | 1 | no source: “Column --- --- trait , kind the trait, and …” |
 | [docs/files.md](../docs/files.md) | `held_out_scores.tsv`, and the table that `sv-pgs score` writes | 2 | correctness: 5 open |
