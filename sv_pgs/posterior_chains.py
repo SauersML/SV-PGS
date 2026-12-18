@@ -20,12 +20,15 @@ from functools import partial
 from types import SimpleNamespace
 from typing import Any, Callable, NamedTuple, Sequence
 
+import numba
 import numpy as np
 
 from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
+from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import second_moment
 from sv_pgs.fit_journal import Apart, arrived, once, pause
+from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_chains import Model, PieceChains, averaging_bytes
 from sv_pgs.piece_sweeps import _MEAN
@@ -49,6 +52,14 @@ BURN_AGAIN, READS_AGAIN = 1, 4
 
 _HALVES = 2
 """The chains add up in two halves, a pair in one of them: how far these lie apart is the average's error."""
+
+
+@compiled(parallel=True, nogil=True)
+def _keep(states, draws):
+    """``draws`` [members, chains] = the ``states`` [chains, members]."""
+    for member in numba.prange(draws.shape[0]):
+        for chain in range(draws.shape[1]):
+            draws[member, chain] = states[chain, member]
 
 
 def summing_bytes(laws: int, members: int) -> int:
@@ -249,7 +260,7 @@ class _Sampling:
                 self._above += moving.above()
             if (number := keeping.get(read)) is not None:
                 first = number * chains
-                draws[:, first : first + chains] = moving.states()[: draw_count - first].T
+                launch(_keep, moving.states(), draws[:, first : first + chains])
                 self._drawn = first + chains
             if read == burn - 1:
                 moving.restart()  # here, not before the next read: a fit that goes on within that one has sums from it
