@@ -30,7 +30,7 @@ def moves_alone(times, table, sizes, moved):
 def visits_alone(times, close, terms, start, own, per, lots, counts, effect, node, moved, load, way, weights, upto, here, sizes, tally, seen):
     for _ in range(times):
         for first in range(0, start.shape[0], visits.BLOCK):
-            visits._visit(first, close[first : first + visits.BLOCK], terms, start, own, per, lots, counts, effect, node, moved, load, way, weights, upto, here, sizes, tally, seen)
+            visits._visit(first, close[first : first + visits.BLOCK], terms, None, None, start, own, per, lots, counts, effect, node, moved, load, way, weights, upto, here, sizes, tally, seen)
 
 
 @numba.njit(nogil=True)
@@ -71,10 +71,10 @@ def main():
         density, grid, acts = np.full((1, room), -np.inf, dtype=single), np.zeros((1, room), dtype=single), np.zeros(room, dtype=single)
         density[0, :count], grid[0, :count], acts[:count] = nodes.log_weight, nodes.log_variance, nodes.acts
         terms, least = np.empty((MEMBERS, visits.KINDS, room), dtype=single), np.empty(MEMBERS, dtype=single)
-        laid = (nodes.log_scale + np.log(PEOPLE)).astype(single), np.zeros(MEMBERS, dtype=np.uint8), density, grid, acts, np.log(nodes.acting).astype(single), np.log1p(-nodes.acting).astype(single), terms, least
+        laid = (nodes.log_scale + np.log(PEOPLE)).astype(single), np.zeros(MEMBERS, dtype=np.uint8), density, grid, acts, np.log(nodes.acting).astype(single), np.log1p(-nodes.acting).astype(single), None, terms, least, None
         lay = lambda times, *own: [visits._lay_out(*own) for _ in range(times)]  # noqa: E731
         said = [f"laying out, a member {clocked(lay, *laid):.0f}"]
-        state, lots = np.empty(lanes.STATE, dtype=np.uint32), np.empty((len(visits.LOTS), MEMBERS + lanes.LANES), dtype=single)
+        state, lots = np.empty(lanes.STATE, dtype=np.uint32), np.empty((len(visits.LOTS) - 1, MEMBERS + lanes.LANES), dtype=single)
         lanes.begin(np.arange(lanes.LANES), state)
         said.append(f"random numbers {clocked(lots_alone, state, lots):.1f}")
         sizes, moved, way = np.full(visits.BLOCK, 1e-9, dtype=single), np.zeros(MEMBERS, dtype=single), np.zeros(covariates.shape[1], dtype=single)
