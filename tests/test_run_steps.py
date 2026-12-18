@@ -58,7 +58,7 @@ def test_every_file_that_the_config_names_and_that_is_not_there_is_named_before_
     for name in set(there) - lacking:
         put(root, f"gs://{name}", "")
     submitted, text = _submit(environment)
-    assert not submitted and "4 of the files that study's run config names are not there" in text and "/home/me/mine.tsv (the job sees only /mnt/disks/ops" in text
+    assert not submitted and "4 files that this job reads are not where study's run config names them" in text and "/home/me/mine.tsv (the job sees only /mnt/disks/ops" in text
     assert all(f"gs://{name}" in text for name in lacking) and not any(f"gs://{name};" in text for name in set(there) - lacking) and _ledger(root)["jobs"] == {}
     assert "storage ls --billing-project=test-project gs://cdr-bucket/v8/sv/" in (root / "calls.log").read_text().splitlines()
     for name in lacking:

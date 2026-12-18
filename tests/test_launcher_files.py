@@ -9,7 +9,8 @@ from pathlib import Path
 
 import pytest
 
-from all_of_us.config import WorkspaceConfig
+from all_of_us import direct_sv, samples, store
+from all_of_us.config import CONFIG_VALUES, WorkspaceConfig
 from all_of_us.trait_definitions import DISEASE_DEFINITIONS
 from launcher.workspace import budget_guard, submit
 
@@ -75,6 +76,27 @@ def test_staging_reads_the_config_as_the_job_will(tmp_path: Path) -> None:
         config.write_text(json.dumps({**raw, **changed}))
         done = subprocess.run(["bash", "-c", f"config={config}\n{sys.executable} {check[1]}"], capture_output=True, text=True, timeout=120, cwd=LAUNCHER.parents[1])
         assert (done.returncode == 0) == (told == "") and told in done.stderr and "Traceback" not in done.stderr, done.stderr
+
+
+def test_submit_looks_for_the_files_that_the_steps_of_the_job_read_and_no_others(monkeypatch: pytest.MonkeyPatch) -> None:
+    text = (LAUNCHER / "run_config.template.json").read_text()
+    for root in ("HALF_A_ROOT", "HALF_B_ROOT", "STRATA_ROOT", "BUBBLE_ROOT", "REFERENCE_ROOT", "CDR_COPY"):
+        text = text.replace("${" + root + "}", f"/mnt/disks/ops//{root.lower()}/")
+    raw = {**json.loads(_filled(text)), "chromosomes": ["chr19", "chr20"], "traits": [{"name": "mine", "table": "/mnt/disks/ops/mine.tsv"}]}
+    raw |= {"left_out_people": "/mnt/disks/ops/people.txt", "locus_panel": "/mnt/disks/run/source/panel.json", "fit_variant_sites": "/mnt/disks/ops/sites.tsv"}
+    config, read = WorkspaceConfig.from_mapping(raw), {str(path) for path in WorkspaceConfig.from_mapping(raw).trait_tables.values()}
+    for module in (samples, store, direct_sv):
+        monkeypatch.setattr(module, "each", lambda _identity, paths: [read.add(str(path)) or "" for path in paths])
+    monkeypatch.setattr(store, "_store_sample_layout", lambda _config: None)
+    for step, inputs in (("samples", samples.samples_inputs), ("store", store.store_inputs), ("direct_sv", direct_sv.direct_sv_inputs)):
+        inputs(config)
+        if step == "store":  # what it reads beside each manifest, whose digests name the rest (sites.read_strata_sites)
+            read |= {f"/mnt/disks/ops/strata_root/{name}" for chromosome in config.chromosomes for name in (f"{chromosome}.strata.tsv.gz", f"_done/{chromosome}.json")}
+        assert set(submit.input_files(raw, step)) == read
+    assert set(submit.input_files(raw, "export")) == {*read, "/mnt/disks/ops/sites.tsv"}
+    # Whoever adds a key with a path says here whether a job can do without its files, and from which step on it can't.
+    paths = {key for what, _accepts, _convert, keys in CONFIG_VALUES if what.startswith("a path") for key in keys}
+    assert paths == {*submit.NOT_NEEDED, *submit.READ_FROM, "crosswalk", "ancestry", "relatedness", "truth_calls"} - {"direct_sv"}
 
 
 def test_the_small_first_run_s_two_jobs_are_complete_and_fit_its_cap_together() -> None:
