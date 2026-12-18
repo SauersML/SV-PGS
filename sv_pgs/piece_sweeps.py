@@ -34,7 +34,9 @@ import numpy as np
 from sv_pgs.compiled import compiled
 from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
+from sv_pgs.exponentials import exponential, logarithm
 from sv_pgs.host_kernels import launch, row_sums
+from sv_pgs.lanes import LANES, every, larger, read, size_of, write
 from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker
 from sv_pgs.shared_crosses import WHOLE, Crosses, all_or_nothing, count_of, covariance, crosses, products_between, steps_of, without
 from sv_pgs.shared_rows import SharedRows, column_sums
@@ -659,13 +661,11 @@ def _look_up(values, covariates, person, place, shared, owns, counts):
 
 
 @compiled(parallel=True, nogil=True, fastmath={"contract"})
-def _move(image, carried, weights, covariates, shared, owns, counts, factors, across, parts, curvature, sums):
-    """carried -= W (image - C a) with a = F F' C'W image, and per column d'X'W X d without the covariates' part (``curvature``) and the new column ``sums``.
-    The image is left 0. ``across`` [task, place, column] and ``parts`` [task, 2, column] are the tasks' sums, added in their order. A column's C are the
-    ``covariates`` that the first ``counts`` places of its ``owns`` name, taken in their order. ``shared``: the covariate that all columns have at a place, or -1."""
+def _beside(image, weights, covariates, shared, owns, counts, factors, across):
+    """a = F F' C'W image [place, column], what the covariates take of each column of the ``image``, as ``_move`` has them. ``across`` [task, place, column] are the tasks' sums, added in their order."""
     samples, columns = image.shape
     count = owns.shape[1]
-    for task in numba.prange(parts.shape[0]):
+    for task in numba.prange(across.shape[0]):
         first, part, scaled, values = np.int64(task) * _SAMPLES, across[task], np.empty(columns), np.empty(columns)
         part[:] = 0.0
         for i in range(first, min(first + _SAMPLES, samples)):
@@ -681,11 +681,21 @@ def _move(image, carried, weights, covariates, shared, owns, counts, factors, ac
             along = 0.0
             for c in range(counts[k]):
                 total = 0.0
-                for task in range(parts.shape[0]):
+                for task in range(across.shape[0]):
                     total += across[task, c, k]
                 along += factors[k, c, direction] * total
             for c in range(counts[k]):
                 steps[c, k] += factors[k, c, direction] * along
+    return steps
+
+
+@compiled(parallel=True, nogil=True, fastmath={"contract"})
+def _move(image, carried, weights, covariates, shared, owns, counts, factors, across, parts, curvature, sums):
+    """carried -= W (image - C a) with a = F F' C'W image (``_beside``), and per column d'X'W X d without the covariates' part (``curvature``) and the new column ``sums``.
+    The image is left 0. ``parts`` [task, 2, column] are the tasks' sums, added in their order. A column's C are the
+    ``covariates`` that the first ``counts`` places of its ``owns`` name, taken in their order. ``shared``: the covariate that all columns have at a place, or -1."""
+    samples, columns = image.shape
+    count, steps = owns.shape[1], _beside(image, weights, covariates, shared, owns, counts, factors, across)
     for task in numba.prange(parts.shape[0]):
         first, part, line, values = np.int64(task) * _SAMPLES, parts[task], np.empty(columns), np.empty(columns)
         part[:] = 0.0
@@ -707,6 +717,92 @@ def _move(image, carried, weights, covariates, shared, owns, counts, factors, ac
         for task in range(parts.shape[0]):
             curvature[k] += parts[task, 0, k]
             sums[k] += parts[task, 1, k]
+
+
+class People(NamedTuple):
+    """The people of the yes/no traits among some chains, as ``_ask`` takes them: by trait, of everybody the label's sign, 0 for one who doesn't count, the response times the weight, and 1 over the weight [people, traits, 3];
+    the place and the strength of its weak prior [traits, 2]. ``of`` [chains]: each one's trait here, -1 for a measured one. ``beside`` [places, chains]: how far the covariates' coefficients are from the best in the metric
+    of what the likelihood is written about."""
+
+    said: np.ndarray
+    weak: np.ndarray
+    of: np.ndarray
+    beside: np.ndarray
+
+
+@compiled(nogil=True, error_model="numpy", fastmath={"contract"})
+def _missed(along):
+    """log(1 + e^-along) in eight lanes: how unlikely a label is, in nats, whose log odds are ``along``."""
+    none = every(np.float32(0.0))
+    return logarithm(exponential(none - size_of(along))) + larger(none - along, none)
+
+
+@compiled(parallel=True, nogil=True, error_model="numpy", fastmath={"contract"})
+def _ask(image, carried, steps, covariates, shared, owns, counts, said, weak, of, beside, parts):
+    """The log likelihood that the people of each chain have to gain by the ``image`` less the covariates' part ``steps``, which takes the image's place. ``parts`` [task, column] are the tasks' sums."""
+    samples, columns = image.shape
+    lanes, count, half = -(-columns // LANES) * LANES, owns.shape[1], np.float32(0.5)
+    level, strength = np.zeros(lanes, dtype=np.float32), np.zeros(lanes, dtype=np.float32)
+    for k in range(columns):
+        if of[k] >= 0:
+            level[k], strength[k] = weak[of[k]]
+    for task in numba.prange(parts.shape[0]):
+        first, values, part, line, aside = np.int64(task) * _SAMPLES, np.empty(columns), np.zeros(lanes, dtype=np.float32), np.empty(columns), np.empty(columns)
+        sign, odds, moved = np.zeros(lanes, dtype=np.float32), np.zeros(lanes, dtype=np.float32), np.zeros(lanes, dtype=np.float32)
+        for i in range(first, min(first + _SAMPLES, samples)):
+            for k in range(columns):
+                line[k], aside[k] = image[i, k], 0.0
+            for c in range(count):
+                _look_up(values, covariates, i, c, shared, owns, counts)
+                for k in range(columns):
+                    line[k] -= values[k] * steps[c, k]
+                    aside[k] += values[k] * beside[c, k]
+            for k in range(columns):
+                image[i, k] = moved[k] = line[k]
+                if of[k] >= 0:
+                    own = said[i, of[k]]
+                    sign[k], odds[k] = own[0], (own[1] - carried[i, k]) * own[2] + aside[k]
+            for at in range(0, lanes, LANES):
+                way, here, by = read(sign, at), read(odds, at), read(moved, at)
+                gain = _missed(way * here) - _missed(way * (here + by)) - read(strength, at) * way * way * by * (here - read(level, at) + half * by)
+                write(part, at, read(part, at) + gain)
+        for k in range(columns):
+            parts[task, k] = part[k]
+
+
+@compiled(parallel=True, nogil=True, fastmath={"contract"})
+def _go(image, carried, weights, taken, parts, sums):
+    """carried -= W image in the columns that are ``taken``, and all columns' ``sums``. The image is left 0."""
+    samples, columns = image.shape
+    for task in numba.prange(parts.shape[0]):
+        first, part = np.int64(task) * _SAMPLES, parts[task]
+        part[:] = 0.0
+        for i in range(first, min(first + _SAMPLES, samples)):
+            for k in range(columns):
+                carried[i, k] = carried[i, k] - weights[i, k] * image[i, k] if taken[k] else carried[i, k]
+                image[i, k] = 0.0
+                part[k] += carried[i, k]
+    for k in range(columns):
+        sums[k] = 0.0
+        for task in range(parts.shape[0]):
+            sums[k] += parts[task, k]
+
+
+def move_if(
+    genotypes: _Genotypes, signs: np.ndarray, steps: np.ndarray, image: np.ndarray, carried: np.ndarray, weights: np.ndarray, covariates: np.ndarray, owns: np.ndarray, counts: np.ndarray,
+    factors: np.ndarray, people: People, bar: np.ndarray,
+) -> tuple[np.ndarray, np.ndarray]:
+    """``move`` for chains of which some are of yes/no traits. Such a chain's steps are taken where its ``people`` gain more than the ``bar`` [chains] by them, in nats, and else all of them are left. Returns which chains took
+    theirs, and the sums of their columns."""
+    genotypes.codes.accumulate(row_sums(genotypes.record, signs, np.ascontiguousarray(steps.T), genotypes.codes.place.shape[0]), image)
+    tasks, models = -(-image.shape[0] // _SAMPLES), image.shape[1]
+    shared, sums, parts = np.where((owns == owns[0]).all(axis=0), owns[0], -1), np.empty(models), np.empty((tasks, models))
+    aside = launch(_beside, image, weights, covariates, shared, owns, counts, factors, np.empty((tasks, owns.shape[1], models)))
+    launch(_ask, image, carried, aside, covariates, shared, owns, counts, people.said, people.weak, people.of, people.beside, parts)
+    # A gain that isn't a number takes nothing.
+    taken = (people.of < 0) | (parts.sum(axis=0) > bar)
+    launch(_go, image, carried, weights, taken, parts, sums)
+    return taken, sums
 
 
 def move(

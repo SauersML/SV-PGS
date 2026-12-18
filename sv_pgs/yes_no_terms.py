@@ -96,6 +96,10 @@ class Reference(NamedTuple):
         left = self.pull - np.sqrt(self.weights) * residuals
         return self.predictor + np.divide(left, self.weights, out=np.zeros_like(left), where=self.weights > 0.0)
 
+    def off(self, covariates: F64Array, beyond: F64Array) -> F64Array:
+        """The coefficients of the covariates whose part of the log odds is ``beyond`` [..., people]."""
+        return (self.weights * beyond) @ covariates @ self.factor @ self.factor.T
+
     def coefficients(self, covariates: F64Array, score: F64Array) -> F64Array:
         """The covariates' best coefficients in this metric beside a ``score`` of everybody."""
         return self.factor @ (self.factor.T @ (covariates.T @ (self.weights * (self.predictor - score) + self.pull)))
@@ -200,6 +204,21 @@ class Grown:
 
     def __call__(self, log_factor: float) -> float:
         return self._best(float(np.expm1(log_factor))) - self.here
+
+    def drawn(self, stood: F64Array, random: np.random.Generator) -> tuple[F64Array, bool]:
+        """The covariates' coefficients drawn from the people's likelihood with the effects as they are, as far from those that the reference gives the chain as ``stood`` says for the last ones, and whether they are new.
+        Proposed is the normal density about the best ones, and it is taken as often as makes the draw exact."""
+        slope, curve = np.empty(self._moved.size), np.empty((self._moved.size, self._moved.size))
+        launch(_height, *self._people, 0.0, self._moved, *self._weak, slope, curve)
+        best, root = self._moved, np.linalg.cholesky(curve)
+
+        def beyond(at: F64Array) -> float:
+            """How much likelier they are than the proposal has it."""
+            return launch(_height, *self._people, 0.0, at, *self._weak, slope, curve) + 0.5 * float(np.square(root.T @ (at - best)).sum())
+
+        last, new = np.linalg.lstsq(self._factor, stood, rcond=None)[0], best + np.linalg.solve(root.T, random.standard_normal(best.size))
+        taken = np.log(random.random()) < beyond(new) - beyond(last)
+        return (self._factor @ new, True) if taken else (stood, False)
 
     @property
     def beside(self) -> F64Array:

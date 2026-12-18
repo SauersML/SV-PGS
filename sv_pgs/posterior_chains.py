@@ -272,7 +272,7 @@ class _Sampling:
         def turn(read: int) -> None:
             moving.read(self._noise)
             trait.gaussian.count.note(chains, "sampling")
-            own = parabolas(moving, whole, self._noise) if anew is None else [*moving.grown(trait.labels)]
+            own = parabolas(moving, whole, self._noise) if anew is None else [*moving.grown()]
             rescaled(moving, own, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.

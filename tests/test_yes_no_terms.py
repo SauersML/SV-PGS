@@ -92,7 +92,7 @@ def test_chains_go_by_the_weights_that_their_tables_have() -> None:
     odds = -7.0 + 1.5 * covariates[:, 1]
     labels = (rng.random(people) < expit(odds)).astype(np.float64)
     reference = about(labels, covariates, np.zeros(people), np.arange(people) >= 100)
-    model = Model.yes_no(Adjusted.alone(covariates), reference, None)
+    model = Model.yes_no(Adjusted.alone(covariates), reference, labels, None)
     own, half = model.reference, reference.weights.max() / WHOLE / 2.0
     shares = shares_of(np.square(model.root))
     np.testing.assert_array_equal(shares * steps_of(own.weights)[1], own.weights)
@@ -165,7 +165,7 @@ def _visited(own, j, less, shift, draws):
     begin(np.arange(LANES), state)
     first = last = 0
     for draw in range(draws):
-        first, last, total, mean, steep = visits._weigh_own(line, own.mass[there], own.whole[0, j], own.close[0, j], of_member[j], lanes.read(less, 0), lanes.read(shift, 0), tight, centre, narrow, heights)
+        first, last, total, mean, steep, _bent = visits._weigh_own(line, own.mass[there], own.whole[0, j], own.close[0, j], of_member[j], lanes.read(less, 0), lanes.read(shift, 0), tight, centre, narrow, heights)
         spread, new = visits._own_draw(line, own.close[0, j], first, last, total, mean, tight, centre, narrow, heights, state, places)
         write(found[0], 0, mean)
         write(found[1], 0, spread / total)
@@ -284,13 +284,14 @@ def two_diseases(count: int) -> tuple[dict, Callable[..., PieceChains]]:
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
     means, scales = codes.mean(axis=1), codes.std(axis=1)
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 3)]}
-    references = [about((rng.random(people) < share).astype(np.float64), covariates, np.zeros(people), everybody) for share in (0.3, 0.05)]
+    labels = [(rng.random(people) < share).astype(np.float64) for share in (0.3, 0.05)]
+    references = [about(own, covariates, np.zeros(people), everybody) for own in labels]
     law = Law(np.log([[0.7, 0.3]]), np.log([[1e-5, 0.5]]), 2.0 * np.log(scales / CODES_PER_DOSAGE), rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
 
     def begun(traits: Sequence[int], source: Source) -> PieceChains:
         return PieceChains(
-            source, Pieces([np.arange(3)]), np.arange(3), np.ones(3), {trait: Model.yes_no(Adjusted.alone(covariates), references[trait], law) for trait in traits},
-            names=np.column_stack([np.repeat(traits, count), np.tile(np.arange(count), len(traits))]), sets=range(len(traits) * count), passes=5, seed=3, numbers=1,
+            source, Pieces([np.arange(3)]), np.arange(3), np.ones(3), {trait: Model.yes_no(Adjusted.alone(covariates), references[trait], labels[trait], law) for trait in traits},
+            names=np.column_stack([np.repeat(traits, count), np.tile(np.arange(count), len(traits))]), sets=range(len(traits) * count), passes=6, seed=3, numbers=1,
         )
 
     return problem, begun
@@ -488,8 +489,8 @@ def _anew(labels: np.ndarray, covariates: np.ndarray, chains: PieceChains) -> Re
     return about(labels, covariates, odds.mean(axis=0), np.ones(labels.size, dtype=bool), float(odds.var(axis=0, ddof=1).mean()))
 
 
-def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: int = 10) -> dict[str, np.ndarray]:
-    """Of each member: the effect's ``mean`` in standard errors from the chains and from the walk, and the walk's halves, and so its ``slopes`` in two numbers of the law; the chains' effects after every read."""
+def compared(anew: Sequence[int] = (20, 100, 180), reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: int = 10) -> dict[str, np.ndarray]:
+    """Of each member: the effect's ``mean`` in standard errors from the chains and from the walk, and the walk's halves, and so its ``slopes`` in two numbers of the law; the chains' effects after every read. ``anew``: the reads before which their likelihood is written anew."""
     alleles, labels, covariates = few_cases()
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
     means, scales, everybody = codes.mean(axis=1), codes.std(axis=1), np.ones(labels.size, dtype=bool)
@@ -497,13 +498,13 @@ def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: in
     deviation, chances, variances = (scales / CODES_PER_DOSAGE)[group], np.array([0.9, 0.07, 0.03]), np.array([1e-5, 0.05, 2.0])
     rates, stretches = np.array([[0.0, 1.0, 1.0], [0.0, 0.0, 0.0]]), np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 1.0]])
     law = Law(np.log(chances)[None], np.log(variances)[None], 2.0 * np.log(deviation), rates=rates, stretches=stretches)
-    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(labels.size), everybody), law)
+    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(labels.size), everybody), labels, law)
     chains = PieceChains(
         Source(), Pieces([np.arange(members)]), group, sign, {0: model}, names=np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)]), sets=range(count), passes=passes, seed=3, numbers=2,
     )
     problem, states = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 10)]}, []
     for turn in range(200 + reads):
-        if turn in (20, 100, 180):
+        if turn in anew:
             chains.write_about(0, _anew(labels, covariates, chains))
         if turn == 200:
             chains.restart()
@@ -549,7 +550,7 @@ def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
     first, now = (about(labels, covariates, score, everybody) for score in (np.zeros(people), protected))
 
     def begun(reference: Reference) -> PieceChains:
-        model, names = Model.yes_no(Adjusted.alone(covariates), reference, law), np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
+        model, names = Model.yes_no(Adjusted.alone(covariates), reference, labels, law), np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
         return PieceChains(Source(), Pieces([np.arange(2)]), np.arange(2), np.ones(2), {0: model}, names=names, sets=range(count), passes=10, seed=3)
 
     chains, fresh = begun(first), begun(now)
@@ -620,7 +621,7 @@ def test_a_score_has_its_full_size_where_little_is_known() -> None:
     labels, covariates = np.zeros(people), np.ones((people, 1))
     labels[np.argsort(odds + rng.logistic(size=people))[-people // 5 :]] = 1.0
     law = Law(np.zeros((1, 1)), np.full((1, 1), np.log(variance / records)), np.zeros(records))
-    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(people), np.ones(people, dtype=bool)), law)
+    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(people), np.ones(people, dtype=bool)), labels, law)
     names = np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
     chains = PieceChains(Source(), Pieces([np.arange(records)]), np.arange(records), np.ones(records), {0: model}, names=names, sets=range(count), passes=10, seed=3)
     problem = {"tiles": [CodeBlockTile(own, means, scales, np, 1 << 24)], "bounds": [(0, records)]}
@@ -665,12 +666,12 @@ def test_a_chain_among_eight_has_the_distribution_of_one_alone() -> None:
     means, scales = codes.mean(axis=1), codes.std(axis=1)
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 4)]}
     law = Law(np.log([[0.7, 0.3]]), np.log([[1e-5, 0.5]]), 2.0 * np.log(scales / CODES_PER_DOSAGE))
-    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(people), everybody), law)
+    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(people), everybody), labels, law)
 
     def states(traits: np.ndarray, chains: np.ndarray, seed: int) -> np.ndarray:
         """The effects after each read [reads, chains, records]."""
         ran = PieceChains(
-            Source(), Pieces([group]), group, np.ones(4), dict.fromkeys(np.unique(traits).tolist(), model), names=np.column_stack([traits, chains]), sets=range(count), passes=5, seed=seed,
+            Source(), Pieces([group]), group, np.ones(4), dict.fromkeys(np.unique(traits).tolist(), model), names=np.column_stack([traits, chains]), sets=range(count), passes=6, seed=seed,
         )
         found = []
         for _turn in range(40 + reads):
@@ -694,9 +695,11 @@ def test_a_chain_among_eight_has_the_distribution_of_one_alone() -> None:
     assert np.max(np.abs(alike) / np.sqrt(visits_apart(together) / (reads * tasks * pairs / 2))) < 5.0
 
 
-def test_chains_have_the_posterior_of_the_people_s_likelihood() -> None:
-    """The worst record counts, not the mean of all: records with 200 cases among 1,000 carriers and with none among 200 at 1 % cases, alone and with a near copy."""
-    found = compared()
+@pytest.mark.parametrize("anew", [(20, 100, 180), ()])
+def test_chains_have_the_posterior_of_the_people_s_likelihood(anew: tuple[int, ...]) -> None:
+    """The worst record counts, not the mean of all: records with 200 cases among 1,000 carriers and with none among 200 at 1 % cases, alone and with a near copy. That is so wherever the likelihood is written, also about no
+    effects."""
+    found = compared(anew)
     for mean, exact, halves, bar in ((found["mean"], found["exact"], found["halves"], 0.12), (found["slopes"], found["exact slopes"], found["halves of the slopes"], 0.05)):
         apart = np.abs(mean.mean(axis=0) - exact)
         noise = np.sqrt(mean.var(axis=0, ddof=1) / len(mean) + np.square(halves[0] - halves[1]) / 4.0)

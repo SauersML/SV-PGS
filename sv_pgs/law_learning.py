@@ -67,9 +67,8 @@ PASSES = 10
 _BEFORE = 8
 """One part in so many of a round's passes goes before those that count."""
 
-# When a yes/no trait's likelihood is first written anew, chosen by hand: as soon as its log odds have left the last ones by more than the terms bear.
-_FIRST_TURN = 20
-"""After one part in so many of the rounds a yes/no trait's likelihood is written anew."""
+_STUCK = 0.05
+"""A yes/no trait's people take a smaller share of the steps only where its likelihood is written about something else than its chains are at. Then these stand still, and a law isn't learned from them."""
 
 _TOLD = 6
 """How many of the rounds are told on the way, beside the last."""
@@ -90,7 +89,7 @@ def nothing_yet(trait: Trait, reference: Reference | None = None) -> Model:
     """The trait without effects; its chains bring their laws, of as many nodes as this one has. ``reference``: what a yes/no trait's likelihood is written about."""
     adjusted, nodes = trait.gaussian.adjusted, np.zeros((1, 1 + effect_law.SPREAD.size))
     law = Law(nodes, nodes, np.broadcast_to(0.0, trait.own.size))
-    return Model(adjusted, trait.root, trait.target, trait.gaussian.unit_factor[0], trait.squares, law) if reference is None else Model.yes_no(adjusted, reference, law)
+    return Model(adjusted, trait.root, trait.target, trait.gaussian.unit_factor[0], trait.squares, law) if reference is None else Model.yes_no(adjusted, reference, trait.labels, law)
 
 
 _LEARNING_ARRAYS = ("an effect's sum over half of the chains", "over the other half", "how often it was added to", "its mean over half of the chains", "over the other half")
@@ -258,6 +257,10 @@ class Starts:
             return self.moving.residuals()
         return self._log_odds(self.moving)
 
+    def took(self) -> np.ndarray:
+        """The share of the steps since the last call that the people of each start's chains took, for a yes/no trait."""
+        return self.moving.took()[0].reshape(self.count, self._each).mean(axis=1)
+
     def _log_odds(self, moving: PieceChains) -> np.ndarray:
         """Everybody's of the ``moving`` chains of a yes/no trait, all starts' [chains, people]."""
         return np.concatenate([moving.predictors(start) for start in range(self.count)])
@@ -385,13 +388,13 @@ class _Rounds:
 
     def _way(self) -> None:
         """From no effects to those of the first laws."""
-        self._ready(anew=self._rounds < _FIRST_TURN or self._part is not self._plan[0][0])
+        self._ready(anew=self._part is not self._plan[0][0])
         self._starts.read(self._part)
         self._moved += len(self._part)
 
     def _round(self, turn: int, pool: ThreadPoolExecutor) -> None:
         starts, updates, keep = self._starts, self._updates, turn >= self._late
-        self._ready(anew=turn > 0 and turn in (self._rounds // _FIRST_TURN, self._late))
+        self._ready(anew=True)
         moved = self._part if turn == 0 else self._sets[turn % len(self._sets)]
         places = [self._places[stretch] for stretch in moved]
         starts.read(moved, keep=keep)
@@ -405,8 +408,10 @@ class _Rounds:
                 tell(f"learning how large effects are: round {turn + 1} of {self._rounds}{self._where}, about {spelled(left)} left for these rounds")
             farthest, odds = [None] * len(updates), ""
             if starts.trait.labels is not None:  # a chain that runs away shows here
-                farthest = [round(float(own), 1) for own in np.abs(starts.explained()).reshape(len(updates), -1).max(axis=1)]
-                odds = f"; the farthest log odds of each start: {', '.join(map(str, farthest))}"
+                farthest, took = [round(float(own), 1) for own in np.abs(starts.explained()).reshape(len(updates), -1).max(axis=1)], starts.took()
+                if turn and took.min() < _STUCK:
+                    raise FloatingPointError(f"the people of a yes/no trait took {took.min():.1%} of the steps proposed up to round {turn + 1}, fewer than {_STUCK:.0%}: its likelihood is written too far from where its chains are")
+                odds = f"; the farthest log odds of each start: {', '.join(map(str, farthest))}; its people took {', '.join(f'{share:.0%}' for share in took)} of the steps"
             for update, gain, noise, far, way in zip(updates, gains, starts.noise, farthest, self.ways, strict=True):
                 way.append({"round": len(update.by_round) - 1, "promised": gain, "noise": float(noise), "farthest": far, "numbers": update.numbers[:NUMBERS].tolist()})
             log(f"the effects' law, round {turn + 1} of {self._rounds}{self._where}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most{odds}; "
@@ -455,13 +460,13 @@ def _begun(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: 
 
 
 def under(trait: Trait, law: effect_law.Nodes, *, seed: int) -> Starts | CardStarts:
-    """The chains of a trait whose law is given: as many as learn one, after as many reads of all genotypes. A yes/no trait's likelihood is written anew after the first read and at half of them."""
+    """The chains of a trait whose law is given: as many as learn one, after as many reads of all genotypes. A yes/no trait's likelihood is written anew before each but the first."""
     nothing = effect_law.OwnColumns(np.zeros(law.acting.size), np.zeros((law.acting.size, 0)))  # no number of a law is asked for
     side = _begun(trait, nothing, law.log_scale, 1, len(STARTS) * CHAINS, PASSES, seed)
     side.hold([law])
     reads = ROUNDS // SHARE + 1
     for read in range(reads):
-        if read in (1, reads // 2):
+        if read:
             side.turn()
         side.read()
     return side

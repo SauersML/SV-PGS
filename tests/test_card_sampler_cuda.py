@@ -276,7 +276,7 @@ def test_draws_of_nodes_and_trades_give_a_few_linked_records_the_exact_moments(a
 def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bool) -> None:
     """Six linked records, one with twelve carriers of whom half are cases, for a disease of one person in 25 and for one of three in ten. Some nodes are narrow for all records, some wide for all, and
     some for a few. Both write the likelihood about no effects."""
-    chains, passes, grid, everybody = 64, 5, np.linspace(-12.0, -1.0, 6), np.ones(PEOPLE, dtype=bool)
+    chains, passes, grid, everybody = 64, 6, np.linspace(-12.0, -1.0, 6), np.ones(PEOPLE, dtype=bool)
     density, log_scale, classes = np.array([[0.5, 0.2, 0.1, 0.1, 0.06, 0.04], [0.8, 0.1, 0.05, 0.02, 0.02, 0.01]]), np.array([0.4, -0.3, 0.0, 0.6, -0.5, 0.2]), np.arange(6) % 2
     more = dict(rates=np.array([[0, 0, 1, 1, 1, 1], [0.3, 0, 0, -0.2, 0, 0.1]]), stretches=np.array([[0, 0, 0, 0, 0, 0], [0, 0, 1, 1, 1, 1]]))
     if acts:
@@ -299,7 +299,7 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
         curves.append(curve)
         law = Law(np.log(density), np.tile(grid, (2, 1)), log_scale, classes=classes.astype(np.uint8), **more)
         host = PieceChains(
-            Source(), Pieces([np.arange(group.size)]), group, sign, {0: Model.yes_no(Adjusted.alone(covariates.T), reference, law)},
+            Source(), Pieces([np.arange(group.size)]), group, sign, {0: Model.yes_no(Adjusted.alone(covariates.T), reference, labels, law)},
             names=np.column_stack([np.zeros(chains, dtype=np.int64), np.arange(chains)]), sets=range(chains), passes=passes, seed=3, numbers=2,
         )
         for number in range(450):

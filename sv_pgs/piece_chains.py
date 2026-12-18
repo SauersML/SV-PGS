@@ -8,7 +8,9 @@ yes/no trait's likelihood is written anew and its people count otherwise, the ne
 are held, and what the table rounds away is gone at the piece's next product. These products are most of a read, and in single precision: what that rounds in x_j'r is far below the spread that the
 people's noise gives it.
 
-A record's effect on a yes/no trait is drawn from the likelihood that it has by itself (``yes_no_terms``), at a noise of 1. What it is written about moves with the chains (``write_about``)."""
+A record's effect on a yes/no trait is drawn from the likelihood that it has by itself (``yes_no_terms``), at a noise of 1. What it is written about moves with the chains (``write_about``). That is right about
+those log odds alone, so what a chain draws at a piece is a proposal: its people's own likelihood takes all of it or leaves it (``move_if``), and the covariates' coefficients are drawn from that before every read. So a chain has
+the posterior of the people's likelihood wherever its own is written about; if that is far from where it stands, it stays where it is more often."""
 from __future__ import annotations
 
 import weakref
@@ -27,11 +29,11 @@ from sv_pgs.lanes import LANES
 from sv_pgs.fit_journal import midway
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_sweeps import _UNIT, PIECE, WHOLE, Pieces, _Genotypes, _Tables, _tables, genotypes_at, move, shares_of
+from sv_pgs.piece_sweeps import _UNIT, PIECE, WHOLE, People, Pieces, _Genotypes, _Tables, _tables, genotypes_at, move, move_if, shares_of
 from sv_pgs.progress import timing
 from sv_pgs.shared_rows import PEOPLE, column_sums
 from sv_pgs.visits import KINDS, OWN_TERMS, SUMS, WORD, Law, Laws, draw, laid, links, own_numbers, shared_by_chains
-from sv_pgs.yes_no_terms import Asked, Grown, Reference, as_they_grow, terms_of
+from sv_pgs.yes_no_terms import Asked, Grown, Reference, _weak_prior, as_they_grow, terms_of
 
 
 LAYOUTS = 2
@@ -56,6 +58,11 @@ def _keys(streams: np.ndarray, number: int) -> np.ndarray:
     return ((mixed ^ (mixed >> np.uint64(31))) >> np.uint64(32)).astype(np.int64)
 
 
+def _bars(streams: np.ndarray, number: int) -> np.ndarray:
+    """The log of a uniform number for each chain at the piece ``number``, beside its ``_keys`` there."""
+    return np.log((_keys(~streams, number) + 0.5) / 2.0**32)
+
+
 def _loads(genotypes: _Genotypes, directions: np.ndarray, weights: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
     """How much of each member's standard deviation, with the people's ``weights`` [n], goes along each of the covariates' ``directions`` [n, k] (``Adjusted.directions_among``); and the
     share of its variance that they leave. Two members' correlation beside the covariates is what the table of these weights has, less the product of their loads, over the roots of
@@ -72,7 +79,7 @@ def _loads(genotypes: _Genotypes, directions: np.ndarray, weights: np.ndarray) -
 
 class Model(NamedTuple):
     """A trait as its chains begin, all by record in the fit's own order: ``root`` W^1/2 and ``target`` W^1/2 (z - C g) [n], what the residuals are without any effect, F with F F' = (C'W C)^+ for its
-    covariates ``adjusted``, the ``squares`` ||x_j||^2 and its ``law``. The chains have no effects at first, or begin at an ``effect`` m with the ``residual`` W^1/2 (z - X m - C g). A yes/no trait's
+    covariates ``adjusted``, the ``squares`` ||x_j||^2 and its ``law``, of a yes/no trait also the ``labels``. The chains have no effects at first, or begin at an ``effect`` m with the ``residual`` W^1/2 (z - X m - C g). A yes/no trait's
     likelihood is written about its ``reference``, and its squares come from the reads. Chains only read these arrays, so fits that have some of them in common share them."""
 
     adjusted: Adjusted
@@ -84,22 +91,23 @@ class Model(NamedTuple):
     effect: np.ndarray | None = None
     residual: np.ndarray | None = None
     reference: Reference | None = None
+    labels: np.ndarray | None = None
 
     @classmethod
-    def yes_no(cls, adjusted: Adjusted, reference: Reference, law: Law) -> Model:
+    def yes_no(cls, adjusted: Adjusted, reference: Reference, labels: np.ndarray, law: Law) -> Model:
         """A yes/no trait without effects."""
         reference = reference.in_steps(adjusted.own)
         target, = reference.residuals(adjusted.own, reference.predictor[None])
-        return cls(adjusted, np.sqrt(reference.weights), target, reference.factor, None, law, reference=reference)
+        return cls(adjusted, np.sqrt(reference.weights), target, reference.factor, None, law, reference=reference, labels=labels)
 
 
 def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: int = 0) -> int:
     """The host's bytes of ``chains`` of one trait, beside its ``Model``, the laws they are told of and the sums of their sets. Each holds its effects and of every person its residual, in a read also the
-    weight, image and carried residual in single precision and, as it begins or ends, the residual once more (``_OneSet``); and what it finds at a piece, also for ``numbers`` of the law. The piece's
+    weight, image and carried residual in single precision and, as it begins or ends, the residual once more (``_OneSet``); and what it finds at a piece, moving or not, also for ``numbers`` of the law. The people of a yes/no trait are asked by three more numbers each, which counts as one a chain. The piece's
     terms under each node, and what was seen of the nodes, are there once for each processor."""
     single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
-    of_people = single * len(("weight", "image", "carried")) + double * len(("residual", "weighted by person"))
-    at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
+    of_people = single * len(("weight", "image", "carried", "what its people are asked by")) + double * len(("residual", "weighted by person"))
+    at_piece = double * (2 * (len(SUMS) + numbers) + len(("square", "step", "effect")))
     on_processor = single * max((KINDS + 2) * (nodes + LANES), own_numbers(nodes, numbers))
     return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, numba.get_num_threads()) * on_processor * piece
 
@@ -120,7 +128,7 @@ def explained_bytes(members: int, covariates: int) -> int:
     return members * (np.dtype(np.float32).itemsize * -(-covariates // LANES) * LANES + np.dtype(np.float64).itemsize + row)
 
 
-_HELD = ("effect", "sums", "sizes", "visits")
+_HELD = ("effect", "sums", "sizes", "visits", "taken")
 
 
 Gather = Callable[[int, np.ndarray, np.ndarray], None]
@@ -226,9 +234,9 @@ class _Common(NamedTuple):
 
 def _drawn(
     fits: Sequence[PieceChains], common: _Common, number: int, here: slice, genotypes: _Genotypes, products: np.ndarray,
-) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """The passes of every chain of the ``fits`` over a piece, with their ``products`` [records, chains]: its members' effects and how far each went [chains, members], and the sums over the
-    passes that count (``draw``)."""
+) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
+    """The passes of every chain of the ``fits`` over a piece, with their ``products`` [records, chains]: its members' effects and how far each went [chains, members], the sums over the
+    passes that count, and of the yes/no traits' chains what these sums are where they stay and what their likelihood gained (``draw``)."""
     width, first = here.stop - here.start, fits[0]
     tables, loads = np.empty((len(common.tables), width, width), dtype=np.int16), np.zeros((len(common.weighed), width, int(common.lanes.max())), dtype=np.float32)
     for source, into in zip(common.tables, tables):
@@ -246,15 +254,16 @@ def _drawn(
     laws_here = Laws(*common.laid, *map(np.stack, zip(*(law.at(members) for fit in fits for law in fit.laws.values()))))
     effect, squares = np.concatenate([fit.effect.take(members, axis=1) for fit in fits]), np.stack([values[members] for fit in fits for values in fit._squares])[common.owner]
     steps, found = effect.astype(np.float64), np.empty((len(effect), len(SUMS) + first._numbers, members.size))
+    stood, risen = np.empty((len(effect) if terms else 0, *found.shape[1:])), np.empty(len(effect))
     keys = np.concatenate([_keys(fit._streams, number) for fit in fits])
     signs, left, ends = first._sign[members], np.stack([own.left[here] for own in common.weighed]), np.cumsum([0, *map(len, linked)])
     for tasks, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect):
         launch(
             draw, tasks, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.stack(partners), laws_here, likelihoods, common.owner,
-            common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, effect, steps, found,
+            common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, effect, steps, found, stood, risen,
         )
         del likelihoods
-    return effect, steps, found
+    return effect, steps, found, stood, risen
 
 
 class _OneSet:
@@ -274,7 +283,21 @@ class _OneSet:
         self._carried, self._sums = np.empty_like(self._weights), np.empty(owner.size)
         for fit, own in zip(fits, zip(ends, ends[1:])):
             fit._laid_into(self._carried[:, slice(*own)], self._sums[slice(*own)])
+        self._people = self._asked(fits, owns.shape[1])
         self._image = np.zeros(self._carried.shape, dtype=np.float32)  # after what laying out takes, which is gone
+
+    def _asked(self, fits: Sequence[PieceChains], places: int) -> People | None:
+        """The people of the yes/no traits, None where there is none."""
+        of, said, weak, beside = np.full(self._sums.size, -1, dtype=np.int64), [], [], np.zeros((places, self._sums.size))
+        for fit, chains in zip(fits, self._chains):
+            for trait, reference in fit._about.items():
+                (place, its), counted = fit._chains_of(trait), reference.weights > 0.0
+                of[chains[its]], labels = len(said), fit.models[place].labels
+                own = np.stack([np.where(counted, 2.0 * labels - 1.0, 0.0), reference.weights * reference.predictor + reference.pull, np.divide(1.0, reference.weights, out=np.zeros(labels.size), where=counted)])
+                said.append(own.astype(np.float32))
+                weak.append(_weak_prior(labels[counted]))
+                beside[: fit.beside[trait].shape[1], chains[its]] = fit.beside[trait].T
+        return People(np.stack(said, axis=2).transpose(1, 2, 0).copy(), np.array(weak, dtype=np.float32), of, beside) if said else None
 
     def through(self, start: int, tile: Any) -> Iterator[int]:
         """The next block, whose first column is ``start``, piece by piece: the number of each, moved or not, when it is done."""
@@ -293,19 +316,27 @@ class _OneSet:
         whole = chains.size == self._sums.size
         carried, weights = (own if whole else np.ascontiguousarray(own[:, chains]) for own in (self._carried, self._weights))
         products = genotypes.codes.back(carried, self._sums[chains], np.float32)
-        effect, steps, found = _drawn(fits, self._commons[movers], number, here, genotypes, products)
+        effect, steps, found, stood, risen = _drawn(fits, self._commons[movers], number, here, genotypes, products)
         # What can fail comes before the fits take their effects: a read that breaks off has moved a piece or it hasn't.
-        self._move_by(genotypes, fits[0]._sign[fits[0]._pieces.members[here]], chains, steps, carried, weights)
+        bar = risen + np.concatenate([_bars(fit._streams, number) for fit in fits])
+        taken = self._move_by(genotypes, fits[0]._sign[fits[0]._pieces.members[here]], chains, steps, carried, weights, bar)
+        if not taken.all():
+            found[~taken] = stood[~taken]
         for fit, its in zip(fits, self._commons[movers].of):
-            fit._take(number, fit._pieces.members[here], effect[its], found[its])
+            fit._take(number, fit._pieces.members[here], effect[its], found[its], taken[its])
 
-    def _move_by(self, genotypes: _Genotypes, signs: np.ndarray, chains: np.ndarray, steps: np.ndarray, carried: np.ndarray, weights: np.ndarray) -> None:
-        """The weighted residuals of these ``chains``, ``carried``, go by their members' ``steps``."""
+    def _move_by(self, genotypes: _Genotypes, signs: np.ndarray, chains: np.ndarray, steps: np.ndarray, carried: np.ndarray, weights: np.ndarray, bar: np.ndarray) -> np.ndarray:
+        """The weighted residuals of these ``chains``, ``carried``, go by their members' ``steps``: which chains took them, a measured trait's always and a yes/no trait's where its people gain more than the ``bar``."""
         whole = carried is self._carried
         image = self._image if whole else np.zeros(carried.shape, dtype=np.float32)
-        _curvature, self._sums[chains] = move(genotypes, signs, steps, image, carried, weights, self._fits[0]._covariates, self._owns[chains], self._counts[chains], self._factors[chains])
+        given, taken = (genotypes, signs, steps, image, carried, weights, self._fits[0]._covariates, self._owns[chains], self._counts[chains], self._factors[chains]), np.ones(chains.size, dtype=bool)
+        if self._people is None:
+            _curvature, self._sums[chains] = move(*given)
+        else:
+            taken, self._sums[chains] = move_if(*given, self._people._replace(of=self._people.of[chains], beside=np.ascontiguousarray(self._people.beside[:, chains])), bar)
         if not whole:
             self._carried[:, chains] = carried
+        return taken
 
 
 class PieceChains:
@@ -314,7 +345,7 @@ class PieceChains:
 
     ``names`` [chains, 2]: each one's trait and its number among the trait's chains. With the ``seed`` they alone decide its random numbers, so a trait's chains are the same to
     the bit whatever stands beside them. ``sets``: the set of sums that each adds to. At a visit a chain goes ``before`` times through a piece's members and then ``passes`` times
-    more, which count. ``laws`` [trait]: at first the ``Model``'s, with an entry for the slope in each of ``numbers`` once a law has rates; they may be others at every read.
+    more, which count. A yes/no trait's passes come in pairs, there and back, and all count (``visits._own_passes``). ``laws`` [trait]: at first the ``Model``'s, with an entry for the slope in each of ``numbers`` once a law has rates; they may be others at every read.
 
     All chains that read from one ``source`` have the tables together where their people have the same weights, whichever fit they belong to; with the same covariates also what these explain of each
     record and the partners beside them (``_Weighed``). Those that ask for the same read also go through its pieces as one set where they can.
@@ -366,6 +397,11 @@ class PieceChains:
         if broker is not None and self._about:
             broker.reserve(HOST, len(self._about) * own_terms_bytes(members), "the likelihoods that a yes/no trait's records have by themselves").release_with(self)
         self._own = {trait: np.zeros((len(OWN_TERMS), members), dtype=np.float32) for trait in self._about}
+        if self._about and passes % 2:
+            raise ValueError(f"a yes/no trait's passes come in pairs, there and back, not {passes}")
+        # How far the covariates' coefficients of a yes/no trait's chains are from the best about its reference [chains, own]; and by chain: how often its people were asked and took a piece's steps, and the same of these coefficients.
+        self.beside = {trait: np.zeros((self._chains_of(trait)[1].size, self._covariates_of(trait).shape[1])) for trait in self._about}
+        self.taken = np.zeros((4, self.model_count), dtype=np.int64)
         self._squares = [np.zeros(members) if model.squares is None else model.squares for model in self.models]
 
     def _chains_of(self, trait: int) -> tuple[int, np.ndarray]:
@@ -389,8 +425,9 @@ class PieceChains:
         """From now on the likelihood of a yes/no ``trait`` is written about ``reference``. Its chains keep their effects, and so their log odds but for the covariates' part. What its records say there
         comes with the next read that moves them. Sums from before belong to another likelihood (``restart``)."""
         (place, chains), covariates = self._chains_of(trait), self._covariates_of(trait)
-        reference = reference.in_steps(covariates)
-        self._residuals[chains] = reference.residuals(covariates, self.predictors(trait))
+        reference, odds = reference.in_steps(covariates), self.predictors(trait) + self.beside[trait] @ covariates.T
+        self._residuals[chains] = reference.residuals(covariates, odds)
+        self.beside[trait][:] = reference.off(covariates, odds - reference.predictors(self._residuals[chains]))
         target, = reference.residuals(covariates, self._without[trait][None])
         self.models[place] = self.models[place]._replace(root=np.sqrt(reference.weights), target=target, factor=reference.factor)
         self._about[trait], self._told[trait][:] = reference, False
@@ -437,11 +474,28 @@ class PieceChains:
             residual *= factor
             residual += (1.0 - factor) * self.models[trait].target
 
-    def grown(self, labels: np.ndarray) -> Iterator[Grown]:
-        """Of each chain in its order, the likelihood of its people as its effects grow together. The chains are of one yes/no trait with these ``labels``, or of its starts."""
+    def grown(self) -> Iterator[Grown]:
+        """Of each chain in its order, the likelihood of its people as its effects grow together. The chains are of one yes/no trait or of its starts."""
         for trait, reference in self._about.items():
-            without, = reference.predictors(self.models[self._chains_of(trait)[0]].target[None])
-            yield from as_they_grow(labels, self._covariates_of(trait), reference, without, self.predictors(trait))
+            model = self.models[self._chains_of(trait)[0]]
+            without, = reference.predictors(model.target[None])
+            yield from as_they_grow(model.labels, self._covariates_of(trait), reference, without, self.predictors(trait))
+
+    def _draw_beside(self) -> None:
+        """The covariates' coefficients of a yes/no trait's chains are drawn anew, given the effects."""
+        for trait, own in self.beside.items():
+            place, chains = self._chains_of(trait)
+            model, odds = self.models[place], self.predictors(trait)
+            for at, k, grown in zip(range(len(own)), chains.tolist(), as_they_grow(model.labels, self._covariates_of(trait), self._about[trait], odds[0], odds)):
+                own[at], new = grown.drawn(own[at], np.random.default_rng(self._streams[k]))
+                self.taken[2:, k] += 1, new
+
+    def took(self) -> np.ndarray:
+        """How often the people of each yes/no trait's chain took the steps of a piece that they were asked for since the last call, and its new coefficients of the covariates, as a share [2, chains]."""
+        asked = np.maximum(self.taken[[0, 2]], 1)
+        shares = self.taken[[1, 3]] / asked
+        self.taken[:] = 0
+        return shares
 
     def measured(self) -> np.ndarray:
         """r'r and r'target of each chain [2, chains]: with the target's own square they give a measured trait's noise, and what a factor of the effects changes."""
@@ -480,16 +534,18 @@ class PieceChains:
         if self._under_way is not None:
             found["midway"] = np.array(self._next), *self._under_way
         if self._about:
-            found["about"] = {trait: tuple(reference) for trait, reference in self._about.items()}
+            found["about"], found["beside"] = {trait: tuple(reference) for trait, reference in self._about.items()}, {trait: own.copy() for trait, own in self.beside.items()}
         return {"residuals": self.residuals(), "reads": np.array(self.reads), **found}
 
     def go_on(
-        self, residuals: np.ndarray, reads: int, about: Mapping[int, tuple[np.ndarray, ...]] | None = None, midway: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None, **held: np.ndarray,
+        self, residuals: np.ndarray, reads: int, about: Mapping[int, tuple[np.ndarray, ...]] | None = None, beside: Mapping[int, np.ndarray] | None = None,
+        midway: tuple[np.ndarray, np.ndarray, np.ndarray] | None = None, **held: np.ndarray,
     ) -> None:
         """From what others ``held``. ``midway``: they were within a read. The next one, asked for as that one was, begins after the pieces that it had moved."""
         self._midway = midway
         for trait, reference in (about or {}).items():
             self.write_about(trait, Reference(*reference))
+            self.beside[trait][:] = 0.0 if beside is None else beside[trait]
         self._residuals[:], self.reads = residuals, int(reads)
         self.restart()
         for name, values in held.items():
@@ -550,6 +606,8 @@ class PieceChains:
         if self._before_it:
             self._moving = frozenset(piece for piece in self._moving if piece >= self._before_it)
         self._moved = self._before_it
+        if self._midway is None:
+            self._draw_beside()
 
     def _laid_into(self, carried: np.ndarray, sums: np.ndarray) -> None:
         """The weighted residuals with which the read goes on, by person, and their sums: ``carried`` [n, chains] and ``sums`` have them now, and get what its pieces make of them."""
@@ -622,9 +680,12 @@ class PieceChains:
         if self._told[trait].all():
             del self._asked[trait]
 
-    def _take(self, number: int, members: np.ndarray, effect: np.ndarray, found: np.ndarray) -> None:
-        """The ``effect`` [chains, members] that the draws of a piece left, and their sums, ``found`` [chains, ``SUMS`` and then the law's numbers, members]."""
+    def _take(self, number: int, members: np.ndarray, effect: np.ndarray, found: np.ndarray, taken: np.ndarray) -> None:
+        """The ``effect`` [chains, members] that the draws of a piece left, in the chains that have ``taken`` them, and their sums, ``found`` [chains, ``SUMS`` and then the law's numbers, members]."""
+        if not taken.all():
+            effect[~taken] = self.effect[np.ix_(~taken, members)]
         self.effect[:, members], self._moved = effect, number + 1
+        self.taken[:2] += np.ones(taken.size, dtype=np.int64), taken
         if self._gather is None:
             launch(_add_up, found, self._sets, members, self.sums)
             self.visits[members] += self._passes
