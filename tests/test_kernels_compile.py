@@ -17,6 +17,7 @@ CARDS = {60: "P100", 70: "V100", 80: "A100", 90: "H100"}
 CONSTANTS: dict[str, list[dict[str, int]]] = {
     "chain": [dict(WIDTH=1024, STRETCHES=1, NODES=136), dict(WIDTH=256, STRETCHES=8, NODES=1)],
     "codes": [{}],
+    "curve": [dict(COVARIATES=1), dict(COVARIATES=40)],
     "direct": [dict(COLUMNS=1, COVARIATES=1), dict(COLUMNS=8, COVARIATES=40)],
     "draw": [dict(WIDTH=1024, NODES=136, ACTING=0, NUMBERS=0, SIZES=0), dict(WIDTH=1024, NODES=136, ACTING=1, NUMBERS=4, SIZES=0), dict(WIDTH=256, NODES=1, ACTING=0, NUMBERS=0, SIZES=0),
         dict(WIDTH=1024, NODES=20, ACTING=1, NUMBERS=4, SIZES=32), dict(WIDTH=1024, NODES=136, ACTING=0, NUMBERS=0, SIZES=96)],

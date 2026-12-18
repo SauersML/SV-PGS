@@ -42,7 +42,7 @@
 // laws [SUMS][column][record of the group]: of the means, their squares, the variances, x'r / noise + P effect and the slopes, a chain's sums over the passes that
 // count, those after the first ``before``; sums [SUMS][number][set];
 // scales [record of the group]: a code's per unit of the record;
-// terms [number][trait][4]: pull, bend, share and square of yes_no.h in the record's unit; far [trait][SIZES]: the points in units; masses [law][record from starts[0] on][SIZES][1 + NUMBERS],
+// terms [number][trait / each]: the record's curve in its unit (yes_no.h), the same for ``each`` law of a trait; far [trait][SIZES]: the points in units; masses [law][record from starts[0] on][SIZES][1 + NUMBERS],
 // as yes_no.cu leaves them for ``own_records`` records; law_of [column].
 
 #include "nodes.h"
@@ -87,10 +87,10 @@ __device__ __forceinline__ void random_words(unsigned* const words, unsigned fir
 __device__ __forceinline__ float unit_of(const unsigned word) { return (float)((word >> 8) + 1u) * 5.9604645e-8f; }
 
 #if SIZES > 0
-// What the people say of one of two linked records: its terms, how many units a standard error has, and what the others but these two have moved.
-struct Told { float pull, bend, share, square, within, shift; };
+// What the people say of one of two linked records: its curve, how many units a standard error has, and what the others but these two have moved.
+struct Told { Curve<float> curve; float within, shift; };
 
-__device__ __forceinline__ float lost_by(const Told& own, const float far) { return lost(far, own.bend, own.share, own.square); }
+__device__ __forceinline__ float lost_by(const Told& own, const float far) { return lost(far, own.curve); }
 
 // The log likelihood of their two effects, in standard errors, but for what is the same at all: the mean of the two orders.
 __device__ __forceinline__ float together(const Told& one, const Told& other, const float link, const float effect, const float other_effect)
@@ -99,7 +99,7 @@ __device__ __forceinline__ float together(const Told& one, const Told& other, co
     const float beside = one.shift + link * one.within * other_effect, other_beside = other.shift + link * other.within * effect;
     const float first = lost_by(one, one.shift + far) + lost_by(other, other_beside + other_far) - lost_by(other, other_beside);
     const float second = lost_by(other, other.shift + other_far) + lost_by(one, beside + far) - lost_by(one, beside);
-    return far * one.pull + other_far * other.pull - 0.5f * (first + second);
+    return far * one.curve.pull + other_far * other.curve.pull - 0.5f * (first + second);
 }
 
 // The log density of a record's law at an effect of ``far`` units under a narrow node, or under all wide ones together, but for (2 pi)^-1/2. None of these: -inf.
@@ -131,7 +131,7 @@ extern "C" __global__ void draw(
     const float* __restrict__ squares, const float* __restrict__ log_scale, const int* __restrict__ classes, const float* __restrict__ density,
     const float* __restrict__ node_exp, const double* __restrict__ noise, const double* __restrict__ sizes, const int* __restrict__ owner, const int* __restrict__ names,
     const float* __restrict__ acting, const float* __restrict__ acts, const float* __restrict__ rates, const float* __restrict__ stretches,
-    const float* __restrict__ terms, const float* __restrict__ far, const float* __restrict__ masses, const int* __restrict__ law_of, const int own_records,
+    const Curve<float>* __restrict__ terms, const int each, const float* __restrict__ far, const float* __restrict__ masses, const int* __restrict__ law_of, const int own_records,
     const unsigned* const* __restrict__ links, const float* __restrict__ effect, double* __restrict__ steps, float* const laws,
     const int group, const int columns, const int traits, const int class_count, const int before, const int passes, const int* __restrict__ turns, const unsigned long long seed)
 {
@@ -144,7 +144,7 @@ extern "C" __global__ void draw(
     __shared__ float chances[WIDTH];
     #endif
     #if SIZES > 0
-    __shared__ float told[8][256];  // the terms of the next 256 places' records, or of the two of each trade
+    __shared__ Curve<float> told[2][256];  // of the next 256 places' records, or of the two of each trade
     #endif
     __shared__ float step_of, other_step_of;
     __shared__ int traded;
@@ -198,7 +198,7 @@ extern "C" __global__ void draw(
             held = (float)(effect[number * columns + column] * root);
             own_root = (float)root;
             #if SIZES > 0
-            ratio = (float)(exp((double)log_scale[at] + sizes[column]) * precision / terms[4 * at + 3]);  // to the bit as yes_no.cu has it: both must call the same nodes narrow
+            ratio = (float)(exp((double)log_scale[at] + sizes[column]) * precision / terms[number * (traits / each) + trait / each].square);  // to the bit as yes_no.cu has it: both must call the same nodes narrow
             #else
             ratio = (float)(exp((double)log_scale[at] + sizes[column]) * precision);
             #endif
@@ -231,9 +231,7 @@ extern "C" __global__ void draw(
                     chance[thread] = unit_of(words[0]);
                     given[thread] = sqrtf(-2.0f * logf(unit_of(words[1]))) * cospif(2.0f * unit_of(words[2]));
                     #if SIZES > 0
-                    const float* const own_terms = terms + 4 * ((long long)own_members[place + thread] * traits + trait);
-                    #pragma unroll
-                    for (int which = 0; which < 4; ++which) told[which][thread] = own_terms[which];
+                    told[0][thread] = terms[(long long)own_members[place + thread] * (traits / each) + trait / each];
                     #endif
                 }
                 __syncthreads();
@@ -253,8 +251,9 @@ extern "C" __global__ void draw(
                 float share[LANE_NODES], left[LANE_NODES], root[LANE_NODES], upto[ENTRIES], whole = 0.0f, one = 0.0f, two = 0.0f;
                 // The largest exponent of a node that has a weight, for one without could take all others below what a float holds.
                 #if SIZES > 0
-                const float pull = told[0][place % 256], bend = told[1][place % 256], lean = told[2][place % 256], square = told[3][place % 256];
-                const float within = rsqrtf(square), shift = pull / square - z * within;
+                const Curve<float> curve = told[0][place % 256];
+                const float within = rsqrtf(curve.square);
+                const float shift = curve.pull / curve.square - z * within;  // where the curve is read: what the others have moved along the record
                 float mass[LANE_SIZES][1 + NUMBERS], heights[2 * LANE_SIZES], first = 0.0f, second = 0.0f, bent, peak = -INFINITY;
                 #pragma unroll
                 for (int own = 0; own < LANE_SIZES; ++own)
@@ -263,14 +262,14 @@ extern "C" __global__ void draw(
                         mass[own][which] = coming_mass[own][which];
                         coming_mass[own][which] = own_masses[(next * SIZES + own * 32) * (1 + NUMBERS) + which];
                     }
-                const float steep = pull - leaning(shift, bend, lean, square, &bent), a = steep * steep, level = lost(shift, bend, lean, square);
+                const float steep = curve.pull - leaning(shift, curve, &bent), a = steep * steep, level = lost(shift, curve);
                 #pragma unroll
                 for (int own = 0; own < LANE_SIZES; ++own)
                     #pragma unroll
                     for (int side = 0; side < 2; ++side) {
                         const float at = side ? -points[own] : points[own];
                         // 0 is its own negative and counts once.
-                        const float height = side && own * 32 + lane == 0 ? -INFINITY : mass[own][0] + at * pull - (lost(at + shift, bend, lean, square) - level);
+                        const float height = side && own * 32 + lane == 0 ? -INFINITY : mass[own][0] + at * curve.pull - (lost(at + shift, curve) - level);
                         heights[2 * own + side] = height;
                         peak = fmaxf(peak, height);
                     }
@@ -411,8 +410,8 @@ extern "C" __global__ void draw(
                     chance[thread] = unit_of(words[2]);
                     given[thread] = (float)own_correlation[(long long)one * WIDTH + other] * UNIT;
                     #if SIZES > 0
-                    #pragma unroll
-                    for (int which = 0; which < 8; ++which) told[which][thread] = terms[4 * ((long long)own_members[which < 4 ? one : other] * traits + trait) + which % 4];
+                    told[0][thread] = terms[(long long)own_members[one] * (traits / each) + trait / each];
+                    told[1][thread] = terms[(long long)own_members[other] * (traits / each) + trait / each];
                     #endif
                 }
             }
@@ -432,10 +431,10 @@ extern "C" __global__ void draw(
                             step = to - held;
                             other_step = other_to - other_held;
                             #if SIZES > 0
-                            const float link = given[own], within = rsqrtf(told[3][own]), other_within = rsqrtf(told[7][own]);
-                            const Told by_one = {told[0][own], told[1][own], told[2][own], told[3][own], within, told[0][own] / told[3][own] - within * (t[one] + held + link * other_held)};
-                            const Told by_other = {
-                                told[4][own], told[5][own], told[6][own], told[7][own], other_within, told[4][own] / told[7][own] - other_within * (t[other] + other_held + link * held)};
+                            const Curve<float> &of_this = told[0][own], &of_that = told[1][own];
+                            const float link = given[own], within = rsqrtf(of_this.square), other_within = rsqrtf(of_that.square);
+                            const Told by_one = {of_this, within, of_this.pull / of_this.square - within * (t[one] + held + link * other_held)};
+                            const Told by_other = {of_that, other_within, of_that.pull / of_that.square - other_within * (t[other] + other_held + link * held)};
                             #if ACTING
                             const float of_one_acts = chances[one], of_other_acts = chances[other];
                             #else

@@ -26,7 +26,7 @@ _HALF, _SINGLE = 2, 0
 # cublasComputeType_t values (cublas_api.h).
 _SINGLE_SUMS = 74
 """``cublasComputeType_t`` of float32 sums: of float16 factors, on the tensor cores."""
-_VALUES, _SQUARES, _SQUARES_LOW, _CUBES, _FOURTHS = 0, 1, 2, 3, 4
+_VALUES, _SQUARES, _SQUARES_LOW = 0, 1, 2
 """What ``decode`` writes into the tile (``genotypes.cu``)."""
 _PEAK = 1_024.0
 """A column's peak in the units of its higher piece (``genotypes.cu``)."""
@@ -51,14 +51,14 @@ class CardBlock:
 
 
 class Group:
-    """Blocks that follow each other and are multiplied as one: each begins in the tile at its place of ``starts``, on the card ``places``. Its records
-    ``own`` stand for the ``variants``, as they are or negated (``signs``); the rest repeat a variant that another record stands for."""
+    """Blocks that follow each other and are multiplied as one: each begins in the tile at its place of ``starts``, on the card ``places``. ``absent`` is a record's genotype without the rarer
+    allele, in the tile's units as the ``means`` and ``scales``. Its records ``own`` stand for the ``variants``, as they are or negated (``signs``); the rest repeat a variant that another record stands for."""
 
-    def __init__(self, cupy: Any, blocks: Sequence[CardBlock], means: Any, scales: Any, own: np.ndarray, variants: np.ndarray, signs: np.ndarray) -> None:
+    def __init__(self, cupy: Any, blocks: Sequence[CardBlock], means: Any, scales: Any, absent: Any, own: np.ndarray, variants: np.ndarray, signs: np.ndarray) -> None:
         self.blocks, self.first, self.last = blocks, blocks[0].first, blocks[-1].last
         self.starts = [block.first - self.first for block in blocks] + [self.last - self.first]
         self.places = cupy.asarray(self.starts, dtype=np.int32)
-        self.means, self.scales = means, scales
+        self.means, self.scales, self.absent = means, scales, absent
         self.own, self.variants, self.signs = cupy.asarray(own), cupy.asarray(variants), cupy.asarray(signs, dtype=np.float64)
         self.dosages = any(block.dosages for block in blocks)
 
@@ -193,9 +193,10 @@ class CardGenotypes:
         begins = np.flatnonzero((np.diff(block, prepend=-1) != 0) | (np.diff(piece[order], prepend=-1) != 0))
         self._parts = [(int(piece[order[start]]), slice(start, stop)) for start, stop in zip(begins.tolist(), [*begins[1:].tolist(), variants.size])]
         parts = np.searchsorted(begins, ends).tolist()
-        in_tile = [cupy.asarray(values, dtype=np.float32) for values in ((means + 127.0 * shifts) / unit, self._scales[variants] / unit)]
+        absent = np.where(means <= 0.0, -127.0, 127.0)
+        in_tile = [cupy.asarray(values, dtype=np.float32) for values in ((means + 127.0 * shifts) / unit, self._scales[variants] / unit, (absent + 127.0 * shifts) / unit)]
         self.blocks = [
-            CardBlock(number, first, last, range(*parts[number : number + 2]), bool(dosage[first:last].any()), *(values[first:last] for values in in_tile))
+            CardBlock(number, first, last, range(*parts[number : number + 2]), bool(dosage[first:last].any()), *(values[first:last] for values in in_tile[:2]))
             for number, (first, last) in enumerate(zip(ends[:-1].tolist(), ends[1:].tolist()))
         ]
         stands = np.zeros(variants.size, dtype=bool)
@@ -432,45 +433,31 @@ class CardGenotypes:
 
     def squares(self, state: People) -> Iterator[tuple[slice, Any, Any]]:
         """Each group's records, their x'Wx without the covariates' part [record][disease], 0 where the covariates span a record, and the regressions
-        [record][disease][covariate] (float32) of their columns on the covariates, both at the weights. The next group writes over them."""
+        [record][disease][covariate] (float32) of their columns on the covariates, both at the weights. The next group writes over them. The group's values are in the tile then."""
         cupy, diseases, own, width = self.cupy, state.weights.shape[0], state.wide, self.tile.shape[0]
         peaks, totals = self.peaks_of(state)
         out, regressions = cupy.empty((width, diseases)), cupy.empty((width, diseases, own), dtype=np.float32)
         for group in self.groups:
             records = np.int32(group.last - group.first)
-            self.open_group(group)
-            (first, across), second = self.weights_back(state, peaks, records), 0.0
+            second = 0.0
             for what in (_SQUARES, _SQUARES_LOW) if group.dosages else (_SQUARES,):
                 self.open_group(group, what)
                 second = second + self._weights_back(state, peaks[0], False, records)
+            self.open_group(group)
+            first, across = self.weights_back(state, peaks, records)
             kernel("genotypes", "square_up", COVARIATES=own)((-(-records // _THREADS), diseases), (_THREADS,), (
                 first, second, across, state.weighted, state.inverses, totals, group.means, group.scales, records, np.int32(diseases), out, regressions,
             ))
             yield slice(group.first, group.last), out[: int(records)], regressions[: int(records)]
 
-    def powers(self, state: People, columns: Any) -> Iterator[Any]:
-        """Each group's sums over all people of its records' values in the tile, to the power 1 to 4, times each of the ``columns`` [.][person] in float32: [power][column][record] in float64. The higher
-        powers of dosages are rounded to float16."""
-        peaks = state.share.total(self.cupy.abs(columns).max(axis=1), self.cupy.maximum)
-        for group in self.groups:
-            records, found = np.int32(group.last - group.first), []
-            for parts in ((_VALUES,), (_SQUARES, _SQUARES_LOW) if group.dosages else (_SQUARES,), (_CUBES,), (_FOURTHS,)):
-                sums = 0.0
-                for what in parts:
-                    self.open_group(group, what)
-                    sums = sums + self._weights_back(state, peaks, False, records, columns)
-                found.append(sums)
-            yield self.cupy.stack(found)
-
-    def _weights_back(self, state: People, peaks: Any, by_covariate: bool, records: np.int32, columns_of: Any = None) -> Any:
-        """The open tile times the weights' columns [disease], or [disease][covariate] in one part, or times ``columns_of`` [column][person] in place of the weights, summed over all people
-        [column][record], in float64."""
+    def _weights_back(self, state: People, peaks: Any, by_covariate: bool, records: np.int32) -> Any:
+        """The open tile times the weights' columns [disease], or [disease][covariate] in one part, summed over all people [column][record], in float64."""
         parts, found = 1 if by_covariate else 2, self.cupy.zeros((peaks.size, int(records)))
         held = 2 * self.columns // parts
         for start in range(0, peaks.size, held):
             columns = min(held, peaks.size - start)
             kernel("genotypes", "cut_weights", COVARIATES=state.wide)((-(-self.people // _THREADS), columns), (_THREADS,), (
-                state.weights if columns_of is None else columns_of, state.places, peaks, np.int32(start), np.int32(by_covariate), np.int32(self.people), self.pieces,
+                state.weights, state.places, peaks, np.int32(start), np.int32(by_covariate), np.int32(self.people), self.pieces,
             ))
             self._add_back(self.pieces, columns, parts, int(records), True, found[start : start + columns])
         return state.share.total(found) * (peaks.astype(np.float64)[:, None] / _PEAK)

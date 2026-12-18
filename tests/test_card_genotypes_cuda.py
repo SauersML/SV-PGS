@@ -104,9 +104,9 @@ def test_a_column_alone_has_the_same_bits(directly: bool) -> None:
         np.testing.assert_array_equal(one[2], other[0])
 
 
-def test_the_tile_holds_every_record_s_values_and_their_powers() -> None:
+def test_the_tile_holds_every_record_s_values_and_their_squares() -> None:
     """Records of several pieces, some twice, some negated: a code c is (c + 127 s) / 127, or by 128 where one of the record's isn't whole, with the shift s
-    that makes the usual genotype 0, and people past the last have 0. The two parts of the squares add up to them; third and fourth powers have float16's digits."""
+    that makes the usual genotype 0, and people past the last have 0. The two parts of the squares add up to them."""
     codes = np.concatenate(_problem()[0])[:, :PEOPLE]
     codes[3], codes[100] = -127, np.resize(np.arange(-127, 128), PEOPLE)
     rng = np.random.default_rng(8)
@@ -119,7 +119,7 @@ def test_the_tile_holds_every_record_s_values_and_their_powers() -> None:
     for group in card.groups:
         here = slice(group.first, group.last)
         found = []
-        for what in range(5):
+        for what in range(3):
             card.tile[...] = np.nan
             card.open_group(group, what)
             found.append(card.tile[: group.last - group.first].get().astype(float))
@@ -127,8 +127,8 @@ def test_the_tile_holds_every_record_s_values_and_their_powers() -> None:
         wanted = moved[here] / unit[here, None]
         np.testing.assert_array_equal(found[0][:, :PEOPLE], wanted)
         np.testing.assert_array_equal((found[1] + found[2])[:, :PEOPLE], wanted**2)
-        for power in (3, 4):
-            np.testing.assert_allclose(found[power][:, :PEOPLE], wanted**power, rtol=2.0**-11, atol=2.0**-14)
+        without = np.where(own[here].mean(axis=1) <= 0.0, -127, 127) + (moved - own)[here, 0]
+        np.testing.assert_array_equal(group.absent.get(), (without / unit[here]).astype(np.float32))
         np.testing.assert_allclose(group.means.get(), wanted.mean(axis=1), atol=1e-7)
         np.testing.assert_allclose(group.scales.get(), wanted.std(axis=1), rtol=1e-6)
 

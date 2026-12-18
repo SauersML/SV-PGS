@@ -52,28 +52,18 @@ __device__ __forceinline__ void cut_finely(const float value, const float per_pe
     first_digits((scaled - high) * 2048.0f, low_place);
 }
 
-// What ``decode`` writes: the values, their squares as the sum of two numbers that float16 holds exactly (of a whole genotype the first is all), or their third or fourth
-// powers, those of a dosage rounded to float16.
+// What ``decode`` writes: the values, or their squares as the sum of two numbers that float16 holds exactly (of a whole genotype the first is all).
 #define VALUES 0
 #define SQUARES 1
 #define SQUARES_LOW 2
-#define CUBES 3
-#define FOURTHS 4
 
 __device__ __forceinline__ unsigned short whole_of(const int value, const int what)
 {
-    const int square = value * value;
-    return half_of(what == VALUES ? value : what == SQUARES ? square : what == CUBES ? square * value : what == FOURTHS ? square * square : 0);
+    return half_of(what == VALUES ? value : what == SQUARES ? value * value : 0);
 }
 
 __device__ __forceinline__ unsigned short dosage_of(const int code, const int what)
 {
-    if (what >= CUBES) {
-        const float value = (float)code / 128.0f;
-        unsigned short power;
-        first_digits(what == CUBES ? value * value * value : value * value * value * value, &power);
-        return power;
-    }
     const int square = code * code, whole = what == VALUES ? code : what == SQUARES ? square >> 8 : square & 255;
     return whole == 0 ? 0 : half_of(whole) - ((what == VALUES ? 7u : what == SQUARES ? 6u : 14u) << 10);
 }
