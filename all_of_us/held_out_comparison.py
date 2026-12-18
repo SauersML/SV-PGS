@@ -171,7 +171,12 @@ def partial_r2s(outcome: NDArray, scores: NDArray, covariates: NDArray, clusters
 
 def partial_r2_interval(partial_r2: Measured) -> tuple[float, float]:
     """The ends of a partial R^2's interval: those of its correlation on Fisher's scale (1921), squared, so they stay within 0
-    and 1, and the lower one is 0 where the correlation may be. The correlation's error is that of the shares over 2 r."""
+    and 1, and the lower one is 0 where the correlation may be. The correlation's error is that of the shares over 2 r. A mean over
+    several folds has the ends of a normal interval, cut at 0 and 1: a score without any signal has a square above 0 in every fold, so the
+    root of their mean is no correlation that could be 0."""
+    if len(partial_r2.squares) > 1:
+        low, high = with_interval(partial_r2.estimate, partial_r2.standard_error)[2:]
+        return max(low, 0.0), min(high, 1.0)
     correlation = np.sqrt(partial_r2.estimate)
     with np.errstate(divide="ignore", invalid="ignore"):
         half = HALF_WIDTH * np.linalg.norm(partial_r2.shares) / (2.0 * correlation * (1.0 - correlation**2))
