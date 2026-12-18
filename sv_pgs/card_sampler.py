@@ -67,7 +67,7 @@ def laid_out_bytes(people: int, records: int, covariates: int, columns: int, car
 
 def sampler_bytes(people: int, records: int, covariates: int, traits: int, chains: int, sets: int, numbers: int = 0, terms: int = 0, points: int = 0, lacked: int = 0, cards: int = 1) -> int:
     """The bytes of a ``CardSampler`` on each of ``cards``, beside what is laid out: so many ``chains`` of each trait, whose sums are in so many ``sets``, and the law's ``numbers``. A card has
-    the sums of its own part of the records. So many of the traits are ``lacked`` by some of the people. Yes/no traits have so many ``terms`` of each record, and their draws are summed over so many ``points``, for every chain with a law of its own."""
+    the sums of its own part of the records. So many of the traits have tables of their own: those ``lacked`` by some of the people, and all yes/no ones. These have so many ``terms`` of each record, and their draws are summed over so many ``points``, for every chain with a law of its own."""
     whole, single, double = _bytes(np.int32, np.float32, np.float64)
     (own, width, parts), columns, laws = _on_a_card(people, records, cards), traits * chains, len(SUMS) + numbers
     kept = min(records, PIECE * -(-(-(-records // PIECE)) // parts))
@@ -174,17 +174,19 @@ class LaidOut:
         return whole
 
 
-def _traits_lacked(cupy: Any, state: People) -> tuple[list[int], np.ndarray]:
-    """The first trait of each set of people that isn't everybody, where all who count weigh the same, and which of these sets each trait goes by [trait], -1 for none. A yes/no trait's people have
-    weights between 0 and 1, and it goes by everybody's tables."""
-    weights, share = state.weights, state.share
-    both, between = to_host(share.total(weights @ weights.T)), to_host(share.total(cupy.count_nonzero(weights * (1.0 - weights), axis=1)))
-    count, first, places = np.diagonal(both), [], np.full(len(both), -1)
-    for trait in np.flatnonzero((between == 0) & (count < share.everybody)):
-        same = [number for number, other in enumerate(first) if count[trait] == count[other] == both[trait, other]]
-        places[trait] = same[0] if same else len(first)
-        if not same:
-            first.append(int(trait))
+def _own_tables(cupy: Any, state: People) -> tuple[list[int], np.ndarray]:
+    """The first trait of each set of weights that aren't 1 for everybody, and which of these sets each trait goes by [trait], -1 for none."""
+    weights, share, said = state.weights, state.share, to_host(state.weighted)
+    alike = to_host(share.total(cupy.count_nonzero(weights == 1.0, axis=1))) == share.everybody
+    first, places = list[int](), np.full(len(alike), -1)
+
+    def same(one: int, other: int) -> bool:
+        return np.array_equal(said[one], said[other]) and int(share.total(cupy.count_nonzero(weights[one] != weights[other]))) == 0
+
+    for trait in np.flatnonzero(~alike).tolist():
+        places[trait] = next((number for number, other in enumerate(first) if same(trait, other)), len(first))
+        if places[trait] == len(first):
+            first.append(trait)
     return first, places
 
 
@@ -292,10 +294,14 @@ class CardSampler:
         self.kept, self._visits = layouts[0].kept, [np.zeros((len(layout.members), self._chains.size), dtype=np.int64) for layout in layouts]
         """How often each of a set's chains has added the laws of a layout's group, on whichever card."""
         self._cupy, self._before, self._passes, self._numbers, self._seed, self.reads = cupy, before, passes, numbers, seed, np.zeros(effect.shape[1], dtype=np.int64)
-        lacked, self._table_of = _traits_lacked(cupy, state)
-        self._tables = Tables(layouts[0].genotypes, state.only(cupy, lacked), PIECE) if lacked else None
+        self.weighed()
         longest = effect.shape[1] * max(members.size for layout in layouts for members in layout.members)
         self._products, self._steps, self._laws = cupy.empty(longest), cupy.empty(longest), cupy.empty((len(SUMS) + numbers) * longest, dtype=np.float32)
+
+    def weighed(self) -> None:
+        """The traits' tables go by the people's weights as they are now: to be called once these have changed."""
+        own, self._table_of = _own_tables(self._cupy, self.state)
+        self._tables = Tables(self.layouts[0].genotypes, self.state, own, PIECE) if own else None
 
     @cached_property
     def sums(self) -> Any:
@@ -416,7 +422,7 @@ class CardSampler:
         ))
 
     def _tables_of(self, layout: Layout, number: int, moving: np.ndarray) -> tuple[Any, Any, tuple[Any, ...]]:
-        """Where the correlations and the links are that each trait goes by [trait], in a group that is open: everybody's, or made now for one that some people lack and whose chains move. And what
+        """Where the correlations and the links are that each trait goes by [trait], in a group that is open: everybody's, or made now for one that has its own and whose chains move. And what
         was made, to be held until the draw has begun: once it is given back, an exchange between cards can write over it."""
         cupy, own = self._cupy, layout.own[number]
         places = np.array([[held.data.ptr] * self._table_of.size for held in (layout.correlations[number], layout.links[number])], dtype=np.uint64)

@@ -228,6 +228,8 @@ class _Shared:
         found = squares(cupy, sampler.layouts[0], people)
         card.squares[:, laws] = cupy.repeat(found, count, axis=1)
         card.likelihoods.tell(cupy, sampler.layouts[0], people, found, about, effects, laws)
+        for own in filter(None, (card.learning, card.sampling)):
+            own.weighed()
 
     def turn(self, places: Sequence[int], _nothing: Sequence[None]) -> list[None]:
         """The likelihood of each of these yes/no traits is written anew, about the mean log odds of its chains that learn, which keep their effects."""

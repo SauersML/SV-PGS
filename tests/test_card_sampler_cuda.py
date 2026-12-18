@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import itertools
+from collections.abc import Callable
 from dataclasses import replace
 
 import numpy as np
@@ -133,27 +134,38 @@ def _as_expected(table: np.ndarray, links: np.ndarray, expected: np.ndarray) -> 
     np.testing.assert_array_equal(np.unpackbits(links.view(np.uint8), axis=1, bitorder="little"), (np.abs(table.astype(np.int64)) > int(LINKED * 32767)) & ~np.eye(len(table), dtype=bool))
 
 
+def _weighed(problem, weights: np.ndarray) -> tuple:
+    """The problem with other ``weights`` [trait][person]."""
+    codes, group, sign, means, scales, covariates, _weights, residuals, _rows = problem
+    design, own_rows, own_residuals = sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group], [], []
+    for root, residual in zip(np.sqrt(weights), residuals, strict=True):
+        basis, own, left = np.linalg.qr((covariates * root).T)[0], design * root, residual * root
+        own_rows.append(own - (own @ basis) @ basis.T)
+        own_residuals.append(left - basis @ (basis.T @ left))
+    return codes, group, sign, means, scales, covariates, weights, np.stack(own_residuals), own_rows
+
+
 def _lacked(problem) -> tuple:
     """The problem with two measured traits that some people lack: the first one twentieth of them, and the second all of one ancestry and with them all carriers of the last record."""
-    *_same, covariates, weights, residuals, rows = problem
-    people = covariates.shape[1]
-    counted = np.stack([np.random.default_rng(12).random(people) > 0.05, (covariates[1] > 0.5) & (problem[0][-1] == problem[0][-1, 0])]).astype(np.float64)
-    codes, group, sign, means, scales = _same
-    design, own_rows, own_residuals = sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group], [], []
-    for own, residual in zip(counted, residuals, strict=True):
-        basis = np.linalg.qr((covariates * own).T)[0]
-        own_rows.append(design * own - (design @ basis) @ basis.T)
-        own_residuals.append(own * residual - basis @ (basis.T @ residual))
+    codes, covariates = problem[0], problem[5]
+    counted = np.stack([np.random.default_rng(12).random(codes.shape[1]) > 0.05, (covariates[1] > 0.5) & (codes[-1] == codes[-1, 0])]).astype(np.float64)
     assert counted[0].mean() > 0.9 and 0.2 < counted[1].mean() < 0.5
-    return codes, group, sign, means, scales, covariates, counted, np.stack(own_residuals), own_rows
+    return _weighed(problem, counted)
+
+
+def _yes_no(problem) -> tuple:
+    """The problem with the weights of two yes/no traits: one that people of one ancestry have far more often, and one that only the people of ``_lacked``'s second trait can have, by a covariate."""
+    chances = 1.0 / (1.0 + np.exp(np.stack([3.0 - 4.0 * problem[5][1], 1.0 - 1.5 * problem[5][2]])))
+    return _weighed(problem, chances * (1.0 - chances) * np.stack([np.ones(chances.shape[1]), _lacked(problem)[6][1]]))
 
 
 @pytest.mark.parametrize("devices", [(0,), (0, 0), pytest.param((0, 1), marks=pytest.mark.cuda(2))])
 @pytest.mark.parametrize("dosages", (False, True))
-def test_a_trait_s_tables_are_those_of_its_own_people(monkeypatch: pytest.MonkeyPatch, dosages: bool, devices: tuple[int, ...]) -> None:
-    """A record that nobody of them carries has none. In everybody's tables some of these correlations are far off."""
+@pytest.mark.parametrize("of", (_lacked, _yes_no))
+def test_a_trait_s_tables_are_those_of_its_own_people(monkeypatch: pytest.MonkeyPatch, of: Callable, dosages: bool, devices: tuple[int, ...]) -> None:
+    """By their weights. A record that nobody of them carries has none. In everybody's tables some of these correlations are far off."""
     monkeypatch.setattr(card_sampler, "PIECE", 256)
-    problem = _lacked(_problem(600, 4, MANY, dosages))
+    problem = of(_problem(600, 4, MANY, dosages))
 
     def work(share: Share) -> list[tuple[np.ndarray, ...]]:
         sampler, _targets = _chains(problem, np.ones((1, 1)), np.log([1e-3]), np.zeros(600), 1, beside=2, share=share)
@@ -200,14 +212,13 @@ def test_the_tables_are_the_records_correlations_without_the_covariates(monkeypa
     assert farthest > 0.05  # else this problem wouldn't show a table that has them in it
 
 
-@pytest.mark.parametrize(("beside", "lacked"), [(1, False), (2, False), (1, True)])
-def test_normal_effects_have_the_closed_form_s_means_and_variances(monkeypatch: pytest.MonkeyPatch, beside: int, lacked: bool) -> None:
+@pytest.mark.parametrize(("beside", "of"), [(1, tuple), (2, tuple), (1, _lacked), (1, _yes_no)])
+def test_normal_effects_have_the_closed_form_s_means_and_variances(monkeypatch: pytest.MonkeyPatch, beside: int, of: Callable) -> None:
     """Over four pieces, the borders of which move. Pieces that are drawn at once lose what they have in common by chance, which adds to the variance of people's
-    scores at most about the effects that the data determine in the piece beside, for each person. With traits ``lacked`` by some people, too."""
+    scores at most about the effects that the data determine in the piece beside, for each person. Also with traits that some people lack, and with weights that differ much."""
     monkeypatch.setattr(card_sampler, "PIECE", 256)
     records, chains, variance = 1_024, 64, 1e-3
-    problem, log_scale = _problem(records, 1), np.random.default_rng(2).normal(0.0, 0.5, records)
-    problem = _lacked(problem) if lacked else problem
+    problem, log_scale = of(_problem(records, 1)), np.random.default_rng(2).normal(0.0, 0.5, records)
     laws, scores = _sampled(problem, np.ones((1, 1)), np.log([variance]), log_scale, chains, 60, 300, beside)
     found = []
     for trait, (own, residual) in enumerate(zip(problem[-1], problem[-2], strict=True)):
@@ -483,7 +494,7 @@ def test_a_card_holds_no_more_than_was_counted_before(monkeypatch: pytest.Monkey
         return held - given, pool.total_bytes() - before - given, given
 
     counted = laid_out_bytes(MANY, records, covariates, TRAITS * chains, len(devices)) + sampler_bytes(
-        MANY, records, covariates, TRAITS, chains, chains // 8, lacked=TRAITS * lacked, cards=len(devices),
+        MANY, records, covariates, TRAITS, chains, chains // 8, lacked=TRAITS if lacked else 1, cards=len(devices),
     )
     for held, most, given in Shares(cupy, devices, MANY).run(work):
         print("devices", devices, "held", held, "most", most, "counted", counted, "genotypes", given)
