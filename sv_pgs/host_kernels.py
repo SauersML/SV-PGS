@@ -88,10 +88,6 @@ def workers_for(products: int) -> Iterator[None]:
         numba.set_num_threads(workers)
 
 
-_LEAVES_ONE = 4
-"""The processors from which leaving one free costs at most a quarter of the speed, against a wait of 12 to 20 times beside one busy process. It changes the time alone."""
-
-
 @contextmanager
 def one_processor_free() -> Iterator[None]:
     """From four processors up, one fewer than the process may use for all that follows Numba's number of threads: the parallel
@@ -99,25 +95,9 @@ def one_processor_free() -> Iterator[None]:
     processor all of them wait whenever anything else needs one. On 16 processors a Cholesky factor of LD blocks took 6 s alone,
     with 16 threads as with 15; beside one busy process it took 76 to 126 s with 16 and 7 to 9 s with 15."""
     workers, processors = numba.get_num_threads(), len(os.sched_getaffinity(0))
-    numba.set_num_threads(min(workers, processors - 1) if processors >= _LEAVES_ONE else workers)
-    try:
-        yield
-    finally:
-        numba.set_num_threads(workers)
-
-
-def all_workers() -> int:
-    """The workers there are, with one on the processor that ``one_processor_free`` leaves."""
-    workers, processors = numba.get_num_threads(), len(os.sched_getaffinity(0))
-    return processors if workers == processors - 1 and _LEAVES_ONE <= processors <= numba.config.NUMBA_NUM_THREADS else workers
-
-
-@contextmanager
-def in_turns(tasks: int) -> Iterator[None]:
-    """For ``tasks`` of about the same length that don't wait for each other: ``all_workers`` where these are done a turn sooner. 16 chains need two turns on 15 workers and one on 16. If something else has
-    the last processor all the while, a turn there lasts as long as two."""
-    workers, every = numba.get_num_threads(), all_workers()
-    numba.set_num_threads(every if -(-tasks // every) < -(-tasks // workers) else workers)
+    # The processors from which leaving one free costs at most a quarter of the speed, against a wait of 12 to 20 times beside one busy process; it changes the
+    # time alone.
+    numba.set_num_threads(min(workers, processors - 1) if processors >= 4 else workers)
     try:
         yield
     finally:

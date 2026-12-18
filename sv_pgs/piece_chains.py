@@ -26,7 +26,7 @@ from sv_pgs.covariates import Adjusted
 from sv_pgs.dual_solve import BlockWork, looking
 from sv_pgs.lanes import LANES
 from sv_pgs.fit_journal import midway
-from sv_pgs.host_kernels import all_workers, in_turns, launch
+from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _UNIT, PIECE, Pieces, _Genotypes, _Tables, _tables, genotypes_at, shares_of
 from sv_pgs.progress import timing
@@ -144,7 +144,7 @@ def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: i
     of_people = single * len(("carried",)) + double * len(("residual", "weighted by person"))
     at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
     on_processor = single * max((KINDS + 2) * (nodes + LANES), own_numbers(nodes, numbers))
-    return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, all_workers()) * on_processor * piece
+    return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, numba.get_num_threads()) * on_processor * piece
 
 
 def averaging_bytes(sets: int, members: int) -> int:
@@ -303,11 +303,10 @@ def _drawn(
     keys = np.concatenate([_keys(fit._streams, number) for fit in fits])
     signs, left, ends = first._sign[members], np.stack([own.left[here] for own in common.weighed]), np.cumsum([0, *map(len, linked)])
     for tasks, likelihoods in shared_by_chains(terms, squares, laws_here, common.owner, common.sizes, products, genotypes.record, signs, effect):
-        with in_turns(len(tasks)):
-            launch(
-                draw, tasks, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.stack(partners), laws_here, likelihoods, common.owner,
-                common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, effect, steps, found,
-            )
+        launch(
+            draw, tasks, products, genotypes.record, signs, tables, common.among, loads, common.lanes, left, np.concatenate(linked), ends, np.stack(partners), laws_here, likelihoods, common.owner,
+            common.covered, common.sizes, squares, common.noise, first._before, first._passes, keys, effect, steps, found,
+        )
         del likelihoods
     return effect, steps, found
 

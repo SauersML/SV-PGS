@@ -18,7 +18,7 @@ import numpy as np
 from sv_pgs.compiled import compiled
 from sv_pgs.lanes import LANES, STATE, at_most, begin, every, larger, largest, read, smaller, square_root, uniform, where, write
 from sv_pgs.exponentials import WIDEST, exponential, growth, logarithm, normal
-from sv_pgs.host_kernels import all_workers, launch
+from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _UNIT, _add_row, _largest, _nodes
 from sv_pgs.yes_no_terms import BEYOND, CURVE, NARROW, Terms, _end, _gain, _lost_over, _peak, _points, _scale, _wide_masses, in_units
@@ -298,7 +298,7 @@ def shared_by_chains(terms, squares, laws, owner, sizes, products, record, signs
     standing, single, first = sum(part.nbytes for part in own) + gains.nbytes + line.nbytes + apart.nbytes, np.dtype(np.float32).itemsize, 0
     while first < traits.size:
         together, on_processor = np.cumsum(of_row[first:]), LANES * np.maximum.accumulate(longest[first:])
-        needed = standing + single * ((1 + numbers) * together + np.minimum(np.cumsum(tasks[first:]), all_workers()) * on_processor)
+        needed = standing + single * ((1 + numbers) * together + np.minimum(np.cumsum(tasks[first:]), numba.get_num_threads()) * on_processor)
         count = traits.size - first if broker is None else max(int(np.searchsorted(needed, broker.reclaimable(HOST), side="right")), 1)
         lot, total = np.arange(first, first + count), int(together[count - 1])
         starts = np.zeros((traits.size, members + 1), dtype=np.int64)
