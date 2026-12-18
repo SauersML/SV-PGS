@@ -228,40 +228,41 @@ def _own_reach(products, record, signs, rows, less, squares, effect, curve, unit
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _own_laws(laws, traits, own, gains, ends):
-    """``law``, ``close`` and ``whole`` of ``own``, whose rows are these ``traits``, and how far out each member's effects can be [rows, members]."""
+def _own_laws(laws, traits, largest, units, gains, own_law, own_close, own_whole, ends):
+    """``law``, ``close`` and ``whole`` of an ``_Own`` whose rows are these ``traits``, and how far out each member's effects can be [rows, members]. Numba leaves out what is written to an array it finds in a tuple, so
+    each has its own name here."""
     members = ends.shape[1]
     for one in numba.prange(ends.shape[0] * members):
         row, j = np.int64(one) // members, np.int64(one) % members
         t = traits[row]
-        of, size, widest, whole = laws.classes[t, j], own.units[row, 0, j], 0.0, 0.0
+        of, size, widest, whole = laws.classes[t, j], units[row, 0, j], 0.0, 0.0
         acting, resting = np.log(laws.acting[t, j]), np.log1p(-laws.acting[t, j])
-        law, close = own.law[row, j], own.close[row, j]
+        law, close = own_law[row, j], own_close[row, j]
         close[0], close[1] = -np.inf, 0.0
         for m in range(laws.counts[t]):
             law[0, m] = _worth(laws.log_density[t, of], laws.acts[t], acting, resting, m)
-            law[1, m] = np.exp(laws.log_scale[t, j] + own.largest[row] + laws.grid[t, of, m]) * size * size
+            law[1, m] = np.exp(laws.log_scale[t, j] + largest[row] + laws.grid[t, of, m]) * size * size
             if law[1, m] <= NARROW:
                 close[0, m], close[1, m] = law[0, m], law[1, m]
             else:
                 widest, whole = max(widest, law[1, m]), whole + np.exp(law[0, m])
-        own.whole[row, j], ends[row, j] = np.log(whole), _end(gains[row, j], widest)
+        own_whole[row, j], ends[row, j] = np.log(whole), _end(gains[row, j], widest)
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
-def _own_masses(laws, traits, own, lot, halves, far, apart):
-    """``mass`` and ``slopes`` of ``own`` for the rows of a ``lot``. A member has mass at its first points on either side of no effect, ``halves`` [rows, members] many. The rows' points are so ``far`` out and so far
-    ``apart``, in double precision and laid out as the ``line``."""
+def _own_masses(laws, traits, own, lot, halves, far, apart, mass, slopes):
+    """``mass`` and ``slopes`` of ``own`` for the rows of a ``lot``, each under its own name, as in ``_own_laws``. A member has mass at its first points on either side of no effect, ``halves`` [rows, members] many. The
+    rows' points are so ``far`` out and so far ``apart``, in double precision and laid out as the ``line``."""
     members = halves.shape[1]
     for one in numba.prange(lot.shape[0] * members):
         row, j = lot[np.int64(one) // members], np.int64(one) % members
         t, start, end, from_here = traits[row], own.starts[row, j], own.starts[row, j + 1], own.middle[row]
-        own.mass[start:end] = -np.inf
+        mass[start:end] = -np.inf
         if end > start:
             half, middle, count = halves[row, j], (start + end) // 2, laws.counts[t]
             here = slice(middle - half, middle + half + 1)
             _wide_masses(
-                far[from_here:], apart[from_here:], half, own.law[row, j, 0, :count], own.law[row, j, 1, :count], laws.rates[t], laws.stretches[t], own.mass[here], own.slopes[:, here],
+                far[from_here:], apart[from_here:], half, own.law[row, j, 0, :count], own.law[row, j, 1, :count], laws.rates[t], laws.stretches[t], mass[here], slopes[:, here],
             )
 
 
@@ -283,7 +284,7 @@ def shared_by_chains(terms, squares, laws, owner, sizes, products, record, signs
     gains, reach, ends = np.empty((owner.size, members)), np.empty(owner.size), np.empty((traits.size, members))
     launch(_own_reach, products, record, signs, row, less, square, effect, curve, units, gains, reach)
     own = _own_of(rows, largest, curve, units, int(laws.counts[traits].max()))
-    launch(_own_laws, laws, traits, own, np.stack([gains[row == one].max(axis=0) for one in range(traits.size)]), ends)
+    launch(_own_laws, laws, traits, largest, units, np.stack([gains[row == one].max(axis=0) for one in range(traits.size)]), own.law, own.close, own.whole, ends)
     points = [_points(float(reach[row == one].max()), float(ends[one].max())) for one in range(traits.size)]
     halves = np.stack([np.minimum(np.searchsorted(far, out), far.size - 1) for (far, _apart), out in zip(points, ends)])
     middles = np.array([-(-far.size // _LANES) * _LANES for far, _apart in points])
@@ -306,7 +307,7 @@ def shared_by_chains(terms, squares, laws, owner, sizes, products, record, signs
         reason = f"the points at which a piece's effects on yes/no traits are weighed, up to {int(longest[lot].max())} a record"
         with nullcontext() if broker is None else broker.reserve(HOST, int(needed[count - 1]), reason):
             filled = own._replace(starts=starts, mass=np.empty(total, dtype=np.float32), slopes=np.zeros((numbers, total), dtype=np.float32))
-            launch(_own_masses, laws, traits, filled, lot, halves, line, apart)
+            launch(_own_masses, laws, traits, filled, lot, halves, line, apart, filled.mass, filled.slopes)
             yield np.flatnonzero((row >= first) & (row < first + count) | (row < 0) & (first == 0)), filled
             del filled
         first += count
