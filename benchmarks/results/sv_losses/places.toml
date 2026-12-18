@@ -40,8 +40,9 @@ next = "small variants that break the gene have to share too, SVs alone bring a 
 place = "The law of the effects, learned from one trait alone"
 what = "How many SVs act and how strongly is learned from too little"
 calculated = "learned_alone"
+at_most = ["5% cases", "1% cases"]
 on_main = "no"
-found = "eight measured traits, 100,000 people, 35 Mb, heritability .01: the SVs' part of r2 is .350 against .400 with the true law, the whole score .324 against .347. Scaled to a whole genome by how the loss falls with the signal, and to what a score reaches there. Provisional, and rough for yes/no traits, for which it hasn't been tested. The measured loss has a standard error of .022"
+found = "eight measured traits, 100,000 people, 35 Mb, heritability .01: the SVs' part of r2 is .350 against .400 with the true law, the whole score .324 against .347. Scaled to a whole genome by how the loss falls with the signal, and to what a score reaches there. Provisional. At 5 and 1% cases it is mostly an assumed limit, half of what the true law reaches, and not tested. The measured loss has a standard error of .022"
 source = "a run whose table isn't here yet"
 commit = "0100921d"
 file = "sv_pgs/law_learning.py"
@@ -50,14 +51,15 @@ next = "one common law won back .019 (.009) of the whole score, .007 (.003) with
 [[place]]
 place = "The same for the whole score, all variants"
 under = "The law of the effects, learned from one trait alone"
-what = "Not only the SVs' part: a law shared by many traits would help every variant, so this is the number to judge it by"
+what = "Not only the SVs' part. It is the loss against the true law, so the most that a law shared by many traits could win, not what it would win"
 calculated = "learned_alone_by_all"
+at_most = ["5% cases", "1% cases"]
 on_main = "no"
-found = "of the .19, .05, .024 and .008 that the true law reaches on a whole genome, calculated for small effects everywhere"
+found = "of the .19, .05, .024 and .008 that the true law reaches on a whole genome, calculated for small effects everywhere. At 1% cases it may be as little as .0006, because it depends on how well the middle of the prior fits the trait"
 source = "a run whose table isn't here yet"
 commit = "40738e99"
 file = "sv_pgs/law_learning.py"
-next = "none of its own"
+next = "for measured traits it isn't worth more than .001. At 5 and 1% cases it is open until yes/no traits have been run"
 
 [[place]]
 place = "SVs called in only some of the people"

@@ -5,7 +5,8 @@
 ``places.toml`` there has a table for every place. The gain is the r2 with the true genetic value that a perfect treatment adds to what main does today, for 100,000 people and where SVs hold a tenth of the
 genetic variance: 0.1 is all that they can bring. Each place has it for four kinds of traits. ``gain`` holds what was found at that size, with its standard error; ``calculated`` names a function of this
 module that works it out from something found at another size. This script ranks the places by the largest of their four gains and writes ``losses.tsv`` and the page's table. Places that main has
-already repaired and places without a number come last. ``under`` puts a second setting of a place below it, without a rank of its own."""
+already repaired and places without a number come last. ``under`` puts a second setting of a place below it, without a rank of its own, and
+``at_most`` names the kinds of traits for which the number is only an upper limit."""
 from __future__ import annotations
 
 import csv
@@ -68,7 +69,9 @@ OF_SVS = 0.4001 / 0.3466
 
 
 def learning(signal: float, reached: float, numbers: float) -> float:
-    """The r2 that a trait loses by learning its law from its own data: ``numbers`` learned from the data cost numbers / signal, and no trait loses more than half of the r2 that the true law reaches."""
+    """The r2 that a trait loses by learning its law from its own data: ``numbers`` learned from the data cost numbers / signal, and no trait loses more than half of the r2 that the true law reaches.
+    That half is an assumption, and where a trait says little about its law it is nearly all of the number: 1% of it for measured traits, 13% at 20% cases, 40% at 5% and 86% at 1%, for the whole score. A learner that
+    stays near the middle of its prior there can lose much less."""
     return 1.0 / (2.0 / reached + signal / numbers)
 
 
@@ -238,7 +241,7 @@ def ranked(folder: Path) -> list[dict[str, object]]:
             own, worked_out = place.get("gain", {}).get(kind), gains.get(kind)
             row[kind], error = own or worked_out or (None, None)
             row[f"{kind} se"] = error or None
-            row[f"{kind} known by"] = place["known_by"] if own else "calculated" if worked_out else ""
+            row[f"{kind} known by"] = place["known_by"] if own else "" if worked_out is None else "at most" if kind in place.get("at_most", ()) else "calculated"
         row["under"] = place.get("under")
         row["largest"] = max((row[kind] for kind in KINDS if row[kind] is not None), default=None)
         found.append(row)
@@ -256,11 +259,11 @@ def plain(value: object) -> str:
     return "" if value in (None, "") else "0" if value == 0.0 else f"{value:.5f}".rstrip("0").rstrip(".") if isinstance(value, float) else str(value)
 
 
-def cell(gain: float | None, error: float | None) -> str:
+def cell(gain: float | None, error: float | None, known_by: object = "") -> str:
     if gain is None:
         return "?"
     small = f"{gain:.4f}".lstrip("0")
-    return "0" if gain < 0.00005 else small + (f" ({error:.4f})".replace("(0", "(") if error else "")
+    return "0" if gain < 0.00005 else ("up to " if known_by == "at most" else "") + small + (f" ({error:.4f})".replace("(0", "(") if error else "")
 
 
 def tables(folder: Path) -> dict[str, str]:
@@ -268,7 +271,7 @@ def tables(folder: Path) -> dict[str, str]:
     found = ranked(folder)
     lines = ["| | Place | What is lost | Measured trait | 20% cases | 5% cases | 1% cases | On main | Next |", "|---|---|---|---|---|---|---|---|---|"]
     lines.append(f"| | *What SVs bring under the true law, each trait by itself* | | {' | '.join(cell(SHARE * OF_SVS * REACHED[kind], None) for kind in KINDS)} | | |")
-    lines += [f"| {row['rank']} | {row['place']} | {row['what is lost']} | {' | '.join(cell(row[kind], row[f'{kind} se']) for kind in KINDS)} | {row['on main']} | {row['next']} |" for row in found]
+    lines += [f"| {row['rank']} | {row['place']} | {row['what is lost']} | {' | '.join(cell(row[kind], row[f'{kind} se'], row[f'{kind} known by']) for kind in KINDS)} | {row['on main']} | {row['next']} |" for row in found]
     page = (folder / "README.md").read_text(encoding="utf-8")
     return {
         "losses.tsv": table_text(COLUMNS, [{name: plain(row[name]) for name in COLUMNS} for row in found]),
