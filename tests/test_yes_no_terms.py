@@ -128,8 +128,9 @@ def test_heights_in_single_precision_are_those_in_double() -> None:
             yes_no_terms._heights(far, np.float32(0.7), own, heights)
             single = own.astype(np.float32).astype(np.float64)
             exact = [3.0 * at - yes_no_terms._lost(at + 0.7, single) for at in far.astype(np.float64)]
-            # Of a nearly straight curve the difference of two terms counts, 4e6 times over at the least bend: a rounding of 1e-9 is .004 nats there.
-            np.testing.assert_allclose(heights, exact, rtol=2e-5, atol=0.02, err_msg=str((bend, shares)))
+            # Of a nearly straight curve the difference of two terms counts, each n q c times the way: at the least c and a q of .95 they are 3e5, and rounded by .03 nats.
+            terms = np.abs(bend * (far + 0.7)) * (own[2 : 2 + GROUPS] @ own[2 + GROUPS : SQUARE])
+            assert np.all(np.abs(heights - exact) <= 0.02 + 2e-5 * np.abs(exact) + np.finfo(np.float32).eps * terms), (bend, shares)
             slope, curvature = yes_no_terms._leaning(2.0, own)
             # With a case and a control expected among these people the peak is where the slope says; beyond that it is held where one of the two is.
             people, now = own[2 + GROUPS :][: len(shares)], [share / (share + (1.0 - share) * np.exp(-2.0 * bend)) for share in shares]
