@@ -243,7 +243,7 @@ def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
         else:
             absent.append(weight)
     placed.sort(key=lambda one: one[0])
-    found = ways(((str(chromosome), [allele for _chromosome, allele, _weight in own]) for chromosome, own in itertools.groupby(placed, lambda one: one[0])), chromosomes(sites))
+    found = ways(((f"chr{chromosome}", [allele for _chromosome, allele, _weight in own]) for chromosome, own in itertools.groupby(placed, lambda one: one[0])), chromosomes(sites))
     certain = found.found().row >= 0
     # Where no SNV is turned round, one with A and T or C and G that is may be named by the other strand, and nothing says how likely that is.
     either = (found.row >= 0) & (found.kind == MIRRORED) & ~certain & ~(found.turned & found.in_order)
