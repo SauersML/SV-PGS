@@ -21,6 +21,7 @@ given beside them, and so are SNVs and short indels together: the data often can
 | The part of it that is shared with other types | $\mathrm{Cov}(g_c,g-g_c)/\mathrm{Var}(g)$ | this genome |
 | Share per variant | the share over the type's share of the variants | this genome |
 | **2. Effect against small variants** | mean $b_j^2$ of the type over mean $b_k^2$ of its partners: for each of its variants the 20 nearest SNVs and short indels in the same bin of minor allele frequency | the source |
+| Variance beyond small variants | the type's number of variants times the difference between the mean $b_j^2\mathrm{Var}(x_j)$ of the type and of its partners | the source |
 | **3. How many variants hold half, and 80%** | the fewest variants whose $b_j^2\mathrm{Var}(x_j)$ add up to that part of the type's sum | this genome |
 | Effective number of variants | $3\,(\sum v_j)^2/\sum v_j^2$ over the type's $v_j=b_j^2\mathrm{Var}(x_j)$: as many variants with normal effects are as concentrated (O'Connor et al. 2019) | this genome |
 | Share of variants with an effect above .01, .03 and .1 | the share with $\lvert b_j\rvert$ above it | this genome |
@@ -65,6 +66,9 @@ what the data say, so how much of this reaches the shares is for the studies to 
 **"The data can't tell"** stands instead of a verdict where the interval holds both half and twice the neutral value: a share equal to the type's share of the
 variants, a ratio of 1. For a slope it's both -.5 and .5, and for a count an upper end more than four times the lower one. An interval "before the data" to compare
 with doesn't exist, because the model leaves the overall size of the effects open.
+
+**A ratio can be open where a difference isn't.** In draws where hardly anything acts among the partners, the ratio has no upper end: with the true law its interval ran from .02 to 9,105. Where its ends
+are more than 100 times apart, the report gives no number for it. The variance beyond small variants stays finite there. Its interval waits, like all others, until they are shown to hold.
 
 ## How it will be judged
 
@@ -206,7 +210,8 @@ the true prior given there is nothing to average, and that half isn't repeated.
 
 - The average did more for the total than I expected (55%) and nothing for the deletions' share, where I had expected 65%. The truth lies above the deletions' interval in 63% of the traits and below it in 6%.
 - So the shortfall doesn't show as uncertainty, and the report keeps saying in words that its variances are usually too small. It shows no intervals.
-- With the true prior the deletions do far better, so most of their gap comes from the learned prior. No type reaches 87% there either.
+- With the true prior the deletions' intervals hold far more often, but no type reaches 87% there either. Their estimates gain less: the variants' own variances add up to 57% of the truth with the learned prior and to
+  67% with the true one.
 - **What's missing:** both runs were stopped after 100 minutes. In both, the learned fits of regions 1, 4, 9 and 19 are missing, and the trait with many effects in region 8, because some of them took too long. Those are the
   hard ones, so the full numbers may be worse.
 - Only traits in which a deletion acts count for the deletions. Even a posterior that is right on average needn't hold 90% of such a selection.

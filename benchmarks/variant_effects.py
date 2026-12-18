@@ -35,7 +35,7 @@ from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.effects_by_type import ALL, ALL_STRUCTURAL, SMALL, UNKNOWN, Layout, Tally, covariances, drawn, finding, quantities, variant_types
 
 WORKING_BYTES = 500_000_000
-SOURCE = ("ratio_to_small", "slope_with_frequency", "slope_with_length")
+SOURCE = ("ratio_to_small", "variance_beyond_small", "slope_with_frequency", "slope_with_length")
 """The quantities that are about where effects come from."""
 OVER_PEOPLE = ("genetic_variance", "share")
 """How the names of the quantities begin that are variances over people."""
@@ -125,13 +125,13 @@ def study_of(line: Mapping[str, Any]) -> tuple[int, int, str]:
     return line["point"], line["seed"], ",".join([*([REAL] if line.get("haplotypes") == "real" else []), *line["moved"]])
 
 
-def known(layout: Layout, variance: np.ndarray, square: np.ndarray, covariance: np.ndarray) -> dict[tuple[str, str], float]:
+def known(layout: Layout, variance: np.ndarray, square: np.ndarray, covariance: np.ndarray, size: float = 1.0) -> dict[tuple[str, str], float]:
     """The quantities where the effects, or their expected squares, are known: ``variance`` and ``square`` as ``Tally.add`` takes them, one
-    number for each record, and the ``covariance`` [types, types] between what the types give the people."""
+    number for each record, and the ``covariance`` [types, types] between what the types give the people; one unit of an effect is ``size`` standard deviations of the trait."""
     tally = Tally(layout, 1)
     tally.add(0, variance[:, None], square[:, None], np.ones((variance.size, 1)))
     with np.errstate(divide="ignore", invalid="ignore"):
-        return {key: float(found[0]) for key, found in quantities(tally, covariance[:, :, None]).items()}
+        return {key: float(found[0]) for key, found in quantities(tally, covariance[:, :, None], size).items()}
 
 
 def best_r2(codes: np.ndarray, asked: np.ndarray, small: np.ndarray) -> np.ndarray:
