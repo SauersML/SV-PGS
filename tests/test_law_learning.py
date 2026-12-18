@@ -14,10 +14,9 @@ from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.law_learning import CHAINS, GROWS, NUMBERS, PASSES, RUN, STARTS, Learned, Starts, growing, learn
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.piece_chains import SUMS, chains_bytes
-from sv_pgs.scale_mixture import MomentStart
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.trait_data import Trait
+from sv_pgs.trait_data import MomentStart, Trait
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
 from tests.stores import BLOCK_CAP, SAMPLES, TRAINING, WORKSPACE_BYTES, all_codes, made_up_trait, write_store
