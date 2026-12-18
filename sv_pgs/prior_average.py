@@ -7,9 +7,10 @@ trait's heritability h has a prior of its own here (``heritability_prior``), a p
 from __future__ import annotations
 
 from collections.abc import Callable, Generator, Iterator, Sequence
+from functools import cache
 
 import numpy as np
-from scipy.special import logsumexp, ndtr, ndtri
+from scipy.special import logsumexp, ndtr
 
 from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.effect_law import Nodes
@@ -114,10 +115,10 @@ class Heritability:
             each = -0.5 * np.logaddexp(0.0, grown)
             means = _log_mean(each, self._density)
             logs[at] = np.sum(self._held * means)
-            # How fast that falls with log u: the mean of u v (1 + 2 u v)^(-3/2) over the mean of (1 + 2 u v)^(-1/2), summed over the records.
-            falls[at] = np.sum(self._held * np.exp(_log_mean(grown - np.log(2.0) + 2.0 * each + each, self._density) - means))
+            # The log of how fast that falls with log u: the mean of u v (1 + 2 u v)^(-3/2) over the mean of (1 + 2 u v)^(-1/2), summed over the records.
+            falls[at] = logsumexp(_log_mean(grown - np.log(2.0) + 2.0 * each + each, self._density) - means, b=self._held)
         odds, share, left = self._shares(logs)
-        return odds, float(logsumexp(np.log(self._weights) + logs + np.log(falls)) - share - left)
+        return odds, float(logsumexp(np.log(self._weights) + logs + falls) - share - left)
 
     def _grown(self, log_factor: float) -> Iterator[F64Array]:
         """The log of 2 u v at every point u of the integral."""
@@ -134,23 +135,17 @@ class Heritability:
 
 def size_prior(expected: Heritability) -> Callable[[float], float]:
     """The log density that ``heritability_prior`` gives the log factor on a prior's variances, less the log of the noise variance, but for a constant.
-    From a table over factors of e, out to where the last digits of its share are lost: the heritability's log odds are smooth in the factor."""
-    middle = float(np.log(HERITABILITY_MEDIAN_ODDS))
-    places, reach = [0.0], float(ndtri(_EPSILON))
-    found = [expected.with_slope(places[0])]
-    while 0.5 * (found[0][0] - middle) > reach:
-        places.insert(0, places[0] - 1.0)
-        found.insert(0, expected.with_slope(places[0]))
-    while 0.5 * (found[-1][0] - middle) < -reach:
-        places.append(places[-1] + 1.0)
-        found.append(expected.with_slope(places[-1]))
-    odds, slopes = np.transpose(found)
-    beyond = odds - places
+    From a table over factors of e: the heritability's log odds are smooth in the factor. Only the places on both sides of one that is asked for are worked out. Under a law of effects far above
+    the noise beside others far below it the odds hardly move over as many factors as these lie apart, and a table out to where the prior ends would have them all."""
+    middle, at = float(np.log(HERITABILITY_MEDIAN_ODDS)), cache(expected.with_slope)
 
     def log_density(place: float) -> float:
-        # Past the ends, where next to nothing is, the odds go on as the factor does.
-        spread = 0.5 * (place + np.interp(place, places, beyond) - middle)
-        return float(np.interp(place, places, slopes) - 0.5 * spread * spread)
+        if not np.isfinite(place):
+            return float("nan")  # which the draw then says
+        below = float(np.floor(place))
+        (odds, slope), (next_odds, next_slope), part = at(below), at(below + 1.0), place - below
+        spread = 0.5 * (odds + part * (next_odds - odds) - middle)
+        return float(slope + part * (next_slope - slope) - 0.5 * spread * spread)
 
     return log_density
 
