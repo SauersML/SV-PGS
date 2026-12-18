@@ -7,7 +7,7 @@ from the record's commonest one: a rare record's genotypes would else be small d
 from __future__ import annotations
 
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from functools import cached_property
 from typing import Any, NamedTuple
@@ -906,10 +906,11 @@ def _nobody(rows: SharedRows) -> Part:
 
 def handed_over(
     leaving: SharedRows | None, steps: NDArray[np.float64], entering: SharedRows | None, carried: NDArray[np.float32], chosen: NDArray[np.int64], people: NDArray[np.float32], which: NDArray[np.int64],
-    along: NDArray[np.float32],
+    along: NDArray[np.float32], begun: Callable[[], object] | None = None,
 ) -> NDArray[np.float64]:
     """One pass over the people: carried -= w (X ``steps``) - F ``along`` for the records that are ``leaving``, and what comes back is Y' carried for the ``entering`` ones [records, K], or None of either.
-    ``carried`` [n, columns] has the K ``chosen`` columns among others. Column k is of the trait ``which`` [column]: ``people`` [n, trait, 0] is w, and behind it F, the covariates' directions as they are taken off."""
+    ``carried`` [n, columns] has the K ``chosen`` columns among others. Column k is of the trait ``which`` [column]: ``people`` [n, trait, 0] is w, and behind it F, the covariates' directions as they are taken off.
+    ``begun`` is called when nothing can fail any more, before a number of ``carried`` changes."""
     known = entering if leaving is None else leaving
     if known is None or leaving is not None and entering is not None and leaving.packed is not entering.packed:
         raise ValueError("a pass over the people is for records of the same genotypes")
@@ -931,6 +932,8 @@ def handed_over(
         size = -(-(of_runs + threads * desk + lanes * (stretches.size - 1) * factor.size) // singles)
         threads, room = numba.get_num_threads(), _kept.setdefault(known.packed, _Kept()).of(size, current_broker()).view(np.float32)
         values, desks, found = room[:of_runs], room[of_runs : of_runs + threads * desk], room[of_runs + threads * desk :]
+        if begun is not None:
+            begun()
         launch(
             _hand_over, form, of_leaving, steps, lift, scale, of_entering, shift, factor, stretches, wide, carried, chosen, people, which, along, values, whole, desks, sums,
             found[: lanes * (stretches.size - 1) * factor.size], out, threads,
