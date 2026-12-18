@@ -11,6 +11,7 @@ import os
 import shutil
 import sys
 import tempfile
+import threading
 from collections import deque
 from collections.abc import Iterable
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -102,6 +103,7 @@ class Disk:
         self.folder = Path(tempfile.gettempdir() if folder is None else folder)
         self.is_memory = on_memory(self.folder)
         self._pool, self._asked = ThreadPoolExecutor(threads, thread_name_prefix="reading-ahead"), deque[Future[None]]()
+        self._one_at_a_time = threading.Lock()
 
     def make_room(self, file: int, start: int, count: int) -> None:
         """``file`` has ``count`` bytes more from ``start`` on. The disk gives them now: a mapped page that it had no room for later would end the process without a word."""
@@ -117,8 +119,9 @@ class Disk:
 
     def ahead(self, parts: Iterable[tuple[Filed, int, int]]) -> None:
         """Of each of ``parts`` the entries from the first number to the second come to memory now, beside whatever else runs. A disk that couldn't read what was asked for before is an error here."""
-        while self._asked and self._asked[0].done():
-            self._asked.popleft().result()
+        with self._one_at_a_time:  # each card of several asks from a thread of its own
+            while self._asked and self._asked[0].done():
+                self._asked.popleft().result()
         for part, first, last in parts:
             start, stop = first * part.array.itemsize, last * part.array.itemsize
             self._asked.extend(self._pool.submit(part.read, at, min(_AT_ONCE, stop - at)) for at in range(start, stop, _AT_ONCE))
