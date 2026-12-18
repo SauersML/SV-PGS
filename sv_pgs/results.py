@@ -386,7 +386,7 @@ def _said_of_published(scores: Sequence[PublishedScore], model: FittedModel, fir
     if not scores:
         return []
     names = [score.name for score in scores]
-    lines = ["Published scores in the model. The weight is what one standard deviation of the score adds to the trait, in its own unit or in log odds; after it stands its standard error:"]
+    lines = ["Published scores in the model. The weight is what one standard deviation of the score adds to the trait, in its own unit or in log odds; after it stands its standard error. A weight of less than about two of these may be chance:"]
     for index, trait in enumerate(model.model_names):
         for place, name in enumerate(names):
             weights = f"{model.certificate[PUBLISHED_WEIGHT][index, place]:.3g} ({model.certificate[PUBLISHED_ERROR][index, place]:.2g})"

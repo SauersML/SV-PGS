@@ -8,6 +8,7 @@ import numpy as np
 import pytest
 
 from sv_pgs.config import InputError
+from sv_pgs.finished import NOT_STATED
 from sv_pgs.score_files import PublishedScore, read_score
 
 SITES = (("chr1", 100, "A", "G"), ("chr1", 200, "C", "T"), ("chr1", 300, "G", "GAT"), ("chr2", 50, "T", "C"), ("chr2", 90, "A", "C"))
@@ -55,8 +56,15 @@ def test_the_places_are_those_on_the_store_s_build(tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("facts", [("genome_build=GRCh37",), ("genome_build=NR",), ("# Original Genome Build = hg19",)])
 def test_a_score_on_another_build_is_refused_with_the_file_that_fits(tmp_path: Path, facts: tuple[str, ...]) -> None:
-    with pytest.raises(InputError, match=r"_hmPOS_GRCh38\.txt\.gz"):
+    with pytest.raises(InputError, match=r"_hmPOS_GRCh38\.txt\.gz") as refused:
         _score(tmp_path, [(1, 100, "G", "A", 0.1)], facts=facts)
+    # Only a file that states none can be somebody's own table.
+    assert ("put the line #genome_build=GRCh38 at the top" in str(refused.value)) == (facts == ("genome_build=NR",))
+
+
+def test_a_store_without_a_build_can_not_be_matched(tmp_path: Path) -> None:
+    with pytest.raises(InputError, match="into a new store with --build"):
+        _score(tmp_path, [(1, 100, "G", "A", 0.1)], build=NOT_STATED)
 
 
 def test_places_that_only_claim_to_be_on_the_build_are_refused(tmp_path: Path) -> None:
