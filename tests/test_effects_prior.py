@@ -8,7 +8,7 @@ import numpy as np
 import pytest
 
 from all_of_us import effects as effects_step
-from all_of_us import output_tables, phenotypes
+from all_of_us import output_tables, small_counts
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.direct_sv import final_store
 from all_of_us.effects import variant_effects
@@ -29,7 +29,7 @@ def test_the_effects_step_reads_what_a_full_data_fit_learned(fitting, monkeypatc
     saved and read back by ``artifact``: what a yes/no model's prior expects of a record goes with what the fit's own prior expects at
     its fitted hyperparameters, a measured trait's law expects something of every record, and the effects step has rows from every model. A single split, as the All of Us
     runs are: each trait's one model is the one read. The export rule's threshold is 1, so every value shows."""
-    for module in (effects_step, output_tables, phenotypes):
+    for module in (effects_step, output_tables, small_counts):
         monkeypatch.setattr(module, "MINIMUM_REPORTED_PARTICIPANTS", 1)
     # What each model's prior expects of each record, keyed by its posterior means.
     learned: list[tuple[np.ndarray, np.ndarray]] = []

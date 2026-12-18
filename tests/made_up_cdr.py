@@ -9,19 +9,9 @@ import pytest
 import sqlglot
 from sqlglot import exp
 
-from all_of_us.phenotypes import (
-    DiseaseDefinition,
-    LabCriterion,
-    MeasurementDefinition,
-    PersonOccasions,
-    criterion_parameters,
-    disease_parameters,
-    disease_sql,
-    lab_criterion_evidence,
-    measurement_parameters,
-    measurement_sql,
-    person_occasions,
-)
+from all_of_us.phenotypes import PersonOccasions, lab_criterion_evidence, person_occasions
+from all_of_us.trait_definitions import DiseaseDefinition, LabCriterion, MeasurementDefinition
+from all_of_us.trait_queries import criterion_parameters, disease_parameters, disease_sql, measurement_parameters, measurement_sql
 
 DATASET = "aou_workspace.cdr_dataset"
 

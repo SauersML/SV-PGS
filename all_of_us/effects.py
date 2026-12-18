@@ -28,7 +28,7 @@ from all_of_us.output_tables import (
     write_tables,
 )
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.phenotypes import MINIMUM_REPORTED_PARTICIPANTS, is_small, suppressed_levels
+from all_of_us.small_counts import MINIMUM_REPORTED_PARTICIPANTS, is_small, suppressed_levels
 from all_of_us.run import ARM_DONE, BATCHES, Run, write_json
 from all_of_us.score import batch_unit, opened_store, read_scores, reported_traits, score_batches
 from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
