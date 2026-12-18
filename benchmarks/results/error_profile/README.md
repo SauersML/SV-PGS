@@ -4,7 +4,8 @@
 *Made with a4c4258a (2026-12-16). Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
 <!-- /version -->
 
-*Answered for one kind of trait, `sv_10_often` at heritability .05. The other kinds are still to come; what is expected of them was written before any fit.*
+*Answered for one kind of trait, `sv_10_often` at heritability .05. The fits of the other kinds weren't made before the package began to sample measured traits.
+What was expected of them stays below; it was written before any fit.*
 
 **Answer.** So far for traits where a tenth of the structural variants have large effects: in the prior. Of .078 (standard error .007) in r2 below the
 best possible score, the approximation costs only .005 (.002) to .010 (.002). Three quarters of what the learned prior loses, .053 (.008) of .070, is that

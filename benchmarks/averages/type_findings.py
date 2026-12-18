@@ -26,6 +26,7 @@ import os
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import cache
 from itertools import product
 from pathlib import Path
@@ -143,6 +144,8 @@ def main() -> None:
     records, spread, left, gram = held["records"], held["spreads"]["spread"], held["spreads"]["left"], np.load(given.cohort / "gram.npy")
     layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread_of(gram, int(held["people"]["training"].sum()))), records["kind"] >= STRUCTURAL
     codes, revision, diagonal = np.load(given.cohort / "codes.npy", mmap_mode="r"), commit(), np.diag(gram).astype(np.float64)
+    # A record that doesn't vary in training isn't in a fit: its drawn effect is 0, and its true one the largest of all, because the law's variance per allele grows without end towards such records.
+    layout = replace(layout, parts=layout.parts.multiply(diagonal > 0.0).tocsr())
     print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     given.out.parent.mkdir(parents=True, exist_ok=True)
     # A joint chain of a yes/no trait reads the genotypes on its way, which takes threads that no chain has.

@@ -29,7 +29,8 @@ one of them is worth in the score. ``drift`` says how many of them they went.
 A round goes one step at most, so after few rounds a weak trait's law can be on its way at full pace while its scores hardly change. Such a law lies more than one step beyond its last round (``away``, over
 all numbers), where no slope was ever taken.
 
-Two starts that are stuck in the same wrong place agree, and nothing here sees that."""
+Two starts that are stuck in the same wrong place agree, and nothing here sees that. Nor is it seen where a trait allows several laws and both starts came to the same one: the trait has settled without a
+remark, and the same fit with other random numbers can come to another of them and give another score."""
 from __future__ import annotations
 
 from collections.abc import Sequence
