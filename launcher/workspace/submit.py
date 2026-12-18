@@ -52,7 +52,7 @@ JOB = {
     "MACHINE_TYPE": (_WORD, None, "the job's machine type"),
     "GPU_TYPE": (f"|{_WORD}", "", "the type of a fit job's GPUs; empty on a machine without any"),
     "GPU_COUNT": (f"0|{_COUNT}", "1", "their number, read where GPU_TYPE names them"),
-    "RUN_DISK_GB": (_COUNT, None, "the size in GB of the new disk the job works on: the run's stores, with room to write the next"),
+    "RUN_DISK_GB": (_COUNT, None, "the size in GB of the new disk the job works on: the run's stores, with room to write the next, and a fit's genotypes, up to a quarter of a byte for each person and record"),
     # pd-balanced moves 140 MiB/s plus 0.28 MiB/s per GiB, 700 at 2000 GiB: it took the 547 GB whole-genome store in 17 minutes. Four or more
     # local SSDs read 2,650 MiB/s and write 1,400 on a 24-vCPU A2, for less per GiB. No job's disk outlives its VM.
     "RUN_DISK_TYPE": ("pd-balanced|pd-ssd|local-ssd", "pd-balanced", f"pd-balanced, pd-ssd, or local-ssd, whose RUN_DISK_GB is a multiple of {LOCAL_SSD_GB}"),
