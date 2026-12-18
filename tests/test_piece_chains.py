@@ -19,6 +19,7 @@ from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import Model, PieceChains, chains_bytes, explained_bytes
 from sv_pgs.piece_sweeps import PIECE, Pieces, half_bytes
 from sv_pgs.posterior_chains import _factor, rescaled
+from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.visits import SUMS, Law, Laws
 from tests.test_piece_sweeps import Source, made
@@ -27,7 +28,7 @@ from tests.test_piece_sweeps import Source, made
 def linked_problem(seed: int, ancestry: bool = False, samples: int = 400) -> dict:
     """Eight members: a record and a near copy; a record and a near copy of its negative; one that doesn't vary; two in a block of their own; and after them, in the first
     block, the first record's negative, a member of its tie group. So the pieces' order isn't the members'. The first and the fourth record have an effect. With ``ancestry`` the records of the first block, one of the second and the outcome follow a
-    covariate, and what is linked for that alone isn't linked beside it."""
+    covariate, and what is linked for that alone isn't linked beside it. The blocks' ``tiles`` are of the same codes, as a fit's on processors are, and those ``apart`` each of its own."""
     rng = np.random.default_rng(seed)
     side = np.where(rng.random(samples) < 0.5, -1, 1) if ancestry else np.zeros(samples, dtype=np.int64)
     draws = (rng.integers(-60, 61, (4, samples)) + np.array([[50], [50], [50], [0]]) * side).astype(np.int8)
@@ -44,9 +45,10 @@ def linked_problem(seed: int, ancestry: bool = False, samples: int = 400) -> dic
     records = np.concatenate([(codes.T - middle) / scale for codes, middle, scale in zip(blocks, means, scales)], axis=1)
     outcome = records @ np.array([0.25, 0.0, 0.0, 0.2, 0.0, 0.0, 0.0]) + 0.5 * side + rng.standard_normal(samples)
     design, residual = (values - covariates @ (factor @ (factor.T @ (covariates.T @ values))) for values in (records[:, group] * sign, outcome))
-    chances = np.array([[0.9, 0.07, 0.03], [0.6, 0.3, 0.1]])
+    chances, together = np.array([[0.9, 0.07, 0.03], [0.6, 0.3, 0.1]]), SharedCodes.of(np.concatenate(blocks))
     return dict(
-        tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 24) for codes, middle, scale in zip(blocks, means, scales)], bounds=[(0, 5), (5, 7)],
+        tiles=[CodeBlockTile.from_rows(together, rows, middle, scale) for rows, middle, scale in zip((np.arange(5), np.arange(5, 7)), means, scales)], bounds=[(0, 5), (5, 7)],
+        apart=[CodeBlockTile(codes, middle, scale, np, 1 << 24) for codes, middle, scale in zip(blocks, means, scales)],
         member_blocks=[np.array([3, 0, 7, 1, 4, 2]), np.array([6, 5])], group=group, sign=sign, classes=np.array([0, 1, 0, 1, 0, 1, 0, 1]), covariates=covariates,
         masks=np.ones((1, samples)), factors=[factor], projected=[design], residuals=residual[None],
         grid=np.log(np.broadcast_to([1e-4, 1e-2, 0.2], (1, 2, 3))).copy(), log_density=np.log(chances)[None], log_scale=rng.normal(0.0, 0.3, (8, 1)),
@@ -617,6 +619,27 @@ class Tiled(Source):
     def blocks(self):
         for (start, stop), tile in zip(self.block_bounds, self._tiles, strict=True):
             yield start, stop, tile
+
+
+def test_a_read_begins_with_one_pass_of_its_own_wherever_its_pieces_are(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The products of the next piece come with the steps of the one before, also from another block, once a read has come by it. Where each block has codes of its own, each begins with a pass, and the
+    chains have the same bits."""
+    monkeypatch.setattr(piece_sweeps, "PIECE", 3)
+    problem, alone, handing, found = linked_problem(3), list[int](), piece_chains.handed_over, list[PieceChains]()
+
+    def handed_over(leaving, *arguments):
+        alone[-1] += leaving is None
+        return handing(leaving, *arguments)
+
+    monkeypatch.setattr(piece_chains, "handed_over", handed_over)
+    for tiles, expected in ((problem["tiles"], [2, 1, 1, 1]), (problem["apart"], [2, 2, 2, 1])):
+        found.append(chains_over(problem, {0: (model_of(problem), 4)}, sets=[0, 0, 1, 1], passes=2, seed=5))
+        alone.clear()
+        for moving in (None, None, [0, 2], [2]):
+            alone.append(0)
+            read(found[-1], problem | {"tiles": tiles}, np.repeat(problem["noise"], 4), moving)
+        assert alone == expected
+    assert_same(*found)
 
 
 @pytest.mark.parametrize("piece", range(6))
