@@ -34,7 +34,7 @@ from benchmarks import law_test
 from benchmarks.compare_commits import said
 from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CLASSES, CODES_PER_ALLELE
-from sv_pgs.annotation_design import LawColumns, standardized_terms
+from sv_pgs.annotation_design import LawColumns
 from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors, level_of, nodes_of, slopes_of
 
@@ -276,7 +276,8 @@ def spread_of(gram: np.ndarray, people: int) -> np.ndarray:
 def placed(deviation: np.ndarray) -> np.ndarray:
     """The package's own offset of every record's log variance per standard deviation, from the records' standard deviations in alleles; a record that doesn't vary has none."""
     found, varies = np.zeros(deviation.size), deviation > 0.0
-    found[varies] = standardized_terms(deviation[varies], np.ones(np.count_nonzero(varies)), np.zeros(np.count_nonzero(varies)))[0]
+    log_variance = 2.0 * np.log(deviation[varies])
+    found[varies] = log_variance - log_variance.max()
     return found
 
 

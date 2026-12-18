@@ -13,7 +13,7 @@ from sv_pgs.binary_likelihood import (
     LOGISTIC_VARIANCE, BernoulliSites, GaussianStep, OneLabel, _trapezoid_rule, bernoulli_ascent, covariate_evidence,
     fit_binary_covariates, posterior_predictive_probability, predictive_intercept_shift,
 )
-from sv_pgs.binary_likelihood import SiteAscent, logistic_expectations, normal_expectation
+from sv_pgs.binary_likelihood import logistic_expectations, normal_expectation
 from tests.test_fast_scoring import gamma
 
 
@@ -205,43 +205,6 @@ def test_the_ascent_converges_where_full_steps_lower_the_objective() -> None:
     # The fixed point is L's own: the sites rebuilt at q's moments are the sites q solves.
     rebuilt = BernoulliSites.at(labels, everybody, state.mean, state.variance)
     np.testing.assert_allclose(sites.weights, rebuilt.weights, rtol=1e-3, atol=1e-6)
-
-
-EARLY_TOLERANCE = 1e-2
-
-
-def _ascents_with_early_ends() -> tuple[float, list[SiteAscent | None]]:
-    """The maximum of the same three cases, and for each of 20 seeds the ascent, None without an end after 200 solves, by a solver whose value is up to
-    ``remaining`` below its maximum, by another amount at each solve, and which goes on until that is enough, as sweeps do."""
-    generator = np.random.default_rng(3)
-    genotype = generator.normal(size=(60, 1))
-    labels = (genotype[:, 0] >= np.sort(genotype[:, 0])[-3]).astype(float)
-    solve, ended = _dense_step(genotype, 1e4, []), []
-    for seed in range(20):
-        short, ascent, sites = np.random.default_rng(seed), SiteAscent(EARLY_TOLERANCE), BernoulliSites.start(labels)
-        for _solve in range(200):
-            state, remaining = solve(sites), 0.5 * EARLY_TOLERANCE * short.random()
-            while not ascent.enough(state.value + sites.constant() - remaining, remaining, 1e-9, np.inf):
-                remaining *= 0.5
-            following = ascent.advance(
-                sites, state.value + sites.constant() - remaining, 1e-9, (state.mean, state.variance), remaining, lambda: None, lambda _state: None, None,
-            )
-            if following is None:
-                break
-            sites = following
-        ended.append(ascent if following is None else None)
-    return bernoulli_ascent(solve, BernoulliSites.start(labels), 1e-8)[2].bound, ended
-
-
-def test_a_solver_that_stops_early_does_not_shorten_the_steps_for_ever() -> None:
-    maximum, ended = _ascents_with_early_ends()
-    assert None not in ended
-    assert all(ascent.bound <= maximum + 1e-8 for ascent in ended)
-
-
-def test_a_solver_that_stops_early_ends_near_the_maximum() -> None:
-    maximum, ended = _ascents_with_early_ends()
-    assert all(ascent.bound >= maximum - 5.0 * EARLY_TOLERANCE for ascent in ended if ascent is not None)
 
 
 def test_the_null_model_is_calibrated_in_the_large_and_near_the_maximum_likelihood_fit() -> None:

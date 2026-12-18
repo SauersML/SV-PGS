@@ -79,7 +79,7 @@ def test_measured_traits_go_to_the_cards_only_where_these_are_asked_for_and_ther
     monkeypatch.setattr(cli, "detect_compute_budget", lambda command: cuda_budget(1 << 34))
     assert cli.main(FIT) == cli.main([*FIT, "--cards"]) == 0
     assert [fitted_on(budget, TraitType.QUANTITATIVE).device_ids for budget in asked] == [(), (0,)]
-    assert [fitted_on(budget, TraitType.BINARY).device_ids for budget in asked] == [(0,), (0,)]
+    assert [fitted_on(budget, TraitType.BINARY).device_ids for budget in asked] == [(), ()]
     monkeypatch.setattr(cli, "detect_compute_budget", lambda command: cpu_budget())
     assert cli.main([*FIT, "--cards"]) == 1 and len(asked) == 2
     assert "none can be used here. Without --cards the fit runs on the processors" in capsys.readouterr().err

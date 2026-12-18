@@ -109,6 +109,8 @@ def whole(cohort: Path, work: Path, count: str, cap: str, orders: str, *names: s
         if int(cap) != BLOCK_RECORDS:
             sys.exit(f"the blocks of this commit have {BLOCK_RECORDS} records, and a cap of {cap} changes nothing")
     if orders != "all":
+        if "mode_orders" not in inspect.signature(fit_model.fit_models).parameters:
+            sys.exit(f"this commit doesn't search for other solutions, so {orders} orders change nothing: leave them out")
         models = fit_model.fit_models
         fit_model.fit_models = lambda *given, **named: models(*given, **(named | {"mode_orders": int(orders)}))
     people, traits = np.load(cohort / "people.npz"), np.load(cohort / "traits.npz")

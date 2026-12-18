@@ -22,6 +22,7 @@ from sv_pgs.shared_codes import GROUP, Filed, Held, TrainingCodes
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cuda_budget
 from tests.stores import TRAINING, genotypes_written, trait_request, trait_store, training_statistics, write_store
+from tests.test_code_products import image_of
 from tests.test_dosage_store import _two_half_dosage
 from tests.test_store_block_source import BLOCK_ROWS, WORKSPACE_BYTES, _bits, _budget
 
@@ -213,7 +214,7 @@ def test_cuda_resident_codes_are_the_fit_s(store: DosageStore) -> None:
     assert source.fill() and source.packed.held == source.packed.nbytes == sum(piece.room.nbytes for piece in source.packed._pieces)
     assert codes.fractions[np.concatenate(BLOCK_ROWS)].any()
     for rows, (_block, tile) in zip(BLOCK_ROWS, source.iter_tiles(), strict=True):
-        found = cupy.asnumpy(tile.aligned_codes)
+        found = cupy.asnumpy(tile._codes)
         np.testing.assert_array_equal(found[: rows.shape[0], : codes.people], codes.signed(rows))
         assert not found[rows.shape[0] :].any() and not found[:, codes.people :].any()
 
@@ -232,4 +233,4 @@ def test_cuda_the_sharded_fill_holds_every_device_s_codes(tmp_path: Path) -> Non
     right = np.random.default_rng(8).standard_normal((two.variant_count, 2))
     for (start, stop, single), (_start, _stop, peer) in zip(one.blocks(), two.blocks(), strict=True):
         operand = cupy.asarray(right[start:stop])
-        assert np.array_equal(_bits(peer.matmat(operand)), _bits(single.matmat(operand)))
+        assert np.array_equal(_bits(image_of(peer, operand, TRAINING, cupy)), _bits(image_of(single, operand, TRAINING, cupy)))

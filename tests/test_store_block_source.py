@@ -13,6 +13,7 @@ from sv_pgs import packed_genotypes
 from sv_pgs.shared_codes import SIGNED_CODE_OFFSET, TrainingCodes
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
 from tests.budgets import cpu_budget, cuda_budget
+from tests.test_code_products import image_of
 from tests.test_dosage_store import _two_half_dosage
 from tests.stores import all_codes, write_store
 
@@ -77,7 +78,7 @@ def test_streamed_tiles_have_the_codes_and_products_of_the_gathered_ones(tmp_pat
             expected = CodeBlockTile(xp.asarray(signed[BLOCK_ROWS[block]][:, selected]), source.means[span], source.scales[span], xp, WORKSPACE_BYTES)
             right = xp.asarray(rng.normal(size=(tile.variant_count, 2)))
             # Which records share a run, and so the order of the sums, follows from the records beside them.
-            for own, other in ((tile.rmatmat(left), expected.rmatmat(left)), (tile.matmat(right), expected.matmat(right))):
+            for own, other in ((tile.rmatmat(left), expected.rmatmat(left)), (image_of(tile, right, selected.size, xp), image_of(expected, right, selected.size, xp))):
                 xp.testing.assert_allclose(own, other, rtol=1e-12, atol=1e-12 * float(xp.abs(other).max()))
         assert seen == [0, 1, 2]
 
@@ -110,7 +111,7 @@ def test_cuda_streamed_tiles_equal_tiles_of_the_gathered_codes(tmp_path: Path, c
         right = cupy.asarray(rng.standard_normal((tile.variant_count, 2)))
         assert np.array_equal(_bits(tile.rmatmat(operand)), _bits(expected.rmatmat(left)))
         tile.accumulate_matmat(right, image, FLOAT64_ROUNDING)
-        expected_image += expected.matmat(right)
+        expected_image += image_of(expected, right, source.sample_count, cupy)
         # The block's terms' sizes: |s_ij| |r_jk / scale_j| and the centring's |mean_j| |r_jk / scale_j|.
         weights = np.abs(cupy.asnumpy(right)) / scales[columns, None]
         magnitude += np.abs(signed[BLOCK_ROWS[block_index]].astype(np.float64)).T @ weights + (np.abs(means[columns]) @ weights)[None, :]

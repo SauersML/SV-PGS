@@ -1,15 +1,7 @@
-"""The K posterior draws of a scoring model, and the mixture that a yes/no trait's come from.
+"""The K posterior draws of a scoring model, as numbers (``SampledDraws``): the states that a trait's chains left (``posterior_chains``).
 
-A model keeps its draws as numbers (``SampledDraws``): the states that a measured trait's chains left (``posterior_chains``), or draws of the
-mixture that a yes/no trait's posterior is (``ProductMixtureDraws``), made once at the end of its fit. That law is prod_b sum_c w_cb prod_{j in b} q_cj
-over the genome's places b, q_cj the prior's scale mixture tilted by the pseudo-likelihood (omega_cj, h_cj). Draw k takes
-a component for each place from its weights, then every member's lattice node by its responsibilities and N(h c_node, c_node),
-c_node the node's conditional variance.
-
-Every uniform comes from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011), a fixed function of the model's seed and the
-counter (row, draw, stream), so draw k of row j is the same number whatever tile, device or thread count produced it. A
-place's counter is (b mod 2^32, b div 2^32, k, COMPONENT_STREAM), a member's (j mod 2^32, j div 2^32, k, MEMBER_STREAM), two words of output
-for the node and two for the normal by its inverse CDF."""
+The weights of ``random_weights`` come from Philox4x32-10 (Salmon, Moraes, Dror and Shaw 2011), a fixed function of the model's seed and the counter (row, draw, stream), so the
+one of row j in draw k is the same number whatever tile or thread count produced it."""
 
 from __future__ import annotations
 
@@ -18,7 +10,6 @@ from dataclasses import dataclass, fields, replace
 
 import numpy as np
 from scipy import sparse
-from scipy.special import ndtr, ndtri
 
 from sv_pgs._typing import F32Array, F64Array, I64Array
 from sv_pgs.compiled import compiled
@@ -44,17 +35,13 @@ _LOW_SHIFT = 6
 _LOW_BITS = 26
 # The float64 significand is 53 bits.
 _MANTISSA_BITS = 53
-_OPEN_UNIFORM_UPPER = float(np.nextafter(1.0, 0.0))
 
 # How often a range is to hold the truth; no fit reads it.
 LEVEL = 0.9
 """The level of every range."""
 
-MEMBER_STREAM = 0
-COMPONENT_STREAM = 1
-WEIGHT_STREAM = 2
-# The number of the random stream a draw's prior comes from, after those of the members, the components and the weights.
-PRIOR_STREAM = 3
+_WEIGHT_STREAM = 2
+"""The number of the random stream of ``random_weights``; models that are saved have their weights from it."""
 
 
 def range_of(draws: F64Array) -> F64Array:
@@ -66,12 +53,9 @@ def range_of(draws: F64Array) -> F64Array:
 
 
 @compiled(nogil=True)
-def _uniforms(ids: np.ndarray, draws: np.ndarray, stream: int, key: tuple[int, int]) -> tuple[np.ndarray, np.ndarray]:
-    """Two uniforms per (id, draw) of a stream, from Philox4x32-10's output words 0 and 1, on [0, 1), and 2 and 3, on
-    (0, 1): shifted by half their spacing, and below 1 where the largest midpoint rounds up to it (ndtri(1) is infinite).
-    No parallel pool: the scorer already owns its CPU workers."""
-    node = np.empty((ids.size, draws.size), dtype=np.float64)
-    normal = np.empty_like(node)
+def _uniforms(ids: np.ndarray, draws: np.ndarray, stream: int, key: tuple[int, int]) -> np.ndarray:
+    """A uniform on [0, 1) per (id, draw) of a stream, from Philox4x32-10's output words 0 and 1. No parallel pool: the scorer already owns its CPU workers."""
+    found = np.empty((ids.size, draws.size), dtype=np.float64)
     first, second = np.uint64(_PHILOX_MULTIPLIERS[0]), np.uint64(_PHILOX_MULTIPLIERS[1])
     for row in range(ids.size):
         for column in range(draws.size):
@@ -89,185 +73,15 @@ def _uniforms(ids: np.ndarray, draws: np.ndarray, stream: int, key: tuple[int, i
                     (product0 >> np.uint64(_WORD_BITS)) ^ c3 ^ k1,
                     product0 & _WORD_MASK,
                 )
-            node_mantissa = (c0 >> np.uint64(_HIGH_SHIFT)) * np.uint64(1 << _LOW_BITS) + (c1 >> np.uint64(_LOW_SHIFT))
-            normal_mantissa = (c2 >> np.uint64(_HIGH_SHIFT)) * np.uint64(1 << _LOW_BITS) + (c3 >> np.uint64(_LOW_SHIFT))
-            node[row, column] = np.float64(node_mantissa) / float(1 << _MANTISSA_BITS)
-            normal[row, column] = min((np.float64(normal_mantissa) + 0.5) / float(1 << _MANTISSA_BITS), _OPEN_UNIFORM_UPPER)
-    return node, normal
-
-
-def _by_weight(weights: F64Array, uniform: F64Array) -> I64Array:
-    """The inverse CDF of these ``weights`` at each ``uniform``. The last of them that adds to their sum takes what rounding leaves over."""
-    reached = np.cumsum(weights)
-    return np.minimum(np.searchsorted(reached, uniform, side="right"), np.searchsorted(reached, reached[-1])).astype(np.int64)
+            mantissa = (c0 >> np.uint64(_HIGH_SHIFT)) * np.uint64(1 << _LOW_BITS) + (c1 >> np.uint64(_LOW_SHIFT))
+            found[row, column] = np.float64(mantissa) / float(1 << _MANTISSA_BITS)
+    return found
 
 
 def seed_key(*keys: int) -> tuple[int, int]:
     """A Philox key (two 32-bit words) from integers, by ``SeedSequence``."""
     words = np.random.SeedSequence([int(key) for key in keys]).generate_state(2, dtype=np.uint32)
     return int(words[0]), int(words[1])
-
-
-# The draw-wide arrays of 8-byte values that live at once in ``ProductMixtureDraws.tile``.
-_DRAW_INTERMEDIATES = ("word0", "word1", "word2", "word3", "product0", "product1", "node_uniform", "normal", "node", "conditional", "values")
-
-
-@dataclass(frozen=True)
-class ProductMixtureDraws:
-    """The mean-field mixture's law (module docstring). Per member j: ``class_index`` and ``log_scale`` log u_j; per
-    class the lattice's ``log_density`` (classes x nodes) on ``log_variance_grid``; per component c: ``shift`` h_c and
-    ``omega`` omega_c = ||x_j||^2 / sigma_c^2 in the component's own metric (components x members: a binary model's
-    components each have their own sites; both in the precision they came in, and read in double precision), ``weights`` w_cb (components x places) and
-    each member's ``place`` b; ``key`` the Philox key
-    and ``draw_count`` K. Row j of the law is member j.
-
-    A posterior over several priors is one such mixture under each, and a draw takes one prior for all its members. Then ``log_scale``,
-    ``log_density`` and ``place`` hold the priors' one after another along a first axis, ``prior`` says which prior each component has,
-    ``shares`` how likely each is, and no two priors have a place in common."""
-
-    class_index: I64Array
-    log_scale: F64Array
-    log_density: F64Array
-    log_variance_grid: F64Array
-    shift: F32Array | F64Array
-    omega: F32Array | F64Array
-    weights: F64Array
-    place: I64Array
-    key: tuple[int, int]
-    draw_count: int
-    prior: I64Array | None = None
-    shares: F64Array | None = None
-
-    def __post_init__(self) -> None:
-        members = int(np.asarray(self.class_index).shape[0])
-        weights = np.asarray(self.weights, dtype=np.float64)
-        if weights.ndim != 2 or weights.shape[0] == 0:
-            raise ValueError("the weights must be components x places, with a component.")
-        components, places = weights.shape
-        if (self.prior is None) != (self.shares is None):
-            raise ValueError("several priors need a share each, and each component its prior.")
-        priors = () if self.shares is None else (len(self.shares),)
-        if self.prior is not None and not (np.shape(self.prior) == (components,) and np.all((0 <= np.asarray(self.prior)) & (np.asarray(self.prior) < priors[0]))):
-            raise ValueError("prior needs one of the priors' numbers per component.")
-        if self.shares is not None and (np.any(np.asarray(self.shares) < 0.0) or not np.isclose(np.sum(self.shares), 1.0, rtol=priors[0] * np.finfo(np.float64).eps, atol=0.0)):
-            raise ValueError("the priors' shares must be a probability vector.")
-        if np.shape(self.log_scale) != (*priors, members) or np.shape(self.place) != (*priors, members):
-            raise ValueError("log_scale and place need one entry per member, for each prior.")
-        if members and not 0 <= int(np.min(self.place)) <= int(np.max(self.place)) < places:
-            raise ValueError("every member's place must be one the weights have.")
-        if np.shape(self.shift) != (components, members) or np.shape(self.omega) != (components, members):
-            raise ValueError("shift and omega must be components x members.")
-        if np.any(weights < 0.0) or not np.allclose(weights.sum(axis=0), 1.0, rtol=components * np.finfo(np.float64).eps, atol=0.0):
-            raise ValueError("each place's component weights must be a probability vector.")
-        if self.prior is not None and any(np.any(weights[np.asarray(self.prior) != number][:, np.unique(own)]) for number, own in enumerate(np.asarray(self.place))):
-            raise ValueError("a place's components must all have the prior it belongs to.")
-        density = np.asarray(self.log_density)
-        if (
-            density.ndim != 2 + len(priors) or density.shape[:-2] != priors or density.shape[-1] != np.shape(self.log_variance_grid)[0]
-            or int(np.max(self.class_index, initial=-1)) >= density.shape[-2]
-        ):
-            raise ValueError("log_density must be classes x nodes on log_variance_grid, for each prior, with a row for every member's class.")
-        if not (np.all(np.isfinite(self.shift)) and np.all(np.isfinite(self.omega)) and np.all(np.asarray(self.omega) >= 0.0)):
-            raise ValueError("component shifts must be finite and precisions non-negative.")
-        if int(self.draw_count) < 0:
-            raise ValueError("draw_count must be non-negative.")
-
-    @property
-    def shape(self) -> tuple[int, int]:
-        return (int(np.asarray(self.class_index).shape[0]), int(self.draw_count))
-
-    def prior_of(self, component: int) -> tuple[F64Array, F64Array]:
-        """A component's (log u_j per member, log density per class and node)."""
-        scales, density = np.asarray(self.log_scale, dtype=np.float64), np.asarray(self.log_density, dtype=np.float64)
-        return (scales, density) if self.prior is None else (scales[self.prior[component]], density[self.prior[component]])
-
-    def priors(self) -> list[tuple[float, I64Array]]:
-        """Each prior's share and the members' places under it."""
-        place = np.asarray(self.place, dtype=np.int64)
-        return [(1.0, place)] if self.shares is None else list(zip(np.asarray(self.shares, dtype=np.float64).tolist(), place))
-
-    def priors_of_draws(self) -> I64Array:
-        """The prior of each draw, by inverse CDF of its counter's uniform."""
-        if self.shares is None:
-            return np.zeros(int(self.draw_count), dtype=np.int64)
-        uniform = _uniforms(np.zeros(1, dtype=np.uint64), np.arange(int(self.draw_count), dtype=np.uint64), PRIOR_STREAM, self.key)[0][0]
-        return _by_weight(np.asarray(self.shares, dtype=np.float64), uniform)
-
-    def components_of_draws(self, places: I64Array) -> I64Array:
-        """c_bk ~ Categorical(w_b) for each of ``places`` and each draw k (places x draws), by inverse CDF of its counter's uniform."""
-        draws = np.arange(int(self.draw_count), dtype=np.uint64)
-        uniform = _uniforms(np.asarray(places, dtype=np.uint64), draws, COMPONENT_STREAM, self.key)[0]
-        return np.stack([_by_weight(weights, own) for weights, own in zip(np.asarray(self.weights, dtype=np.float64)[:, places].T, uniform, strict=True)])
-
-    def _law(self, component: int, members: I64Array) -> tuple[F64Array, F64Array]:
-        """The shift and omega of these members at ``component``."""
-        return np.asarray(self.shift[component, members], dtype=np.float64), np.asarray(self.omega[component, members], dtype=np.float64)
-
-    def tile_row_bytes(self) -> int:
-        """A tile row's working bytes: the kernel rows' node-wide intermediates (``tilted_laws._ROW_INTERMEDIATES``
-        over the lattice) and the draw-wide ones (``_DRAW_INTERMEDIATES`` over K)."""
-        from sv_pgs.tilted_laws import _ROW_INTERMEDIATES
-
-        grid = int(np.shape(self.log_variance_grid)[0])
-        return _FLOAT64_BYTES * (_ROW_INTERMEDIATES * grid + len(_DRAW_INTERMEDIATES) * int(self.draw_count))
-
-    def marginals(self, start: int, stop: int, center: F64Array) -> tuple[F64Array, F64Array]:
-        """E[(beta - center)^2] and P(beta > 0) of the law itself, over every component and node."""
-        from sv_pgs.tilted_laws import _components
-
-        rows, center = np.arange(start, stop, dtype=np.int64), np.asarray(center, dtype=np.float64)
-        variance, positive, classes = np.zeros(rows.size), np.zeros(rows.size), np.asarray(self.class_index)[rows]
-        for component, own in enumerate(sum(share * np.asarray(self.weights)[:, place[rows]] for share, place in self.priors())):
-            scales, density = self.prior_of(component)
-            for cls in np.unique(classes[own > 0.0]):
-                local = np.flatnonzero((classes == cls) & (own > 0.0))
-                members, weight = rows[local], own[local]
-                shift, omega = self._law(component, members)
-                terms = _components(density[cls], scales[members], np.asarray(self.log_variance_grid), omega, shift)
-                means = shift[:, None] * terms.conditional_variance
-                variance[local] += weight * np.sum(terms.responsibility * (terms.conditional_variance + (means - center[local, None]) ** 2), axis=1)
-                positive[local] += weight * np.sum(terms.responsibility * ndtr(shift[:, None] * np.sqrt(terms.conditional_variance)), axis=1)
-        return variance, positive
-
-    def tile(self, start: int, stop: int) -> F64Array:
-        """Rows start..stop-1 of every draw: per place, component present among its draws and class present in its rows,
-        the kernel rows' responsibilities and conditional variances, then each (row, draw)'s node and normal from its
-        own counter."""
-        from sv_pgs.mean_field import sample_nodes
-        from sv_pgs.tilted_laws import _components
-
-        rows = np.arange(int(start), int(stop), dtype=np.int64)
-        count = int(self.draw_count)
-        out = np.empty((rows.shape[0], count))
-        if not rows.size or not count:
-            return out
-        ids = rows.astype(np.uint64)
-        grid = np.asarray(self.log_variance_grid, dtype=np.float64)
-        classes = np.asarray(self.class_index)[rows]
-        chosen = self.priors_of_draws()
-        parts = [
-            (own, np.flatnonzero(where == index), components)
-            for number, (_share, place) in enumerate(self.priors()) if (own := np.flatnonzero(chosen == number)).size
-            for places, where in (np.unique(place[rows], return_inverse=True),)
-            for index, components in enumerate(self.components_of_draws(places)[:, own])
-        ]
-        for own, here, components in parts:
-            for component in np.unique(components):
-                draws = own[components == component]
-                scales, density = self.prior_of(component)
-                node_uniform, normal = _uniforms(ids[here], draws.astype(np.uint64), MEMBER_STREAM, self.key)
-                ndtri(normal, out=normal)
-                shift, omega = self._law(component, rows[here])
-                for class_position in np.unique(classes[here]):
-                    members = np.flatnonzero(classes[here] == class_position)
-                    terms = _components(
-                        density[class_position], scales[rows[here[members]]], grid, omega[members], shift[members]
-                    )
-                    nodes = np.empty((members.shape[0], draws.shape[0]), dtype=np.int64)
-                    sample_nodes(np.ascontiguousarray(terms.responsibility), np.ascontiguousarray(node_uniform[members]), nodes)
-                    conditional = np.take_along_axis(terms.conditional_variance, nodes, axis=1)
-                    out[np.ix_(here[members], draws)] = shift[members][:, None] * conditional + np.sqrt(conditional) * normal[members]
-        return out
 
 
 @dataclass(frozen=True)
@@ -345,7 +159,7 @@ class SampledDraws:
         bootstrap over the rows (Rubin 1981)."""
         rows = np.arange(int(start), int(stop), dtype=np.int64)
         ids = (rows if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
-        return -np.log1p(-_uniforms(ids, np.arange(self.draw_count, dtype=np.uint64), WEIGHT_STREAM, self.key)[0])
+        return -np.log1p(-_uniforms(ids, np.arange(self.draw_count, dtype=np.uint64), _WEIGHT_STREAM, self.key))
 
     def _by_member(self) -> dict[str, np.ndarray]:
         return {name: np.asarray(values) for name in _BY_MEMBER if (values := getattr(self, name)) is not None}

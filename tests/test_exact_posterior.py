@@ -1,139 +1,13 @@
 """The fixed points against the exact posterior of docs/model.md: four variants on a nine-node lattice have 9^4 node
 assignments, each a Gaussian, so the evidence, the means and the covariance are finite sums. Simulated people only."""
 
-import dataclasses
-import itertools
 
 import numpy as np
 from scipy.special import expit, log_expit, logsumexp
 
-from benchmarks.gibbs import log_evidence, sample
+from benchmarks.gibbs import log_evidence
 from sv_pgs.binary_likelihood import BernoulliSites, bernoulli_ascent
-from sv_pgs.dosage_store import DosageStore
-from sv_pgs.full_data_fit import _FullDataMeanField
-from sv_pgs.scale_mixture import class_log_density, initial_hyperparameters, scale_mixture_prior
-from sv_pgs.shared_codes import TrainingCodes
-from sv_pgs.side_by_side import StreamedDualSource
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.trait_data import DualGaussian
-from tests.budgets import cpu_budget
 from tests.test_binary_likelihood import _dense_step, _weak_prior
-from tests.stores import all_codes, statistics_of, write_store
-
-_NODES = np.linspace(np.log(1e-5), np.log(0.2), 9)
-_DRAWS = 100_000  # the fixed points stop within 1 / (2 K) nats
-_BYTES = 1 << 28
-
-
-def _exact(problem, noise):
-    """(log evidence, mean, covariance) at one noise variance, by enumeration over the lattice's node assignments."""
-    design, target, degrees = problem.design, problem.target, problem.degrees
-    count = design.shape[1]
-    nodes = np.array(list(itertools.product(range(_NODES.size), repeat=count)))
-    variances = problem.node_variance[np.arange(count), nodes]
-    precision = np.einsum("ci,ij->cij", 1.0 / variances, np.eye(count)) + design.T @ design / noise
-    covariance = np.linalg.inv(precision)
-    means = covariance @ (design.T @ target / noise)
-    terms = problem.log_weights[np.arange(count), nodes].sum(1) - 0.5 * np.log(variances).sum(1) - 0.5 * np.linalg.slogdet(precision)[1] + 0.5 * means @ (design.T @ target) / noise
-    weights = np.exp(terms - logsumexp(terms))
-    mean = weights @ means
-    spread = np.einsum("c,cij->ij", weights, covariance + np.einsum("ci,cj->cij", means - mean, means - mean))
-    return logsumexp(terms) - 0.5 * degrees * np.log(2.0 * np.pi * noise) - 0.5 * float(target @ target) / noise, mean, spread
-
-
-@dataclasses.dataclass(frozen=True)
-class _Problem:
-    """The store, its Stage 0 statistics and the prior, with the design and target projected off the covariates. Every variant
-    has a row of ``log_weights`` and of ``node_variance`` over the lattice."""
-
-    store: DosageStore
-    statistics: object
-    covariates: np.ndarray
-    phenotype: np.ndarray
-    prior: object
-    hyperparameters: object
-    log_weights: np.ndarray
-    node_variance: np.ndarray
-    design: np.ndarray
-    target: np.ndarray
-    degrees: int
-
-
-def _problem(root, linked: bool):
-    """Four variants on 320 people: orthogonal to each other and the covariates, or in LD (r about 0.8)."""
-    rng = np.random.default_rng(11)
-    signs = np.array(list(itertools.product((0, 1), repeat=5)) * 10)
-    dosage = 2 * signs[:, :4]
-    covariates = np.column_stack([np.ones(320), 2.0 * signs[:, 4] - 1.0])
-    if linked:
-        dosage = 2 * np.where(rng.random((320, 4)) < 0.1, 1 - signs[:, :1], signs[:, :1])
-    phenotype = 0.15 * dosage[:, 1] + 0.5 * covariates[:, 1] + rng.standard_normal(320)
-    write_store(root / "store", [{"chr22": 1000 * dosage.T}])
-    store = DosageStore.open(root / "store")
-    statistics = statistics_of(store, TrainingCodes(store, np.arange(4), np.arange(320)), covariates, phenotype[:, None], 1, cpu_budget(), 1 << 28)
-    np.testing.assert_array_equal(statistics.active_rows, np.arange(4))
-    prior = scale_mixture_prior(
-        class_index=np.zeros(4, dtype=np.int64), log_variance_offset=np.zeros(4), annotation_design=np.zeros((4, 0)), annotation_groups=(),
-        nodes=_NODES, floor=_NODES[0], top=_NODES[-1],
-    )
-    hyperparameters = initial_hyperparameters(prior, 0.01)
-    residual = np.eye(320) - covariates @ np.linalg.pinv(covariates)
-    return _Problem(
-        store, statistics, covariates, phenotype, prior, hyperparameters, np.tile(class_log_density(prior, hyperparameters.coefficients)[0], (4, 1)), np.tile(np.exp(_NODES), (4, 1)),
-        residual @ ((dosage - dosage.mean(axis=0)) / dosage.std(axis=0)), residual @ phenotype, 320 - 2,
-    )
-
-
-def _solved(problem):
-    """The full-data fixed point at the problem's hyperparameters: (oracle, posterior means, noise)."""
-    statistics = problem.statistics
-    gaussian = DualGaussian(
-        source=StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(problem.store), statistics, cpu_budget(), 1 << 26)),
-        training=np.ones((320, 1)), targets=problem.phenotype[:, None], covariates=problem.covariates,
-    )
-    oracle = _FullDataMeanField(gaussian, statistics, problem.prior, _DRAWS, _BYTES, 13, np.ones(1))
-    (point,) = oracle([problem.hyperparameters])
-    assert point is not None, oracle.refusals
-    return oracle, np.asarray(point.mean), float(oracle.noise[0])
-
-
-def test_unlinked_variants_have_the_exact_posterior_and_the_noise_that_maximizes_the_exact_evidence(tmp_path):
-    problem = _problem(tmp_path, linked=False)
-    oracle, solved, noise = _solved(problem)
-    evidence, mean, covariance = _exact(problem, noise)
-    np.testing.assert_allclose(solved, mean, atol=1e-2 * np.sqrt(np.diag(covariance)).min())
-    np.testing.assert_allclose(oracle.variance[:, 0], np.diag(covariance), rtol=1e-2)
-    np.testing.assert_allclose(oracle.elbo[0], evidence, atol=1e-3)
-    step = 0.05
-    below, above = (_exact(problem, noise * np.exp(move))[0] for move in (-step, step))
-    curvature = (2.0 * evidence - below - above) / step**2
-    assert curvature > 0.0
-    # The maximum in log noise of the parabola through the three values, against its own standard deviation.
-    assert abs(0.5 * (above - below) / step / curvature) < 0.05 / np.sqrt(curvature)
-
-
-def test_linked_variants_bound_the_evidence(tmp_path):
-    problem = _problem(tmp_path, linked=True)
-    field, _mean, noise = _solved(problem)
-    assert field.elbo[0] < _exact(problem, noise)[0]
-
-
-def test_the_gibbs_reference_is_the_exact_posterior(tmp_path):
-    """With two classes and a variance scale of its own for every variant: were they alike, a swap's prior terms would cancel."""
-    kind, centres, offsets = np.array([0, 1, 0, 1]), np.array([-6.0, -3.0]), np.array([0.0, 1.5, -1.0, 1.0])
-    density = -0.5 * ((_NODES - centres[:, None]) / 2.0) ** 2
-    density -= logsumexp(density, axis=1, keepdims=True)
-    problem = dataclasses.replace(_problem(tmp_path, linked=True), log_weights=density[kind], node_variance=np.exp(_NODES + offsets[:, None]))
-    evidence, mean, covariance = _exact(problem, 1.0)
-    design, target = problem.design, problem.target
-    records = design.T @ design, design.T @ target, 1.0, density, kind, problem.node_variance
-    chains = sample(*records, sweeps=50_000, seed=5)
-    deviation = np.sqrt(np.diag(covariance))
-    np.testing.assert_allclose(chains.mean.mean(axis=0), mean, atol=0.02 * deviation.min())
-    np.testing.assert_allclose(chains.variance, deviation**2, rtol=0.03)
-    null = -0.5 * problem.degrees * np.log(2.0 * np.pi) - 0.5 * float(target @ target)
-    value, error = log_evidence(*records, sweeps=2_000, seed=6)
-    assert abs(value - (evidence - null)) < 0.02 + 4.0 * error
 
 
 def test_the_gibbs_evidence_keeps_a_large_effect_that_a_wide_density_expects_rarely():
@@ -163,10 +37,3 @@ def test_the_binary_objective_is_the_exact_evidence_and_the_exact_mean_risk_is_t
     # the condition the predictive's intercept shift imposes on the fitted posterior.
     posterior = np.exp(log_joint - logsumexp(log_joint))
     np.testing.assert_allclose(np.einsum("as,as->", posterior, expit(predictor).mean(2)), labels.mean(), rtol=1e-3)
-
-
-def test_the_weights_of_the_lattice_sum_to_one(tmp_path):
-    problem = _problem(tmp_path, linked=False)
-    np.testing.assert_allclose(logsumexp(problem.log_weights, axis=1), 0.0, atol=1e-12)
-    moved = problem.hyperparameters.coefficients + 0.3
-    np.testing.assert_allclose(logsumexp(class_log_density(problem.prior, moved)[0]), 0.0, atol=1e-12)

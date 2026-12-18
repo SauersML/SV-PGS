@@ -340,11 +340,11 @@ class _Rounds:
                 self._begin(part, rounds)
                 if number and self._explained is not None:
                     self._explained.restart()
-                once("the way to the first laws", self._way, whole=True)
+                once("the way to the first laws", self._way)
                 pause()
                 for turn in range(rounds):
                     self._arrive()
-                    once("round", partial(self._round, turn, pool), whole=True)
+                    once("round", partial(self._round, turn, pool))
                     pause()
             self._arrive()
 
@@ -432,7 +432,7 @@ def learned(
     ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read in the last half of the rounds. ``first``: how many stretches it begins on (``Starts.parts``), and ``later`` how many rounds it gets with each further part. In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
     updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed, known) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, names, updates, explained, rounds, share, starts.parts(first), later)
-    once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
+    once("the law's rounds", on_the_way.run, owner=on_the_way)
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
         found = each(pool, effect_law.Update.found, updates)
     seconds = round(on_the_way.seconds, 1)

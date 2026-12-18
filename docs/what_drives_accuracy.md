@@ -113,20 +113,13 @@ LD where every variant has an effect, and the fit still counted as converged.
   [`ranges_of_scores`](../benchmarks/results/ranges_of_scores);
   [`learn_on_genotypes`](../benchmarks/results/learn_on_genotypes).
 
-## 5. For yes/no traits the fit learns too little, and ridge regression can be better
+## 5. How well yes/no traits do isn't known yet
 
-Yes/no traits are still fitted by a search for one best prior. Where every variant has a small effect it finds 0.3 to 0.8
-of the genetic variance, and ridge regression that is told the true variance is better by 0.020 ± 0.002 with 50% cases
-and by 0.012 ± 0.001 with 10%. With about 40 cases among 2,000 people the fit reached an r2 of 0.011, logistic ridge
-regression 0.015 and the best possible score 0.018. Told the true prior the same fit reached 0.017, so the loss is in the
-learning. The scores are also too sure of themselves: their 90% intervals hold the truth in 66 to 78% of the people.
+Their effects are now sampled too. The fit before that, a search for one best prior, was behind ridge regression where every
+variant has a small effect ([`binary`](../benchmarks/results/binary)) and with about 40 cases
+([`forty_cases`](../benchmarks/results/forty_cases)). These traits haven't been fitted again.
 
-- **How sure:** likely, on two times four traits with many cases and ten with few. The search was repaired several times
-  since, and these traits weren't fitted again.
-- **What follows:** with a few hundred cases, compare with logistic ridge regression before you trust a score. The
-  repair is to sample the effects of yes/no traits too, as for measured ones.
-- **Where:** [`binary`](../benchmarks/results/binary), [`forty_cases`](../benchmarks/results/forty_cases),
-  [`correctness`](../benchmarks/results/correctness).
+- **What follows:** with a few hundred cases, compare with logistic ridge regression before you trust a score.
 
 ## What we had expected, wrongly
 

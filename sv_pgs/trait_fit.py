@@ -1,32 +1,44 @@
-"""One trait's finished fit (``FullDataFit``): its effects with their draws, what the covariates add, and the certificate that says why it is accepted; and the scoring model made of them
-(``scoring_models``). How the effects came about, from samples (``learned_fit``), by the search for a yes/no trait's prior (``full_data_fit``) or not at all (``null_fit``), makes no difference here."""
+"""One trait's fit, from the law of its effects to its finished model.
+
+The law is learned from samples of the effects, or given. Nothing is solved or searched. Stage 0's moments say how large the noise and the effects are at first. The chains of two
+starts that lie far from each other read the genotypes together and learn a law each (``law_learning``), and ``settled`` says whether they agree. The same chains go on under
+these laws for the means, the draws and the intervals (``posterior_chains``). ``scoring_models`` makes of them what a score needs.
+
+A trait without a genetic column has the covariates alone (``null_genetic_model``, ``null_binary_model``), and one whose fit failed a model without any effect (``failed_model``)."""
 from __future__ import annotations
 
 import contextlib
+import dataclasses
 import hashlib
 import tempfile
-from collections.abc import Iterator, Sequence
+import time
+from collections.abc import Callable, Iterator, Sequence
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any
 
 import numpy as np
 
-from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.binary_likelihood import BinaryComponent, predictive_intercept_shift, shared_genetic_variance
+from sv_pgs import law_learning
+from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
+from sv_pgs.annotation_design import LawColumns
+from sv_pgs.binary_likelihood import BinaryComponent, fit_binary_covariates, predictive_intercept_shift, shared_genetic_variance
 from sv_pgs.config import TraitType
-from sv_pgs.covariates import covariance_root
-from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
-from sv_pgs.effect_law import SavedLaw
+from sv_pgs.covariates import column_space, covariance_root
+from sv_pgs.draw_laws import SampledDraws, seed_key
+from sv_pgs.effect_law import TRAIT, Nodes, OwnColumns, SavedLaw, factors
 from sv_pgs.fast_scoring import ScoringModel
+from sv_pgs.finished import named_digest
+from sv_pgs.first_fit import Ended
 from sv_pgs.host_kernels import row_sums
 from sv_pgs.memory_broker import HOST, current_broker, piece_rows, to_host
-from sv_pgs.posterior_chains import Posterior
-from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior
+from sv_pgs.model_acceptance import FIT_FAILED, SIZE_OPEN
+from sv_pgs.posterior_chains import Posterior, sample_further
+from sv_pgs.progress import log, timing
 from sv_pgs.settled import Verdict
 from sv_pgs.side_by_side import BlockWork, joined, shares
 from sv_pgs.store_block_source import GenotypeSufficientStatistics, TieGroups
-from sv_pgs.trait_data import DualGaussian
+from sv_pgs.trait_data import DualGaussian, Trait, moment_starts
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
@@ -157,9 +169,7 @@ def law_terms(verdicts: Sequence[Verdict | None]) -> dict[str, F64Array]:
 @dataclass(frozen=True)
 class FullDataFit:
     gaussian: DualGaussian
-    # None where the law was learned from samples, and then ``hyperparameters`` are that law's.
-    prior: ScaleMixturePrior | None
-    hyperparameters: tuple[MixtureHyperparameters | SavedLaw, ...]
+    hyperparameters: tuple[SavedLaw, ...]
     noise_variance: F64Array
     certificate: FitCertificate
     # Each member's mean, and the covariate coefficients there.
@@ -168,12 +178,116 @@ class FullDataFit:
     working_bytes: int
     # Per model: a binary one's covariate terms and training-row predictor moments, None for a quantitative one.
     binary_components: tuple[BinaryComponent | None, ...]
-    # Per model: its posterior with K draws of it, what a sampled trait's chains left (``posterior_chains``) or draws of the average that the others have
-    # (``_drawn_posterior``). ``member_mean`` and ``noise_variance`` are its own.
+    # Per model: its posterior with K draws of it, what its chains left (``posterior_chains``). ``member_mean`` and ``noise_variance`` are its own.
     posteriors: tuple[Posterior, ...]
 
 
-def _draw_tiles(law: SampledDraws | ProductMixtureDraws, first: int, last: int, working_bytes: int, beside: int = 0) -> Iterator[tuple[slice, F64Array]]:
+@dataclass(frozen=True)
+class FittedPeople:
+    """What a yes/no trait's fit says about the people of its group, for ``related_traits``: the mean of each one's ``genetic`` score, and for those who count for the trait that of
+    the whole ``predictor``, its ``variance`` and the likelihood's ``weights``, the last two 0 for the others."""
+
+    genetic: F64Array
+    predictor: F64Array
+    variance: F64Array
+    weights: F64Array
+
+
+@dataclass(frozen=True)
+class ModelFit:
+    """One model's finished fit, as ``stage2_wiring.fit_models`` collects them. ``people``: of a yes/no trait with a genetic column."""
+
+    scoring: ScoringModel
+    noise: float
+    hyperparameters: SavedLaw
+    certificate: FitCertificate
+    prior_digest: str
+    people: FittedPeople | None = None
+
+
+def prior_schema_digest(
+    *, nodes: F64Array, floor: F64Array, top: F64Array, class_index: I64Array, offsets: F64Array, rows: I64Array,
+    annotations: str = "", annotation_names: Sequence[str] = (), codes_per_unit: NDArray | None = None, log_reliability: F64Array | None = None,
+) -> str:
+    """The prior's schema, which its fitted coefficients do not carry: the lattice its density is written on, the
+    variant class of each row the prior covers, those rows in the store, the offset each one was given, and the
+    digest of the annotation design theta multiplies (its columns by name), and the covered rows' encoding scales and log
+    reliabilities. Without it the saved hyperparameters name no density
+    (``artifact.Provenance.prior_digest``). Empty arrays for a model with no prior at all (the null genetic model)."""
+    return named_digest({
+        "nodes": nodes, "floor": floor, "top": top, "class_index": class_index, "offsets": offsets, "rows": rows,
+        "annotations": annotations,
+        "annotation_names": np.array(list(annotation_names), dtype=str),
+        **({} if codes_per_unit is None else {"codes_per_unit": codes_per_unit}),
+        **({} if log_reliability is None else {"log_reliability": log_reliability}),
+    })
+
+
+GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
+"""A law from outside for the records of a fit, given their rows in the store, their standard deviations in codes and the shares of their variances that the covariates leave among the trait's people."""
+
+
+def fit_from_samples(
+    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, own: GenotypeSufficientStatistics, places: I64Array, law: LawColumns, columns: OwnColumns, scale: F64Array, *,
+    draw_count: int, working_bytes: int, seed: int, folder: Path, given: GivenLaw | None = None, begun: Ended | None = None,
+) -> FullDataFit:
+    """The fit of ``gaussian``'s only trait on the records of ``statistics``, those of its group. ``own``: Stage 0's statistics of the trait's own people, whose records have these ``places`` among the
+    group's. ``columns`` and the log ``scale``, of every record of the group, are what the law is learned over (``law.at``). With a ``given`` law nothing is learned, and there is no verdict on it.
+    ``begun``: how an earlier fit of the trait on some of these people ended."""
+    moment, = moment_starts(own, np.zeros(own.ties.member_count), gaussian.training_counts)
+    trait = Trait.of(gaussian, statistics, moment, places)
+    began, before = time.perf_counter(), gaussian.count.passes
+    known, stood = None if begun is None else begun.law_over(law), {}
+    if known is not None:
+        log(f"the effects' law is the one that {begun.model.model_names[begun.index]} had in the first fit, and its chains go on from where they stood")
+        seed ^= 1  # with the first fit's own random numbers they would take the same steps again
+        chains = law_learning.holding(trait, columns, scale, known.numbers, seed=seed)
+        stood["stood"] = begun.stood(np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64))
+        saved, verdict, settled, notes = known, None, True, ()
+    elif given is None:
+        learned = law_learning.learn(trait, columns, scale, seed=seed, known=law.known)
+        saved, verdict, chains = _saved(law, learned), learned.verdict, learned.chains
+        chains.hold_at(saved.numbers)
+        settled, notes = verdict.settled, (*verdict.reasons, *([SIZE_OPEN + verdict.remark] if verdict.remark else []))
+        timing("law_learning", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
+    else:
+        held = given(np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), trait.squares / trait.people)
+        chains = law_learning.under(trait, held, seed=seed)
+        saved, verdict, settled, notes = SavedLaw.none(), None, True, ("its law of effects was given, not learned",)
+    began, before = time.perf_counter(), gaussian.count.passes
+    draws = _filed((statistics.ties.member_count, draw_count), np.float32, folder)
+    posterior = sample_further(chains, draws, seed, **stood)
+    timing("posterior_chains", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
+    alpha = trait.covariate_coefficients(posterior.mean)
+    return FullDataFit(
+        gaussian=gaussian, hyperparameters=(saved,), noise_variance=np.array([posterior.noise]), member_mean=posterior.mean[:, None], covariate_coefficients=alpha[:, None],
+        working_bytes=working_bytes, binary_components=(None,), posteriors=(posterior,),
+        certificate=FitCertificate.without_search(
+            draw_count, settled, notes, state_digest([posterior.mean, saved.numbers, np.array([posterior.noise]), alpha, posterior.variance, posterior.draws]), verdict, posterior.error,
+        ),
+    )
+
+
+def _saved(law: LawColumns, learned: law_learning.Learned) -> SavedLaw:
+    # A column with a published prior always counts as one that matters, whatever the trait says of it.
+    published = ~np.isnan(law.known[0, len(TRAIT) : len(TRAIT) + len(law.names)])
+    if published.any():
+        log(f"the effects' law has a published prior for {', '.join(np.array(law.names)[published])}")
+    for start, own in zip(law_learning.STARTS, learned.laws, strict=True):
+        log(f"the effects' law from the start {start}: {', '.join(f'{name} {number:.3g}' for name, number in zip(TRAIT, own['numbers']))}; "
+            f"columns that matter: {', '.join(f'{name} ({chance:.0%})' for name, chance in zip(law.names, np.where(published, 0.0, own['matters'])) if chance > 0.5) or 'none'}")
+    told = learned.verdict
+    log(f"the effects' law {'has settled' if told.settled else 'has not settled: ' + '; '.join(told.reasons)}; from the first to the second half of the counted reads the score changed by {told.change:.2g} "
+        f"of r2 ({told.change_error:.1g} either way; correlation {told.alike:.3f}) and that of one start by {told.moved:.2g} at most; the starts are {told.apart:.2g} of r2 apart, a law lies {told.away:.2g} "
+        f"steps from its last round at most, and in the last quarter of the rounds a number went {told.drift:.2g} standard errors")
+    return SavedLaw(
+        starts=np.array(law_learning.STARTS), columns=np.array(law.names), means=law.means, spreads=law.spreads, level=np.array([law.level]),
+        numbers=np.stack([own["numbers"] for own in learned.laws]), matters=np.stack([own["matters"] for own in learned.laws]), factors=np.stack([factors(own).T for own in learned.laws]),
+        prior=learned.laws[0]["prior"].T, by_round=np.stack([own["by_round"] for own in learned.laws]),
+    )
+
+
+def _draw_tiles(law: SampledDraws, first: int, last: int, working_bytes: int, beside: int = 0) -> Iterator[tuple[slice, F64Array]]:
     """The members from ``first`` to ``last`` a piece at a time, each with its effects in every draw (members x draws). ``beside``: a member's working bytes besides its draws."""
     broker, row_bytes = current_broker(), beside + _FLOAT_BYTES * law.draw_count
     step = piece_rows(np, row_bytes, last - first, working_bytes)
@@ -315,3 +429,108 @@ def scoring_models(
             covariate_spread=covariate_spread,
         ))
     return models
+
+
+@dataclass(frozen=True)
+class CovariateFit:
+    """The covariates' own least squares on one model's training rows.
+
+    ``degrees`` is n - rank(C), by the rank of the covariates themselves rather than their column count, and
+    ``noise`` the residual sum of squares over it. ``explained`` is whether the residual is zero to the covariates'
+    own numerical rank tolerance, max(n, k) eps ||y||: nothing is then left for a genetic model to explain. ``spread`` S has
+    S S' = (C'C)^+, the coefficients' covariance at unit noise."""
+
+    alpha: F64Array
+    noise: float
+    degrees: int
+    explained: bool
+    spread: F64Array
+
+
+def covariate_least_squares(covariates: F64Array, targets: F64Array) -> CovariateFit:
+    left, singular, right = column_space(covariates)
+    inverse = right / singular
+    alpha = inverse @ (left.T @ targets)
+    residual = targets - covariates @ alpha
+    residual_sum = float(residual @ residual)
+    degrees = int(targets.shape[0]) - singular.size
+    resolution = max(covariates.shape) * _EPSILON * float(np.linalg.norm(targets))
+    return CovariateFit(
+        spread=inverse,
+        alpha=alpha,
+        noise=residual_sum / degrees if degrees > 0 else np.inf,
+        degrees=degrees,
+        explained=residual_sum <= resolution * resolution,
+    )
+
+
+def null_genetic_model(covariate_fit: CovariateFit, draw_count: int, reason: str) -> ModelFit:
+    """The model of a training set with no genetic column to fit: the covariates alone, and no variant.
+
+    It is the fit's answer, not a failure: every record's reliability can be zero, every candidate monomorphic on these
+    rows, or the targets explained by the covariates to working precision; ``reason`` says which case it was. The noise
+    variance is the covariates' residual variance as computed, 0 where they span the targets."""
+    scoring = ScoringModel(
+        store_rows=np.zeros(0, dtype=np.int64),
+        signed_means=np.zeros(0),
+        signed_scales=np.zeros(0),
+        coefficients=np.zeros(0),
+        posterior_draws=SampledDraws(
+            effects=np.zeros((0, draw_count), dtype=np.float32), mean=np.zeros(0), variance=np.zeros(0), positive=np.zeros(0), prior_variance=np.zeros(0), key=(0, 0),
+        ),
+        alpha=covariate_fit.alpha,
+        trait_type=TraitType.QUANTITATIVE,
+        predictive_intercept_shift=0.0,
+        genetic_variance=0.0,
+        # No genetic draw moves the covariates: every draw's conditional mean is alpha, and their covariance is the
+        # least squares' own, sigma^2 (C'C)^+.
+        covariate_draws=np.repeat(covariate_fit.alpha[:, None], draw_count, axis=1),
+        covariate_spread=np.sqrt(covariate_fit.noise) * covariate_fit.spread if np.isfinite(covariate_fit.noise) else np.zeros((covariate_fit.alpha.size, 0)),
+    )
+    # The covariates' least squares is exact, and there is no effect.
+    certificate = FitCertificate.without_search(draw_count, True, (reason,), state_digest([covariate_fit.alpha, np.array([covariate_fit.noise])]), effective=0.0)
+    return ModelFit(
+        scoring=scoring,
+        noise=covariate_fit.noise,
+        hyperparameters=SavedLaw.none(),
+        certificate=certificate,
+        prior_digest=prior_schema_digest(
+            nodes=np.zeros(0), floor=np.zeros(0), top=np.zeros(0), class_index=np.zeros(0, np.int64),
+            offsets=np.zeros(0), rows=np.zeros(0, np.int64),
+        ),
+    )
+
+
+def null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, reason: str) -> ModelFit:
+    """A binary training set with no genetic column to fit: the covariates alone
+    (``binary_likelihood.fit_binary_covariates``: q(alpha) Gaussian at its fixed point), its predictive's
+    intercept shift calibrated to the training prevalence. The certificate is the null genetic model's, with the sites'
+    remaining gain as the likelihood's pending one."""
+    state, ascent = fit_binary_covariates(covariates, labels, 0.5 / draw_count)
+    alpha, covariance = state.detail
+    spread = covariance_root(covariance)
+    log(f"stage2 wiring: null binary genetic model ({reason}); the covariates alone, objective {ascent.bound:.6g}")
+    base = null_genetic_model(
+        CovariateFit(alpha=alpha, noise=1.0, degrees=labels.shape[0] - covariates.shape[1], explained=False, spread=spread),
+        draw_count, reason,
+    )
+    scoring = dataclasses.replace(
+        base.scoring, trait_type=TraitType.BINARY, covariate_spread=spread,
+        predictive_intercept_shift=predictive_intercept_shift(state.mean, state.variance, labels),
+    )
+    certificate = dataclasses.replace(base.certificate, noise_gain=np.array([ascent.pending]))
+    return dataclasses.replace(base, scoring=scoring, noise=1.0, certificate=certificate)
+
+
+def failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, cause: Exception | str) -> ModelFit:
+    """The place of a model whose fit failed, so that the request still returns one fit per model: no effect, not even the
+    covariates', its outer criterion unmet and ``cause`` as its refusal, by which ``model_acceptance`` knows it. It is saved
+    and never scored."""
+    reason = str(cause) or type(cause).__name__  # Python's own MemoryError says nothing
+    log(f"stage2 wiring: {FIT_FAILED}{reason}")
+    nothing = CovariateFit(alpha=np.zeros(covariate_count), noise=0.0, degrees=0, explained=False, spread=np.zeros((covariate_count, 0)))
+    empty = null_genetic_model(nothing, draw_count, f"{FIT_FAILED}{reason}")
+    return dataclasses.replace(
+        empty, scoring=dataclasses.replace(empty.scoring, trait_type=trait_type),
+        certificate=dataclasses.replace(empty.certificate, prior_settled=np.zeros(1, dtype=bool), outer_criterion_met=np.zeros(1, dtype=bool)),
+    )

@@ -16,8 +16,7 @@ Every form is scaled to the same heritability in Europeans. The genetic value co
 
 The **scores**: SV-PGS as shipped, and without the structural variants (``without_svs``); ridge regression; the exact posterior mean under the true relation of size, frequency and type and the true noise
 (``best``), that without the structural variants (``best_without_svs``), and under the same relation without frequency (``best_no_frequency``); LDpred2 and MegaPRS, each as it is usually run, on
-variants with a frequency of 1% or more, and once on all (``ldpred2_rare``, ``megaprs_rare``). A yes/no trait also has SV-PGS with the true relation given (``given``, ``given_without_svs``). A measured
-trait has not: a law given to its fit has one shape for all records, and the true relation has another for each type and frequency. The true relation is that of all other seeds' regions together (``Relation``), for ``shuffled`` traits the one
+variants with a frequency of 1% or more, and once on all (``ldpred2_rare``, ``megaprs_rare``). The true relation is that of all other seeds' regions together (``Relation``), for ``shuffled`` traits the one
 without frequency.
 """
 from __future__ import annotations
@@ -368,15 +367,6 @@ def beside_tiny(design: Design, outcome: np.ndarray, noise: float, weights: np.n
     return [mean + tiny * (pull - gram @ mean) for mean in means]
 
 
-@contextlib.contextmanager
-def true_relation(weights: np.ndarray, group: np.ndarray, variances: np.ndarray) -> Iterator[None]:
-    """The package with this prior given and nothing learned (``prior_study.arms``' arm ``oracle``)."""
-    from benchmarks.prior_study.arms import arm_prior
-
-    with arm_prior("oracle", as_truth(weights, group, variances), np.ones(group.size)):
-        yield
-
-
 def as_truth(weights: np.ndarray, group: np.ndarray, variances: np.ndarray) -> dict[str, np.ndarray]:
     """A relation as the prior that ``prior_study`` writes beside a trait: ``weights`` [groups, 1 + variances] over evenly spaced log variances."""
     nodes = np.log(variances[-1]) - SPACING * np.arange(BELOW, -1, -1)
@@ -417,9 +407,9 @@ def reported(people: People, effects: np.ndarray, scoring: ScoringModel) -> dict
     return {name: [float(f"{value:.5g}") for value in (*np.quantile(over, (0.05, 0.5, 0.95), method="weibull"), over.mean(), float(np.squeeze(truth[name])))] for name, over in draws.items() if np.all(np.isfinite(over))}
 
 
-def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None, log_file: Path | None, effects: np.ndarray | None = None, seed: int = SEED,
+def ours(people: People, outcome: np.ndarray, hidden: bool, log_file: Path | None, effects: np.ndarray | None = None, seed: int = SEED,
          annotated: bool = True) -> dict[str, object]:
-    """One fit of the package, its random numbers those of ``seed``. ``hidden``: every structural variant has one value in everybody. ``given``: the arguments of ``true_relation``. Not
+    """One fit of the package, its random numbers those of ``seed``. ``hidden``: every structural variant has one value in everybody. Not
     ``annotated``: the law knows the variants' frequencies, types and lengths, and nothing of genes and exons. With the true
     ``effects`` of a measured trait, also what the report on types of variants makes of the fit (``reported``)."""
     from all_of_us.effects import variant_effects
@@ -436,8 +426,6 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     codes = people.genotypes * np.uint8(CODES_PER_ALLELE)
     if hidden:
         codes[records["kind"] >= SVS] = 0
-    if given is not None:
-        records |= {"record": np.arange(count, dtype=np.float64), "annotation_names": np.array(["record"])}
     budget = dataclasses.replace(detect_compute_budget(), host_bytes=MEMORY)
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as scratch:
         root = Path(scratch)
@@ -449,7 +437,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         (root / "work").mkdir()
         peak_gb(start=True)
         started = time.perf_counter()
-        with DosageStore.open(root / "store") as store, open(written, "w", buffering=1) as log, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
+        with DosageStore.open(root / "store") as store, open(written, "w", buffering=1) as log, contextlib.redirect_stderr(log):
             model = fit(fitting.request(store, people.covariates, outcome[:, None], training, annotated_prior=annotated, budget=budget, work_dir=root / "work", seed=seed))
             seconds, peak = time.perf_counter() - started, peak_gb()
             predict(model, store, np.flatnonzero(~training)[:10], people.covariates[~training][:10], budget)  # the scores below are from the effects; this only has to work
@@ -535,8 +523,6 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
     from benchmarks.methods import fit_and_score
 
     train, heritability, cases = job["train"], job["heritability"], job["cases"]
-    if not cases and (refused := [method for method in job["methods"] if method.startswith("given")]):
-        raise ValueError(f"a measured trait's fit can't be given the true relation ({', '.join(refused)}); its exact posterior is best")
     people = region(folder, seed, train, heritability)
     for name in job["traits"]:
         if name.partition("_")[2] in TINY:
@@ -551,23 +537,20 @@ def fit_region(folder: Path, seed: int, job: Mapping[str, object], relations: Ma
             yield about | {"trait": name, "method": None, "failed": "no variance"}
             continue
         outcome = measured(people, seed, name, heritability)
-        factor = 1.0
         if cases:
             level = np.sort(outcome[: people.training])[-cases]
-            outcome, share = (outcome >= level).astype(float), cases / people.training
-            factor = norm.pdf(norm.ppf(1 - share)) / (share * (1 - share))  # the log odds that go with one unit of the liability
+            outcome = (outcome >= level).astype(float)
         about_trait = about | {"trait": name} | {"facts": facts(people, name)}
         for method in job["methods"]:
             if (name, method) in done:
                 continue
             line, started, noise = about_trait | {"method": method}, time.perf_counter(), 1 - heritability
             relation = relations.get(relation_of(name, not method.endswith("no_frequency")))
-            if relation is None and method.startswith(("given", "best")):
+            if relation is None and method.startswith("best"):
                 continue
             try:
-                if method in ("svpgs", "without_svs", "without_annotations", "given", "given_without_svs", "given_no_frequency"):
-                    given = None if not method.startswith("given") else (relation.weights, relation.at(people.records), relation.variances(people.scale[name] * factor))
-                    found = ours(people, outcome, method.endswith("without_svs"), given, keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name], job["fit_seed"], method != "without_annotations")
+                if method in ("svpgs", "without_svs", "without_annotations"):
+                    found = ours(people, outcome, method.endswith("without_svs"), keep and keep / f"{folder.name}_{job['name']}_{name}_{method}.log.gz", None if cases else people.effects[name], job["fit_seed"], method != "without_annotations")
                     per_record = found.pop("effects")
                     effects, line = per_record["mean"], line | found
                 elif method in ("best", "best_without_svs", "best_no_frequency", *KNOWN):
@@ -631,7 +614,7 @@ PLANS: dict[str, dict[str, object]] = {
     "small": {"train": {HOME: 5_000}, "heritability": OF_500_000, "cases": 0, "traits": ["some_evolved"], "methods": FULL},
     "large": {"train": {HOME: 30_000}, "heritability": OF_500_000, "cases": 0, "traits": ["some_evolved"], "methods": FULL},
     "groups": {"train": {name: 2_500 for name in GROUPS}, "heritability": OF_500_000, "cases": 0, "traits": ["some_evolved"], "methods": FULL},
-    **{f"cases_{cases}": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": cases, "traits": ["some_evolved"], "methods": ["given", "given_without_svs", *FULL]} for cases in (200, 1_000, 5_000)},
+    **{f"cases_{cases}": {"train": {HOME: 10_000}, "heritability": OF_500_000, "cases": cases, "traits": ["some_evolved"], "methods": FULL} for cases in (200, 1_000, 5_000)},
 }
 
 
@@ -723,7 +706,7 @@ def rows(lines: Sequence[Mapping[str, object]]) -> Iterator[dict[str, object]]:
         about = {
             "scenario": " ".join(filter(None, (line["strength"], trait, form))) + (f", {line['cases']} cases" if line["cases"] else ""), "heritability": line["heritability"], "seed": line["seed"],
             "trained": LABELS[next(iter(train))] if len(train) == 1 else "all", "people": sum(train.values()), "records": line["records"], "variants": "without SVs" if str(line["method"]).endswith("without_svs") else "all",
-            "method": {"without_svs": "svpgs", "without_annotations": "svpgs_without_annotations", "best_without_svs": "best", "given": "svpgs_given", "given_without_svs": "svpgs_given"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
+            "method": {"without_svs": "svpgs", "without_annotations": "svpgs_without_annotations", "best_without_svs": "best"}.get(line["method"], line["method"]), "converged": {True: "yes", False: "no"}.get(line.get("converged"), line.get("converged")),
             "note": line.get("failed", ""), "refusals": len(line.get("refusals") or ()), "fit_seed": line.get("fit_seed"), "cases": line["cases"] or None, "causal": facts["causal"], "causal_svs": facts["causal_svs"], "svs": line["svs"], "unseen": facts["unseen"],
             **{name: line.get(name) for name in ("seconds", "peak_gb", "cores", "commit", "python", "processor", "open_gain", "best_other", *profile_log.ROW)},
         }
@@ -756,9 +739,7 @@ ONE_WIDTH = 1.5
 
 
 def priors_of(line: Mapping[str, object]) -> tuple[str, ...]:
-    """The groups by prior that a fit counts in: ``true``, or ``learned`` and which of the two kinds of it (``ONE_WIDTH``)."""
-    if str(line["method"]).startswith("given"):
-        return ("true",)
+    """The groups by prior that a fit counts in: ``learned``, and which of the two kinds of it (``ONE_WIDTH``)."""
     before, after = (sum(line["by_type"][part]) for part in ("prior", "square"))
     return "learned", "learned, one width" if before < ONE_WIDTH * after else "learned, several widths"
 

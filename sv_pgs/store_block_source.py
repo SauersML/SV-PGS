@@ -32,25 +32,6 @@ from sv_pgs.progress import GB, log, timing
 from sv_pgs.shared_codes import HeldRecords, SharedCodes, TrainingCodes, stretch
 
 
-@compiled(parallel=True, nogil=True)
-def _gather(weight, group, kept, values):
-    """The leading rows of ``values`` = the groups' weighted sums of its rows. A group's own member never stands before the group's place, so no row is
-    written over before it has moved."""
-    for member in numba.prange(values.shape[0]):
-        for column in range(values.shape[1]):
-            values[member, column] *= weight[member]
-    if kept.shape[0] == values.shape[0]:
-        return
-    for member in range(values.shape[0]):
-        own = kept[group[member]]
-        if own != member:
-            for column in range(values.shape[1]):
-                values[own, column] += values[member, column]
-    for place in range(kept.shape[0]):
-        for column in range(values.shape[1]):
-            values[place, column] = values[kept[place], column]
-
-
 @dataclass(frozen=True)
 class TieGroups:
     """``group[j]`` is member j's reduced column and ``sign[j]`` its sign (+1 a copy, -1 a negated copy), over the
@@ -78,20 +59,10 @@ class TieGroups:
     def member_count(self) -> int:
         return int(self.group.shape[0])
 
-    @property
-    def tied(self) -> np.ndarray:
-        """Whether each member shares its group with another."""
-        return np.bincount(self.group, minlength=self.group_count)[self.group] > 1
-
     def sums(self, weight: F64Array, values: F64Array) -> F64Array:
         """sum_j weight_j values_j over each group's members, for values (p_members, ...)."""
         rest = values.shape[1:]
         return row_sums(self.group, weight, values.reshape(values.shape[0], int(np.prod(rest))), self.group_count).reshape((self.group_count, *rest))
-
-    def gathered(self, weight: F64Array, values: F64Array) -> F64Array:
-        """``sums`` for values (p_members, columns) that are written over, in their own room."""
-        launch(_gather, weight, self.group, self.kept, values)
-        return values[: self.group_count]
 
 
 STATISTICS = "statistics.npz"
@@ -499,8 +470,8 @@ def compute_product_statistics(
     store: DosageStore, codes: TrainingCodes, sets: Sequence[TrainingSet], budget: ComputeBudget, workspace_bytes: int,
 ) -> Iterator[GenotypeSufficientStatistics]:
     """Stage 0, what a fit takes from the genotypes of each of its training ``sets`` before it starts: the active records with their means and scales,
-    which of them are copies of another, their products with the covariates and targets, and the sizes of the Gram's columns for the
-    start of the empirical Bayes. It takes about n (k + T + 2 PROBES) products a record and set, and no Gram.
+    which of them are copies of another, their products with the covariates and targets, and the sizes of the Gram's columns, by
+    which a fit knows how large the noise and the effects are at first. It takes about n (k + T + 2 PROBES) products a record and set, and no Gram.
 
     - A block at a time, X_b' times an orthonormal basis of the covariates, the targets and one random column, and the copies (``_copies``). The
       packed codes come with their moments, exact integers. A record is active if it varies, and not only as the covariates do: one whose

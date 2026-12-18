@@ -39,7 +39,7 @@ is followed by how long the others will take at that pace.
 The commands find NVIDIA cards by themselves, if the package was installed with its extra `gpu`. A card needs only NVIDIA's driver, best version 575 or later; CUDA comes
 with the install. `--check` and the fit's first lines say which part runs on the cards and which on the processors. Part of every fit runs on the processors, also with a card.
 
-- **Yes/no traits** use every card there is: side by side on one card, and one after the other on several, which each hold a part of the genotypes.
+- **Yes/no traits** are fitted on the processors, also beside a card and with `--cards`: the cards' way of sampling them lacks steps that the processors' has.
 - **Measured traits** are fitted on the processors, also beside a card. `sv-pgs fit --cards` puts them on the cards, as many at once as every card has room for; of several cards each
   has some of the people. Without a card that can be used, `--cards` ends the command before anything is read.
 

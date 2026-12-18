@@ -44,20 +44,6 @@ def test_a_unit_of_liability_is_worth_what_one_variant_of_known_effect_shows(cas
     np.testing.assert_allclose(ratios, 0.05 * arms.log_odds_per_liability(known, residual, cases), rtol=0.03)
 
 
-def test_the_oracle_holds_the_true_density():
-    from benchmarks.prior_study.arms import density_hyperparameters
-    from sv_pgs.scale_mixture import class_log_density, scale_mixture_prior
-
-    table = _table(500, np.random.default_rng(2))
-    nodes, weights, scale, classes = traits.architecture("classes", table)
-    prior = scale_mixture_prior(
-        class_index=classes, log_variance_offset=scale, annotation_design=np.zeros((500, 0)), annotation_groups=(),
-        nodes=nodes, floor=nodes[0], top=nodes[-1],
-    )
-    density = np.exp(class_log_density(prior, density_hyperparameters(prior, weights).coefficients))
-    np.testing.assert_allclose(density, weights, atol=1e-9)
-
-
 def test_exact_gaussian_is_the_dense_posterior():
     from scipy.optimize import minimize_scalar
 
@@ -156,34 +142,25 @@ def small_cohort(tmp_path_factory):
     return root
 
 
-@pytest.mark.parametrize("arm", [pytest.param(arm, marks=pytest.mark.slow) if arm.startswith("full") else arm for arm in arms.ARMS])
-def test_every_part_of_the_engine_an_arm_replaces_is_there_and_is_called(arm, small_cohort, tmp_path, monkeypatch):
-    # The arms replace parts of the engine by name. Each is fitted here, with every replacement required: one whose name is
-    # gone, or that the engine no longer calls, fails. A measured trait's effects are sampled, so of all this only the scoring is called.
-    replaced, names, measured = arms.replaced, [], arm in arms.OF_MEASURED
-
-    def required(module, required=True, **values):
-        names.extend(values)
-        return replaced(module, required=not measured or "scoring_models" in values, **values)
-
-    monkeypatch.setattr(arms, "replaced", required)
-    scenario = "infinitesimal" if measured else "cases_50"
+@pytest.mark.parametrize(("arm", "scenario"), [
+    *(pytest.param("full", scenario, marks=pytest.mark.slow) for scenario in ("infinitesimal", "cases_50")), ("oracle", "infinitesimal"), ("oracle", "cases_50"),
+    ("exact_gaussian", "infinitesimal"), ("exact_gaussian", "cases_50"), ("exact_oracle", "infinitesimal"),
+])
+def test_every_arm_finds_the_genetic_value_and_its_variance(arm, scenario, small_cohort, tmp_path, monkeypatch):
     options = ["--train", "600", "--scenarios", scenario, "--heritabilities", "0.5", "--seeds", "0"]
     monkeypatch.setattr(sys, "argv", ["arms", "fit", "--cohort", str(small_cohort), "--arm", arm, "--out", str(tmp_path), *options])
     arms.main()
     record = json.loads((tmp_path / f"{arm}_truth_all_n600" / f"{scenario}_h0.5_s0" / "result.json").read_text())
     assert not record.get("failed") and record["r2"] > 0.25
     assert 1 / 3 < record["variance"]["posterior"] / record["variance"]["realized"] < 3
-    assert arm.startswith("exact") or (names and bool(record["stages"]) != measured)
     if arm == "oracle":
-        # The chains take the given law times one number for all records, which they draw.
-        times = [found["variance"]["learned"] / found["variance"]["true"] for found in record["class"].values()]
-        assert times == pytest.approx([times[0]] * len(times), rel=0.05) and all(found["curve_error"] < 0.05 for found in record["class"].values())
-    # Which weights the returned fit never tried is known of every prior that is searched for.
-    if measured or arm == "one_gaussian":
-        assert record.get("untried") is None
-    else:
-        assert set(record["untried"]) <= set(record["weights"])
+        assert_the_law_is_the_true_one_times_a_number(record)
+
+
+def assert_the_law_is_the_true_one_times_a_number(record):
+    """The chains take the given law times one number for all records, which they draw."""
+    times = [found["variance"]["learned"] / found["variance"]["true"] for found in record["class"].values()]
+    assert times == pytest.approx([times[0]] * len(times), rel=0.05) and all(found["curve_error"] < 0.05 for found in record["class"].values())
 
 
 def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp_path, monkeypatch):
@@ -202,7 +179,7 @@ def test_the_true_prior_of_a_yes_no_trait_is_given_in_log_odds(small_cohort, tmp
     assert np.isclose(unit, lost.x[1], rtol=0.05)  # the drawn threshold is that of 900 people's own liabilities
     expected = on_liability[prior["rows"]] * np.square(prior["deviation"] * unit)
     np.testing.assert_allclose(given, expected, rtol=1e-6)
-    assert np.isclose(record["variance"]["true"], record["variance"]["learned"], rtol=1e-6)
+    assert_the_law_is_the_true_one_times_a_number(record)
     # Ridge regression's score is that of the zeros and ones over their variance.
     from benchmarks.prior_study.exact_reml import fit_exact_gaussian
 

@@ -44,28 +44,25 @@ def _on_card(covariates):
     return [Covariates(cupy, cupy.asarray(own)) for own in covariates]
 
 
-def _run(codes, covariates, weights, residuals, steps, owner, borders=(), stays=True, directly=False):
+def _run(codes, covariates, weights, residuals, steps, owner, borders=(), stays=True):
     card = _card(codes, (1,) * len(codes), len(owner), borders, stays)
     state = People(cupy, _on_card(covariates), cupy.asarray(weights), cupy.asarray(residuals), owner)
     card.begin(state)
     products, curvatures = [], []
-    back, there = (card.back_directly, card.there_directly) if directly else (card.back, card.there)
     for group, step in zip(card.groups, steps):
         out = cupy.empty((len(owner), WIDTH))
-        if not directly:
-            card.open_group(group)
-        back(group, state, out)
+        card.open_group(group)
+        card.back(group, state, out)
         products.append(out.get())
-        there(group, cupy.asarray(step), state)
+        card.there(group, cupy.asarray(step), state)
         curvatures.append(state.curvatures.get())
-    back(card.groups[-1], state, out)
+    card.back(card.groups[-1], state, out)
     return [block.dosages for block in card.blocks], products, curvatures, out.get(), state.residuals.get()
 
 
-@pytest.mark.parametrize("directly", (False, True))
-def test_the_products_are_the_dense_ones(directly: bool) -> None:
+def test_the_products_are_the_dense_ones() -> None:
     codes, covariates, weights, residuals, steps = _problem()
-    kept, products, curvatures, after, left = _run(codes, covariates, weights, residuals, steps, OWNER, (50,), directly=directly)
+    kept, products, curvatures, after, left = _run(codes, covariates, weights, residuals, steps, OWNER, (50,))
     assert kept == [False, True]
     designs = [(part - part[:, :PEOPLE].mean(axis=1, keepdims=True)) / part[:, :PEOPLE].std(axis=1, keepdims=True) for part in codes]
     for column, disease in enumerate(OWNER):
@@ -86,20 +83,19 @@ def test_the_products_are_the_dense_ones(directly: bool) -> None:
         np.testing.assert_allclose(left[column], residual, atol=1e-5 * np.abs(residual).max())
 
 
-@pytest.mark.parametrize(("borders", "stays", "directly"), (((5, WIDTH - 1, WIDTH + 40), True, False), ((5, WIDTH - 1, WIDTH + 40), False, False), ((), False, True)))
-def test_genotypes_in_other_pieces_or_sent_anew_each_time_give_the_same_bits(borders: tuple[int, ...], stays: bool, directly: bool) -> None:
+@pytest.mark.parametrize("stays", (True, False))
+def test_genotypes_in_other_pieces_or_sent_anew_each_time_give_the_same_bits(stays: bool) -> None:
     problem = _problem()
-    here, there = _run(*problem, OWNER, directly=directly), _run(*problem, OWNER, borders=borders, stays=stays, directly=directly)
+    here, there = _run(*problem, OWNER), _run(*problem, OWNER, borders=(5, WIDTH - 1, WIDTH + 40), stays=stays)
     for one, other in zip((*here[1], *here[2], here[3], here[4]), (*there[1], *there[2], there[3], there[4]), strict=True):
         np.testing.assert_array_equal(other, one)
 
 
-@pytest.mark.parametrize("directly", (False, True))
-def test_a_column_alone_has_the_same_bits(directly: bool) -> None:
+def test_a_column_alone_has_the_same_bits() -> None:
     codes, covariates, weights, residuals, steps = _problem()
-    codes = codes if directly else [codes[0], codes[0]]
-    together = _run(codes, covariates, weights, residuals, steps, OWNER, directly=directly)
-    alone = _run(codes, covariates, weights, residuals[2:3], steps[:, 2:3], OWNER[2:3], directly=directly)
+    codes = [codes[0], codes[0]]
+    together = _run(codes, covariates, weights, residuals, steps, OWNER)
+    alone = _run(codes, covariates, weights, residuals[2:3], steps[:, 2:3], OWNER[2:3])
     for one, other in zip((*together[1], *together[2], together[3], together[4]), (*alone[1], *alone[2], alone[3], alone[4])):
         np.testing.assert_array_equal(one[2], other[0])
 
@@ -134,7 +130,7 @@ def test_the_tile_holds_every_record_s_values_and_their_powers() -> None:
 
 
 @pytest.mark.parametrize("beside", ((1, 1), (2,)))
-def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too(beside: tuple[int, ...]) -> None:
+def test_the_squares_are_exact_for_rare_alleles_too(beside: tuple[int, ...]) -> None:
     codes, covariates, weights, _residuals, _steps = _problem()
     rng = np.random.default_rng(6)
     for part, minus in ((codes[0], 1), (codes[1], -1)):  # one and five carriers of an allele, or everybody but them
@@ -149,16 +145,13 @@ def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too
     assert PADDED == -(-PEOPLE // 512) * 512
     card = _card(codes, beside, 11)
     state = People(cupy, _on_card(covariates), cupy.asarray(weights), cupy.zeros((3, PADDED), dtype=np.float32), np.arange(3))
-    out, regressions = cupy.full((2 * WIDTH, 3), np.nan), cupy.empty((2 * WIDTH, 3, 4), dtype=np.float32)
-    for here, found, slopes in card.squares(state):
-        out[here], regressions[here] = found, slopes
-    variance = rng.gamma(0.1, 0.01, (2 * WIDTH, 3))
-    spread = card.spread(state, lambda here: (cupy.asarray(variance[here]), regressions[here]))
+    out = cupy.full((2 * WIDTH, 3), np.nan)
+    for here, found, _regressions in card.squares(state):
+        out[here] = found
     every = np.concatenate(codes)[:, :PEOPLE].astype(float)
     design = (every - every.mean(axis=1, keepdims=True)) / every.std(axis=1, keepdims=True)
     wanted, all_of_it, spanned = (np.empty(out.shape) for _array in range(3))
     from_usual = every - 127.0 * np.rint(every.mean(axis=1, keepdims=True) / 127.0)
-    assert not spread[:, PEOPLE:].any()
     for disease, weight in enumerate(weights[:, :PEOPLE].astype(float)):
         basis = np.linalg.qr((covariates[disease][:, :PEOPLE] * np.sqrt(weight)).T)[0]
         rows = design * np.sqrt(weight)
@@ -166,21 +159,6 @@ def test_the_squares_and_the_predictor_s_variance_are_exact_for_rare_alleles_too
         rows = rows - (rows @ basis) @ basis.T
         wanted[:, disease] = (rows**2).sum(axis=1)
         all_of_it[:, disease] = from_usual**2 @ weight / every.var(axis=1)
-        exact = np.divide(variance[:, disease] @ rows**2 + (basis**2).sum(axis=1), weight, out=np.zeros(PEOPLE), where=weight > 0.0)
-        # The covariates' columns are in one piece of eleven digits: the regressions b of all records at once, by the weights' columns, rounded up or down, and the
-        # products with v b, to the nearest, half as much in the mean square. Of the root six times as much is allowed, for thousands of people, and 1e-5 for the rest.
-        lines = covariates[disease][:, :PEOPLE].astype(float)
-        inverse = np.linalg.pinv((lines * weight) @ lines.T, rcond=1e-12, hermitian=True)
-        tile, slopes = from_usual / every.std(axis=1, keepdims=True), (design * weight) @ lines.T @ inverse
-        steps = 2.0 * variance[:, disease, None] * (design - slopes @ lines)
-        rounded = sum(line**2 * ((variance[:, disease] * slope) ** 2 @ tile**2) * 4.0 for line, slope in zip(lines, slopes.T))
-        for line, turned in zip(lines, inverse @ lines):
-            rounded += 2.0 * turned**2 * np.einsum("ji,ji->i", steps, ((tile * (weight * line) ** 2) @ tile.T) @ steps)
-        counts = weight > 0.0
-        found, allowed = spread[disease, :PEOPLE].get(), 1e-5 * exact + 6.0 * 2.0**-11 / np.sqrt(3.0) * np.sqrt(rounded)
-        apart = np.abs(found - exact)[counts] / allowed[counts]
-        assert np.all(apart <= 1.0), f"{apart.max():.2f} times what is allowed"
-        assert not found[~counts].any()
     assert not out[9, 0]  # the first disease's covariates span it
     wanted[9, 0] = 0.0
     # What single precision rounds: a weight's two pieces of 11 digits by at most two units, the scale's square by one, the mean's part by a half, and each

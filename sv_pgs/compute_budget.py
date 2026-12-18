@@ -100,7 +100,7 @@ class ComputeBudget:
     host_bytes: int
     cpu_threads: int
     measured_on_cards: bool = False
-    """Measured traits are fitted on the cards too. Else they are on the processors, also beside a card."""
+    """Measured traits are fitted on the cards. Else they are on the processors, as yes/no traits always are."""
 
     @property
     def working_bytes(self) -> int:

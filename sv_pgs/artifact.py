@@ -46,7 +46,6 @@ from sv_pgs.fast_scoring import (
 )
 from sv_pgs.finished import IDENTITY_FILE, layout_digest, named_digest
 from sv_pgs.model_acceptance import PUBLISHED_WEIGHT, SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
-from sv_pgs.scale_mixture import MixtureHyperparameters
 
 
 def read_arrays(path: str | Path, names: Sequence[str], optional: Sequence[str] = ()) -> dict[str, NDArray]:
@@ -108,12 +107,12 @@ def map_archive(path: str | Path, names: Sequence[str]) -> dict[str, NDArray]:
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v14"
+MODEL_FORMAT = "svpgs-model v15"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
 _DRAW_LAW_PREFIX = "draw_law"
-"""Each scoring model's draw law is saved as its arrays under this name: a mixture's parameters, or a sampled posterior's draws themselves."""
+"""Each scoring model's draw law is saved as its arrays under this name."""
 
 
 @dataclass(frozen=True)
@@ -210,7 +209,7 @@ class FittedModel:
     covariate_columns: BoolArray
     scoring: tuple[ScoringModel, ...]
     noise_variance: F64Array
-    hyperparameters: tuple[MixtureHyperparameters | SavedLaw, ...]
+    hyperparameters: tuple[SavedLaw, ...]
     certificate: Mapping[str, F64Array]
     fit_counts: Mapping[str, int]
     refusals: tuple[str, ...]
@@ -270,7 +269,7 @@ class FittedModel:
                 continue
             own, notes, searched = f"model {index}: ", ending_notes(self.certificate, index), bool(self.certificate["penalty_weights"][index])
             reasons = [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
-            if not searched and self.certificate["effective_effects"][index] == 0.0:  # ``null_fit``
+            if not searched and self.certificate["effective_effects"][index] == 0.0:  # the covariates alone
                 own_score = "genetic score of its own, only what the published scores and its covariates say" if PUBLISHED_WEIGHT in self.certificate else "genetic score, only what its covariates say"
                 LOGGER.warning("%s has no %s: %s", self.model_names[index], own_score, "; ".join(reasons))
                 continue
@@ -427,9 +426,8 @@ def load_model(path: str | Path) -> FittedModel:
         raise InputError(f"{source} is damaged: {type(error).__name__}: {error}") from error
 
 
-def _law(arrays: Mapping[str, np.ndarray], index: int) -> MixtureHyperparameters | SavedLaw:
-    kind = SavedLaw if f"hyperparameters/{index}/numbers" in arrays else MixtureHyperparameters
-    return kind(**{field.name: arrays[f"hyperparameters/{index}/{field.name}"] for field in fields(kind)})
+def _law(arrays: Mapping[str, np.ndarray], index: int) -> SavedLaw:
+    return SavedLaw(**{field.name: arrays[f"hyperparameters/{index}/{field.name}"] for field in fields(SavedLaw)})
 
 
 def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:

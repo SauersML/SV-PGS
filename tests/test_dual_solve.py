@@ -6,15 +6,13 @@ kappa in float64 carries relative error <= dimension * kappa * eps.
 
 from __future__ import annotations
 
-import sys
 
 import numpy as np
 import pytest
 
-from sv_pgs import dual_solve, side_by_side, trait_data
-from sv_pgs.covariates import DualModels, column_squares
-from tests.oracles import DenseDualSource, mean_from_dual, rounded_operand
-from tests.memory_budget import run_within_budget
+from sv_pgs import trait_data
+from sv_pgs.covariates import DualModels
+from tests.oracles import DenseDualSource, rounded_operand
 
 EPS = np.finfo(np.float64).eps
 MODEL_COUNT = 4
@@ -52,73 +50,6 @@ def _dense(genotypes, covariates, weights, variances, model):
     precision = design.T @ design + np.diag(1.0 / variances[:, model])
     operator = np.eye(genotypes.shape[0]) + design @ (variances[:, model][:, None] * design.T)
     return projector, design, precision, operator
-
-
-def _setup(seed: int):
-    genotypes, bounds, covariates, weights, variances, prior_mean, response = _problem(seed)
-    source = DenseDualSource(genotypes, bounds)
-    models = DualModels(weights, variances, covariates)
-    return genotypes, source, models, covariates, weights, variances, prior_mean, response
-
-
-def _solve_bound(right):
-    """A bound float64 attains for the well-conditioned test systems: half its digits."""
-    return np.linalg.norm(right, axis=0) * np.sqrt(EPS)
-
-
-def _exact_solve(source, models, right, count):
-    return dual_solve.certified_block_cg(source, models, right, np.arange(right.shape[1]), _solve_bound(right), count, "test")
-
-
-def budgeted_solve(genotypes, bounds, weights, variances, covariates, right, column_models, bound):
-    """A certified solve, built and run inside the budget."""
-    source, count = DenseDualSource(genotypes, bounds), side_by_side.PassCount()
-    models = DualModels(weights, variances, covariates)
-    _solution, norms = dual_solve.certified_block_cg(source, models, right, column_models, bound, count, "test")
-    return norms, count.passes
-
-
-def reserve(rows: int, columns: int) -> int:
-    """Reserve, without writing, the float64 block a p-side Krylov state would hold."""
-    return int(np.empty((rows, columns)).shape[0])
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="the budget reads /proc/self/status")
-def test_the_certified_solve_holds_only_sample_side_state() -> None:
-    """The solve keeps O(n C) sample-side state and O(p_b C) per block, never a p x C array.
-
-    The budget is a tenth of one p x C float64 block (the primal plan's Krylov state), which the
-    problem makes 400 times its n x C one, so the solve fits only if nothing p-side is allocated;
-    the same budget refuses a p x C reservation.
-    """
-    genotypes, bounds, covariates, weights, variances, _prior_mean, _response = _problem(71, sample_count=100, variant_count=40000, block=100)
-    columns_per_model = 16
-    column_models = np.repeat(np.arange(MODEL_COUNT), columns_per_model)
-    models = DualModels(weights, variances, covariates)
-    right = models.complement(np.random.default_rng(72).standard_normal((genotypes.shape[0], column_models.size)), column_models)
-    bound = _solve_bound(right)
-    primal_block = genotypes.shape[1] * column_models.size * np.dtype(np.float64).itemsize
-    budget = primal_block // 10
-    one_block = (genotypes[:, :100], bounds[:1], weights, variances[:100], covariates, right, column_models, bound)  # loads the kernels
-    residual_norm, passes = run_within_budget(
-        budgeted_solve, genotypes, bounds, weights, variances, covariates, right, column_models, bound, working_bytes=budget, warmup=one_block
-    )
-    assert np.all(residual_norm <= bound)
-    assert passes > 0
-    with pytest.raises(AssertionError, match="past its working_bytes budget"):
-        run_within_budget(reserve, genotypes.shape[1], column_models.size, working_bytes=budget)
-
-
-def test_the_certificate_is_the_exact_residual() -> None:
-    genotypes, source, models, covariates, weights, variances, prior_mean, response = _setup(6)
-    right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
-    solution, norms = _exact_solve(source, models, right, side_by_side.PassCount())
-    assert np.all(norms <= _solve_bound(right))
-    operators = [_dense(genotypes, covariates, weights, variances, model)[3] for model in range(MODEL_COUNT)]
-    exact = right - np.column_stack([operators[model] @ solution[:, model] for model in range(MODEL_COUNT)])
-    # Two float64 evaluations of b - S z differ by the rounding of S z: n eps ||S|| ||z|| per column.
-    rounding = np.array([genotypes.shape[0] * EPS * np.linalg.norm(operators[model], 2) * np.linalg.norm(solution[:, model]) for model in range(MODEL_COUNT)])
-    assert np.all(np.abs(np.linalg.norm(exact, axis=0) - norms) <= rounding)
 
 
 def test_rounded_operand_meets_its_normwise_bound_and_keeps_zeros() -> None:
@@ -183,27 +114,6 @@ def _rank_losing_problem(seed: int):
     return genotypes, bounds, covariates, weights, variances, prior_mean, response
 
 
-@pytest.mark.parametrize("problem", [_problem, _rank_losing_problem])
-def test_the_dual_mean_is_the_posterior_mean_of_every_model(problem) -> None:
-    """On a model's own rows, also where the covariates lose rank on them: the squares and the mean are off their column space."""
-    genotypes, bounds, covariates, weights, variances, prior_mean, response = problem(21)
-    source = DenseDualSource(genotypes, bounds)
-    models = DualModels(weights, variances, covariates)
-    count = side_by_side.PassCount()
-    squares = column_squares(source, models, count)
-    right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
-    solution, norms = _exact_solve(source, models, right, count)
-    mean = mean_from_dual(source, models, prior_mean, solution, count)
-    for model in range(MODEL_COUNT):
-        projector, design, precision, _operator = _dense(genotypes, covariates, weights, variances, model)
-        expected_squares = np.sum(design * design, axis=0)
-        np.testing.assert_allclose(squares[:, model], expected_squares, rtol=0.0, atol=genotypes.shape[0] * np.sqrt(EPS) * expected_squares.max())
-        root = np.sqrt(weights[:, model])
-        exact = np.linalg.solve(precision, design.T @ (projector @ (root * response[:, model])) + prior_mean[:, model] / variances[:, model])
-        error = mean[:, model] - exact
-        assert np.sqrt(float(error @ precision @ error)) <= float(norms[model]) * (1.0 + np.linalg.cond(precision) * EPS * genotypes.shape[1])
-
-
 def test_the_likelihood_takes_rank_losing_covariates_and_missing_targets_off_its_rows() -> None:
     genotypes, bounds, covariates, weights, variances, _prior_mean, response = _rank_losing_problem(22)
     training, source = (weights > 0).astype(np.float64), DenseDualSource(genotypes, bounds)
@@ -214,14 +124,6 @@ def test_the_likelihood_takes_rank_losing_covariates_and_missing_targets_off_its
     for model in range(MODEL_COUNT):
         expected = np.sum(np.square(_dense(genotypes, covariates, training, variances, model)[1]), axis=0)
         np.testing.assert_allclose(gaussian.unit_squares[:, model], expected, rtol=0.0, atol=genotypes.shape[0] * np.sqrt(EPS) * expected.max())
-
-
-def test_a_residual_that_is_not_finite_is_never_certified() -> None:
-    genotypes, source, models, _covariates, _weights, _variances, prior_mean, response = _setup(26)
-    right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
-    right[5, 1] = np.nan
-    with np.testing.assert_raises(FloatingPointError):
-        _exact_solve(source, models, right, side_by_side.PassCount())
 
 
 def test_each_models_covariate_whitener_projects_onto_its_rows_covariates_when_they_lose_rank() -> None:

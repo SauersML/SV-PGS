@@ -9,8 +9,8 @@ from sv_pgs import stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.saved_fit import ModelFit
 from sv_pgs.saved_values import read, write
+from sv_pgs.trait_fit import ModelFit
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.test_fit_model import _certificate

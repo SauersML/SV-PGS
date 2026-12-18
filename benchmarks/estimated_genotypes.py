@@ -233,7 +233,7 @@ def fit(folder: Path, name: str, method: str, trait: str, out: Path) -> None:
         values = values - covariates @ np.linalg.lstsq(covariates, values, rcond=None)[0]
         rows.append({
             "genotypes": name, "method": method, "trait": trait, "seed": int(place.name.rsplit("_s", 1)[1]), "failed": scores is None,
-            **{key: meta.get(key) for key in ("converged", "fit_seconds", "fitted_together", "learning_seconds", "remaining_gain", "passes")},
+            **{key: meta.get(key) for key in ("converged", "fit_seconds", "fitted_together", "passes")},
             "products": (values.T @ values).tolist(),
         })
         print(json.dumps({key: value for key, value in rows[-1].items() if key != "products"}), flush=True)

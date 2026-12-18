@@ -170,10 +170,6 @@ class _PeerTile:
         return self._run(self._tile.rmatmat, left.prepared[self._device_id])
 
     @gpu_guard.traced
-    def matmat(self, right: Any) -> Any:
-        return self._run(self._tile.matmat, self._there(right))
-
-    @gpu_guard.traced
     def accumulate_matmat(self, right: Any, image: Any, relative_error: float) -> None:
         with _cupy_device_context(self._cupy, self._device_id):
             partial = self._cupy.zeros(tuple(image.shape), dtype=image.dtype)
@@ -183,14 +179,6 @@ class _PeerTile:
     @gpu_guard.traced
     def weighted_column_squares(self, weights: Any) -> Any:
         return self._run(self._tile.weighted_column_squares, self._there(weights))
-
-    @gpu_guard.traced
-    def weighted_row_squares(self, weights: Any) -> Any:
-        return self._run(self._tile.weighted_row_squares, self._there(weights))
-
-    @gpu_guard.traced
-    def columns(self, local: Any) -> Any:
-        return self._run(self._tile.columns, self._there(local))
 
 
 class ShardedDualSource(DualTileSource):
@@ -302,8 +290,8 @@ class ShardedDualSource(DualTileSource):
 
     def native_blocks(self) -> Iterator[tuple[int, int, Any, int]]:
         """Every block in variant order on its own device: (start, stop, tile, device_id), the tile valid until the next block is asked for.
-        The caller enters the device; no device context spans a yield. For work that moves its operands to the codes once a block, such
-        as a mean-field sweep (work ``in_order``), where a tile of ``blocks`` would copy every product home."""
+        The caller enters the device; no device context spans a yield. For work that moves its operands to the codes once a block (work
+        ``in_order``), where a tile of ``blocks`` would copy every product home."""
         iterators = [iter(shard.iter_tiles()) for shard in self._shards]
         for block, (start, stop) in enumerate(self.block_bounds):
             position = int(self.plan.block_devices[block])

@@ -38,9 +38,6 @@ class _Dense:
     def accumulate(self, right, image):
         image += self.genotypes @ right
 
-    def row_squares(self, weights):
-        return self.genotypes**2 @ weights
-
     def columns(self, variants):
         return self.genotypes[:, variants]
 
@@ -66,7 +63,7 @@ def test_shared_rows_keep_every_code_and_multiply_as_the_codes_do(exceptions, im
     dense.accumulate(right, image)
     shared.accumulate(right, other)
     for expected, actual in (
-        (dense.back(left), shared.back(left)), (dense.back_squared(left**2), shared.back_squared(left**2)), (image, other), (dense.row_squares(right[:, 0] ** 2), shared.row_squares(right[:, 0] ** 2)),
+        (dense.back(left), shared.back(left)), (dense.back_squared(left**2), shared.back_squared(left**2)), (image, other),
     ):
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
 
@@ -86,7 +83,7 @@ def test_products_take_the_records_they_are_given_and_no_others(place):
     dense.accumulate(right, image)
     shared.accumulate(right, other)
     for expected, actual in (
-        (dense.back(left), shared.back(left)), (dense.back_squared(left**2), shared.back_squared(left**2)), (image, other), (dense.row_squares(right[:, 0] ** 2), shared.row_squares(right[:, 0] ** 2)),
+        (dense.back(left), shared.back(left)), (dense.back_squared(left**2), shared.back_squared(left**2)), (image, other),
     ):
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
 
@@ -96,9 +93,8 @@ def test_sums_of_squares_keep_their_digits_for_rare_records_too(exceptions, impu
     """Nothing in such a sum cancels, so it is right to its own last digits, also where one person in 300 has a copy."""
     rng = np.random.default_rng(13)
     dense, shared = _both(_cohort(exceptions, imputed))
-    weights, effects = rng.random((PEOPLE, 3)), rng.random(VARIANTS)
+    weights = rng.random((PEOPLE, 3))
     np.testing.assert_allclose(shared.back_squared(weights), dense.back_squared(weights), rtol=3e-14, atol=0)
-    np.testing.assert_allclose(shared.row_squares(effects), dense.row_squares(effects), rtol=3e-14, atol=0)
 
 
 def test_people_in_several_stretches_are_added_in_one_order(monkeypatch):
@@ -171,7 +167,7 @@ def test_the_number_of_workers_changes_no_bit():
         shared.accumulate(right, image)
         single = np.zeros((PEOPLE, 23), dtype=np.float32)
         shared.accumulate(right, single)
-        return shared.back(left), shared.back_squared(left**2), image, shared.row_squares(right[:, 0] ** 2), shared.back(left, kind=np.float32), single
+        return shared.back(left), shared.back_squared(left**2), image, shared.back(left, kind=np.float32), single
 
     expected = products()
     try:

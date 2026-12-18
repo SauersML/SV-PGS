@@ -513,8 +513,8 @@ def each(pool: ThreadPoolExecutor, work: Callable[..., Any], *arguments: Iterabl
 HOST_PIECE_BYTES = 1 << 25
 # Chosen by hand: 256 MB, so that a card has thousands of records at once: where a sum is cut has to be one number for all, and no number is the right one.
 DEVICE_PIECE_BYTES = 1 << 28
-"""The bytes of one piece of a sum over the records. A sum's last digits depend on where it is cut, and near a tie a search on
-its last digits: the memory that is free says how many pieces are held at once, never how large one is."""
+"""The bytes of one piece of a sum over the records. A sum's last digits depend on where it is cut, and every draw after it on
+those: the memory that is free says how many pieces are held at once, never how large one is."""
 
 
 def piece_rows(array_module: Any, row_bytes: int, rows: int, room: int) -> int:

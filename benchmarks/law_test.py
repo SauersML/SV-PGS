@@ -3,7 +3,7 @@
     python -m benchmarks.law_test cohort SOURCE COHORT [--people N --records M]    traits and true laws on a cohort of ``simulate.py``; again: the new ones;
                                                                                    --kinds KIND... --draws FIRST STOP: only these
     python -m benchmarks.law_test products COHORT                                  what every test shares; once more after new traits
-    python -m benchmarks.law_test learn COHORT STORE TRAIT LAW.npz LABEL           the installed package's own fit of a yes/no trait, and its law
+    python -m benchmarks.averages.learn_on_genotypes COHORT STORE OUT TRAIT...      the law that the package learns of a trait, from each of its starts
     python -m benchmarks.law_test test COHORT TABLE.tsv TRAIT=LAW.npz...           a row for each law
     python -m benchmarks.law_test table TABLE.tsv...
     python -m benchmarks.law_test compare NEW OLD TABLE.tsv...                     may the law labelled NEW replace OLD? Kind by kind, on the same draws
@@ -440,59 +440,6 @@ def test(folder: Path, out: Path, asked: list[str], sweeps: int, chains: int, wo
     print(f"most memory {resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / 1e6:.0f} GB", flush=True)
 
 
-# ---------------------------------------------------------------- the package's own law
-
-
-def learn(folder: Path, store_folder: Path, name: str, out: Path, label: str) -> None:
-    """The installed package's fit of one yes/no trait, as it is, and the law it ends with. A measured trait's fit learns a law from each of two starts: ``averages.learn_on_genotypes`` writes those."""
-    from benchmarks import fitting
-    from benchmarks.prior_study.arms import replaced
-    from sv_pgs import stage2_wiring
-    from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.scale_mixture import class_log_density, log_scale
-
-    trait, covariates, kept = Trait(folder, name), np.load(folder / "people.npz")["covariates"], {}
-    if trait.cases is None:
-        raise SystemExit(f"{name} is a measured trait: benchmarks.averages.learn_on_genotypes writes the laws the package learns of it")
-    load, score = stage2_wiring.load_statistics, stage2_wiring.scoring_models
-
-    def loaded(place):
-        statistics = load(place)
-        kept.update(rows=np.array(statistics.active_rows, dtype=np.int64), deviations=np.array(statistics.scales) / CODES_PER_ALLELE)
-        return statistics
-
-    def scored(searched, *arguments, **options):
-        kept["prior"] = searched.prior
-        return score(searched, *arguments, **options)
-
-    training, held = np.flatnonzero(trait.training), np.flatnonzero(~trait.training)
-    design, values = np.column_stack([np.ones(training.size), covariates[training]]), trait.values[training][:, None]
-    began = time.perf_counter()
-    with (
-        DosageStore.open(store_folder) as store, replaced(stage2_wiring, load_statistics=loaded, scoring_models=scored),
-    ):
-        fit = fitting.inside(store, training, design, values, seed=0)
-    seconds, prior, hyperparameters = time.perf_counter() - began, kept["prior"], fit.hyperparameters[0]
-    count = np.load(folder / "records.npz")["kind"].size
-    if prior.class_index.size != kept["rows"].size:
-        raise ValueError("the learned law has other records than the statistics")
-    kind, scale = np.zeros(count, dtype=np.int64), np.zeros(count)
-    kind[kept["rows"]] = prior.class_index
-    scale[kept["rows"]] = np.exp(log_scale(prior, hyperparameters.coefficients)) / np.square(kept["deviations"])
-    scoring, codes, predicted = fit.scoring[0], np.load(folder / "codes.npy", mmap_mode="r"), np.zeros(held.size)
-    rows = np.asarray(scoring.store_rows)
-    for piece in pieces(rows.size):
-        predicted += (scoring.coefficients[piece] / scoring.signed_scales[piece]) @ (np.take(codes[rows[piece]], held, axis=1).astype(np.float64) - CODES_PER_ALLELE)
-    r2, lost = trait.judged(predicted * trait.cases * (1.0 - trait.cases))
-    share = np.exp(class_log_density(prior, hyperparameters.coefficients))
-    certificate = fit.certificate
-    write_law(out, share / share.sum(axis=1, keepdims=True), kind, np.exp(prior.log_variance_grid), scale, "log odds", label=label, commit=commit(),
-              seconds=round(seconds), converged=bool(certificate.outer_criterion_met[0]), r2_fit=round(r2, 5), lost_fit=lost, untried=str(certificate.untried_weights[0]),
-              open_weights=np.array([block.name for block, weight in zip(prior.smoothing_blocks, hyperparameters.log_smoothing, strict=True) if np.isfinite(weight)], dtype=str))
-    print("LEARNED", json.dumps({"trait": name, "label": label, "seconds": round(seconds), "r2_fit": r2, "lost_fit": lost, "converged": bool(certificate.outer_criterion_met[0]),
-                                 "never tried": str(certificate.untried_weights[0])}), flush=True)
-
-
 def table(paths: list[Path]) -> None:
     rows = [row for path in paths for row in csv.DictReader(open(path), delimiter="\t")]
     for trait in dict.fromkeys(row["trait"] for row in rows):
@@ -551,12 +498,6 @@ def main() -> None:
     make.add_argument("--kinds", nargs="+", choices=TRAITS, default=list(TRAITS))
     make.add_argument("--draws", type=int, nargs=2, default=(0, DRAWS), metavar=("FIRST", "STOP"))
     steps.add_parser("products").add_argument("cohort", type=Path)
-    of_package = steps.add_parser("learn")
-    of_package.add_argument("cohort", type=Path)
-    of_package.add_argument("store", type=Path, help="the cohort's store (``run_commit.py store``)")
-    of_package.add_argument("trait")
-    of_package.add_argument("law", type=Path)
-    of_package.add_argument("label")
     judge = steps.add_parser("test")
     judge.add_argument("cohort", type=Path)
     judge.add_argument("table", type=Path)
@@ -577,8 +518,6 @@ def main() -> None:
         cohort(asked.source, asked.cohort, asked.people, asked.records, asked.kinds, range(FINAL, FINAL + DRAWS) if asked.final else range(*asked.draws))
     elif asked.step == "products":
         shared(asked.cohort)
-    elif asked.step == "learn":
-        learn(asked.cohort, asked.store, asked.trait, asked.law, asked.label)
     elif asked.step == "test":
         test(asked.cohort, asked.table, asked.laws, asked.sweeps, asked.chains, asked.workers, asked.means)
     elif asked.step == "compare":

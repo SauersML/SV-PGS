@@ -7,19 +7,14 @@ A fit asks its source for a product or a sweep with ``together(work, request)``.
 it waits until every fit in step with it has asked for something; one read then answers them all, each kind of work once over all
 its requests. An answer is the same to the bit whichever share the read, and so is a whole fit alone or beside others.
 
-A fit is in step but where it works for long by itself, as on its prior. Of those ``apart`` nobody knows when they ask again. So the others wait for
+A fit is in step but where it works for long by itself, as on its records' table. Of those ``apart`` nobody knows when they ask again. So the others wait for
 them no longer than a read takes: the machine is then theirs for up to half of the time, and one that never ends holds nobody up.
 
 Some work takes hardly longer for many fits than for one, as sampling on a card does. Who asks for it as their ``last`` waits until all in step have come so far, and it is done for all.
 
-A fit may have jobs of its own (the orders of its mode search): they take its place among the others until the last is done. What takes much
-memory a fit does in its ``turn``: the others go on, and who needs one too waits until there is room for it. Nobody waits for who waits for a turn.
-
 How many sit side by side is decided before the first begins, and can be too many: not every array has a lease. A fit that finds no room beside the others
 leaves its seat for good, and is taken up again when one of them has ended. Where the process has taken more than there is, the next read is refused to the one
 that sits last, and the others wait until it has left: so they don't all leave at once. Before a seat takes its next fit it asks whether there still is ``room``.
-
-On the processors its search for a prior runs ``elsewhere``, in a process that its seat keeps for it (``own_process``): threads would take turns there.
 """
 from __future__ import annotations
 
@@ -35,14 +30,11 @@ from concurrent.futures import FIRST_EXCEPTION, ThreadPoolExecutor, wait
 from dataclasses import dataclass, field
 from typing import Any, Protocol
 
-import numba
 import numpy as np
 
 from sv_pgs.compiled import LAUNCH
-from sv_pgs.fit_journal import carried
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.memory_broker import HOST, begin, current_broker
-from sv_pgs.own_process import OwnProcess
 from sv_pgs.progress import log, timing
 from sv_pgs.shared_codes import HeldRecords
 
@@ -52,8 +44,8 @@ class DualTile(Protocol):
 
     `sample_operand(left, relative_error)` prepares a read's sample-side operand once for every
     block (relative_error > 0); `rmatmat` takes that operand or a plain array (exact);
-    `accumulate_matmat(right, image, relative_error)` adds X_b R~ into the read's image; `matmat` is
-    exact. The error budget is normwise per column: ||L~_k - L_k||_2 <= relative_error ||L_k||_2.
+    `accumulate_matmat(right, image, relative_error)` adds X_b R~ into the read's
+    image. The error budget is normwise per column: ||L~_k - L_k||_2 <= relative_error ||L_k||_2.
     """
 
     @property
@@ -68,28 +60,12 @@ class DualTile(Protocol):
         """X_b' left for left (n, K) or its prepared operand: (p_b, K)."""
         ...
 
-    def matmat(self, right: Any) -> Any:
-        """X_b right for right (p_b, K): (n, K), exact."""
-        ...
-
     def accumulate_matmat(self, right: Any, image: Any, relative_error: float) -> None:
         """image += X_b R~ with ||R~_k - right_k||_2 <= relative_error ||right_k||_2."""
         ...
 
     def weighted_column_squares(self, weights: Any) -> Any:
         """(X_b * X_b)' weights for weights (n, M): (p_b, M)."""
-        ...
-
-    def weighted_row_squares(self, weights: Any) -> Any:
-        """(X_b * X_b) weights for weights (p_b,): (n,)."""
-        ...
-
-    def columns(self, local: Any) -> Any:
-        """X_b[:, local] as dense float64: (n, len(local))."""
-        ...
-
-    def part(self, start: int, stop: int) -> DualTile:
-        """The tile of its columns ``start`` to ``stop``."""
         ...
 
 
@@ -151,22 +127,6 @@ class DualTileSource(Protocol):
     def apart(self) -> contextlib.AbstractContextManager[None]:
         """Within it a fit may work for long between two reads, and fits beside it don't wait for it (``side_by_side``). Here nobody waits."""
         return contextlib.nullcontext()
-
-    def in_step(self) -> contextlib.AbstractContextManager[None]:
-        """The opposite within ``apart``: it reads again and again, with little between, so the others do wait for it."""
-        return contextlib.nullcontext()
-
-    def elsewhere(self, function: Callable[..., Any], *arguments: Any) -> Any:
-        """``function(*arguments)``, a fit's long work by itself, which uses this source only through what the ``arguments`` do when it calls
-        them. Beside others it has a process of its own (``side_by_side``). Here it runs as any call does."""
-        return function(*arguments)
-
-    def turn(self, nbytes: int = 0, on_card: bool = False) -> contextlib.AbstractContextManager[Any]:
-        """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time or, where
-        it says how many ``nbytes`` of the host's that are, as many as have room there. ``on_card`` there are as many turns as ``side_by_side`` was told,
-        also within one on the host. Here it is alone, and MemoryError says that it has none."""
-        broker = current_broker()
-        return contextlib.nullcontext() if broker is None or not nbytes else broker.reserve(HOST, nbytes, "what a fit holds in its turn")
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
@@ -308,108 +268,20 @@ class _Asked:
         self.answered = False
 
 
-_Place = tuple[int, ...]
-"""A seat: those of ``place``'s own jobs are (*place, 0), (*place, 1), ... The first caller's is ()."""
-
-
 class _Meeting:
     """Where all who are seated wait for each other."""
 
-    def __init__(self, source: Any, card_turns: int, process_bytes: int) -> None:
-        self.source, self._card_turns, self._process_bytes = source, card_turns, process_bytes
-        self._seated: set[_Place] = {()}
-        self._asked: dict[_Place, _Asked] = {}
+    def __init__(self, source: Any, seats: int) -> None:
+        self.source = source
+        self._seated = set(range(seats))
+        self._asked: dict[int, _Asked] = {}
         self._change = threading.Condition()
-        self._apart: set[_Place] = set()
-        self._in_line: set[_Place] = set()
-        """Those apart that ask for nothing before they have their turn."""
+        self._apart: set[int] = set()
         self._ready: float | None = None
         """Since when nobody in step has yet to ask."""
         self._read_seconds = 0.0
-        self._turns = threading.Condition()
-        self._inside = {False: 0, True: 0}
-        """Those in a turn on the host, and on the card."""
-        self._processes: dict[_Place, tuple[OwnProcess, contextlib.ExitStack]] = {}
-        """Each seat's, with what ends it and gives its lease back."""
-        self._searching: set[_Place] = set()
 
-    def elsewhere(self, seat: _Place, function: Callable[..., Any], arguments: tuple[Any, ...]) -> Any:
-        """``function(*arguments)`` in the process of ``seat``, on its equal part of the processors among those who are there."""
-        with self._change:
-            if seat not in self._seated:
-                raise _Stopped
-            if seat not in self._processes or self._processes[seat][0].ended:
-                self._end_process(seat)
-                self._start_process(seat)
-            process, _end = self._processes[seat]
-            self._searching.add(seat)
-        try:
-            return process.call(function, *arguments)
-        finally:
-            with self._change:
-                self._searching.discard(seat)
-
-    def _start_process(self, seat: _Place) -> None:
-        with contextlib.ExitStack() as held:
-            if (broker := current_broker()) is not None:
-                held.enter_context(broker.reserve(HOST, self._process_bytes, "the process of a search for a prior"))
-            process = OwnProcess(lambda: max(1, numba.get_num_threads() // max(1, len(self._searching))))
-            held.callback(process.close)
-            self._processes[seat] = process, held.pop_all()
-
-    def _end_process(self, seat: _Place) -> None:
-        _process, held = self._processes.pop(seat, (None, None))
-        if held is not None:
-            held.close()
-
-    @contextlib.contextmanager
-    def turn(self, seat: _Place, nbytes: int, on_card: bool) -> Iterator[None]:
-        """``DualTileSource.turn`` among all who are seated."""
-        room = self._begun(nbytes, on_card, waits=False)
-        if room is None:
-            self._stands(seat, True)
-            try:
-                room = self._begun(nbytes, on_card, waits=True)
-            finally:
-                self._stands(seat, False)
-        try:
-            with room:
-                yield
-        finally:
-            with self._turns:
-                self._inside[on_card] -= 1
-                self._turns.notify_all()
-
-    def _begun(self, nbytes: int, on_card: bool, waits: bool) -> contextlib.AbstractContextManager[Any] | None:
-        """What the turn holds that begins with this, None where it would have to wait and ``waits`` is not."""
-        with self._turns:
-            while (room := self._room(nbytes, on_card)) is None and waits:
-                self._turns.wait()
-            self._inside[on_card] += room is not None
-            return room
-
-    def _stands(self, seat: _Place, in_line: bool) -> None:
-        with self._change:
-            if seat in self._seated:
-                (self._in_line.add if in_line else self._in_line.discard)(seat)
-                self._changed()
-
-    def _room(self, nbytes: int, on_card: bool) -> contextlib.AbstractContextManager[Any] | None:
-        """What a turn with ``nbytes`` holds, or None as long as it has to wait for one that others have. Only who would be alone has caches dropped
-        for it, and is refused where that is not enough. The card's turns are counted before the fits start."""
-        if on_card:
-            return contextlib.nullcontext() if self._inside[on_card] < self._card_turns else None
-        if not self._inside[on_card]:
-            return DualTileSource.turn(self.source, nbytes)
-        broker = current_broker()
-        if broker is None or not nbytes or broker.remaining(HOST) < nbytes:
-            return None
-        try:
-            return DualTileSource.turn(self.source, nbytes)
-        except MemoryError:  # somebody was faster
-            return None
-
-    def ask(self, seat: _Place, work: Work, request: Any, last: bool) -> Any:
+    def ask(self, seat: int, work: Work, request: Any, last: bool) -> Any:
         with self._change:
             if seat not in self._seated:
                 raise _Stopped
@@ -427,14 +299,12 @@ class _Meeting:
             raise _Stopped
         return asked.answer
 
-    def part(self, seat: _Place, apart: bool) -> bool:
-        """``seat`` goes ``apart`` or comes back in step: how it was before."""
+    def part(self, seat: int, apart: bool) -> None:
+        """``seat`` goes ``apart`` or comes back in step."""
         with self._change:
-            before = seat in self._apart
             if seat in self._seated:
                 (self._apart.add if apart else self._apart.discard)(seat)
                 self._changed()
-        return before
 
     def _changed(self) -> None:
         """Who asked, left or parted may have been the last that the others waited for."""
@@ -447,7 +317,7 @@ class _Meeting:
             self._change.notify_all()
 
     def _all_asked(self) -> bool:
-        return len(self._asked) == len(self._seated) - len(self._in_line)
+        return len(self._asked) == len(self._seated)
 
     def _patience(self) -> float | None:
         """The seconds until those who asked are answered; None while somebody in step has yet to ask."""
@@ -455,47 +325,23 @@ class _Meeting:
             return None
         return 0.0 if self._all_asked() else self._ready + self._read_seconds - time.monotonic()
 
-    def _within(self, place: _Place) -> set[_Place]:
-        return {seat for seat in self._seated if seat[: len(place)] == place}
-
-    def beside(self, place: _Place) -> int:
-        """How many of ``place``'s own jobs are seated."""
+    def beside(self) -> int:
+        """How many are seated."""
         with self._change:
-            return len({seat[: len(place) + 1] for seat in self._within(place)})
+            return len(self._seated)
 
-    def divide(self, place: _Place, seats: int) -> list[_Place]:
-        """The ``seats`` that ``place`` is given up for."""
-        own = [(*place, seat) for seat in range(seats)]
+    def leave(self, seat: int) -> None:
         with self._change:
-            self._seated.remove(place)
-            self._seated.update(own)
-        return own
-
-    def leave(self, seat: _Place) -> None:
-        """``seat`` is free; the last to leave gives the place back in the same moment, so that nobody reads without who sat there."""
-        self._end_process(seat)
-        with self._change:
-            if seat not in self._seated:
-                return
-            self._seated.remove(seat)
-            self._apart.discard(seat)
-            self._in_line.discard(seat)
-            if not self._within(seat[:-1]):
-                self._seated.add(seat[:-1])
-            self._changed()
-
-    def stop(self, place: _Place) -> None:
-        """``place`` taken back from all who sit in its stead."""
-        with self._change:
-            if within := self._within(place):
-                self._seated = self._seated - within | {place}
-                self._apart -= within
-                self._in_line -= within
-                self._asked = {seat: asked for seat, asked in self._asked.items() if seat not in within}
+            if seat in self._seated:
+                self._seated.remove(seat)
+                self._apart.discard(seat)
                 self._changed()
-                self._change.notify_all()
-        for seat in within:
-            self._end_process(seat)
+
+    def stop(self) -> None:
+        """Nobody is seated any more, and nobody has an answer to wait for."""
+        with self._change:
+            self._seated, self._apart, self._asked = set(), set(), {}
+            self._change.notify_all()
 
     def _answer(self) -> None:
         """Runs what was asked for, or refuses it to one where the process has taken too much."""
@@ -550,7 +396,7 @@ class _Meeting:
 class _Seat(DualTileSource):
     """The source as one job of a meeting sees it."""
 
-    def __init__(self, meeting: _Meeting, seat: _Place) -> None:
+    def __init__(self, meeting: _Meeting, seat: int) -> None:
         source = meeting.source
         self.meeting, self.seat = meeting, seat
         self.array_module, self.sample_count, self.variant_count, self.block_bounds = source.array_module, source.sample_count, source.variant_count, source.block_bounds
@@ -564,32 +410,18 @@ class _Seat(DualTileSource):
     def together(self, work: Work, request: Any, last: bool = False) -> Any:
         return self.meeting.ask(self.seat, work, request, last)
 
-    def elsewhere(self, function: Callable[..., Any], *arguments: Any) -> Any:
-        # A card runs one kernel at a time, whoever sent it, and has no room for the library's own share of every process.
-        if self.array_module is not np:
-            return function(*arguments)
-        return self.meeting.elsewhere(self.seat, *carried(function, arguments))
-
     @contextlib.contextmanager
-    def apart(self, apart: bool = True) -> Iterator[None]:
-        before = self.meeting.part(self.seat, apart)
+    def apart(self) -> Iterator[None]:
+        self.meeting.part(self.seat, True)
         try:
             yield
         finally:
-            self.meeting.part(self.seat, before)
-
-    def in_step(self) -> contextlib.AbstractContextManager[None]:
-        return self.apart(False)
-
-    @contextlib.contextmanager
-    def turn(self, nbytes: int = 0, on_card: bool = False) -> Iterator[None]:
-        with self.apart(), self.meeting.turn(self.seat, nbytes, on_card):
-            yield
+            self.meeting.part(self.seat, False)
 
 
 @contextlib.contextmanager
 def _what_is_there_stays() -> Iterator[None]:
-    """Within it the searches for cycles pass over all that was there before, the libraries' own objects above all: a fit makes one at every fixed point, and no
+    """Within it the searches for cycles pass over all that was there before, the libraries' own objects above all: a fit makes one whenever its journal is saved, and no
     other thread runs meanwhile."""
     gc.collect()
     gc.freeze()
@@ -611,21 +443,17 @@ def _had_room(run: Callable[[Any, Any], None], job: Any, seat: _Seat) -> bool:
     return True
 
 
-def side_by_side(
-    source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None], card_turns: int = 1, room: Callable[[int], bool] | None = None,
-    process_bytes: int = 0,
-) -> None:
-    """``run(job, source)`` for every one of ``jobs``, at most ``seats`` of them at a time, ``card_turns`` of which can have their turn on the card at once. What a
-    job raises stops them all, but for a MemoryError beside others: they go on, one fewer at a time, and it is run again later. ``room`` says whether so
-    many have room now, and ``process_bytes`` what the process of a seat takes by itself. Where ``source`` is a seat among other fits, the jobs sit there in its stead."""
+def side_by_side(source: Any, jobs: Iterable[Any], seats: int, run: Callable[[Any, Any], None], room: Callable[[int], bool] | None = None) -> None:
+    """``run(job, source)`` for every one of ``jobs``, at most ``seats`` of them at a time. What a job raises stops them all, but for a MemoryError beside others: they go on,
+    one fewer at a time, and it is run again later. ``room`` says whether so many have room now."""
     left = deque(jobs)
     seats = min(seats, len(left))
     if seats <= 1:
-        with contextlib.nullcontext() if isinstance(source, _Seat) else _what_is_there_stays():
+        with _what_is_there_stays():
             for job in left:
                 run(job, source)
         return
-    meeting, place = (source.meeting, source.seat) if isinstance(source, _Seat) else (_Meeting(source, card_turns, process_bytes), ())
+    meeting = _Meeting(source, seats)
 
     def next_job(_source: Any, requests: list[None]) -> BlockWork:
         return BlockWork(answers=lambda: [left.popleft() if left else None for _request in requests])
@@ -639,22 +467,22 @@ def side_by_side(
 
     leaving = threading.Lock()
 
-    def goes_on(seat: _Place) -> bool:
+    def goes_on(seat: int) -> bool:
         """Whether who sits there and has ended a job may take another: where not all have room any more, it leaves. The last one stays."""
         with leaving:
-            beside = meeting.beside(place)
+            beside = meeting.beside()
             if beside == 1 or not left or room is None or room(beside):
                 return True
             log(f"side by side: {beside - 1} at a time from here on: there is no room for {beside}")
             meeting.leave(seat)
             return False
 
-    def sit(seat: _Place) -> None:
+    def sit(seat: int) -> None:
         own = _Seat(meeting, seat)
         try:
             with one_processor_free():
                 while (job := next_for(own)) is not None:
-                    own.alone = meeting.beside(place) == 1
+                    own.alone = meeting.beside() == 1
                     if not _had_room(run, job, own):
                         gc.collect()  # what it held can be in cycles
                         left.appendleft(job)
@@ -664,14 +492,13 @@ def side_by_side(
         finally:
             meeting.leave(seat)
 
-    outermost = contextlib.nullcontext() if isinstance(source, _Seat) else _what_is_there_stays()
-    with outermost, ThreadPoolExecutor(seats, thread_name_prefix="fit") as pool:
+    with _what_is_there_stays(), ThreadPoolExecutor(seats, thread_name_prefix="fit") as pool:
         try:
-            ended, _running = wait([begin(pool, contextvars.copy_context().run, sit, seat) for seat in meeting.divide(place, seats)], return_when=FIRST_EXCEPTION)
+            ended, _running = wait([begin(pool, contextvars.copy_context().run, sit, seat) for seat in range(seats)], return_when=FIRST_EXCEPTION)
             for fit in ended:
                 fit.result()
         except BaseException:
-            meeting.stop(place)
+            meeting.stop()
             raise
     # Those that nobody was left to take up: the last ones may all have found no room.
-    side_by_side(source, left, seats - 1, run, card_turns, room, process_bytes)
+    side_by_side(source, left, seats - 1, run, room)

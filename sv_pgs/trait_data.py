@@ -4,7 +4,6 @@ It is made once, from the trait's likelihood on the store and Stage 0's statisti
 the processors or on cards (``card_fits``)."""
 from __future__ import annotations
 
-import copy
 from collections.abc import Sequence
 from dataclasses import dataclass, replace
 from functools import cached_property
@@ -34,13 +33,11 @@ class DualGaussian:
 
     A model is a quantitative trait on a training set: `training` (n, M) is 1 on its training rows, `targets` is
     (n, M) (a target off its model's rows is never read, so it may be missing: NaN, as in cohort.Cohort.targets), and
-    the covariates are profiled out in its metric W = training / sigma^2. They are (n, k), or a model's own among those of others that
+    the covariates are profiled out in its metric W = sample_weights. They are (n, k), or a model's own among those of others that
     are fitted beside it (``covariates.Adjusted``).
 
-    ``sample_weights`` (n, M), zero off the training rows, are the likelihood's weights per unit noise, so that
-    W = sample_weights / sigma^2: the training mask itself (the default) for a quantitative model, and a binary model's
-    site weights omega with its working response z = b / omega as its targets and sigma^2 = 1
-    (``binary_likelihood``), moved by ``reweight``.
+    ``sample_weights`` (n, M), zero off the training rows, are the likelihood's weights at a noise of 1, for the noise is the chains': the training mask itself (the default) for a
+    quantitative model, and a binary model's site weights omega with its working response z = b / omega as its targets (``binary_likelihood``).
     """
 
     def __init__(self, *, source: DualTileSource, training: Any, targets: Any, covariates: Any, sample_weights: Any = None) -> None:
@@ -68,30 +65,8 @@ class DualGaussian:
         if bool(array_module.any((self.sample_weights != 0.0) & (self.training == 0.0))) or bool(array_module.any(self.sample_weights < 0.0)):
             raise ValueError("sample weights must be non-negative and zero off a model's training rows.")
         unweighted = DualModels.projectors(self.sample_weights, source.variant_count, self.covariates, array_module)
-        # A quantitative model's metric is this one for good, so its columns' regressions, which a card's sweeps read, are held with it (variants x
-        # models x covariates, on the host), and their whitener.
-        held = sample_weights is None and array_module is not np
-        self.unit_regressions = np.empty((source.variant_count, self.model_count, int(self.covariates.shape[1]))) if held else None
         self.unit_factor = unweighted.covariate_factor
-        self.unit_squares = column_squares(source, unweighted, self.count, self.unit_regressions)
-        self.metric_key: Any = None
-        # Whether a device sweep of each model has had its products checked in every panel (``device_sweep.PanelSweeps``).
-        self.panels_checked = np.zeros(self.model_count, dtype=bool)
-
-    def on(self, source: DualTileSource) -> DualGaussian:
-        """This likelihood read from ``source``; the arrays are the same ones."""
-        own = copy.copy(self)
-        own.source = source
-        return own
-
-    def reweight(self, *, sample_weights: Any, targets: Any, unit_squares: Any, key: Any) -> None:
-        """A binary model's metric moved (``binary_likelihood``): its weights and working response, and the column
-        squares ||xt_k||^2 in the new metric (the caller's, formed once per metric and keyed by ``key``)."""
-        array_module = self.array_module
-        self.sample_weights = array_module.asarray(sample_weights, dtype=array_module.float64)
-        self.targets = array_module.where(self.training == 0.0, 0.0, array_module.asarray(targets, dtype=array_module.float64))
-        self.unit_squares = array_module.asarray(unit_squares, dtype=array_module.float64)
-        self.metric_key = key
+        self.unit_squares = column_squares(source, unweighted, self.count)
 
 
 _RECORD_ARRAYS = ("squares", "left", "own", "the pieces' members", "their turns")
@@ -206,11 +181,11 @@ class Trait:
 
 @dataclass(frozen=True)
 class MomentStart:
-    """Where EB starts on a trait: its phenotypic variance split into genetic and noise parts.
+    """Where a fit starts on a trait: its phenotypic variance split into genetic and noise parts.
 
     ``heritability`` is the share of y's residual variance (after the covariates) the start gives the genotypes,
     ``genetic_variance`` and ``noise`` its two parts per sample, and ``mean_variance`` the start's mean of e^t, so
-    that every E[beta_j^2] starts at mean_variance u_j (``scale_mixture.initial_hyperparameters``); ``resolution`` is the moment
+    that every E[beta_j^2] starts at mean_variance u_j; ``resolution`` is the moment
     estimate's standard error under no signal.
     """
 
@@ -255,13 +230,13 @@ def moment_start(
 
 
 def moment_starts(statistics: GenotypeSufficientStatistics, offsets: F64Array, rows: I64Array | None = None) -> list[MomentStart]:
-    """Each target's EB start (``moment_start``) from Stage 0's statistics, with u_j = e^(o_j), o the ``offsets``, the
+    """Each target's start (``moment_start``) from Stage 0's statistics, with u_j = e^(o_j), o the ``offsets``, the
     start's relative prior variances. With G = X'PX: y'Py, ||X'Py||^2, tr G and sum_j u_j G_jj are exact, sum_j u_j ||G e_j||^2 and
     ||G||_F^2 come from Stage 0's estimates of the columns' sizes.
 
     ``rows``: how many of Stage 0's rows count for each target, all where None. Of a share s of the rows, taken at random, a Gram
     entry G_jk is s G_jk on average, and its square s^2 G_jk^2 + s (1 - s) G_jj G_kk / n."""
-    # A group's prior variance is its members' sum (tie_members): u_g = sum_j u_j.
+    # A group's prior variance is its members' sum: u_g = sum_j u_j.
     ties = statistics.ties
     weights = np.zeros(ties.group_count)
     np.add.at(weights, ties.group, np.exp(offsets))

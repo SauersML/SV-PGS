@@ -102,14 +102,14 @@ everybody in the fit, so the scores that it gives these people look better than 
 |---|---|
 | `id`, `trait` | |
 | `score` | the genetic score, against the average of the people in the fit: in the trait's own unit, or in log odds for a yes/no trait |
-| `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. **Too narrow for yes/no traits**: see below |
+| `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. How often it holds the truth: see below |
 | `prediction` | what score and covariates say together: the trait, or the chance to have it. `NA` for who lacks a covariate |
 | `observed` | the trait as the table of people has it |
 | `used_as` | what they were to the model that gives the score: `training`, `held out`, `new` for people whom the fit didn't know, or `not told` where the model is a version to give away, which doesn't say who trained it |
 
 **For measured traits the range is about right.** In simulated traits with a heritability of .5, learned from about 700 to 2,000 people, it held the true genetic value of 89 to 93% of new people
 ([the runs](../benchmarks/results/ranges_of_scores/README.md)). A trait with little to find in a small study gets less: about 85% with 1,000 people and a heritability of .05.
-**For yes/no traits it is too narrow:** it held 66 to 78% ([the runs](../benchmarks/results/correctness/README.md)).
+For yes/no traits it isn't measured yet.
 
 The chance in `prediction` is that of people like those in the table. Where cases were collected on purpose, it is higher than in the
 population.
@@ -149,9 +149,9 @@ size need its share in the population, which the people in the table don't tell 
 `--prevalence diabetes=0.1`. A finished result takes it too: the same command with this option keeps the models and makes only this table and `summary.txt` anew. Without it these rows are missing.
 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published
-slope with frequency of -0.5, for yes/no traits flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and
+slope with frequency of -0.5 and from no difference between kinds of variants or between short and
 long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
-say so. For a measured trait the rows `model_...` tell what the model assumed before it saw the trait. Its number for the ratio is one for all types of SVs together and another for repeats, each
+say so. The rows `model_...` tell what the model assumed before it saw the trait. Its number for the ratio is one for all types of SVs together and another for repeats, each
 against SNVs alone, while the ratio itself counts short indels among the small variants. That for the frequency is one for all variants, that for the length one for all SVs.
 
 - `assumed_low`, `assumed_high`: before the data, this number lay between these two with a chance of 95%. An estimate within them can be little more than what was assumed.
@@ -159,7 +159,7 @@ against SNVs alone, while the ratio itself counts short indels among the small v
 - `chance_it_matters`: the chance that the law needs this number at all. Before the data it is 0.5.
 
 With `left_of_prior` near 1 and `chance_it_matters` near 0.5, the trait said nothing about this number. **`left_of_prior` often makes a trait look more telling than it was:**
-the interval after the data is still too short, which is also why the table doesn't give that interval. A small width alone is no finding either: together with a small chance it says that the number stayed close to where it started. A yes/no trait has no such rows.
+the interval after the data is still too short, which is also why the table doesn't give that interval. A small width alone is no finding either: together with a small chance it says that the number stayed close to where it started.
 
 **The table shows too little for SVs that are typed with errors.** An SV typed with an r2 of 0.9 gives on average about half of its variance to the small variants that are inherited with it, and
 the table counts that part for them: 62% of a deletion's variance, 58% of an insertion's, 36% of that of an SV in a tandem repeat. The common SVs make this average. The typical SV is rare and gives away 12%.

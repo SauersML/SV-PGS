@@ -1,20 +1,20 @@
 """Store -> fitted models: Stage 0, the prior and the fit, once per group of models.
 
-A measured trait's law of effects is learned from samples of them (``learned_fit``), a yes/no trait's prior by a search (``full_data_fit``).
+Each trait's law of effects is learned from samples of them (``trait_fit``).
 
 Models of one trait type are one group (``model_groups``), each with its own people and its own covariates, if none holds out a row that another
 trains on. A person counts for a model with weight 1 or 0, and the model's covariates are taken out of the genotypes at its own people. Stage 0's sums and the
 prior's schema depend on rows, covariates and records, never on a target: they are made for each different set of rows and covariates, and are those the model
 has alone. The genotypes are those of everybody whom the group doesn't hold out, also of people who count for none of its models, and of every record that varies
 among them. So the sums of a model run over the same people and records whichever models are beside it, and it is the same to the bit alone. Each model has a
-fit of its own, with its lattice, hyperparameters, noise and certificate. They run side by side (``side_by_side``) and share every pass over the genotypes, and one that fails costs no other.
+fit of its own, with its law, noise and certificate. They run side by side (``side_by_side``) and share every pass over the genotypes, and one that fails costs no other.
 
 A group's genotypes are read from the store once and stay in memory for its whole fit (``TrainingCodes``). A copy of them is written beside
 it, from which a stopped fit goes on without the store. A group for
 which the host has no room has no fit, and says how much it needs. A binary model is fitted on its quadratic sites
 (``binary_likelihood``), and its reported noise variance is that problem's known unit noise, which its predictive never reads.
 
-Every fit sweeps the genotypes and is made once: one that misses its criterion returns its own state and says why. Where the records are
+Every fit is made once: one that misses its criterion returns its own state and says why. Where the records are
 cut into blocks comes from the data and ``store_block_source.BLOCK_RECORDS``. Free memory decides how many blocks are held or worked on at
 once, and nothing that is fitted.
 """
@@ -42,56 +42,40 @@ from sv_pgs import THREADS_STARTED_TOO_EARLY, law_learning, posterior_chains
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.finished import UNDER_WAY, Unit, clean, discard, empty, facts, named_digest, read_record
 from sv_pgs.first_fit import Ended
-from sv_pgs.fit_journal import OtherCourse, keeping, once
-from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
-from sv_pgs.saved_fit import FittedPeople, ModelFit, prior_schema_digest
+from sv_pgs.fit_journal import OtherCourse, keeping
 from sv_pgs.saved_values import read, write
 from sv_pgs.side_by_side import DualTileSource, StreamedDualSource, side_by_side
-from sv_pgs.binary_likelihood import LARGEST_LOG_ODDS, BernoulliSites, OneLabel
+from sv_pgs.binary_likelihood import BernoulliSites, OneLabel
 from sv_pgs.card_sampler import drawn_at_once
-from sv_pgs.compute_budget import LIBRARIES_BYTES, ComputeBudget
+from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.dosage_store import VARIANT_CLASSES, DosageStore, VariantTable, record_lengths
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.fit_memory import (
-    OWN_PROCESS_BYTES, FitSize, Learning, curvature_bytes, design_bytes, kept_bytes, learned_bytes, learned_on_card_bytes, learned_within, modes_bytes, once_bytes, peak_bytes, placed,
-    places_within, require, require_learned,
-    search_bytes, set_bytes, table_size, unasked_bytes,
-)
+from sv_pgs.fit_memory import FitSize, Learning, kept_bytes, learned_bytes, learned_on_card_bytes, learned_within, once_bytes, placed, require_learned, table_size, unasked_bytes
 from sv_pgs.host_kernels import one_processor_free
-from sv_pgs.learned_fit import GivenLaw, fit_from_samples
-from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
-from sv_pgs.annotation_design import (
-    FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, checked_log_reliability, frequency_annotation, most_columns,
-    most_law_columns, small_kinds, smooth_shift_record, standardized_terms, structural_records,
-)
+from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker, memory_scope
+from sv_pgs.annotation_design import LawColumns, checked_log_reliability, most_law_columns, small_kinds, structural_records
 from sv_pgs.covariates import CovariateBasis, covariate_basis, shared_covariates
-from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
-from sv_pgs.full_data_fit import (
-    MODE_ORDERS, EmpiricalBayesFit, card_bytes, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, solve_bytes, stage0_lattice,
-)
+from sv_pgs.effect_law import OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
-from sv_pgs.progress import GB, about, log, spelled, timing, tell
-from sv_pgs.scale_mixture import (
-    AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
-)
-from sv_pgs.tilted_laws import Cavity, lattice_check
-from sv_pgs.shared_arrays import in_shared, shared
+from sv_pgs.progress import GB, about, log, spelled, tell
 from sv_pgs.store_block_source import (
     GenotypeSufficientStatistics, StoreGenotypeBlockSource, TrainingSet, compute_product_statistics, load_statistics, save_statistics,
 )
 from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, reading_bytes
 from sv_pgs.trait_data import DualGaussian
-from sv_pgs.trait_fit import FitCertificate, scoring_models
+from sv_pgs.trait_fit import (
+    FitCertificate, FittedPeople, GivenLaw, ModelFit, covariate_least_squares, failed_model, fit_from_samples, null_binary_model, null_genetic_model,
+    scoring_models,
+)
 from sv_pgs.variant_typing import REPLACED_BASE
-from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
 class FittedModels:
     scoring: list[ScoringModel]
     noise_variance: F64Array
-    hyperparameters: tuple[MixtureHyperparameters | SavedLaw, ...]
+    hyperparameters: tuple[SavedLaw, ...]
     certificate: FitCertificate
     # Each model's prior schema (``prior_schema_digest``), which its fitted hyperparameters alone do not identify.
     prior_digests: tuple[str, ...]
@@ -112,8 +96,8 @@ RELIABILITY_COLUMNS = ("quality", "r2_truth")
 """Sidecar columns that are a measurement's reliability (``store_log_reliability``), never annotations."""
 
 IDENTIFIER_COLUMNS = ("tr_locus", REPLACED_BASE)
-"""Sidecar columns that name a record's locus (the workspace pipeline's TR locus id) or its bases: a label, never a quantity, so
-never a smooth's argument."""
+"""Sidecar columns that name a record's locus (the workspace pipeline's TR locus id) or its bases: a label, never a quantity, so never a
+column of a law."""
 
 
 def store_log_reliability(store: DosageStore, log_variance_offset: F64Array | None = None) -> F64Array:
@@ -175,66 +159,10 @@ _NO_FIT = (ArithmeticError, np.linalg.LinAlgError, MemoryError)
 """What a model's fit raises where it has no solution or no room: it costs that model alone."""
 
 
-def _with_refusal(certificate: FitCertificate, reason: str) -> FitCertificate:
-    """One model's ``certificate`` with ``reason`` appended to its refusals, its outer criterion unmet and one more
-    unresolved trial."""
-    return dataclasses.replace(
-        certificate, refusals=(*certificate.refusals, reason),
-        prior_settled=np.zeros_like(certificate.prior_settled, dtype=bool),
-        outer_criterion_met=np.zeros_like(certificate.outer_criterion_met, dtype=bool),
-        unresolved=np.asarray(certificate.unresolved) + 1,
-    )
-
-
 def _target_view(statistics: GenotypeSufficientStatistics, target: int) -> GenotypeSufficientStatistics:
     """Stage 0's statistics of a group (``_fit_group``) as those of its ``target`` alone: the target's own parts selected, every other part, which
     no target enters, shared."""
     return dataclasses.replace(statistics, score=statistics.score[:, [target]], target_square=statistics.target_square[[target]])
-
-
-class Memory(NamedTuple):
-    """One that models fitted side by side share: the ``share`` that is theirs, a ``piece`` of their sums there, what a ``model`` holds of it and each
-    further ``order`` of its mode search, and what a curvature takes of it in its ``turn`` on a card."""
-
-    share: int
-    piece: int
-    model: int
-    order: int
-    turn: int = 0
-
-
-def host_memory(share: int, members: int, samples: int, covariates: int, orders: int) -> Memory:
-    """The host without a card. A piece of the sums is counted beside the ``share`` (``unasked_bytes``), so a fit has room for one however small that is."""
-    model = max(fit_bytes(members, samples, covariates, components) for components in (0, 2 + orders))
-    return Memory(max(share, HOST_PIECE_BYTES), HOST_PIECE_BYTES, model, order_bytes(members, samples, covariates))
-
-
-def host_beside_card(size: FitSize, orders: int, free: int) -> Memory:
-    """The host's ``free`` bytes for fits on a card, less what nobody asks the ledger for. Where there are several sets of people and covariates, each fit can be of
-    another one and holds that set's records."""
-    several = size.sets > 1
-    left = free - unasked_bytes(size) - design_bytes(size) - (0 if several else set_bytes(size))
-    further = order_bytes(size.records, size.people, size.covariates, on_card=True)
-    model = max(search_bytes(size, on_card=True), modes_bytes(size, orders, on_card=True)) + (set_bytes(size) if several else 0)
-    return Memory(left, HOST_PIECE_BYTES, model, further, curvature_bytes(size, on_card=True))
-
-
-def _on_card(size: FitSize, pieces: int | None = None) -> tuple[int, int, int]:
-    """The card's bytes that all models share beside the genotypes, that a curvature's solve takes, and that a model holds. The records are in so many
-    ``pieces``, which is known once the genotypes were read, and until then in as few as they can be."""
-    pieces = -(-size.records // PIECE) if pieces is None else pieces
-    return (
-        codes_bytes(size.people, size.records, pieces), solve_bytes(size.people, size.columns + size.strong, size.products, on_card=True),
-        card_bytes(size.records, size.people, size.covariates) + LIBRARIES_BYTES,
-    )
-
-
-def card_memory(size: FitSize, free: int, pieces: int | None = None) -> Memory:
-    """A card with ``free`` bytes, less what the models share there (``_on_card``). The genotypes give way: what has no room is sent again for every read.
-    TooLittleMemory where one model has none."""
-    shared, turn, model = _on_card(size, pieces)
-    _require_card(size, shared + turn + model, free)
-    return Memory(free - shared, DEVICE_PIECE_BYTES, model, model, turn)
 
 
 def _require_card(size: FitSize, needed: int, free: int, cards: int = 1) -> None:
@@ -243,22 +171,6 @@ def _require_card(size: FitSize, needed: int, free: int, cards: int = 1) -> None
             f"{size.people:,} people and {size.records:,} records need {needed / GB:.1f} GB of {'the' if cards == 1 else 'each'} graphics card's memory, and {free / GB:.1f} GB "
             "are free. With CUDA_VISIBLE_DEVICES= the work runs on the processors"
         )
-
-
-def fit_places(memories: Sequence[Memory], fits: int, orders: int) -> tuple[int, int, int, int]:
-    """(the models fitted side by side, the bytes each works in, the orders of its mode search at a time, the curvatures that share their products on
-    a card) of ``fits`` models, as many as every one of ``memories`` has room for. The curvatures have a quarter of each, or what one takes. Of the rest a model
-    has its equal part for what it holds, its further orders and its work: the first two take no more than half of it, and the work gets the rest, never less
-    than a piece of its sums where the share has one."""
-    # A quarter of each memory is for the curvatures and decides how many of them share a product: it changes the time and the last digits alone.
-    turns = max(1, min(fits, min((memory.share // (4 * memory.turn) for memory in memories if memory.turn), default=1)))
-    needs = [
-        memory._replace(share=max(memory.share - turns * memory.turn, memory.piece) if memory.turn else memory.share, model=max(memory.piece, memory.model), order=max(memory.piece, memory.order))
-        for memory in memories
-    ]
-    seats = max(1, min(fits, *(need.share // (2 * need.model) for need in needs)))
-    beside = max(1, min(orders, *(1 + (need.share // seats // 2 - need.model) // need.order for need in needs)))
-    return seats, min(max(min(need.share, need.piece), need.share // seats - need.model - (beside - 1) * need.order) for need in needs), beside, min(turns, seats)
 
 
 def stage2_source(
@@ -352,8 +264,7 @@ def _fit_size(store: DosageStore, candidates: I64Array, people: int, covariates:
     table = store.variant_table
     return FitSize(
         people=people, covariates=covariates, genotypes=genotypes.codes, places=genotypes.places, on_memory=in_memory, table=table_size(table),
-        annotations=most_columns(table.annotations, table.annotation_legends, RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS),
-        chromosomes=tuple(np.unique(np.asarray(table.chromosome)[candidates], return_counts=True)[1].tolist()), threads=budget.cpu_threads, sets=len(sets),
+        records=candidates.shape[0], threads=budget.cpu_threads, sets=len(sets),
         traits=max(sets.values()), tables=not budget.device_ids,
     )
 
@@ -381,19 +292,18 @@ def request_size(
 
 
 class Needed(NamedTuple):
-    """What decides the memory of ``models`` fits of one type: their ``size`` (``request_size``), the ``budget`` that they are ``fitted_on``, and the ``orders`` whose
-    solutions a search keeps (``kept_orders``), or what ``learning`` their laws from samples takes."""
+    """What decides the memory of ``models`` fits of one type: their ``size`` (``request_size``), the ``budget`` that they are ``fitted_on``, and what ``learning`` their laws from samples takes."""
 
     size: FitSize
     models: int
-    orders: int
+    kind: TraitType
     budget: ComputeBudget
-    learning: Learning | None
+    learning: Learning
 
 
 def request_needs(
     store: DosageStore, store_columns: I64Array, covariate_columns: BoolArray, training: BoolArray, held: BoolArray, groups: Sequence[I64Array], asked: BoolArray,
-    trait_types: Sequence[TraitType], log_reliability: F64Array, orders: int, budget: ComputeBudget, restart: Path, store_key: str | None = None, *, keep: bool = False,
+    trait_types: Sequence[TraitType], log_reliability: F64Array, budget: ComputeBudget, restart: Path, store_key: str | None = None, *, keep: bool = False,
     filed: int = 0,
 ) -> dict[TraitType, Needed]:
     """What the ``asked`` models of each type take, the measured ones first; nothing for a type of which no record can be fitted. Where their genotypes lie is settled here for the packing too, anew each time
@@ -404,46 +314,39 @@ def request_needs(
         on = fitted_on(budget, kind)
         size = request_size(store, store_columns, covariate_columns, training, held, left, log_reliability, on, restart, store_key, keep=keep) if left else None
         if size is not None:
-            size, learning = size._replace(filed=filed, models=len(trait_types)), None
-            if kind == TraitType.QUANTITATIVE:
-                # The traits asked for of each group, and how many sets of people they have beside everybody.
-                asked_for = [training[np.ix_(~held[:, group].any(axis=1), group[asked[group]])].T for group in left]
-                own = max(len({of_trait.tobytes() for of_trait in traits if not of_trait.all()}) for traits in asked_for)
-                learning = _learning(store, max(map(len, asked_for)), own)
+            size = size._replace(filed=filed, models=len(trait_types))
+            # The traits asked for of each group, and how many sets of people they have beside everybody.
+            asked_for = [training[np.ix_(~held[:, group].any(axis=1), group[asked[group]])].T for group in left]
+            own = max(len({of_trait.tobytes() for of_trait in traits if not of_trait.all()}) for traits in asked_for)
+            learning = _learning(store, max(map(len, asked_for)), own)
 
-            def needed(size: FitSize, on: ComputeBudget = on, learning: Learning | None = learning) -> int:
-                return least_bytes(size, orders, on, learning) + (0 if learning is None else kept_bytes(size, learning.of(1), on.device_kind == "cuda"))
+            def needed(size: FitSize, on: ComputeBudget = on, learning: Learning = learning) -> int:
+                return least_bytes(size, on, learning) + kept_bytes(size, learning.of(1), on.device_kind == "cuda")
 
             if not on_memory(restart):  # else a file would take the same memory
                 size = placed(size, needed, budget.host_bytes, _room(restart))
-            found[kind] = Needed(size, int(sum(np.count_nonzero(asked[group]) for group in left)), orders, on, learning)
+            found[kind] = Needed(size, int(sum(np.count_nonzero(asked[group]) for group in left)), kind, on, learning)
     return found
 
 
 def fitted_on(budget: ComputeBudget, trait_type: TraitType) -> ComputeBudget:
-    """The part of the ``budget`` that models of this type are fitted on."""
-    if trait_type == TraitType.BINARY or budget.measured_on_cards:
+    """The part of the ``budget`` that models of this type are fitted on: a yes/no trait never on the cards, whose chains lack steps that the processors' take."""
+    if trait_type == TraitType.QUANTITATIVE and budget.measured_on_cards:
         return budget
     return dataclasses.replace(budget, device_kind="cpu", device_ids=(), device_names=(), device_bytes=())
 
 
-def least_bytes(size: FitSize, orders: int, budget: ComputeBudget, learning: Learning | None) -> int:
+def least_bytes(size: FitSize, budget: ComputeBudget, learning: Learning) -> int:
     """The host's bytes for one fit at a time."""
-    on_card = budget.device_kind == "cuda"
-    return peak_bytes(size, orders, on_card=on_card) if learning is None else learned_bytes(size, learning.of(1), on_card)
+    return learned_bytes(size, learning.of(1), budget.device_kind == "cuda")
 
 
-def require_memory(size: FitSize, orders: int, budget: ComputeBudget, learning: Learning | None = None) -> None:
-    """TooLittleMemory where the machine or one of its cards doesn't hold one fit at a time (``Needed``). What a search takes on each of several cards isn't counted."""
+def require_memory(size: FitSize, budget: ComputeBudget, learning: Learning) -> None:
+    """TooLittleMemory where the machine or one of its cards doesn't hold one fit at a time (``Needed``)."""
     cards = len(budget.device_ids)
-    if learning is not None:
-        require_learned(size, learning, budget.host_bytes, on_card=cards > 0)
-        if cards:
-            _require_card(size, learned_on_card_bytes(size, learning.of(1), cards), budget.working_bytes, cards)
-        return
-    require(size, orders, budget.host_bytes, on_card=budget.device_kind == "cuda")
-    if cards == 1:
-        card_memory(size, budget.working_bytes)
+    require_learned(size, learning, budget.host_bytes, on_card=cards > 0)
+    if cards:
+        _require_card(size, learned_on_card_bytes(size, learning.of(1), cards), budget.working_bytes, cards)
 
 
 def require_room(size: FitSize, restart: Path) -> None:
@@ -453,45 +356,31 @@ def require_room(size: FitSize, restart: Path) -> None:
         raise TooLittleMemory(f"memory has no room for the genotypes beside a trait. They take {size.genotypes / GB:.1f} GB on the disk of {restart}, and {room / GB:.1f} GB are free there")
 
 
-def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, learning: Learning | None = None) -> list[str]:
+def forecast(size: FitSize, models: int, kind: TraitType, budget: ComputeBudget, learning: Learning) -> list[str]:
     """What the person who runs ``models`` fits of ``size`` can know before they begin: how large they are, which part runs where, and the memory they take
     and find, by the counts that ``require_memory`` asks."""
     cards, processors = len(budget.device_ids), f"{budget.cpu_threads} processor{'' if budget.cpu_threads == 1 else 's'}"
-    needed, free = f"{least_bytes(size, orders, budget, learning) / GB:.1f} GB", f"{budget.host_bytes / GB:.1f} GB"
+    needed, free = f"{least_bytes(size, budget, learning) / GB:.1f} GB", f"{budget.host_bytes / GB:.1f} GB"
     if size.filed:
-        on_a_disk = least_bytes(size._replace(filed=0), orders, budget, learning)
+        on_a_disk = least_bytes(size._replace(filed=0), budget, learning)
         needed = f"{needed}; {on_a_disk / GB:.1f} GB with the result's folder on a disk, for here that lies in memory"
-    where, more = f"all of it runs on {processors}", "What is free beyond that goes to more traits side by side, which is faster."
+    where, more = f"all of it runs on {processors}", ""
     if cards:
-        there, here = "the products with the genotypes and the effects' updates", "learning how large effects tend to be"
-        on_each = sum(_on_card(size)) if learning is None else learned_on_card_bytes(size, learning.of(1), cards)
-        if cards == 1:
-            place = "on the graphics card"
-            needed, free = f"{needed}, and {on_each / GB:.1f} GB of the graphics card's memory", f"{free}, and {budget.working_bytes / GB:.1f} GB on the card"
-        else:
-            place, free = f"on {cards} graphics cards, a part of the people on each", f"{free}, and at least {budget.working_bytes / GB:.1f} GB on each card"
-            if learning is None:
-                place, there, here = f"on {cards} graphics cards, a part of the genotypes on each", "the products with them", f"the effects' updates and {here}"
-                more = "On several cards nothing runs side by side."
-            else:
-                needed = f"{needed}, and {on_each / GB:.1f} GB of each graphics card's memory"
-        where = f"{place}: {there}. On {processors}: the rest, such as {here}"
-    if learning is not None:
+        place = "on the graphics card" if cards == 1 else f"on {cards} graphics cards, a part of the people on each"
+        where = f"{place}: the products with the genotypes and the effects' updates. On {processors}: the rest, such as learning how large effects tend to be"
+        needed = f"{needed}, and {learned_on_card_bytes(size, learning.of(1), cards) / GB:.1f} GB of {'the' if cards == 1 else 'each'} graphics card's memory"
+        free = f"{free}, and {budget.working_bytes / GB:.1f} GB on the card" if cards == 1 else f"{free}, and at least {budget.working_bytes / GB:.1f} GB on each card"
+    if models > 1:
         at_once = learned_within(size, budget.host_bytes, learning, cards, budget.working_bytes).traits
-        more = f"That is room for all {models} at once." if at_once == models > 1 else f"That is room for up to {at_once} at once. {more}" if models > 1 else ""
+        more = f"That is room for up to {at_once} at once. What is free beyond that goes to more traits side by side, which is faster."
+        if at_once == models:
+            more = f"That is room for all {models} at once."
     return [
-        f"{size.people:,} people, {size.records:,} records, {models} {'yes/no' if learning is None else 'measured'} trait{'' if models == 1 else 's'}; genotypes {size.genotypes / GB:.1f} GB in {'memory' if size.on_memory else "a file, for memory has no room for them beside a trait; that takes about a tenth longer"}",
+        f"{size.people:,} people, {size.records:,} records, {models} {'yes/no' if kind == TraitType.BINARY else 'measured'} trait{'' if models == 1 else 's'}; genotypes {size.genotypes / GB:.1f} GB in {'memory' if size.on_memory else "a file, for memory has no room for them beside a trait; that takes about a tenth longer"}",
         where,
         f"one trait after the other, however many: {needed}",
         f"free here: {free}. {more}".rstrip(),
     ]
-
-
-def kept_orders(orders: int) -> int:
-    """The orders whose solutions a model weighs together, and so has their moves over the people at once: it has them at its fitted prior and again over the variances of each of the two
-    priors it is averaged over."""
-    # A trait holds its solutions at the fitted prior and again over the variances of each of the two priors it is averaged over.
-    return 3 * (2 + orders) - 2
 
 
 def _learning(store: DosageStore, traits: int = 1, own: int = 0) -> Learning:
@@ -535,75 +424,6 @@ def _stage0(
             with unit.make() as folder:
                 save_statistics(folder, statistics)
     return units
-
-
-@dataclass(frozen=True)
-class _OwnRecords:
-    """The records that say something about the models of one Stage 0, its ``statistics``, and what their prior is built on: the store ``rows``, their
-    ``places`` among the group's records, twice the log ratio of the group's scales to theirs, per record the offset and the class, the annotations, which are held once,
-    among the group's (``grouped``), and by their own records' digest (``annotated``), the ``values`` of those on a log scale, log Var(genotype), 1 for a structural variant,
-    and the scale and reliability these come from."""
-
-    statistics: GenotypeSufficientStatistics
-    rows: I64Array
-    places: I64Array
-    log_ratio: F64Array
-    offsets: F64Array
-    class_index: I64Array
-    grouped: PriorRecords
-    annotated: str
-    class_labels: list[str]
-    values: dict[str, NDArray]
-    annotation_groups: tuple[AnnotationGroup, ...]
-    annotation_names: tuple[str, ...]
-    log_genotype_variance: F64Array
-    structural: F64Array
-    codes_per_unit: NDArray
-    log_reliability: F64Array
-
-    @classmethod
-    def of(
-        cls, store: DosageStore, statistics: GenotypeSufficientStatistics, group: GenotypeSufficientStatistics, kinds: I64Array, log_reliability: F64Array,
-        annotated_prior: bool,
-    ) -> _OwnRecords:
-        """Those of ``statistics`` among the ``group``'s, whose classes there are ``kinds``. The prior is over every active row: tie members keep their own class and offset
-        (tie_members). The simpler prior (``annotated_prior`` False, the 2 x 2 comparison's) keeps the frequency function and drops the store's annotations."""
-        table, rows = store.variant_table, np.asarray(statistics.active_rows, dtype=np.int64)
-        codes_per_unit, reliability = table.codes_per_unit[rows], log_reliability[rows]
-        offsets, log_genotype_variance = standardized_terms(np.asarray(statistics.scales), codes_per_unit, reliability)
-        classes, class_index = np.unique(table.variant_class[rows], return_inverse=True)
-        # The store's annotations per member and the frequency function; ``fit_empirical_bayes`` nests them on the prior without
-        # annotations, so each enters where the evidence rises.
-        values = {name: np.asarray(column)[rows] for name, column in table.annotations.items()} if annotated_prior else {}
-        values.update(frequency_annotation(log_genotype_variance))
-        annotations = annotation_design(
-            values, table.annotation_legends, class_index=class_index.astype(np.int64), exclude=RELIABILITY_COLUMNS + IDENTIFIER_COLUMNS,
-        )
-        log(f"stage2 wiring: {annotations.design.shape[1]} annotation columns in {len(annotations.groups)} groups: {', '.join(annotations.names) or 'none'}")
-        groups, names, design = annotations.groups, annotations.names, annotations.design
-        del annotations
-        records = prior_records(class_index, design)
-        del design
-        places = np.searchsorted(np.asarray(group.active_rows, dtype=np.int64), rows)
-        class_labels = [VARIANT_CLASSES[int(code)].value for code in classes]
-        return cls(
-            statistics=statistics, rows=rows, places=places, log_ratio=2.0 * np.log(np.asarray(group.scales, dtype=np.float64)[places] / np.asarray(statistics.scales, dtype=np.float64)),
-            offsets=offsets, class_index=records.class_index, grouped=over_more_records(records, places, kinds), annotated=named_digest({"annotations": records.design}),
-            class_labels=class_labels, annotation_groups=groups, annotation_names=names, log_genotype_variance=log_genotype_variance,
-            structural=structural_records(class_labels, class_index, record_lengths(table)[rows]).astype(np.float64), codes_per_unit=codes_per_unit,
-            values={name: column for name, column in values.items() if name in LOG_SCALE_ANNOTATIONS}, log_reliability=reliability,
-        )
-
-    def scaled(self, offsets: F64Array) -> F64Array:
-        """The ``offsets`` over the group's records and in their scale. A record's effect there is its effect in the model's own scale times the ratio of the two,
-        and so is its prior deviation."""
-        grouped = shared((self.grouped.class_index.shape[0],))
-        grouped[self.places] = offsets + self.log_ratio
-        return grouped
-
-    def in_group(self, records: PriorRecords, offsets: F64Array) -> tuple[PriorRecords, F64Array]:
-        """Other ``records`` of the same rows, and their ``offsets``, over the group's records and in their scale."""
-        return over_more_records(records, self.places, self.grouped.kinds), self.scaled(offsets)
 
 
 @dataclass(frozen=True)
@@ -671,7 +491,6 @@ def _fit_group(
     now: BoolArray | None = None,
     in_memory: bool = True,
     names: Sequence[str] | None = None,
-    mode_orders: int | None = None,
     laws: Sequence[GivenLaw | None] | None = None,
     begun: Sequence[Ended | None] | None = None,
 ) -> list[ModelFit | None]:
@@ -679,8 +498,8 @@ def _fit_group(
     covariates, targets and ``training`` [n, models] follow: who counts for which model. ``covariate_columns`` [models, k]: the covariates of each,
     the intercept first. A model with no genetic column to fit is the null genetic model.
 
-    Each model has the fit it has alone. They share the codes and, as many as the memory holds (``fit_bytes``), the passes
-    over them. A model whose fit has no certified start or no room has none, and its refusal says why; the others keep theirs. Each is
+    Each model has the fit it has alone. They share the codes and, as many as the memory holds (``fit_memory``), the passes
+    over them. A model whose fit breaks off or has no room has none, and its refusal says why; the others keep theirs. Each is
     saved in its unit of ``kept`` (one per model, or none) as soon as it is done, and one that is there already is not fitted again.
 
     A binary model without both cases and controls has no fit. Stage 0 runs on the sites at the training prevalence p (every
@@ -688,11 +507,10 @@ def _fit_group(
 
     The records of the group are those that vary among its people, with their means, scales and copies there, and every product with the genotypes is in
     these. One that says nothing about a model, since it doesn't vary among the model's own people or only as its covariates do, has no part in the model's
-    fit and none in its scores. A model's start, lattice and prior come from the Stage 0 of its own people and covariates (``_OwnRecords``).
+    fit and none in its scores. A model's start, lattice and prior come from the Stage 0 of its own people and covariates (``_LawRecords``).
 
     - ``in_memory``: whether the genotypes lie there or in a file among the ``units`` (``request_needs``).
     - ``now``: the models to fit, by default all; one left out that needs a genetic fit and has none in ``kept`` comes back as None.
-    - ``mode_orders``: how many orders a yes/no model's mode search tries after the ridge start (``full_data_fit._mode_mixture``).
     - ``units``: the folder, by default one in ``work_dir``, of Stage 0 and the packed genotypes
       (``sv_pgs.finished``), read again where their facts are the same. A ``store_key`` of None makes them this call's alone. A fit
       that was stopped goes on from its journal there (``fit_journal``), so it is the fit it would have been.
@@ -786,71 +604,50 @@ def _fit_group(
     if np.asarray(statistics.active_rows).shape[0] == 0:
         return without_genetic_column("no candidate record varies on these training rows other than as the covariates do")
     member_rows = np.asarray(statistics.active_rows, dtype=np.int64)
-    group_kinds = in_shared(np.unique(store.variant_table.variant_class[member_rows], return_inverse=True)[1].astype(np.int64))
-    law_columns = None if binary else _law_columns(store, statistics, log_reliability, annotated_prior)
+    law_columns = _law_columns(store, statistics, log_reliability, annotated_prior)
     # One set's records are read when its first model is fitted and go with its last.
-    records: dict[int, _OwnRecords | _LawRecords] = {}
+    records: dict[int, _LawRecords] = {}
     reading, awaited = threading.Lock(), dict.fromkeys(own_stage0, 0)
     for column in missing:
         awaited[kind_of[column][0]] += 1
 
-    def own_records(kind: int) -> _OwnRecords | _LawRecords:
+    def own_records(kind: int) -> _LawRecords:
         with reading:
             if kind not in records:
-                own = load_statistics(own_stage0[kind].place)
-                records[kind] = (
-                    _OwnRecords.of(store, own, statistics, group_kinds, log_reliability, annotated_prior) if law_columns is None
-                    else _LawRecords.of(own, member_rows, store.variant_table.codes_per_unit, law_columns)
-                )
+                records[kind] = _LawRecords.of(load_statistics(own_stage0[kind].place), member_rows, store.variant_table.codes_per_unit, law_columns)
             return records[kind]
 
     # Only the group's rows are in the iterative genotype products and the sample-space buffers, and one that doesn't count for a
     # model has likelihood weight zero in it. Scoring still reads the original full store.
     mask = training[:, genetic].astype(np.float64)
     source = stage2_source(codes, statistics, budget, share)
-    seats, room, orders_beside, turns, cards = 1, share, 1, 1, len(budget.device_ids)
-    if binary or cards <= 1:  # several cards share the people of a learned law, and the source shares its blocks: they would only be sent for nothing
+    cards = len(budget.device_ids)
+    if cards <= 1:  # several cards share the people, and the source shares its blocks: they would only be sent for nothing
         # The devices' resident codes filled now: the fit's first pass is then a device pass.
         _fill_resident(source)
-    orders = MODE_ORDERS if mode_orders is None else mode_orders
-    kept_solutions = kept_orders(orders)
     free = budget.host_bytes if broker is None else broker.countable()
-    learning = None
-    if not binary:
-        of_people = {people for (people, _covariates), columns in kinds.items() if not set(columns).isdisjoint(missing)}
-        learning = _learning(store, len(missing), len(of_people - {np.ones(training.shape[0], dtype=bool).tobytes()}))
-        learning = learned_within(size, free, learning, cards, budget.working_bytes)
-        seats = learning.traits
-        least = learned_bytes(size, learning, cards > 0)
-        if cards:
-            more = f"on each card up to {learned_on_card_bytes(size, learning, cards) / GB:.1f} GB of {budget.working_bytes / GB:.1f}, beside the genotypes"
-        else:
-            more = f"with {(least + kept_bytes(size, learning)) / GB:.1f} GB no tables are made twice"
-        log(f"stage2 wiring: these fits take up to {least / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free, {seats} at a time; {more}")
-    elif budget.device_kind == "cpu":
-        memories = [host_memory(share, member_rows.shape[0], statistics.sample_count, 0, kept_solutions)]
-        seats, room, orders_beside, _turns = fit_places(memories, len(missing), orders)
-        seats, orders_beside = places_within(size, free, kept_solutions, seats, orders_beside)
-        log(f"stage2 wiring: these fits take up to {peak_bytes(size, kept_solutions, seats, orders_beside) / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free")
-    elif not isinstance(source, ShardedDualSource):  # on several cards one at a time: what a model holds there isn't counted
-        of_block = np.bincount(np.searchsorted(statistics.block_boundaries, statistics.ties.group, side="right") - 1)
-        card = card_memory(size, grantable(source.array_module, budget.working_bytes), int(np.sum(-(-of_block // PIECE))))
-        memories = [host_beside_card(size, kept_solutions, current_broker().reclaimable(HOST)), card]
-        seats, room, orders_beside, turns = fit_places(memories, len(missing), orders)
+    of_people = {people for (people, _covariates), columns in kinds.items() if not set(columns).isdisjoint(missing)}
+    learning = _learning(store, len(missing), len(of_people - {np.ones(training.shape[0], dtype=bool).tobytes()}))
+    learning = learned_within(size, free, learning, cards, budget.working_bytes)
+    seats = learning.traits
+    least = learned_bytes(size, learning, cards > 0)
+    if cards:
+        more = f"on each card up to {learned_on_card_bytes(size, learning, cards) / GB:.1f} GB of {budget.working_bytes / GB:.1f}, beside the genotypes"
+    else:
+        more = f"with {(least + kept_bytes(size, learning)) / GB:.1f} GB no tables are made twice"
+    log(f"stage2 wiring: these fits take up to {least / GB:.1f} GB of the {budget.host_bytes / GB:.1f} GB that are free, {seats} at a time; {more}")
 
     def have_room(models: int) -> bool:
         """Whether so many models still have room side by side: by what each may come to hold, beside what the process holds now that no lease names."""
         if broker is None:
             return True
-        if learning is None:
-            return peak_bytes(size, kept_solutions, models, orders_beside, on_card=cards > 0) <= broker.countable()
         return learned_bytes(size, learning.of(models), cards > 0) + kept_bytes(size, learning.of(models), cards > 0) <= broker.countable()
 
     def fitted(column: int, source: DualTileSource) -> ModelFit:
-        """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it has no certified start or
+        """Model ``column`` (its position in ``genetic``) fitted on ``source``; raises one of ``_NO_FIT`` where it breaks off or has
         no room."""
         kind, target = kind_of[column]
-        own_sites, label = model_sites[column], f"model {int(models[genetic[column]])}"
+        own_sites = model_sites[column]
         if np.asarray(load_statistics(own_stage0[kind].place).active_rows).shape[0] == 0:
             return null_model(genetic[column], "no candidate record varies on its training rows other than as its covariates do")
         with source.apart():
@@ -864,116 +661,15 @@ def _fit_group(
             # A binary model's metric at its start sites: equal weights on the training rows, at unit noise.
             sample_weights=own_sites.weights[:, None] if binary else None,
         )
-        if isinstance(own, _LawRecords):
-            learned = fit_from_samples(
-                gaussian, statistics, view, own.places, law_columns, own.columns, own.scale, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), folder=work_dir,
-                given=None if laws is None else laws[genetic[column]], begun=None if begun is None else begun[genetic[column]],
-            )
-            scoring, = scoring_models(learned, statistics, [trait_type], seed=_seed(seed, 2), records=own.places, folder=work_dir)
-            return ModelFit(
-                scoring=_for_covariates(coefficients[genetic[column]], scoring), noise=float(learned.noise_variance[0]), hyperparameters=learned.hyperparameters[0], certificate=learned.certificate,
-                prior_digest=own.digest,
-            )
-
-        def finish(fit: EmpiricalBayesFit, prior: ScaleMixturePrior, unresolved: str | None = None) -> ModelFit:
-            """The model from ``fit`` on ``prior``'s lattice, its modes searched there, with what its lattice check left ``unresolved``."""
-            searched = fit.search([0])
-            started = time.perf_counter()
-            scoring, = scoring_models(searched, statistics, [trait_type], seed=_seed(seed, 2), records=own.places, folder=work_dir)
-            digest = prior_schema_digest(
-                nodes=prior.log_variance_grid, floor=np.array([prior.kernel_floor]), top=np.array([prior.kernel_top]),
-                class_index=own.class_index, offsets=measure, rows=own.rows, annotations=own.annotated,
-                annotation_names=own.annotation_names, codes_per_unit=own.codes_per_unit, log_reliability=own.log_reliability,
-            )
-            certificate = searched.certificate
-            if unresolved is not None:
-                certificate = _with_refusal(certificate, unresolved)
-                log(f"stage2 wiring: {label}: {unresolved}")
-            hyperparameters, = searched.hyperparameters
-            people, binary_fit = None, searched.binary_components[0]
-            if binary_fit is not None:
-                counted, (predictor, variance) = mask[:, column] > 0.0, np.zeros((2, mask.shape[0]))
-                predictor[counted], variance[counted] = binary_fit.predictor_mean, binary_fit.predictor_variance
-                people = FittedPeople(binary_fit.genetic, predictor, variance, binary_fit.weights)
-            # The learned length curve, the prior's answer to how a structural variant's effect variance grows with its length.
-            for name in LOG_SCALE_ANNOTATIONS:
-                record = smooth_shift_record(
-                    prior.scale_design, prior.annotation_groups, np.asarray(hyperparameters.coefficients)[prior.coefficient_size - prior.scale_size :],
-                    name, own.class_index, own.values[name], own.class_labels, own.places,
-                ) if name in own.values else ""
-                if record:
-                    log(f"stage2 wiring: {label}: {name}'s shift of the log prior variance by decade, per class (mean zero within a class): {record}")
-            timing("closing", time.perf_counter() - started, models=1, products=gaussian.count.passes)
-            return ModelFit(
-                scoring=_for_covariates(coefficients[genetic[column]], scoring), noise=float(np.asarray(searched.noise_variance)[0]), hyperparameters=hyperparameters, certificate=certificate,
-                prior_digest=digest, people=people,
-            )
-
-        def solve(prior: ScaleMixturePrior, **start) -> EmpiricalBayesFit:
-            return fit_empirical_bayes(
-                gaussian=gaussian, statistics=statistics, prior=prior, draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1),
-                sites=[own_sites], mode_orders=mode_orders, orders_beside=orders_beside, own=(view, OwnPlaces(own.places, measure)), folder=work_dir, **start,
-            )
-
-        # The start is an equal-weight problem (``BernoulliSites.start``), and no effect on the log odds is past ``LARGEST_LOG_ODDS``.
-        start_noise, highest = 1.0 / float(own_sites.weights.max()), 2.0 * float(np.log(LARGEST_LOG_ODDS))
-        # The two numbers a fit starts from. A prior without a frequency function (one record, or a study's arm) has no slope over it either.
-        measure, numbers = own.offsets, [("being a structural variant", own.structural, (0.0, STRUCTURAL_SPREAD))]
-        if any(group.name == FREQUENCY for group in own.annotation_groups):
-            numbers.insert(0, (f"log(Var(genotype) + {RARE_VARIANCE})", np.logaddexp(own.log_genotype_variance, np.log(RARE_VARIANCE)), FREQUENCY_SLOPE))
-        for name, values, (centre, spread) in numbers:
-            if np.ptp(values) == 0.0:
-                continue
-            measure = measure + centre * values
-            shift = once("learned shift", lambda: learned_shift(
-                gaussian=gaussian, statistics=view, offsets=measure, column=values, spread=spread, start_noise=start_noise, highest=highest,
-                draw_count=draw_count, working_bytes=room, seed=_seed(seed, 1), sites=own_sites,
-                group=(statistics, own.in_group),
-            ))
-            measure = measure + shift * values
-            log(f"stage2 wiring: {label}: an effect's log prior variance starts with {centre + shift:.3f} times {name}")
-        measure = measure - measure.max()
-        with source.apart():
-            nodes, floor, top = stage0_lattice(own.statistics, target, start_noise, measure, 0.5 / draw_count, highest)
-            prior = prior_over(own.grouped, log_variance_offset=own.scaled(measure), annotation_groups=own.annotation_groups, nodes=nodes, floor=floor, top=top)
-        fit = solve(prior)
-        # The quadrature at the fitted state (``tilted_laws.lattice_check``): the start lattice is derived from the start's
-        # single-variant likelihoods only. Where the fitted normalizers or moments move on the refined or the extended lattice, the
-        # model is fitted again on the lattice moved for it and checked there. Its modes are searched on the last one.
-        while True:
-            # Completed solver closures can form cycles holding large NumPy buffers. Their byte size does not
-            # trigger Python's allocation-count GC threshold; release unreachable states before a larger lattice.
-            gc.collect()
-            with source.apart():
-                check = lattice_check(
-                    prior, fit.hyperparameters[0], Cavity(precision=fit.cavity_precision[:, 0], shift=fit.cavity_shift[:, 0]), room, draw_count, highest,
-                )
-            log(f"stage2 wiring: lattice check of {label} on {prior.grid_size} nodes: {check.record()}")
-            if not check.refine and not check.extend:
-                return finish(fit, prior)
-            moved, start = prior, fit.hyperparameters[0]
-            if check.extend:
-                moved, start = extended_lattice(moved, start)
-            if check.refine:
-                moved, start = halved_lattice(moved, start)
-            try:
-                # Continued from the fit on the checked lattice, its hyperparameters carried to the moved one, where a
-                # penalty weight is another weight: nothing has tried it yet.
-                courses = [dataclasses.replace(course, tried=set(), refused=set()) for course in fit.courses]
-                refit = solve(moved, **(fit.continuation() | {"starts": [start], "courses": courses}))
-            except (ArithmeticError, np.linalg.LinAlgError) as error:
-                # No fit on the moved lattice: the model keeps the fit it has, and its certificate says the quadrature check
-                # that fit failed was never resolved, so the artifact never reads as a passed check. A refit without room
-                # fails the model instead: the memory that is free never chooses between two results.
-                return finish(fit, prior, f"lattice check unresolved ({check.record()}): the fit on {prior.grid_size} nodes stands; the refit on {moved.grid_size} nodes failed: {error}")
-            # An uncertified refit keeps the fit it continued, whether or not that fit certified. Rechecking
-            # both uncertified walks doubled the lattice repeatedly [real: 138 -> 275 -> 549 nodes].
-            if not refit.certified[0]:
-                return finish(
-                    fit, prior, f"lattice check unresolved ({check.record()}): the refit on {moved.grid_size} nodes did not meet its outer criterion; the fit on {prior.grid_size} nodes stands"
-                    + ("" if fit.certified[0] else ", uncertified as well, and the lattice is not moved again"),
-                )
-            prior, fit = moved, refit
+        learned = fit_from_samples(
+            gaussian, statistics, view, own.places, law_columns, own.columns, own.scale, draw_count=draw_count, working_bytes=share, seed=_seed(seed, 1), folder=work_dir,
+            given=None if laws is None else laws[genetic[column]], begun=None if begun is None else begun[genetic[column]],
+        )
+        scoring, = scoring_models(learned, statistics, [trait_type], seed=_seed(seed, 2), records=own.places, folder=work_dir)
+        return ModelFit(
+            scoring=_for_covariates(coefficients[genetic[column]], scoring), noise=float(learned.noise_variance[0]), hyperparameters=learned.hyperparameters[0], certificate=learned.certificate,
+            prior_digest=own.digest,
+        )
 
     for column in set(range(count)) - set(lacking):
         results[genetic[column]] = read(kept[genetic[column]].place)
@@ -1010,7 +706,7 @@ def _fit_group(
         except _NO_FIT as error:
             if isinstance(error, MemoryError) and not seat.alone:
                 raise  # it goes on from its journal, with fewer beside it (``side_by_side``)
-            reason = f"its fit {'ran out of memory' if isinstance(error, MemoryError) else 'had no certified start'}: {error}"
+            reason = f"its fit {'ran out of memory' if isinstance(error, MemoryError) else 'broke off'}: {error}"
             log(f"stage2 wiring: model {int(models[model])}: {reason}")
             results[model] = failed_model(trait_type, widths[model], draw_count, reason)
         kind = kind_of[column][0]
@@ -1025,9 +721,9 @@ def _fit_group(
         if left := len(missing) - len(took):
             tell(f"fit: {len(took)} of {len(missing)} traits done; at this pace the rest takes about {spelled(sum(took) / len(took) * left / seats)} more")
 
-    log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
-    for batch in [missing] if learning is None or not cards else _batches(missing, seats, reads_with):
-        side_by_side(source, batch, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)
+    log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side")
+    for batch in _batches(missing, seats, reads_with) if cards else [missing]:
+        side_by_side(source, batch, seats, fit_one, have_room)
     log(f"stage2 wiring: {statistics.ties.group_count:,} reduced columns in {len(statistics.blocks())} blocks, {training_columns.shape[0]:,} training samples, "
         f"{count} models on {len(kinds)} sets of people and covariates")
     return results
@@ -1099,7 +795,6 @@ def fit_models(
     annotated_prior: bool = True,
     restart: Path | None = None,
     identity: Mapping[str, str] | None = None,
-    mode_orders: int | None = None,
     first: Sequence[int] | None = None,
     laws: Sequence[GivenLaw | None] | None = None,
     begun: Sequence[Ended | None] | None = None,
@@ -1113,7 +808,7 @@ def fit_models(
     Each finished model is a unit (``sv_pgs.finished``) of its own, models/<model>/ in the folder ``restart`` (by default one in
     ``work_dir``), whose facts are ``identity`` (``fit_model.fit_identity``: the store's digest among them); without
     an ``identity`` they are this call's alone. A group is taken up again unless every one of its models is there, with the request's ``seed``
-    as every group is, so a rerun fits it the same way and a model's start and search orders are those it has alone. Only the missing
+    as every group is, so a rerun fits it the same way and a model's start is the one it has alone. Only the missing
     ones are fitted. A group's Stage 0 is in
     ``restart``/model<first> and goes once its models are kept."""
     if any(trait_type not in (TraitType.QUANTITATIVE, TraitType.BINARY) for trait_type in trait_types):
@@ -1135,13 +830,12 @@ def fit_models(
     log(f"stage2 wiring: {training.shape[1]} models in {len(groups)} groups")
     # Before anything is made that takes long: whether the machine holds the fits that are left, those with the most people first.
     there = np.array([Unit(restart / "models" / str(model), identity).record() is not None for model in range(training.shape[1])])
-    orders = kept_orders(MODE_ORDERS if mode_orders is None else mode_orders)
-    needed = request_needs(store, store_columns, covariate_columns, training, held, groups, now & ~there, trait_types, log_reliability, orders, budget, restart, store_key, keep=True, filed=filed_draws(draw_count, Path(work_dir), restart))
+    needed = request_needs(store, store_columns, covariate_columns, training, held, groups, now & ~there, trait_types, log_reliability, budget, restart, store_key, keep=True, filed=filed_draws(draw_count, Path(work_dir), restart))
     for own in needed.values():
         for line in forecast(*own):
             log(f"fit: {line}")
     for own in needed.values():
-        require_memory(own.size, own.orders, own.budget, own.learning)
+        require_memory(own.size, own.budget, own.learning)
         require_room(own.size, restart)
     fits: list[ModelFit | None] = [None] * training.shape[1]
     fitted_groups: list[tuple[I64Array, I64Array]] = []
@@ -1198,7 +892,6 @@ def fit_models(
                         now[group],
                         trait_types[lead] not in needed or needed[trait_types[lead]].size.on_memory,
                         None if names is None else [names[int(model)] for model in group],
-                        **({} if mode_orders is None else {"mode_orders": mode_orders}),
                         **({} if laws is None else {"laws": [laws[int(model)] for model in group]}),
                         **({} if begun is None else {"begun": [begun[int(model)] for model in group]}),
                     )

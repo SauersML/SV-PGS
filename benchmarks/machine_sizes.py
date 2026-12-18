@@ -19,7 +19,7 @@ GENOTYPES = {"typical": 5_980, "all common": 13_800}
 """Bytes a record for 100,000 people."""
 PLACES, TABLE = 330, 200
 """Bytes a record of what says where its codes are, and of the store's table. Both hardly depend on the people."""
-ANNOTATIONS, COLUMNS, COVARIATES, CHROMOSOMES = 20, 20, 20, 22
+COLUMNS, COVARIATES = 20, 20
 MOST = 100
 """Traits in one go; nobody asked for more."""
 
@@ -32,8 +32,8 @@ def free_bytes(machine: float) -> int:
 def fits(people: int, records: int, genotypes: int, machine: float, threads: int, own: bool) -> tuple[int, bool, float]:
     """The traits at once (0: not even one), whether the genotypes are in memory, and the GB that one trait takes."""
     size = FitSize(
-        people=people, covariates=COVARIATES, genotypes=round(genotypes * people / 100_000) * records, places=PLACES * records, table=TABLE * records, annotations=ANNOTATIONS,
-        chromosomes=(records // CHROMOSOMES,) * CHROMOSOMES, threads=threads,
+        people=people, covariates=COVARIATES, genotypes=round(genotypes * people / 100_000) * records, places=PLACES * records, table=TABLE * records,
+        records=records, threads=threads,
     )
     one = Learning(len(STARTS), LEARNING_CHAINS, COLUMNS, SAMPLING_CHAINS, own=int(own))
 

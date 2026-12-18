@@ -115,14 +115,11 @@ model scores that store and no other.
 `scores.npz` holds `model_names`, `sample_indices` as they were given, and one value per person and model of:
 
 - `genetic_mean`, `genetic_variance`: the score. The variance is an estimate from 64 random draws of the effects, which
-  alone leaves it uncertain by about 18%, and by more where a few large effects make up the score. For a yes/no trait, whose
-  effects are not sampled, it is usually too small. With fits of that kind, on simulated traits of 1,000 people and 600 records, the score plus or minus 1.64 standard deviations held the true
-  genetic value of 66 to 78% of the people, not of 90% ([the runs](../benchmarks/results/correctness/README.md)).
-  Those of a measured trait, whose effects are sampled, held 80 to 89% in the same kind of data.
+  alone leaves it uncertain by about 18%, and by more where a few large effects make up the score.
 - `genetic_low`, `genetic_high`: the ends of the score's 90% range, straight from the same 64 draws, so it can be lopsided. It is a range for the person's genetic value, as far as the store's
   variants carry it, and not for the trait, which varies much more. It holds the truth a little more often than the score plus or minus 1.64 standard deviations (measured traits: .5 to 1.1 points).
   The 90% is an average over traits, not a promise for each. A trait with little to find in a small study gets less even where the law of its effects is known, because how much there is to find
-  is not: with 1,000 people, 600 records and a heritability of .05 the range then holds about 85%, with one of .5 about 90%.
+  is not: with 1,000 people, 600 records and a heritability of .05 the range then holds about 85%, with one of .5 about 90%. For yes/no traits it isn't measured yet.
 - `linear_predictor`: the score with the intercept and the covariates.
 - `predictive_mean`, `predictive_variance`: the trait. For a binary trait the mean is the probability of being a case.
 
@@ -137,15 +134,9 @@ or the trait can't tell the two laws apart, and neither still moves. The certifi
 `law_apart_error`, `law_evidence` the nats by which the trait tells their laws apart, `law_chance` the r2 lost to chance in the chains, and `law_drift` how many standard errors the numbers still moved.
 Where it has not settled, the scores are those of the laws it had, with their variances.
 
-For a yes/no trait `converged` says whether the search for its prior reached its own stopping criterion, which does not include the numerical error
-of the steps it is made of, with every part of the prior tried. Where it is false, the scores are the best state the fit
-reached, not its solution. Where it is true, it speaks for the place the fit reached, which need not be the best one.
-`never_tried` counts those of a model's `penalty_weights` that the fit never tried to release, or for which no trial gave the evidence a value; each can switch on a part of
-the prior, such as an annotation, and a fit with one left has not converged. If that is all it lacks, its scores keep their
-variances. If its search stopped short of the criterion, both variances are NaN. Fitting and scoring print a warning with the
-reasons and with what is left open, these weights by name.
+Fitting and scoring print a warning with what is left open.
 
-`converged` does not speak for the sampling of a measured trait's posterior, whose own error is the model's `chains_error`: a share of the score's variance, and a warning above 1/64.
+`converged` does not speak for the sampling of a trait's posterior, whose own error is the model's `chains_error`: a share of the score's variance, and a warning above 1/64.
 
 A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
 the fit is solved to. Its scores stay, near 0, but `genetic_variance` and the range are NaN, because a value near 0 would claim that they are

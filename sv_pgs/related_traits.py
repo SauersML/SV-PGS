@@ -36,7 +36,7 @@ from sv_pgs.compiled import compiled, launch
 from sv_pgs.covariates import covariate_basis
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.progress import log
-from sv_pgs.saved_fit import FittedPeople
+from sv_pgs.trait_fit import FittedPeople
 
 if TYPE_CHECKING:
     from sv_pgs.stage2_wiring import FittedModels

@@ -1,5 +1,5 @@
 """Values as two files: the form as JSON, and all arrays one behind the other, never a pickle. ``stage2_wiring.fit_models`` keeps each finished model
-(``saved_fit``) as a unit (``finished``) that holds them, its draw law included, and ``fit_journal`` what a model under way goes on from."""
+(``trait_fit.ModelFit``) as a unit (``finished``) that holds them, its draw law included, and ``fit_journal`` what a model under way goes on from."""
 from __future__ import annotations
 
 import dataclasses
@@ -141,9 +141,8 @@ def write(folder: Path, value: Any) -> None:
 
 
 def read(folder: Path, memory: Memory | None = None) -> Any:
-    """The value that ``write`` put in ``folder``. ``memory`` makes room for each of its arrays, of a shape and a kind: ``np.empty``, or ``shared_arrays.shared`` where another process shall
-    map them. Without it they stay in their file and are read where they are looked at, so they take no memory that another fit couldn't have. That is one map, since every
-    map keeps a file open."""
+    """The value that ``write`` put in ``folder``. ``memory`` makes room for each of its arrays, of a shape and a kind, as ``np.empty`` does. Without it they stay in
+    their file and are read where they are looked at, so they take no memory that another fit couldn't have. That is one map, since every map keeps a file open."""
     place = folder / ARRAYS
     with open(place, "rb") as file:
         arrays = np.memmap(place, mode="r") if memory is None and place.stat().st_size else np.empty(0, dtype=np.uint8)

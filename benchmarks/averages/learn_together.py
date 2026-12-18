@@ -17,6 +17,7 @@ import argparse
 import contextlib
 import json
 import os
+import threading
 import time
 from collections import Counter
 from collections.abc import Callable, Iterator
@@ -31,7 +32,7 @@ from benchmarks.averages.learn_on_genotypes import Engine, columns_of, judged, o
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED
 from benchmarks.prior_study.arms import replaced
-from sv_pgs import fit_journal, law_learning, piece_chains, piece_sweeps, posterior_chains, progress, side_by_side, yes_no_chains
+from sv_pgs import fit_journal, law_learning, piece_chains, piece_sweeps, posterior_chains, side_by_side, yes_no_chains
 from sv_pgs.fit_model import DRAW_COUNT
 
 PARTS = {
@@ -43,12 +44,46 @@ PARTS = {
 """The parts of a read and of a trait's own work: each name's function, without the time of the others that it calls."""
 
 
+class _Parts(threading.local):
+    """A thread's seconds in each ``part`` of the present phase, and in the parts within the open one."""
+
+    def __init__(self) -> None:
+        self.seconds, self.within = dict[str, float](), 0.0
+
+
+_PARTS = _Parts()
+
+
+@contextlib.contextmanager
+def part(name: str) -> Iterator[None]:
+    """The time inside counts as ``name``, but for that of the parts within it."""
+    began, outside = time.perf_counter(), _PARTS.within
+    _PARTS.within = 0.0
+    try:
+        yield
+    finally:
+        seconds = time.perf_counter() - began
+        _PARTS.seconds[name] = _PARTS.seconds.get(name, 0.0) + seconds - _PARTS.within
+        _PARTS.within = outside + seconds
+
+
+@contextlib.contextmanager
+def parts_apart() -> Iterator[dict[str, float]]:
+    """The seconds of the parts within, by name."""
+    seconds, within = _PARTS.seconds, _PARTS.within
+    _PARTS.seconds = own = dict[str, float]()
+    try:
+        yield own
+    finally:
+        _PARTS.seconds, _PARTS.within = seconds, within
+
+
 @contextlib.contextmanager
 def timed(calls: Counter[str]) -> Iterator[None]:
     def counted(name: str, function: Callable[..., Any]) -> Callable[..., Any]:
         def call(*arguments: Any, **options: Any) -> Any:
             calls[name] += 1
-            with progress.part(name):
+            with part(name):
                 return function(*arguments, **options)
 
         return call
@@ -68,7 +103,7 @@ class Reads:
     def timed(self, one_read: Callable[..., list[Any]]) -> Callable[..., list[Any]]:
         def read(source: Any, asked: Any) -> list[Any]:
             began, worked = time.perf_counter(), time.process_time()
-            with progress.part("the rest of a read"):
+            with part("the rest of a read"):
                 answers = one_read(source, asked)
             ended, all_work = time.perf_counter(), time.process_time()
             moved = [(chains.model_count, chains._moving) for work, requests in asked if work is piece_chains.one_read for chains, *_rest in requests]
@@ -99,7 +134,7 @@ def together(engine: Engine, columns: Any, base: np.ndarray, count: int, given: 
     @contextlib.contextmanager
     def phase(name: str) -> Iterator[None]:
         began = time.perf_counter()
-        with progress.parts_apart() as own:
+        with parts_apart() as own:
             yield
         phases[name].update(own | {"seconds": time.perf_counter() - began})
 

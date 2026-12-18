@@ -24,7 +24,7 @@ from benchmarks import run_commit
 from benchmarks.fitting import request
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.simulate import SIZES, other_traits, simulate
-from sv_pgs import learned_fit, posterior_chains
+from sv_pgs import posterior_chains, trait_fit
 from sv_pgs.artifact import predict_models, save_model
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.dosage_store import DosageStore
@@ -75,7 +75,7 @@ class Fits:
 
         # A person who isn't in the fit has no value here, so all fits of the same people are of the same group.
         asked = request(self.store, self.covariates, values[:, None], people, work_dir=folder, seed=seed, budget=self.budget, begun=begun)
-        with patch.object(learned_fit, "timing", timed):
+        with patch.object(trait_fit, "timing", timed):
             began = time.perf_counter()
             model = fit(asked)
             seconds = time.perf_counter() - began

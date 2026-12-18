@@ -51,7 +51,7 @@ SLOTS = {"snv_indel": "train-1", "with_sv": "train-2"}
 CONFIG_OVERRIDES = (
     "fit_minimum_minor_allele_frequency", "fit_minimum_r2", "fit_minimum_sv_minor_allele_frequency", "fit_minimum_sv_r2", "fit_variant_sites",
     "disease_likelihood", "annotated_prior",
-    "fit_region", "fit_regions", "export", "mode_orders", "fit_memory_gb", "left_out_people",
+    "fit_region", "fit_regions", "export", "fit_memory_gb", "left_out_people",
 )
 """The run config's keys a round may set apart from its base runs' without moving a step before the fit's key: the
 fit's, the report's and the export's own, which no step before the fit reads (all_of_us.config.WorkspaceConfig). A key the commit's driver does not name fails the plan."""

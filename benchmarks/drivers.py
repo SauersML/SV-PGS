@@ -31,14 +31,14 @@ from scipy.stats import qmc
 
 from benchmarks import panel_people, profile_log
 from benchmarks.machine import peak_gb
-from benchmarks.prior_study.arms import laws_learned, learned_with, replaced
+from benchmarks.prior_study.arms import replaced
 from benchmarks.run_commit import store as write_store
 from benchmarks.simulate import CLASS_SHARE, CODES_PER_ALLELE, CLASSES, chromosome, imputed, principal_components, records_of
 from benchmarks.studies import Study, calibrated, judged, risks
 from sv_pgs import law_learning
 from sv_pgs.config import TraitType
 from sv_pgs.effect_law import Nodes, SavedLaw, nodes_of, second_moment
-from sv_pgs.learned_fit import GivenLaw
+from sv_pgs.trait_fit import GivenLaw
 
 SEED = 20261216
 KNOBS = {
@@ -178,7 +178,7 @@ def by_side(study: Study, trait: int, scoring: object) -> dict[str, list[float]]
 
 
 def keep_posterior(path: Path, study: Study, scorings: Sequence, laws: Sequence[Mapping[str, np.ndarray]]) -> None:
-    """What a later question about the effects needs: each trait's posterior draws, the law and noise it learned, and the truth."""
+    """What a later question about the effects needs: each trait's posterior draws, the noise it learned, and the truth."""
     arrays = {name: study.records[name] for name in ("kind", "sv_length", "frequency", "quality")} | {name: getattr(study, name) for name in ("effects", "causal", "variance", "spread")}
     for trait, (scoring, learned) in enumerate(zip(scorings, laws, strict=True)):
         law = dict(learned) | scoring.posterior_draws.arrays() | {name: getattr(scoring, name) for name in ("store_rows", "signed_scales", "coefficients")}
@@ -270,7 +270,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
         peak_gb(start=True)
         started = time.perf_counter()
         given = contextlib.nullcontext() if law in ("learned", "unannotated") else replaced(fit_model, fit_models=partial(fit_model.fit_models, laws=[drawn_law(study, law == "flat")] * count))
-        with DosageStore.open(root / "store") as store, logged(log, keep), contextlib.redirect_stderr(log), laws_learned() as learned, laws_at_records() as seen, given:
+        with DosageStore.open(root / "store") as store, logged(log, keep), contextlib.redirect_stderr(log), laws_at_records() as seen, given:
             kinds = {"trait_types": (TraitType.QUANTITATIVE,) * count} if as_numbers else {}
             model = fit_model.fit(fitting.request(store, study.covariates, study.traits, training, **kinds, annotated_prior=law != "unannotated", budget=budget, work_dir=root / "work", seed=SEED))
             seconds, peak = time.perf_counter() - started, peak_gb()
@@ -290,8 +290,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
         return found | risks(study, trait, means, expected) | calibrated(study, trait, logit(np.clip(expected, 1e-15, 1 - 1e-15)), True) if binary else found
 
     if keep is not None:
-        laws = [learned_with(learned, np.asarray(scoring.coefficients))[1] or {} for scoring in model.scoring]
-        keep_posterior(keep, study, model.scoring, [law | {"noise": np.array(noise)} for law, noise in zip(laws, model.noise_variance, strict=True)])
+        keep_posterior(keep, study, model.scoring, [{"noise": np.array(noise)} for noise in model.noise_variance])
     return [{
         **score(trait), **verdicts[trait], "seconds": seconds, "peak_gb": peak,
         "log": profile_log.row(log.getvalue()), "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),

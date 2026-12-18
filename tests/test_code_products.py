@@ -17,6 +17,13 @@ from sv_pgs.code_products import (
 FLOAT64_ROUNDING = float(np.finfo(np.float64).eps) / 2
 
 
+def image_of(tile, right, samples, xp=np):
+    """X_b right, as exactly as float64 has it."""
+    image = xp.zeros((samples, right.shape[1]))
+    tile.accumulate_matmat(right, image, FLOAT64_ROUNDING)
+    return image
+
+
 def _reference_digits(dense, count):
     """Independent unfused array implementation of the original digit contract."""
     magnitude = np.abs(dense).max(axis=0) if dense.shape[0] else np.zeros(dense.shape[1])
@@ -96,7 +103,7 @@ def test_cpu_tile_products_match_the_dense_standardized_reference() -> None:
     right = rng.standard_normal((variants, 4))
     left = rng.standard_normal((samples, 3))
 
-    np.testing.assert_allclose(tile.matmat(right), standardized.T @ right, rtol=1e-12, atol=1e-10)
+    np.testing.assert_allclose(image_of(tile, right, samples), standardized.T @ right, rtol=1e-12, atol=1e-10)
     np.testing.assert_allclose(tile.rmatmat(left), standardized @ left, rtol=1e-12, atol=1e-10)
 
 

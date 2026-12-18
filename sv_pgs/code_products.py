@@ -394,18 +394,9 @@ class CodeBlockTile:
         return self._sample_count
 
     @property
-    def aligned_codes(self) -> Any:
-        """The held int8 codes [variants, samples], zero-padded to ``INT8_GEMM_ALIGNMENT`` on both axes."""
-        return self._codes
-
-    @property
     def host_codes(self) -> SharedRows:
         """A host tile's codes and the rows they lie in."""
         return self._host
-
-    def codes_of(self, local: Any) -> Any:
-        """The int8 codes of the variants ``local``, a row each [len(local), n]."""
-        return self._codes[local, : self._sample_count] if self._host is None else self._host.packed.signed(self._host.place[local])
 
     @property
     def means(self) -> Any:
@@ -414,16 +405,6 @@ class CodeBlockTile:
     @property
     def scales(self) -> Any:
         return self._scales
-
-    def matmat(self, right: Any) -> Any:
-        """X_b @ right for right of shape (p_b, K); returns (n, K)."""
-        xp = self._array_module
-        if self._host is not None:
-            image = np.zeros((self._sample_count, int(right.shape[1])))
-            self._host.accumulate(right, image)
-            return image
-        scaled = xp.asarray(right, dtype=xp.float64) / self._scales[:, None]
-        return self._codes_transposed_times(scaled) - (self._means @ scaled)[None, :]
 
     def accumulate_matmat(self, right: Any, image: Any, relative_error: float) -> None:
         """``image += X_b R~`` in place, ``image`` C-contiguous float64 (n, K), with ``||R~_k - right_k||_2 <= relative_error
@@ -512,23 +493,6 @@ class CodeBlockTile:
         squares = self._squared_codes_times_operand(operand)
         centered = squares - 2.0 * self._means[:, None] * linear + (self._means * self._means)[:, None] * operand.column_sums[None, :]
         return centered / (self._scales * self._scales)[:, None]
-
-    def weighted_row_squares(self, weights: Any) -> Any:
-        """(X_b * X_b) @ weights for weights of shape (p_b,); returns (n,)."""
-        if self._host is not None:
-            return self._host.row_squares(weights)
-        scaled = (self._array_module.asarray(weights, dtype=self._array_module.float64) / (self._scales * self._scales))[:, None]
-        linear = self._codes_transposed_times(self._means[:, None] * scaled)
-        return (self._codes_transposed_times(scaled, squared=True) - 2.0 * linear)[:, 0] + (self._means * self._means) @ scaled[:, 0]
-
-    def columns(self, local: Any) -> Any:
-        """The standardized columns X_b[:, local] as a dense float64 (n, len(local)) array."""
-        if self._host is not None:
-            return self._host.columns(local)
-        xp = self._array_module
-        index = xp.asarray(local, dtype=xp.int64)
-        codes = self._codes[index, : self._sample_count].astype(xp.float64)
-        return ((codes - self._means[index][:, None]) / self._scales[index][:, None]).T
 
     def _sample_chunk(self, fixed_bytes: int, bytes_per_sample: int, exact_rows: int) -> int:
         """Samples per chunk: the largest multiple of ``INT8_GEMM_ALIGNMENT`` whose buffers fit the workspace."""
@@ -658,36 +622,6 @@ class CodeBlockTile:
             self._digit_products(high, operand.chunks, operand.columns, operand.digit_count) * high_weight
             + self._digit_products(low, operand.chunks, operand.columns, operand.digit_count) * low_weight
         )[: self._variant_count]
-
-    def _codes_transposed_times(self, operand: Any, squared: bool = False) -> Any:
-        """S^T @ operand, or (S * S)^T @ operand, for operand [p_b, K] float64; returns [n, K] float64."""
-        xp = self._array_module
-        variants, samples = (int(extent) for extent in self._codes.shape)
-        columns = int(operand.shape[1])
-        padded = self._padded_rows(operand, variants)
-        output_bytes = _FLOAT64_BYTES * samples * columns
-        if variants > INT32_EXACT_DIGIT_ROWS:
-            raise ValueError(f"an LD block of {variants} variants exceeds the int32-exact depth {INT32_EXACT_DIGIT_ROWS}")
-        # The reduction runs over variants, which the variant-major codes do not hold contiguously,
-        # so each sample chunk is transposed to variant-contiguous order for the TN GEMM.
-        digits, scale = operand_digits(padded, xp)
-        digit_columns = OPERAND_DIGITS * columns
-        # fixed: the operand, its digits and the output; per sample: its variant-contiguous codes,
-        # its integer products and three fp64 recombination terms; squared, also the int16 squares and their int8 digits
-        fixed = _FLOAT64_BYTES * variants * columns + digit_columns * variants + output_bytes
-        # Byte accounting of a sample: three float64 recombination terms, and for the squares its codes, their int16 squares, the shifted copy of these and an
-        # int8 digit.
-        per_sample = (6 if squared else 1) * variants + _INT32_BYTES * digit_columns + 3 * _FLOAT64_BYTES * columns
-        chunk = self._sample_chunk(fixed, per_sample, samples)
-        products = xp.empty((chunk, digit_columns), dtype=xp.int32, order="F")
-        out = xp.zeros((samples, columns), dtype=xp.float64)
-        for start in range(0, samples, chunk):
-            stop = min(start + chunk, samples)
-            codes = _transpose_codes(xp, self._codes, start, stop)
-            for digit, weight in _square_digits(xp, codes) if squared else ((codes, 1.0),):
-                int8_products(xp, digit, digits.T, products.T)
-                out[start:stop] += weight * recombine_digit_products(products[: stop - start], scale, xp)
-        return out[: self._sample_count]
 
 
 def _square_digits(xp: Any, codes: Any) -> tuple[tuple[Any, float], tuple[Any, float]]:

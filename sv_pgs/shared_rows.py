@@ -1019,13 +1019,6 @@ class SharedRows:
             raise ValueError(f"image must be [{self.samples}, {operand.shape[1]}]")
         self._spread(operand, 1, self.shift, 1.0 / self.scales, image)
 
-    def row_squares(self, weights: Any) -> NDArray[np.float64]:
-        """(X * X) weights [n] for weights [p]."""
-        operand, factor, image = self._operand(np.reshape(weights, (-1, 1)), self.means.shape[0]), 1.0 / np.square(self.scales), np.zeros((self.samples, 1))
-        self._spread(operand, 2, 0.0 * factor, factor, image)
-        self._spread(operand, 1, self.shift / 2.0, 2.0 * self.shift * factor, image)
-        return image[:, 0]
-
     def _index(self, variants: Any) -> NDArray[np.int64]:
         index = np.asarray(variants, dtype=np.int64)
         if index.size and not 0 <= index.min() <= index.max() < self.means.shape[0]:

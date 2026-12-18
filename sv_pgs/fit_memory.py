@@ -1,13 +1,7 @@
 """How much of the host's memory the fits of a group take, before the first of them starts.
 
-What grows with the people or the records is counted from the names of the arrays, which stand beside the code that makes them. The rest is measured:
-what a process takes for itself, and the most that a curvature's solve has held. The peak comes in the search for the priors, where one model at a time
-has a curvature, or in the mode search of a yes/no trait, where every model has all its solutions and its orders side by side. ``benchmarks.held_memory`` measures it.
-
-``on_card`` it is what the host holds beside one card: its sweeps and solves are there, and a curvature waits with its columns
-(``full_data_fit.turn_bytes``).
-
-A trait whose law is learned from samples has no such search. Its peak is where its posterior's chains have their sums, or where few of these go on from many that learned the law (``learned_bytes``).
+What grows with the people or the records is counted from the names of the arrays, which stand beside the code that makes them. What a process takes for itself is measured.
+The peak is where a posterior's chains have their sums, or where few of these go on from many that learned the law (``learned_bytes``).
 On cards these chains are there, and the host has where they stand, their laws and their sums (``learned_on_card_bytes``)."""
 
 from __future__ import annotations
@@ -19,12 +13,10 @@ from typing import NamedTuple
 
 import numpy as np
 
-from sv_pgs.band_solve import RANK
 from sv_pgs.card_sampler import laid_out_bytes, sampler_bytes
 from sv_pgs.compute_budget import LIBRARIES_BYTES
 from sv_pgs.dosage_store import VariantTable
 from sv_pgs.effect_law import SPREAD
-from sv_pgs.full_data_fit import fit_bytes, order_bytes, solve_bytes, turn_bytes
 from sv_pgs.law_learning import NUMBERS, laws_bytes, learning_save_bytes, standing_bytes
 from sv_pgs.memory_broker import HOST_PIECE_BYTES, TooLittleMemory
 from sv_pgs.piece_chains import chains_bytes, explained_bytes, widest_set
@@ -42,24 +34,6 @@ _FLOAT_BYTES, _SINGLE_BYTES = (np.dtype(kind).itemsize for kind in (np.float64, 
 PROCESS_BYTES = 1 << 30
 """What a process takes whatever its data: Python, the libraries, the compiled kernels and the threads' stacks."""
 
-# Chosen by hand: 256 MB: a guess until the first groups have said what theirs hold (their progress lines).
-OWN_PROCESS_BYTES = 1 << 28
-"""What the process of a search for a prior takes whatever its data (``own_process``): Python, the libraries and the kernels it uses."""
-
-
-# Chosen by hand: the most of 2,449 measured solves; replaced once a curvature's columns are made in pieces and no longer held for every record.
-CURVATURE_COLUMNS = 189
-"""The most columns that one of 2,449 curvatures was solved for."""
-
-# Chosen by hand: the most of 1,336 solves over the records; to be replaced by what fits with the solve over the people have.
-CURVATURE_STRONG = 242
-"""The most records that one of 1,336 curvatures solved for by themselves, each with a column over the people beside the others. They were solved over the records; how many a long
-fit has where the solve is over the people isn't known yet."""
-
-# Chosen by hand: three times the most of 2,449 solves over the records; to be replaced by what fits with the solve over the people take.
-CURVATURE_PRODUCTS = 12
-"""The products of a curvature's solve, each of which leaves a block of its columns over the people. How many it takes isn't known before it ends. No long fit has been
-counted with the solve over the people yet, so this is three times what the most needed over the records, which had a preparation."""
 
 _STAGE0_ARRAYS = (
     "active rows", "scales", "means", "member of its group", "its sign", "first of its group", "what the covariates leave of it", "the size of its Gram column",
@@ -72,20 +46,12 @@ _RECORD_ARRAYS = (
 
 _OWN_ARRAYS = (
     *_STAGE0_ARRAYS, "place among the group's", "class", "offset", "genotype variance", "whether structural", "length", "reliability",
-    "codes per unit", "its scale beside the group's", "class among the group's", "order of the group's classes",
+    "codes per unit", "its scale beside the group's", "class among the group's", "order of the group's classes", "its frequency", "its scale among the set's people",
 )
-"""What the models of one set of people and covariates hold a record of its Stage 0 and of what their priors are built on, beside a score for each of
-its traits and the annotations."""
-_DESIGN_ARRAYS = ("each annotation's columns", "the columns side by side", "their classes' means", "what those leave")
-"""What a set's annotations take while they are made, one set at a time (``annotation_design``): each is as large as the design."""
-_PRIOR_ARRAYS = ("offset over its own records", "offset over the group's")
-"""What a trait's priors hold once a record; the classes and annotations are those of its set."""
-_POINTS = ("where it stands", "where a weight was released", "where a polish left", "the trial's")
-"""The fixed points that a search goes back to: each has its cavities' precision once a record beside its state (``fit_bytes``)."""
+"""What the models of one set of people and covariates hold a record of its Stage 0 and of what their laws are learned over, beside a score for each of
+its traits."""
 _COLUMN_STEPS = ("the frequency", "the scale", "the variance over the reliability", "a column on its way to its place")
 """What a set's columns of its laws take while they are filled, beside themselves (``annotation_design.LawColumns.at``)."""
-_SWEPT_ARRAYS = ("its divergence", "its mean", "its variance", "its shift")
-"""What a save of a search copies once a record (``piece_sweeps.PieceSweeps.standing``)."""
 
 _MODEL_ARRAYS = ("its row in the store", "its mean", "its scale", "its coefficient", "its posterior mean", "its variance", "how often it is above 0", "its prior variance")
 """What a finished model has in its file once a record, beside its draws (``fast_scoring.ScoringModel``)."""
@@ -97,18 +63,14 @@ _NOT_FOUND_YET = 400
 
 class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``on_memory`` or in the run's folder (``placed``), and ``places`` those that say where each
-    record's are (``shared_codes.Held``), ``table`` those of the store's table of records,
-    ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
-    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does without a card. ``filed``: how many draws a model has in the
-    run's folder where that lies in memory itself, and 0 where it is on a disk; and ``models`` how many the folder has in the end.
-    A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
+    record's are (``shared_codes.Held``), ``table`` those of the store's table of ``records``, ``sets`` how many different sets of people and covariates the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does without a card. ``filed``: how many draws a model has in the
+    run's folder where that lies in memory itself, and 0 where it is on a disk; and ``models`` how many the folder has in the end."""
 
     people: int
     covariates: int
     genotypes: int
     table: int
-    annotations: int
-    chromosomes: tuple[int, ...]
+    records: int
     threads: int
     sets: int = 1
     traits: int = 1
@@ -117,17 +79,10 @@ class FitSize(NamedTuple):
     on_memory: bool = False
     filed: int = 0
     models: int = 0
-    columns: int = CURVATURE_COLUMNS
-    strong: int = CURVATURE_STRONG
-    products: int = CURVATURE_PRODUCTS
-
-    @property
-    def records(self) -> int:
-        return sum(self.chromosomes)
 
 
 class Learning(NamedTuple):
-    """What decides, beside a ``FitSize``, the memory of measured traits whose laws are learned from samples: ``starts`` laws a trait of ``chains`` each, the most ``columns`` of a law
+    """What decides, beside a ``FitSize``, the memory of traits whose laws are learned from samples: ``starts`` laws a trait of ``chains`` each, the most ``columns`` of a law
     (``annotation_design.most_law_columns``), the chains that ``sampling`` a posterior takes, and how many ``traits`` are in the same reads. They have so many different sets of people of their ``own``
     beside that of everybody."""
 
@@ -180,12 +135,7 @@ def unasked_bytes(size: FitSize) -> int:
 
 def set_bytes(size: FitSize) -> int:
     """What the models of one set of people and covariates share (``_OWN_ARRAYS``)."""
-    return _FLOAT_BYTES * (len(_OWN_ARRAYS) + size.traits + size.annotations) * size.records
-
-
-def design_bytes(size: FitSize) -> int:
-    """What a set's annotations take while they are made. A group's only set is made before its first fit."""
-    return _FLOAT_BYTES * len(_DESIGN_ARRAYS) * size.annotations * size.records if size.sets > 1 else 0
+    return _FLOAT_BYTES * (len(_OWN_ARRAYS) + size.traits) * size.records
 
 
 def once_bytes(size: FitSize, columns: int = 1) -> int:
@@ -202,48 +152,10 @@ def folder_bytes(size: FitSize, seats: int, saved: int) -> int:
     return size.genotypes + size.places + (1 + size.sets) * stage0 + size.models * (draws + _FLOAT_BYTES * len(_MODEL_ARRAYS) * size.records) + 2 * seats * (draws + saved + draws)
 
 
-def _covariates(size: FitSize, on_card: bool) -> int:
-    """Those that a model keeps regressions on: the processors keep none."""
-    return size.covariates if on_card else 0
-
-
-def search_bytes(size: FitSize, on_card: bool = False) -> int:
-    """What a model holds while its prior is searched."""
-    return fit_bytes(size.records, size.people, _covariates(size, on_card), 0, on_card) + _FLOAT_BYTES * (len(_PRIOR_ARRAYS) + len(_POINTS)) * size.records
-
-
-def curvature_bytes(size: FitSize, on_card: bool = False) -> int:
-    """What the one curvature takes that is under way at a time."""
-    if on_card:
-        return turn_bytes(size.records, RANK + size.annotations + 1)
-    columns, strong = min(size.columns, size.records), min(size.strong, size.records)
-    return _FLOAT_BYTES * columns * size.records + solve_bytes(size.people, columns + strong, size.products) + sums_bytes(size.people, columns + strong)
-
-
-def modes_bytes(size: FitSize, orders: int, beside: int = 1, on_card: bool = False) -> int:
-    """What a model holds while its modes are searched by ``orders``, ``beside`` at a time."""
-    covariates = _covariates(size, on_card)
-    searched = fit_bytes(size.records, size.people, covariates, 2 + orders, on_card) + (beside - 1) * order_bytes(size.records, size.people, covariates, on_card)
-    return searched + _FLOAT_BYTES * len(_PRIOR_ARRAYS) * size.records
-
-
-def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_card: bool = False) -> int:
-    """The most that fits hold at once, ``seats`` of them side by side with ``beside`` orders each at a time. How many come after each other doesn't
-    matter: a finished one stays in its file (``saved_fit``)."""
-    # Beside others on the processors each has a process, for as long as the group runs.
-    processes = seats if seats > 1 and not on_card else 0
-    searching = seats * search_bytes(size, on_card) + curvature_bytes(size, on_card)
-    saved = _FLOAT_BYTES * (len(_SWEPT_ARRAYS) * size.records + size.people)
-    copied = 0 if on_card else saved  # one fit's at a time (``fit_journal``)
-    # A set's models come after each other, so no more sets are held than there are fits side by side.
-    return once_bytes(size) + folder_bytes(size, seats, saved) + copied + processes * OWN_PROCESS_BYTES + min(seats, size.sets) * set_bytes(size) + design_bytes(size) + max(searching, seats * modes_bytes(size, orders, beside, on_card))
-
-
 def learned_bytes(size: FitSize, learning: Learning, on_card: bool = False) -> int:
     """The most that fits hold at once whose laws are learned, ``learning.traits`` of them in the same reads. ``on_card`` the host has no chains, no tables and nothing of what covariates explain, only
     what those on the cards tell it: all their effects as they stand, the sums of their halves, and their laws."""
     records, people = size.records, size.people
-    own = size._replace(annotations=2)  # each record's frequency and scale among the set's people
     tables = size.tables and not on_card
     starts, chains, nodes = learning.starts, learning.starts * learning.chains, 1 + SPREAD.size
     learned, summing = laws_bytes(starts, records), summing_bytes(starts, records)
@@ -259,7 +171,7 @@ def learned_bytes(size: FitSize, learning: Learning, on_card: bool = False) -> i
     traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + drawn + _NOT_FOUND_YET * records)
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
-    sets = min(size.sets, learning.traits) * (set_bytes(own) + (0 if on_card else explained_bytes(records, size.covariates, people)))
+    sets = min(size.sets, learning.traits) * (set_bytes(size) + (0 if on_card else explained_bytes(records, size.covariates, people)))
     saved = max(learning_save_bytes(chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
     together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
     # A group's only set has its columns before the first law is learned.
@@ -297,18 +209,6 @@ def learned_within(size: FitSize, limit: int, learning: Learning, cards: int = 0
     while learning.traits > 1 and not fits():
         learning = learning.of(learning.traits - 1)
     return learning
-
-
-def places_within(size: FitSize, limit: int, orders: int, seats: int, beside: int) -> tuple[int, int]:
-    """``seats`` and ``beside``, or as many fewer as it takes for the peak to stay below ``limit``."""
-    while (seats, beside) != (1, 1) and peak_bytes(size, orders, seats, beside) > limit:
-        seats, beside = (seats, beside - 1) if beside > 1 else (seats - 1, beside)
-    return seats, beside
-
-
-def require(size: FitSize, orders: int, free: int, on_card: bool = False) -> None:
-    """TooLittleMemory where fits one after the other don't fit into ``free`` bytes of the host."""
-    _within(size, peak_bytes(size, orders, on_card=on_card), free, "the host's memory beside the card" if on_card else "memory")
 
 
 def require_learned(size: FitSize, learning: Learning, free: int, on_card: bool = False) -> None:

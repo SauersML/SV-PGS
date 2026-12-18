@@ -92,11 +92,6 @@ def test_code_products_equal_exact_integer_arithmetic(shape, columns):
     # a deviation's own rounding is relative to the codes, not to it, so the bound carries the codes' size
     assert np.all(np.abs(block.back_squared(weights) - exact) <= (samples + 8) * unit * (np.square(size) @ weights))
 
-    weights = rng.uniform(0.0, 1.0, variants) * 2.0 ** rng.integers(-60, 61)
-    ratio = np.array([int(Fraction(float(value)) / Fraction(float(scale)) ** 2 * 2**_POINT) for value, scale in zip(weights, scales)], dtype=object)
-    exact = _nearest((deviations * deviations).T @ ratio, 3 * _POINT)
-    assert np.all(np.abs(block.row_squares(weights) - exact) <= (variants + 8) * unit * (np.square(size).T @ weights))
-
     right = _operand(rng, variants, columns)
     ratio = np.array([[int(Fraction(float(value)) / Fraction(float(scale)) * 2**_POINT) for value in row] for row, scale in zip(right, scales)], dtype=object)
     exact = _nearest(((codes.T @ ratio) << _POINT) - means @ ratio, 2 * _POINT)

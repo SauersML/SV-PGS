@@ -7,7 +7,7 @@ import pytest
 from sv_pgs.code_products import DIGIT_BITS, OPERAND_DIGITS, CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from tests.budgets import cuda_budget
-from tests.test_code_products import _signed_codes, _standardized
+from tests.test_code_products import _signed_codes, _standardized, image_of
 
 cupy = _try_import_cupy()
 FLOAT64_ROUNDING = float(np.finfo(np.float64).eps) / 2
@@ -42,7 +42,7 @@ def test_cuda_tile_products_match_the_cpu_tile(workspace_bytes: int) -> None:
     left = rng.standard_normal((samples, 3))
 
     for cpu_value, cuda_value in (
-        (cpu_tile.matmat(right), cuda_tile.matmat(cupy.asarray(right))),
+        (image_of(cpu_tile, right, samples), image_of(cuda_tile, cupy.asarray(right), samples, cupy)),
         (cpu_tile.rmatmat(left), cuda_tile.rmatmat(cupy.asarray(left))),
     ):
         produced = cupy.asnumpy(cuda_value)
@@ -80,22 +80,6 @@ def test_cuda_weighted_column_squares_match_the_cpu_tile() -> None:
     quantization = 2.0 ** -(DIGIT_BITS * OPERAND_DIGITS - 2)
     bound = (quantization + 2 * (samples + 4) * unit_roundoff) * magnitude
     assert np.all(np.abs(produced - expected) <= bound)
-
-
-@pytest.mark.parametrize("workspace_bytes", [1 << 33, 600_000])
-def test_cuda_weighted_row_squares_match_the_cpu_tile(workspace_bytes: int) -> None:
-    rng = np.random.default_rng(18)
-    variants, samples = 61, 5003
-    cuda_tile, cpu_tile, values, means, scales = _tiles(rng, variants, samples, workspace_bytes)
-    weights = rng.uniform(0.0, 1.0, variants)
-    produced = cupy.asnumpy(cuda_tile.weighted_row_squares(cupy.asarray(weights)))
-    expected = cpu_tile.weighted_row_squares(weights)
-    # the digits quantize each weight / scale^2 to 2^-(7m-2) of their maximum, then both sides round their sums
-    scaled = weights / np.square(scales)
-    size = np.square(np.abs(values) + np.abs(means)[:, None]).T
-    quantization = 2.0 ** -(DIGIT_BITS * OPERAND_DIGITS - 2)
-    rounding = (variants + 8) * np.finfo(np.float64).eps
-    assert np.all(np.abs(produced - expected) <= quantization * size.sum(axis=1) * scaled.max() + rounding * (size @ scaled))
 
 
 @pytest.mark.parametrize("relative_error", [1e-2, 1e-5])

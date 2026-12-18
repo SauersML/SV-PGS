@@ -6,7 +6,7 @@ Test infrastructure, kept out of the package: a route that agrees with one of th
 
 from __future__ import annotations
 
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -16,14 +16,8 @@ from scipy.special import ndtr
 from all_of_us.phenotype_measurement import LevelPosterior, OccasionModelFit, Occasions, _averaged, _Model, box_cox, level_posterior
 from all_of_us.store_converter import IMPUTATION_ERROR_RATE
 from sv_pgs.code_products import DIGIT_BITS
-from sv_pgs.covariates import DualModels
 from sv_pgs.draw_laws import SampledDraws
-from sv_pgs.line_integrals import _line_log_integrals, _lines
-from sv_pgs.prior_curvature import CavityCurvature, CavityMoves, CurvatureCorrection, curvature_correction
-from sv_pgs.prior_search import FixedPoint
-from sv_pgs.scale_mixture import AnnotationGroup, MixtureHyperparameters, ScaleMixturePrior, _log_sum_exp, class_log_density, log_scale, scale_mixture_prior
-from sv_pgs.side_by_side import DualTile, DualTileSource, PassCount, _checked_bounds
-from sv_pgs.tilted_laws import Cavity, TiltedMoments, _data_objective, _row_chunks, tilted_moments
+from sv_pgs.side_by_side import DualTile, DualTileSource, _checked_bounds
 
 
 def without_background(dosage_milli: NDArray, kept_paths: Sequence[int], carrying_paths: Sequence[int]) -> NDArray:
@@ -76,31 +70,7 @@ def level_posterior_at(
     return level_posterior(residuals, first, level_variance, np.log(noise_shares), noise_variances)
 
 
-INDEPENDENT_EFFECTS = CurvatureCorrection()
 """No correction: independent effects (normal means), whose cavities do not move with the prior, so C = 0."""
-
-
-def quadrature_majorant_ratio(
-    prior: ScaleMixturePrior, hyperparameters: MixtureHyperparameters, cavity: Cavity, working_bytes: int
-) -> float:
-    """sum_j M_j / Z_j with M_j = max(Z_j, sum_k pi_k |L_j(t_k + i pi/2)|), for ``spacing_bound``.
-
-    At t + i pi/2 the variance is i v, so log|L| = -log(1 + q^2)/4 + h^2 v q / (2 (1 + q^2)), at every node with its
-    own v (``_kernel_terms``).
-    """
-    log_density = class_log_density(prior, hyperparameters.coefficients)
-    scales = log_scale(prior, hyperparameters.coefficients)
-    total = 0.0
-    for class_position, class_rows in enumerate(prior.class_rows):
-        for rows in _row_chunks(class_rows, prior.grid_size, working_bytes):
-            with np.errstate(over="ignore"):
-                variance = np.exp(scales[rows][:, None] + prior.log_variance_grid[None, :])
-            ratio = variance * cavity.precision[rows][:, None]
-            shift_square = np.square(cavity.shift[rows])[:, None]
-            log_real = log_density[class_position] - 0.5 * np.log1p(ratio) + 0.5 * shift_square * variance / (1.0 + ratio)
-            log_strip = log_density[class_position] - 0.25 * np.log1p(ratio * ratio) + 0.5 * shift_square * variance * ratio / (1.0 + ratio * ratio)
-            total += float(np.sum(np.exp(np.maximum(_log_sum_exp(log_strip, axis=1) - _log_sum_exp(log_real, axis=1), 0.0))))
-    return total
 
 
 def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_count: int) -> SampledDraws:
@@ -108,110 +78,6 @@ def normal_law(mean: NDArray[np.float64], deviation: NDArray[np.float64], draw_c
     effects = mean[:, None] + deviation[:, None] * np.random.default_rng(12).standard_normal((mean.shape[0], draw_count))
     variance = np.square(deviation)
     return SampledDraws(effects=effects.astype(np.float32), mean=mean, variance=variance, positive=ndtr(mean / deviation), prior_variance=variance, key=(1, 2))
-
-
-def independent_curvature(_moves: CavityMoves, count: int, _relative_tolerance: float) -> tuple[NDArray[np.float64], float]:
-    """Independent effects (orthogonal design, normal means): the cavities do not move with the prior, so B is the fixed-cavity
-    curvature."""
-    return np.zeros((count, count)), 0.0
-
-
-def normal_means_point(prior: ScaleMixturePrior, cavity: Cavity, hyperparameters: MixtureHyperparameters, working_bytes: int) -> FixedPoint:
-    """The exact fixed point of independent effects: each one's cavity is its own likelihood whatever the prior, so q is the
-    tilted law itself."""
-    moments = tilted_moments(prior, hyperparameters, cavity, working_bytes)
-    return FixedPoint(
-        cavity=cavity, curvature=independent_curvature, mean=moments.mean,
-        precision_norm=lambda direction: float(np.sum(np.square(direction) / moments.variance)),
-        effective_effects=float(np.sum(cavity.precision * moments.variance)),
-    )
-
-
-def annotated_problem(seed: int, effect: float = 1.0) -> tuple[ScaleMixturePrior, Cavity]:
-    """One class, ten nodes and one annotation column whose effect on the log variances is ``effect``."""
-    generator = np.random.default_rng(seed)
-    variant_count = 80
-    nodes = np.linspace(np.log(1e-5), np.log(1.0), 10)
-    position = generator.uniform(-1.0, 1.0, variant_count)
-    offset = np.log(generator.uniform(0.2, 1.0, variant_count))
-    prior = scale_mixture_prior(
-        class_index=np.zeros(variant_count, np.int64), log_variance_offset=offset, annotation_design=position[:, None],
-        annotation_groups=(AnnotationGroup(columns=np.array([0]), penalty=np.eye(1)),), nodes=nodes, floor=nodes[0] - 1.0, top=nodes[-1],
-    )
-    precision = generator.uniform(50.0, 400.0, variant_count)
-    effects = np.where(generator.random(variant_count) < 0.4, generator.normal(0.0, 0.25, variant_count), 0.0) * np.exp(0.5 * effect * position)
-    shift = precision * (effects + generator.standard_normal(variant_count) / np.sqrt(precision))
-    return prior, Cavity(precision=precision, shift=shift)
-
-
-def dense_mean_field(
-    prior: ScaleMixturePrior, coefficients: NDArray[np.float64], likelihood_precision: NDArray[np.float64], linear_term: NDArray[np.float64],
-    mean: NDArray[np.float64], working_bytes: int,
-) -> tuple[Cavity, TiltedMoments]:
-    """(cavity, moments) of the product q that maximizes the evidence bound of exp(-b' Lambda b / 2 + l' b), to machine precision: each effect's
-    cavity has Lambda's diagonal and the shift l - O E b, O = Lambda off its diagonal. Coordinate ascent finds the maximum's
-    neighbourhood from ``mean``, Newton's method on the means its place."""
-    hyperparameters = MixtureHyperparameters(coefficients, np.zeros(len(prior.smoothing_blocks)))
-    precision = np.diag(likelihood_precision)
-    apart = likelihood_precision - np.diag(precision)
-    variances = np.exp(log_scale(prior, coefficients)[:, None] + prior.log_variance_grid)
-    shrunk = variances / (1.0 + precision[:, None] * variances)
-    plain = class_log_density(prior, coefficients)[prior.class_index] - 0.5 * np.log1p(precision[:, None] * variances)
-    mean = np.array(mean, copy=True)
-    for _sweep in range(20000):
-        before = mean.copy()
-        for variant in range(mean.shape[0]):
-            shift = linear_term[variant] - apart[variant] @ mean
-            log_weight = plain[variant] + 0.5 * shift**2 * shrunk[variant]
-            weight = np.exp(log_weight - np.max(log_weight))
-            mean[variant] = shift * (weight @ shrunk[variant]) / np.sum(weight)
-        if np.max(np.abs(mean - before)) < 1e-6 * np.max(np.abs(mean)):
-            break
-    for _step in range(20):
-        cavity = Cavity(precision=precision, shift=linear_term - apart @ mean)
-        moments = tilted_moments(prior, hyperparameters, cavity, working_bytes)
-        move = np.linalg.solve(np.eye(mean.shape[0]) + moments.variance[:, None] * apart, moments.mean - mean)
-        if np.max(np.abs(move)) < 1e-14 * np.max(np.abs(mean)):
-            return cavity, moments
-        mean = mean + move
-    raise AssertionError("the dense mean field did not converge")
-
-
-def dense_mean_field_curvature(likelihood_precision: NDArray[np.float64], moments: TiltedMoments) -> CavityCurvature:
-    """What the cavities' response adds: a direction that changes the means by m at fixed cavities changes them by
-    (I + diag(v) O)^-1 m in all, and so the shifts by -O of that, of which the gradient takes m'."""
-    apart = likelihood_precision - np.diag(np.diag(likelihood_precision))
-    whole = np.eye(apart.shape[0]) + moments.variance[:, None] * apart
-
-    def curvature(moves: CavityMoves, count: int, _tolerance: float) -> tuple[NDArray[np.float64], float]:
-        mean = moves.columns(np.eye(count), np.ones(apart.shape[0]), 0)
-        return mean.T @ apart @ np.linalg.solve(whole, mean), 0.0
-
-    return curvature
-
-
-def _total_curvature(
-    prior: ScaleMixturePrior, coefficients: NDArray[np.float64], cavity: Cavity, curvature: CavityCurvature, working_bytes: int
-) -> NDArray[np.float64]:
-    """B in x, on every direction."""
-    mapping = prior.coefficient_map
-    correction = curvature_correction(prior, coefficients, cavity, curvature, working_bytes, 0.0).on(mapping)
-    return correction - mapping.T @ _data_objective(prior, coefficients, cavity, working_bytes).hessian @ mapping
-
-
-def _line(
-    prior: ScaleMixturePrior, log_smoothing: NDArray[np.float64], origin: NDArray[np.float64], direction: NDArray[np.float64], cavity: Cavity, working_bytes: int,
-) -> Callable[[NDArray[np.float64]], NDArray[np.float64]]:
-    """``_lines`` for one direction: the penalized objective F(x + t b) - P(x + t b) as a function of the steps t."""
-    evaluate = _lines(prior, log_smoothing, origin, direction[:, None], cavity, working_bytes)
-    return lambda steps: evaluate({0: np.asarray(steps, dtype=np.float64)})[0]
-
-
-def _line_log_integral(
-    prior: ScaleMixturePrior, log_smoothing: NDArray[np.float64], origin: NDArray[np.float64], direction: NDArray[np.float64], value: float, cavity: Cavity, working_bytes: int, share: float
-) -> float:
-    """``_line_log_integrals`` for one direction."""
-    return float(_line_log_integrals(prior, log_smoothing, origin, direction[:, None], value, cavity, working_bytes, share)[0][0])
 
 
 def rounded_operand(values: Any, relative_error: float, array_module: Any) -> Any:
@@ -259,12 +125,6 @@ class DenseDualTile:
     def weighted_column_squares(self, weights: Any) -> Any:
         return (self.values * self.values).T @ weights
 
-    def weighted_row_squares(self, weights: Any) -> Any:
-        return (self.values * self.values) @ weights
-
-    def columns(self, local: Any) -> Any:
-        return self.values[:, local]
-
     def part(self, start: int, stop: int) -> "DenseDualTile":
         return DenseDualTile(self.values[:, start:stop], self.array_module)
 
@@ -281,17 +141,6 @@ class DenseDualSource(DualTileSource):
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         for start, stop in self.block_bounds:
             yield start, stop, DenseDualTile(self.genotypes[:, start:stop], self.array_module)
-
-
-def mean_from_dual(source: DualTileSource, models: DualModels, prior_mean: Any, duals: Any, count: PassCount) -> Any:
-    """mu = m + D Xt' z per model, one read."""
-    array_module = source.array_module
-    left = models.sample_to_design(duals, array_module.arange(models.model_count))
-    mean = prior_mean.copy()
-    for start, stop, tile in source.blocks():
-        mean[start:stop] += models.variances[start:stop] * tile.rmatmat(left)
-    count.note(int(duals.shape[1]), "mean")
-    return mean
 
 
 def partial_r2(outcome: NDArray, score: NDArray, covariates: NDArray) -> float:

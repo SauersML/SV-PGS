@@ -3,7 +3,7 @@ model's own where several are fitted side by side; and what they leave of the pe
 ``column_squares``)."""
 from __future__ import annotations
 
-from collections.abc import Callable, Sequence
+from collections.abc import Callable
 from dataclasses import dataclass
 from functools import cached_property
 from typing import Any, NamedTuple
@@ -192,50 +192,29 @@ class DualModels:
         """(I - H_m) v per column, with H_m the weighted covariate projector of the column's model."""
         return self._complement(values, column_models, False, False)
 
-    def sample_to_design(self, values: Any, column_models: Any) -> Any:
-        """The sample-side operand of X_b': Xt'v = X' [W^1/2 (I - H) v]."""
-        return self._complement(values, column_models, False, True)
 
-    def design_to_sample(self, image: Any, column_models: Any) -> Any:
-        """Xt u = (I - H) W^1/2 [X u]."""
-        return self._complement(image, column_models, True, False)
-
-
-def column_squares(source: DualTileSource, models: DualModels, count: PassCount, regressions: F64Array | None = None) -> Any:
-    """||xt_k||^2 for every variant and model, one read: x_k'W x_k - ||b_k||^2, b_k = F'(C'W x_k), F F' = (C'WC)^+; the b_k go into
-    the host's ``regressions`` (variants, models, covariates) where it is given. A variant that the covariates span on a model's
-    rows, as one that nobody there carries, has none: where the two terms differ by no more than their rounding, it is 0."""
-    squares = source.together(_column_squares, (models, regressions))
+def column_squares(source: DualTileSource, models: DualModels, count: PassCount) -> Any:
+    """||xt_k||^2 for every variant and model, one read: x_k'W x_k - ||b_k||^2, b_k = F'(C'W x_k), F F' = (C'WC)^+. A variant that the
+    covariates span on a model's rows, as one that nobody there carries, has none: where the two terms differ by no more than their rounding, it is 0."""
+    squares = source.together(_column_squares, models)
     count.note(models.model_count * (1 + int(models.covariates.shape[1])), "column-squares")
     return squares
 
 
-def whitened_regressions(array_module: Any, tile: DualTile, weighted_covariates: Any, factors: Sequence[Any]) -> list[Any]:
-    """Each model's b_k = F'(C'W x_k) of a block's variants (variants, its covariates), from the models' W C side by side and their F."""
-    crosses = shares(tile.rmatmat(weighted_covariates), factors)
-    return [array_module.ascontiguousarray(own) @ factor for own, factor in zip(crosses, factors, strict=True)]
-
-
-def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Array | None]]) -> BlockWork:
+def _column_squares(source: DualTileSource, wanted: list[DualModels]) -> BlockWork:
     xp = source.array_module
-    own_weights = [models.weights for models, _regressions in wanted]
-    weights, factors = joined(xp, own_weights), [factor for models, _regressions in wanted for factor in models.covariate_factor]
-    weighted_covariates = joined(xp, [models.weights[:, model : model + 1] * models.covariates for models, _regressions in wanted for model in range(models.model_count)])
+    own_weights = [models.weights for models in wanted]
+    weights, factors = joined(xp, own_weights), [factor for models in wanted for factor in models.covariate_factor]
+    weighted_covariates = joined(xp, [models.weights[:, model : model + 1] * models.covariates for models in wanted for model in range(models.model_count)])
     squares = np.empty((source.variant_count, int(weights.shape[1])))
     rounding = [(source.sample_count + int(factor.shape[1])) * np.finfo(np.float64).eps for factor in factors]
 
     def block(start: int, stop: int, tile: DualTile, shared: dict, _rows: dict) -> None:
-        whitened = whitened_regressions(xp, tile, shared["weighted_covariates"], [shared["factor", model] for model in range(len(factors))])
-        lengths = tile.weighted_column_squares(shared["weights"])
-        for model, own in enumerate(whitened):
-            whole = lengths[:, model]
+        crosses, lengths = shares(tile.rmatmat(shared["weighted_covariates"]), factors), tile.weighted_column_squares(shared["weights"])
+        for model, cross in enumerate(crosses):
+            own, whole = xp.ascontiguousarray(cross) @ shared["factor", model], lengths[:, model]
             left = whole - xp.sum(own * own, axis=1)
             squares[start:stop, model] = to_host(xp.where(left > rounding[model] * whole, left, 0.0))
-        following = iter(whitened)
-        for models, regressions in wanted:
-            for model, own in zip(range(models.model_count), following):
-                if regressions is not None:
-                    regressions[start:stop, model] = to_host(own)
 
     shared = {"weights": weights, "weighted_covariates": weighted_covariates, **{("factor", model): factor for model, factor in enumerate(factors)}}
     return BlockWork(block=block, shared=shared, answers=lambda: shares(xp.asarray(squares), own_weights))
