@@ -87,12 +87,15 @@ deviation of its genotype, as if all of them acted alike. *By chance* is the sam
 
 These are larger, because the traits had less to learn from. All but the first and the last were measured before the learning step of 591f4350.
 
-- **8,000 people, SVs as weak as small variants:** with today's learner a fit gains .028 (.003) from SVs that hold a tenth of the genetic variance, where .038 (.004) is possible. So .010 (.002) is still lost, where it was .016 before. With SVs three times as strong
-  .039 of .040 is gained, and SVs that do nothing cost .0006 (.0005). Told how much the strength of SVs differs in published traits, the learner gains .002 (.001) more. 49 studies, fits at 0e9b6f0e; what is possible comes from [`sv_grid`](../sv_grid), from people drawn in the same way but not the same ones (`attainable.tsv`).
+- **8,000 people, SVs as weak as small variants:** where SVs hold a tenth of the genetic variance, a fit that knows the true law gains .038 (.004) from them and one that learns it .028 (.003). The learned one is .010 (.002) behind, where it was .016
+  before. With SVs three times as strong the two gain .040 and .039, and SVs that do nothing cost .0006 (.0005). Told how much the strength of SVs differs in published traits, the learner gains .002 (.001) more. 49 studies, fits at 0e9b6f0e; the gain
+  with the true law comes from [`sv_grid`](../sv_grid), from people drawn in the same way but not the same ones. A gain is the difference between two fits, so the true law's isn't an upper limit. The same fit with another seed moves by .002 to .003.
+  `attainable.tsv` has these and the studies of evolved traits, with the people times the heritability of each: 170 to 440. A measured trait with 100,000 people has 23,000, spread over the whole genome. None of these studies is near that,
+  so what a learned law costs there is in the table above, not here.
 - **10,000 people, 200 cases:** where SVs hold a tenth of the variance, .010 (.002) of the .038 that they could bring was lost ([`sv_pays`](../sv_pays)).
-- **100,000 people, 1% cases, one piece of the genome:** withdrawn. An r2 of .107 where .18 was possible stood here, from b08edabc. Fits of yes/no traits on processors have had wrong tables since 07be93f8, so neither number
+- **100,000 people, 1% cases, one piece of the genome:** withdrawn. An r2 of .107 where the true law reaches .18 stood here, from b08edabc. Fits of yes/no traits on processors have had wrong tables since 07be93f8, so neither number
   counts. Both, and how much of the loss is due to SVs, are measured again after the repair (`benchmarks/averages/sv_in_law.py`).
-- **100,000 people, eight weak measured traits, one piece of the genome:** the SVs' part of r2 was .350 where .400 was possible (0100921d). The row on the law is worked out from this one.
+- **100,000 people, eight weak measured traits, one piece of the genome:** the SVs' part of r2 was .350 with the learned law and .400 with the true one (0100921d). The row on the law is worked out from this one.
 
 ## The report of effects by type
 
