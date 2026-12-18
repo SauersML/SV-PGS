@@ -375,7 +375,7 @@ def test_a_failed_fit_command_leaves_its_restart_units_for_the_next_one(
         raise RuntimeError("stopped")
 
     def resumed(self: _StubDriver, **arguments: Any) -> _StubFit:
-        assert arguments["restart"] is None and Unit(arguments["work_dir"] / "restart" / "models" / "0", arguments["identity"]).record() is not None
+        assert arguments["restart"] == arguments["work_dir"] / "restart" and Unit(arguments["restart"] / "models" / "0", arguments["identity"]).record() is not None
         return completed(self, **arguments)
 
     monkeypatch.setattr(_StubDriver, "__call__", stopped)

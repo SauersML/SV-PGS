@@ -729,7 +729,7 @@ def test_a_layout_is_made_once_and_only_where_a_block_is_longer_than_a_piece() -
     assert two._by_trait == [made_there] and len(made_there.links) == 2 and first.by_trait == one.weighed
     short = made(16)
     chains = chains_over(short, {2: (model_of(short, 2), 2)}, layouts=2, **options)
-    assert len(chains._layouts) == 1
+    assert len(chains._layouts) == 1 and chains._pieces.origin is None
     with pytest.raises(ValueError, match="neighbours in their own order"):
         Pieces([np.arange(1_500)[::-1]]).moved(PIECE // 2)
 

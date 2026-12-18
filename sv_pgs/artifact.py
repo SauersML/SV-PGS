@@ -133,10 +133,10 @@ class Provenance:
 
 
 def code_digest() -> str:
-    """SHA-256 over every ``sv_pgs`` source file, the cards' kernels among them, in path order, each prefixed by its path."""
+    """SHA-256 over every ``sv_pgs`` source file, the cards' kernels and the table of genes among them, in path order, each prefixed by its path."""
     package = Path(__file__).parent
     digest = hashlib.sha256()
-    for path in sorted(path for path in package.rglob("*") if path.suffix in (".py", ".cu", ".h")):
+    for path in sorted(path for path in package.rglob("*") if path.suffix in (".py", ".cu", ".h", ".npz")):
         digest.update(path.relative_to(package).as_posix().encode())
         digest.update(path.read_bytes())
     return digest.hexdigest()
@@ -418,6 +418,8 @@ def load_model(path: str | Path) -> FittedModel:
         return _read_model(directory, json.loads(source.read_text(encoding="utf-8")))
     except InputError:
         raise
+    except (FileNotFoundError, NotADirectoryError) as error:
+        raise InputError(f"{directory} is not a model: there is no {error.filename}.") from error
     except (AttributeError, KeyError, TypeError, ValueError) as error:
         # arrays.npz has passed its checksum before any of it is used, so what does not fit together is model.json's.
         raise InputError(f"{source} is damaged: {type(error).__name__}: {error}") from error

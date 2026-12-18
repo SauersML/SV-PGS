@@ -5,7 +5,7 @@ start has a law of its own and several chains, and all chains are columns of the
 their effects, which stay taken off in every person's residual. Half of a start's chains give one half of the slopes and the rest the other, so that their product has no sampling error in it. The noise of
 a start is what its chains leave of the trait on average.
 
-After its rounds a trait is asked whether it has settled (``settled``). If not, it keeps the law that it has, and the fit says so: more rounds make the score worse and not better (``ROUNDS``).
+After its rounds a trait is asked whether it has settled (``settled``). If not, it keeps the law that it has, and the fit says so: more rounds gain nothing (``ROUNDS``).
 
 The way from a start to the answer takes many rounds, and a law has a dozen numbers: a part of a large genome shows where they lie. So the rounds begin on a small part (``growing``), the rest of the genome
 without effects and what it explains in the noise. Then they go on with more of it, from where laws and chains stand, and at last with all. Only what all of it says is handed out.
@@ -48,7 +48,7 @@ step a round: it took 520 and 260 rounds where these two take 65."""
 # (benchmarks/results/learning_schedules): begin with as many as the steps' own error asks for.
 ROUNDS, SHARE = 65, 8
 """How many rounds a law gets, and that an eighth of its pieces moves in each: nine passes over them, as the first round reads all twice. Going on for as long again where a trait hadn't settled, up to three
-times, lost .009 of r2 (standard error .0043; 15 measured traits of 10,000 people and 10,000 records, two seeds each)."""
+times, gained nothing: r2 changed by -.0043 (standard error .0029; 15 measured traits of 10,000 people and 10,000 records, two seeds each, c3b61781)."""
 
 # How much of the genome a law begins on, chosen by hand: as much as tells its numbers within a step, from the people and the heritability.
 FIRST, GROWS, RUN = 96, 8, 8
@@ -451,6 +451,14 @@ def under(trait: Trait, law: effect_law.Nodes, *, seed: int) -> Starts | CardSta
     side.hold([law])
     for _read in range(ROUNDS // SHARE + 1):
         side.read()
+    return side
+
+
+def holding(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, numbers: np.ndarray, *, seed: int) -> Starts | CardStarts:
+    """The chains of a measured trait under laws that an earlier fit learned, one for each row of ``numbers``. They have no effects yet: ``posterior_chains.sample_further`` moves them to where that
+    fit's ``Stood``."""
+    side = _begun(trait, columns, base, len(numbers), CHAINS, PASSES, seed)
+    side.hold_at(numbers)
     return side
 
 

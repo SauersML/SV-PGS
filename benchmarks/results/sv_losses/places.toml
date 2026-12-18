@@ -1,191 +1,160 @@
-# One table for every place where benefit from structural variants (SVs) can be lost. benchmarks/sv_losses.py says what the keys mean, sorts them and makes losses.tsv and the page's table.
-# known_by: "measured", "calculated", "read" (from the code, nothing run) or "open".
+# One table for every place where benefit from structural variants (SVs) can be lost. benchmarks/sv_losses.py says what the keys mean, ranks them and makes losses.tsv and the page's table.
+# gain: r2 at 100,000 people and an SV share of a tenth, with its standard error (0: none). known_by: "measured", "calculated" or "read" (from the code, nothing run).
+# on_main: "no", "in part", "yes", or "nothing to do".
 
 [[place]]
-place = "The learned law, yes/no traits with few cases"
-what = "The law is learned from too few cases"
-setting = "200 cases among 10,000 people, heritability .2, 18 traits; one learned density for all records against the true law, gain from SVs per share"
-perfect = 0.38
-today = 0.28
-lost = 0.101
-se = 0.022
-per = "share"
-known_by = "measured"
-source = "sv_pays"
-commit = "a6be28f8"
-file = "sv_pgs/law_learning.py"
-repair = "before today's learner; what is known of SVs from other traits instead of this trait's own few cases"
+place = "Related traits"
+what = "Traits that share effects are fitted one by one, and only their finished scores are added up. Learning all of them together would confirm effects that one trait can't show alone. Here a quarter of the effects is shared"
+calculated = "related_traits"
+on_main = "in part"
+found = "worked out for the heritabilities here from families of ten yes/no traits with exact posterior means and a heritability of .48, where the gain is .0039 (.0002) at 20% cases, .0063 (.0002) at 6.2 and 3.4%, and .0073 (.0002) at 1.1%. That SVs gain as much as the whole score is an assumption. A quarter is chosen: it means a genetic correlation of .25, and what real traits share isn't known here. Main's step takes yes/no traits only"
+source = "shared_effects"
+commit = "ce4e83f8"
+file = "sv_pgs/related_traits.py"
+next = "chains that fit all traits together. In that study they win 56% of what main leaves open at 20% cases and 68% at 1.1%, though two of ten families get nothing. Not in the package yet"
 
 [[place]]
-place = "The same with 1% cases among 100,000 people"
-what = "The whole law: how many records act, and what SVs and annotations do"
-setting = "two traits with 1,000 acting records and SVs at 9 times the variance; learned factor for SVs 1.0 to 1.4"
-perfect = 0.18
-today = 0.107
-per = "whole"
-known_by = "measured"
+place = "The same, a tenth shared"
+under = "Related traits"
+what = "How much is left if related traits share less"
+calculated = "related_a_tenth"
+on_main = "in part"
+found = "read off the study's parts: none, a quarter and half shared"
+source = "shared_effects"
+commit = "ce4e83f8"
+file = "sv_pgs/related_traits.py"
+next = "none of its own"
+
+[[place]]
+place = "Rare variants that hit the same gene"
+what = "Every variant has an effect of its own, though SVs that break the same gene share .87 of their effect on its expression"
+calculated = "same_gene"
+on_main = "no"
+found = "exact posterior means for 40,000 genes as strong as published for measured traits, and taken to be as strong for diseases, .7 of the effect shared; 20 and 5% cases are read between the signals that were calculated. At most: it counts all of the SVs' variance as lying in such rare SVs. With 12,000 people it is .0006. For a trait with few, ten times stronger genes it is .021, and .006 at 1% cases"
+source = "`benchmarks/gene_ceiling.py`"
+commit = "1ff43f65"
+file = "sv_pgs/gene_changes.py"
+next = "small variants that break the gene have to share too, SVs alone bring a quarter of it; being calculated with five times the genes, an error, and 20 and 5% cases of their own"
+
+[[place]]
+place = "The law of the effects, learned from one trait alone"
+what = "How many SVs act and how strongly is learned from too little"
+calculated = "learned_alone"
+on_main = "no"
+found = "eight measured traits, 100,000 people, 35 Mb, heritability .01: the SVs' part of r2 is .350 against .400 with the true law, the whole score .324 against .347. Scaled to a whole genome by how the loss falls with the signal, and to what a score reaches there. Provisional, and rough for yes/no traits, for which it hasn't been tested"
 source = "a run whose table isn't here yet"
-commit = "b08edabc"
+commit = "0100921d"
 file = "sv_pgs/law_learning.py"
-repair = "before the learning step of 591f4350; the SVs' part of it is being measured (`benchmarks/averages/sv_in_law.py`)"
-
-[[place]]
-place = "The learned law, measured traits, weak SVs"
-what = "SVs as strong as a small variant bring .022 of the .038 that they could"
-setting = "8,000 people, SVs with 10% of the genetic variance, 49 studies; from 3 times that strength on the loss is .002 (.002)"
-calculated = "weak_svs"
-per = 0.1
-known_by = "measured"
-source = "sv_grid"
-commit = "c22111b7"
-file = "sv_pgs/law_learning.py"
-repair = "before today's learner; the same comparison on it is planned for 70 regions"
-
-[[place]]
-place = "The learned law, measured traits, today's learner"
-what = "Everything that the law gets wrong, SVs or not"
-setting = "the weakest of three traits, 100,000 people and records, heritability .01; the other two lose nothing measurable"
-lost = 0.0055
-per = "whole"
-known_by = "measured"
-source = "a run whose table isn't here yet"
-commit = "591f4350"
-file = "sv_pgs/law_learning.py"
-repair = "published spreads for the SVs' and the frequency's number are being tried"
-
-[[place]]
-place = "What an SV does to a gene"
-what = "A biobank run knows an SV's length and whether it touches an exon, not whether a copy is lost or gained, nor promoters, enhancers or how much a gene tolerates"
-setting = "99,999 people, a signal as in a real trait, effects that follow function as strongly as published; the true law with these annotations against their averages. With 10,000 people and a strong signal it is .068 (.014)"
-lost = 0.048
-se = 0.008
-per = "share"
-known_by = "measured"
-source = "function_annotations"
-commit = "a173cbb7"
-file = "sv_pgs/function_annotations.py"
-repair = "`sv-pgs annotate` makes them, the biobank pipeline doesn't call it; what the learned law gets of them isn't known"
-
-[[place]]
-place = "Scores in another ancestry"
-what = "Part of an SV's effect goes to a neighbour that is nearly the same record in the people in training and says nothing elsewhere"
-setting = "trained on Europeans, scored in admixed Africans; the loss measured with one density for all records, over the r2 that real SVs have with all their neighbours together, so it is an upper bound"
-calculated = "tagged_abroad"
-per = "share"
-known_by = "calculated"
-source = "sv_pays, expression"
-commit = "b69653a6"
-file = "sv_pgs/law_learning.py"
-repair = "a law that knows that SVs act nine times as strongly gives nearly all of it back"
+next = "one common law won back .019 (.009) of the whole score, .007 (.003) without the two weakest traits, but only because all eight follow the same true law. Real traits need a law of their own around a common one (`benchmarks/averages/join_laws.py`), which is being tested; .0015 to .003 is calculated for it. At 1% cases the loss is being measured"
 
 [[place]]
 place = "SVs called in only some of the people"
 what = "Who wasn't called gets the mean of their ancestry group, or the imputed SV's value where there is one, not what the neighbours say of the SV"
-setting = "called in 23% of the people, an SV of medium strength (12) with an r2 of .75 with its neighbours and no imputed partner. It is little because the score has the neighbours' part already"
 calculated = "called_in_some"
-per = "share"
-known_by = "calculated"
+on_main = "no"
+found = "called in 23% of the people, an SV of medium strength with an r2 of .75 with its neighbours and no imputed partner"
 source = "the rule of sv_grid"
-commit = ""
 file = "all_of_us/gatksv_store_rows.py"
-repair = "none planned; the step before the fit stays as it is"
-
-[[place]]
-place = "SVs that never reach the fit"
-what = "Records that fail a filter of the call set, breakends and records with several alleles"
-setting = "public call sets, by the reader's own rules"
-known_by = "open"
-file = "all_of_us/gatksv_source.py"
-repair = "being counted (`benchmarks/sv_sites.py`)"
+next = "none planned; the step before the fit stays as it is"
 
 [[place]]
 place = "The X chromosome"
 what = "All of its variants are left out, SVs and others, so the whole score loses about 3% of its r2 too"
-setting = "X has 3% of the heritability of all other chromosomes (median of 48 measured traits, [Fu and others 2025](https://doi.org/10.1016/j.ajhg.2025.04.004)), and .38 of the SVs' part can be learned, as in the row on few cases"
-perfect = 0.011
-today = 0.0
-per = "share"
-known_by = "calculated"
+calculated = "x_chromosome"
+on_main = "no"
+found = "X has 3% of the heritability of all other chromosomes, the median of 48 measured traits ([Fu and others 2025](https://doi.org/10.1016/j.ajhg.2025.04.004))"
 commit = "41ce36a2"
 file = "sv_pgs/genotype_files.py"
-repair = "being built; a man's one copy will count as two"
-
-[[place]]
-place = "People from other files"
-what = "An SV is found again only if its position is the same to the base and so is its end or its length, or its bases. One that was called with other ends, or has its bases in one file and is called `<DEL>` in the other, counts as missing"
-setting = "a model of one public call set, scored in another"
-known_by = "open"
-file = "sv_pgs/other_records.py"
-repair = "being counted (`benchmarks/sv_sites.py`)"
-
-[[place]]
-place = "Repeats"
-what = "The alleles of a repeat are records of their own, each with its own effect; the length isn't used as one number"
-setting = ""
-known_by = "open"
-file = "sv_pgs/annotation_design.py"
-repair = "to be calculated on public repeats"
-
-[[place]]
-place = "Rare SVs that hit the same gene"
-what = "Every SV has an effect of its own, though SVs that break the same gene share .87 of their effect on its expression"
-setting = "100,000 people and genes as strong as published for a measured trait; SVs and small variants that break a gene share .7 of their effect; the true law with a shared effect for each gene against each variant alone. At most: it counts all of the SVs' variance as lying in such rare SVs"
-perfect = 0.167
-today = 0.081
-per = "share"
-known_by = "calculated"
-source = "gene_sharing"
-commit = "ff92a7e3"
-file = "sv_pgs/gene_changes.py"
-repair = "12,000 people, 1% cases and the SVs' own part are being calculated"
-
-[[place]]
-place = "One strong rare SV in a trait with few cases"
-what = "The likelihood of strong rare effects is off by more than .1 nats for 98 of 100 such records at 1% cases"
-setting = ""
-known_by = "open"
-commit = "f908de81"
-file = "sv_pgs/yes_no_terms.py"
-repair = "a new form of the likelihood is being chosen; then one such SV is planted in each trait"
+next = "being built; a man's one copy will count as two"
 
 [[place]]
 place = "SVs that change what a neighbour does"
 what = "Effects add up in the model"
-setting = "at most, if a fiftieth of the genetic variance lies in neighbours that an SV of 5% frequency can switch off"
 calculated = "changed_neighbour"
-per = "share"
-known_by = "calculated"
+on_main = "no"
+found = "at most, if a fiftieth of the genetic variance lies in neighbours that an SV of 5% frequency can switch off"
 file = ""
-repair = "not worth building"
+next = "not worth building"
 
 [[place]]
 place = "How sure one person's genotype is"
 what = "The fit takes one r2 for each record, not a doubt for each person"
-setting = "100,000 people, an SV of medium strength"
 calculated = "one_person_s_doubt"
-per = "share"
-known_by = "calculated"
+on_main = "no"
+found = "an SV of medium strength"
 file = "all_of_us/measurement_model.py"
-repair = "not worth building"
+next = "not worth building"
+
+[[place]]
+place = "Repeats"
+what = "The alleles of a repeat are records of their own, each with its own effect; the length isn't used as one number"
+on_main = "no"
+file = "sv_pgs/annotation_design.py"
+next = "minutes of calculation on public repeats (`benchmarks/repeat_length.py`), waiting for a machine. Could reach the top three"
+
+[[place]]
+place = "SVs that never reach the fit"
+what = "Records that fail a filter of the call set, breakends and records with several alleles"
+on_main = "no"
+found = "public call sets, by the reader's own rules"
+file = "all_of_us/gatksv_source.py"
+next = "a count in public call sets (`benchmarks/sv_sites.py`), waiting for a machine. Reaches the top three if about a tenth of the SVs' variance is dropped"
+
+[[place]]
+place = "People from other files"
+what = "An SV is found again only if its position is the same to the base and so is its end or its length, or its bases. One that was called with other ends, or has its bases in one file and is called `<DEL>` in the other, counts as missing"
+on_main = "no"
+found = "a model of one public call set, scored in another"
+file = "sv_pgs/other_records.py"
+next = "the same 3,202 people called twice (`benchmarks/sv_sites.py`), an hour, waiting for a machine. Could reach the top three, but only for people outside the study"
+
+[[place]]
+place = "One strong rare SV in a trait with few cases"
+what = "The likelihood of strong rare effects is off by more than .1 nats for 98 of 100 such records at 1% cases"
+on_main = "no"
+commit = "f908de81"
+file = "sv_pgs/yes_no_terms.py"
+next = "fits of traits with one such SV planted (`benchmarks/averages/planted_svs.py`), hours, after the likelihood's new form. Matters to the few carriers and hardly to r2, so it isn't run for this ranking"
+
+[[place]]
+place = "What an SV does to a gene"
+what = "Until b3506cd7 a biobank run knew an SV's length and whether it touches an exon, not whether a copy is lost or gained, nor promoters, enhancers or how much a gene tolerates. Every fit knows these since"
+gain = {"measured" = [0.0048, 0.0008]}
+known_by = "measured"
+on_main = "yes"
+found = "a signal as in a real trait, effects that follow function as strongly as published; the true law with these annotations against their averages, so the loss before b3506cd7. With 10,000 people and a strong signal it is .0068 (.0014)"
+source = "function_annotations"
+commit = "a173cbb7"
+file = "sv_pgs/known_genes.py"
+next = "what the learned law gains from it is being measured. Alleles that replace other bases got the wrong stretch in b3506cd7; repaired in 9380c77e, whose tests aren't back yet"
+
+[[place]]
+place = "Scores in another ancestry"
+what = "With one law for all records, part of an SV's effect goes to a neighbour that is nearly the same record in the people in training and says nothing elsewhere. A law that knows that SVs act more strongly gives nearly all of it back, and every trait learns that now"
+calculated = "tagged_abroad"
+on_main = "yes"
+found = "trained on Europeans, scored in admixed Africans; the loss before SVs had a number of their own in the law, measured with one density for all records, over the r2 that real SVs have with all their neighbours together, so it is an upper bound"
+source = "sv_pays, expression"
+commit = "b69653a6"
+file = "sv_pgs/law_learning.py"
+next = "what is left with today's learned law isn't measured"
 
 [[place]]
 place = "Copy numbers"
 what = "Nothing: the number of copies is used as a number, up to 254"
-setting = ""
-perfect = 0.0
-today = 0.0
-per = "share"
+gain = {"measured" = [0.0, 0.0], "20% cases" = [0.0, 0.0], "5% cases" = [0.0, 0.0], "1% cases" = [0.0, 0.0]}
 known_by = "read"
+on_main = "nothing to do"
+found = "read in the code"
 file = "sv_pgs/copy_number.py"
-repair = "none needed"
+next = "none needed"
 
 [[place]]
 place = "Filters on frequency and quality in the fit"
 what = "Nothing: both are 0 unless a study sets them"
-setting = ""
-perfect = 0.0
-today = 0.0
-per = "share"
+gain = {"measured" = [0.0, 0.0], "20% cases" = [0.0, 0.0], "5% cases" = [0.0, 0.0], "1% cases" = [0.0, 0.0]}
 known_by = "read"
+on_main = "nothing to do"
+found = "read in the code"
 file = "all_of_us/config.py"
-repair = "none needed"
+next = "none needed"

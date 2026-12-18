@@ -49,9 +49,8 @@ _NEXT = round(WHOLE * (np.sqrt(5.0) - 1.0) / 2.0) | 1
 
 class _Side(NamedTuple):
     """The records of one side of a product, as the kernel takes them: which these are, and where each has its ``column`` in the lines and each run its ``first`` one. ``shared`` of the ``slices`` come
-    before those of the records held as their codes."""
+    before those of the records held as their codes. A parallel loop takes only tuples that hold no other, so the ``Part`` goes beside it."""
 
-    part: Any
     place: Any
     column: Any
     first: Any
@@ -75,7 +74,7 @@ def _side(rows: SharedRows) -> _Side:
         at += own.size
     shared = -(-at // WIDE)
     column[held] = shared * WIDE + np.arange(held.size)
-    return _Side(part, rows.place, column, first, shared, shared + -(-held.size // WIDE))
+    return _Side(rows.place, column, first, shared, shared + -(-held.size // WIDE))
 
 
 @compiled(nogil=True)
@@ -212,7 +211,7 @@ def _add_lists(form, part, column, s, b, line_of, tile, target):
 
 
 @compiled(parallel=True, nogil=True)
-def _cross(form, left, right, same, shares, parts, found, sums):
+def _cross(form, left_part, left, right_part, right, same, shares, parts, found, sums):
     """``found`` = S W R', row after row, for the codes S of the records on the ``left``, R of those on the ``right`` and the people's ``shares`` W, and the ``sums`` of the lines, which are R's, as the shares
     have rounded them. Where both are the ``same`` records it is the lower triangle alone. Each task makes a part of its own from some blocks of people."""
     samples, count, tasks, slices = form.near.shape[1], right.place.shape[0], np.int64(parts.shape[0]), right.slices
@@ -247,10 +246,10 @@ def _cross(form, left, right, same, shares, parts, found, sums):
             for s in range(ruled):
                 for i in range(people):
                     lines[s, i] = rule[s]
-            _write_runs(form, right.part, right.first, b, chosen, lines)
-            _write_lists(form, right.part, right.column, b, chosen, line_of, lines)
+            _write_runs(form, right_part, right.first, b, chosen, lines)
+            _write_lists(form, right_part, right.column, b, chosen, line_of, lines)
             if held_left > 0 and not same:
-                _write_lists(form, left.part, left.column, b, chosen, line_of, beside)
+                _write_lists(form, left_part, left.column, b, chosen, line_of, beside)
             for t in range(held_left):
                 for i in range(people):
                     for k in range(WIDE):
@@ -266,8 +265,8 @@ def _cross(form, left, right, same, shares, parts, found, sums):
                 last = s if same else left.slices - 1
                 for r in range(left.first.shape[0]):
                     if left.first[r] // WIDE <= last:
-                        _add_run(form, left.part, r, b, chosen, tile, every, seat, held, wide, few, own[s, left.first[r] :])
-                _add_lists(form, left.part, left.column, last, b, line_of, tile, own[s])
+                        _add_run(form, left_part, r, b, chosen, tile, every, seat, held, wide, few, own[s, left.first[r] :])
+                _add_lists(form, left_part, left.column, last, b, line_of, tile, own[s])
                 if last < left.shared or held_left == 0:
                     continue
                 for i in range(people):
@@ -344,19 +343,19 @@ def all_or_nothing(shares: NDArray[np.int32]) -> bool:
     return bool(((shares == 0) | (shares == WHOLE)).all())
 
 
-def _multiplied(left: _Side, right: _Side, rows: SharedRows, shares: NDArray[np.int32], found: NDArray[Any]) -> NDArray[np.float64]:
-    """``_cross`` into ``found``, and the lines' sums. ``rows``: whose genotypes hold both sides."""
+def _multiplied(rows: SharedRows, left: _Side, others: SharedRows, right: _Side, shares: NDArray[np.int32], found: NDArray[Any]) -> NDArray[np.float64]:
+    """``_cross`` into ``found``, and the lines' sums. ``left`` is the side of ``rows``, whose genotypes hold both, and ``right`` that of the ``others``."""
     blocks, sums = -(-rows.samples // PEOPLE), np.empty(right.place.size)
     tasks = max(min(numba.get_num_threads(), blocks), -(-blocks // _MOST))
     parts = np.empty((tasks, right.slices, left.slices * WIDE, WIDE), np.int32)
-    _launch_blas(_cross, rows.packed.arrays, left, right, left is right, shares, parts, found, sums)
+    _launch_blas(_cross, rows.packed.arrays, rows._part, left, others._part, right, left is right, shares, parts, found, sums)
     return sums
 
 
 def products_between(rows: SharedRows, others: SharedRows, shares: NDArray[np.int32] | None = None) -> NDArray[Any]:
     """S W R' for the signed codes S of ``rows`` and R of ``others`` [rows, others], in whole numbers, where each person counts by their share as in ``crosses``. The others' lines have the shares."""
     found = np.empty((rows.place.size, others.place.size), cross_type(rows.samples))
-    _multiplied(_side(rows), _side(others), rows, np.full(rows.samples, WHOLE, np.int32) if shares is None else shares, found.reshape(-1))
+    _multiplied(rows, _side(rows), others, _side(others), np.full(rows.samples, WHOLE, np.int32) if shares is None else shares, found.reshape(-1))
     return found
 
 
@@ -366,7 +365,7 @@ def crosses(rows: SharedRows, shares: NDArray[np.int32] | None = None) -> Crosse
     shares = np.full(rows.samples, WHOLE, np.int32) if shares is None else shares
     records, whole, side = rows.place.size, float(shares.sum(dtype=np.int64)), _side(rows)
     half = np.empty(records * (records + 1) // 2, cross_type(rows.samples))
-    lines = _multiplied(side, side, rows, shares, half)
+    lines = _multiplied(rows, side, rows, side, shares, half)
     # Whole numbers again, whatever the standardized products round.
     sums = lines if exact else np.rint(rows.back(shares[:, None].astype(np.float64))[:, 0] * rows.scales + rows.means * whole) / WHOLE
     return Crosses(half, sums, lines, side.column, whole / WHOLE)
