@@ -18,11 +18,11 @@ from sv_pgs.artifact import cohort_digest, load_model, offset_digest, predict, s
 from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
+from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import Unit
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store
@@ -65,7 +65,7 @@ def _certificate(model_count: int, generator: np.random.Generator) -> FitCertifi
 class _StubFit:
     scoring: list[ScoringModel]
     noise_variance: np.ndarray
-    hyperparameters: tuple[MixtureHyperparameters, ...]
+    hyperparameters: tuple[SavedLaw, ...]
     certificate: FitCertificate
     prior_digests: tuple[str, ...]
     people: tuple[None, ...]
@@ -120,9 +120,7 @@ class _StubDriver:
         result = _StubFit(
             scoring=scoring,
             noise_variance=np.array(noise),
-            hyperparameters=tuple(
-                MixtureHyperparameters(coefficients=generator.normal(size=7), log_smoothing=generator.normal(size=2)) for _ in scoring
-            ),
+            hyperparameters=tuple(dataclasses.replace(SavedLaw.none(), level=generator.normal(size=1)) for _ in scoring),
             certificate=_certificate(len(scoring), generator),
             prior_digests=tuple(f"prior-schema-of-model-{index}" for index in range(len(scoring))),
             people=(None,) * len(scoring),
