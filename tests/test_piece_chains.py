@@ -621,15 +621,15 @@ class Tiled(Source):
 def test_a_shared_read_that_breaks_off_is_done_again_from_where_it_was(monkeypatch: pytest.MonkeyPatch, piece: int) -> None:
     """Two fits have no memory left in the middle of moving a piece. Each then reads by itself, and has the bits of a fit whose reads all went well."""
     monkeypatch.setattr(piece_sweeps, "PIECE", 3)
-    problem, moved, launched = linked_problem(3), list[int](), piece_sweeps.launch
+    problem, moved, handing = linked_problem(3), list[int](), piece_chains.handed_over
     noise = np.repeat(problem["noise"], 4)
 
-    def launch(kernel, image, *arguments):
-        if kernel is piece_sweeps._move:
-            moved.append(image.shape[1])
+    def handed_over(leaving, steps, *arguments):
+        if leaving is not None:
+            moved.append(steps.shape[1])
             if len(moved) == piece + 1:
                 raise MemoryError
-        return launched(kernel, image, *arguments)
+        return handing(leaving, steps, *arguments)
 
     def reading(source: Source, trait: int) -> PieceChains:
         chains = chains_over(problem, {trait: (model_of(problem), 4)}, source=source, sets=[0, 0, 1, 1], passes=2, seed=5)
@@ -638,7 +638,7 @@ def test_a_shared_read_that_breaks_off_is_done_again_from_where_it_was(monkeypat
         return chains
 
     whole, found = [reading(Tiled(problem), trait) for trait in range(2)], dict[int, PieceChains]()
-    monkeypatch.setattr(piece_sweeps, "launch", launch)
+    monkeypatch.setattr(piece_chains, "handed_over", handed_over)
     side_by_side(Tiled(problem), range(2), 2, lambda trait, seat: found.update({trait: reading(seat, trait)}))
     assert moved == [8] * (piece + 1) + [4] * 2 * (3 - piece % 3) + [8] * 3 * (2 - piece // 3)
     for trait, chains in enumerate(whole):

@@ -215,6 +215,7 @@ def test_one_pass_takes_the_steps_of_some_records_and_gives_the_products_of_othe
     """Two traits' columns, some of all that are there, each with its people's weights and with what its covariates explain. A column has the same bits alone and on one thread."""
     codes, rng = _cohort(exceptions, imputed), np.random.default_rng(21)
     order, means, scales, held = rng.permutation(VARIANTS), codes.mean(axis=1), codes.std(axis=1), SharedCodes.of(codes)
+    scales[scales == 0.0] = 1.0  # some rare records are the same in everybody
     before, after = np.sort(order[:500]), np.sort(order[500:900])
     leaving, entering = (SharedRows(held, place, means[place], scales[place]) if there else None for place, there in ((before, leaves), (after, enters)))
     genotypes = ((codes - means[:, None]) / scales[:, None]).T
