@@ -17,7 +17,7 @@ def test_where_the_data_say_nothing_the_law_goes_where_its_prior_does():
 
     def one(seed: int) -> np.ndarray:
         rng = np.random.default_rng(seed)
-        law, kept = joint_law.LawChain(centre, centre, columns, np.zeros(records), rng), []
+        law, kept = joint_law.LawChain(centre, joint_law.Prior(centre), columns, np.zeros(records), rng), []
         for turn in range(rounds):
             numbers = law.numbers
             acts = rng.random(records) < 1.0 / (1.0 + np.exp(-(numbers[0] + columns @ numbers[4:6])))
@@ -68,3 +68,35 @@ def test_a_chain_of_effects_and_law_finds_the_acting_records_and_leaves_noise_al
 def test_a_true_value_drawn_like_the_scores_lies_inside_as_often_as_said():
     draws = np.random.default_rng(2).standard_normal((13, 40_000))
     assert abs(joint_law.inside(draws[1:], draws[0]) - 0.95) < 0.005
+
+
+def test_the_limit_stops_a_law_with_more_variance_than_a_trait_has_and_no_other():
+    records = 500
+    log_density = joint_law.limit(np.zeros((records, 1)), np.zeros(records), 1.0)
+    # Every record acts, with nearly one size: the variance expected in all is ``whole``.
+    at = [log_density(np.array([12.0, np.log(whole / records), -6.0, -40.0, 0.0, 0.0])) for whole in (1e-6, 0.05, 1.0, 1e3, 1e9)]
+    assert at[0] == at[1] == 0.0
+    assert -1.0 < at[2] < -0.3 and at[3] < -8.0 and at[4] < -60.0, at
+    assert log_density(np.array([12.0, np.inf, 0.0, -40.0, 0.0, 0.0])) == -np.inf
+
+
+def test_a_further_density_moves_the_law_as_it_says():
+    """The numbers' prior times e^x in the first of them moves its mean by the square of its spread, where the effects say nothing of it."""
+    records, before = 1, joint_law.Prior(np.zeros(6), others=(lambda numbers: 0.4 * numbers[0],))
+
+    def one(seed: int) -> float:
+        rng = np.random.default_rng(seed)
+        law, kept = joint_law.LawChain(np.zeros(6), before, np.zeros((records, 1)), np.zeros(records), rng), []
+        for turn in range(4000):
+            numbers = law.numbers
+            acts = rng.random() < 1.0 / (1.0 + np.exp(-numbers[0]))
+            square = np.exp([numbers[1] + np.exp(numbers[2]) * SPREAD[rng.choice(SPREAD.size, p=SHARES)] if acts else numbers[3]]) * np.square(rng.standard_normal(records))
+            if turn < 400:
+                law.look(square)
+            law.move(square)
+            kept.append(law.numbers[0])
+        return float(np.mean(kept[400:]))
+
+    with ThreadPoolExecutor(4) as pool:
+        found = np.array(list(pool.map(one, range(8))))
+    assert abs(found.mean() - 0.4 * PRIOR_SPREAD[0] ** 2) < 4.5 * found.std(ddof=1) / np.sqrt(8), found
