@@ -39,6 +39,11 @@ from sv_pgs.visits import SUMS, Law
 CHAINS, PASSES, BURN, READS = 16, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
 
+# How long the chains go on where they stood at the end of a fit on most of the same people, chosen by hand until benchmarks.second_fit has measured it: as few reads as leave the DRAW_COUNT
+# of the fit one state of every chain after each.
+BURN_AGAIN, READS_AGAIN = 1, 4
+"""The reads before anything is averaged and those after, for chains that go on from an earlier fit's (``Stood``)."""
+
 _HALVES = 2
 """The chains add up in two halves: how far these lie apart is the average's error."""
 
@@ -135,19 +140,33 @@ def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Arra
     return _Sampling(trait, draws, [seed, model], BURN).posterior(begun)
 
 
-def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN) -> Posterior:
+class Stood(NamedTuple):
+    """Where the chains of an earlier fit ended: the ``effects`` of each [``CHAINS``, members], as many for each law and one law's after the other's, and the average ``noise`` variance."""
+
+    effects: F32Array
+    noise: float
+
+
+def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN, stood: Stood | None = None) -> Posterior:
     """The posterior of a measured trait under the laws that the chains of ``starts`` hold (``law_learning.Starts``), each law with the same number of chains and with any overall size. They go on from
-    where those stand, and their first ``burn`` reads don't count. ``draws`` as in ``sample_posterior``."""
+    where those stand, and their first ``burn`` reads don't count. ``draws`` as in ``sample_posterior``. With ``stood`` the ``starts`` give their laws alone: the chains go on from there, for fewer reads."""
 
     def begun() -> _Beginning:
         trait, laws, of_law = starts.trait, starts.laws, np.repeat(np.arange(starts.count), CHAINS // starts.count)
         priors = [size_prior(law_heritability(law, trait.own)) for law in laws]
         return _Beginning(
-            chains=lambda: starts.copied(CHAINS, PASSES), noise=starts.noise[of_law], priors=[priors[law] for law in of_law],
+            chains=(lambda: starts.copied(CHAINS, PASSES)) if stood is None else (lambda: _moved_to(stood.effects, starts.copied(CHAINS, PASSES), trait)),
+            noise=starts.noise[of_law] if stood is None else np.full(CHAINS, stood.noise), priors=[priors[law] for law in of_law],
             expected=np.stack([np.where(trait.own, second_moment(law) / trait.left, 0.0) for law in laws]),
         )
 
-    return _Sampling(starts.trait, draws, [seed, 0], burn).posterior(begun)
+    return _Sampling(starts.trait, draws, [seed, 0], burn if stood is None else BURN_AGAIN, None if stood is None else READS_AGAIN).posterior(begun)
+
+
+def _moved_to(effects: F32Array, moving: Any, trait: Trait) -> Any:
+    """The chains ``moving`` with these ``effects``: one read of the genotypes says what they leave of the target."""
+    moving.go_on(**(moving.held() | {"effect": effects, "residuals": trait.target - trait.explained(effects.T)}))
+    return moving
 
 
 class _Beginning(NamedTuple):
@@ -170,13 +189,13 @@ class _Walk(NamedTuple):
 
 
 class _Sampling:
-    """The chains of a ``trait``, which leave their states in ``draws``; their first ``burn`` reads don't count. In a fit that was stopped between two reads, or within one, they go on from there, to the
+    """The chains of a ``trait``, which leave their states in ``draws``; their first ``burn`` reads don't count, and ``reads`` more do, ``READS`` where None. In a fit that was stopped between two reads, or within one, they go on from there, to the
     bit (``fit_journal``)."""
 
     journal_midway = True
 
-    def __init__(self, trait: Trait, draws: F32Array, seed: Sequence[int], burn: int) -> None:
-        self._trait, self._draws, self._burn = trait, draws, burn
+    def __init__(self, trait: Trait, draws: F32Array, seed: Sequence[int], burn: int, reads: int | None = None) -> None:
+        self._trait, self._draws, self._burn, self._reads = trait, draws, burn, READS if reads is None else reads
         self._moving: PieceChains | None = None
         self._random, self._noise = np.random.default_rng(seed), np.empty(0)
         self._noises: list[F64Array] = []
@@ -202,14 +221,14 @@ class _Sampling:
 
     def _walk(self, moving: PieceChains, targets: Sequence[Any], priors: Sequence[Callable[[float], float]]) -> None:
         """All reads of the ``moving`` chains. ``targets``: the trait's target as they take it. ``priors``: each chain's prior of its size."""
-        trait, draws, random, burn = self._trait, self._draws, self._random, self._burn
+        trait, draws, random, burn, reads = self._trait, self._draws, self._random, self._burn, self._reads
         draw_count, chains, degrees = draws.shape[1], moving.model_count, float(trait.degrees)
         whole, measured = float(np.sum(np.square(trait.target))), trait.labels is None
         states = -(-draw_count // chains)
-        if states > READS:
-            raise ValueError(f"{draw_count} draws need {states} states of each of {chains} chains, which leave one after each of {READS} reads")
+        if states > reads:
+            raise ValueError(f"{draw_count} draws need {states} states of each of {chains} chains, which leave one after each of {reads} reads")
         # The states kept lie evenly over the reads that count, the last one among them.
-        keeping = {burn + READS * (number + 1) // states - 1: number for number in range(states)}
+        keeping = {burn + reads * (number + 1) // states - 1: number for number in range(states)}
 
         def turn(read: int) -> None:
             moving.read(self._noise)
@@ -231,7 +250,7 @@ class _Sampling:
             if read == burn - 1:
                 moving.restart()  # here, not before the next read: a fit that goes on within that one has sums from it
 
-        for read in range(burn + READS):
+        for read in range(burn + reads):
             self._go_on(moving, arrived())
             pause()
             once("read", partial(turn, read), whole=True)
@@ -261,14 +280,14 @@ class _Sampling:
 
 def _ended(trait: Trait, walk: _Walk, expected: F64Array, draws: F32Array) -> Posterior:
     """The posterior that the chains' ``walk`` found. ``expected`` [laws, members]: each effect's variance at a size of 0 under each law that as many of the chains had, one after the other."""
-    averages, noises, sizes, chains = walk.averages, walk.noises, walk.sizes, walk.sizes.shape[1]
+    averages, noises, sizes, (reads, chains) = walk.averages, walk.noises, walk.sizes, walk.sizes.shape
     halves, square, variance = averages[:, SUMS.index("mean")], *(averages[:, SUMS.index(name)].mean(axis=0) for name in ("square of the mean", "variance"))
     mean, apart = halves.mean(axis=0), 0.5 * (halves[0] - halves[1])
-    spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (READS * chains)
+    spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (reads * chains)
     wrong, whole = (float(np.sum(np.square(own))) for own in trait.explained(np.column_stack([apart, mean])))
     error = wrong / whole if whole else 0.0
     log(
-        f"posterior: {chains} chains, {READS} reads of {PASSES} passes that count; noise {np.mean(noises):.6g} from {trait.noise:.6g} at first; "
+        f"posterior: {chains} chains, {reads} reads of {PASSES} passes that count; noise {np.mean(noises):.6g} from {trait.noise:.6g} at first; "
         f"variances times {np.exp(np.mean(sizes)):.3g}, {np.std(sizes):.2g} either way in the log; "
         f"the chains' error is {error:.3g} of the score's variance"
     )
