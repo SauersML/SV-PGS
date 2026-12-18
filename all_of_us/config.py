@@ -366,9 +366,11 @@ class WorkspaceConfig:
     def model_folds(self) -> tuple[int, ...]:
         """Each trait's models by the fold they leave out, in model order: every fold then fold_count (the all-rows
         model, which leaves out no one) when cross-fitting; the test fold alone for a single split."""
-        if self.cross_fit:
-            return tuple(range(self.fold_count + 1))
-        return (0 if self.panel is None else self.panel.primary_fold,)
+        return tuple(range(self.fold_count + 1)) if self.cross_fit else (self.test_fold(),)
+
+    def test_fold(self) -> int:
+        """The fold a single split tests, and the one the main number is read on when cross-fitting too: the panel's primary fold, 0 without one."""
+        return 0 if self.panel is None else self.panel.primary_fold
 
     def batched_halves(self) -> tuple[HalfInput, ...]:
         """The store's halves that come in batches: the imputed ones, or the one of a run on called genotypes."""

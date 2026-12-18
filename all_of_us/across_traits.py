@@ -72,7 +72,11 @@ class Tested:
 
 
 UNREAD = Measured(math.nan, np.zeros(1, dtype=np.int64), np.full(1, math.nan))
-"""A partial r^2 of too few people."""
+"""A partial r^2 that nobody may see or that there is none of."""
+CANNOT_BE_SCORED = "cannot be scored"
+"""Why a quarantined trait doesn't count (QUARANTINED)."""
+TOO_FEW = "too few people to show"
+"""Why a trait doesn't count whose people in a cell are 1 to 20, or would give the number of 1 to 20 others away."""
 
 
 def _leaders(shares: Mapping[str, float]) -> str:
@@ -86,22 +90,23 @@ def _leaders(shares: Mapping[str, float]) -> str:
     return f"{', '.join(names)} of {len(shares)} traits: more than half of the baseline's weighted sum, and so of the relative gain"
 
 
-def _across_row(tested: Tested, relative: tuple[float, float, float], share: float, counted: str, led_by: str = "") -> tuple[Any, ...]:
+def _across_row(tested: Tested, fold: int, relative: tuple[float, float, float], share: float, counted: str, led_by: str = "") -> tuple[Any, ...]:
     gain = tested.gain
     return ACROSS_TRAITS.row(
-        *tested.pair, *tested.cell, tested.trait, tested.people, *relative, *with_interval(gain.estimate, gain.standard_error),
+        *tested.pair, *tested.cell, tested.trait, tested.people, fold, *relative, *with_interval(gain.estimate, gain.standard_error),
         gain.z_score, 2.0 * stats.norm.sf(abs(gain.z_score)), tested.baseline.estimate, share, notes=(counted, led_by),
     )
 
 
-def _all_traits(traits: Sequence[Tested]) -> tuple[tuple[Any, ...], dict[str, float], list[Tested]]:
+def _all_traits(traits: Sequence[Tested], fold: int) -> tuple[tuple[Any, ...], dict[str, float], list[Tested]]:
     """The row of ``traits`` together, each one's share of its weighted sum (none where the sum may be 0: they would say nothing), and the mean of
     their gains, none where no trait counts."""
-    first, counted = traits[0], [one for one in traits if not one.not_counted]
+    # Summed in one order, so that the last digit is the same however the traits are listed.
+    first, counted = traits[0], sorted((one for one in traits if not one.not_counted), key=lambda one: one.trait)
     reasons = Counter(why for one in traits for why in one.not_counted)
     said = "; ".join([f"{len(counted)} of {len(traits)} traits", *(f"{why}: {number}" for why, number in reasons.items())])
     if not counted:
-        return ACROSS_TRAITS.row(*first.pair, *first.cell, ALL_TRAITS, first.people, notes=(said, "")), {}, []
+        return ACROSS_TRAITS.row(*first.pair, *first.cell, ALL_TRAITS, first.people, fold, notes=(said, "")), {}, []
     candidates, baselines = [one.candidate for one in counted], [one.baseline for one in counted]
     whole = sum(one.weight for one in counted)
     weights, equal = [one.weight / whole for one in counted], [1.0 / len(counted)] * len(counted)
@@ -110,11 +115,11 @@ def _all_traits(traits: Sequence[Tested]) -> tuple[tuple[Any, ...], dict[str, fl
     relative = relative_gain(weighted_sum(candidates, weights), summed)
     known = np.isfinite(relative[0])
     shares = {one.trait: weight * one.baseline.estimate / summed.estimate for one, weight in zip(counted, weights)} if known else {}
-    return _across_row(mean, relative, 1.0, said, _leaders(shares) if known else ""), shares, [mean]
+    return _across_row(mean, fold, relative, 1.0, said, _leaders(shares) if known else ""), shares, [mean]
 
 
-def across_traits(tested: Sequence[Tested], no_main: str, few_apart: Container[tuple[str, str]] = ()) -> dict[str, Rows]:
-    """The rows of ACROSS_TRAITS, TRAIT_COVARIANCE and HETEROGENEITY by file name. Every error is the sum of what each family adds to it
+def across_traits(tested: Sequence[Tested], fold: int, no_main: str, few_apart: Container[tuple[str, str]] = ()) -> dict[str, Rows]:
+    """The rows of ACROSS_TRAITS, TRAIT_COVARIANCE and HETEROGENEITY by file name, of tests that were all read on the test ``fold``. Every error is the sum of what each family adds to it
     (``Measured``), so the correlation of two traits on the same people is in it, and that of two groups with relatives in both.
 
     The number for all traits is the relative gain of the weighted sums, and beside it stands the plain mean of the traits' gains. The weights
@@ -135,20 +140,20 @@ def across_traits(tested: Sequence[Tested], no_main: str, few_apart: Container[t
     singles, means = [], []
     for (pair, cell), groups in by_comparison.items():
         def unsaid(people: str, why: str) -> tuple[Any, ...]:
-            return ACROSS_TRAITS.row(*pair, *cell, ALL_TRAITS, people, notes=(why, ""))
+            return ACROSS_TRAITS.row(*pair, *cell, ALL_TRAITS, people, fold, notes=(why, ""))
 
         traits = groups.get(MAIN, groups[EVERYBODY])
-        together, shares, mean = _all_traits(traits)
+        together, shares, mean = _all_traits(traits, fold)
         if MAIN not in groups:
             both = unsaid(MAIN, no_main), together
         elif cell in few_apart:
             both = together, unsaid(EVERYBODY, "not shown: too few people make the difference")
         else:
-            both = together, _all_traits(groups[EVERYBODY])[0]
+            both = together, _all_traits(groups[EVERYBODY], fold)[0]
         tables[ACROSS_TRAITS.name] += both
         tables[ACROSS_TRAITS.name] += [
             _across_row(
-                one, relative_gain(one.candidate, one.baseline), shares.get(one.trait, math.nan), f"no: {', '.join(one.not_counted)}" if one.not_counted else "yes",
+                one, fold, relative_gain(one.candidate, one.baseline), shares.get(one.trait, math.nan), f"no: {', '.join(one.not_counted)}" if one.not_counted else "yes",
             )
             for one in traits
         ]
