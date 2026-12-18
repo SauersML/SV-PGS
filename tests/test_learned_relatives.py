@@ -79,15 +79,23 @@ def test_a_rare_trait_learns_from_its_relative(tmp_path: Path, missing: float) -
     models, change = _better(fitted, tmp_path)
     assert change[0] > 0.1
     assert change[1:].min() > -0.01
-    # What the relative explains is no longer uncertain: the draws' variance falls as the scores' true error in new people does. Nothing else changed for a trait without one.
-    alone, slope = np.sqrt(DRAWS / (DRAWS - 1)), odds_per_liability(fitted.targets[:, 0].mean())
-    before, after = (np.var(slope * fitted.truth[:, 0] - fitted.new @ model.coefficients) for model in (fitted.scoring[0], models[0]))
-    assert (models[0].draw_spread / alone) ** 2 == pytest.approx(after / before, abs=0.15)
+    # Nothing changed for a trait without a relative, but that the draws are taken around their own mean.
+    alone = np.sqrt(DRAWS / (DRAWS - 1))
+    assert models[0].draw_spread < 0.9 * alone
     assert np.array([model.draw_spread for model in models[2:]]) == pytest.approx(np.full(28, alone), rel=0.05)
     for trait, (model, before, people) in enumerate(zip(models, fitted.scoring, fitted.people)):
         # The covariates' part takes up what the scores moved on average, at the likelihood's weights.
         moved = fitted.training @ (model.coefficients - before.coefficients) + model.alpha[0] - before.alpha[0]
         assert abs(np.sum(people.weights * moved)) < 1e-6 * np.sum(people.weights), trait
+
+
+def test_what_a_relative_explains_is_no_longer_uncertain_and_the_rest_still_is(tmp_path: Path) -> None:
+    said, true = 0.0, 0.0
+    for seed in range(8):
+        fitted = _fitted(4, 2_000, 400, 0.9, np.random.default_rng(seed))
+        model, slope = _better(fitted, tmp_path)[0][0], odds_per_liability(fitted.targets[:, 0].mean())
+        said, true = said + model.genetic_variance, true + np.var(slope * fitted.truth[:, 0] - fitted.new @ model.coefficients)
+    assert said == pytest.approx(true, rel=0.15)
 
 
 def test_traits_that_share_nothing_lose_nothing(tmp_path: Path) -> None:

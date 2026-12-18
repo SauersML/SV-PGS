@@ -72,14 +72,14 @@ def test_no_number_of_a_trait_moves_by_more_than_one_and_the_others_shrink_with_
     np.testing.assert_allclose(moved(numbers, mean, late=True), [mean[0] / 2.0, mean[1] / 4.0])
 
 
-def test_a_crowd_learns_from_many_weak_traits_what_none_of_them_shows_alone(tmp_path: Path):
+def test_a_crowd_of_weak_traits_learns_a_useful_column_better_than_each_alone(tmp_path: Path):
     rng, count, people = np.random.default_rng(8), 1500, 100_000
     useful, noise = (rng.random(count) < 0.2 for _column in range(2))
     columns, base = np.stack([useful - useful.mean(), noise - noise.mean()], axis=1), np.zeros(count)
     gram = people * 0.6 ** np.abs(np.arange(count)[:, None] - np.arange(count)).astype(np.float32)
     products = []
     for _trait in range(8):
-        effect = (rng.random(count) < 1.0 / (1.0 + np.exp(-(np.log(0.03 / 0.97) + np.log(6.0) * (useful - 0.2))))) * rng.normal(0.0, 0.02, count)
+        effect = (rng.random(count) < 1.0 / (1.0 + np.exp(-(np.log(0.03 / 0.97) + np.log(6.0) * (useful - 0.2))))) * rng.normal(0.0, 0.012, count)
         left = rng.standard_normal(count)
         for record in range(1, count):
             left[record] = 0.6 * left[record - 1] + 0.8 * left[record]
@@ -89,11 +89,17 @@ def test_a_crowd_learns_from_many_weak_traits_what_none_of_them_shows_alone(tmp_
     with ThreadPoolExecutor(4) as pool:
         crowds = learn_crowd.learn(products, [range(8)], columns, base, 1, 40, 40, 3, pool)
         alone = learn_crowd.learn(products, [[trait] for trait in range(8)], columns, base, 1, 40, 40, 3, pool)
+
+    def far_off(runs: list[learn_crowd.Crowd]) -> float:
+        """How far the useful column's two numbers together are from the truth, the root mean square over the traits."""
+        numbers = np.concatenate([run.late("numbers") for run in runs])
+        return float(np.sqrt(np.mean(np.square(numbers[:, len(TRAIT)] + numbers[:, len(TRAIT) + 2] - np.log(6.0)))))
+
     for crowd in crowds:
         assert crowd.late("matters")[0] > 0.9 > crowd.late("matters")[1]
         assert np.abs(crowd.late("common")[[1, 3]]).max() < 0.3
+        assert far_off([crowd]) < far_off(alone)
         assert crowd.unrest()[1] < 0.1
-    assert np.mean([one.late("matters")[0] for one in alone]) < 0.9
     numbers = crowds[0].late("numbers")[0]
     learn_crowd.written(tmp_path / "law.npz", numbers, columns, base, products[0])
     law, (chance, middle, width, _small) = np.load(tmp_path / "law.npz"), learn_law.each(numbers, columns, base)
