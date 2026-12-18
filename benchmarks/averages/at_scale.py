@@ -30,8 +30,8 @@ from benchmarks.averages.learn_on_genotypes import begun
 from benchmarks.averages.same_people import noiseless, r2_of
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
-from sv_pgs import effect_law, law_learning, learned_fit, piece_chains, posterior_chains, stage2_wiring
-from sv_pgs.piece_chains import PieceChains, _drawn, _OneSet
+from sv_pgs import effect_law, law_learning, learned_fit, posterior_chains, stage2_wiring
+from sv_pgs.piece_chains import PieceChains, _OneSet
 from sv_pgs.trait_data import moment_starts
 from sv_pgs.trait_fit import FullDataFit
 from sv_pgs.visits import SUMS
@@ -54,23 +54,22 @@ class WatchedSet(_OneSet):
         super()._sweep_those(*arguments)
         seconds["products"] += time.perf_counter() - began - (seconds["draws"] - drawing)
 
+    def _drawn(self, *arguments: Any) -> tuple[np.ndarray, ...]:
+        began = time.perf_counter()
+        found = super()._drawn(*arguments)
+        self._fits[0].seconds["draws"] += time.perf_counter() - began
+        return found
+
 
 class Watched(PieceChains):
     """The package's chains, with the seconds in each part of a read. ``means``: of the chains made last, every counted read's own means [2, members], one for each half of the chains."""
 
     means: list[np.ndarray] = []
+    _set_of = staticmethod(WatchedSet)
 
     def __init__(self, *arguments: Any, **options: Any) -> None:
         super().__init__(*arguments, **options)
         self.seconds, self._summed, Watched.means = dict.fromkeys(_PARTS, 0.0), np.zeros(()), []
-
-    @staticmethod
-    def drawn(fits: list[Any], *arguments: Any) -> tuple[np.ndarray, ...]:
-        """The package's ``_drawn``: one trait is fitted here, so one fit's chains move."""
-        (own,), began = fits, time.perf_counter()
-        found = _drawn(fits, *arguments)
-        own.seconds["draws"] += time.perf_counter() - began
-        return found
 
     def restart(self) -> None:
         super().restart()
@@ -134,7 +133,7 @@ def main() -> None:
 
     with (
         prior_regions.Problem.open(given.folder, given.work, given.trait, given.people) as problem,
-        patch.multiple(posterior_chains, CHAINS=given.chains, READS_ON=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn), patch.object(piece_chains, "_OneSet", WatchedSet),
+        patch.multiple(posterior_chains, CHAINS=given.chains, READS_ON=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched),
         patch.object(learned_fit, "sample_further", sampled), patch.object(stage2_wiring, "fit_from_samples", watched),
     ):
         fitted = problem.fitted(prior_regions.SEED)

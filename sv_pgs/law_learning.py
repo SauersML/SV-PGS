@@ -1,6 +1,6 @@
 """The law of a trait's effects (``effect_law``), learned from samples of the effects on the fit's own genotypes, without the products of all records with each other: so for any number of records.
 
-The samples are those of ``piece_chains.PieceChains``. The genotypes, the records' squares beyond the covariates and the pieces come as Stage 0 leaves them: nothing is solved or searched before. Every
+The samples are those of ``piece_chains.PieceChains``, or of ``yes_no_chains.YesNoChains`` for a yes/no trait. The genotypes, the records' squares beyond the covariates and the pieces come as Stage 0 leaves them: nothing is solved or searched before. Every
 start has a law of its own and several chains, and all chains are columns of the same reads. In a round the law is held. The pieces of the genome that move are drawn several times over; the others keep
 their effects, which stay taken off in every person's residual. Half of a start's chains give one half of the slopes and the rest the other, so that their product has no sampling error in it. The noise of
 a start is what its chains leave of the trait on average.
@@ -36,6 +36,7 @@ from sv_pgs.progress import log, spelled, tell
 from sv_pgs.settled import CHAINS, Explained, OnLogOdds, Verdict, verdict
 from sv_pgs.trait_data import Trait
 from sv_pgs.visits import NO_EFFECT, SUMS, Law, log_chances
+from sv_pgs.yes_no_chains import YesNoChains
 from sv_pgs.yes_no_terms import Reference, about
 
 NUMBERS = len(effect_law.TRAIT)
@@ -170,7 +171,7 @@ class Starts:
         """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``paired``: ``PieceChains``'."""
         trait = self.trait
         model = nothing_yet(trait, None if trait.outside is None else self._about(trait.outside))
-        return PieceChains(
+        return (PieceChains if trait.labels is None else YesNoChains)(
             trait.gaussian.source, trait.pieces, trait.ties.group, trait.ties.sign, dict.fromkeys(range(self.count), model), names=names, sets=sets, passes=passes, before=before, numbers=numbers,
             seed=self._seed, paired=paired,
         )
