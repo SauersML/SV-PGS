@@ -516,9 +516,10 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     assert np.all(chains.effect[:, moved] != before[:, moved])
     assert np.isnan(chains.averages()[..., ~moved]).all() and np.isfinite(chains.averages()[..., moved]).all()
     # All effects at once by a factor.
-    before = chains.states().copy()
-    chains.resize(np.linspace(0.5, 2.0, 6), problem["residuals"])
-    np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
+    before, factors = chains.states().copy(), np.linspace(0.5, 2.0, 6)
+    grown = factors[:, None] * before
+    chains.resize(factors, np.stack([problem["residuals"][model] - problem["projected"][model] @ effect for model, effect in zip(models, grown, strict=True)]))
+    np.testing.assert_allclose(chains.effect, grown, rtol=1e-6)
     residuals = chains.residuals()
     assert_residuals(problem, models, chains, residuals)
     targets = problem["residuals"][models]
