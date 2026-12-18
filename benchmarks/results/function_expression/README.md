@@ -79,4 +79,4 @@ go through a changed protein.
 
 ## Run it again
 
-[`run.toml`](run.toml) has the commands. The script is no longer on main but at `4416905699a0`.
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it.

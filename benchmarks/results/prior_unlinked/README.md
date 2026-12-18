@@ -48,12 +48,6 @@ What trying every weight adds to r2 of the annotated fit, with its standard erro
 
 ## Make it again
 
-About 5 minutes for `before` and 10 for `every weight tried`, on 15 cores with less than 10 GB:
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it. About 5 minutes for `before` and 10 for `every weight tried`, on 15 cores with less than 10 GB.
 
-    git checkout ed5f4199 -- sv_pgs
-    uv run python -m benchmarks.prior_study.unlinked --method before --commit $(git rev-parse ed5f4199) --slopes 0 1 2 --shares 0.05 0.2 1 --seeds 500 516 --workers 15
-    git fetch origin tag experiment/prior_unlinked/627546ed && git checkout 627546ed -- sv_pgs
-    uv run python -m benchmarks.prior_study.unlinked --method 'every weight tried' --commit $(git rev-parse 627546ed) --slopes 0 1 2 --shares 0.05 0.2 1 --seeds 500 516 --workers 15
-    git checkout HEAD -- sv_pgs
-
-All 720 rows were made again this way from the repository alone, and each came out the same but for its seconds (both tables are at commit 2b3c20bd).
+All 720 rows were made again by these commands from the repository alone, and each came out the same but for its seconds (both tables are at commit 2b3c20bd).

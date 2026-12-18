@@ -48,11 +48,7 @@ that the search ended without never wins. It wasn't fitted here.
 
 ## The command
 
-    git fetch origin tag experiment/prior_ends/ee4955a6
-    git worktree add RULE ee4955a610798b2b87764b39912f8cb0989bcedd && git worktree add MAIN 0387fa770520492f04e86c5a7a3403bfbaec3bbc
-    cd RULE    # or MAIN
-    PYTHONPATH=$PWD uv run python -m benchmarks.prior_study.arms fit --cohort WIDE/chr22 --arm full --train 10000 --scenarios sparse --heritabilities 0.05 --seeds 0 --out OUT
-    uv run --with msprime python benchmarks/prior_study/strong_ld.py search_end OUT --seeds 32 33 34 35
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it.
 
-`WIDE/chr22` is the set `wide`; `../contest` has the command that makes it. Seven cores and 4.5 GB a fit of the wide set, 2 to 21 minutes; four cores and 25 to 101 seconds a fit with strong LD.
+Seven cores and 4.5 GB a fit of the wide set, 2 to 21 minutes; four cores and 25 to 101 seconds a fit with strong LD.
 Three pairs of the wide set ran side by side, so their seconds are no comparison of speed.
