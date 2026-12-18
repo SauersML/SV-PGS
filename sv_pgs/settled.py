@@ -1,8 +1,12 @@
 """Whether a trait's learned law of effects and its score have settled, told by the chains of starts that begin far from each other.
 
-After each read a chain holds what its effects explain of every person, so no other read is needed. Four things keep a trait from being settled:
-two starts whose scores differ by more than chance though the trait tells their laws apart, a start whose scores still move, a law that none of its rounds has seen, and anything that isn't a finite
-number.
+After each read a chain holds what its effects explain of every person, so no other read is needed. What is handed out is the average over all chains of all starts. A measured trait has settled where
+that average no longer changes by more than ``CHANGE`` from the first half of the counted reads to the second, and doesn't lose more than that by a start that is stuck: the halves of such a start agree,
+and only another start shows it. Where the trait tells two laws apart and one start is right, the average over two loses a quarter of what lies between them. Of 30 fits of measured traits whose true law is known, 23 had a start that still moved, two
+starts that differed or a law that no round had seen. They lost .0039 of r2 to the true law and the other seven .0018, which chance alone can do: none of the three says that a score is bad.
+
+A yes/no trait is asked about each start, as nobody has made that comparison for one. Three things keep it from being settled: two starts whose scores differ by more than chance though the trait tells
+their laws apart, a start whose scores still move, and a law that none of its rounds has seen. Anything that isn't a finite number keeps every trait from it.
 
 **The score of someone the fit hasn't seen.** A person of the fit has their own value in their score f. Two laws that a weak trait can't tell apart differ in how much of it, and so in these scores,
 though they would give new people the same. Without that value the score would be c, known up to a variance G. Where this is a normal law, Stein's identity says what the value does to it, whatever its
@@ -23,7 +27,8 @@ from one end to the other, both laws are answers that the trait allows, neither 
 depends on the law. A quadratic holds only near its place, so for ends that are far apart it can be wrong either way.
 
 **Whether a start still moves** is asked of its scores too: how far they went from the first half of the counted reads to the second, |c_2 - c_1|^2 of each chain, again from products of different chains
-alone and as r2. So two starts that move the same way are seen, though they agree. The numbers of the law are no measure of it: the more people, the smaller their standard errors, and the less a move of
+alone and as r2. So two starts that move the same way are seen, though they agree. The average over the starts is asked in the same way, with the mean of one chain from each start in a chain's place;
+where two starts go towards each other, it stays. The numbers of the law are no measure of it: the more people, the smaller their standard errors, and the less a move of
 one of them is worth in the score. ``drift`` says how many of them they went.
 
 A round goes one step at most, so after few rounds a weak trait's law can be on its way at full pace while its scores hardly change. Such a law lies more than one step beyond its last round (``away``, over
@@ -47,6 +52,11 @@ from sv_pgs.effect_law import TRAIT
 LOSS = 0.002
 """The r2 that may be lost between two starts, and between the two halves of a start's counted reads."""
 
+# How much the score of a measured trait may still change, chosen by hand: less than another seed changes it, measured at the size of the fit.
+CHANGE = 0.01
+"""The r2 that a measured trait's score may lose from one half of the counted reads to the other, or by a start that is stuck. Two fits of the same data with other random numbers had r2 that differed by .013 (root mean square, 15
+measured traits of 10,000 people and 10,000 records)."""
+
 ERRORS = 3.0
 """Scores differ where they do so by more than ``LOSS`` and this many standard errors. A standard error from two times four chains has nine degrees of freedom, so by Student's law chance alone takes one
 comparison in 130 that far. For two starts that makes at most one verdict in 45, which costs the trait a warning and nothing of its accuracy."""
@@ -61,26 +71,34 @@ CHAINS = 4
 
 
 class Verdict(NamedTuple):
-    """``reasons`` are sentences, none where the trait ``settled``; ``remark`` is one where it did though its score depends on which of the laws it allows is taken, else empty. ``apart``: the r2 lost
-    between the two starts that are furthest from each other, with its standard ``error``, and ``evidence`` the nats by which the trait tells their laws apart; ``chance``: the r2 that the average over
-    all chains loses to their own error; ``moved``: the r2 lost between the halves of the counted reads of the start whose scores moved most, with its standard error ``moved_error``; ``drift``: how far the
-    law's numbers still moved, the furthest of them, in standard errors."""
+    """``reasons`` are sentences, none where the trait ``settled``; ``remark`` is one where its score depends on which of the laws that it allows is taken, else empty. ``apart``: the r2 lost between the
+    two starts that are furthest from each other, with its standard ``error``, and ``evidence`` the nats by which the trait tells their laws apart; ``chance``: the r2 that the average over all chains
+    loses to their own error; ``change``: the r2 that this average loses between the halves of the counted reads, with its standard error ``change_error``, and ``alike`` the correlation of the scores from
+    the two halves, no number where one of them is no more than chance; ``moved``: the r2 lost between these halves by the start whose scores moved most, with its standard error ``moved_error``;
+    ``drift``: how far the law's numbers still moved, the furthest of them, in standard errors; ``away``: how many steps a start's law lies from its last round, the furthest of them."""
 
     settled: bool
     reasons: tuple[str, ...]
     remark: str
-    apart: float
-    error: float
-    evidence: float
-    chance: float
-    moved: float
-    moved_error: float
-    drift: float
+    apart: float = np.nan
+    error: float = np.nan
+    evidence: float = np.nan
+    chance: float = np.nan
+    change: float = np.nan
+    change_error: float = np.nan
+    alike: float = np.nan
+    moved: float = np.nan
+    moved_error: float = np.nan
+    drift: float = np.nan
+    away: float = np.nan
 
 
 class Explained:
     """What every chain explains of each person's value, summed over the reads that ``add`` is told of, those of the first half and those of the second. ``target`` [people]: what a measured trait's
     residuals are without any effect."""
+
+    by_start = False
+    """Whether each start has to settle, or only the average over all of them."""
 
     def __init__(self, target: np.ndarray, starts: int, chains: int) -> None:
         if starts < 2 or chains < CHAINS:
@@ -125,6 +143,8 @@ class OnLogOdds(Explained):
     """A yes/no trait's. ``labels``, its zeros and ones, ``covariates``, the intercept among them, and ``counted``, who counts for it, are by person of the fit. What the covariates explain of the log odds
     is no part of a score, neither by the odds themselves nor by the slope that takes a person's own label out of them."""
 
+    by_start = True
+
     def __init__(self, labels: np.ndarray, covariates: np.ndarray, counted: BoolArray, starts: int, chains: int) -> None:
         super().__init__(labels[counted], starts, chains)
         self._counted, own = counted, np.asarray(covariates[counted], dtype=np.float64)
@@ -168,6 +188,13 @@ def _went(own: F64Array, other: F64Array) -> tuple[float, float]:
     return went, _error(went, own, other, alone=True)
 
 
+def _alike(first: F64Array, second: F64Array) -> float:
+    """The correlation of two sets of scores [chains, people] without the chains' error. The same row of both is the same chain. No number where one of them is no more than that error."""
+    first, second = (own - own.mean(axis=1, keepdims=True) for own in (first, second))
+    sizes = _between(first @ first.T), _between(second @ second.T)
+    return min(_between(first @ second.T) / float(np.sqrt(sizes[0] * sizes[1])), 1.0) if min(sizes) > 0.0 else np.nan
+
+
 def _error(apart: float, first: F64Array, second: F64Array, alone: bool = False) -> float:
     """The standard error of the squared length ``apart`` of a difference between two sets of chains, or of the mean of the ``first`` ``alone``."""
     count, ways = len(first), [own - own.mean(axis=0) for own in (first, second)]
@@ -189,7 +216,8 @@ def verdict(starts: Sequence[str], explained: Explained, laws: Sequence[dict]) -
     """Whether the trait has settled. ``starts``: their names. ``laws``: what ``effect_law.Update.found`` gives for each."""
     with np.errstate(all="ignore"):
         scores, genetic = explained.unseen()
-        ways = explained.unseen(slice(1, 2))[0] - explained.unseen(slice(0, 1))[0]
+        sooner, later = (explained.unseen(slice(half, half + 1))[0] for half in range(2))
+        ways = later - sooner
         pairs = [(one, other, _told(laws[one], laws[other])) for one, other in combinations(range(len(starts)), 2)]
     moved, away = np.abs(np.array([law["moved"] for law in laws], dtype=np.float64)), [float(law["away"]) for law in laws]
     reasons = [f"the start {name} has scores that are no finite numbers" for name, own, way, size in zip(starts, scores, ways, genetic, strict=True)
@@ -198,22 +226,34 @@ def verdict(starts: Sequence[str], explained: Explained, laws: Sequence[dict]) -
     reasons += [f"the start {name} hands out a law whose distance from its last round is no finite number" for name, far in zip(starts, away, strict=True) if not np.isfinite(far)]
     reasons += [f"the evidence between the laws of {starts[one]} and {starts[other]} is no finite number" for one, other, told in pairs if not np.isfinite(told)]
     if reasons:
-        return Verdict(False, tuple(reasons), "", np.nan, np.nan, np.nan, np.nan, np.nan, np.nan, np.nan)
+        return Verdict(False, tuple(reasons), "")
     size, remark = float(genetic.mean()), ""
     found = [(*(value / size if size > 0.0 else 0.0 for value in _apart(scores[one], scores[other])), told, f"{starts[one]} and {starts[other]}") for one, other, told in pairs]
     # The pair that is furthest apart, and first among those that the trait tells apart.
     apart, error, told, names = max(found, key=lambda pair: (pair[0] - ERRORS * pair[1] > LOSS and pair[2] >= NATS, pair[0] - ERRORS * pair[1]))
     if apart - ERRORS * error > LOSS:
         differ = f"where one is right the other loses {apart:.2g} of r2, {error:.1g} either way"
-        if told >= NATS:
-            reasons.append(f"the starts {names} give different scores: {differ}, and the trait tells their laws apart, by {told:.2g} nats")
-        else:
+        if told < NATS:
             remark = f"the trait allows the laws of {names} alike, {told:.2g} nats apart, and its score depends on which is taken: {differ}"
+        elif explained.by_start:
+            reasons.append(f"the starts {names} give different scores: {differ}, and the trait tells their laws apart, by {told:.2g} nats")
+        elif (loses := (1.0 - 1.0 / len(starts)) ** 2) * (apart - ERRORS * error) > CHANGE:
+            reasons.append(f"one of the starts {names} is stuck, as the trait tells their laws apart, by {told:.2g} nats: where the other is right, the score loses {loses * apart:.2g} of r2, "
+                           f"{loses * error:.1g} either way")
     went = [tuple(value / size if size > 0.0 else 0.0 for value in _went(way, ways[at - 1])) for at, way in enumerate(ways)]
-    for name, (lost, chance), far in zip(starts, went, away):
-        if lost - ERRORS * chance > LOSS:
-            reasons.append(f"the start {name} was still moving: where its scores from the second half of its reads are right, those from the first lose {lost:.2g} of r2, {chance:.1g} either way")
-        if far > 1.0:
-            reasons.append(f"no round has seen the law that the start {name} hands out: it lies {far:.3g} steps from the last round, and slopes hold for one")
+    # One chain of each start together: such means share no chain, so they are as free of each other's error as chains are.
+    change, change_error = (value / size if size > 0.0 else 0.0 for value in _went(ways.mean(axis=0), ways[0] - ways[1]))
+    alike = _alike(sooner.mean(axis=0), later.mean(axis=0))
+    if not explained.by_start and change - ERRORS * change_error > CHANGE:
+        reasons.append(f"the score was still changing: where the second half of the reads is right, the first loses {change:.2g} of r2, {change_error:.1g} either way, and their correlation is {alike:.3f}")
+    if explained.by_start:
+        for name, (lost, chance), far in zip(starts, went, away):
+            if lost - ERRORS * chance > LOSS:
+                reasons.append(f"the start {name} was still moving: where its scores from the second half of its reads are right, those from the first lose {lost:.2g} of r2, {chance:.1g} either way")
+            if far > 1.0:
+                reasons.append(f"no round has seen the law that the start {name} hands out: it lies {far:.3g} steps from the last round, and slopes hold for one")
     chance = float(np.sum(np.square(scores - scores.mean(axis=1, keepdims=True)))) / (scores.shape[1] - 1) / (scores.shape[1] * len(starts) ** 2)
-    return Verdict(not reasons, tuple(reasons), remark, apart, error, told, chance / size if size > 0.0 else 0.0, *max(went, key=lambda own: own[0] - ERRORS * own[1]), float(moved.max()))
+    return Verdict(
+        not reasons, tuple(reasons), remark, apart, error, told, chance / size if size > 0.0 else 0.0, change, change_error, alike, *max(went, key=lambda own: own[0] - ERRORS * own[1]), float(moved.max()),
+        max(away),
+    )
