@@ -156,7 +156,9 @@ def test_a_card_without_room_for_a_fit_is_left_out_and_named_with_what_it_has(mo
     monkeypatch.setattr(compute_budget, "exposed_device_count", lambda: len(free))
     monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
     budget = compute_budget.detect_compute_budget()
-    assert (budget.device_ids, budget.device_bytes) == (used, tuple(free[card] for card in used))
+    assert (budget.device_ids, budget.device_bytes, budget.device_sizes) == (used, tuple(free[card] for card in used), (1 << 31,) * len(free))
+    roomy = [str(card) for card, own in enumerate(free) if own > 1 << 28]
+    assert ("268 MB" in budget.full, f"With CUDA_VISIBLE_DEVICES={','.join(roomy)} the fit runs on the others" in budget.full) == (len(roomy) < len(free), 0 < len(roomy) < len(free))
     assert budget.device_kind == ("cuda" if used else "cpu")
     said = [line for line in capsys.readouterr().err.splitlines() if "graphics cards can be used" in line]
     assert len(said) == (len(used) < len(free))
@@ -167,26 +169,3 @@ def test_a_card_without_room_for_a_fit_is_left_out_and_named_with_what_it_has(mo
         with pytest.raises(InputError, match="has 268 MB of its memory free") as raised:
             compute_budget.detect_compute_budget()
         assert "leaves it out" not in str(raised.value)
-
-
-def test_a_command_begins_again_without_a_first_card_that_has_no_room(monkeypatch, capsys) -> None:
-    """Once: what it then sees was asked for."""
-    monkeypatch.setattr(compute_budget, "_try_import_cupy", lambda: _cupy_seeing(1 << 28, 1 << 30, 1 << 30))
-    monkeypatch.setattr(compute_budget, "exposed_device_count", lambda: 3)
-    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "")  # so that what the command sets goes with the test
-    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
-    monkeypatch.setattr(compute_budget.sys, "orig_argv", ["python", "sv-pgs", "fit", "store", "cohort.npz", "model"])
-
-    class Again(Exception):
-        pass
-
-    def begun(program: str, arguments: list[str]) -> None:
-        assert (program, arguments[1:]) == (compute_budget.sys.executable, ["sv-pgs", "fit", "store", "cohort.npz", "model"])
-        raise Again
-
-    monkeypatch.setattr(compute_budget.os, "execv", begun)
-    with pytest.raises(Again):
-        compute_budget.detect_compute_budget(command=True)
-    assert compute_budget.os.environ["CUDA_VISIBLE_DEVICES"] == "1,2" and "card 0 has 268 MB of its memory free" in capsys.readouterr().err
-    with pytest.raises(InputError, match="has 268 MB of its memory free"):
-        compute_budget.detect_compute_budget(command=True)

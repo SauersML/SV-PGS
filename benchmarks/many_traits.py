@@ -100,10 +100,11 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs import fit_model
+    from sv_pgs import fit_model, stage2_wiring
     from sv_pgs.fit_model import fit
 
     people, labels, budget = np.load(work / "people.npz"), np.load(work / "many.npz")["labels"][:, first : first + count], detect_compute_budget()
+    stage2_wiring.CARD_PAYS = stage2_wiring.CARD_PAYS._replace(traits=1, people=1, records=1, processors=sys.maxsize)  # a card that is there is measured at any size
     training, covariates, store = people["training"], people["covariates"], DosageStore.open(work / "store")
     counted = np.column_stack([who_counts(people, trait, shares, one_ancestry) for trait in range(first, first + count)])
     names, chosen = tuple(map(str, people["covariate_names"])), np.ones((count, covariates.shape[1]), dtype=bool)

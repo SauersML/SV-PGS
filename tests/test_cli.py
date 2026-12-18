@@ -16,7 +16,7 @@ def store(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """A folder that looks like a store, in the working directory."""
     (tmp_path / "store" / "variants").mkdir(parents=True)
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(cli, "detect_compute_budget", lambda command: None)
+    monkeypatch.setattr(cli, "detect_compute_budget", lambda: None)
     return tmp_path / "store"
 
 
@@ -51,7 +51,7 @@ def fail(*_arguments):
     print("a finished trait")
     raise CUDARuntimeError("cudaErrorECCUncorrectable")
 
-cli.detect_compute_budget, results.fit_people = lambda command: None, fail
+cli.detect_compute_budget, results.fit_people = lambda: None, fail
 sys.exit(cli.main(["fit", "store", "people.tsv", "result", "--traits", "height"]))
 """
 

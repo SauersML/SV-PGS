@@ -21,12 +21,13 @@ from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import discard
+from sv_pgs.fit_memory import FitSize, Learning
 from sv_pgs.fit_model import write_model
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, failures
 from sv_pgs.shared_codes import TrainingCodes
 from tests.engine_support import patch_engine
-from tests.budgets import cpu_budget
+from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import statistics_of, trait_request, trait_store, write_store
 
 
@@ -484,6 +485,66 @@ def test_a_trait_s_prior_is_in_the_scale_of_the_group_also_where_all_its_records
     wide, narrow = (np.std(values[varying], axis=1) for values in (codes, codes[:, counted]))
     assert np.max(np.abs(np.log(wide / narrow))) > 0.05
     np.testing.assert_allclose(prior.log_variance_offset - own.offsets, 2.0 * np.log(wide / narrow), atol=1e-9)
+
+
+@pytest.mark.parametrize("cards", [1, 4])
+def test_measured_traits_are_on_the_cards_from_the_sizes_on_at_which_these_were_as_fast(cards: int) -> None:
+    pays = stage2_wiring.CARD_PAYS
+    size = FitSize(people=pays.people, covariates=12, genotypes=pays.people * pays.records // 4, table=1 << 20, annotations=9, chromosomes=(pays.records,), threads=2)
+    learning = Learning(starts=2, chains=4, columns=12, sampling=32, traits=pays.traits, own=pays.traits)
+    budget = dataclasses.replace(cuda_budget(*[30 * 10**9] * cards, host_bytes=10**13), cpu_threads=pays.processors)
+    on, why = stage2_wiring.measured_on(budget, size, learning, pays.traits, pays.people)
+    said = stage2_wiring.forecast(size, pays.traits, 1, on, learning, why)
+    assert on == budget and "at least as fast" in why
+    assert f"{pays.traits} measured traits" in said[0] and "raphics card" in said[1] and said[1].endswith(why) and re.search(r"room for (all|up to) \d+ at once\.", said[3])
+    # Where others have the memory of the smallest card it stays the card, and the fit says what it lacks before it begins.
+    stage2_wiring.require_memory(size, 1, on, learning)
+    taken = dataclasses.replace(budget, device_bytes=(*budget.device_bytes[1:], 10**8))
+    assert stage2_wiring.measured_on(taken, size, learning, pays.traits, pays.people) == (taken, why)
+    needed, whose = re.search(r"and (\d+\.\d) GB of (the|each) graphics card's memory$", said[2]).groups()
+    with pytest.raises(TooLittleMemory, match=rf"need {needed} GB of {whose} graphics card's memory, and 0\.1 GB are free"):
+        stage2_wiring.require_memory(size, 1, taken, learning)
+    # One that is too full to be used at all counts too, and ends the fit, but not one that belongs on the processors.
+    full = dataclasses.replace(stage2_wiring._processors_of(budget), device_sizes=budget.device_sizes, full="card 0 has 268 MB of its memory free")
+    with pytest.raises(TooLittleMemory, match="belongs on the graphics cards: card 0 has 268 MB of its memory free"):
+        stage2_wiring.measured_on(full, size, learning, pays.traits, pays.people)
+    assert not stage2_wiring.measured_on(full, size, learning, pays.traits - 1, pays.people)[0].device_ids
+    # With less of anything, more processors or too small a card it is the processors.
+    small, busier = dataclasses.replace(budget, device_sizes=(*budget.device_sizes[1:], 10**9)), dataclasses.replace(budget, cpu_threads=pays.processors + 1)
+    fewer = size._replace(chromosomes=(pays.records - 1,))
+    for because, *case in (
+        ("measured to be as fast only from", budget, size, learning, pays.traits - 1, pays.people), ("measured to be as fast only from", budget, size, learning, pays.traits, pays.people - 1),
+        ("measured to be as fast only from", budget, fewer, learning, pays.traits, pays.people), ("measured to be as fast only from", busier, size, learning, pays.traits, pays.people),
+        ("and it has 1.0 GB", small, size, learning, pays.traits, pays.people),
+    ):
+        on, why = stage2_wiring.measured_on(*case)
+        assert not on.device_ids and because in why and stage2_wiring.forecast(size, pays.traits, 1, on, learning, why)[1].startswith(f"all of it runs on {on.cpu_threads} processors. None of it")
+    # Without a card there is nothing to say.
+    assert stage2_wiring.measured_on(on, size, learning, pays.traits, pays.people) == (on, "")
+
+
+def test_a_fit_that_goes_on_stays_where_it_began_and_a_yes_no_trait_doesn_t_follow_the_rule(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Three measured traits, where a card pays from three on, also once two of them are done."""
+    store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
+    kinds, targets = (TraitType.QUANTITATIVE,) * 3 + (TraitType.BINARY,), np.column_stack([trait, trait, trait, _above_median(trait)])
+    training, reliability = np.ones(targets.shape, dtype=bool), np.zeros(store.n_variants)
+    budget = cuda_budget(1 << 34, host_bytes=1 << 36)
+
+    def cards(asked: list[bool], traits: int) -> dict[TraitType, int]:
+        monkeypatch.setattr(stage2_wiring, "CARD_PAYS", stage2_wiring.Amount(traits=traits, people=store.n_samples, records=store.n_variants, processors=1))
+        needed = stage2_wiring.request_needs(
+            store, np.arange(store.n_samples), np.ones((4, 2), dtype=bool), training, stage2_wiring.held_out(targets, training), stage2_wiring.model_groups(targets, training, kinds),
+            np.array(asked), kinds, reliability, 1, budget, tmp_path / "restart",
+        )
+        assert all(own.size.tables == (not own.budget.device_ids) for own in needed.values())
+        return {kind: len(own.budget.device_ids) for kind, own in needed.items()}
+
+    assert cards([True] * 4, 3) == cards([False, False, True, True], 3) == {TraitType.QUANTITATIVE: 1, TraitType.BINARY: 1}
+    assert cards([True] * 4, 4) == {TraitType.QUANTITATIVE: 0, TraitType.BINARY: 1}
+
+
+def test_a_batch_has_only_traits_that_share_their_reads_and_no_more_than_have_room() -> None:
+    assert stage2_wiring._batches(range(6), 2, "abaabc".__getitem__) == [[0, 2], [3], [1, 4], [5]]
 
 
 def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, one_fixed_point) -> None:
