@@ -19,7 +19,7 @@ from typing import NamedTuple
 
 REPOSITORY = Path(__file__).resolve().parents[1]
 RESULTS = REPOSITORY / "benchmarks" / "results"
-PAGES = ("README.md", "docs/what_drives_accuracy.md", "docs/when_svs_help.md", "docs/model.md", "docs/formats.md", "docs/biobank.md",
+PAGES = ("README.md", "docs/what_drives_accuracy.md", "docs/when_svs_help.md", "docs/model.md", "docs/files.md", "docs/running.md", "docs/formats.md", "docs/biobank.md",
          "benchmarks/README.md", "benchmarks/CONTEST.md", "benchmarks/prior_study/README.md")
 """The pages that quote numbers. A result's own page is part of its folder and has its row in the first table."""
 

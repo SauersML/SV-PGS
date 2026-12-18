@@ -1,0 +1,92 @@
+"""What a table of people says, and what is told to somebody whose table says something else than they think."""
+from __future__ import annotations
+
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from sv_pgs.config import InputError, TraitType
+from sv_pgs.results import accuracy
+from sv_pgs.tables import People, read_table
+
+STORE = ["007", "p2", "p3", "p4", "p5"]
+
+
+def _people(folder: Path, text: str) -> People:
+    (folder / "people.tsv").write_text(text)
+    return People.read(folder / "people.tsv", STORE, folder / "store")
+
+
+def test_people_are_found_by_their_ids_as_they_are_written(tmp_path: Path) -> None:
+    people = _people(tmp_path, "#IID\theight\tsex\np3\t1.5\tmale\n007\tNA\tfemale\nstranger\t2\tmale\np2\t-3\t\n")
+    assert people.names == ["p3", "007", "p2"] and people.store_columns.tolist() == [2, 0, 1]
+    height, kind = people.trait("height")
+    np.testing.assert_array_equal(height, [1.5, np.nan, -3.0])
+    assert kind == TraitType.QUANTITATIVE
+
+
+@pytest.mark.parametrize("separator", ["\t", ",", " "])
+def test_columns_may_be_apart_by_tabs_commas_or_spaces(tmp_path: Path, separator: str) -> None:
+    (tmp_path / "table").write_text(f"id{separator}x\na{separator}1\nb{separator}NA\n")
+    assert read_table(tmp_path / "table") == {"id": ["a", "b"], "x": ["1", ""]}
+
+
+@pytest.mark.parametrize("written", ["1 0 NA 1", "2 1 NA 2", "yes no NA yes", "Case control . case", "TRUE FALSE nan TRUE"])
+def test_a_yes_no_trait_is_known_however_it_is_written(tmp_path: Path, written: str) -> None:
+    people = _people(tmp_path, "id\till\n" + "".join(f"{name}\t{value}\n" for name, value in zip(STORE, written.split())))
+    values, kind = people.trait("ill")
+    np.testing.assert_array_equal(values, [1.0, 0.0, np.nan, 1.0])
+    assert kind == TraitType.BINARY
+
+
+def test_groups_become_columns_that_new_people_get_too(tmp_path: Path) -> None:
+    people = _people(tmp_path, "id\tcentre\tage\n007\tnorth\t40\np2\tsouth\t50\np3\tnorth\t60\np4\teast\t\np5\t\t70\n")
+    names, values = people.covariates(["centre", "age"])
+    assert names == ["centre=south", "centre=east", "age"]
+    np.testing.assert_array_equal(values, [[0, 0, 40], [1, 0, 50], [0, 0, 60], [0, 1, np.nan], [np.nan, np.nan, 70]])
+    np.testing.assert_array_equal(people.as_fitted(names), values)
+
+
+def test_the_same_people_are_held_out_in_every_run_and_families_stay_together(tmp_path: Path) -> None:
+    names = [f"n{number}" for number in range(4_000)]
+    (tmp_path / "all.tsv").write_text("id\tfamily\n" + "".join(f"{name}\t{number // 2}\n" for number, name in enumerate(names)))
+    (tmp_path / "some.tsv").write_text("id\tfamily\n" + "".join(f"{name}\t{number // 2}\n" for number, name in reversed(list(enumerate(names))) if number % 3))
+    every, some = (People.read(tmp_path / file, names, tmp_path / "store") for file in ("all.tsv", "some.tsv"))
+    held = dict(zip(every.names, every.held_out("0.25").tolist()))
+    assert abs(sum(held.values()) / len(names) - 0.25) < 0.04 and all(held[names[row]] == held[names[row + 1]] for row in range(0, len(names), 2))
+    assert dict(zip(some.names, some.held_out("0.25").tolist())) == {name: held[name] for name in some.names}
+    assert not every.held_out("0").any()
+
+
+@pytest.mark.parametrize("text, ask, said", [
+    ("name\tx\np2\t1\n", None, "no column named id"),
+    ("id\tx\nP2\t1\nP3\t1\n", None, "the table has people such as P2, P3, the genotypes such as 007, p2, p3"),
+    ("id\tx\np2\t1\np2\t2\n", None, "more than one line for 1 people, such as p2"),
+    ("id\tx\np2\t1\t5\n", None, "line 2: 3 values, but the first line names 2 columns"),
+    ("id\tx\np2\t1\n", lambda people: people.trait("y"), "no column named 'y'; its columns are id, x"),
+    ("id\tx\np2\ttall\n", lambda people: people.trait("x"), "has the value 'tall'"),
+    ("id\tx\np2\t-9\np3\t-9\np4\t3.5\n", lambda people: people.trait("x"), "is -9 for 2 people"),
+    ("id\tx\np2\t1\n", lambda people: people.held_out("half"), "'half' is neither"),
+    ("id\tx\np2\t1\n", lambda people: people.held_out("20"), "a share lies between 0 and 1"),
+])
+def test_a_table_that_cannot_be_used_is_refused_with_what_is_wrong(tmp_path: Path, text: str, ask, said: str) -> None:
+    with pytest.raises(InputError) as refused:
+        people = _people(tmp_path, text)
+        ask(people)
+    assert said in str(refused.value)
+
+
+def test_the_accuracy_s_ranges_hold_the_truth_as_often_as_they_say() -> None:
+    """A score that explains a quarter of what the covariates leave, and an AUC of the same score, in 2,000 samples of 300 people."""
+    rng, held = np.random.default_rng(1), np.zeros(2)
+    truth = 0.75  # of a case's score, which is higher by this many standard deviations: AUC Phi(d / sqrt 2)
+    shift = 0.9538725524
+    for _sample in range(2_000):
+        score, noise, age = rng.normal(size=(3, 300))
+        measured = {row[4]: row for row in accuracy("x", TraitType.QUANTITATIVE, 0.5 * score + age + np.sqrt(0.75) * noise, 0.5 * score, 0.5 * score + age)}
+        held[0] += measured["score"][7] <= 0.25 <= measured["score"][8]
+        ill = np.arange(300) < 90
+        case, = accuracy("y", TraitType.BINARY, ill.astype(float), score + shift * ill, score + shift * ill)
+        held[1] += case[7] <= truth <= case[8]
+    assert np.all(np.abs(held / 2_000 - 0.95) < 0.02)

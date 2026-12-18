@@ -614,7 +614,7 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
 
 
 def write_effects(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
-    """``sv-pgs effects``: what the model says about each type of variant (``effects_by_type``), as a table, over the people of an NPZ file
+    """What the model says about each type of variant (``effects_by_type``), as a table, over the people of an NPZ file
     holding ``sample_indices`` [n], their store columns, and, for effects of yes/no traits on the liability scale, the ``prevalence`` [models] of
     each trait in the population, NaN for the others. Returns the models without a fit, which have no line, each with the reason. An
     existing output is never overwritten."""
@@ -644,7 +644,7 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
 
 
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
-    """``sv-pgs score``: score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
+    """Score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
     any order; write an NPZ of ``model_names``, those with a fit, whether each model ``converged``, how many of its
     ``penalty_weights`` were ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the
@@ -673,7 +673,7 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
     if unsampled.any():
         LOGGER.warning(
             "genetic_variance is usually too small for %s. In simulations the score plus or minus 1.64 standard deviations held the true genetic value of 66 to 85%% "
-            "of the people, not of 90%% (docs/formats.md)", ", ".join(name for name, own in zip(model.model_names, unsampled) if own),
+            "of the people, not of 90%% (docs/files.md)", ", ".join(name for name, own in zip(model.model_names, unsampled) if own),
         )
     with _staging(output) as staging:
         with open(staging / output.name, "wb") as handle:

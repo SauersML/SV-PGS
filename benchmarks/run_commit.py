@@ -1,19 +1,28 @@
 """One step of SV-PGS on a simulated cohort (``benchmarks/simulate.py``), by the package that is first on the path.
 
     python run_commit.py store COHORT WORK                 write the dosage store
-    python run_commit.py fit   COHORT WORK TRAIT [ROUTE]   sv-pgs fit; older commits also had the route "band"
-    python run_commit.py whole COHORT WORK PEOPLE CAP ORDERS TRAIT...   sv-pgs fit of the first PEOPLE training people alone
-    python run_commit.py score COHORT WORK TRAIT           sv-pgs score on the test people
+    python run_commit.py fit   COHORT WORK TRAIT [ROUTE]   fit a trait; older commits also had the route "band"
+    python run_commit.py whole COHORT WORK PEOPLE CAP ORDERS TRAIT...   fit traits on the first PEOPLE training people alone
+    python run_commit.py score COHORT WORK TRAIT           score the test people
 
 ``benchmarks/compare_commits.py`` runs these as separate processes so that each has its own time and peak memory. It
-takes this file from the commit it measures. Whoever changes the store's or the command line's interface changes this
+takes this file from the commit it measures. Whoever changes the interface of the store, the fit or the scoring changes this
 file in the same commit. A commit that has no such file is measured with the caller's, so this one also fits the baseline.
 """
 import inspect
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
+
+
+def _run(step: Callable[..., dict[str, str]], *paths: Path) -> None:
+    """End the process with ``step``, its log on stderr; its status is not 0 where a trait has no fit."""
+    from sv_pgs.cli import FAILED_FITS, run
+    from sv_pgs.compute_budget import detect_compute_budget
+
+    sys.exit(run(lambda _given: FAILED_FITS * bool(step(*paths, detect_compute_budget())), None))
 
 
 def store(cohort: Path, work: Path) -> None:
@@ -52,7 +61,7 @@ def store(cohort: Path, work: Path) -> None:
 
 
 def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
-    from sv_pgs.cli import main
+    from sv_pgs.fit_model import write_model
 
     if route == "band":
         raise ValueError("every fit of this commit goes over the samples")
@@ -64,7 +73,7 @@ def fit(cohort: Path, work: Path, trait: str, route: str = "free") -> None:
         targets=np.where(people["training"], traits[trait], 0.0)[:, None], training=people["training"][:, None],
         model_names=np.array([trait]), trait_types=np.array(["binary" if np.isin(traits[trait], (0, 1)).all() else "quantitative"]),
     )
-    sys.exit(main(["fit", str(work / "store"), str(work / "cohort.npz"), str(work / "model")]))
+    _run(write_model, work / "store", work / "cohort.npz", work / "model")
 
 
 def whole(cohort: Path, work: Path, count: str, cap: str, orders: str, *names: str) -> None:
@@ -72,7 +81,6 @@ def whole(cohort: Path, work: Path, count: str, cap: str, orders: str, *names: s
     disk allow: at most so many records. Later ones have blocks of one size, and any other ``cap`` is an error there. The search for other
     solutions tries ``orders`` orders; "all" leaves it as it is."""
     from sv_pgs import fit_model, stage2_wiring
-    from sv_pgs.cli import main
 
     if hasattr(stage2_wiring, "_block_cap"):  # an older commit
         widest = stage2_wiring._block_cap
@@ -94,19 +102,18 @@ def whole(cohort: Path, work: Path, count: str, cap: str, orders: str, *names: s
         targets=np.column_stack([traits[name][rows] for name in names]), training=np.ones((rows.size, len(names)), dtype=bool), model_names=np.array(names),
         trait_types=np.array(["binary" if np.isin(traits[name], (0, 1)).all() else "quantitative" for name in names]),
     )
-    sys.exit(main(["fit", str(work / "store"), str(work / "cohort.npz"), str(work / "model")]))
+    _run(fit_model.write_model, work / "store", work / "cohort.npz", work / "model")
 
 
 def score(cohort: Path, work: Path, trait: str) -> None:
     from sv_pgs.artifact import write_predictions
-    from sv_pgs.cli import main
 
     people = np.load(cohort / "people.npz")
     test = np.flatnonzero(~people["training"])
     # The baseline's score command refuses the covariates' names; later ones ask for them.
     named = "covariate_names" in inspect.getsource(write_predictions)
     np.savez(work / "people.npz", sample_indices=test, covariates=people["covariates"][test], **({"covariate_names": people["covariate_names"]} if named else {}))
-    sys.exit(main(["score", str(work / "model"), str(work / "store"), str(work / "people.npz"), str(work / "scores.npz")]))
+    _run(write_predictions, work / "model", work / "store", work / "people.npz", work / "scores.npz")
 
 
 if __name__ == "__main__":

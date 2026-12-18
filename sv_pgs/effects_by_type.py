@@ -355,7 +355,7 @@ REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "left_o
 STATUS = "experimental, no interval"
 """What every row says of itself until intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives neither
 an interval nor a ``verdict``."""
-LOW = "usually too small in simulated traits, and the part of SVs the most (docs/formats.md)"
+LOW = "usually too small in simulated traits, and the part of SVs the most (docs/files.md)"
 FARTHEST = 100.0
 """A ratio whose interval's ends are more than this many times apart is given no number."""
 UNDETERMINED = "not determined by these data (variance_beyond_small says by how much the variance differs)"
