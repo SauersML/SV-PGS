@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs import exponentials, lanes, piece_chains, visits, yes_no_terms
+from sv_pgs import exponentials, lanes, piece_chains, yes_no_chains, yes_no_terms, yes_no_visits
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
@@ -15,11 +15,13 @@ from sv_pgs.covariates import Adjusted
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.lanes import LANES, STATE, begin, every, uniform, write
 from sv_pgs.memory_broker import HOST, MemoryBroker
-from sv_pgs.piece_chains import Model, PieceChains
+from sv_pgs.piece_chains import Model
 from sv_pgs.piece_sweeps import Pieces, shares_of
 from sv_pgs.shared_crosses import WHOLE, steps_of
-from sv_pgs.visits import SUMS, Law, Laws, laid, shared_by_chains
+from sv_pgs.visits import SUMS, Law, Laws, laid
+from sv_pgs.yes_no_chains import YesNoChains
 from sv_pgs.yes_no_terms import Asked, Reference, about, terms_of
+from sv_pgs.yes_no_visits import shared_by_chains
 from tests.test_piece_chains import in_one_read, read
 from tests.test_piece_sweeps import Source
 
@@ -92,7 +94,7 @@ def test_chains_go_by_the_weights_that_their_tables_have() -> None:
     odds = -7.0 + 1.5 * covariates[:, 1]
     labels = (rng.random(people) < expit(odds)).astype(np.float64)
     reference = about(labels, covariates, np.zeros(people), np.arange(people) >= 100)
-    model = Model.yes_no(Adjusted.alone(covariates), reference, None)
+    model = Model.yes_no(Adjusted.alone(covariates), reference, labels, None)
     own, half = model.reference, reference.weights.max() / WHOLE / 2.0
     shares = shares_of(np.square(model.root))
     np.testing.assert_array_equal(shares * steps_of(own.weights)[1], own.weights)
@@ -100,7 +102,7 @@ def test_chains_go_by_the_weights_that_their_tables_have() -> None:
     assert np.max(np.abs(own.weights - reference.weights)[reference.weights >= half]) <= half * (1.0 + 1e-6)
     np.testing.assert_array_equal(own.pull, reference.pull)
     assert own.in_steps(covariates) is own
-    np.testing.assert_allclose(own.predictors(model.residual[None])[0, 100:], reference.predictor[100:], atol=1e-4)
+    np.testing.assert_allclose(own.predictors(model.target[None])[0, 100:], reference.predictor[100:], atol=1e-4)
 
 
 @compiled(error_model="numpy")
@@ -108,7 +110,7 @@ def _heights(line, shift, pull, bend, share, square):
     """The log likelihood at the points of the ``line`` in eight lanes, all with the same curve [points, 8]."""
     none, heights = every(np.float32(0.0)), np.empty(LANES * line.shape[0], dtype=np.float32)
     in_all = every(np.float32(shift)), every(np.float32(pull)), every(np.float32(bend))
-    visits._reached(line, np.zeros(line.shape[0], dtype=np.float32), 0, line.shape[0], *in_all, np.float32(share), yes_no_terms._scale(bend, share, square), none, heights, none)
+    yes_no_visits._reached(line, np.zeros(line.shape[0], dtype=np.float32), 0, line.shape[0], *in_all, np.float32(share), yes_no_terms._scale(bend, share, square), none, heights, none)
     return heights.reshape((line.shape[0], LANES))
 
 
@@ -156,7 +158,7 @@ def test_a_sum_over_the_points_is_the_integral(cases: int, carriers: int, chance
 @compiled(error_model="numpy")
 def _visited(own, j, less, shift, draws):
     """What a visit finds of member ``j`` of the first row in eight lanes: the effect's mean and variance and the likelihood's slope [3, 8], where its points begin and end, and so many effects drawn [draws, 8]."""
-    of_member, _law = visits._told(own.curve[0], own.units[0], own.law[0])
+    of_member, _law = yes_no_visits._told(own.curve[0], own.units[0], own.law[0])
     single, half, nodes = np.float32, (own.starts[0, j + 1] - own.starts[0, j]) // 2, own.close.shape[3]
     line, there = own.line[own.middle[0] - half : own.middle[0] + half], slice(own.starts[0, j], own.starts[0, j + 1])
     tight, centre, narrow = np.empty(nodes * LANES, dtype=single), np.empty(nodes * LANES, dtype=single), np.empty(nodes * LANES, dtype=single)
@@ -165,8 +167,9 @@ def _visited(own, j, less, shift, draws):
     begin(np.arange(LANES), state)
     first = last = 0
     for draw in range(draws):
-        first, last, total, mean, steep = visits._weigh_own(line, own.mass[there], own.whole[0, j], own.close[0, j], of_member[j], lanes.read(less, 0), lanes.read(shift, 0), tight, centre, narrow, heights)
-        spread, new = visits._own_draw(line, own.close[0, j], first, last, total, mean, tight, centre, narrow, heights, state, places)
+        first, last, total, mean, steep, _bent = yes_no_visits._weigh_own(line, own.mass[there], own.whole[0, j], own.close[0, j], of_member[j], lanes.read(less, 0), lanes.read(shift, 0), tight, centre, narrow, heights)
+        new = yes_no_visits._own_draw(line, own.close[0, j], first, last, total, tight, centre, narrow, heights, state, places)
+        spread = yes_no_visits._own_spread(line, own.close[0, j], first, last, mean, tight, centre, narrow, heights)
         write(found[0], 0, mean)
         write(found[1], 0, spread / total)
         write(found[2], 0, steep)
@@ -185,7 +188,7 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
     law = Law(np.log(weights)[None], np.log(variances)[None], np.zeros(members))
     laws = Laws(*laid([law], 0), np.zeros((1, members), dtype=np.int64), np.zeros((1, members)), np.ones((1, members)))
     products, squares = np.repeat((cases * root)[:, None], sizes.size, axis=1).astype(np.float32), np.tile(square, (sizes.size, 1))
-    (tasks, own), = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32))
+    (tasks, own), = shared_by_chains({0: terms}, squares, laws, np.zeros(sizes.size, dtype=np.int64), sizes, products, products, np.arange(members), np.ones(members), np.zeros((sizes.size, members), dtype=np.float32))
     assert tasks.tolist() == [list(range(LANES))]
     effect = np.linspace(-1.0, 1.0, 2_000_001) * 16.0
     for j in range(members):
@@ -259,8 +262,8 @@ def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest
 
     def lots(effect: np.ndarray, room: int) -> tuple[list, int]:
         broker = MemoryBroker({HOST: room})
-        monkeypatch.setattr(visits, "current_broker", lambda: broker)
-        return list(shared_by_chains({0: terms, 2: terms}, squares, laws, owner, np.zeros(owner.size), products, np.arange(members), np.ones(members), effect)), broker.peaks[HOST]
+        monkeypatch.setattr(yes_no_visits, "current_broker", lambda: broker)
+        return list(shared_by_chains({0: terms, 2: terms}, squares, laws, owner, np.zeros(owner.size), products, products, np.arange(members), np.ones(members), effect)), broker.peaks[HOST]
 
     ((_chains, close),), _peak = lots(near, 1 << 40)
     ((chains, own),), peak = lots(far, 1 << 40)
@@ -277,20 +280,21 @@ def test_a_chain_far_away_has_points_for_its_own_trait_alone(monkeypatch: pytest
         lots(far, peak // 2)
 
 
-def two_diseases(count: int) -> tuple[dict, Callable[..., PieceChains]]:
+def two_diseases(count: int) -> tuple[dict, Callable[..., YesNoChains]]:
     """Three records, and what makes the ``count`` chains of each of some ``traits`` on a source: 30 % have the first, 5 % the second."""
     rng, people = np.random.default_rng(4), 2_000
     alleles, covariates, everybody = rng.binomial(2, [[0.3], [0.1], [0.02]], (3, people)), np.ones((people, 1)), np.ones(people, dtype=bool)
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
     means, scales = codes.mean(axis=1), codes.std(axis=1)
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 3)]}
-    references = [about((rng.random(people) < share).astype(np.float64), covariates, np.zeros(people), everybody) for share in (0.3, 0.05)]
+    labels = [(rng.random(people) < share).astype(np.float64) for share in (0.3, 0.05)]
+    references = [about(own, covariates, np.zeros(people), everybody) for own in labels]
     law = Law(np.log([[0.7, 0.3]]), np.log([[1e-5, 0.5]]), 2.0 * np.log(scales / CODES_PER_DOSAGE), rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
 
-    def begun(traits: Sequence[int], source: Source) -> PieceChains:
-        return PieceChains(
-            source, Pieces([np.arange(3)]), np.arange(3), np.ones(3), {trait: Model.yes_no(Adjusted.alone(covariates), references[trait], law) for trait in traits},
-            names=np.column_stack([np.repeat(traits, count), np.tile(np.arange(count), len(traits))]), sets=range(len(traits) * count), passes=5, seed=3, numbers=1,
+    def begun(traits: Sequence[int], source: Source) -> YesNoChains:
+        return YesNoChains(
+            source, Pieces([np.arange(3)]), np.arange(3), np.ones(3), {trait: Model.yes_no(Adjusted.alone(covariates), references[trait], labels[trait], law) for trait in traits},
+            names=np.column_stack([np.repeat(traits, count), np.tile(np.arange(count), len(traits))]), sets=range(len(traits) * count), passes=6, seed=3, numbers=1,
         )
 
     return problem, begun
@@ -307,13 +311,13 @@ def test_traits_in_lots_draw_as_all_at_once(monkeypatch: pytest.MonkeyPatch) -> 
 
     def ran(room: int) -> tuple[np.ndarray, np.ndarray, int]:
         broker = MemoryBroker({HOST: room})
-        monkeypatch.setattr(visits, "current_broker", lambda: broker)
+        monkeypatch.setattr(yes_no_visits, "current_broker", lambda: broker)
         chains = begun([0, 1], Source())
         for _turn in range(3):
             read(chains, problem, np.ones(2 * count))
         return chains.states(), chains.averages(), broker.peaks[HOST]
 
-    monkeypatch.setattr(piece_chains, "shared_by_chains", told)
+    monkeypatch.setattr(yes_no_chains, "shared_by_chains", told)
     states, averages, peak = ran(1 << 40)
     assert lots == [list(range(2 * count))] * 3
     again = ran(peak - 1)
@@ -331,7 +335,7 @@ def test_records_tell_all_with_the_same_likelihood_at_once(monkeypatch: pytest.M
         asked.append(given)
         return terms_of(*given)
 
-    monkeypatch.setattr(piece_chains, "terms_of", counted)
+    monkeypatch.setattr(yes_no_chains, "terms_of", counted)
     own, others = (begun([0, 1], Source()) for _case in range(2))
     reference, other = own._about[0], own._about[1]
     for trait in (0, 1):
@@ -359,7 +363,7 @@ def test_yes_no_fits_drawn_as_one_set_have_the_bits_that_each_has_alone() -> Non
     problem, begun = two_diseases(3)
     variances = np.log(np.append(np.geomspace(1e-8, 1e-3, 18), [0.05, 0.5, 2.0]))[None]
 
-    def each(sources: Sequence[Source]) -> list[PieceChains]:
+    def each(sources: Sequence[Source]) -> list[YesNoChains]:
         fits = [begun([trait], source) for trait, source in enumerate(sources)]
         fits[1].laws[1] = fits[1].laws[1]._replace(
             log_density=np.full(variances.shape, -np.log(variances.size)), grid=variances, rates=np.linspace(-1.0, 1.0, variances.size)[None], stretches=np.ones(variances.shape),
@@ -389,17 +393,17 @@ def _lost_at(far, bend, share, square):
 
 @compiled(error_model="numpy")
 def _gained(own, other, given):
-    """``visits._traded`` for what is ``given`` [8 numbers of a trade, 8]."""
+    """``yes_no_visits._traded`` for what is ``given`` [8 numbers of a trade, 8]."""
     found = np.empty(LANES, dtype=np.float32)
     shift_j, shift_i, far_j, far_i, new_j, new_i = lanes.read(given[0], 0), lanes.read(given[1], 0), lanes.read(given[2], 0), lanes.read(given[3], 0), lanes.read(given[4], 0), lanes.read(given[5], 0)
-    write(found, 0, visits._traded(own, other, every(np.float32(1.0)), shift_j, shift_i, given[6, 0], given[7, 0], far_j, far_i, new_j, new_i))
+    write(found, 0, yes_no_visits._traded(own, other, every(np.float32(1.0)), shift_j, shift_i, given[6, 0], given[7, 0], far_j, far_i, new_j, new_i))
     return found
 
 
 @compiled(error_model="numpy")
 def _law_in_lanes(far, node, law, close):
     found, places = np.empty(LANES, dtype=np.float32), np.empty(2 * LANES, dtype=np.float32)
-    write(found, 0, visits._law_at(lanes.read(far, 0), lanes.read(node, 0), law, close, places))
+    write(found, 0, yes_no_visits._law_at(lanes.read(far, 0), lanes.read(node, 0), law, close, places))
     return found
 
 
@@ -419,7 +423,7 @@ def test_a_trade_gains_what_both_orders_do() -> None:
         bend, share = rng.choice([-1.0, 1.0], 2) * np.exp(rng.uniform(np.log(0.02), 0.0, 2)), np.exp(rng.uniform(np.log(0.01), np.log(0.5), 2))
         curves = np.stack([rng.normal(0.0, 3.0, 2), bend, share, rng.uniform(0.01, 1.0, 2)], axis=1)
         link, (shift, held, new) = rng.uniform(-1.0, 1.0, 2), rng.normal(0.0, 4.0, (3, 2, LANES))
-        told, _law = visits._told(curves.T, np.zeros((3, 2)), np.empty((2, 3, 0)))
+        told, _law = yes_no_visits._told(curves.T, np.zeros((3, 2)), np.empty((2, 3, 0)))
         found = _gained(*told, np.concatenate([shift, held, new, np.repeat(link[:, None], LANES, axis=1)]).astype(np.float32))
         exact = [height(curves, shift[:, lane], link, new[:, lane]) - height(curves, shift[:, lane], link, held[:, lane]) for lane in range(LANES)]
         np.testing.assert_allclose(found, exact, rtol=0.0, atol=0.01)
@@ -514,14 +518,14 @@ def few_cases() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
     return alleles, labels.astype(np.float64), np.column_stack([np.ones(people), side])
 
 
-def _anew(labels: np.ndarray, covariates: np.ndarray, chains: PieceChains) -> Reference:
+def _anew(labels: np.ndarray, covariates: np.ndarray, chains: YesNoChains) -> Reference:
     """What the learner writes a trait's likelihood about (``law_learning.Starts.turn``)."""
     odds = chains.predictors(0)
     return about(labels, covariates, odds.mean(axis=0), np.ones(labels.size, dtype=bool), float(odds.var(axis=0, ddof=1).mean()))
 
 
-def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: int = 10) -> dict[str, np.ndarray]:
-    """Of each member: the effect's ``mean`` in standard errors from the chains and from the walk, and the walk's halves, and so its ``slopes`` in two numbers of the law; the chains' effects after every read."""
+def compared(anew: Sequence[int] = (20, 100, 180), reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: int = 10) -> dict[str, np.ndarray]:
+    """Of each member: the effect's ``mean`` in standard errors from the chains and from the walk, and the walk's halves, and so its ``slopes`` in two numbers of the law; the chains' effects after every read. ``anew``: the reads before which their likelihood is written anew."""
     alleles, labels, covariates = few_cases()
     codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
     means, scales, everybody = codes.mean(axis=1), codes.std(axis=1), np.ones(labels.size, dtype=bool)
@@ -529,13 +533,13 @@ def compared(reads: int = 400, sweeps: int = 40_000, count: int = 16, passes: in
     deviation, chances, variances = (scales / CODES_PER_DOSAGE)[group], np.array([0.9, 0.07, 0.03]), np.array([1e-5, 0.05, 2.0])
     rates, stretches = np.array([[0.0, 1.0, 1.0], [0.0, 0.0, 0.0]]), np.array([[0.0, 0.0, 0.0], [0.0, 1.0, 1.0]])
     law = Law(np.log(chances)[None], np.log(variances)[None], 2.0 * np.log(deviation), rates=rates, stretches=stretches)
-    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(labels.size), everybody), law)
-    chains = PieceChains(
+    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(labels.size), everybody), labels, law)
+    chains = YesNoChains(
         Source(), Pieces([np.arange(members)]), group, sign, {0: model}, names=np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)]), sets=range(count), passes=passes, seed=3, numbers=2,
     )
     problem, states = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 10)]}, []
     for turn in range(200 + reads):
-        if turn in (20, 100, 180):
+        if turn in anew:
             chains.write_about(0, _anew(labels, covariates, chains))
         if turn == 200:
             chains.restart()
@@ -580,9 +584,9 @@ def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 2)]}
     first, now = (about(labels, covariates, score, everybody) for score in (np.zeros(people), protected))
 
-    def begun(reference: Reference) -> PieceChains:
-        model, names = Model.yes_no(Adjusted.alone(covariates), reference, law), np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
-        return PieceChains(Source(), Pieces([np.arange(2)]), np.arange(2), np.ones(2), {0: model}, names=names, sets=range(count), passes=10, seed=3)
+    def begun(reference: Reference) -> YesNoChains:
+        model, names = Model.yes_no(Adjusted.alone(covariates), reference, labels, law), np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
+        return YesNoChains(Source(), Pieces([np.arange(2)]), np.arange(2), np.ones(2), {0: model}, names=names, sets=range(count), passes=10, seed=3)
 
     chains, fresh = begun(first), begun(now)
     read(chains, problem, np.ones(count))
@@ -652,9 +656,9 @@ def test_a_score_has_its_full_size_where_little_is_known() -> None:
     labels, covariates = np.zeros(people), np.ones((people, 1))
     labels[np.argsort(odds + rng.logistic(size=people))[-people // 5 :]] = 1.0
     law = Law(np.zeros((1, 1)), np.full((1, 1), np.log(variance / records)), np.zeros(records))
-    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(people), np.ones(people, dtype=bool)), law)
+    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(people), np.ones(people, dtype=bool)), labels, law)
     names = np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
-    chains = PieceChains(Source(), Pieces([np.arange(records)]), np.arange(records), np.ones(records), {0: model}, names=names, sets=range(count), passes=10, seed=3)
+    chains = YesNoChains(Source(), Pieces([np.arange(records)]), np.arange(records), np.ones(records), {0: model}, names=names, sets=range(count), passes=10, seed=3)
     problem = {"tiles": [CodeBlockTile(own, means, scales, np, 1 << 24)], "bounds": [(0, records)]}
     for turn in range(300):
         if turn in (20, 60, 100):
@@ -697,12 +701,12 @@ def test_a_chain_among_eight_has_the_distribution_of_one_alone() -> None:
     means, scales = codes.mean(axis=1), codes.std(axis=1)
     problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 4)]}
     law = Law(np.log([[0.7, 0.3]]), np.log([[1e-5, 0.5]]), 2.0 * np.log(scales / CODES_PER_DOSAGE))
-    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(people), everybody), law)
+    model = Model.yes_no(Adjusted.alone(covariates), about(labels, covariates, np.zeros(people), everybody), labels, law)
 
     def states(traits: np.ndarray, chains: np.ndarray, seed: int) -> np.ndarray:
         """The effects after each read [reads, chains, records]."""
-        ran = PieceChains(
-            Source(), Pieces([group]), group, np.ones(4), dict.fromkeys(np.unique(traits).tolist(), model), names=np.column_stack([traits, chains]), sets=range(count), passes=5, seed=seed,
+        ran = YesNoChains(
+            Source(), Pieces([group]), group, np.ones(4), dict.fromkeys(np.unique(traits).tolist(), model), names=np.column_stack([traits, chains]), sets=range(count), passes=6, seed=seed,
         )
         found = []
         for _turn in range(40 + reads):
@@ -726,9 +730,11 @@ def test_a_chain_among_eight_has_the_distribution_of_one_alone() -> None:
     assert np.max(np.abs(alike) / np.sqrt(visits_apart(together) / (reads * tasks * pairs / 2))) < 5.0
 
 
-def test_chains_have_the_posterior_of_the_people_s_likelihood() -> None:
-    """The worst record counts, not the mean of all: records with 200 cases among 1,000 carriers and with none among 200 at 1 % cases, alone and with a near copy."""
-    found = compared()
+@pytest.mark.parametrize("anew", [(20, 100, 180), ()])
+def test_chains_have_the_posterior_of_the_people_s_likelihood(anew: tuple[int, ...]) -> None:
+    """The worst record counts, not the mean of all: records with 200 cases among 1,000 carriers and with none among 200 at 1 % cases, alone and with a near copy. That is so wherever the likelihood is written, also about no
+    effects."""
+    found = compared(anew)
     for mean, exact, halves, bar in ((found["mean"], found["exact"], found["halves"], 0.12), (found["slopes"], found["exact slopes"], found["halves of the slopes"], 0.05)):
         apart = np.abs(mean.mean(axis=0) - exact)
         noise = np.sqrt(mean.var(axis=0, ddof=1) / len(mean) + np.square(halves[0] - halves[1]) / 4.0)

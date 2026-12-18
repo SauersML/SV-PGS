@@ -192,7 +192,7 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
             chains.go_on(**sampling)
             chains.read(noise)
             found = {"noise": starts.noise, "explained": explained, "means": means, "averages": chains.averages(), "states": chains.states(), "above": chains.above()}
-            return found if yes_no else found | {"measured": chains.measured([])}
+            return found if yes_no else found | {"measured": chains.measured()}
 
         def beside(trait: int, seat: Any) -> dict[str, np.ndarray]:
             starts = made.starts(trait, seat)

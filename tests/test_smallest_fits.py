@@ -10,6 +10,7 @@ import pytest
 from benchmarks import correctness, drivers, failures
 from sv_pgs import fit_model
 from sv_pgs.dosage_store import DosageStore
+from sv_pgs.fit_model import DRAW_COUNT
 from tests.budgets import cpu_budget
 from tests.stores import write_store
 from tests.test_drivers import haplotypes  # noqa: F401  a fixture
@@ -29,10 +30,8 @@ def test_a_trait_gets_its_line_in_the_studies(haplotypes, tmp_path, cases):  # n
     study = drivers.simulate(drivers.setting(0) | {"records": 200, "people": 300, "traits": 1, "cases": cases, "heritability": 0.3}, 1)
     line, = drivers.package(study, False, tmp_path / "kept.npz")
     assert line["converged"] in ("yes", "no") and 0 <= line["r2"] <= 1
-    if cases:
-        with np.load(tmp_path / "kept.npz") as kept:
-            assert kept["trait0_log_density"].shape[1] == kept["trait0_nodes"].size and kept["trait0_log_scale"].size == kept["trait0_store_rows"].size
-        assert np.isfinite(float(line["best_other"]))
+    with np.load(tmp_path / "kept.npz") as kept:
+        assert kept["trait0_effects"].shape == (kept["trait0_store_rows"].size, DRAW_COUNT) == (kept["trait0_mean"].size, DRAW_COUNT)
 
 
 def test_a_failed_trait_costs_the_other_one_nothing(haplotypes, monkeypatch):  # noqa: F811

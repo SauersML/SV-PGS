@@ -31,6 +31,7 @@ from sv_pgs.progress import GB
 from sv_pgs.shared_rows import sums_bytes
 from sv_pgs.store_block_source import BLOCK_RECORDS
 from sv_pgs.trait_data import trait_bytes
+from sv_pgs.yes_no_chains import own_terms_bytes, yes_no_bytes
 
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
 
@@ -73,8 +74,18 @@ _OWN_ARRAYS = (
 )
 """What the models of one set of people and covariates hold a record of its Stage 0 and of what their priors are built on, beside a score for each of
 its traits and the annotations."""
+_WRITTEN_ARRAYS = ("log odds", "chance", "its square", "its third power", "its fourth", "its fifth", "weight", "pull")
+"""What of a yes/no trait's likelihood is saved a person for every start (``yes_no_terms.Reference``)."""
+_SUMMED_ARRAYS = ("the odds' sum", "their squares' sum")
+"""And once for the trait."""
+_ODDS_ARRAYS = (
+    *_WRITTEN_ARRAYS, "the weight's slope", "its bend", "the three side by side", "their second", "their third", "the pull beside them", "the odds without effects", *_SUMMED_ARRAYS,
+)
+"""What a start of a yes/no trait holds a person of what its likelihood is written about, beside the covariates."""
 _DESIGN_ARRAYS = ("each annotation's columns", "the columns side by side", "their classes' means", "what those leave")
 """What a set's annotations take while they are made, one set at a time (``annotation_design``): each is as large as the design."""
+_PEOPLE_ARRAYS = ("the genetic score", "the predictor", "its variance", "the likelihood's weight")
+"""What a finished yes/no trait keeps once a person (``saved_fit.FittedPeople``)."""
 _PRIOR_ARRAYS = ("offset over its own records", "offset over the group's")
 """What a trait's priors hold once a record; the classes and annotations are those of its set."""
 _POINTS = ("where it stands", "where a weight was released", "where a polish left", "the trial's")
@@ -90,7 +101,7 @@ class FitSize(NamedTuple):
     """What decides the memory of a group's fits: ``genotypes`` are the bytes of the packed codes, ``on_memory`` or in the run's folder (``placed``), and ``places`` those that say where each
     record's are (``shared_codes.Held``), ``table`` those of the store's table of records,
     ``annotations`` the most columns that the prior's annotations can have, ``chromosomes`` the records of each, ``sets`` how many different sets of people and covariates
-    the models have, ``traits`` the most models of one set, and ``tables`` whether the host holds the pieces' correlations, as it does without a card.
+    the models have, ``traits`` the most models of one set, ``models`` all of them, and ``tables`` whether the host holds the pieces' correlations, as it does without a card.
     A curvature's ``columns``, its ``strong`` records and its ``products`` are known only once a fit has run."""
 
     people: int
@@ -102,6 +113,7 @@ class FitSize(NamedTuple):
     threads: int
     sets: int = 1
     traits: int = 1
+    models: int = 1
     tables: bool = True
     places: int = 0
     on_memory: bool = False
@@ -115,9 +127,9 @@ class FitSize(NamedTuple):
 
 
 class Learning(NamedTuple):
-    """What decides, beside a ``FitSize``, the memory of measured traits whose laws are learned from samples: ``starts`` laws a trait of ``chains`` each, the most ``columns`` of a law
+    """What decides, beside a ``FitSize``, the memory of traits whose laws are learned from samples: ``starts`` laws a trait of ``chains`` each, the most ``columns`` of a law
     (``annotation_design.most_law_columns``), the chains that ``sampling`` a posterior takes, and how many ``traits`` are in the same reads. They have so many different sets of people of their ``own``
-    beside that of everybody."""
+    beside that of everybody. ``yes_no``: the people of each count by weights of its own, and its records have a likelihood by themselves."""
 
     starts: int
     chains: int
@@ -125,6 +137,7 @@ class Learning(NamedTuple):
     sampling: int
     traits: int = 1
     own: int = 0
+    yes_no: bool = False
 
     def of(self, traits: int) -> Learning:
         """With so many ``traits`` in the same reads."""
@@ -163,7 +176,8 @@ def held_genotypes_bytes(size: FitSize) -> int:
 
 def unasked_bytes(size: FitSize) -> int:
     """What all fits of the group share and no part of the package asks the ledger for."""
-    return PROCESS_BYTES + size.threads * HOST_PIECE_BYTES + size.table + _FLOAT_BYTES * len(_RECORD_ARRAYS) * size.records + coming_bytes(size)
+    kept = _FLOAT_BYTES * (len(_RECORD_ARRAYS) * size.records + len(_PEOPLE_ARRAYS) * size.people * size.models)
+    return PROCESS_BYTES + size.threads * HOST_PIECE_BYTES + size.table + kept + coming_bytes(size)
 
 
 def set_bytes(size: FitSize) -> int:
@@ -220,24 +234,34 @@ def peak_bytes(size: FitSize, orders: int, seats: int = 1, beside: int = 1, on_c
 def learned_bytes(size: FitSize, learning: Learning) -> int:
     """The most that fits hold at once whose laws are learned, ``learning.traits`` of them in the same reads."""
     records, people = size.records, size.people
-    own = size._replace(annotations=2)  # each record's frequency and scale among the set's people
-    starts, chains, nodes = learning.starts, learning.starts * learning.chains, 1 + SPREAD.size
-    learned = chains_bytes(chains, records, people, nodes, NUMBERS) + laws_bytes(starts, records)
-    # The chains that learned are gone when the others are made. Where they stood is held until these have it, and their sums come later.
-    beside = max(standing_bytes(chains, records, people), summing_bytes(starts, records))
-    sampled = chains_bytes(learning.sampling, records, people, nodes) + beside
     # While a piece is drawn each trait can have a table of its own people's correlations.
     drawn = drawing_bytes(records, LAYOUTS) if size.tables else 0
+    size = size._replace(tables=size.tables and not learning.yes_no)  # those among everybody, by which no yes/no trait goes
+    own = size._replace(annotations=2)  # each record's frequency and scale among the set's people
+    starts, chains, nodes = learning.starts, learning.starts * learning.chains, 1 + SPREAD.size
+    of_chains = yes_no_bytes if learning.yes_no else chains_bytes
+    learned = of_chains(chains, records, people, nodes, NUMBERS) + laws_bytes(starts, records)
+    # The chains that learned are gone when the others are made. Where they stood is held until these have it, and their sums come later.
+    beside = max(standing_bytes(chains, records, people), summing_bytes(starts, records))
+    sampled = of_chains(learning.sampling, records, people, nodes) + beside
     # Each fit has a thread of its own, which works by pieces as the others do.
-    traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + drawn)
+    # A yes/no trait's records have a likelihood for each start, and what they are multiplied by for that has the covariates in it, as the size's likelihood does. Each layout has them once more, with their
+    # weights. While a size is drawn every chain's log odds are there, and five arrays for each chain of the start whose they are being worked out.
+    odds = starts * (size.covariates + len(_ODDS_ARRAYS)) + LAYOUTS * (size.covariates + 2) + learning.sampling + 5 * learning.sampling // starts
+    by_themselves = starts * own_terms_bytes(records) + _FLOAT_BYTES * odds * people if learning.yes_no else 0
+    traits = learning.traits * (trait_bytes(records, people) + HOST_PIECE_BYTES + max(learned, sampled) + by_themselves + drawn)
     known = _FLOAT_BYTES * (learning.columns - 1) * records  # once for all traits (``LawColumns.others``)
     made = _FLOAT_BYTES * len(_COLUMN_STEPS) * records
-    sets = min(size.sets, learning.traits) * (set_bytes(own) + LAYOUTS * explained_bytes(records, size.covariates, people))
+    sets = min(size.sets, learning.traits)
+    weighed = learning.traits if learning.yes_no else sets  # so many weights of the people are there (``piece_chains._Weighed``)
+    by_people = sets * set_bytes(own) + weighed * LAYOUTS * explained_bytes(records, size.covariates, people)
     saved = max(learning_save_bytes(starts, chains, records, people), sampling_save_bytes(records, people))  # one trait's at a time (``fit_journal``)
+    if learning.yes_no:  # and what each start's likelihood is written about, with the log odds' two sums
+        saved += _FLOAT_BYTES * (len(_WRITTEN_ARRAYS) * starts + len(_SUMMED_ARRAYS)) * people
     together = widest_set(max(chains, learning.sampling), learning.traits)  # the chains in one product
     further = table_bytes(records, LAYOUTS) - table_bytes(records) if size.tables else 0  # what the moved pieces have beside the others
     # A group's only set has its columns before the first law is learned.
-    return once_bytes(size, together) + further + saved + known + sets + (made + traits if size.sets > 1 else max(made, traits))
+    return once_bytes(size, together) + further + saved + known + by_people + (made + traits if size.sets > 1 else max(made, traits))
 
 
 def kept_bytes(size: FitSize, learning: Learning) -> int:

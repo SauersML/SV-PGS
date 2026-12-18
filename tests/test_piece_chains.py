@@ -17,7 +17,7 @@ from sv_pgs.covariates import Adjusted, covariate_whitener, shared_covariates
 from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.piece_chains import Model, PieceChains, chains_bytes, explained_bytes
 from sv_pgs.piece_sweeps import PIECE, Pieces, half_bytes
-from sv_pgs.posterior_chains import _factor, rescaled
+from sv_pgs.posterior_chains import _factor, parabolas, rescaled
 from sv_pgs.shared_codes import SharedCodes
 from sv_pgs.side_by_side import side_by_side
 from sv_pgs.visits import SUMS, Law, Laws
@@ -76,8 +76,9 @@ def exact(problem: dict) -> tuple[float, dict[str, np.ndarray]]:
 def model_of(problem: dict, number: int = 0, mean: np.ndarray | None = None) -> Model:
     """The problem's model of this ``number``, which begins at the ``mean`` or without effects."""
     law = Law(problem["log_density"][number], problem["grid"][number], problem["log_scale"][:, number], classes=problem["classes"].astype(np.uint8))
-    residual = problem["residuals"][number] - (0.0 if mean is None else problem["projected"][number] @ mean)
-    return Model(Adjusted.alone(problem["covariates"]), problem["masks"][number], residual, problem["factors"][number], problem["squares"][:, number], law, effect=mean)
+    target = problem["residuals"][number]
+    residual = None if mean is None else target - problem["projected"][number] @ mean
+    return Model(Adjusted.alone(problem["covariates"]), problem["masks"][number], target, problem["factors"][number], problem["squares"][:, number], law, effect=mean, residual=residual)
 
 
 def adjusting(problem: dict, own: Adjusted) -> Model:
@@ -156,7 +157,7 @@ def test_the_overall_size_is_drawn_with_the_effects() -> None:
         if turn == 100:
             chains.restart()
         read(chains, problem, noise)
-        rescaled(chains, problem["residuals"][:1], float(np.sum(np.square(problem["residuals"][0]))), noise, noise, [prior] * count, random)
+        rescaled(chains, parabolas(chains, float(np.sum(np.square(problem["residuals"][0]))), noise), noise, [prior] * count, random)
         if turn >= 100:
             sizes.append(chains.sizes.copy())
     places = np.linspace(-6.0, 8.0, 57)
@@ -193,8 +194,8 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 
     chains, target, taken = 4_000, np.array([0.6, 0.8]), []
     # The effects explain the whole trait, so the best factor is 1.
-    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.zeros(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
-    rescaled(moving, [target], float(target @ target), np.full(chains, 1e-24), np.ones(chains), [lambda _place: 0.0] * chains, np.random.default_rng(3))
+    moving = SimpleNamespace(measured=lambda: (np.zeros(chains), np.zeros(chains)), sizes=np.zeros(chains), resize=taken.append)
+    rescaled(moving, parabolas(moving, float(target @ target), np.full(chains, 1e-24)), np.ones(chains), [lambda _place: 0.0] * chains, np.random.default_rng(3))
     # Uniform over slices of half width sqrt(2 E) deviations, E exponential: a variance of two thirds.
     moves = (taken[0] - 1.0) / 1e-12
     assert abs(moves.mean()) < 0.06 and abs(np.mean(np.square(moves)) - 2.0 / 3.0) < 0.06
@@ -487,11 +488,11 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     assert np.isnan(chains.averages()[..., ~moved]).all() and np.isfinite(chains.averages()[..., moved]).all()
     # All effects at once by a factor.
     before = chains.states().copy()
-    chains.resize(np.linspace(0.5, 2.0, 6), problem["residuals"])
+    chains.resize(np.linspace(0.5, 2.0, 6))
     np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
     residuals = chains.residuals()
     assert_residuals(problem, models, chains, residuals)
-    np.testing.assert_allclose(chains.measured(problem["residuals"]), [np.sum(residuals**2, axis=1), np.sum(residuals * problem["residuals"][models], axis=1)])
+    np.testing.assert_allclose(chains.measured(), [np.sum(residuals**2, axis=1), np.sum(residuals * problem["residuals"][models], axis=1)])
     for share in (1, 3, 100):
         rounds = chains.rounds(share)
         assert all(len(some) for some in rounds) and sorted(number for some in rounds for number in some) == list(range(len(pieces.bounds) - 1))
@@ -551,7 +552,7 @@ def test_fits_that_share_a_read_are_drawn_as_one_set_and_have_the_bits_that_each
 
     def launch(kernel, first, *arguments):
         if kernel is piece_chains.draw:
-            drawn.append(np.count_nonzero(first >= 0))  # the chains
+            drawn.append(first.shape[1])  # the chains
         return launched(kernel, first, *arguments)
 
     def begun(trait: int, source: Source, passes: int = 2) -> PieceChains:
@@ -700,15 +701,19 @@ def test_the_second_chain_of_a_pair_is_the_first_one_with_the_normal_numbers_tur
     np.testing.assert_array_equal(paired.effect[1::2], -paired.effect[::2])
 
 
+def test_a_yes_no_trait_has_no_chains_of_this_kind() -> None:
+    problem = linked_problem(5)
+    with pytest.raises(ValueError, match="need chains of their own"):
+        chains_over(problem, {0: (model_of(problem)._replace(reference=SimpleNamespace()), 2)}, sets=[0, 0], passes=1, seed=1)
+
+
 def test_a_pair_stays_together() -> None:
-    """In one set of sums, or the halves would say too little of an average's error. And a yes/no trait's chains come without pairs."""
+    """In one set of sums, or the halves would say too little of an average's error."""
     problem = linked_problem(5)
     model = model_of(problem)
     for count, sets in ((4, [0, 0, 0, 1]), (3, [0, 0, 1])):
         with pytest.raises(ValueError, match="a pair is two chains"):
             chains_over(problem, {0: (model, count)}, sets=sets, passes=1, seed=1, paired=True)
-    with pytest.raises(ValueError, match="without pairs"):
-        chains_over(problem, {0: (model._replace(reference=SimpleNamespace()), 4)}, sets=[0, 0, 1, 1], passes=1, seed=1, paired=True)
     paired, single = (chains_over(problem, {0: (model, 4)}, sets=[0, 0, 1, 1], passes=1, seed=1, paired=own) for own in (True, False))
     with pytest.raises(ValueError, match="go on from single ones"):
         paired.go_on(**single.held())
@@ -721,7 +726,7 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
     here, there, plain = (chains_over(problem, {2: (model_of(problem, 2), 3)}, sets=range(3), passes=2, seed=6) for _place in range(3))
     for _turn in range(2):
         read(here, problem, noise)
-    here.resize(factors, problem["residuals"][[2]])
+    here.resize(factors)
     held = here.held()
     there.go_on(**held)
     plain.go_on(**held | {"sizes": np.zeros(3)})

@@ -369,7 +369,7 @@ def test_moved_pieces_have_their_tables_from_those_they_lie_in(monkeypatch: pyte
         return piece_sweeps._tables(source, moved, shares), source
 
     some = rng.random(codes.samples)
-    for shares in (None, *(np.where(some < having, WHOLE, 0).astype(np.int32) for having in (0.95, 0.5, 0.05)), np.rint(WHOLE * rng.uniform(0.1, 1.0, codes.samples)).astype(np.int32)):
+    for shares in (None, *(np.where(some < having, WHOLE, 0).astype(np.int32) for having in (1.0, 0.95, 0.5, 0.05)), np.rint(WHOLE * rng.uniform(0.1, 1.0, codes.samples)).astype(np.int32)):
         found, source = tables_of(shares)
         assert isinstance(found, _MovedTables) and piece_sweeps._tables(source, moved, shares) is found
         whole = _Tables(piece_sweeps._seen(source, moved), moved, shares)
@@ -378,6 +378,10 @@ def test_moved_pieces_have_their_tables_from_those_they_lie_in(monkeypatch: pyte
             apart = np.abs(table.astype(np.int64) - whole.table(piece))
             assert apart.max() <= (0 if shares is None or piece_sweeps.all_or_nothing(shares) else 0.01 / piece_sweeps._UNIT), (piece, apart.max())
             np.testing.assert_array_equal(table, table.T)
+        if shares is None:
+            everybody = first
+        elif (shares == WHOLE).all():
+            np.testing.assert_array_equal(np.concatenate(first, axis=None), np.concatenate(everybody, axis=None))
         for piece in (0, 1, 2, 1):
             np.testing.assert_array_equal(found.table(piece), first[piece])
         if shares is None:

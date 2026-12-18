@@ -13,6 +13,7 @@ from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.fit_memory import GB, SPARE, FitSize, Learning, held_genotypes_bytes, kept_bytes, learned_bytes, learned_within, peak_bytes, placed, require
 from sv_pgs.fit_model import cohort_request, fit, memory_report, needed_memory
 from sv_pgs.memory_broker import TooLittleMemory
+from sv_pgs.piece_chains import LAYOUTS, explained_bytes
 from sv_pgs.piece_sweeps import table_bytes
 from tests.stores import trait_request, trait_store
 
@@ -85,6 +86,24 @@ def test_the_genotypes_leave_the_memory_only_where_no_trait_has_room_beside_them
     # A disk without room leaves them in memory as long as that holds them.
     for room, places in ((size.genotypes, [False, False, True]), (size.genotypes - 1, [False, True, True])):
         assert [placed(size, lambda size: needed(size, LEARNING), free, room).on_memory for free in (least - 1, least, round((1.0 + SPARE) * least) + 1)] == places
+
+
+def test_each_yes_no_trait_takes_as_much_as_the_one_before_and_has_what_its_own_weights_say_of_the_records() -> None:
+    size = FitSize(people=100_000, covariates=16, genotypes=30 * 10**9, table=10**9, annotations=20, chromosomes=(3_000_000, 2_000_000), threads=16, traits=15, models=15)
+
+    def needed(traits: int, yes_no: bool = True) -> int:
+        learning = Learning(starts=2, chains=4, columns=12, sampling=16, traits=traits, own=traits if yes_no else 0, yes_no=yes_no)
+        return learned_bytes(size, learning) + kept_bytes(size, learning)
+
+    # A product's sums have room for the chains of four traits at least.
+    another = needed(5) - needed(4)
+    assert needed(15) == needed(4) + 11 * another and needed(2) - needed(1) <= another
+    # Measured traits of the same people share those and the tables.
+    assert another >= needed(5, False) - needed(4, False) + LAYOUTS * explained_bytes(size.records, size.covariates, size.people) + table_bytes(size.records, LAYOUTS)
+    for limit in (64 * GB, 128 * GB, 256 * GB):
+        fitting = learned_within(size, limit, Learning(starts=2, chains=4, columns=12, sampling=16, traits=15, own=15, yes_no=True)).traits
+        assert needed(fitting) <= limit or fitting == 1
+        assert fitting == 15 or needed(fitting + 1) > limit
 
 
 def test_a_fit_says_beforehand_what_it_asks_for(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -581,7 +581,7 @@ class CardStarts(_Fit):
 
 
 class CardChains(_Fit):
-    """``PieceChains`` of a fit that has learned its laws on cards. Where these take ``targets`` they go by those that the cards have."""
+    """``PieceChains`` of a fit that has learned its laws on cards."""
 
     model_count = CHAINS
 
@@ -592,10 +592,10 @@ class CardChains(_Fit):
     def read(self, noise: np.ndarray) -> None:
         self._call("sample", noise, last=True)
 
-    def measured(self, _targets: Sequence[np.ndarray]) -> np.ndarray:
+    def measured(self) -> np.ndarray:
         return self._call("measured")
 
-    def resize(self, factors: np.ndarray, _targets: Sequence[np.ndarray]) -> None:
+    def resize(self, factors: np.ndarray) -> None:
         self._call("resize", factors)
 
     def restart(self) -> None:

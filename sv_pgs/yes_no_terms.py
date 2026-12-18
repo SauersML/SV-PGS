@@ -19,14 +19,16 @@ where many more cases than expected are found the likelihood is narrower at its 
 effects are there. The wide nodes are summed over points (``_points``)."""
 from __future__ import annotations
 
+from collections.abc import Iterator
 from typing import Any, NamedTuple
 
+import numba
 import numpy as np
 from scipy.special import expit
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE, logistic_expectations, normal_expectation, training_prevalence
-from sv_pgs.compiled import compiled
+from sv_pgs.compiled import compiled, launch
 from sv_pgs.covariates import covariate_whitener
 from sv_pgs.shared_crosses import steps_of
 from sv_pgs.lanes import smaller
@@ -94,6 +96,20 @@ class Reference(NamedTuple):
         left = self.pull - np.sqrt(self.weights) * residuals
         return self.predictor + np.divide(left, self.weights, out=np.zeros_like(left), where=self.weights > 0.0)
 
+    def off(self, covariates: F64Array, beyond: F64Array) -> F64Array:
+        """The coefficients of the covariates whose part of the log odds is ``beyond`` [..., people]."""
+        return (self.weights * beyond) @ covariates @ self.factor @ self.factor.T
+
+    def coefficients(self, covariates: F64Array, score: F64Array) -> F64Array:
+        """The covariates' best coefficients in this metric beside a ``score`` of everybody."""
+        return self.factor @ (self.factor.T @ (covariates.T @ (self.weights * (self.predictor - score) + self.pull)))
+
+
+def _weak_prior(labels: F64Array) -> tuple[float, float]:
+    """Where the weak prior of ``binary_likelihood`` has the log odds of these people, and its weight for each."""
+    prevalence = training_prevalence(labels)
+    return float(np.log(prevalence) - np.log1p(-prevalence)), 1.0 / (labels.size * LOGISTIC_VARIANCE)
+
 
 def _powers(odds: F64Array) -> F64Array:
     chance = expit(odds)
@@ -107,8 +123,7 @@ def about(labels: F64Array, covariates: F64Array, score: F64Array, training: Boo
     ``variance``: how far chains still move a person's log odds from the score, one number for everybody. The likelihood is the mean over so wide a normal: at the score itself the chances would be too far from
     a half, the weights too large and all effects too small. Each person's own variance would be wrong for the carriers of a rare allele with a strong effect: how far that moves them is in its own curve."""
     own, columns = labels[training], covariates[training]
-    prevalence, weak = training_prevalence(own), 1.0 / (own.size * LOGISTIC_VARIANCE)
-    level, signs = np.log(prevalence) - np.log1p(-prevalence), 2.0 * own - 1.0
+    (level, weak), signs = _weak_prior(own), 2.0 * own - 1.0
 
     moved = np.full(own.size, variance)
 
@@ -132,6 +147,109 @@ def about(labels: F64Array, covariates: F64Array, score: F64Array, training: Boo
     powers, found = np.zeros((POWERS, labels.size)), np.zeros((len(Reference._fields) - 2, labels.size))
     powers[:, training], found[:, training] = normal_expectation(_powers, predictor, moved), (predictor, weights, pull)
     return Reference(found[0], powers, *found[1:], factor)
+
+
+_PEOPLE = 1 << 10
+"""The people are added up in runs of so many and then the runs in their order, so the sums are the same on any number of processors."""
+
+_LEFT = 1e-5
+"""The covariates' coefficients are the best where a step that takes them there has less than this to win, in nats. The step is made, and its gain counted."""
+
+
+@compiled(parallel=True, nogil=True, error_model="numpy")
+def _height(signs, covariates, without, odds, grown, coefficients, level, weak, slope, curve):
+    """The log likelihood, with its weak prior, where the ``odds`` have moved by ``grown`` times their distance from those ``without`` any effect and by ``covariates`` @ ``coefficients``. ``slope`` and
+    ``curve`` take its slope over the coefficients and minus its second derivative. People of no sign don't count."""
+    count, runs = coefficients.size, (signs.size + _PEOPLE - 1) // _PEOPLE
+    heights, slopes, curves = np.zeros(runs), np.zeros((runs, count)), np.zeros((runs, count, count))
+    for run in numba.prange(runs):
+        height, own_slope, own_curve = 0.0, slopes[run], curves[run]
+        for person in range(run * _PEOPLE, min((run + 1) * _PEOPLE, signs.size)):
+            if signs[person] == 0.0:
+                continue
+            row, at = covariates[person], odds[person] + grown * (odds[person] - without[person])
+            for own in range(count):
+                at += row[own] * coefficients[own]
+            along, beyond = signs[person] * at, at - level
+            fall = np.exp(-abs(along))
+            away = fall / (1.0 + fall) if along > 0.0 else 1.0 / (1.0 + fall)  # the chance of the label that the person doesn't have
+            height -= np.log1p(fall) + max(-along, 0.0) + 0.5 * weak * beyond * beyond
+            pull, weight = signs[person] * away - weak * beyond, away * (1.0 - away) + weak
+            for own in range(count):
+                own_slope[own] += pull * row[own]
+                part = weight * row[own]
+                for other in range(own + 1):
+                    own_curve[own, other] += part * row[other]
+        heights[run] = height
+    slope[:] = 0.0
+    curve[:] = 0.0
+    for run in range(runs):
+        slope += slopes[run]
+        curve += curves[run]
+    for own in range(count):
+        for other in range(own):
+            curve[other, own] = curve[own, other]
+    return heights.sum()
+
+
+class Grown:
+    """The log likelihood of a yes/no trait's people as a chain's effects are all multiplied by e^x, less that at x = 0 (``here``), for any x that it is asked for. Their log odds move along a line, but the covariates'
+    coefficients, the constant among them, are the best at every x. A chain's odds lie about those of the reference with a spread V. With a constant that stays, a chance would grow by e^(V/2) on average, and
+    with few cases the size would pay for that."""
+
+    def __init__(self, signs: F64Array, covariates: F64Array, factor: F64Array, without: F64Array, odds: F64Array, level: float, weak: float) -> None:
+        self._people, self._weak, self._factor = (signs, covariates, without, odds), (level, weak), factor
+        self._moved = np.zeros(factor.shape[1])
+        self.here = self._best(0.0)
+
+    def __call__(self, log_factor: float) -> float:
+        return self._best(float(np.expm1(log_factor))) - self.here
+
+    def drawn(self, stood: F64Array, random: np.random.Generator) -> tuple[F64Array, bool]:
+        """The covariates' coefficients drawn from the people's likelihood with the effects as they are, as far from those that the reference gives the chain as ``stood`` says for the last ones, and whether they are new.
+        Proposed is the normal density about the best ones, and it is taken as often as makes the draw exact."""
+        slope, curve = np.empty(self._moved.size), np.empty((self._moved.size, self._moved.size))
+        launch(_height, *self._people, 0.0, self._moved, *self._weak, slope, curve)
+        best, root = self._moved, np.linalg.cholesky(curve)
+
+        def beyond(at: F64Array) -> float:
+            """How much likelier they are than the proposal has it."""
+            return launch(_height, *self._people, 0.0, at, *self._weak, slope, curve) + 0.5 * float(np.square(root.T @ (at - best)).sum())
+
+        last, new = np.linalg.lstsq(self._factor, stood, rcond=None)[0], best + np.linalg.solve(root.T, random.standard_normal(best.size))
+        taken = np.log(random.random()) < beyond(new) - beyond(last)
+        return (self._factor @ new, True) if taken else (stood, False)
+
+    @property
+    def beside(self) -> F64Array:
+        """How far the best coefficients at the x last asked for lie from those that the reference gives the chain there."""
+        return self._factor @ self._moved
+
+    def _best(self, grown: float) -> float:
+        """The height with the best coefficients, which are looked for from the last ones."""
+        slope, curve = np.empty(self._moved.size), np.empty((self._moved.size, self._moved.size))
+
+        def height(moved: F64Array) -> float:
+            return launch(_height, *self._people, grown, moved, *self._weak, slope, curve)
+
+        here = height(self._moved)
+        while True:
+            step = np.linalg.solve(curve, slope)
+            gain = 0.5 * float(slope @ step)
+            if not gain > _LEFT:  # also where nothing is finite, which the draw then says
+                self._moved = self._moved + step
+                return here + gain
+            while (there := height(self._moved + step)) < here:
+                step *= 0.5
+            self._moved, here = self._moved + step, there
+
+
+def as_they_grow(labels: F64Array, covariates: F64Array, reference: Reference, without: F64Array, odds: F64Array) -> Iterator[Grown]:
+    """``Grown`` of each of the chains with these ``odds`` [chains, people]. ``without``: the log odds of a chain that has no effects. Both have the covariates' best part in the ``reference``'s metric."""
+    counted, factor = reference.weights > 0.0, reference.factor[:, np.any(reference.factor != 0.0, axis=0)]
+    signs, (level, weak) = np.where(counted, 2.0 * np.where(counted, labels, 0.0) - 1.0, 0.0), _weak_prior(labels[counted])
+    whitened = np.ascontiguousarray(covariates @ factor)
+    return (Grown(signs, whitened, factor, without, own, level, weak) for own in odds)
 
 
 class Terms(NamedTuple):
@@ -225,11 +343,17 @@ def _leaning(far, bend, share, square):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _peak(pull, bend, share, square):
-    """Where K's slope is the ``pull``. With cases or controls alone among the carriers that is nowhere: then where the likelihood gets flat, at one expected control or case."""
+def _leans(pull, bend, share, square, least):
+    """Where K's slope is the ``pull``, but no further out than where ``least`` expected cases or controls are left among the carriers: beyond that the likelihood is flat, and there may be no such place."""
     left, even, whole = square - share * bend * pull, (1.0 - share) / share, square / (bend * bend * share * (1.0 - share))
     growth = 1.0 + bend * pull / left if left > 0.0 else np.inf
-    return np.log(min(max(growth, min(1.0, even / whole)), max(1.0, even * whole))) / bend
+    return np.log(min(max(growth, least * min(1.0, even / whole)), max(1.0, even * whole) / least)) / bend
+
+
+@compiled(nogil=True, error_model="numpy")
+def _peak(pull, bend, share, square):
+    """Where a likelihood of this ``pull`` is highest. With cases or controls alone among the carriers that is nowhere: then where it gets flat, at one expected control or case."""
+    return _leans(pull, bend, share, square, 1.0)
 
 
 @compiled(nogil=True, error_model="numpy")

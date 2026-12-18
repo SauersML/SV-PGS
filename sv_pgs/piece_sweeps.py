@@ -722,13 +722,11 @@ def _look_up(values, covariates, person, place, shared, owns, counts):
 
 
 @compiled(parallel=True, nogil=True, fastmath={"contract"})
-def _move(image, carried, weights, covariates, shared, owns, counts, factors, across, parts, curvature, sums):
-    """carried -= W (image - C a) with a = F F' C'W image, and per column d'X'W X d without the covariates' part (``curvature``) and the new column ``sums``.
-    The image is left 0. ``across`` [task, place, column] and ``parts`` [task, 2, column] are the tasks' sums, added in their order. A column's C are the
-    ``covariates`` that the first ``counts`` places of its ``owns`` name, taken in their order. ``shared``: the covariate that all columns have at a place, or -1."""
+def _beside(image, weights, covariates, shared, owns, counts, factors, across):
+    """a = F F' C'W image [place, column], what the covariates take of each column of the ``image``, as ``_move`` has them. ``across`` [task, place, column] are the tasks' sums, added in their order."""
     samples, columns = image.shape
     count = owns.shape[1]
-    for task in numba.prange(parts.shape[0]):
+    for task in numba.prange(across.shape[0]):
         first, part, scaled, values = np.int64(task) * _SAMPLES, across[task], np.empty(columns), np.empty(columns)
         part[:] = 0.0
         for i in range(first, min(first + _SAMPLES, samples)):
@@ -744,11 +742,21 @@ def _move(image, carried, weights, covariates, shared, owns, counts, factors, ac
             along = 0.0
             for c in range(counts[k]):
                 total = 0.0
-                for task in range(parts.shape[0]):
+                for task in range(across.shape[0]):
                     total += across[task, c, k]
                 along += factors[k, c, direction] * total
             for c in range(counts[k]):
                 steps[c, k] += factors[k, c, direction] * along
+    return steps
+
+
+@compiled(parallel=True, nogil=True, fastmath={"contract"})
+def _move(image, carried, weights, covariates, shared, owns, counts, factors, across, parts, curvature, sums):
+    """carried -= W (image - C a) with a = F F' C'W image (``_beside``), and per column d'X'W X d without the covariates' part (``curvature``) and the new column ``sums``.
+    The image is left 0. ``parts`` [task, 2, column] are the tasks' sums, added in their order. A column's C are the
+    ``covariates`` that the first ``counts`` places of its ``owns`` name, taken in their order. ``shared``: the covariate that all columns have at a place, or -1."""
+    samples, columns = image.shape
+    count, steps = owns.shape[1], _beside(image, weights, covariates, shared, owns, counts, factors, across)
     for task in numba.prange(parts.shape[0]):
         first, part, line, values = np.int64(task) * _SAMPLES, parts[task], np.empty(columns), np.empty(columns)
         part[:] = 0.0

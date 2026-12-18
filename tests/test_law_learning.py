@@ -88,16 +88,17 @@ def test_a_law_is_the_same_to_the_bit_beside_pieces_that_only_other_people_carry
             np.testing.assert_array_equal(law[name], same[name], err_msg=name)
 
 
-def test_a_measured_and_a_yes_no_trait_drawn_as_one_set_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    made, beside, sets, one_set = Made(tmp_path / "store", ""), dict[bool, Learned](), list[int](), piece_chains._OneSet
+def test_a_measured_and_a_yes_no_trait_in_the_same_reads_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each in a set of its own, for only one of them asks its people."""
+    made, beside, sets, alike = Made(tmp_path / "store", ""), dict[bool, Learned](), list[list[int]](), piece_chains._alike
     alone = {yes_no: made.learnt(yes_no) for yes_no in (False, True)}
-    monkeypatch.setattr(piece_chains, "_OneSet", lambda fits: sets.append(len(fits)) or one_set(fits))
+    monkeypatch.setattr(piece_chains, "_alike", lambda wanted: sets.append([len(own) for own in alike(wanted)]) or alike(wanted))
 
     def fit(yes_no: bool, seat: Any) -> None:
         beside[yes_no] = made.learnt(yes_no, seat=seat)
 
     side_by_side(made.source, (False, True), 2, fit)
-    assert 2 in sets
+    assert [1, 1] in sets and all(set(own) == {1} for own in sets)
     for yes_no, own in alone.items():
         np.testing.assert_array_equal(own.noise, beside[yes_no].noise)
         np.testing.assert_array_equal(own.means, beside[yes_no].means)
@@ -176,11 +177,11 @@ def test_a_law_goes_on_from_a_part_with_all_pieces_and_only_these_say_what_it_is
     count = len(found.chains.stretches)
     part, whole = growing(count, 1)
     assert count >= 2 and len(part) == 1 < len(whole)
-    # Eight rounds with the part after the way there, then with all as few as move every piece in their last half, after a read of its own. The likelihood is written anew before each half.
+    # Eight rounds with the part after the way there, then with all as few as move every piece in their last half, after a read of its own. The likelihood is written anew before every read but the first.
     first, last = [part] * 9, [list(whole), list(whole), *([list(whole)[at % 2 :: 2] for at in (1, 2, 3)])]
     assert [moved for moved, _keep in reads] == first + last
     assert [keep for _moved, keep in reads] == [False] * 5 + [True] * 4 + [False] * 3 + [True] * 2
-    assert turns == [0, 5, 9, 12]
+    assert turns == list(range(1, len(reads)))
     for law in found.laws:
         assert law["parts"] == [(1, 8), (count, 4)] and law["rounds"] == len(law["by_round"]) == 12 and law["near"] <= 2 and np.isfinite(law["numbers"]).all()
         # The step from the last round with the part to the first with all is as long as any other at most.
