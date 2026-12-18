@@ -102,9 +102,12 @@ def test_the_readings_sums_match_a_dense_grid_on_any_number_of_workers():
     arguments = (residuals, first, 4.0, np.log(_SHARES), _VARIANCES)
     posterior = level_posterior(*arguments)
     levels = np.linspace(-20.0, 20.0, 4001)
-    # An error's square under a normal level at a distance d: the step errs by the stated part of (d + v 2 pi / step)^2 + v, at most twice
-    # 1 + (2 pi / c)^2 of the square's mean d^2 + v, and by the stated part of the sum it is divided by.
-    of_squares = 3.0 * _stated_error(50) * (1.0 + (2.0 * np.pi / _level_step(50)) ** 2)
+    # Under a normal level of variance v at a distance d the step errs by the stated part of a sum of ones, by that of d + v 2 pi / step in a
+    # sum of errors, and by that of its square + v in one of squares. That is 1 + 2 pi / c of the root of d^2 + v, the square's mean, and twice
+    # 1 + (2 pi / c)^2 of it. Each sum is then divided by one of ones.
+    wide, stated = 2.0 * np.pi / _level_step(50), 3.0 * _stated_error(50)
+    # And levels of a weight below float64's rounding squared aren't summed: all that a very gross reading's narrow part may have.
+    left_out = np.finfo(np.float64).eps ** 2 * levels.size * np.square(np.abs(residuals).max() + levels[-1])
     for person in range(50):
         own = slice(first[person], first[person + 1])
         errors = residuals[own][:, None] - levels
@@ -112,9 +115,11 @@ def test_the_readings_sums_match_a_dense_grid_on_any_number_of_workers():
         weights = norm.pdf(levels, scale=2.0) * np.prod(joint.sum(axis=2), axis=0)
         assert posterior.log_likelihood[person] == pytest.approx(np.log(weights.sum() * 0.01), abs=_stated_error(50))
         shares = joint / joint.sum(axis=2, keepdims=True) * (weights / weights.sum())[:, None]
-        np.testing.assert_allclose(posterior.shares[:, own], shares.sum(axis=1).T, rtol=0.0, atol=1e-5)
-        np.testing.assert_allclose(posterior.pull[own], np.sum(shares * errors[..., None] / _VARIANCES, axis=(1, 2)), rtol=0.0, atol=1e-5)
-        np.testing.assert_allclose(posterior.squares[:, own], np.sum(shares * np.square(errors)[..., None], axis=1).T, rtol=of_squares, atol=0.0)
+        ones, squares = shares.sum(axis=1), np.sum(shares * np.square(errors)[..., None], axis=1)
+        np.testing.assert_allclose(posterior.shares[:, own], ones.T, rtol=stated, atol=left_out)
+        pull = np.sum(shares * errors[..., None] / _VARIANCES, axis=(1, 2))
+        assert np.all(np.abs(posterior.pull[own] - pull) <= stated * (1.0 + wide) * np.sum(np.sqrt(ones * squares) / _VARIANCES, axis=1) + left_out)
+        np.testing.assert_allclose(posterior.squares[:, own], squares.T, rtol=stated * (1.0 + wide**2), atol=left_out)
     workers = numba.get_num_threads()
     numba.set_num_threads(1)
     try:

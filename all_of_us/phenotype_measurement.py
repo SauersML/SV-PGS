@@ -329,24 +329,24 @@ class _Model:
 
     def climb(self, parameters: F64Array, held: tuple[int, ...] = ()) -> _Point:
         """The maximum above ``parameters``, those of ``held`` where they are. L-BFGS learns the curvature as it goes, so it begins again
-        where it ended, until that gains nothing."""
+        where it ended, until that gains nothing. The covariates' effects are in units of the noise there, its sizes' geometric mean."""
         reached = self.at(parameters)
-        units = np.ones(parameters.size)
-        units[: self.exponent_place] = np.exp(0.5 * reached.log_sizes[0])
         reach = np.append(np.full(self.exponent_place, np.inf), np.full(parameters.size - self.exponent_place, _LARGEST))
         reach[self.exponent_place] /= np.abs(self.log_ratios).max()
         least = -reach
         least[self.ratio_place + 1 :: 2] = 0.0
         fixed = np.isin(np.arange(parameters.size), (*self.held, *held))
 
-        def loss(scaled: F64Array) -> tuple[float, F64Array]:
+        def loss(scaled: F64Array, units: F64Array) -> tuple[float, F64Array]:
             point = self.at(scaled * units)
             return -point.value, -point.gradient * units
 
         while True:
+            units = np.ones(parameters.size)
+            units[: self.exponent_place] = np.exp(0.5 * float(np.exp(reached.log_shares) @ reached.log_sizes))
             before, begun = reached.value, reached.parameters / units
             ended = scipy.optimize.minimize(
-                loss, begun, jac=True, method="L-BFGS-B",
+                loss, begun, args=(units,), jac=True, method="L-BFGS-B",
                 bounds=np.column_stack([np.where(fixed, begun, least / units), np.where(fixed, begun, reach / units)]),
                 options={"ftol": FIT_TOLERANCE**2 / max(abs(before), 1.0), "gtol": 0.0},
             )
