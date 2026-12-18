@@ -20,10 +20,12 @@ import shutil
 import struct
 import time
 import uuid
+from collections import deque
 from collections.abc import Iterable, Iterator, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from dataclasses import dataclass
+from itertools import islice
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -51,9 +53,33 @@ def _stamp(path: Path) -> tuple[int, ...]:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns
 
 
+# A mebibyte, the most that a network disk commonly gives for one request; it changes the time alone.
+_AT_ONCE = 1 << 20
+"""The bytes of a file that are asked for at a time."""
+# Eight such requests keep a disk busy that takes some milliseconds for each, and are 8 MB of memory a file; it changes the time alone.
+_ASKED = 8
+"""The pieces of a file that are on their way at a time."""
+
+
+def _piece(descriptor: int, start: int) -> bytes:
+    """The next ``_AT_ONCE`` bytes of a file from ``start`` on, or those up to its end, however few a read brings."""
+    parts, left = [], _AT_ONCE
+    while left and (part := os.pread(descriptor, left, start)):
+        parts.append(part)
+        start, left = start + len(part), left - len(part)
+    return b"".join(parts)
+
+
 def _hashed(path: str, stamp: tuple[int, ...]) -> str:
-    with open(path, "rb") as handle:
-        digest = hashlib.file_digest(handle, "sha256")
+    """The SHA-256 of a file. While a piece is hashed the next ones are read side by side: a network disk gives a single reader little of its speed."""
+    digest = hashlib.sha256()
+    with open(path, "rb", buffering=0) as handle, ThreadPoolExecutor(_ASKED, thread_name_prefix="tree-digest-pieces") as readers:
+        descriptor = handle.fileno()
+        starts = iter(range(0, os.fstat(descriptor).st_size, _AT_ONCE))
+        asked = deque(readers.submit(_piece, descriptor, start) for start in islice(starts, _ASKED))
+        while asked:
+            digest.update(asked.popleft().result())
+            asked.extend(readers.submit(_piece, descriptor, start) for start in islice(starts, 1))
     if _stamp(Path(path)) != stamp:
         raise RuntimeError(f"{path} changed while its content was hashed")
     return digest.hexdigest()
@@ -184,7 +210,8 @@ def content_digests(root: str | Path) -> dict[str, str]:
     root = Path(root).resolve()
     # Read before the files are listed: one that arrives in between is in both.
     absent = {name.removeprefix(f"{root.name}/"): digest for name, digest in away(root.parent).items() if name.startswith(f"{root.name}/")}
-    paths = [p for p in root.rglob("*") if p.is_file() and p.name != "CACHE_COMPLETE.json"]
+    # The largest first, so that none of them is left alone at the end.
+    paths = sorted((p for p in root.rglob("*") if p.is_file() and p.name != "CACHE_COMPLETE.json"), key=lambda p: -p.stat().st_size)
     stamps = [_stamp(path) for path in paths]
     restored = _restored_digests()
     with ThreadPoolExecutor(thread_name_prefix="tree-digest") as pool:
