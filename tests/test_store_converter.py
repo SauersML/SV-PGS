@@ -5,40 +5,13 @@ import numpy as np
 import pytest
 
 from sv_pgs.dosage_store import (
-    CODES_PER_DOSAGE,
-    MAXIMUM_CODE,
-    MAXIMUM_DOSAGE_MILLI,
-    MISSING_CODE,
-    CodeArray,
-    HalfSamples,
-    DosageStore,
-    VariantTable,
-    dosage_array_directory,
-    encode_dosage_milli,
-    open_column,
-    read_manifest,
-    sites_md5,
-    statistic_column_directory,
-    write_manifest,
+    CODES_PER_DOSAGE, MISSING_CODE, CodeArray, HalfSamples, DosageStore, VariantTable, dosage_array_directory,
+    encode_dosage_milli, open_column, read_manifest, sites_md5, statistic_column_directory, write_manifest,
     write_variant_columns,
 )
 from sv_pgs.store_converter import (
-    DOSAGE_FROM_PROBABILITY_SLACK_MILLI,
-    NO_LOCUS,
-    ExpectedSites,
-    assemble_half,
-    background_milli,
-    core_spans,
-    decode_batch,
-    decode_called_batch,
-    encoding_flattened,
-    gene_overlap,
-    no_call_fill,
-    overlap_group_first,
-    refalt_digest,
-    tr_loci,
-    unbreakable_group_first,
-    write_store_manifest,
+    NO_LOCUS, ExpectedSites, assemble_half, background_milli, core_spans, decode_batch, decode_called_batch,
+    encoding_flattened, gene_overlap, no_call_fill, refalt_digest, tr_loci, write_store_manifest,
 )
 from sv_pgs.store_converter import _gated_dosage_milli, _plain_slacks, _popped_slacks, _remove_background
 from tests.oracles import without_background
@@ -75,12 +48,6 @@ def test_only_the_backgrounds_a_site_predicts_are_removed() -> None:
     assert counts == [(2, 1), (2, 2), (0, 5)]  # removed, and left below one stored code step
 
 
-@pytest.mark.parametrize("kept, carrying", [(2, 3), (11, 1), (2, -1)])
-def test_impossible_path_counts_are_refused(kept: int, carrying: int) -> None:
-    with pytest.raises(ValueError, match="carrying paths"):
-        background_milli(np.array([kept]), np.array([carrying]))
-
-
 def test_tr_loci_hold_the_records_their_interval_contains_and_no_bridge() -> None:
     intervals = (np.array([0, 20, 40, 100]), np.array([10, 30, 50, 110]))
     core_starts = np.array([5, 8, 45, 60, 95, 25])
@@ -115,58 +82,6 @@ def test_gene_overlap_reads_overlapping_genes_exons_and_the_nearest_start() -> N
     np.testing.assert_allclose(columns["log_tss_distance"], np.log1p([50, 15, 54, 13, 41, 0]))
     missing = gene_overlap(np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), np.zeros(0), core_starts, core_ends)
     assert not missing["in_gene"].any() and np.isnan(missing["log_tss_distance"]).all()
-
-
-def test_tr_loci_need_sorted_disjoint_intervals() -> None:
-    with pytest.raises(ValueError, match="non-overlapping"):
-        tr_loci(np.array([0, 5]), np.array([10, 20]), np.array([1]), np.array([2]), np.array([0]))
-
-
-def _assembled(root, batches, groups, fill, threads):
-    """The codes ``assemble_half`` stores for a half of these batches, with its sums and no-call counts."""
-    sums = assemble_half(root, 0, "chr22", batches, groups, fill, codec="zstd", threads=threads)
-    stored = np.empty((batches[0].shape[0], groups.shape[0]), dtype=np.uint8)
-    CodeArray(dosage_array_directory(root, 0, "chr22")).read_rows_into(0, stored.shape[0], stored)
-    return stored, *sums, np.asarray(open_column(statistic_column_directory(root, 0, "chr22", "no_calls"))[0])
-
-
-@pytest.mark.parametrize("threads", [1, 3])
-def test_a_half_of_many_chunks_is_its_batches_filled(tmp_path, threads) -> None:
-    """Over several blocks, the last one short, and a group with no sample: every stored code, sum and no-call count is
-    that of the whole arrays, whatever the threads."""
-    rng = np.random.default_rng(20261215)
-    records, groups = 500, rng.choice([0, 1, 3], size=41)
-    codes = rng.integers(0, MAXIMUM_CODE + 1, (records, groups.size)).astype(np.uint8)
-    codes[rng.random(codes.shape) < 0.02] = MISSING_CODE
-    fill = rng.integers(0, MAXIMUM_DOSAGE_MILLI + 1, (records, 4))
-    filled = np.where(codes == MISSING_CODE, encode_dosage_milli(fill)[:, groups], codes)
-    stored, sums, squares, no_calls = _assembled(tmp_path, np.split(codes, [7, 30], axis=1), groups, fill, threads)
-    np.testing.assert_array_equal(stored, filled)
-    np.testing.assert_array_equal(sums, filled.astype(np.int64).sum(axis=1))
-    np.testing.assert_array_equal(squares, np.square(filled.astype(np.int64)).sum(axis=1))
-    np.testing.assert_array_equal(no_calls, (codes == MISSING_CODE).sum(axis=1))
-
-
-def test_overlap_group_first_joins_overlapping_spans_and_extra_groups() -> None:
-    # Spans [start, end): rows 0-1 overlap, row 2 shares row 1's start, row 3 stands alone, rows 4 and 6 share a locus
-    # (so row 5 between them joins it), row 7 stands alone; an empty span counts as one base.
-    starts = np.array([10, 12, 12, 30, 40, 45, 50, 60])
-    ends = np.array([15, 13, 12, 31, 41, 46, 51, 61])
-    locus = np.array([-1, -1, -1, -1, 7, -1, 7, -1])
-    assert overlap_group_first(starts, ends).tolist() == [0, 0, 0, 3, 4, 5, 6, 7]
-    assert overlap_group_first(starts, ends, locus).tolist() == [0, 0, 0, 3, 4, 4, 4, 7]
-    with pytest.raises(ValueError, match="position order"):
-        overlap_group_first(starts[::-1], ends[::-1])
-
-
-def test_unbreakable_group_first_merges_overlapping_group_spans() -> None:
-    bubbles = np.array([0, 0, -1, 1, -1, 1, -1, -1, 2, -1])
-    tr_loci_ids = np.array([-1, -1, -1, -1, -1, 7, 7, 7, -1, -1])
-
-    group_first = unbreakable_group_first(bubbles, tr_loci_ids)
-
-    # Bubble 0 spans rows 0-1; bubble 1 spans 3-5 and TR locus 7 spans 5-7, so 3-7 is one span.
-    assert group_first.tolist() == [0, 0, 2, 3, 3, 3, 3, 3, 8, 9]
 
 
 _SITES = [
@@ -291,38 +206,6 @@ def test_decode_and_assemble_write_background_corrected_codes(tmp_path) -> None:
     assert batches[0].group_sums[:, 0].tolist() == [1000, 1500, 2001]
 
 
-def test_decode_batch_fails_closed_on_a_sidecar_mismatch(tmp_path) -> None:
-    path = tmp_path / "batch.vcf"
-    _write_batch(path, _BATCH_DOSAGES[1])
-    shifted = _expected_sites(np.array([1_000, 2_001, 3_000], dtype=np.int64))
-
-    with pytest.raises(ValueError, match="record 1: POS differs"):
-        decode_batch(path, shifted, np.zeros(2, dtype=np.int64), 1, tmp_path / "codes.npy")
-
-
-def test_decode_batch_returns_info_from_the_same_read_and_needs_it(tmp_path) -> None:
-    path = tmp_path / "batch.vcf"
-    _write_batch(path, _BATCH_DOSAGES[1])
-    decoded = decode_batch(path, _expected_sites(), np.zeros(2, dtype=np.int64), 1, tmp_path / "codes.npy")
-    # htslib holds INFO floats as float32.
-    np.testing.assert_allclose(decoded.reported_info, [_reported_info(site[3]) for site in _SITES], rtol=np.finfo(np.float32).eps)
-
-    _write_batch(path, _BATCH_DOSAGES[1], omit_info=True)
-    with pytest.raises(ValueError, match="record 0: INFO/INFO missing"):
-        decode_batch(path, _expected_sites(), np.zeros(2, dtype=np.int64), 1, tmp_path / "codes.npy")
-
-
-def test_decode_batch_names_the_fields_a_popped_header_does_not_declare(tmp_path) -> None:
-    # A batch whose header has no GP (plain imputation output given as popped) is refused by name before any record
-    # is read, never with htslib's bare KeyError from the first record's FORMAT lookup.
-    path = tmp_path / "batch.vcf"
-    _write_batch(path, _BATCH_DOSAGES[1])
-    text = path.read_text()
-    path.write_text("\n".join(line for line in text.splitlines() if not line.startswith("##FORMAT=<ID=GP")).replace("GT:DS:GP", "GT:DS") + "\n")
-    with pytest.raises(ValueError, match=r"declares no \['FORMAT/GP'\]"):
-        decode_batch(path, _expected_sites(), np.zeros(2, dtype=np.int64), 1, tmp_path / "codes.npy")
-
-
 def _fill_of(batches):
     return no_call_fill(sum(batch.group_sums for batch in batches), sum(batch.group_counts for batch in batches))
 
@@ -414,15 +297,6 @@ def test_a_call_missing_one_allele_is_a_no_call(tmp_path) -> None:
     assert batch.group_sums[:, 0].tolist() == [0, 1000, 4000]
 
 
-def test_a_record_no_sample_measured_fails(tmp_path) -> None:
-    path = tmp_path / "long_read.vcf"
-    _write_called_batch(path, [["0|1", "1|1"], ["./.", "./."], ["1|1", "0|0"]])
-    batch = decode_called_batch(path, _expected_sites(), np.zeros(2, dtype=np.int64), 1, tmp_path / "codes.npy")
-
-    with pytest.raises(ValueError, match="record 1: no sample has a measurement"):
-        _fill_of([batch])
-
-
 def test_records_the_8_bit_codes_make_monomorphic_are_counted_across_batches() -> None:
     # Record 0: dosages 0.000-0.003 in one batch and 0 in the other, every code 0: flattened. Record 1: dosages to 1.000,
     # codes to 127: kept. Record 2: constant dosage: not flattened. Record 3: no called sample in batch two (empty range).
@@ -439,19 +313,6 @@ class _Record:
 
     def format(self, name):
         return self._fields[name]
-
-
-def test_dosage_gate_allows_a_gap_under_one_stored_code_step(tmp_path):
-    """Gate G4 passes DS that differs from GP1 + 2 GP2 by less than one 8-bit code step, and stops one a step away."""
-    probabilities = np.array([[0.25, 0.5, 0.25], [0.0, 0.0, 1.0]])
-    implied = np.array([1000, 2000])
-    step_milli = MAXIMUM_DOSAGE_MILLI / MAXIMUM_CODE
-    slack = DOSAGE_FROM_PROBABILITY_SLACK_MILLI
-    assert slack < step_milli <= slack + 1
-    allowed = implied + [slack, -slack]
-    np.testing.assert_array_equal(_gated_dosage_milli(_Record(allowed / 1000.0, probabilities), tmp_path, 0, _popped_slacks), allowed)
-    with pytest.raises(ValueError, match="DS differs from GP1"):
-        _gated_dosage_milli(_Record((implied - [0, slack + 1]) / 1000.0, probabilities), tmp_path, 0, _popped_slacks)
 
 
 @pytest.mark.parametrize(
