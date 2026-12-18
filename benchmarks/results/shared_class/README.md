@@ -3,7 +3,42 @@
 *A trial on one draw (draw 0) showed a fault in the first version, see "What the trial showed". Everything from "What is compared" on was then written anew, before any other
 draw. The page as it stood before the trial is at 4d134c08.*
 
-**Answer.** Not known yet.
+**Answer.** Much, if the class differs in all of them: with 176 structural variants at heritability .005, fifteen traits together get .95 (standard error .05) of the r2 that knowing each trait's
+distance gains, and a trait that leans alone gets .59 (.05). Whether joining costs something where the class is like all other records stays open: r2 changes there by -.003 (.003), and .002 is the
+limit. How much traits differ in what the class does (.5 in the log of its enrichment) is assumed.
+
+## What was found
+
+At heritability .005 with 176 SVs, in r2 over `together`, one prior for all records of a trait. Errors are over blocks of 15 traits, from one or two draws of the class; those of `of_60` are a little too small.
+`summary.tsv` has every comparison.
+
+| | `same`: the class differs in all traits | `half`: the traits where it differs | `half`: the traits where it doesn't | `none`: it differs in no trait |
+|---|---|---|---|---|
+| Draws, traits | 2, 120 | 2, 60 | 2, 60 | 1, 60 |
+| `best` | +.088 (.006) | +.102 (.011) | +.017 (.004) | +.010 (.003) |
+| `given` | +.071 (.007) | +.088 (.012) | 0 | 0 |
+| `own` | +.049 (.005) | +.060 (.010) | +.002 (.003) | -.002 (.002) |
+| `of_1` | +.041 (.004) | *+.050 (.007)* | +.002 (.003) | .000 (.002) |
+| `of_5` | *+.052 (.006)* | *+.042 (.010)* | .000 (.002) | .000 (.001) |
+| `of_15` | +.067 (.005) | *+.052 (.010)* | *-.004 (.004)* | -.003 (.003) |
+| `of_60` | +.069 (.006) | +.066 (.010) | -.007 (.005) | .000 (.002) |
+| `odd_15` | +.064 (.006) | *+.051 (.009)* | -.002 (.002) | -.001 (.001) |
+
+*Slanted:* the chains from the two beginnings differ by more than .005 on average, so by rule 4 the number isn't used.
+
+By the rules below:
+
+1. **It works: yes.** `of_15` has .95 (.05) of `given`'s gain, 1.00 in one draw and .91 in the other, and is .026 (.004) above `of_1`.
+2. **It does no harm: open.** In `none` -.003 (.003), and in `half` over all traits -.002 (.003) below `of_1`. Neither is a loss that counts by the rule, and neither rules out one of .008. The third number,
+   for the traits of `half` whose class is like the others, falls to rule 4.
+3. **Odd traits: can't be judged.** `odd_15` less `of_15` is -.001 (.003) in the traits that differ, but both numbers fall to rule 4.
+5. **How much hangs on the assumed difference between traits: not known.** `wider` and the 44 SVs weren't reached.
+
+**The run was stopped by its time limit** after five of 28 settings, because a setting took 23 minutes on 16 processors and not the 4 that were expected. The settings that are here are whole, and which ones
+they are was fixed by their order. No second run: to see a loss of .002 at two standard errors takes about eight times as many traits as `none` has here, and `half` needs longer chains besides.
+
+**Where the expectations were wrong:** learning alone gets more than expected (.47 of `best`'s gain instead of .3), so do fifteen traits (.76 instead of .6, at the upper end of the range), and `best` gains
+half as much in `none` (.010 instead of .02).
 
 ## What hangs on it
 
@@ -36,7 +71,7 @@ A trait's class has a distance from its other records, in the log odds of an eff
 How large its effects are every trait learns alone, with a log variance that is normal around that of an effect ten times the noise, standard deviation 3. That and the prior of
 the share are the package's (`effect_law.PRIOR_SPREAD`). `of_1` is a trait that leans alone.
 
-**Data:** the set `wide` of `benchmarks/prior_study`, 10,000 people in training and 20,001 held out, heritability .005. A draw is one class with its 60 traits, in every world and size; there are four.
+**Data:** the set `wide` of `benchmarks/prior_study`, 10,000 people in training and 20,001 held out, heritability .005. A draw is one class with its 60 traits, in every world and size; four were planned.
 The trial had .05 and 11 SVs as well. At .05 a trait alone had .88 of what the true distance gains, and with 11 SVs even the true distance gained only .002 (.002), so nothing hangs on them.
 
 ## The bar
@@ -112,5 +147,5 @@ One draw, 60 traits at .005 with 176 SVs, in `same`, under the first version's p
     python -m benchmarks.prior_study.shared_class --cohort COHORT --heritabilities 0.005 --sizes 44 176 --cohorts 1 2 3 4 --out traits.tsv
     python -m benchmarks.prior_study.shared_class --cohort COHORT --heritabilities 0.005 --sizes 176 --worlds wider --cohorts 1 2 3 4 --out traits.tsv
 
-Draw 0 is the trial. It is in no number of the answer. The run stops itself after 1.9 hours on 16 processors, with 44 SVs last. If that is too short, the last draws with 44 SVs are missing, and
-what is there is whole.
+Draw 0 is the trial. It is in no number of the answer. The rows here are the first command with `--sizes 176`, stopped after 1.9 hours on 16 processors with 48 GB asked for, at commit cd5d69a1.
+`python -m benchmarks.summarize shared_class` makes `summary.tsv` from `traits.tsv`.
