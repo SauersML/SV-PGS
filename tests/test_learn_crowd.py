@@ -65,6 +65,12 @@ def test_where_the_rounds_rest_each_trait_s_slope_is_what_its_distance_costs_tho
     np.testing.assert_allclose(*ends, atol=0.1)
 
 
+def test_a_middle_for_the_common_part_moves_every_trait_that_says_nothing_there():
+    numbers, middle = np.zeros((3, SIZE)), np.concatenate([np.zeros(OWN), np.arange(1.0, 2 * COLUMNS + 1.0)])
+    found = shared(np.zeros((3, SIZE, SIZE)), numbers, numbers, np.tile(middle, (3, 1)), 4000, 1)
+    np.testing.assert_allclose(found.mean, np.tile(middle, (3, 1)), atol=0.05)
+
+
 def test_no_number_of_a_trait_moves_by_more_than_one_and_the_others_shrink_with_it():
     numbers = np.zeros((2, SIZE))
     mean = np.stack([np.full(SIZE, 0.5), np.linspace(0.0, 4.0, SIZE)])

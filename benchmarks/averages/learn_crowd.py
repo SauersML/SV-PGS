@@ -11,6 +11,7 @@ OUT gets a law for each trait, start and copy, and ``CROWD.START.COPY.rounds.npz
 from __future__ import annotations
 
 import argparse
+import json
 import os
 import time
 from collections.abc import Sequence
@@ -78,12 +79,15 @@ class Crowd:
 
 
 def learn(products: list[Products], crowds: Sequence[Sequence[int]], columns: np.ndarray, base: np.ndarray, copies: int, rounds: int, sweeps: int, seed: int, pool: ThreadPoolExecutor,
-          apart: tuple[float, float] = APART, minutes: float = np.inf) -> list[Crowd]:
-    """``products``: one for each trait. ``crowds``: which traits learn together. A crowd's two starts stand one after the other."""
+          apart: tuple[float, float] = APART, middle: np.ndarray | None = None, minutes: float = np.inf) -> list[Crowd]:
+    """``products``: one for each trait. ``crowds``: which traits learn together. A crowd's two starts stand one after the other. ``middle`` [2 columns]: where the prior of
+    the common part has its middle, 0 if not given, in the numbers' own unit; the laws begin there."""
     began, first = time.perf_counter(), products[0]
     levels, runs, chain_of = list(pool.map(Products.level, products)), [], []
     for traits, copy, start in product(crowds, range(copies), STARTS):
         updates = [Update(start, levels[trait], columns.shape[1], len(first.stretches), rounds, seed) for trait in traits]
+        for update in updates:
+            update.numbers[len(TRAIT) :] = update.centre[len(TRAIT) :] = 0.0 if middle is None else middle
         runs.append(Crowd(traits, start, copy, range(len(chain_of), len(chain_of) + len(traits)), updates, seed + 1_000 * len(runs), apart))
         chain_of += traits
     chains, laws, everywhere = [products[trait] for trait in chain_of], Laws(len(chain_of), first), range(len(first.stretches))
@@ -132,6 +136,7 @@ def main() -> None:
     parser.add_argument("out", type=Path, help="a folder for the laws")
     parser.add_argument("--crowd", nargs="+", action="append", required=True, metavar="TRAIT", help="traits that learn together; give it once for each crowd")
     parser.add_argument("--apart", type=float, nargs=2, default=APART, metavar=("CHANCE", "VARIANCE"), help="how far a column's two numbers lie apart between the traits of a crowd")
+    parser.add_argument("--middle", type=Path, help="a JSON file, {column: [chance, variance]}: the middles of the common part's prior where they aren't 0")
     parser.add_argument("--copies", type=int, default=3)
     parser.add_argument("--rounds", type=int, default=60)
     parser.add_argument("--sweeps", type=int, default=40)
@@ -143,9 +148,13 @@ def main() -> None:
         parser.error("a trait stands in two crowds")
     products, design, columns, base = read(given.cohort, names)
     print("READ", len(base), "records", products[0].people, "people", len(names), "traits", f"{time.perf_counter() - began:.0f} s", flush=True)
+    published = json.loads(given.middle.read_text()) if given.middle else {}
+    if set(published) - set(design.names):
+        parser.error(f"no such column: {sorted(set(published) - set(design.names))}")
+    middle = np.array([published.get(name, (0.0, 0.0)) for name in design.names]).T.ravel()
     at = {name: place for place, name in enumerate(names)}
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-        runs = learn(products, [[at[name] for name in crowd] for crowd in given.crowd], columns, base, given.copies, given.rounds, given.sweeps, given.seed, pool, tuple(given.apart), given.minutes)
+        runs = learn(products, [[at[name] for name in crowd] for crowd in given.crowd], columns, base, given.copies, given.rounds, given.sweeps, given.seed, pool, tuple(given.apart), middle, given.minutes)
     given.out.mkdir(parents=True, exist_ok=True)
     for run in runs:
         own = [names[trait] for trait in run.traits]
