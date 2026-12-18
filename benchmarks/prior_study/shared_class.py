@@ -193,7 +193,8 @@ def _drawn_width(squares, count) -> float:
 @numba.njit(cache=True, nogil=True)
 def rescale(beta, field, score, gram, noise, group, place, middle, spread, odd, alone) -> None:
     """Moves a trait's log variance and its effects with it, all of them or the class's ``alone``. Given the effects the log variance can hardly
-    move, but the data of a weak trait say little about it: this step only asks them. ``field`` is the score less what the effects explain."""
+    move, but the data of a weak trait say little about it: this step only asks them. ``field`` is the score less what the effects explain, and
+    changes by what each effect adds: scaling the difference of the two as a whole would scale its rounding error too, which nothing ever takes back."""
     step = np.random.standard_normal() * np.exp(np.random.uniform(-2.0, 1.5))
     more, acting, pull, square = np.exp(0.5 * step) - 1.0, np.flatnonzero(beta), 0.0, 0.0
     if alone:
@@ -213,13 +214,8 @@ def rescale(beta, field, score, gram, noise, group, place, middle, spread, odd, 
     if np.log(np.random.random()) >= change + (more * pull - 0.5 * more * more * square) / noise:
         return
     place[row, 1] = now + step
-    if alone:
-        for j in acting:
-            _change(field, gram[j], more * beta[j])
-    else:
-        for k in range(field.size):
-            field[k] = score[k] - (1.0 + more) * (score[k] - field[k])
     for j in acting:
+        _change(field, gram[j], more * beta[j])
         beta[j] *= 1.0 + more
 
 
@@ -238,7 +234,7 @@ def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, m
     for sweep in range(-1, burn + sweeps):
         for t in range(traits if sweep >= 0 else 0):
             sweep_once(field[t], gram, noise, offset[t], conditional[t], beta[t], starts, partners, here, there, mean[t], present, sweep >= burn)
-            for _again in range(3):
+            for _again in range(2):
                 rescale(beta[t], field[t], scores[t], gram, noise, group, place[t], middle, spread, odd[t], False)
                 if np.isfinite(wide):
                     rescale(beta[t], field[t], scores[t], gram, noise, group, place[t], middle, spread, odd[t], True)
@@ -260,6 +256,13 @@ def shared_mean(gram, scores, noise, level, group, start, wide, shape, column, m
         if sweep >= burn:
             learned += place
             chance += odd
+    for t in range(traits):
+        rest = scores[t].copy()
+        for j in np.flatnonzero(beta[t]):
+            _change(rest, gram[j], beta[t, j])
+        for j in range(records):
+            if not abs(rest[j] - field[t, j]) <= 1e-3 * np.sqrt(noise * gram[j, j]) + 1e-9:
+                raise FloatingPointError("the field no longer belongs to the effects")
     return mean / sweeps, learned / sweeps, chance / sweeps
 
 
