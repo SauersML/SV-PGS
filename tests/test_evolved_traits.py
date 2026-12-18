@@ -1,11 +1,13 @@
 """What ``benchmarks/evolve.py`` and ``benchmarks/evolved_traits.py`` compute from the regions that evolved."""
 from itertools import product
+from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from benchmarks.evolved_traits import Design, People, bar_rows, reported
+from benchmarks.evolve import GROUPS, SAMPLE
+from benchmarks.evolved_traits import HOME, Design, People, Relation, bar_rows, reported, works_of
 from benchmarks.simulate import CODES_PER_ALLELE
 from benchmarks.variant_effects import Drawn
 
@@ -39,13 +41,14 @@ def test_the_bar_counts_losses_against_the_better_run_and_a_failed_fit_as_zero()
 
     scores = {0: (0.50, 0.52, 0.10), 1: (0.40, 0.10, 0.44), 2: (0.30, 0.20, 0.10)}
     lines = [line(seed, method, r2) for seed, values in scores.items() for method, r2 in zip(("svpgs", "megaprs", "megaprs_rare"), values)]
-    lines += [line(3, "svpgs", None, failed="ValueError"), line(3, "megaprs", 0.2), line(3, "megaprs_rare", 0.1), line(3, "ridge", 0.1)]
+    lines += [line(3, "svpgs", None, failed="ValueError"), line(3, "megaprs", 0.2), line(3, "megaprs_rare", 0.1), line(3, "ridge", 0.1), line(3, "ridge", 0.3)]
     rows = {row["against"]: row for row in bar_rows(lines)}
     better = rows["megaprs_better"]
     assert (better["traits"], better["regions"], better["losses"]) == (4, 4, 2)  # .02 behind isn't a loss, .04 is, and so is the fit that failed
     assert abs(better["difference"] - (-0.02 - 0.04 + 0.10 - 0.20) / 4) < 1e-12
     assert better["worst"] == "some 3: -0.200"
     assert rows["ridge"]["traits"] == 1 and rows["ridge"]["se"] is None
+    assert abs(rows["ridge"]["difference"] + 0.2) < 1e-12  # two fits of one trait count as their mean
 
 
 def test_the_report_is_judged_on_the_records_and_people_of_the_fit():
@@ -67,3 +70,26 @@ def test_the_report_is_judged_on_the_records_and_people_of_the_fit():
     assert found["deletion share"][1] == pytest.approx(np.cov(part, whole, bias=True)[0, 1] / whole.var(), rel=1e-3) == found["deletion share"][-1]
     assert found["short_indel apart"][-1] == pytest.approx(0.09 * 2 * records["frequency"][4] * (1 - records["frequency"][4]), rel=1e-4)
     assert found["all variance"][0] == pytest.approx(0.81 * whole.var(), rel=1e-3) and found["all variance"][2] == pytest.approx(1.21 * whole.var(), rel=1e-3)
+
+
+def test_knowing_where_a_record_lies_moves_its_prior_and_leaves_the_average_as_it_was(tmp_path: Path) -> None:
+    (tmp_path / "elements.csv").write_text("start,end,unit\n100,249,0\n500,749,1\n1000,1149,0\n")
+    (tmp_path / "units.csv").write_text("gene,harm\n1,0.1\n0,0.1\n")
+    # A deletion reaches as far as it is long, an insertion has only its place, and an exon goes before other elements.
+    position, kind, size = np.array([80.0, 80.0, 249.5, 700.0, 600.0, 300.0]), np.array([4, 6, 0, 4, 0, 0]), np.array([30, 30, 0, 400, 0, 0])
+    assert works_of(tmp_path, position, kind, size).tolist() == [1, 0, 1, 1, 2, 0]
+    rng, count = np.random.default_rng(3), 20_000
+    position, kind, size = rng.uniform(1, 2_000, count), np.zeros(count, dtype=int), np.zeros(count, dtype=int)
+    works = works_of(tmp_path, position, kind, size)
+    effects = np.where(rng.random(count) < np.array([0.0, 0.5, 0.2])[works], np.array([0.0, 3.0, 1.0])[works] * rng.standard_normal(count), 0.0)
+    copies = rng.integers(20, SAMPLE[HOME], (count, len(GROUPS)))
+    np.savez(tmp_path / "sites.npz", copies=copies, kind=kind, position=position, size=size, many=effects)
+    relation = Relation.of([tmp_path], "many", True)
+    records = {"kind": kind, "frequency": copies[:, GROUPS.index(HOME)] / (2 * SAMPLE[HOME]), "works": works}
+    before = relation.weights[relation.at(records)]
+    exons, elements = relation.knowing(records, (1,)), relation.knowing(records, (1, 2))
+    for after in (exons, elements):
+        np.testing.assert_allclose(after.sum(axis=1), 1.0)
+        np.testing.assert_allclose(after.mean(axis=0), before.mean(axis=0), atol=0.01)
+    assert abs(exons[works == 1, 0].mean() - 0.5) < 0.03 and abs(exons[works != 1, 0].mean() - np.mean(effects[works != 1] == 0)) < 0.02
+    assert abs(elements[works == 2, 0].mean() - 0.8) < 0.03 and elements[works == 0, 0].min() > 0.98

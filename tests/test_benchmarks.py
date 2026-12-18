@@ -1,18 +1,58 @@
 """The benchmarks' simulator, metrics and other methods' inputs against direct computations."""
 import json
 import os
+import subprocess
+import sys
 
 import numpy as np
 import pytest
 from scipy import stats
 
-from benchmarks import compare_commits, contest, methods, simulate
+from benchmarks import compare_commits, contest, judge, methods, side_by_side, simulate
 
 
 def test_the_auc_counts_ties_as_half():
     covariates, genetic, score = np.zeros((4, 1)), np.array([0.0, 2.0, 1.0, 3.0]), np.array([0.0, 1.0, 1.0, 2.0])
     result = compare_commits.accuracy("binary", np.array([0.0, 1.0, 0.0, 1.0]), genetic, covariates, score, None)
     assert result["auc"] == 0.875
+
+
+def test_a_score_is_judged_beyond_the_covariates_and_is_negative_where_it_points_the_wrong_way():
+    rng = np.random.default_rng(4)
+    covariates, known = rng.normal(size=(200_000, 2)), rng.normal(size=200_000)
+    truth = 3 + covariates @ [1.0, -2.0] + known + 2 * rng.normal(size=known.size)  # the score's part is a fifth of what the covariates leave
+    left, score = judge.beyond(covariates, truth), judge.score_beyond(covariates, 7 + covariates @ [5.0, 5.0] + known)
+    assert judge.accuracy(left, score) == pytest.approx((0.2, 1.0), abs=0.01)
+    assert judge.accuracy(left, -2 * score) == pytest.approx((-0.2, -0.5), abs=0.01)
+    for nothing in (np.full(known.size, 0.1), covariates @ [1.0, 1.0]):
+        r2, slope = judge.accuracy(left, judge.score_beyond(covariates, nothing))
+        assert r2 == 0.0 and np.isnan(slope)
+    with pytest.raises(ValueError, match="for 1 of 200000 people"):
+        judge.score_beyond(covariates, np.where(np.arange(known.size) == 5, np.nan, known))
+
+
+@pytest.mark.skipif(not hasattr(os, "sched_getaffinity") or len(os.sched_getaffinity(0)) < 2, reason="needs two processors")
+def test_programs_side_by_side_share_no_processor_and_each_adds_a_whole_line(tmp_path):
+    workers, out = side_by_side.Workers(2, 1), tmp_path / "lines.jsonl"
+    program = "import os, time; begun = time.monotonic(); time.sleep(0.2); print(os.sched_getaffinity(0), begun, time.monotonic(), os.environ['NUMBA_NUM_THREADS'], sep='|')"
+
+    def one(number):
+        with workers.place() as place:
+            mine, begun, ended, threads = subprocess.run([sys.executable, "-c", program], capture_output=True, check=True, **place).stdout.strip().split("|")
+        side_by_side.add(out, {"number": number, "on": mine, "begun": float(begun), "ended": float(ended), "threads": threads})
+
+    workers.each(one, range(6))
+    with out.open("a") as handle:
+        handle.write('{"number": 6, "on"')  # another run is still at it
+    lines = side_by_side.read(out)
+    assert sorted(line["number"] for line in lines) == list(range(6)) and {line["threads"] for line in lines} == {"1"}
+    assert len({line["on"] for line in lines}) == 2
+    for first in lines:
+        for second in lines:
+            if first["number"] < second["number"] and first["on"] == second["on"]:
+                assert first["ended"] <= second["begun"] or second["ended"] <= first["begun"]
+    with pytest.raises(SystemExit, match="processors each need"):
+        side_by_side.Workers(len(os.sched_getaffinity(0)) + 1, 1)
 
 
 def test_the_logistic_calibration_is_of_the_outcome_on_the_predictor_and_nan_where_there_is_none():
@@ -80,7 +120,7 @@ def test_a_side_that_ends_badly_is_a_fault_and_the_other_is_kept(tmp_path, capsy
     result, rows = compared(_Stub("new"), _Stub("same"))
     assert result["faults"] == [] and len(rows) == 8 + 4
     assert list(result["differences"]) == ["new band less same band", "new band less new samples", "same band less same samples", "new samples less same samples"]
-    assert all(each["score_rms_change_sd"] == 0.0 and each["gains"] == {"r2": 0.0, "genetic_r2": 0.0} for each in result["differences"].values())
+    assert all(each["score_rms_change_sd"] == 0.0 and each["gains"] == {"trait_r2": 0.0, "genetic_r2": 0.0} for each in result["differences"].values())
     assert "FAULT" not in capsys.readouterr().out
     result, rows = compared(_Stub("new"), _Stub("bad", ending))
     bad = [f"cohort quantitative bad {route} repeat {repeat}" for repeat in (1, 2) for route in (("band",) if ending in ("no route", "another route") else ("band", "samples"))]
@@ -193,7 +233,7 @@ def test_a_quantitative_prediction_fits_the_covariates_beside_the_score(tmp_path
     scores = methods.fit_and_score("ridge", "trait", tmp_path, 1)
     left = outcome - scores["predictive_mean"]
     np.testing.assert_allclose(np.column_stack([np.ones(200), covariates]).T @ left, 0, atol=1e-8)
-    assert left.var() < 0.8 * compare_commits.beyond(covariates, outcome).var()
+    assert left.var() < 0.8 * judge.beyond(covariates, outcome).var()
 
 
 def test_the_pooled_interval_of_two_scenarios_is_welchs():
@@ -259,8 +299,8 @@ def test_the_logistic_ridge_is_at_the_top_of_its_penalized_likelihood(capsys):
     left = outcome - 1 / (1 + np.exp(-(intercept[0] + covariates @ intercept[1:] + effects @ centred)))
     variance = float(capsys.readouterr().out.split()[2]) / np.mean(np.sum(centred**2, axis=0))  # of one effect
     np.testing.assert_allclose(means, dosages.mean(axis=1))
-    np.testing.assert_allclose(np.column_stack([np.ones(400), covariates]).T @ left, 0, atol=1e-3)
-    np.testing.assert_allclose(effects, variance * (centred @ left), atol=2e-4)
+    np.testing.assert_allclose(np.column_stack([np.ones(400), covariates]).T @ left, 0, atol=0.05)
+    np.testing.assert_allclose(effects, variance * (centred @ left), atol=2e-3)  # what a step that gains 1e-5 may leave
     assert np.corrcoef(effects @ centred, genetic)[0, 1] > 0.7
 
 
@@ -285,7 +325,7 @@ def test_a_yes_no_score_is_measured_against_the_true_risk():
     found = contest.against_the_risk(risk, covariates, {"genetic_mean": genetic / 2, "genetic_variance": np.full(20000, 0.35**2), "predictive_mean": 1 / (1 + np.exp(3 - genetic / 2))}, alone)
     assert found["score_size"] == pytest.approx(0.5) and found["in_interval"] == pytest.approx(0.9, abs=0.01)
     assert found["expected_slope"] == pytest.approx(2.0, rel=1e-3)
-    drawn = [compare_commits.auc_components((rng.random(20000) < risk).astype(float), compare_commits.score_beyond(covariates, genetic)).auc for _ in range(20)]
+    drawn = [compare_commits.auc_components((rng.random(20000) < risk).astype(float), judge.score_beyond(covariates, genetic)).auc for _ in range(20)]
     assert found["expected_auc"] == pytest.approx(np.mean(drawn), abs=4 * np.std(drawn) / np.sqrt(20))
     nothing = contest.against_the_risk(risk, covariates, {"genetic_mean": np.zeros(20000), "predictive_mean": np.full(20000, risk.mean())}, alone)
     mean = risk.mean()

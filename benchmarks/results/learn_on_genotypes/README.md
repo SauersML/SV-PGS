@@ -1,16 +1,12 @@
 # Can the effects' law be learned from the genotypes, without the products of all records with each other?
 
-<!-- version -->
-*Made with 17d09b91 (2026-12-17), the newest of 2 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
-<!-- /version -->
-
 **Answer.** Yes for 10,000 people and 10,000 records, if every round draws all effects anew: the r2 is then .0003 below that of the same learner with all products (standard error .0006). With an eighth of the genome
 a round it isn't as good at this size, .0036 below on average (standard error .0033) and .055 for one trait. With 100,000 people and 100,000 records an eighth a round is enough on the two
 traits we tried: the r2 is within .006 of the true law's after 65 rounds and within .005 after 260, from both starts, in 3.3 GB. But only after 260 rounds do the learned laws stand still, so only then can one tell without the truth.
 
 **Why.** The learner `benchmarks/averages/learn_law.py` finds the law of the effects from samples of them. It needs the product of every record with every other one, which is 40 GB for 100,000 records and 4 TB for a
 million. `benchmarks/averages/learn_on_genotypes.py` takes the same steps, but its samples come from the package's own chains, which go through the genotypes piece by piece and keep what is left of the trait
-in every person. Since commit 7a057552 these steps are in the package, `sv_pgs/law_learning.py`; the numbers here are from before.
+in every person. Since commit 7a057552 these steps are in the package, `sv_pgs/law_learning.py`. Nothing here comes from the package's fit: the numbers are the benchmark's own learner's.
 
 **What is compared.** Sixteen simulated traits with a heritability of .05, eight of each kind: `measured`, where one record in 100 acts, and `published`, where about 14 of all do. Each law is learned from two starts, `few`
 and `wide`. r2 is with the true genetic value in 10,000 people outside the fit, beyond the covariates. Every law is compared with the one that the learner with all products finds for the same trait from the same start.

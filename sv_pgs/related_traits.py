@@ -31,8 +31,8 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.binary_likelihood import logistic_expectations, predictive_intercept_shift, shared_genetic_variance
-from sv_pgs.column_space import covariate_basis
 from sv_pgs.compiled import compiled, launch
+from sv_pgs.covariates import covariate_basis
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.progress import log
 from sv_pgs.saved_fit import FittedPeople
@@ -40,10 +40,13 @@ from sv_pgs.saved_fit import FittedPeople
 if TYPE_CHECKING:
     from sv_pgs.stage2_wiring import FittedModels
 
+# How long the sampler runs, chosen by hand: end it by its own Monte Carlo error, once that is small against the weights' posterior spread (the seed only names
+# its random numbers).
 SWEEPS, LEARNING_SWEEPS, BURN, ROUNDS, SEED = 4000, 200, 100, 30, 20261217
 """The sampler's sweeps for the weights, those of each of the ``ROUNDS`` before it that learn how related the traits are, and those that don't count."""
 NORMAL_MEDIAN = 0.4549
 """The median of a standard normal value's square."""
+# 2^16 effects are added up at once; it changes the memory, the time and the last digits alone.
 _ROWS = 1 << 16
 """The effects that are added up at once."""
 
@@ -110,6 +113,7 @@ def seen(genetic: F64Array, residual: F64Array, covariance: F64Array, curvature:
     square = (np.square(alone.met) / np.diag(covariance)[:, None])[apart]
     noise = np.broadcast_to(1.0 / alone.information, alone.met.shape)[apart]
     low, high = 0.0, float(np.max(square)) / NORMAL_MEDIAN
+    # Halvings of a bracket that begins at 0: they leave 2^-60 of its upper end, less than a double's rounding there (2^-53).
     for _halving in range(60):
         middle = 0.5 * (low + high)
         low, high = (middle, high) if np.median(square / (noise + middle)) > NORMAL_MEDIAN else (low, middle)
@@ -135,6 +139,7 @@ def _sampled(unit, field, information, often, centre, square, sweeps, burn, seed
                     continue
                 slope = left[e] + information[d] * weight[e] + centre[e] / square[e]
                 value = slope * shrunk[e]
+                # The largest double is e^709.8: past e^700 the chance is under 1e-304, nothing in any sum it enters, and the exponential stays finite.
                 chance = 1.0 / (1.0 + np.exp(min(-(prior[e] + 0.5 * slope * value), 700.0)))
                 if sweep >= burn:
                     chances[d, e] += chance
@@ -159,6 +164,8 @@ def combined(relations: Pairs) -> tuple[F64Array, F64Array]:
     unit = relations.covariance / np.outer(size, size)
     field = ((relations.met / size[:, None]) * relations.information).T
     # The start counts as one relative with a weight of .5 for every trait. The centre is learned too: many relatives that all say the same would each be shrunk to 0, and their sum with them.
+    # 0.25, 1e-9: the start, one relative with a weight of .5 that also counts in every later round, and the share by which two scores of the same trait are
+    # divided evenly are chosen by hand: take the first from the pairs' own measured correlations, and solve the two equations by their rank.
     often, centre, square = 1.0 / count, 0.0, 0.25
     for step in range(ROUNDS):
         mean, squares, chances = launch(_sampled, unit, field, relations.information, often, centre * size, square * own, LEARNING_SWEEPS if step < ROUNDS - 1 else SWEEPS, BURN, SEED + step * count)

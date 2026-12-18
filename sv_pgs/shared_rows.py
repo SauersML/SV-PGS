@@ -27,11 +27,15 @@ from sv_pgs.host_kernels import _LINE, launch, workers_for
 from sv_pgs.memory_broker import HOST, Lease, MemoryBroker, current_broker
 from sv_pgs.shared_codes import GROUP, PART, PARTS, PEOPLE, RUN, SharedCodes, stretch
 
+# Columns multiplied at once: whole 64-byte cache lines of float64, or half a line; a column has the same bits in each, so it changes the time alone.
 _WIDTHS = (64, 32, 16, 8, 4, 1)
 _L64, _L32, _L16, _L8, _L4, _L1 = ((0,) * width for width in _WIDTHS)
 """The numbers of columns the kernels are compiled for. A tuple of that length tells them, so that every inner loop has a fixed length."""
+# About how many sums of its own a product back is cut into: enough that most of 64 threads find work, and few enough that adding them up costs little beside
+# making them; it orders the terms of a sum and changes nothing else.
 _TASKS = 24
 """``_back`` adds people up in about so many tasks a tile, each with sums of its own: groups of records, and stretches of people where the groups are fewer."""
+# Rows of 64 columns, 34 MB: the sums of about fifty groups of 512 records, one task each; it orders the terms of a sum and changes nothing else.
 _ROOM = 65_536
 """The rows of one tile that the sums may always take, 34 MB. Up to so much is kept from one product to the next (``_Kept``)."""
 _FAST = {"contract"}
@@ -114,6 +118,7 @@ def _put_vector(typingctx, target, t, value, source, s, lanes):
     """target[t] += value source[s] with each row read, and written, as one vector, which the compiler cuts into the processor's own."""
     def generated(context, builder, signature, arguments):
         places, zero = [], context.get_constant(types.intp, 0)
+        # 3, 4, 8, 32: the places of the source and its row among the arguments, the bits of a byte and those of LLVM's shuffle mask.
         for own, row in ((0, 1), (3, 4)):
             array = arrayobj.make_array(signature.args[own])(context, builder, arguments[own])
             index = context.cast(builder, arguments[row], signature.args[row], types.intp)
@@ -395,10 +400,14 @@ def _next(taken, first, last, home):
 
 
 @compiled(nogil=True)
-def _wait(ended, tasks):
-    """Until so many tasks have ended; those not yet ended are in other threads' hands."""
-    while load(ended, 0) < tasks:
-        give_way()
+def _next_of_two(taken, later, ended, before, tasks, home):
+    """``_next`` of the tasks up to ``before`` and then, once all of those have ``ended``, of the others."""
+    task = _next(taken, 0, before, home)
+    if task < 0:
+        while load(ended, 0) < before:  # the last ones are in other threads' hands
+            give_way()
+        task = _next(later, before, tasks, home)
+    return task
 
 
 @compiled(parallel=True, nogil=True)
@@ -411,12 +420,9 @@ def _back(form, part, power, left, shift, factor, stretches, wide, at, sums, who
     taken, later, ended = np.zeros(threads * _LINE, np.int64), np.zeros(threads * _LINE, np.int64), np.zeros(_LINE, np.int64)
     for thread in numba.prange(threads):
         while True:
-            task = _next(taken, 0, before, np.int64(thread))
+            task = _next_of_two(taken, later, ended, before, tasks, np.int64(thread))
             if task < 0:
-                _wait(ended, before)
-                task = _next(later, before, tasks, np.int64(thread))
-                if task < 0:
-                    break
+                break
             # A thread's share of the first tasks are neighbouring people, for all tiles and groups.
             c, own = (task // groups % tiles, task // (groups * tiles) * groups + task % groups) if task < before else (task % tiles, task // tiles)
             column, width, held = wide[c, 0], wide[c, 1], sums[at[c] : at[c + 1]]
@@ -464,12 +470,9 @@ def _forward(form, part, power, right, shift, factor, wide, at, values, image, t
     taken, later, ended = np.zeros(threads * _LINE, np.int64), np.zeros(threads * _LINE, np.int64), np.zeros(_LINE, np.int64)
     for thread in numba.prange(threads):
         while True:
-            task = _next(taken, 0, before, np.int64(thread))
+            task = _next_of_two(taken, later, ended, before, tasks, np.int64(thread))
             if task < 0:
-                _wait(ended, before)
-                task = _next(later, before, tasks, np.int64(thread))
-                if task < 0:
-                    break
+                break
             c, own = task % wide.shape[0], task // wide.shape[0]
             column, width, held = wide[c, 0], wide[c, 1], values[at[c] : at[c + 1]]
             if width == len(_L64):

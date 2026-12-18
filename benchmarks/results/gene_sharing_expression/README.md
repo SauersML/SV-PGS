@@ -118,5 +118,5 @@ have about three genes with two such SVs, which is why the whole genome is read.
 
 ## How to repeat it
 
-[`run.toml`](run.toml) has the commands, and `inputs.tsv` the files with their sizes and SHA-256, 31 GB in all. The script is no longer on main but at `4416905699a0`. Its last command took 22 minutes with 7
+[`run.toml`](run.toml) has the commands, and `inputs.tsv` the files with their sizes and SHA-256, 31 GB in all. The script is no longer on main, and `run.toml` names a commit that holds it. Its last command took 22 minutes with 7
 workers, within 32 GB. It writes `variants.tsv` and `summary.tsv`.

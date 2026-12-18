@@ -28,7 +28,7 @@ from scipy.cluster.hierarchy import fcluster, linkage
 from scipy.spatial.distance import squareform
 from scipy.stats import norm, rankdata
 
-from benchmarks import compare_commits, contest, yeast_crosses
+from benchmarks import contest, judge, yeast_crosses
 from benchmarks.contest import records_of, write_cohort
 from benchmarks.expression_gain import ARMS, NOTABLE, discoveries, judged
 from benchmarks.fetch import File, fetched
@@ -237,13 +237,13 @@ def read(cohorts: Path, fits: Path, out: Path) -> None:
         for trait, outcome in outcomes.items():
             text = contest.rows([folder.with_name(folder.name + ending) for ending in ARMS.values()], fits, list(METHODS), [trait])
             found = pd.read_csv(io.StringIO(text), sep="\t", dtype=str, keep_default_na=False)
-            rows.append(found.assign(scenario=trait, seed=str(fifth), r2=found["trait_r2"]).drop(columns=["trait_r2", "auc", "cases", "log_loss"]))
+            rows.append(found.assign(scenario=trait, seed=str(fifth), r2=found["trait_r2_of_all"]).drop(columns=["trait_r2_of_all", "auc", "cases", "log_loss"]))
             known = measured[trait][held_out]
-            left = compare_commits.beyond(covariates[known], outcome[known])
+            left = judge.beyond(covariates[known], outcome[known])
             for method in METHODS:
                 scores = [fits / f"{folder.name}{ending}" / trait / f"{method}.npz" for ending in ARMS.values()]
                 if all(path.exists() for path in scores):
-                    without, with_them = ((left - compare_commits.score_beyond(covariates[known], np.load(path)["genetic_mean"][known])) ** 2 for path in scores)
+                    without, with_them = ((left - judge.score_beyond(covariates[known], np.load(path)["genetic_mean"][known])) ** 2 for path in scores)
                     for quantity, values in {"covariates": left**2, "without": without, "gain": without - with_them}.items():
                         errors.setdefault((method, trait, quantity), np.full(FIFTHS * BLOCKS, np.nan))[fifth * BLOCKS : (fifth + 1) * BLOCKS] = np.bincount(block[known], values, minlength=(fifth + 1) * BLOCKS)[fifth * BLOCKS :]
     pd.concat(rows).to_csv(out / "fits.tsv", sep="\t", index=False)

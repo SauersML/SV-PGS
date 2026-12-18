@@ -102,6 +102,7 @@ def evaluated_counts(selected: Sequence[I64Array], targets: F64Array, binary: bo
     return sum(rows.shape[0] for rows in selected), int(sum(targets[rows].sum() for rows in selected)) if binary else None
 
 
+# five-fold cross-fitting of the stacking weights, as in Hastie, Tibshirani and Friedman, The Elements of Statistical Learning (2009), section 7.10.1.
 STACKING_SPLITS = 5
 """The parts a held-out fold's families are dealt into for a stacked score (``stacked_scores``): each part's weights are
 fitted on the other four, so every weight trains on 80% of the fold's held-out people and never on the person it

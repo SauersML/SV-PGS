@@ -1,41 +1,37 @@
 """``effects_by_type``: every quantity against its definition, written out plainly on the same draws."""
 from __future__ import annotations
 
+import dataclasses
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, record_lengths
-from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
+from sv_pgs.draw_laws import SampledDraws, seed_key
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import (
-    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Finding, Layout, Tally, covariances, drawn, finding,
-    partners, quantities, taught, undetermined, variant_types, verdict, without_trend,
+    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, LEARNED, OF_REPEATS, PARTNERS, REPEAT, SHORT_INDEL, SMALL, SNV, Fitted, Layout,
+    Tally, covariances, drawn, finding, partners, quantities, taught, variant_types, without_trend,
 )
-from tests.oracles import draws_of
+from tests.oracles import normal_law
 
 DRAWS, PEOPLE, RECORDS = 40, 300, 900
 
 
 @pytest.fixture(scope="module")
 def study() -> dict[str, np.ndarray]:
-    """Records of six types on two chromosomes, with genotypes in LD, and a law of two modes over their effects."""
+    """Records of six types on two chromosomes, with genotypes in LD, and draws of their effects."""
     rng = np.random.default_rng(20261216)
     classes = rng.choice([SNV, "deletion", "insertion", "duplication", REPEAT, COPY_NUMBER], size=RECORDS, p=[0.6, 0.15, 0.1, 0.05, 0.06, 0.04])
     length = np.where(classes == SNV, 1.0, np.exp(rng.uniform(0, 9, RECORDS)).round())
     walk = np.cumsum(rng.normal(size=(RECORDS, PEOPLE)), axis=0)
     codes = walk - np.vstack([np.zeros((5, PEOPLE)), walk[:-5]])
     codes -= codes.mean(axis=1, keepdims=True)
-    law = ProductMixtureDraws(
-        class_index=rng.integers(0, 2, RECORDS), log_scale=rng.normal(size=RECORDS), log_density=np.log(np.array([[0.7, 0.2, 0.1], [0.3, 0.3, 0.4]])),
-        log_variance_grid=np.array([-8.0, -5.0, -2.0]), shift=rng.normal(scale=20, size=(2, RECORDS)), omega=np.full((2, RECORDS), 300.0), weights=np.array([[0.7, 0.2], [0.3, 0.8]]), place=np.arange(RECORDS) * 2 // RECORDS,
-        key=seed_key(5), draw_count=DRAWS,
-    )
     return {
         "types": variant_types(classes, length), "chromosome": np.repeat([1, 2], RECORDS // 2), "position": np.concatenate([np.sort(rng.integers(0, 10**6, RECORDS // 2)) for _ in range(2)]),
         "frequency": rng.uniform(0.001, 0.999, RECORDS), "length": length, "codes": codes / codes.std(axis=1, keepdims=True), "unit": rng.uniform(1, 5, RECORDS),
-        "law": draws_of(law),
+        "law": normal_law(rng.normal(scale=0.05, size=RECORDS), np.exp(rng.uniform(-6, -2, RECORDS)), DRAWS),
     }
 
 
@@ -44,7 +40,7 @@ def layout(study: dict[str, np.ndarray]) -> Layout:
 
 
 def read(study: dict[str, np.ndarray], working_bytes: int = 10**9) -> dict[tuple[str, str], np.ndarray]:
-    tally, values = drawn(study["law"], study["unit"], layout(study), lambda start, stop: study["codes"][start:stop], PEOPLE, working_bytes, 3)
+    (tally, values), = drawn([Fitted(study["law"], np.arange(RECORDS), np.ones(RECORDS), layout(study))], study["codes"].__getitem__, study["unit"], PEOPLE, working_bytes, 3)
     return quantities(tally, covariances(values))
 
 
@@ -98,6 +94,32 @@ def test_shares_are_covariances_and_add_up_to_one(study) -> None:
     np.testing.assert_allclose(found[ALL_STRUCTURAL, "share"], 1.0 - small, rtol=1e-9)
 
 
+@pytest.mark.parametrize(("working_bytes", "passes"), [(10**9, 1), (10**8, 2)])
+def test_models_read_together_are_what_each_is_alone(study, working_bytes: int, passes: int) -> None:
+    """Two models of different records: one pass reads none of them twice, and where the memory holds only one model there are two."""
+    kept, seen = np.flatnonzero(np.arange(RECORDS) % 3 > 0), []
+    other = layout({name: study[name][kept] for name in ("types", "chromosome", "position", "frequency", "length")})
+    models = [Fitted(study["law"], np.arange(RECORDS), np.ones(RECORDS), layout(study)), Fitted(study["law"].subset(kept), kept, np.random.default_rng(3).uniform(0.5, 2.0, kept.size), other)]
+
+    def centred(rows: np.ndarray) -> np.ndarray:
+        seen.append(rows)
+        return study["codes"][rows]
+
+    def found(asked: list[Fitted]) -> list[dict[tuple[str, str], np.ndarray]]:
+        return [quantities(tally, covariances(values)) for tally, values in drawn(asked, centred, study["unit"], PEOPLE, working_bytes, 3)]
+
+    alone = [found([model])[0] for model in models]
+    seen.clear()
+    together = found(models)
+    assert np.array_equal(np.sort(np.concatenate(seen)), np.sort(np.concatenate([np.arange(RECORDS), kept])) if passes == 2 else np.arange(RECORDS))
+    for one, both in zip(alone, together, strict=True):
+        assert one.keys() == both.keys()
+        for key in one:
+            np.testing.assert_allclose(both[key], one[key], rtol=1e-7, atol=1e-9)
+    # A model's scale turns its effects into those of a code: the same records at another scale are another model.
+    assert not np.allclose(together[0][ALL, "genetic_variance"], together[1][ALL, "genetic_variance"])
+
+
 def test_ratio_and_slopes_by_their_definitions(study) -> None:
     law, types = study["law"], study["types"]
     found = read(study)
@@ -149,29 +171,6 @@ def test_the_slopes_interval_holds_the_luck_of_the_draw() -> None:
     assert 0.8 <= held / 200 <= 0.96
 
 
-def test_the_fewest_variants_and_those_above_a_size(study) -> None:
-    law, types = study["law"], study["types"]
-    found = read(study)
-    effects = law.tile(0, RECORDS)
-    for name in (SNV, "deletion", REPEAT):
-        members = types == name
-        for part in HELD:
-            ordered = np.sort(effects[members] ** 2, axis=0)[::-1]
-            expected = np.argmax(np.cumsum(ordered, axis=0) >= part * ordered.sum(axis=0), axis=0) + 1
-            assert np.abs(found[name, f"variants_with_{part:.0%}"] - expected).max() <= 1  # variants within 2% count as equal
-        variance = effects[members] ** 2
-        np.testing.assert_allclose(found[name, "effective_variants"], 3 * variance.sum(axis=0) ** 2 / (variance**2).sum(axis=0), rtol=1e-3)
-        for size in SIZES:
-            np.testing.assert_allclose(found[name, f"above_{size:g}"], (np.abs(effects[members] * study["unit"][members, None]) > size).mean(axis=0), atol=5 / members.sum())
-
-
-def test_the_tiles_change_nothing(study) -> None:
-    whole, tiled = (read(study, size) for size in (10**9, 400_000))
-    assert whole.keys() == tiled.keys()
-    for key in whole:
-        np.testing.assert_allclose(tiled[key], whole[key], rtol=1e-9, err_msg=str(key))
-
-
 def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
     """Every effect from one source and known exactly: the ratio differs from 1 by luck alone, and nine intervals in ten hold 1."""
     rng = np.random.default_rng(7)
@@ -189,27 +188,19 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
     assert 0.82 <= held / 200 <= 0.96
 
 
-def test_verdicts() -> None:
-    assert verdict("ratio_to_small", 1.1, 9.0) == "above" and verdict("share_per_variant", 0.1, 0.9) == "below"
-    assert verdict("ratio_to_small", 0.4, 2.5) == UNKNOWN and verdict("ratio_to_small", 0.6, 1.9) == "about the same" and verdict("ratio_to_small", 0.4, 1.5) == "not clear"
-    assert verdict("slope_with_length", -0.6, 0.7) == UNKNOWN and verdict("slope_with_frequency", -0.9, -0.1) == "below"
-    assert [verdict("variance_beyond_small", *ends) for ends in ((0.1, 0.2), (-0.2, -0.1), (-0.1, 0.2))] == ["above", "below", "not clear"]
-    assert [undetermined(Finding(1.0, *ends, "")) for ends in ((0.02, 9105.0), (0.0, 1.0), (np.nan, np.nan), (0.6, 21.0))] == [True, True, True, False]
-    assert verdict("variants_with_50%", 10, 41) == UNKNOWN and verdict("variants_with_50%", 10, 39) == "" and verdict("share", 0.1, 0.9) == ""
-    assert finding("share", np.array([0.1, np.nan])).verdict == ""
-
-
 def test_what_a_trait_taught_its_law_is_told_by_column() -> None:
-    """Two starts, whose intervals count together; the columns in another order than the quantities, and one that no quantity stands for."""
+    """Two starts, whose intervals count together."""
     low, high = np.array([[-1.0, -0.1, 0.0, -9.0], [-0.5, -0.3, 0.2, -9.0]]), np.array([[1.0, 0.1, 1.0, 9.0], [1.5, 0.2, 0.9, 9.0]])
     law = SavedLaw(
-        starts=np.array(["few", "many"]), columns=np.array(["frequency", "SV", "SV length", "coding"]), means=np.zeros(4), spreads=np.ones(4), level=np.zeros(1), numbers=np.zeros((2, 12)),
+        starts=np.array(["few", "many"]), columns=np.array(["frequency", "SV", "SV length", "repeat"]), means=np.zeros(4), spreads=np.ones(4), level=np.zeros(1), numbers=np.zeros((2, 12)),
         matters=np.array([[0.4, 0.1, 1.0, 0.5], [0.6, 0.3, 0.8, 0.5]]), factors=np.stack([(low + high) / 2.0, low, high], axis=2), prior=np.array([[0.0, -2.5, 2.5]] * 4), by_round=np.zeros((2, 5, 12)),
     )
     said = taught(law)
-    assert set(said) == {"slope_with_frequency", "slope_with_length", "ratio_to_small"}
-    for quantity, expected in (("slope_with_frequency", (0.5, 0.5)), ("ratio_to_small", (0.1, 0.2)), ("slope_with_length", (0.2, 0.9))):
-        np.testing.assert_allclose(said[quantity], expected)
+    assert set(said) == set(law.columns.tolist()) and set(LEARNED.values()) | set(OF_REPEATS.values()) == set(said)
+    for column, expected in (("frequency", (0.5, 0.5)), ("SV", (0.1, 0.2)), ("SV length", (0.2, 0.9)), ("repeat", (3.6, 0.5))):
+        np.testing.assert_allclose(said[column], expected)
+    assert LEARNED["ratio_to_small"] == "SV" and OF_REPEATS["ratio_to_small"] == "repeat"
+    np.testing.assert_allclose(taught(dataclasses.replace(law, columns=np.array(["frequency", "repeat", "SV length", "repeat"])))["repeat"], (0.1, 0.2))
     assert taught(SavedLaw.none()) == {} == taught(None)
 
 

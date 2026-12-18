@@ -27,7 +27,7 @@ import numpy as np
 from scipy import stats
 
 from all_of_us.held_out_comparison import PairedComparison, meta_analysis
-from sv_pgs.column_space import column_space
+from sv_pgs.covariates import column_space
 
 GROUPS = ("eur", "afr", "amr")
 """The ancestry groups pooled across traits (the three largest in the held-out sets)."""

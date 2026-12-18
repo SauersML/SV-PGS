@@ -336,6 +336,13 @@ def test_the_table_has_every_record_s_correlation() -> None:
         numba.set_num_threads(workers)
 
 
+def test_copies_have_the_table_of_the_record_they_are_copies_of() -> None:
+    table = np.random.default_rng(3).integers(-32767, 32768, (90, 90)).astype(np.int16)
+    record = np.random.default_rng(4).integers(0, 90, 150)
+    np.testing.assert_array_equal(piece_sweeps._among_members(table, record), table[np.ix_(record, record)])
+    assert piece_sweeps._among_members(table, np.arange(90)) is table
+
+
 def test_people_count_in_a_table_by_their_weights() -> None:
     """Some not at all, also for a record that doesn't vary among the others: it has no correlation, whatever it has over everybody."""
     generator, samples = np.random.default_rng(15), 2_500
@@ -353,6 +360,19 @@ def test_people_count_in_a_table_by_their_weights() -> None:
     table = piece_sweeps.correlations(crosses(rows, piece_sweeps.shares_of(weights))) * piece_sweeps._UNIT
     np.testing.assert_allclose(table, expected, atol=0.01)
     np.testing.assert_array_equal(table, table.T)
+
+
+def test_a_record_that_does_not_vary_has_no_correlation_whatever_its_value() -> None:
+    """Its sums are exact, so what is left of its variance is rounding, and that is no correlation of one unit."""
+    generator, samples = np.random.default_rng(14), 2_500
+    codes = generator.integers(-127, 128, (6, samples)).astype(np.int8)
+    codes[1], codes[3], codes[4] = 37, 0, -127
+    codes[5] = codes[0]
+    table = piece_sweeps.correlations(crosses(CodeBlockTile(codes, codes.mean(axis=1), np.ones(6), np, 1 << 24).host_codes))
+    assert table[0, 5] == table[0, 0] == round(1.0 / piece_sweeps._UNIT)
+    np.fill_diagonal(table, 0)
+    constant = np.array([1, 3, 4])
+    assert not table[constant].any() and not table[:, constant].any()
 
 
 def test_exponentials_are_right_to_the_last_digits() -> None:

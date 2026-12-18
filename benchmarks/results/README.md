@@ -35,7 +35,7 @@ columns under "Where the time went, and is it right?".
 | `records`, `variants` | How many variants the method was given, and which: `all`, `without SVs`, `with errors`. |
 | `method` | The method or the setting compared. In `compare.tsv` and `summary.tsv` its name has the variants behind it where they aren't `all`: `ldpred2, without SVs`. |
 | `scored` | The held-out people it was scored in: `all` or an ancestry group. |
-| `r2` | The squared correlation of the score with the true genetic value, or with what the README names. |
+| `r2` | The squared correlation of the score with the true genetic value, or with what the README names, both beyond the covariates. It is negative for a score that points the wrong way, so that chance alone gives 0 on average (`benchmarks/judge.py`). Most fits judged before 18 December 2026 have it without the sign: there it is negative where the slope is. |
 | `slope` | The slope of that value on the score, for a yes/no trait the slope of its log odds on the genetic score beside the covariates; 1 is right. |
 | `converged` | `yes`, `no`, or `failed` for a fit without a solution, whose model has no genetic effects; empty if the method doesn't say. |
 | `seconds`, `peak_gb`, `cores` | The fit's time, peak memory and cores. |

@@ -73,7 +73,7 @@ place of the genome, without the correction above.
 ## A measured trait's law of effects
 
 It is learned from samples of the effects, without a fixed point (`effect_law`, `law_learning`). Record $j$ acts with chance $p_j$, and then $\beta_j\sim N(0,u_je^t)$ with $t$ normal; otherwise its variance is one
-small number times $u_j$. Four numbers say this for the trait, and every column $d_j$ of the records (`annotation_design.LawColumns`: frequency, structural variants, annotations) adds one number times
+small number times $u_j$. Four numbers say this for the trait, and every column $d_j$ of the records (`annotation_design.LawColumns`: frequency, structural variants, repeats, short indels, annotations) adds one number times
 $d_j$ to $\mathrm{logit}\,p_j$ and one to $\log u_j$. While chains sample the effects at the numbers $x$, the mean over them of each effect's own slope is that of the exact evidence,
 
 $$\nabla_x\log p(y\mid x)=E\Big[\sum_j\nabla_x\log p(\beta_j\mid x)\,\Big|\,y,x\Big],$$
@@ -112,11 +112,9 @@ Where the priors' scores lie further from their average than the average lies fr
 fit says that the data leave its scores open. Two approximations: the ELBO takes linked effects as independent, and only two shapes are averaged.
 
 **The learned variance is no estimate of heritability.** The data fix where a class's density of log variance lies and how wide it
-is. Its mean variance hangs on the far upper tail, which they hardly fix. Simulated: 2,000 variants of four classes in pairs at
-correlation 0 or 0.8, a fifth of them with an effect, noise known, four data sets per setting. The summed prior variance came out 1.2
-to 1.9 times the true one when learned on the exact evidence and 1.2 to 2.8 times on the ELBO, in one class up to 3.4 times; the
-summed posterior $E\beta_j^2$ came out 0.97 to 1.04 times. In a real study the factor is not known. So a class's share and its
-enrichment are read from the posterior.
+is. Its mean variance hangs on the far upper tail, which they hardly fix, so it can come out far too large, by a factor that nobody
+knows in a real study. The posterior $E\beta_j^2$ doesn't hang on that tail. So a class's share and its enrichment are read from the
+posterior.
 
 ## Related traits
 

@@ -1,3 +1,4 @@
+# Nobody has run these steps again yet.
 # Every SV beside every gene within 1 Mb of it, and whether the SV's annotations say which gene it moves.
 data = "public 1000 Genomes genotypes and MAGE expression"
 

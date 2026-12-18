@@ -1,11 +1,11 @@
 """The compiled kernels on disk (sv_pgs/compiled.py): many processes at once, changed sources and damaged files."""
 from __future__ import annotations
 
+import ast
 import importlib
 import itertools
 import os
 import sys
-from collections import namedtuple
 from pathlib import Path
 
 import numba
@@ -13,7 +13,6 @@ import numba.core.caching
 import pytest
 from numba.core.dispatcher import Dispatcher
 
-from sv_pgs.compiled import compiled
 from tests.sources import SOURCES
 
 
@@ -105,16 +104,6 @@ def test_a_kernel_is_kept_through_changes_elsewhere_in_its_file_and_compiled_ane
             sys.modules.pop(name, None)
 
 
-def _first(pair):
-    return pair.first
-
-
-def test_a_named_tuple_with_its_fields_in_another_order_has_a_kernel_of_its_own(tmp_path, monkeypatch):
-    monkeypatch.setattr(numba.config, "CACHE_DIR", str(tmp_path))
-    for names in (("first", "second"), ("second", "first")):
-        assert compiled(nogil=True)(_first)(namedtuple("Pair", names)(first=1, second=2)) == 1
-
-
 def test_checkouts_share_a_folder_and_each_version_finds_its_own(modules, tmp_path):
     first = modules(1, 10, tmp_path / "one")
     assert first(2) == 21 and sum(first.stats.cache_misses.values()) == 1
@@ -174,6 +163,13 @@ def test_a_full_disk_ends_no_run(modules, monkeypatch):
         assert modules(1, 10)(2) == 21
 
 
-def test_every_kernel_of_the_package_is_kept_this_way():
+def test_no_parallel_kernel_writes_to_an_array_that_it_finds_in_a_tuple():
+    """Numba leaves such a line out without a word where nothing in the loop reads the array again, and the array keeps what was in the memory before."""
+    found = []
     for path in SOURCES:
-        assert path.name == "compiled.py" or "numba.njit" not in path.read_text(), f"{path}: use sv_pgs.compiled.compiled"
+        for kernel in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
+            if isinstance(kernel, ast.FunctionDef) and any("parallel=True" in ast.unparse(own) for own in kernel.decorator_list):
+                for place in ast.walk(kernel):
+                    if isinstance(place, ast.Subscript) and isinstance(place.ctx, ast.Store) and isinstance(place.value, ast.Attribute):
+                        found.append(f"{path.name}, {kernel.name}: {ast.unparse(place)}")
+    assert not found

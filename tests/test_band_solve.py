@@ -8,12 +8,13 @@ import pytest
 from scipy.linalg import lu_factor, lu_solve
 
 from sv_pgs.band_solve import InverseForm, inverse_form, mean_field_curvature, strong_records
-from sv_pgs.full_data_fit import _FullDataMeanField, moment_starts
+from sv_pgs.full_data_fit import _FullDataMeanField
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.prior_curvature import CavityCurvature, curvature_correction
 from sv_pgs.prior_search import FixedPoint
 from sv_pgs.scale_mixture import MixtureHyperparameters, ScaleMixturePrior, initial_hyperparameters
 from sv_pgs.tilted_laws import _data_objective
+from sv_pgs.trait_data import moment_starts
 from tests.stores import DRAWS
 from tests.test_binary_streamed import _problem
 from tests.test_full_data_fit import _two_trait_oracle

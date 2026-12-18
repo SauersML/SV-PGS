@@ -17,13 +17,11 @@ from sv_pgs import fit_journal, law_learning, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.finished import Unit
-from sv_pgs.fit_journal import Gone, Journal, OtherCourse, carried, keeping, kept, named, once, pause, recorded, tell
+from sv_pgs.fit_journal import Journal, carried, keeping, kept, named, once, pause, recorded, tell
 from sv_pgs.fit_model import fit
 from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
-from sv_pgs.memory_broker import HOST, MemoryBroker
 from sv_pgs.own_process import OwnProcess
 from sv_pgs.saved_values import Laid, encode
-from sv_pgs.shared_arrays import place_of
 from sv_pgs.side_by_side import side_by_side
 from tests.stores import DRAWS, TRAINING, trait_problem, trait_request, trait_store
 from tests.test_binary_streamed import _problem
@@ -181,39 +179,6 @@ def test_a_calculation_in_another_process_goes_on_as_well(tmp_path: Path, monkey
     assert sorted(made) == calculated == [0, 1, 2, 3, 10, 11, 13]
 
 
-def test_a_course_that_asks_for_something_else_says_so(tmp_path: Path) -> None:
-    def course(name: str) -> Any:
-        with keeping(tmp_path, FACTS):
-            return once(name, lambda: _large(np.ones(2)), keeps=True)
-
-    course("first")
-    np.testing.assert_array_equal(course("first").image, np.ones(2))
-    with pytest.raises(OtherCourse, match="second in place of first"):
-        course("second")
-    with keeping(tmp_path, {"inputs": "others"}):
-        assert once("second", lambda: 5) == 5
-
-
-def test_what_nothing_held_is_gone(tmp_path: Path) -> None:
-    def course() -> Any:
-        with keeping(tmp_path, FACTS):
-            kept(lambda: _large(np.ones(2)))
-            large = kept(lambda: _large(np.arange(1_000.0)))
-            once("answer", lambda: 1)
-            if stopping:
-                fit_journal._CURRENT.get().save()
-            return large
-
-    stopping = True
-    course()
-    stopping = False
-    with keeping(tmp_path, FACTS):
-        first, second = kept(lambda: None), kept(lambda: None)
-        assert isinstance(first, Gone) and first.image.size == 0
-        np.testing.assert_array_equal(second.image, np.arange(1_000.0))
-        assert place_of(second.image) is not None  # a search in another process has it without a copy
-
-
 def test_a_newer_save_that_did_not_come_back_whole_is_passed_over_and_goes(tmp_path: Path) -> None:
     made: list[int] = []
 
@@ -265,36 +230,6 @@ def test_a_fit_goes_on_while_its_save_is_written_and_the_save_is_what_it_was_the
     with keeping(tmp_path, FACTS):
         np.testing.assert_array_equal(once("answer", lambda: None).image, np.arange(5.0))
         assert once("next", lambda: 4) == 4  # which came after the save
-
-
-def test_one_fit_at_a_time_holds_a_copy_and_the_others_save_afterwards(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    written = _Written(monkeypatch)
-    monkeypatch.setattr(Journal, "_is_time", lambda _journal: True)
-    with keeping(tmp_path / "other", FACTS):
-        other = fit_journal._CURRENT.get()
-        held = [other.kept(lambda: _large(np.ones(3)))]
-        with keeping(tmp_path / "one", FACTS):
-            held.append(kept(lambda: _large(np.ones(3))))
-            once("answer", lambda: 1)
-            pause()
-            assert written.begun.wait(60)
-            other.once("answer", lambda: 2)
-            other.pause()
-            assert other._saves == 0
-            written.may.set()
-        pause()
-        assert other._saves == 1
-    assert (tmp_path / "other" / "course1").is_dir()
-
-
-def test_a_save_without_room_for_a_copy_is_on_the_disk_before_the_fit_goes_on(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    broker = MemoryBroker({HOST: 100})
-    monkeypatch.setattr(fit_journal, "current_broker", lambda: broker)
-    with keeping(tmp_path, FACTS):
-        once("small", lambda: _large(np.ones(2)), keeps=True)
-        once("large", lambda: _large(np.ones(50)), keeps=True)
-        assert (tmp_path / "course2").is_dir()
-    assert not broker.leases
 
 
 @pytest.mark.parametrize("fails", range(6))

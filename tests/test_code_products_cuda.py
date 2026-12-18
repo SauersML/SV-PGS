@@ -4,10 +4,10 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs.code_products import DIGIT_BITS, OPERAND_DIGITS, CodeBlockTile, operand_digits, recombine_digit_products
+from sv_pgs.code_products import DIGIT_BITS, OPERAND_DIGITS, CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from tests.budgets import cuda_budget
-from tests.test_code_products import _reference_digits, _signed_codes, _standardized
+from tests.test_code_products import _signed_codes, _standardized
 
 cupy = _try_import_cupy()
 FLOAT64_ROUNDING = float(np.finfo(np.float64).eps) / 2
@@ -50,53 +50,8 @@ def test_cuda_tile_products_match_the_cpu_tile(workspace_bytes: int) -> None:
         assert float(column_error.max()) < 1e-10
 
 
-@pytest.mark.parametrize("count", range(1, OPERAND_DIGITS + 1))
-@pytest.mark.parametrize("strided", [False, True])
-def test_cuda_digits_match_the_numpy_digits(count, strided) -> None:
-    rng = np.random.default_rng(8)
-    dense = rng.standard_normal((333, 4)) * np.exp(rng.uniform(-10, 10, 4))[None, :]
-    device = cupy.asarray(dense)
-    if strided:
-        dense, device = dense[::-2, ::2], device[::-2, ::2]
-    cpu_digits, cpu_scale = _reference_digits(dense, count)
-    cuda_digits, cuda_scale = operand_digits(device, cupy, count)
-
-    np.testing.assert_array_equal(cupy.asnumpy(cuda_digits), cpu_digits)
-    np.testing.assert_array_equal(cupy.asnumpy(cuda_scale), cpu_scale)
-    products = cupy.asarray(rng.integers(-2**20, 2**20, size=(9, cpu_digits.shape[1])).astype(np.int32))
-    np.testing.assert_allclose(
-        cupy.asnumpy(recombine_digit_products(products, cuda_scale, cupy)),
-        recombine_digit_products(cupy.asnumpy(products), cpu_scale, np),
-        rtol=0,
-        atol=0,
-    )
-
-
 def _bits(array) -> np.ndarray:
     return cupy.asnumpy(array).view(np.uint64)
-
-
-@pytest.mark.parametrize(("variants", "samples", "columns"), [(37, 1003, 1), (130, 4099, 7), (61, 20011, 33)])
-def test_cuda_sample_operand_gives_the_array_rmatmat_bit_for_bit(variants: int, samples: int, columns: int) -> None:
-    rng = np.random.default_rng(variants + columns)
-    tiles = [_tiles(rng, variants, samples)[0] for _ in range(3)]
-    left = cupy.asarray(rng.standard_normal((samples, columns)) * np.exp(rng.uniform(-30, 30, columns))[None, :])
-    operand = tiles[0].sample_operand(left, FLOAT64_ROUNDING)
-    for tile in tiles:
-        assert np.array_equal(_bits(tile.rmatmat(operand)), _bits(tile.rmatmat(left)))
-
-
-@pytest.mark.parametrize(("variants", "samples", "columns", "workspace_bytes"), [(37, 1003, 1, 1 << 33), (130, 4099, 7, 1 << 33), (64, 9001, 5, 600_000)])
-def test_cuda_accumulate_matmat_adds_matmat_bit_for_bit(variants: int, samples: int, columns: int, workspace_bytes: int) -> None:
-    rng = np.random.default_rng(3 * variants + columns)
-    expected = cupy.asarray(rng.standard_normal((samples, columns)))
-    fused = expected.copy()
-    for _ in range(3):
-        tile = _tiles(rng, variants, samples, workspace_bytes)[0]
-        right = cupy.asarray(rng.standard_normal((variants, columns)) * np.exp(rng.uniform(-30, 30, columns))[None, :])
-        expected += tile.matmat(right)
-        tile.accumulate_matmat(right, fused, FLOAT64_ROUNDING)
-    assert np.array_equal(_bits(fused), _bits(expected))
 
 
 def test_cuda_operand_spanning_the_int32_exact_depth_matches_exact_integers() -> None:

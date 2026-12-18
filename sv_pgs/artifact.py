@@ -33,7 +33,7 @@ from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore, read_manifest
-from sv_pgs.draw_laws import SampledDraws
+from sv_pgs.draw_laws import SampledDraws, range_of
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.fast_scoring import (
@@ -313,7 +313,7 @@ def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
     )
 
 
-def _with_fit(models: Sequence[FittedModel]) -> tuple[list[FittedModel], dict[str, str]]:
+def with_fit(models: Sequence[FittedModel]) -> tuple[list[FittedModel], dict[str, str]]:
     """``models`` without those whose fit failed, which are never scored, and these by name, each with the reason. Refused where none is left."""
     left, failed = [], {}
     for model in models:
@@ -481,13 +481,15 @@ class MeanScores:
 class Prediction:
     """Predictions [samples, ``model_names``]. The models without a fit have no column: ``failed`` names them, each with the reason.
     ``genetic`` holds the posterior-mean scores and their variances over K draws of the
-    fitted law (``fast_scoring``); ``linear_predictor`` adds the intercept and the covariates. ``predictive_mean`` is that for a
+    fitted law (``fast_scoring``), and ``genetic_range`` [2, samples, models] the ends of each score's range (``draw_laws.range_of``): for the
+    genetic value alone, so the trait's noise isn't in it. ``linear_predictor`` adds the intercept and the covariates. ``predictive_mean`` is that for a
     quantitative trait and P(y = 1) for a binary one, over the covariates' own variance and one genetic variance for everyone
     (``ScoringModel.genetic_variance``); ``predictive_variance`` is the predictor's variance over the draws plus the noise's, or p (1 - p)."""
 
     model_names: tuple[str, ...]
     failed: dict[str, str]
     genetic: GeneticScores
+    genetic_range: F64Array
     linear_predictor: F64Array
     predictive_mean: F64Array
     predictive_variance: F64Array
@@ -559,7 +561,7 @@ def predict_models(
     follows without the intercept). ``sample_indices`` are ascending."""
     if any(model.covariate_names != models[0].covariate_names for model in models):
         raise ValueError("models scored in one read must share their covariate names.")
-    models, failed = _with_fit(models)
+    models, failed = with_fit(models)
     _checked_store(models, store)
     samples, values = _checked_people(store, sample_indices, covariates, models[0].covariate_names)
     genetic, linear_predictor = _scores(models, store, samples, values, budget, None)
@@ -569,11 +571,11 @@ def predict_models(
 def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
     """Score the models of ``model`` that have a fit on the store columns ``sample_indices``, distinct and in any order, whose covariates are
     ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model whose
-    search did not settle (``prior_settled``) has no variances (NaN) unless its posterior was ``sampled``: its draws spread about the state it stopped at, not about
+    search did not settle (``prior_settled``) has no variances and no ranges (NaN) unless its posterior was ``sampled``: its draws spread about the state it stopped at, not about
     a solution, where sampled ones spread as the posterior at the prior it returns. One
     that found nothing (``found_nothing``) has none of its genetic scores, near 0 and no measure of what it missed; its
     predictive variance stands, since what a fit does not explain is in its noise."""
-    (model,), failed = _with_fit([model])
+    (model,), failed = with_fit([model])
     _checked_store([model], store)
     samples, values = _checked_people(store, sample_indices, covariates, model.covariate_names)
     drawless = [name for name, scoring in zip(model.model_names, model.scoring) if not scoring.draw_count]
@@ -583,8 +585,10 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     samples, values = samples[order], values[order]
     design = np.column_stack([np.ones(samples.size), values])
     variances = np.empty((samples.size, len(model.scoring)))
+    ends = np.empty((2, *variances.shape))
 
     def linear_variance(index: int, deviations: F64Array) -> None:
+        ends[..., index] = range_of(deviations.T)
         # A draw moves the linear predictor by its genetic score's and its covariate coefficients' moves together.
         scoring = model.scoring[index]
         deviations += (scoring.covariate_draws - scoring.alpha[:, None]).T @ design.T
@@ -603,12 +607,14 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
     known = np.asarray(model.certificate["prior_settled"], dtype=bool) | np.asarray(model.certificate["sampled"], dtype=bool)
-    genetic.variances[:, ~known | found_nothing(model.certificate)] = np.nan
+    ends += genetic.means
+    for unknown in (genetic.variances, *ends):
+        unknown[:, ~known | found_nothing(model.certificate)] = np.nan
     predictive_variance[:, ~known] = np.nan
     given = np.argsort(order)
     return Prediction(
         model_names=model.model_names, failed=failed,
-        genetic=GeneticScores(genetic.means[given], genetic.variances[given]), linear_predictor=linear_predictor[given],
+        genetic=GeneticScores(genetic.means[given], genetic.variances[given]), genetic_range=ends[:, given], linear_predictor=linear_predictor[given],
         predictive_mean=predictive_mean[given], predictive_variance=predictive_variance[given],
     )
 
@@ -628,15 +634,13 @@ def write_effects(model_path: str | Path, store_path: str | Path, people_path: s
     people, prevalence = np.unique(np.asarray(given["sample_indices"], dtype=np.int64)), given.get("prevalence")
     if prevalence is not None and np.shape(prevalence) != (len(model.model_names),):
         raise InputError(f"{people_path} needs one prevalence for each of the {len(model.model_names)} models.")
-    names = model.model_names
-    (model,), failed = _with_fit([model])
-    if prevalence is not None:
-        prevalence = np.asarray(prevalence)[[names.index(name) for name in model.model_names]]
+    by_name = {} if prevalence is None else dict(zip(model.model_names, np.asarray(prevalence, dtype=np.float64).tolist()))
+    (model,), failed = with_fit([model])
     with DosageStore.open(store_path) as store:
         _checked_store([model], store)
         if people.size < 2 or people[0] < 0 or people[-1] >= store.n_samples:
             raise InputError(f"{people_path}: sample_indices must be two or more columns of the store's {store.n_samples}.")
-        lines = effect_report(model.model_names, model.scoring, model.hyperparameters, model.noise_variance, np.asarray(model.certificate["prior_settled"], dtype=bool), found_nothing(model.certificate), store, people, prevalence, budget.host_bytes // 2, budget.cpu_threads)
+        lines, = effect_report([model], store, people, by_name, budget.host_bytes // 2, budget.cpu_threads)
     with _staging(output) as staging:
         (staging / output.name).write_text("".join("\t".join(f"{cell:.6g}" if isinstance(cell, float) else str(cell) for cell in line) + "\n" for line in [REPORT, *lines]), encoding="utf-8")
         os.rename(staging / output.name, output)
@@ -688,6 +692,8 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
                 sample_indices=people["sample_indices"],
                 genetic_mean=prediction.genetic.means,
                 genetic_variance=prediction.genetic.variances,
+                genetic_low=prediction.genetic_range[0],
+                genetic_high=prediction.genetic_range[1],
                 linear_predictor=prediction.linear_predictor,
                 predictive_mean=prediction.predictive_mean,
                 predictive_variance=prediction.predictive_variance,

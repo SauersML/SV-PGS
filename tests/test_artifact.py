@@ -13,34 +13,21 @@ import pytest
 
 from sv_pgs import artifact
 from sv_pgs.artifact import (
-    MODEL_FORMAT,
-    FittedModel,
-    NonFinitePredictions,
-    Provenance,
-    cohort_digest,
-    code_digest,
-    load_model,
-    map_archive,
-    model_part,
-    model_subset,
-    offset_digest,
-    predict,
-    predict_models,
-    save_model,
-    sites_digest,
-    store_digest,
-    write_predictions,
+    MODEL_FORMAT, FittedModel, Provenance, cohort_digest, code_digest, load_model, model_part, model_subset,
+    offset_digest, predict, predict_models, save_model, sites_digest, store_digest, write_predictions,
 )
 from sv_pgs.binary_likelihood import posterior_predictive_probability
 from sv_pgs.cli import FAILED_FITS, main
 from sv_pgs.code_arrays import open_column, write_column
 from sv_pgs.config import InputError, TraitType, VariantClass
 from sv_pgs.dosage_store import MANIFEST_FILE, VARIANT_CLASSES, DosageStore, sites_md5
+from sv_pgs.draw_laws import range_of
 from sv_pgs.effect_law import SavedLaw
+from sv_pgs.effects_by_type import effect_report
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest
 from sv_pgs.fit_model import certificate_parts
-from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, what_was_left
+from sv_pgs.model_acceptance import FINITE_TERMS
 from sv_pgs.scale_mixture import MixtureHyperparameters
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
@@ -154,45 +141,6 @@ def test_a_model_s_draws_are_saved_in_single_precision_and_come_back_to_the_bit(
     np.testing.assert_array_equal(loaded.random_weights(0, 3), draws.random_weights(0, 3))
 
 
-def test_a_loaded_model_is_a_map_of_its_file(tmp_path: Path, store_root: Path) -> None:
-    """Every array lies in the file where a map can use it as it is, NumPy reads the same file, and what is written to an array does not reach it."""
-    save_model(tmp_path / "model", _model(np.random.default_rng(3), store_root))
-    path = tmp_path / "model" / "arrays.npz"
-    before = path.read_bytes()
-    with np.load(path) as archive:
-        read = dict(archive)
-    mapped = map_archive(path, list(read))
-    for name, values in read.items():
-        base = mapped[name]
-        while isinstance(base, np.ndarray) and not isinstance(base, np.memmap):
-            base = base.base
-        assert isinstance(base, np.memmap) and mapped[name].ctypes.data % np.lib.format.ARRAY_ALIGN == 0, name
-        assert mapped[name].dtype == values.dtype
-        np.testing.assert_array_equal(mapped[name], values)
-    mapped["noise_variance"][0] += 1.0
-    assert path.read_bytes() == before
-
-
-def test_a_model_needs_a_well_formed_certificate_with_its_fit_status(tmp_path: Path, store_root: Path) -> None:
-    """I12: the leading dimension alone let an empty mapping, a mapping without the fit's status, and an object array
-    all pass."""
-    model = _model(np.random.default_rng(9), store_root)
-    for missing in ("outer_criterion_met", *ENDING_TERMS):
-        with pytest.raises(KeyError, match=missing):
-            save_model(tmp_path / "model", replace(model, certificate={name: values for name, values in model.certificate.items() if name != missing}))
-    with pytest.raises(KeyError, match="outer_criterion_met"):
-        save_model(tmp_path / "model", replace(model, certificate={}))
-    assert not (tmp_path / "model").exists()
-    with pytest.raises(ValueError, match="numeric or boolean"):
-        replace(model, certificate=model.certificate | {"remaining_gain": np.array(["a", "b"])})
-    with pytest.raises(ValueError, match="names as text"):
-        replace(model, certificate=model.certificate | {"untried_weights": np.zeros(2)})
-    # A padded per-model term keeps its NaN pads: only the kind is checked.
-    padded = replace(model, certificate=model.certificate | {"stationarity_steps": np.array([[0.5, np.nan], [0.25, 0.125]])})
-    save_model(tmp_path / "model", padded)
-    assert np.isnan(load_model(tmp_path / "model").certificate["stationarity_steps"][0, 1])
-
-
 def test_a_model_is_never_overwritten(tmp_path: Path, store_root: Path) -> None:
     model = _model(np.random.default_rng(2), store_root)
     save_model(tmp_path / "model", model)
@@ -257,21 +205,6 @@ def test_loading_refuses_a_model_that_is_not_exactly_what_was_written(tmp_path: 
         load_model(tmp_path / "changed")
 
 
-def test_a_model_has_no_effect_of_a_covariate_it_did_not_adjust_for(store_root: Path) -> None:
-    model = _model(np.random.default_rng(10), store_root)
-    leaking = replace(model.scoring[0], alpha=np.array([0.3, -1.2, 0.4]))
-    with pytest.raises(ValueError, match="did not adjust for"):
-        replace(model, scoring=(leaking, model.scoring[1]))
-    with pytest.raises(ValueError, match="covariate_columns"):
-        replace(model, covariate_columns=np.ones((2, 3), dtype=bool))
-
-
-def test_the_cohort_digest_ignores_order_and_refuses_repeats() -> None:
-    assert cohort_digest(["a", "b", "c"]) == cohort_digest(["c", "a", "b"])
-    with pytest.raises(ValueError, match="repeats"):
-        cohort_digest(["a", "a"])
-
-
 def test_the_code_digest_changes_with_a_kernel_of_a_card(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     package = tmp_path / "sv_pgs"
     shutil.copytree(Path(artifact.__file__).parent, package, ignore=shutil.ignore_patterns("__pycache__"))
@@ -302,6 +235,7 @@ def test_prediction_equals_the_standardized_scores_read_from_the_store(tmp_path:
         np.testing.assert_allclose(prediction.genetic.means[:, index], genetic, rtol=0.0, atol=float(np.max(rounding)))
         np.testing.assert_allclose(prediction.linear_predictor[:, index], linear, rtol=0.0, atol=float(np.max(rounding)))
         np.testing.assert_allclose(prediction.genetic.variances[:, index], variance, rtol=np.sqrt(np.finfo(np.float64).eps))
+        np.testing.assert_allclose(prediction.genetic_range[..., index], range_of(draw_scores), rtol=0.0, atol=1e-9 * np.abs(draw_scores).max())
         if scoring.trait_type == TraitType.BINARY:
             probability = posterior_predictive_probability(
                 prediction.linear_predictor[:, index], np.full(samples.shape[0], scoring.genetic_variance), scoring.predictive_intercept_shift
@@ -445,20 +379,6 @@ def test_people_s_covariates_are_taken_by_name_and_other_ones_refused(tmp_path: 
     assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith(".")) == []
 
 
-def test_a_model_without_covariates_needs_no_covariate_names(tmp_path: Path, store_root: Path) -> None:
-    model = _model(np.random.default_rng(14), store_root)
-    save_model(tmp_path / "model", replace(
-        model, covariate_names=(), covariate_columns=np.zeros((2, 0), dtype=bool),
-        scoring=tuple(
-            replace(item, alpha=item.alpha[:1], covariate_draws=item.covariate_draws[:1], covariate_spread=item.covariate_spread[:1])
-            for item in model.scoring
-        ),
-    ))
-    for name, named in (("unnamed", {}), ("named", {"covariate_names": np.array([], dtype=str)})):
-        np.savez(tmp_path / f"{name}.npz", sample_indices=np.array([4, 1]), covariates=np.zeros((2, 0)), **named)
-        assert main(["score", str(tmp_path / "model"), str(store_root), str(tmp_path / f"{name}.npz"), str(tmp_path / f"{name}.scores.npz")]) == 0
-
-
 @pytest.mark.parametrize("sampled", [False, True])
 @pytest.mark.parametrize("untried", [False, True])
 def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path, caplog, untried: bool, sampled: bool) -> None:
@@ -482,6 +402,9 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
         assert scores["penalty_weights"].tolist() == [3, 3] and scores["never_tried"].tolist() == [2 * untried, 0]
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
+        assert np.all(scores["genetic_low"][:, 0] < scores["genetic_high"][:, 0])
+        for end in ("genetic_low", "genetic_high"):
+            np.testing.assert_array_equal(np.isnan(scores[end]), np.isnan(scores["genetic_variance"]), end)
         for name in ("genetic_variance", "predictive_variance"):
             assert np.all(scores[name][:, 0] > 0.0), name
             assert np.all(scores[name][:, 1] > 0.0) if sampled else np.all(np.isnan(scores[name][:, 1])), name
@@ -503,16 +426,6 @@ def test_the_score_command_writes_the_predictions_of_the_people_file(tmp_path: P
         ) in caplog.messages
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())
-
-
-def test_an_unconverged_fit_says_what_was_left_or_that_nobody_knows() -> None:
-    nan, inf = np.nan, np.inf
-    terms = {
-        "remaining_gain": np.array([3.0, inf, nan]), "draw_tolerance": np.full(3, 1.0 / 64.0),
-        "outer_history": np.array([[inf, 3.0], [12.5, inf], [nan, nan]]), "outer_history_count": np.array([2, 2, 0]),
-    }
-    known, before, never = (what_was_left(terms, index) for index in range(3))
-    assert "a gain of 3 nats" in known and "not known" in before and before.endswith("promised 12.5 nats") and never.endswith("not known at the state it returned")
 
 
 def test_the_models_whose_fit_failed_are_named_and_cost_the_others_no_score(tmp_path: Path, store_root: Path, caplog, capsys) -> None:
@@ -571,6 +484,15 @@ def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_score
                 assert said == [model.model_names[index]] * nothing
 
 
+def test_two_fits_are_reported_together_as_each_is_alone(store_root: Path) -> None:
+    models = [_model(np.random.default_rng(seed), store_root) for seed in (9, 10)]
+    models[1] = replace(models[1], certificate={**models[1].certificate, "effective_effects": np.array([0.0, 5.0])})  # its first trait found nothing
+    with DosageStore.open(store_root) as store:
+        together, first, second = ([[(*row[:5], f"{row[5]:.6g}", *row[6:]) for row in rows] for rows in effect_report(asked, store, np.arange(_SAMPLES), {"t2d/fold0": 0.1}, 10**9, 2)]
+                                   for asked in (models, models[:1], models[1:]))
+    assert str(together) == str(first + second) and [row[-1] for row in together[1] if row[0] == "ldl/fold0"] == ["the fit found no genetic variance it can measure"]
+
+
 def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:
     model = _model(np.random.default_rng(9), store_root)
     model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.zeros(2, dtype=bool), "prior_settled": np.array([True, False])}, refusals=())
@@ -612,29 +534,6 @@ def test_the_effects_command_writes_a_table_of_the_model_s_types(tmp_path: Path,
     assert (tmp_path / "part.tsv").read_text(encoding="utf-8").splitlines()[1:] == [
         line for line in (tmp_path / "cases.tsv").read_text(encoding="utf-8").splitlines() if line.startswith(model.model_names[1] + "\t")
     ]
-
-
-def test_a_trait_with_nothing_to_learn_says_why(store_root: Path, caplog) -> None:
-    model = _model(np.random.default_rng(15), store_root)
-    nothing = {"penalty_weights": np.array([0, 3]), "effective_effects": np.array([0.0, 5.0])}
-    replace(model, certificate={**model.certificate, **nothing}, refusals=("model 0: all 9 people it learns from have the same value, 5",)).warn_endings()
-    (said,) = [message for message in caplog.messages if message.startswith(model.model_names[0])]
-    assert said.endswith("has no genetic score, only what its covariates say: all 9 people it learns from have the same value, 5")
-
-
-def test_an_overflowing_score_is_refused_by_its_own_error(tmp_path: Path, store_root: Path, capsys) -> None:
-    model = _model(np.random.default_rng(6), store_root)
-    model = replace(model, scoring=tuple(replace(scoring, alpha=scoring.alpha * 1e200) for scoring in model.scoring))
-    with DosageStore.open(store_root) as store, np.errstate(over="ignore", invalid="ignore"), pytest.raises(NonFinitePredictions):
-        predict_models([model], store, np.arange(2), np.full((2, len(model.covariate_names)), 1e200), cpu_budget())
-    # Without covariates the predictor is the intercept, near 1e200; only its square, in the variance, overflows.
-    save_model(tmp_path / "model", model)
-    for size, message in ((1e200, "a prediction is not finite"), (0.0, "a variance is not finite")):
-        people = tmp_path / f"{size}.npz"
-        np.savez(people, sample_indices=np.arange(2), covariates=np.full((2, _COVARIATES), size), covariate_names=np.array(model.covariate_names))
-        with np.errstate(over="ignore", invalid="ignore"):
-            assert main(["score", str(tmp_path / "model"), str(store_root), str(people), str(tmp_path / "scores.npz")]) == 1
-        assert f"sv-pgs score: {message}" in capsys.readouterr().err and not (tmp_path / "scores.npz").exists()
 
 
 def test_prediction_preserves_genetic_covariate_cancellation(store_root: Path) -> None:

@@ -537,6 +537,27 @@ def test_frozen_probability_calibration_uses_only_reserved_development_families(
         np.testing.assert_allclose(predictions['calibrated_logits'][arm, :, model], frozen.logits(predictions['linear_predictor'][arm, :, model]))
 
 
+def test_a_model_whose_reserved_family_holds_one_class_has_no_probabilities_and_the_run_goes_on(fitting):
+    synthetic, client = fitting
+    # A fraction this small reserves one family for each disease model.
+    config = WorkspaceConfig.from_mapping({**synthetic.raw, 'calibration_fraction': .001})
+    summaries = run_pipeline(config, _bindings(_Recorder(), client), BUDGET, through='report')
+    cohort = np.load(config.run_directory / 'cohort' / 'cohort.npz')
+    names = json.loads((config.run_directory / 'cohort' / 'cohort.json').read_text())['model_names']
+    one_class = {
+        name for model, name in enumerate(names)
+        if cohort['calibration'][:, model].any() and np.unique(cohort['targets'][cohort['calibration'][:, model], cohort['model_traits'][model]]).size == 1
+    }
+    uncalibrated = summaries['score']['uncalibrated']
+    assert one_class and one_class <= set(uncalibrated)
+    logits = np.load(config.run_directory / 'score' / 'predictions.npz')['calibrated_logits']
+    calibrated = {(entry['arm'], entry['model']) for entry in json.loads((config.run_directory / 'score' / 'calibrators.json').read_text())}
+    for arm_index, arm in enumerate(ARMS):
+        for model, name in enumerate(names):
+            assert np.isfinite(logits[arm_index, :, model]).all() == ((arm, name) in calibrated)
+            assert not ((arm, name) in calibrated and arm in uncalibrated.get(name, []))
+
+
 def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone(fitting) -> None:
     """cross_fit false: each trait's one model trains on every fold but the test fold (fold 0 without a panel), is
     scored on that fold alone, and is the model the effects step reads; the report's cells hold the test fold only."""

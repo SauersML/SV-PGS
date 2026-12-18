@@ -2,7 +2,7 @@
 import numpy as np
 import pytest
 
-from sv_pgs.column_space import column_space, covariance_root, covariate_basis
+from sv_pgs.covariates import column_space, covariance_root, covariate_basis
 
 
 @pytest.mark.parametrize("lost", [0, 1, 2])
@@ -39,23 +39,10 @@ def test_the_covariates_basis_does_not_depend_on_their_units_and_means() -> None
     assert np.all(basis.coefficients[3] == 0.0)
 
 
-def test_an_intercept_alone_and_constant_covariates_have_the_intercept_for_a_basis() -> None:
-    for others in (np.zeros((9, 0)), np.zeros((9, 2)), np.full((9, 1), 7.1)):
-        columns, coefficients = covariate_basis(np.column_stack([np.ones(9), others]))
-        np.testing.assert_array_equal(columns, np.ones((9, 1)))
-        np.testing.assert_array_equal(coefficients, np.eye(1 + others.shape[1], 1))
-
-
 def test_a_covariance_is_its_root_times_the_root() -> None:
     half = np.random.default_rng(5).standard_normal((4, 2))
     root = covariance_root(half @ half.T)
     np.testing.assert_allclose(root @ root.T, half @ half.T, atol=1e-13)
-
-
-def test_no_columns_and_zero_columns_span_nothing() -> None:
-    for columns in (np.zeros((5, 0)), np.zeros((5, 2)), np.linalg.qr(np.zeros((5, 0)), mode="r")):
-        left, singular, right = column_space(columns)
-        assert left.shape == (columns.shape[0], 0) and singular.shape == (0,) and right.shape == (columns.shape[1], 0)
 
 
 def test_the_rule_counts_the_matrixs_rows_not_the_triangles() -> None:

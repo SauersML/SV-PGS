@@ -26,6 +26,7 @@ from sv_pgs.code_arrays import write_column
 from sv_pgs.config import InputError, VariantClass
 from sv_pgs.dosage_store import DosageStore, variant_column_directory
 from sv_pgs.gene_changes import OTHER_PROTEIN, SAME_PROTEIN, GeneChange, Transcript, Variant, gene_table, transcripts
+from sv_pgs.tables import write_packed
 from sv_pgs.variant_typing import (
     COMMUNITY_SV_MINIMUM_LENGTH,
     alt_is_symbolic_or_breakend,
@@ -140,6 +141,7 @@ class Reference:
     @cached_property
     def elements(self) -> dict[str, tuple[I64Array, I64Array]]:
         """The bounds of the promoter-like and of the enhancer-like elements."""
+        # The BED column with the class of an element.
         rows = self.rows("elements", 0, (1, 2, 5))
         kinds = np.array([row[2].partition(",")[0] for row in rows], dtype=str)
         bounds = np.array([row[:2] for row in rows], dtype=np.int64).reshape(-1, 2)
@@ -147,6 +149,7 @@ class Reference:
 
     @cached_property
     def duplications(self) -> tuple[I64Array, I64Array]:
+        # The UCSC column with the end of a duplication.
         return tuple(np.array(self.rows("duplications", 1, (2, 3)), dtype=np.int64).reshape(-1, 2).T)
 
 
@@ -180,6 +183,7 @@ def changed_spans(variants: Sequence[Variant]) -> tuple[I64Array, I64Array, I64A
             lines.append((number, variant.first, variant.stop))
         else:
             lines.append((number, max(variant.first - 1, 0), variant.first + 1))
+    # Numbers of a line: variant, first and stop.
     return tuple(np.array(lines, dtype=np.int64).reshape(-1, 3).T)
 
 
@@ -278,7 +282,7 @@ def annotate_store(root: Path, sites: Path, folder: Path, genes: Path) -> None:
             found, changes = annotate(variants, Reference(folder, chrom))
             columns.append(found if "sv_length" in table.annotations else found | {"sv_length": lengths})
             lines += [(int(start) + line.variant, chrom, int(places[line.variant, 0]), line.gene, line.change, "" if line.copies is None else line.copies, f"{line.share:.4g}") for line in changes]
-    with gzip.open(genes, "wt") as handle:
+    with write_packed(genes) as handle:
         handle.write("record\tchromosome\tposition\tgene\tchange\tworking_copies\tcoding_share\n")
         handle.writelines("\t".join(map(str, line)) + "\n" for line in lines)
     for chrom, found in zip(labels, columns):

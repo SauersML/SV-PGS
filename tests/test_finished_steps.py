@@ -15,7 +15,7 @@ from all_of_us.bucket import DownloadFailed
 from all_of_us.config import ARMS, WorkspaceConfig
 from all_of_us.mirror import PushIncomplete, fetch_restart, fetch_units, push
 from all_of_us.pipeline import run_pipeline
-from all_of_us.run import BASES, BATCHES, CARRIED, COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, STEP_NAMES, Finished, Run, fetch_step
+from all_of_us.run import BASES, CARRIED, COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, STEP_NAMES
 from sv_pgs.finished import RECORD, Unit, facts
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import BUDGET, _Recorder, _bindings, make_workspace
@@ -181,23 +181,6 @@ def test_nothing_changes_beside_a_finished_store_of_another_version(finished, fi
     assert first_made(**places, refit=True) == "samples" and store.read_bytes() == record
 
 
-@pytest.mark.parametrize("where", ["disk", "mirror", "base"])
-def test_the_key_of_a_finished_step_is_its_record_s(finished, first_made, tmp_path: Path, where: str) -> None:
-    """A person who checked that a new version changes nothing in a finished step gives its record the new key. The step then stays, with
-    the file it was begun under as it was, and a push leaves its copy alone."""
-    held, places = _lying(finished, tmp_path, where)
-    for step in STEP_NAMES:
-        (held / step / KEY_FILE).write_text("an older version's")
-    assert first_made(**places) == ("fit" if where == "base" else None)
-    if where == "disk":
-        copy = DirectoryRemote(tmp_path / "own")
-        for _time in range(2):
-            push(held, copy)
-            assert {name.split("/")[0] for name in copy.objects("") if name.endswith(f"/{COMPLETE_FILE}") and name.count("/") == 1} == set(STEP_NAMES)
-            shutil.rmtree(tmp_path / "own" / "store" / "store", ignore_errors=True)
-        assert first_made(mirror=copy) is None
-
-
 @pytest.mark.parametrize("saved", [0, len(ARMS) * 2])
 def test_a_begun_fit_of_another_key_in_the_mirror_stops_the_run_too(finished, first_made, tmp_path: Path, saved: int) -> None:
     held, places = _lying(finished, tmp_path, "mirror")
@@ -228,43 +211,6 @@ def test_what_a_step_reads_comes_here_and_the_run_ends_as_on_one_disk(finished, 
 def _write(path: Path, content: str) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(content)
-
-
-def test_a_step_that_changes_while_it_is_brought_here_is_not_taken(tmp_path: Path) -> None:
-    mirror = tmp_path / "mirror"
-    record = '{"key": "a", "summary": {}}'
-    _write(mirror / "cohort" / "table.tsv", "rows")
-    _write(mirror / "cohort" / COMPLETE_FILE, record)
-
-    class Changing(DirectoryRemote):
-        def download_range(self, name: str, *place) -> bool:
-            self.write(f"cohort/{COMPLETE_FILE}", b'{"key": "b", "summary": {}}')
-            return super().download_range(name, *place)
-
-    (tmp_path / "run").mkdir()
-    with pytest.raises(DownloadFailed, match="cohort changed at"):
-        fetch_step(Changing(mirror), "cohort", record.encode(), tmp_path / "run")
-    assert not (tmp_path / "run" / "cohort").exists()
-    run = Run(SimpleNamespace(run_directory=tmp_path / "run"), None, BUDGET, {}, mirror=DirectoryRemote(mirror))
-    assert run.find("cohort", "a") is None and isinstance(run.find("cohort", "b"), Finished)
-    assert run.summary("cohort") == {} and not (tmp_path / "run" / "cohort").exists()
-    assert (run.file("cohort/table.tsv")).read_text() == "rows" and run.elsewhere == {}
-
-
-def test_a_finished_step_comes_without_the_batches_it_was_made_from(tmp_path: Path) -> None:
-    """The push that sends its record removes them only after that."""
-    mirror, record = DirectoryRemote(tmp_path / "mirror"), b'{"key": "a", "summary": {}}'
-    for name, content in (("table.tsv", b"rows"), (COMPLETE_FILE, record), (f"{BATCHES}/one/rows.npy", b"part")):
-        mirror.write(f"cohort/{name}", content)
-
-    class Removing(DirectoryRemote):
-        def download_range(self, name: str, *place) -> bool:
-            self.delete([f"cohort/{BATCHES}/one/rows.npy"])
-            return super().download_range(name, *place)
-
-    (tmp_path / "run").mkdir()
-    fetch_step(Removing(tmp_path / "mirror"), "cohort", record, tmp_path / "run")
-    assert {path.name for path in (tmp_path / "run" / "cohort").iterdir()} == {"table.tsv", COMPLETE_FILE}
 
 
 def _model(fit: Path, arm: str, content: str) -> None:

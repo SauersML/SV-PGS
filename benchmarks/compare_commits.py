@@ -5,8 +5,8 @@
 Each commit's package fits the cohort (``benchmarks/simulate.py``) and scores new people, each step in a process of its
 own, in the order A B B A. A first run on the tiny cohort compiles the kernels and is not counted. A quantitative
 fit of an older commit runs over the summary band or the samples, whichever it expects to be cheaper; here it is asked for the
-samples, the only way a newer commit has. Phases nest, so their seconds do not add up. An r2 is beyond the covariates, and negative for a score
-that points the wrong way. Right are a calibration slope of 1 and an intercept of 0. Accuracy is the first repeat's; its
+samples, the only way a newer commit has. Phases nest, so their seconds do not add up. ``genetic_r2`` is with the true genetic value and
+``trait_r2`` with the trait, both beyond the covariates, and negative for a score that points the wrong way. Right are a calibration slope of 1 and an intercept of 0. Accuracy is the first repeat's; its
 standard errors cover the test people, not another cohort or trait, which needs other seeds. The command ends with
 status 1 if a fit failed, reached the limit, took another route than asked or left a person without a finite score.
 """
@@ -32,8 +32,9 @@ from pathlib import Path
 import numpy as np
 from scipy.stats import norm
 
-from all_of_us.held_out_comparison import auc_components, logistic_recalibration_coefficients, residualized
-from benchmarks import profile_log
+from all_of_us.held_out_comparison import auc_components, logistic_recalibration_coefficients
+from benchmarks import judge, profile_log
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.simulate import SIZES
 
 BASELINE = "58517c3"
@@ -172,19 +173,6 @@ def said(where: str) -> Iterator[None]:
         raise
 
 
-def beyond(covariates: np.ndarray, values: np.ndarray) -> np.ndarray:
-    """``values`` less their least-squares fit on the intercept and the covariates."""
-    return residualized(values, np.column_stack([np.ones(values.size), covariates]))
-
-
-def score_beyond(covariates: np.ndarray, score: np.ndarray) -> np.ndarray:
-    """``score`` beyond the covariates; zero where what is left is only rounding, as for a constant score. A score that isn't a number for everybody is an error, not a score of nothing."""
-    if not np.isfinite(score).all():
-        raise ValueError(f"the score isn't a number for {np.count_nonzero(~np.isfinite(score))} of {score.size} people")
-    left = beyond(covariates, score)
-    return left if np.linalg.norm(left) > np.sqrt(np.finfo(np.float64).eps) * np.linalg.norm(score) else np.zeros(score.size)
-
-
 def recalibration(outcome: np.ndarray, predictor: np.ndarray) -> tuple[float, float]:
     """The logistic intercept and slope of a binary outcome on ``predictor``, whose slope is 0 where it is constant. Both
     are nan where there are none, as when it separates the outcomes, so that one such fit does not end the comparison."""
@@ -219,19 +207,16 @@ def log_densities(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray |
 
 
 def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray | None, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray | None) -> dict[str, float]:
-    """The AUC and every r2 are of the score beyond the covariates; the log density is of the whole prediction. An r2 is
-    negative for a score that points the wrong way, so that chance alone gives 0 on average and not more."""
+    """The AUC and every r2 are of the score beyond the covariates; the log density is of the whole prediction. ``trait_r2`` is a
+    share of what the covariates leave of the trait. An r2 is negative for a score that points the wrong way (``judge.accuracy``)."""
     result = {}
-    residual, predicted = beyond(covariates, outcome), score_beyond(covariates, score)
-    constant = not predicted.any()
+    predicted = score_beyond(covariates, score)
     if trait == "binary":
         result["auc"] = auc_components(outcome, predicted).auc
     else:
-        along = residual @ predicted
-        result["r2"] = 0.0 if constant else float(along * abs(along) / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
+        result["trait_r2"] = judge.accuracy(beyond(covariates, outcome), predicted)[0]
     if genetic is not None:
-        correlation = 0.0 if constant else np.corrcoef(beyond(covariates, genetic), predicted)[0, 1]
-        result["genetic_r2"] = float(correlation * abs(correlation))
+        result["genetic_r2"] = judge.accuracy(beyond(covariates, genetic), predicted)[0]
     if log_density is not None:
         result["log_density"] = float(log_density.mean())
     return result

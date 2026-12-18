@@ -26,6 +26,7 @@ import os
 import time
 from collections.abc import Sequence
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 from functools import cache
 from itertools import product
 from pathlib import Path
@@ -97,7 +98,7 @@ def in_package(cohort: Path, store: Path, name: str, seed: int) -> tuple[law_lea
 
         def work(engine: learn_on_genotypes.Engine) -> None:
             began, (_design, columns, base) = time.perf_counter(), learn_on_genotypes.columns_of(problem, engine, [])
-            learned, draws = law_learning.learn(engine.main, engine.moments[0], columns, base, seed=seed), np.zeros((engine.rows.size, DRAW_COUNT), dtype=np.float32)
+            learned, draws = law_learning.learn(engine.trait, columns, base, seed=seed), np.zeros((engine.rows.size, DRAW_COUNT), dtype=np.float32)
             print("SETTLED", name, json.dumps({
                 "laws": [np.round(one["numbers"][:4], 2).tolist() for one in learned.laws], "away": [one["away"] for one in learned.laws], "near": [one["near"] for one in learned.laws],
                 "rounds": learned.laws[0]["rounds"], **learned.verdict._asdict()}), flush=True)
@@ -143,6 +144,8 @@ def main() -> None:
     records, spread, left, gram = held["records"], held["spreads"]["spread"], held["spreads"]["left"], np.load(given.cohort / "gram.npy")
     layout, (design, columns, base), structural = layout_of(records), columns_of(records, spread_of(gram, int(held["people"]["training"].sum()))), records["kind"] >= STRUCTURAL
     codes, revision, diagonal = np.load(given.cohort / "codes.npy", mmap_mode="r"), commit(), np.diag(gram).astype(np.float64)
+    # A record that doesn't vary in training isn't in a fit: its drawn effect is 0, and its true one the largest of all, because the law's variance per allele grows without end towards such records.
+    layout = replace(layout, parts=layout.parts.multiply(diagonal > 0.0).tocsr())
     print("READ", len(gram), "records", f"{time.perf_counter() - began:.0f} s", flush=True)
     given.out.parent.mkdir(parents=True, exist_ok=True)
     # A joint chain of a yes/no trait reads the genotypes on its way, which takes threads that no chain has.

@@ -2,7 +2,7 @@
 
     uv run python -m benchmarks.filed_genotypes FOLDER [--people 20000] [--records 32768] [--columns 8,32] [--rounds 2] [--natural]
 
-The same simulated genotypes are held in memory alone and in a file of FOLDER (``sv_pgs.filed_arrays``). A read is what chains do with them, X'u and then X v for one piece of
+The same simulated genotypes are held in memory alone and in a file of FOLDER (``shared_codes.Filed``). A read is what chains do with them, X'u and then X v for one piece of
 records after another, with as many ``columns`` as chains. It is timed in turns: from memory alone, from the file while all of it is in memory, and from the file after
 every byte of it was dropped, with reading ahead and without. ``--natural`` drops nothing and times the file alone, for one that is larger than the memory: then the system decides.
 """
@@ -12,7 +12,6 @@ import argparse
 import ctypes
 import mmap
 import os
-import platform
 import time
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -20,13 +19,12 @@ from pathlib import Path
 import numba
 import numpy as np
 
+from benchmarks.machine import processor
 from sv_pgs.compute_budget import usable_host_bytes
-from sv_pgs.filed_arrays import _AT_ONCE, Disk, Filed
 from sv_pgs.piece_sweeps import PIECE
-from sv_pgs.product_statistics import BLOCK_RECORDS
-from sv_pgs.shared_codes import SharedCodes
+from sv_pgs.shared_codes import _AT_ONCE, Disk, Filed, SharedCodes
 from sv_pgs.shared_rows import SharedRows
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.store_block_source import BLOCK_RECORDS, StoreGenotypeBlockSource
 from tests.budgets import cpu_budget
 
 TYPES, FOUNDERS, STRETCH = 60, 2_000, 64
@@ -118,10 +116,6 @@ def mounted(folder: Path) -> str:
     device = os.stat(folder).st_dev
     name = f"{os.major(device)}:{os.minor(device)}"
     return next((line.split(" - ")[1].split()[0] for line in Path("/proc/self/mountinfo").read_text().splitlines() if line.split()[2] == name), "not found")
-
-
-def processor() -> str:
-    return next((line.split(":")[1].strip() for line in Path("/proc/cpuinfo").read_text().splitlines() if line.startswith("model name")), platform.processor())
 
 
 def main() -> None:

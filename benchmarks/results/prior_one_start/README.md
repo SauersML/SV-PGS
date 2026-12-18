@@ -67,16 +67,4 @@ in 500 new people. `weak_yes_no.tsv` has the 64 fits.
 
 ## Make it again
 
-About 3 minutes for each version on 16 cores, with less than 10 GB:
-
-    git checkout 1d86522e -- sv_pgs
-    uv run python -m benchmarks.prior_study.unlinked --method 'three starts' --commit $(git rev-parse 1d86522e) --slopes 0 1 2 --shares 0.05 0.2 1 --seeds 500 530 --workers 16
-    git fetch origin tag experiment/prior_one_start/1bb5c991 && git checkout 1bb5c991 -- sv_pgs
-    uv run python -m benchmarks.prior_study.unlinked --method 'one start' --commit $(git rev-parse 1bb5c991) --slopes 0 1 2 --shares 0.05 0.2 1 --seeds 500 530 --workers 16
-    git checkout HEAD -- sv_pgs
-
-The weak yes/no traits, about 10 minutes on 8 cores:
-
-    git fetch origin tag experiment/prior_one_start/15d1d87c && git checkout 15d1d87c
-    for c in 156b8488 396cccdb; do mkdir -p OUT/$c && git archive $c sv_pgs tests benchmarks pyproject.toml | tar -x -C OUT/$c; done
-    uv run python benchmarks/weak_yes_no_seeds.py all 4 8 $(realpath OUT)
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it. About 3 minutes for each version on 16 cores with less than 10 GB, and 10 minutes on 8 cores for the weak yes/no traits.

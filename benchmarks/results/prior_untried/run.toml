@@ -1,0 +1,14 @@
+# Nobody has run these steps again yet.
+# The page's third part. The first two have no fits here.
+data = "made up"
+cores = 16
+memory_gb = 40
+hours = 2
+
+[[step]]  # the script unpacks the versions it compares; a later one can't fit them
+commit = "ef53ecacaee6"
+with = ["msprime"]
+run = """
+python benchmarks/prior_study/strong_ld.py frequency $OUT/frequency --seeds 8 9 10 11 13 14 15 $(seq 32 47) --at-once 4
+python benchmarks/prior_study/strong_ld.py search_end $OUT/search_end --seeds $(seq 32 47) --at-once 4
+"""

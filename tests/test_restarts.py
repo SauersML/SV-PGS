@@ -11,7 +11,8 @@ import pytest
 from sv_pgs import fit_model, full_data_fit, null_fit, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.finished import RECORD
-from sv_pgs.genotype_statistics import STATISTICS, load_statistics, save_statistics
+from sv_pgs.fit_journal import Journal
+from sv_pgs.store_block_source import STATISTICS, load_statistics, save_statistics
 from tests.stores import trait_request, trait_store, training_statistics
 
 
@@ -71,7 +72,8 @@ def test_a_group_preempted_mid_eb_is_the_undisturbed_fit_on_a_fresh_disk_from_it
         return points
 
     monkeypatch.setattr(full_data_fit._FullDataMeanField, "__call__", preempted)
-    with pytest.raises(RuntimeError, match="preempted mid-EB"):
+    with monkeypatch.context() as patched, pytest.raises(RuntimeError, match="preempted mid-EB"):
+        patched.setattr(Journal, "_is_time", lambda _journal: True)  # it is stopped after seconds, and a save comes every few minutes
         fit(tmp_path / "first", "work")
     assert there(tmp_path / "first")[:2] == ["model0/stage0", "model0/stage0-0"]  # the group's and the trait's own
     assert any(unit.startswith("model0/underway/0/course") for unit in there(tmp_path / "first"))

@@ -1,12 +1,15 @@
 """The package's whole fit of a measured trait at real size: seconds and memory of every read, r2 after each of the sampler's, and whether the intervals hold.
 
-    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT LAW [--chains 32] [--burn 2] [--reads 8] [--people N]
+    python -m benchmarks.averages.at_scale FOLDER WORK TRAIT LAW [--first 96] [--chains 32] [--burn 2] [--reads 8] [--people N]
 
 FOLDER is a cohort as ``prior_regions`` reads it. LAW is ``learned``, as in any fit, or a start of ``effect_law``: then the law is held there, at the level that the learner would begin with and without
-a slope for any column, and as many reads as learn a law go before the sampler. ``--chains``, ``--burn`` and ``--reads`` take the place of the package's numbers.
+a slope for any column, and as many reads as learn a law go before the sampler. ``--first``, how many pieces of the genome a law begins on (from all at once where that is more than half of them), ``--chains``,
+``--burn`` and ``--reads`` take the place of the package's numbers.
 
+``LAW``: the numbers with which the rounds with the whole genome begin, those that are learned, and each column's factor in an effect's expected variance, with its 95 % interval.
 ``READ`` is one read of the genotypes: how many ``chains`` and ``pieces`` moved, the seconds in all and in each part, and for the sampler's ``spread between chains``, the variance of a person's score
 from chain to chain, the mean over the people in the fit. ``r2`` is with the genetic value of the people outside the fit, beyond the covariates; ``each read`` is that of endlessly many chains.
+``half the chains`` is what fewer of them for fewer reads would have: after so many reads left out + so many kept, the mean over the two halves.
 ``interval``: the share of those people whose genetic value is in the 90 % interval of their states' scores. 64 free states of the right posterior hold .87."""
 from __future__ import annotations
 
@@ -23,12 +26,15 @@ from unittest.mock import patch
 import numpy as np
 
 from benchmarks import prior_regions
+from benchmarks.averages.learn_on_genotypes import begun
 from benchmarks.averages.same_people import noiseless, r2_of
-from benchmarks.compare_commits import beyond, score_beyond
+from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from sv_pgs import effect_law, law_learning, learned_fit, piece_chains, posterior_chains, stage2_wiring
-from sv_pgs.full_data_fit import FullDataFit, moment_starts
-from sv_pgs.piece_chains import SUMS, PieceChains, _drawn
+from sv_pgs.full_data_fit import FullDataFit
+from sv_pgs.piece_chains import PieceChains, _drawn
+from sv_pgs.trait_data import moment_starts
+from sv_pgs.visits import SUMS
 
 LEARNED = "learned"
 _PARTS = ("products", "draws", "residuals")
@@ -96,9 +102,10 @@ def main() -> None:
     parser.add_argument("law", choices=(LEARNED, "few", "many", "wide"))
     for name in ("chains", "burn", "reads"):
         parser.add_argument(f"--{name}", type=int, default=getattr(posterior_chains, name.upper()))
+    parser.add_argument("--first", type=int, default=law_learning.FIRST)
     parser.add_argument("--people", type=int)
     given = parser.parse_args()
-    began, fit = time.perf_counter(), learned_fit.fit_from_samples
+    began, fit, learn, parts = time.perf_counter(), learned_fit.fit_from_samples, partial(law_learning.learn, first=given.first), list[tuple[int, int]]()
     clock = lambda: {"at": round(time.perf_counter() - began), "peak_gb": peak()}
 
     def watched(gaussian: Any, statistics: Any, own: Any, places: np.ndarray, law: Any, columns: effect_law.OwnColumns, scale: np.ndarray, **options: Any) -> FullDataFit:
@@ -113,6 +120,11 @@ def main() -> None:
         print("FIT", json.dumps(clock()), flush=True)
         return found
 
+    def learnt(*arguments: Any, **options: Any) -> law_learning.Learned:
+        found = learn(*arguments, **options)
+        parts.extend(found.laws[0]["parts"])
+        return found
+
     def sampled(*arguments: Any) -> posterior_chains.Posterior:
         print("BEFORE THE SAMPLER", json.dumps(clock()), flush=True)
         here, found = time.perf_counter(), posterior_chains.sample_further(*arguments, burn=given.burn)
@@ -121,12 +133,18 @@ def main() -> None:
 
     with (
         prior_regions.Problem.open(given.folder, given.work, given.trait, given.people) as problem,
-        patch.multiple(posterior_chains, CHAINS=given.chains, READS=given.reads), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn),
+        patch.multiple(posterior_chains, CHAINS=given.chains, READS=given.reads), patch.object(law_learning, "learn", learnt), patch.object(law_learning, "PieceChains", Watched), patch.object(piece_chains, "_drawn", Watched.drawn),
         patch.object(learned_fit, "sample_further", sampled), patch.object(stage2_wiring, "fit_from_samples", watched),
     ):
         fitted = problem.fitted(prior_regions.SEED)
         scoring, terms = fitted.scoring[0], fitted.certificate
-        print("CERTIFICATE", json.dumps({name: float(getattr(terms, name)[0]) for name in ("law_apart", "law_evidence", "law_drift", "chains_error")} | clock()), flush=True)
+        print("CERTIFICATE", json.dumps({name: float(getattr(terms, name)[0]) for name in ("law_apart", "law_evidence", "law_drift", "chains_error")} | {"settled": bool(terms.prior_settled[0]), "parts": parts} | clock()), flush=True)
+        if parts:
+            law = fitted.hyperparameters[0]
+            for start, by_round, numbers, factors in zip(law.starts, law.by_round, law.numbers, law.factors, strict=True):
+                print("LAW", start, json.dumps({
+                    "begun": begun(by_round, parts, law.columns), "learned": begun(numbers[None], parts[:1], law.columns), "factors": dict(zip(law.columns, np.round(np.exp(factors), 3).tolist(), strict=True)),
+                }), flush=True)
         rows, scales, effects_of = scoring.store_rows, scoring.signed_scales, partial(scoring.posterior_draws.tile)
         means = np.stack(Watched.means)
         reads, halves, members = means.shape
@@ -139,9 +157,12 @@ def main() -> None:
         covariates = problem.covariates[problem.test]
         truth, scores = beyond(covariates, problem.genetic[problem.test]), np.stack([score_beyond(covariates, score) for score in scores])
         chains, (low, high) = scores[: reads * halves].reshape(reads, halves, -1), np.quantile(scores[reads * halves + 1 :], (0.05, 0.95), axis=0)
+        plans = [(left, kept) for left in range(3) for kept in (1, 2, 4, 8) if left + kept <= reads]
         print("R2", json.dumps({
             "sampled": round(r2_of(scores[reads * halves][None], truth), 5), "endless chains": round(noiseless(chains[given.burn :].mean(axis=0), truth), 5),
-            "each read": [round(noiseless(read, truth), 4) for read in chains], "interval": round(float(np.mean((truth >= low) & (truth <= high))), 4),
+            "each read": [round(noiseless(read, truth), 4) for read in chains], "half the chains": {
+                f"{left} + {kept}": round(float(np.mean([r2_of(own[None], truth) for own in chains[left : left + kept].mean(axis=0)])), 5) for left, kept in plans
+            }, "interval": round(float(np.mean((truth >= low) & (truth <= high))), 4),
         } | clock()), flush=True)
 
 

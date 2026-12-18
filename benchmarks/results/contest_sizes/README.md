@@ -1,6 +1,37 @@
 # At 10,000, 30,000 and 100,000 people, is SV-PGS more accurate than the best other tools?
 
-*Design, bar and expectation were written before a trait was drawn. Not known yet.*
+<!-- version -->
+*Made with 307f6956 (2026-12-17), the newest of 6 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
+**Answer.** Not by the bar set here. The one version fitted, `0c139f4c`, misses it at 10,000 and at 30,000 people; at 100,000 only one seed of six is complete, too few for a verdict. It is
+surely behind ridge regression where many variants act: by 0.019 in r2 for a measured trait with 10,000 people and by 0.037 with 30,000. Over all ten kinds of trait at heritability 0.05 it is
+surely ahead of every single tool that ran, but not of the tool that is best on each trait. At heritability 0.008 it is not surely ahead of logistic ridge regression. Its scores are too small in most kinds.
+
+*Design, bar and expectation were written before a trait was drawn.*
+
+## What was found
+
+SV-PGS is `0c139f4c` throughout. Differences are its `r2` less the other's, averaged over ten kinds of trait, with the 95% interval of the paired difference over the seeds.
+
+| People, heritability | Seeds | SV-PGS less the tool named beforehand | Less the best run per trait, picked afterwards | Less the closest single tool | Bar: met | Bar: missed |
+|---|---|---|---|---|---|---|
+| 10,000, 0.05 | 12 of 12 | -0.002 (-0.013 to +0.009) | -0.015 (-0.024 to -0.005) | elastic net +0.017 (+0.006 to +0.028) | 1, 5 | 2, 3, 4 |
+| 10,000, 0.008 | 12 of 12 | +0.012 (-0.005 to +0.030) | -0.011 (-0.018 to -0.004) | logistic ridge, 8 kinds, +0.008 (-0.005 to +0.022) | 2, 5 | 1, 3, 4 |
+| 30,000, 0.05 | 10 of 12 | +0.027 (+0.002 to +0.051) | -0.006 (-0.021 to +0.009) | elastic net +0.027 (+0.013 to +0.041) | 1 | 2, 3, 4 |
+| 99,999, 0.05 | 1 of 6 | +0.071 | -0.016 | LDpred2 +0.021 | no verdict | no verdict |
+
+- **Surely behind (2):** with 10,000 people ridge regression on measured traits with many acting variants; with 30,000 ridge regression on such traits, measured or with 50% cases, logistic ridge regression on those with 50% cases and the elastic net on the measured ones.
+- **Scores too small (3):** the slope is above 1.1 in six of the ten kinds at heritability 0.05 with 10,000 people and in six with 30,000, up to 2.8.
+- **Lost or empty (4):** of 120 fits at each setting, 2 lost and 5 empty (10,000 people, 0.05), 3 lost and 18 empty (10,000, 0.008), none lost and 6 empty (30,000, of 100 in the table; all six with 0.1% cases).
+- **Time and memory (5):** 132 and 94 seconds against BayesR's 332 and 343, and 0.6 GB against 1.7 GB, both with 10,000 people. BayesR has not run with more people, so the condition is open there.
+
+`summary.tsv` has every tool in every kind of trait, `gaps.tsv` every difference, `bar.tsv` each condition with its reason. A single seed has no interval, which stands there as infinite.
+
+**Fits read:** 2,112 with 10,000 people (nine methods, all complete), 796 with 30,000 and 328 with 99,999 (seven methods), the last two as of 09:40 on 17 December 2026.
+
+**Missing:** GBLUP everywhere; BayesR and the lasso with 30,000 and 99,999 people; MegaPRS on two seeds with 30,000 and on five with 99,999, one of which lacks other tools too; heritability 0.008 with 30,000
+and 99,999 people; a column for a later version of SV-PGS. The table of single fits follows with these.
 
 ## Design
 

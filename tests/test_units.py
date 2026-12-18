@@ -2,12 +2,10 @@
 from __future__ import annotations
 
 import errno
-import gc
+
 import itertools
 import json
 import os
-import shutil
-import weakref
 from collections.abc import Callable
 from pathlib import Path
 
@@ -15,7 +13,7 @@ import numpy as np
 import pytest
 
 from sv_pgs import finished
-from sv_pgs.finished import RECORD, Unit, clean, empty, facts, remove_tree
+from sv_pgs.finished import RECORD, Unit, clean, facts, remove_tree
 
 
 def _make(unit: Unit, content: str) -> None:
@@ -136,46 +134,6 @@ def test_a_unit_of_other_facts_is_not_the_one_asked_for_and_says_which_changed(t
     fewer = {name: value for name, value in parts.items() if name != "store"}
     assert Unit(unit.place, facts({**fewer, "version": 2})).changed() == "changed: store, version"
     assert Unit(unit.place, facts(parts)).record() == json.loads((unit.place / RECORD).read_text())
-
-
-def test_an_emptied_folder_stays_and_work_under_way_is_removed(tmp_path: Path) -> None:
-    arm = tmp_path / "restart" / "with_sv"
-    _make(Unit(arm / "models" / "0", {}), "model")
-    (arm / "model1" / ".band.0123").mkdir(parents=True)
-    (arm / "model1" / ".band.0123" / "within.f32").write_bytes(b"half")
-    clean(arm)
-    assert sorted(path.relative_to(arm).as_posix() for path in arm.rglob("*") if path.is_dir()) == ["model1", "models", "models/0", "models/0/ld"]
-    empty(arm)
-    assert arm.is_dir() and not list(arm.iterdir())
-    empty(tmp_path / "no such arm")
-    clean(tmp_path / "no such arm")
-
-
-def test_a_directory_is_removed_after_the_cycles_that_map_its_files_are_collected(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    folder = tmp_path / "model0"
-    folder.mkdir()
-    mapped = np.memmap(folder / "gram.bin", dtype=np.float64, mode="w+", shape=(16,))
-    mapping = weakref.ref(mapped)
-    cycle = [mapped]
-    cycle.append(cycle)
-    remove = shutil.rmtree
-
-    def nfs_remove(directory, **keywords):
-        # On NFS an open mapping leaves a .nfs file and makes the final rmdir fail.
-        assert mapping() is None, "LD file is still mapped when scratch is removed"
-        remove(directory, **keywords)
-
-    monkeypatch.setattr(finished.shutil, "rmtree", nfs_remove)
-    was_enabled = gc.isenabled()
-    gc.disable()
-    try:
-        del mapped, cycle
-        assert mapping() is not None
-        remove_tree(folder)
-    finally:
-        if was_enabled:
-            gc.enable()
-    assert not folder.exists()
 
 
 def test_a_directory_that_cannot_be_removed_is_named_and_the_rest_of_it_goes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys) -> None:

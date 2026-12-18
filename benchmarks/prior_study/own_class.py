@@ -30,14 +30,15 @@ from pathlib import Path
 import numba
 import numpy as np
 
-from benchmarks.prior_study.arms import Cohort, accuracy
+from benchmarks.judge import accuracy_beyond
+from benchmarks.machine import processor
+from benchmarks.prior_study.arms import Cohort
 from benchmarks.prior_study.ceiling import (
     ALL_GIVEN,
     CAUSAL,
     conditional_terms,
     linked,
     posterior_mean,
-    processor,
     read_trait,
     sweep_once,
 )
@@ -224,12 +225,12 @@ def main() -> None:
             shared.append(together)
         shown = [mean.astype(np.float32) @ held for mean in means]
         found = np.mean(shown, axis=0, dtype=np.float64)
-        r2, slope = accuracy(true[at].astype(np.float64), found, covariates)
+        r2, slope = accuracy_beyond(covariates, true[at].astype(np.float64), found)
         # Of the class's part of the genetic value, how much the score holds: 0 without the class, 1 with a perfect score.
         part, error = (values - values.mean() for values in (true_part[at].astype(np.float64), true[at] - found))
         return {
             "kind": kind, "size": size, "seed": seed, "heritability": args.heritability, "people": args.people, "method": method, "r2": r2, "slope": slope,
-            "chains_r2": [accuracy(true[at].astype(np.float64), chain.astype(np.float64), covariates)[0] for chain in shown],
+            "chains_r2": [accuracy_beyond(covariates, true[at].astype(np.float64), chain.astype(np.float64))[0] for chain in shown],
             "class_part": float(part.var() / true[at].astype(np.float64).var()) if effects[at].any() else 0.0, "class_held": float(1.0 - part @ error / (part @ part)) if part.any() else None,
             "with_effect": int(np.count_nonzero(own_part[at])), "learned": np.mean(learned, axis=0).tolist() if learned else None, "together": float(np.mean(shared)) if shared else None,
             "seconds": time.perf_counter() - started, "cores": 1, "python": platform.python_version(), "processor": processor(),

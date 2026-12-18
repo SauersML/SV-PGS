@@ -39,8 +39,9 @@ from pathlib import Path
 import numba
 import numpy as np
 
-from benchmarks import compare_commits, contest, methods
+from benchmarks import compare_commits, methods
 from benchmarks.ancestry import save
+from benchmarks.machine import processor
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
 NODES = 24
@@ -209,7 +210,7 @@ def walk(design, grams, residual, now, noise, variances, log_weights, scales, ra
                 along += row[person] * residual[person]
             shift[effect] = along / noise
         information, axes = np.linalg.eigh(root.reshape(-1, 1) * own * root)
-        turned = axes.T @ (root * (shift + own @ now[variant]))
+        turned = axes.T @ (root * (shift + own @ now[variant, :effects]))
         for node in range(nodes):
             logs[node] = log_weights[node]
             for axis in range(effects):
@@ -460,7 +461,7 @@ def main() -> None:
                 score += np.einsum("vp,vp->p", dosages, solution[part] @ axes[:, trained:])
         target.parent.mkdir(parents=True, exist_ok=True)
         save(target.with_suffix(".npz"), genetic_mean=shares @ scores, genetic_means=scores, effects=np.einsum("s,sve->ve", shares, solutions))
-        target.write_text(json.dumps(learned | {"commit": commit, "processor": contest.processor(), "cores": 1}))
+        target.write_text(json.dumps(learned | {"commit": commit, "processor": processor(), "cores": 1}))
 
     traits_of = {name: traits[name][:trained] for name in names}
     with ThreadPoolExecutor(arguments.workers) as pool:

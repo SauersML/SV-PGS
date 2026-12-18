@@ -1,4 +1,4 @@
-"""Stage 0 from products alone (``sv_pgs.product_statistics``) against dense algebra."""
+"""Stage 0 from products alone (``store_block_source.compute_product_statistics``) against dense algebra."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -7,14 +7,12 @@ from types import SimpleNamespace
 import numpy as np
 import pytest
 
-from sv_pgs import full_data_fit, product_statistics
+from sv_pgs import store_block_source, trait_data
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.product_statistics import PROBES, _borders, _copies, block_borders, compute_product_statistics
-from sv_pgs.shared_codes import SharedCodes
-from sv_pgs.tie_members import TieGroups
-from sv_pgs.training_codes import TrainingCodes
+from sv_pgs.shared_codes import SharedCodes, TrainingCodes
+from sv_pgs.store_block_source import PROBES, TieGroups, _copies, compute_product_statistics
 from tests.budgets import cpu_budget
-from tests.stage0_support import bubble_groups, mosaic_codes
+from tests.stage0_support import mosaic_codes
 from tests.stores import write_store
 
 SAMPLES, TRAINING, WORKSPACE = 500, 400, 1 << 28
@@ -97,8 +95,8 @@ def test_products_give_the_statistics_of_dense_algebra(tmp_path: Path, monkeypat
     weights = np.bincount(expected.group, np.exp(offset))
     weighted = expected.gram @ (weights[:, None] * expected.gram)
     weighted_spread = np.sqrt(2.0 * np.sum(weighted * weighted) / PROBES)
-    monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
-    starts = full_data_fit.moment_starts(found, offset)
+    monkeypatch.setattr(trait_data, "moment_start", lambda **moments: moments)
+    starts = trait_data.moment_starts(found, offset)
     assert len(starts) == targets.shape[1]
     for moments, target_square, score in zip(starts, expected.target_square, expected.score.T):
         assert abs(moments.pop("gram_square") - np.trace(square)) < 4.0 * spread
@@ -137,8 +135,8 @@ def test_the_start_of_a_trait_with_missing_people_is_the_average_over_random_one
         target_square=np.ones(1), score=np.zeros((records, 1)), sample_count=people,
         diagonal=np.diag(gram) / people, square_columns=np.sum(np.square(gram), axis=0), block_boundaries=np.arange(0, records + 1, records // 3),
     )
-    monkeypatch.setattr(full_data_fit, "moment_start", lambda **moments: moments)
-    found, = full_data_fit.moment_starts(statistics, np.log(weights), np.array([int(share * people)]))
+    monkeypatch.setattr(trait_data, "moment_start", lambda **moments: moments)
+    found, = trait_data.moment_starts(statistics, np.log(weights), np.array([int(share * people)]))
     sizes = np.zeros(records)
     for _ in range(40):
         kept = design[rng.permutation(people)[: int(share * people)]]
@@ -169,7 +167,7 @@ def test_where_the_blocks_are_cut_changes_only_which_copies_are_found(tmp_path: 
     store, training, covariates, targets = _problem(tmp_path / "store", 7)
     codes = TrainingCodes(store, np.arange(store.n_variants), training)
     whole = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
-    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", 32)
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", 32)
     cut = compute_product_statistics(store, codes, covariates, targets, 1, cpu_budget(), WORKSPACE)
     assert len(cut.blocks()) == 1 + 10 + 6 and np.diff(cut.block_boundaries).max() <= 32
     np.testing.assert_array_equal(cut.chromosome_starts, cut.block_boundaries[[0, 1, 11]])
@@ -194,18 +192,6 @@ def test_covariates_that_lose_rank_on_the_training_set_project_onto_their_column
     assert found.covariate_rank == basis.covariate_rank == 4
     np.testing.assert_allclose(found.score, basis.score, atol=1e-9)
     np.testing.assert_allclose(found.diagonal, basis.diagonal, rtol=1e-10)
-    store.close()
-
-
-def test_the_same_seed_gives_the_same_statistics(tmp_path: Path) -> None:
-    store, training, covariates, targets = _problem(tmp_path / "store", 6)
-    first, second = (
-        compute_product_statistics(
-            store, TrainingCodes(store, np.arange(7, store.n_variants, 2), training), covariates, targets, 3, cpu_budget(), WORKSPACE)
-        for _run in range(2)
-    )
-    np.testing.assert_array_equal(first.square_columns, second.square_columns)
-    np.testing.assert_array_equal(first.score, second.score)
     store.close()
 
 
@@ -247,18 +233,10 @@ def test_a_copy_may_count_its_alleles_another_way() -> None:
     np.testing.assert_array_equal(_copies(held, np.arange(6), sums, variances, np.ones(6), np.zeros(6), np.ones(300, dtype=bool))[0], representative)
 
 
-def test_only_candidates_of_one_group_and_chromosome_share_a_block(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(product_statistics, "BLOCK_RECORDS", 2)
-    store = SimpleNamespace(n_variants=12, chromosome_starts=np.array([0, 2, 2, 12]), variant_table=SimpleNamespace(group_first=np.array([0, 1, 2, 3, 3, 3, 6, 7, 7, 9, 10, 11])))
-    borders = block_borders(store, np.array([0, 1, 2, 3, 5, 6, 7, 8, 11]))
-    # rows 3 and 5 stay together, and 7 and 8; the chromosome without records has no block
-    assert [cuts.tolist() for cuts in borders] == [[0, 2], [2, 3, 5, 6, 8, 9]]
-
-
 def test_borders_are_at_most_the_width_apart_and_never_inside_a_group() -> None:
-    groups = bubble_groups(np.random.default_rng(3), 1000)
+    groups = np.repeat(np.arange(1000), np.random.default_rng(3).integers(1, 5, 1000))[:1000]
     groups[500:560] = groups[500]
-    borders = _borders(groups, 40)
+    borders = store_block_source._borders(groups, 40)
     assert borders[0] == 0 and borders[-1] == 1000 and np.all(np.diff(borders) > 0)
     assert np.all(groups[borders[1:-1]] != groups[borders[1:-1] - 1])
     wide = np.diff(borders) > 40

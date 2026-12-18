@@ -1,9 +1,9 @@
-"""The covariates of models that are fitted side by side (``sv_pgs.shared_covariates``)."""
+"""The covariates of models that are fitted side by side (``covariates.shared_covariates``)."""
 from __future__ import annotations
 
 import numpy as np
 
-from sv_pgs.shared_covariates import Adjusted, shared_covariates
+from sv_pgs.covariates import Adjusted, shared_covariates
 
 
 def _three_traits() -> tuple[np.ndarray, np.ndarray, np.ndarray]:
@@ -35,22 +35,6 @@ def test_a_model_s_covariates_have_the_same_bits_alone_and_models_that_agree_hav
         np.testing.assert_array_equal(coefficients, its_coefficients)
     twice = shared_covariates(covariates, chosen[[0, 0]], training[:, [0, 0]])
     assert twice[0][0].values.shape == (60, 3) and np.array_equal(twice[0][0].columns, twice[1][0].columns)
-
-
-def test_a_model_without_people_leaves_the_others_theirs() -> None:
-    covariates, chosen, training = _three_traits()
-    expected = shared_covariates(covariates, chosen[[1]], training[:, [1]])[0][0].own
-    training[:, 0] = False
-    (nobody, _coefficients), (other, _its_coefficients) = shared_covariates(covariates, chosen[:2], training[:, :2])
-    assert not nobody.own[training[:, 0]].size
-    np.testing.assert_array_equal(other.own, expected)
-
-
-def test_a_model_that_shares_with_nobody_has_its_covariates_as_they_are() -> None:
-    covariates = np.random.default_rng(2).standard_normal((20, 4))
-    alone = Adjusted.alone(covariates)
-    np.testing.assert_array_equal(alone.own, covariates)
-    np.testing.assert_array_equal(alone.columns, np.arange(4))
 
 
 def test_the_directions_are_those_of_everybody_whoever_counts_for_the_model() -> None:

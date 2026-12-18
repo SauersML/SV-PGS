@@ -9,12 +9,12 @@ has alone. The genotypes are those of everybody whom the group doesn't hold out,
 among them. So the sums of a model run over the same people and records whichever models are beside it, and it is the same to the bit alone. Each model has a
 fit of its own, with its lattice, hyperparameters, noise and certificate. They run side by side (``side_by_side``) and share every pass over the genotypes, and one that fails costs no other.
 
-A group's genotypes are read from the store once and stay in the run's folder for its whole fit, in memory as far as there is room (``training_codes``). A group for
+A group's genotypes are read from the store once and stay in the run's folder for its whole fit, in memory as far as there is room (``TrainingCodes``). A group for
 which the host or that folder has no room has no fit, and says how much it needs. A binary model is fitted on its quadratic sites
 (``binary_likelihood``), and its reported noise variance is that problem's known unit noise, which its predictive never reads.
 
 Every fit sweeps the genotypes and is made once: one that misses its criterion returns its own state and says why. Where the records are
-cut into blocks comes from the data and ``product_statistics.BLOCK_RECORDS``. Free memory decides how many blocks are held or worked on at
+cut into blocks comes from the data and ``store_block_source.BLOCK_RECORDS``. Free memory decides how many blocks are held or worked on at
 once, and nothing that is fitted.
 """
 
@@ -38,7 +38,6 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs import THREADS_STARTED_TOO_EARLY, law_learning, posterior_chains
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.filed_arrays import free_bytes, on_memory
 from sv_pgs.finished import UNDER_WAY, Unit, clean, discard, empty, facts, named_digest
 from sv_pgs.fit_journal import OtherCourse, keeping, once
 from sv_pgs.null_fit import covariate_least_squares, failed_model, null_binary_model, null_genetic_model
@@ -60,24 +59,23 @@ from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.learned_fit import GivenLaw, fit_from_samples
 from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, card_bytes, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
 from sv_pgs.annotation_design import (
     FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, checked_log_reliability, frequency_annotation, most_columns,
-    most_law_columns, smooth_shift_record, standardized_terms, structural_records,
+    most_law_columns, small_kinds, smooth_shift_record, standardized_terms, structural_records,
 )
+from sv_pgs.covariates import shared_covariates
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
-from sv_pgs.product_statistics import compute_product_statistics
-from sv_pgs.progress import GB, log, spelled, timing
+from sv_pgs.progress import GB, log, spelled, timing, tell
 from sv_pgs.scale_mixture import (
     AnnotationGroup, MixtureHyperparameters, OwnPlaces, PriorRecords, ScaleMixturePrior, extended_lattice, halved_lattice, over_more_records, prior_over, prior_records,
 )
 from sv_pgs.tilted_laws import Cavity, lattice_check
 from sv_pgs.shared_arrays import in_shared, shared
-from sv_pgs.shared_covariates import shared_covariates
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.shared_codes import Held
-from sv_pgs.training_codes import TrainingCodes, held_bytes, read_together
+from sv_pgs.store_block_source import (
+    GenotypeSufficientStatistics, StoreGenotypeBlockSource, compute_product_statistics, load_statistics, save_statistics,
+)
+from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, read_together
 from sv_pgs.wide_sweeps import codes_bytes
 
 @dataclass(frozen=True)
@@ -239,6 +237,7 @@ def fit_places(memories: Sequence[Memory], fits: int, orders: int) -> tuple[int,
     a card) of ``fits`` models, as many as every one of ``memories`` has room for. The curvatures have a quarter of each, or what one takes. Of the rest a model
     has its equal part for what it holds, its further orders and its work: the first two take no more than half of it, and the work gets the rest, never less
     than a piece of its sums where the share has one."""
+    # A quarter of each memory is for the curvatures and decides how many of them share a product: it changes the time and the last digits alone.
     turns = max(1, min(fits, min((memory.share // (4 * memory.turn) for memory in memories if memory.turn), default=1)))
     needs = [
         memory._replace(share=max(memory.share - turns * memory.turn, memory.piece) if memory.turn else memory.share, model=max(memory.piece, memory.model), order=max(memory.piece, memory.order))
@@ -398,6 +397,7 @@ def forecast(size: FitSize, models: int, orders: int, budget: ComputeBudget, lea
 def kept_orders(orders: int) -> int:
     """The orders whose solutions a model weighs together, and so has their moves over the people at once: it has them at its fitted prior and again over the variances of each of the two
     priors it is averaged over."""
+    # A trait holds its solutions at the fitted prior and again over the variances of each of the two priors it is averaged over.
     return 3 * (2 + orders) - 2
 
 
@@ -421,7 +421,7 @@ def _stage0(
     store: DosageStore, codes: TrainingCodes, covariates: F64Array, targets: F64Array, counted: BoolArray, place: Path, store_key: str, seed: int,
     budget: ComputeBudget, workspace_bytes: int,
 ) -> Unit:
-    """The Stage 0 unit at ``place`` of the group's people who are ``counted`` (``_fit_group``), made (``product_statistics``) where there is none of these
+    """The Stage 0 unit at ``place`` of the group's people who are ``counted`` (``_fit_group``), made (``compute_product_statistics``) where there is none of these
     inputs. Its facts are the store's content, the candidate records, the group's rows and who of them counts, their covariates and targets in their order, the
     host's threads, since the products' last digits go by them, or 0 for a card's products, the random columns' ``seed`` and Stage 0's version."""
     unit = Unit(place, facts({
@@ -511,7 +511,7 @@ class _LawRecords:
     """The records that say something about the measured traits of one Stage 0, its ``statistics``: their ``places`` among the group's, and what a law is learned over, over all of the group's:
     the ``columns`` and each one's own log ``scale``, 0 for a record that isn't among theirs. The ``digest`` names all of it.
 
-    ``LawColumns.at`` has the scale per standard deviation, a law's is per standard deviation that the covariates leave (``law_learning.Trait.left``). So their share goes into it: an effect per allele
+    ``LawColumns.at`` has the scale per standard deviation, a law's is per standard deviation that the covariates leave (``trait_data.Trait.left``). So their share goes into it: an effect per allele
     then has the variance that its record's frequency and annotations say, however much of the record the covariates explain."""
 
     statistics: GenotypeSufficientStatistics
@@ -536,13 +536,16 @@ def _dosage_variance(statistics: GenotypeSufficientStatistics, codes_per_unit: N
 
 
 def _law_columns(store: DosageStore, group: GenotypeSufficientStatistics, log_reliability: F64Array, annotated_prior: bool) -> LawColumns:
-    """What the laws of the group's traits are learned over; without an ``annotated_prior`` the frequency and structural variants alone."""
+    """What the laws of the group's traits are learned over; without an ``annotated_prior`` the frequency and the kinds of variants alone."""
     table, rows = store.variant_table, np.asarray(group.active_rows, dtype=np.int64)
     annotations = {name: values[rows] for name, values in _annotations(table).items()}
     lengths = record_lengths(table)[rows]
     classes, class_index = np.unique(table.variant_class[rows], return_inverse=True)
-    structural = structural_records([VARIANT_CLASSES[int(code)].value for code in classes], class_index, lengths)
-    law = LawColumns.of(_dosage_variance(group, table.codes_per_unit), log_reliability[rows], structural, lengths, annotations if annotated_prior else {}, table.annotation_legends)
+    labels = [VARIANT_CLASSES[int(code)].value for code in classes]
+    law = LawColumns.of(
+        _dosage_variance(group, table.codes_per_unit), log_reliability[rows], structural_records(labels, class_index, lengths), lengths, small_kinds(labels, class_index, lengths),
+        annotations if annotated_prior else {}, table.annotation_legends,
+    )
     log(f"stage2 wiring: the law of a trait's effects has {len(law.names)} columns: {', '.join(law.names)}")
     return law
 
@@ -905,7 +908,7 @@ def _fit_group(
             empty(journal)
         took.append(time.perf_counter() - started)
         if left := len(missing) - len(took):
-            log(f"fit: {len(took)} of {len(missing)} traits done; at their pace the other {left} take about {spelled(sum(took) / len(took) * left / seats)} more")
+            tell(f"fit: {len(took)} of {len(missing)} traits done; at their pace the other {left} take about {spelled(sum(took) / len(took) * left / seats)} more")
 
     log(f"stage2 wiring: {len(missing)} models to fit, {seats} side by side, {orders_beside} orders of a mode search and {turns} curvatures at a time")
     side_by_side(source, missing, seats, fit_one, turns, have_room, OWN_PROCESS_BYTES)

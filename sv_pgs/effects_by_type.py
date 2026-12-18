@@ -2,7 +2,7 @@
 of small variants, how few variants hold most of it, and how effects change with frequency and length.
 
 Every quantity is a function of the effects, worked out in each draw of all effects from the fit's posterior law
-(``draw_laws``); ``Finding`` holds its estimate and the draws' 5% and 95% points. No estimate comes from the learned prior: its
+(``draw_laws``); ``Finding`` holds its estimate and its range (``draw_laws.range_of``). No estimate comes from the learned prior: its
 variance is no estimate of heritability (docs/model.md). It only says how much the trait taught it (``taught``). ``benchmarks/results/variant_effects`` has the definitions and says
 how far the intervals can be trusted; until they can, all of this is experimental.
 
@@ -13,9 +13,10 @@ adds the luck of which variants were hit."""
 from __future__ import annotations
 
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterator, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from typing import TYPE_CHECKING, NamedTuple
 
 import numpy as np
 from numpy.typing import NDArray
@@ -26,19 +27,22 @@ from threadpoolctl import threadpool_limits
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.config import TraitType, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageStore, StoreRowReader, record_lengths
-from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, tile_rows
+from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, range_of, tile_rows
 from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw
-from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.memory_broker import each
+from sv_pgs.model_acceptance import found_nothing
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
+
+if TYPE_CHECKING:
+    from sv_pgs.artifact import FittedModel  # which imports this module
 
 SNV, SHORT_INDEL, REPEAT, COPY_NUMBER = VariantClass.SNV.value, "short_indel", VariantClass.STR_VNTR_REPEAT.value, VariantClass.COPY_NUMBER.value
 SMALL = (SNV, SHORT_INDEL)
 """The types every other one is compared with."""
 ALL, ALL_STRUCTURAL, ALL_SMALL = "all", "all_structural", "small"
 """Every record; and every one of 50 bp or more outside repeats with every copy number."""
-LEVEL = 0.9
-"""The level of every interval."""
+# 20, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 10, 12, 0.03, 0.8, 0.95: what the report on effects by type counts and compares
+# (benchmarks/results/variant_effects); no fit reads it.
 PARTNERS = 20
 """The small variants each other one is compared with: the nearest in its bin of frequency."""
 FREQUENCY_EDGES = (0.0, 0.002, 0.005, 0.01, 0.02, 0.05, 0.1, 0.2, 0.5)
@@ -49,6 +53,7 @@ SIZES = (0.01, 0.03, 0.1)
 """The effects per allele, in standard deviations of the trait, above which variants are counted."""
 HELD = (0.5, 0.8, 0.95)
 """The parts of a type's variance whose fewest variants are counted."""
+# Squared effects from e^-80 to e^20, 100 / 5,000 = 2% apart: variants within 2% count as equal.
 LOG_SQUARES = np.linspace(-80.0, 20.0, 5_001)
 """The bins in which squared effects are counted, on the natural logarithm: 2% wide."""
 
@@ -140,6 +145,10 @@ class Tally:
         self.counts, self.held, self.sized = np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins))
         self.lock = threading.Lock()
 
+    @property
+    def nbytes(self) -> int:
+        return sum(table.nbytes for table in vars(self).values() if isinstance(table, np.ndarray))
+
     def add(self, start: int, variance: F64Array, square: F64Array, weights: F64Array) -> None:
         """The records from ``start`` on: each draw's own ``variance`` of a record, b^2 Var(x), its ``square``d effect per allele, and the
         records' random ``weights``. Threads may add at the same time."""
@@ -183,6 +192,7 @@ class Tally:
         concentrated (O'Connor et al. 2019, AJHG 105:456)."""
         counts, held = (table[group].sum(axis=0) for table in (self.counts, self.held))
         squares = np.sum(np.divide(held * held, counts, out=np.zeros_like(held), where=counts > 0), axis=1)
+        # A normal variable's fourth moment over its squared second.
         return 3.0 * np.divide(held.sum(axis=1) ** 2, squares, out=np.full(self.draws, np.nan), where=squares > 0)
 
     def slope(self, what: str, group: list[int]) -> F64Array:
@@ -273,7 +283,7 @@ def quantities(tally: Tally, covariance: F64Array, size: float = 1.0) -> dict[tu
 
 @dataclass(frozen=True)
 class Finding:
-    """One quantity of one group: its estimate from the draws, the ends of its interval at LEVEL, and what that says."""
+    """One quantity of one group: its estimate from the draws, the ends of its range (``draw_laws.range_of``), and what that says."""
 
     estimate: float
     low: float
@@ -293,6 +303,7 @@ def verdict(quantity: str, low: float, high: float) -> str:
     if not (np.isfinite(low) and np.isfinite(high)):
         return ""
     if quantity.startswith(("variants_with_", "effective_")):
+        # What the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it.
         return UNKNOWN if high > 4.0 * low else ""
     if quantity == "variance_beyond_small":
         return "above" if low > 0 else "below" if high < 0 else "not clear"
@@ -319,36 +330,69 @@ def finding(quantity: str, draws: F64Array) -> Finding:
     """The quantity's estimate (``ADDED_UP``) and interval over its ``draws``; NaN where a draw has no value."""
     if not np.all(np.isfinite(draws)):
         return Finding(np.nan, np.nan, np.nan, "")
-    low, middle, high = np.quantile(draws, [(1.0 - LEVEL) / 2.0, 0.5, (1.0 + LEVEL) / 2.0], method="weibull")
-    estimate = draws.mean() if quantity in ADDED_UP else middle
-    return Finding(float(estimate), float(low), float(high), verdict(quantity, float(low), float(high)))
+    low, high = range_of(draws).tolist()
+    return Finding(float(draws.mean() if quantity in ADDED_UP else np.median(draws)), low, high, verdict(quantity, low, high))
+
+
+class Fitted(NamedTuple):
+    """What ``drawn`` reads of a model: its ``law``, where its records are among all (``rows``, ascending), how many codes a standard deviation of each has (``scales``), and their ``layout``."""
+
+    law: SampledDraws
+    rows: I64Array
+    scales: F64Array
+    layout: Layout
 
 
 def drawn(
-    law: SampledDraws, unit: F64Array, layout: Layout, genotypes: Callable[[int, int], NDArray], people: int, working_bytes: int, workers: int,
-) -> tuple[Tally, F64Array]:
-    """What ``quantities`` and ``covariances`` read, in every draw of ``law``: the sums over records, and the genetic values [types, people, draws] that each type
-    gives the people. ``unit`` turns an effect of a standardized genotype into one per allele, and ``genotypes(start, stop)`` gives the
-    standardized genotypes [records, people] of some of the law's records. Each worker holds a run of records within its part of
-    ``working_bytes``, half of it for their genotypes."""
-    tally, values = Tally(layout, law.shape[1]), np.zeros((len(layout.types), people, law.shape[1]))
-    share = working_bytes // (2 * workers)
-    step, lock = min(tile_rows(law, share), max(1, share // (_FLOAT64_BYTES * people))), threading.Lock()
+    models: Sequence[Fitted], centred: Callable[[I64Array], NDArray], per_unit: F64Array, people: int, working_bytes: int, workers: int,
+) -> Iterator[tuple[Tally, F64Array]]:
+    """What ``quantities`` and ``covariances`` read of each of the ``models``, in every draw of its law: the sums over its records, and the genetic values [types, people, draws] that each type
+    gives the people. ``centred(rows)`` gives the codes [rows, people] of some of all records, less about their mean, and is asked once for all models that are read together: as many as half of
+    ``working_bytes`` holds, and one at least. The workers share the other half, each for a run of records. ``per_unit``: how many codes of each of all records are an allele or a copy."""
+    waiting, room = list(models), working_bytes // 2
+    while waiting:
+        together: list[tuple[Fitted, Tally, F64Array]] = []
+        held = 0
+        while waiting:
+            tally = Tally(waiting[0].layout, waiting[0].law.draw_count)
+            values = np.zeros((len(tally.layout.types), people, tally.draws))
+            held += tally.nbytes + values.nbytes
+            if together and held > room:
+                break
+            together.append((waiting.pop(0), tally, values))
+        _read_through(together, centred, per_unit, people, room // workers, workers)
+        while together:
+            yield together.pop(0)[1:]
+
+
+def _read_through(
+    together: Sequence[tuple[Fitted, Tally, F64Array]], centred: Callable[[I64Array], NDArray], per_unit: F64Array, people: int, share: int, workers: int,
+) -> None:
+    """One pass over the genotypes for ``drawn``. Each worker has ``share`` bytes, half of them for genotypes."""
+    asked = np.zeros(per_unit.size, dtype=bool)
+    for model, _tally, _values in together:
+        asked[model.rows] = True
+    every = np.flatnonzero(asked)
+    step = min(max(1, share // (2 * _FLOAT64_BYTES * people)), *(tile_rows(model.law, share // 2) for model, _tally, _values in together))
 
     def add(start: int) -> None:
-        stop = min(start + step, law.shape[0])
-        effects, codes, index = law.tile(start, stop), genotypes(start, stop), layout.index[start:stop]
-        for kind in np.unique(index):
-            members = np.flatnonzero(index == kind)
-            part = codes[members].T @ effects[members].astype(codes.dtype)
-            with lock:
-                values[kind] += part
-        variance = effects * effects
-        tally.add(start, variance, variance * (unit[start:stop] ** 2)[:, None], law.random_weights(start, stop))
+        rows = every[start : start + step]
+        codes = centred(rows)
+        for model, tally, values in together:
+            first, last = np.searchsorted(model.rows, (rows[0], rows[-1] + 1)).tolist()
+            if first == last:
+                continue
+            own, index, effects = model.rows[first:last], model.layout.index[first:last], model.law.tile(first, last)
+            places, per_code = np.searchsorted(rows, own), effects / model.scales[first:last, None]
+            for kind in np.unique(index):
+                members = np.flatnonzero(index == kind)
+                part = codes[places[members]].T @ per_code[members].astype(codes.dtype)
+                with tally.lock:
+                    values[kind] += part
+            tally.add(first, effects * effects, np.square(per_code * per_unit[own, None]), model.law.random_weights(first, last))
 
     with ThreadPoolExecutor(workers) as pool, threadpool_limits(1, user_api="blas"):
-        each(pool, add, range(0, law.shape[0], step))
-    return tally, values
+        each(pool, add, range(0, every.size, step))
 
 
 REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "left_of_prior", "chance_it_matters", "note")
@@ -356,6 +400,7 @@ STATUS = "experimental, no interval"
 """What every row says of itself until intervals are shown to hold (``benchmarks/results/variant_effects``). Until then the report gives neither
 an interval nor a ``verdict``."""
 LOW = "usually too small in simulated traits, and the part of SVs the most (docs/formats.md)"
+# What the report on effects by type counts and compares (benchmarks/results/variant_effects); no fit reads it.
 FARTHEST = 100.0
 """A ratio whose interval's ends are more than this many times apart is given no number."""
 UNDETERMINED = "not determined by these data (variance_beyond_small says by how much the variance differs)"
@@ -366,7 +411,10 @@ STARTS = {
 }
 """What is said beside a quantity that the learned prior shapes where the data are weak. The draws of the effects come from that prior."""
 LEARNED = {"slope_with_frequency": "frequency", "slope_with_length": "SV length", "ratio_to_small": "SV"}
-"""The column of a learned law (``annotation_design.LawColumns``) that stands for each of these quantities. All types of SVs share theirs, and repeats have none for their ratio."""
+"""The column of a learned law (``annotation_design.LawColumns``) that stands for each of these quantities. All types of SVs share theirs. A ratio's column compares with single bases alone, the ratio itself
+with short indels too."""
+OF_REPEATS = LEARNED | {"ratio_to_small": "repeat"}
+NOTHING = "the fit found no genetic variance it can measure"
 TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
 
 
@@ -376,62 +424,73 @@ def undetermined(ratio: Finding) -> bool:
 
 
 def taught(law: object) -> dict[str, tuple[float, float]]:
-    """What a trait taught the ``law`` about each quantity of LEARNED: how wide the 95% interval of its column's factor still is, over all starts together, in units of its width under the prior alone; and
+    """What a trait taught the ``law`` about each of its columns: how wide the 95% interval of the column's factor still is, over all starts together, in units of its width under the prior alone; and
     the column's chance to matter, the mean over the starts. Nothing for a law that wasn't learned from samples."""
     if not isinstance(law, SavedLaw) or not law.starts.size:
         return {}
-    at = [law.columns.tolist().index(column) for column in LEARNED.values()]
-    after, before = law.factors[:, at, 2].max(axis=0) - law.factors[:, at, 1].min(axis=0), law.prior[at, 2] - law.prior[at, 1]
-    return dict(zip(LEARNED, zip((after / before).tolist(), law.matters[:, at].mean(axis=0).tolist())))
+    after, before = law.factors[:, :, 2].max(axis=0) - law.factors[:, :, 1].min(axis=0), law.prior[:, 2] - law.prior[:, 1]
+    told = zip(law.columns.tolist(), zip((after / before).tolist(), law.matters.mean(axis=0).tolist()))
+    return dict(reversed(list(told)))  # an annotation can have the name of a column before it, which then counts
 
 
 def effect_report(
-    model_names: Sequence[str], scoring: Sequence[ScoringModel], laws: Sequence[object], noise_variance: F64Array, settled: BoolArray, nothing: BoolArray, store: DosageStore,
-    people: I64Array, prevalence: F64Array | None, working_bytes: int, workers: int,
-) -> list[tuple[object, ...]]:
-    """The rows of REPORT for each model, over the ``people`` (ascending columns of the store). An effect is in standard deviations of what the
-    covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population; without one, neither
-    a variance is given nor are effects above a size counted. A ratio that these data don't determine gets no number. ``laws`` are the models' own, for ``taught``. A model whose fit did not settle says so in each line, and one that found
-    ``nothing`` (``model_acceptance.found_nothing``) gets one line that says so: its shares would be those of its prior."""
+    models: Sequence[FittedModel], store: DosageStore, people: I64Array, prevalence: Mapping[str, float], working_bytes: int, workers: int,
+) -> list[list[tuple[object, ...]]]:
+    """The rows of REPORT for each of ``models``, over the ``people`` (ascending columns of the store), whose genotypes are read once for as many models as ``working_bytes`` holds (``drawn``). An
+    effect is in standard deviations of what the covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population, by the model's name; without
+    one, neither a variance is given nor are effects above a size counted. A ratio that these data don't determine gets no number. A model whose fit did not settle says so in each line, and one that
+    found nothing (``model_acceptance.found_nothing``) gets one line that says so: its shares would be those of its prior."""
     table, reader = store.variant_table, StoreRowReader(store, people)
     classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
     lengths = record_lengths(table)
     frequency = np.asarray(table.sum_code, dtype=np.float64) / (2.0 * CODES_PER_DOSAGE * store.n_samples)
-    lines: list[tuple[object, ...]] = []
-    laid: tuple[I64Array, Layout] | None = None
-    for place, (name, model) in enumerate(zip(model_names, scoring)):
-        rows, law = model.store_rows, model.posterior_draws
-        if nothing[place]:
-            lines.append((name, STATUS, ALL, rows.size, "genetic_variance", np.nan, np.nan, np.nan, "the fit found no genetic variance it can measure"))
+    laid: list[tuple[I64Array, Layout]] = []
+
+    def layout_of(rows: I64Array) -> Layout:
+        for known, layout in laid:
+            if np.array_equal(known, rows):
+                return layout
+        chromosome, position = (np.asarray(column)[rows].astype(np.int64) for column in (table.chromosome, table.position))
+        laid.append((rows, Layout.of(variant_types(classes[rows], lengths[rows]), chromosome, position, frequency[rows], lengths[rows])))
+        return laid[-1][1]
+
+    def centred(rows: I64Array) -> NDArray:
+        codes = reader.read(rows).astype(np.float32)
+        return codes - codes.mean(axis=1, keepdims=True)
+
+    asked = {
+        (place, index): Fitted(own.posterior_draws, own.store_rows, own.signed_scales, layout_of(own.store_rows))
+        for place, model in enumerate(models) for index, (own, nothing) in enumerate(zip(model.scoring, found_nothing(model.certificate), strict=True)) if not nothing
+    }
+    read = drawn(list(asked.values()), centred, np.asarray(table.codes_per_unit, dtype=np.float64), people.size, working_bytes, workers)
+    lines = {
+        (place, index): _lines(models[place], index, tally, covariances(values), prevalence.get(models[place].model_names[index], np.nan))
+        for (place, index), (tally, values) in zip(asked, read, strict=True)
+    }
+    return [
+        [line for index, name in enumerate(model.model_names) for line in lines.get((place, index), [(name, STATUS, ALL, model.scoring[index].store_rows.size, "genetic_variance", np.nan, np.nan, np.nan, NOTHING)])]
+        for place, model in enumerate(models)
+    ]
+
+
+def _lines(model: FittedModel, index: int, tally: Tally, covariance: F64Array, prevalence: float) -> list[tuple[object, ...]]:
+    """The rows of REPORT for one model of ``model``, from what ``drawn`` read of it."""
+    layout, binary, settled = tally.layout, model.scoring[index].trait_type == TraitType.BINARY, bool(model.certificate["prior_settled"][index])
+    if not binary:
+        size = 1.0 / np.sqrt(np.mean(covariance.sum(axis=(0, 1))) + model.noise_variance[index])
+    elif np.isnan(prevalence):
+        size = 1.0
+    else:
+        size = prevalence * (1.0 - prevalence) / stats.norm.pdf(stats.norm.isf(prevalence))
+    counts = {ALL: layout.index.size} | {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
+    told, lines = taught(model.hyperparameters[index]), []
+    for (group, quantity), draws in quantities(tally, covariance, size).items():
+        if quantity.startswith(("above_", "genetic_", "variance_")) and binary and np.isnan(prevalence):
             continue
-        if laid is None or not np.array_equal(laid[0], rows):
-            laid = rows, Layout.of(
-                variant_types(classes[rows], lengths[rows]), np.asarray(table.chromosome)[rows].astype(np.int64), np.asarray(table.position)[rows].astype(np.int64),
-                frequency[rows], lengths[rows],
-            )
-        layout = laid[1]
-
-        def genotypes(start: int, stop: int) -> NDArray:
-            codes = reader.read(rows[start:stop]).astype(np.float32)
-            return (codes - codes.mean(axis=1, keepdims=True)) / model.signed_scales[start:stop, None].astype(np.float32)
-
-        unit = np.asarray(table.codes_per_unit, dtype=np.float64)[rows] / model.signed_scales
-        tally, values = drawn(law, unit, layout, genotypes, people.size, working_bytes, workers)
-        covariance = covariances(values)
-        if model.trait_type == TraitType.BINARY:
-            cases = np.nan if prevalence is None else float(prevalence[place])
-            size = 1.0 if np.isnan(cases) else cases * (1.0 - cases) / stats.norm.pdf(stats.norm.isf(cases))
-        else:
-            cases, size = np.nan, 1.0 / np.sqrt(np.mean(covariance.sum(axis=(0, 1))) + noise_variance[place])
-        counts = {ALL: rows.size} | {group: int(np.isin(layout.index, places).sum()) for group, places in layout.groups().items()}
-        told = taught(laws[place])
-        for (group, quantity), draws in quantities(tally, covariance, size).items():
-            if quantity.startswith(("above_", "genetic_", "variance_")) and model.trait_type == TraitType.BINARY and np.isnan(cases):
-                continue
-            found = finding(quantity, draws)
-            open_ratio = quantity == "ratio_to_small" and undetermined(found)
-            notes = [UNDETERMINED] if open_ratio else [STARTS[quantity]] if quantity in STARTS else []
-            notes += [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled[place])
-            left, matters = (np.nan, np.nan) if (group, quantity) == (REPEAT, "ratio_to_small") else told.get(quantity, (np.nan, np.nan))
-            lines.append((name, STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, f"{left:.2g}", f"{matters:.2g}", "; ".join(notes)))
+        found = finding(quantity, draws)
+        open_ratio = quantity == "ratio_to_small" and undetermined(found)
+        notes = [UNDETERMINED] if open_ratio else [STARTS[quantity]] if quantity in STARTS else []
+        notes += [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled)
+        left, matters = told.get((OF_REPEATS if group == REPEAT else LEARNED).get(quantity, ""), (np.nan, np.nan))
+        lines.append((model.model_names[index], STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, f"{left:.2g}", f"{matters:.2g}", "; ".join(notes)))
     return lines

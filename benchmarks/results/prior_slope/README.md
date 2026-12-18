@@ -57,7 +57,7 @@ If only the yes/no traits fail 1 or 2, it goes in for quantitative traits alone.
 If not every fit is done when it is judged (written on the evening of 16 December 2026, before any of the 82 had been read with a learned slope): a trait counts once both
 versions have finished it. It takes at least 24 of the 32 SV traits, three of the five seeds of each other kind, and in strong LD 12 of the 16 seeds at each true slope; with
 fewer nothing is decided. Slow fits finish last, so the seeds that every kind has finished are also counted by themselves, and rules 1 and 2 have to hold there too. Traits
-that aren't finished are named. What happens if the prior's change with length (`../prior_sv_class`) goes in as well is written there.
+that aren't finished are named. What happens if the prior's change with length (`prior_sv_class` at 6337da87) goes in as well is written there.
 
 Quantitative traits can be fitted over the genotypes or over a band of their Gram matrix, and only the first way is meant to stay. SV traits 16 to 31 and the ten of `sv_per_record` and `sv_per_base` are fitted over the genotypes, all other
 quantitative ones over the band, each trait in the same way by every version. This was written before any fit over the genotypes had been read. The rules above hold for all traits
@@ -95,9 +95,7 @@ slope back. The test of this step compares it with a full search.
   selection as strong as they estimate, about -.5 to -.8 with stronger selection, and -1 only with selection harder than any published estimate.
 - **Time:** the prior's search took no longer than before at any of the four slopes. With 3,000 people and 1,800 records this says nothing about large studies.
 
-`fits.tsv` has these 128 fits first. One true slope at a time, each into a folder of its own, from a clean checkout:
-
-    uv run --with msprime python benchmarks/prior_study/strong_ld.py slope OUT --slope=-0.38 --seeds 32 33 34 35 --at-once 4
+`fits.tsv` has these 128 fits first. [`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it.
 
 ## The other 82 traits, measured
 
@@ -198,9 +196,7 @@ than without any of it (standard error .008; 5 traits up and 19 down by more tha
 factors of up to 10. None of these fits met the search's own criterion. The likely reason is the one named above: with one variance for every effect, few large effects look like properties of the records they
 happen to sit on. It isn't in the package.
 
-`fits.tsv` has these fits too (10,000 people, 10,000 records, one core each). In a checkout of each of the two commits named there, with the cohort `wide` for `sv_10_often` and `small` for all others:
-
-    uv run python -m benchmarks.prior_study.arms fit --cohort <cohort> --arm full --train 10000 --scenarios sparse --heritabilities 0.05 --seeds 0 --out OUT
+`fits.tsv` has these fits too (10,000 people, 10,000 records, one core each), and `run.toml` their commands.
 
 ## Together with a learned width
 
