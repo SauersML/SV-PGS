@@ -44,6 +44,7 @@ nats, and the persons' log-likelihoods together are off by at most its square.
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, replace
 from typing import NamedTuple
 
@@ -56,6 +57,8 @@ from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.compiled import compiled, launch
+
+LOGGER = logging.getLogger(__name__)
 
 # What a climb may leave of the log-likelihood, in nats: its parameters are then within sqrt(2 / 64), a sixth, of one of their posterior
 # standard deviations of the maximum.
