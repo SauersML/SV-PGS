@@ -29,7 +29,7 @@ import time
 import uuid
 from collections import Counter
 from dataclasses import dataclass
-from functools import partial
+from functools import cache, partial
 from pathlib import Path
 from typing import Mapping, NamedTuple, Sequence
 
@@ -297,6 +297,7 @@ def _basis(bases: Path, covariates: F64Array) -> CovariateBasis:
         return CovariateBasis(**basis)
 
 
+@cache
 def _arithmetic() -> str:
     """How this processor calculates: the digest of a few results whose last digits go by its type, and not by how many threads there are."""
     drawn = np.random.default_rng(0).standard_normal((PIECE, PIECE))
