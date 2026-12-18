@@ -135,7 +135,7 @@ def _of_build(path: Path, *contigs: str) -> Path:
     path.write_text(
         "##fileformat=VCFv4.2\n" + "".join(f"##contig=<ID={contig}>\n" for contig in contigs) + "##FORMAT=<ID=GT,Number=1,Type=String,Description=\"\">\n"
         + "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", *people]) + "\n"
-        + "\t".join([contigs[0].partition(",")[0], "1000", "a", "A", "C", ".", ".", ".", "GT", *["0/1", "0/0", "0/1", "1/1", "0/0"]]) + "\n"
+        + "\t".join([contigs[0].partition(",")[0], "1000", ".", "A", "C", ".", ".", ".", "GT", *["0/1", "0/0", "0/1", "1/1", "0/0"]]) + "\n"
     )
     return path
 
