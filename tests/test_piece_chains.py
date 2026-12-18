@@ -297,8 +297,8 @@ def in_part(codes: np.ndarray, outcome: np.ndarray, weights: np.ndarray) -> tupl
 
 
 def have_their_posteriors(problems: list[dict], models: list[Model], count: int) -> None:
-    """The traits' chains beside each other have the exact mean and second moment of every effect, within their own error, which is small."""
-    chains = chains_over(problems[0], {trait: (model, count) for trait, model in enumerate(models)}, sets=range(len(models) * count), passes=4, seed=5)
+    """The traits' chains beside each other have the exact mean and second moment of every effect, within their own error, which is small. They have the layouts that a fit has."""
+    chains = chains_over(problems[0], {trait: (model, count) for trait, model in enumerate(models)}, sets=range(len(models) * count), passes=4, seed=5, layouts=piece_chains.LAYOUTS)
     for turn in range(450):
         if turn == 50:
             chains.restart()
@@ -660,26 +660,31 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
     np.testing.assert_array_equal(here.effect, plain.effect)
 
 
-def long_problem(seed: int, samples: int = 300, members: int = 1_500) -> dict:
-    """One block of more records than a piece has, under a normal law. The two on either side of the first piece's end are nearly the same, and one of them acts."""
+def long_problem(seed: int, samples: int = 300, members: int = 1_500, lacking: float = 0.0) -> dict:
+    """One block of more records than a piece has, under a normal law. The two on either side of the first piece's end are nearly the same, and one of them acts. A share of
+    the people, ``lacking``, don't have the trait."""
     rng = np.random.default_rng(seed)
     codes = rng.integers(-60, 61, (members, samples)).astype(np.int8)
     codes[PIECE] = np.where(rng.random(samples) < 0.97, codes[PIECE - 1], codes[PIECE])
     middle, scale, covariates = codes.mean(axis=1), codes.std(axis=1), np.ones((samples, 1))
     design = (codes.T - middle) / scale
     outcome = 0.5 * design[:, PIECE - 1] + rng.standard_normal(samples)
+    counted = (rng.random(samples) >= lacking).astype(np.float64)
+    design, outcome = ((values - counted @ values / counted.sum()) * counted.reshape(-1, *[1] * (values.ndim - 1)) for values in (design, outcome))
+    (own, _coefficients), = shared_covariates(covariates, np.ones((1, 1), dtype=bool), counted[:, None] > 0.0)
     return dict(
         tiles=[CodeBlockTile(codes, middle, scale, np, 1 << 26)], bounds=[(0, members)], member_blocks=[np.arange(members)], group=np.arange(members), sign=np.ones(members),
-        classes=np.zeros(members, dtype=np.int64), covariates=covariates, masks=np.ones((1, samples)), factors=[covariate_whitener(np, covariates)], projected=[design],
-        residuals=(outcome - outcome.mean())[None], grid=np.full((1, 1, 1), np.log(0.5 / members)), log_density=np.zeros((1, 1, 1)), log_scale=np.zeros((members, 1)),
+        classes=np.zeros(members, dtype=np.int64), covariates=covariates, masks=counted[None], factors=[covariate_whitener(np, covariates * counted[:, None])], projected=[design], adjusted=own,
+        residuals=outcome[None], grid=np.full((1, 1, 1), np.log(0.5 / members)), log_density=np.zeros((1, 1, 1)), log_scale=np.zeros((members, 1)),
         squares=np.sum(design**2, axis=0)[:, None], noise=np.array([1.0]),
     )
 
 
-def test_reads_that_take_turns_between_layouts_have_the_posterior_s_means() -> None:
-    """Each record's rows, sign and table are those of its piece, wherever that ends: the residuals say so to the digits of single precision."""
-    problem, count, passes = long_problem(21), 16, 5
-    noise, chains = np.ones(count), chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=passes, seed=5, layouts=2)
+@pytest.mark.parametrize("lacking", [0.0, 0.4])
+def test_reads_that_take_turns_between_layouts_have_the_posterior_s_means(lacking: float) -> None:
+    """Each record's rows, sign and table are those of its piece, wherever that ends, also among a trait's own people: the residuals say so to the digits of single precision."""
+    problem, count, passes = long_problem(21, lacking=lacking), 16, 5
+    noise, chains = np.ones(count), chains_over(problem, {0: (adjusting(problem, problem["adjusted"]), count)}, sets=range(count), passes=passes, seed=5, layouts=2)
     assert [own.pieces.bounds.tolist() for own in chains._layouts] == [[0, PIECE, 1_500], [0, PIECE // 2, 1_500]]
     for turn in range(50):
         if turn == 10:
