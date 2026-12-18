@@ -109,13 +109,20 @@ def test_the_store_tells_an_other_allele_that_the_file_does_not(tmp_path: Path, 
     assert (score.without_other, score.other_strand) == (3, 0.5)
 
 
-@pytest.mark.parametrize(("turned", "counts"), [(0, 1.0), (1, 0.5), (2, 0.0), (4, -1.0)])
+@pytest.mark.parametrize(("turned", "counts"), [(0, 1.0), (1, 0.6), (2, 0.2), (4, -0.6)])
 def test_a_variant_that_does_not_show_its_strand_counts_for_what_is_to_be_expected(tmp_path: Path, turned: int, counts: float) -> None:
     ways = [((1, 100, "G", "A"), (1, 100, "C", "T")), ((1, 200, "T", "C"), (1, 200, "A", "G")), ((2, 50, "C", "T"), (2, 50, "G", "A")), ((2, 90, "C", "A"), (2, 90, "G", "T"))]
     score = _score(tmp_path, [(*way[number < turned], 0.1) for number, way in enumerate(ways)] + [(2, 120, "T", "A", 0.8)])
     assert score.other_strand == turned / 4
-    np.testing.assert_allclose(score.effects, [0.1] * 4 + [0.8 * counts] * (counts != 0.0))
-    assert [line.endswith("% of their weight" + ", turned round" * (counts < 0.0)) for line in score.said() if "name the other strand" in line] == [True] * (counts not in (0.0, 1.0))
+    # With one more as the file writes it, the chance is a fifth for each that is turned.
+    np.testing.assert_allclose(score.effects, [0.1] * 4 + [0.8 * counts])
+    assert [line.endswith("% of their weight" + ", turned round" * (counts < 0.0)) for line in score.said() if "name the other strand" in line] == [True] * (turned > 0)
+
+
+def test_a_single_variant_on_the_other_strand_does_not_turn_those_that_do_not_show_it(tmp_path: Path) -> None:
+    score = _score(tmp_path, [(1, 100, "C", "T", 0.1), (2, 120, "T", "A", 0.8)])
+    assert (score.rows.tolist(), score.other_strand, score.either_counts) == ([0], 1.0, 0.0)
+    assert any(line.endswith("For the 1 with A and T or C and G that doesn't show, so they count for 0% of their weight") for line in score.said())
 
 
 def test_a_weight_that_is_no_number_is_told_with_its_line(tmp_path: Path) -> None:
