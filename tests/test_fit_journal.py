@@ -17,7 +17,7 @@ import numba
 import numpy as np
 import pytest
 
-from sv_pgs import fit_journal, law_learning, stage2_wiring
+from sv_pgs import fit_journal, law_learning, posterior_chains, stage2_wiring
 from sv_pgs.config import TraitType
 from sv_pgs.finished import Unit, discard
 from sv_pgs.fit_journal import Journal, carried, keeping, kept, named, once, pause, recorded, tell
@@ -322,7 +322,11 @@ def test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was(tmp_path:
 
 
 def test_a_trait_whose_law_is_learned_goes_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The whole program, with the journal in its own folder: stopped among the rounds that learn the law and among the sampler's reads after them."""
+    """The whole program, with the journal in its own folder: stopped among the rounds that learn the law and among the sampler's reads after them,
+    of which a first stretch doesn't count here."""
+    monkeypatch.setattr(posterior_chains, "SURE", 0.0)
+    monkeypatch.setattr(posterior_chains, "PART", 0.0)
+    monkeypatch.setattr(posterior_chains, "LONGEST", 2 * posterior_chains.READS_ON)
     store, covariate, trait, _genetic = trait_store(tmp_path / "store", 7)
     training = np.arange(store.n_samples) < TRAINING
 

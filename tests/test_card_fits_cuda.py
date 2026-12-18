@@ -116,6 +116,7 @@ def _same(one: dict[str, np.ndarray], other: dict[str, np.ndarray]) -> None:
 @YES_NO
 def test_a_trait_is_beside_others_the_trait_it_is_alone_and_they_are_read_together(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int, yes_no: bool) -> None:
     reads, once = [], CardSampler.read
+    monkeypatch.setattr(posterior_chains, "LONGEST", posterior_chains.READS_ON)  # so that every trait has as many
     monkeypatch.setattr(CardSampler, "read", lambda sampler, *asked, **more: (reads.append(sampler), once(sampler, *asked, **more))[1])
     with memory_scope(detected_cards(cards)):
         made = Made(tmp_path / "store", cards, yes_no)
@@ -129,7 +130,7 @@ def test_a_trait_is_beside_others_the_trait_it_is_alone_and_they_are_read_togeth
 @ON_CARDS
 def test_the_posterior_under_a_given_law_is_the_processors_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int) -> None:
     """By root mean square, no further from it than twice what lies between the processors' own and that with other random numbers."""
-    monkeypatch.setattr(posterior_chains, "READS_ON", 128)
+    monkeypatch.setattr(posterior_chains, "READS_ON", 128)  # more than the longest stretch, so all have as many
     with memory_scope(detected_cards(cards)):
         made = Made(tmp_path / "store", cards)
         host, card = (made.beside(range(3), made.given, on) for on in ("host", "cards"))
