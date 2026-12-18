@@ -73,6 +73,18 @@ def test_two_starts_learn_a_law_that_predicts_as_the_true_one(cohort: Path, tmp_
         assert abs(np.corrcoef(score, genetic)[0, 1] ** 2 - r2) < bar, name
 
 
+@pytest.mark.parametrize("trait", ["made_up", "ill"])
+def test_a_law_learned_after_another_is_the_one_learned_alone(cohort: Path, tmp_path: Path, trait: str) -> None:
+    def learned(out: Path, *first: str) -> None:
+        learn_on_genotypes.main([str(cohort), str(cohort / "store"), str(out), trait, "--rounds", "8/2", "--again", "0", "--burn", "1", "--kept", "1", "--first", *first])
+
+    learned(tmp_path / "both", "1", "96")
+    learned(tmp_path / "alone", "96")
+    for name in ("few", "many"):
+        for file, what in ((f"{trait}.{name}.npz", "by_round"), (f"means/{trait}.{name}.npz", "mean")):
+            np.testing.assert_array_equal(np.load(tmp_path / "both" / "first-96" / file)[what], np.load(tmp_path / "alone" / file)[what])
+
+
 def test_an_error_on_the_way_is_not_taken_for_a_trait_without_a_fit(cohort: Path) -> None:
     def fails(_engine: learn_on_genotypes.Engine) -> None:
         raise FloatingPointError("on the way")
