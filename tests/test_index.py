@@ -81,3 +81,8 @@ def test_where_a_departed_folder_stands_is_no_version() -> None:
 
 def test_a_commit_of_digits_alone_counts_where_it_stands_as_code() -> None:
     assert index.COMMIT.findall("`00588216` and a4c4258a, but not 20261217 or 12345") == ["00588216", "a4c4258a"]
+
+
+def test_a_command_in_a_sentence_counts_with_its_commit_alone() -> None:
+    assert index.COMMAND_AT.search("`python -m benchmarks.few --seed 3` at 07a8ce9a, seed 3")
+    assert not index.COMMAND_AT.search("`python -m benchmarks.summarize few` makes the tables")
