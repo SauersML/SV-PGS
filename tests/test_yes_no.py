@@ -115,6 +115,28 @@ def test_the_means_are_those_of_a_chain_over_the_people(tmp_path, way):
     np.testing.assert_allclose(found, exact, atol=0.12)
 
 
+def test_all_effects_together_change_the_likelihood_as_the_people_say(tmp_path):
+    codes, values, design = _cohort(tmp_path, 1200)
+    gram, rng = np.load(tmp_path / "gram.npy"), np.random.default_rng(5)
+    with ThreadPoolExecutor(2) as pool:
+        products = yes_no.YesNo.read(tmp_path, law_test.Trait(tmp_path, "ill"), gram, 1, pool)
+    noise = products.noise(np.zeros(1))
+
+    def rise(before, after):
+        ends = [products.of_code(odds * noise) for odds in (before, after)]
+        return products.rise(noise, *ends, *(gram @ end.astype(np.float32) for end in ends))
+
+    def of_people(odds):
+        chance = yes_no.chances(values, design[1:].T, odds @ codes)[0][:, 1]
+        return float(np.log(np.where(values > 0.0, chance, 1.0 - chance)).sum())
+
+    for _pair in range(20):
+        before, after = rng.normal(0.0, 0.3, (2, len(codes))) / 127.0
+        found, right = rise(before, after), of_people(after) - of_people(before)
+        assert abs(found - right) < 0.15 + 0.1 * abs(right), (found, right)
+        np.testing.assert_allclose(rise(after, before), -found, atol=1e-5 * (1.0 + abs(found)))
+
+
 def test_a_records_own_term_is_the_sum_over_its_people():
     rng, people = np.random.default_rng(4), 4000
     codes = np.stack([np.where(rng.random(people) < share, rng.integers(90, 255, people), rng.integers(0, 3, people)) for share in (0.003, 0.05, 0.6)]).astype(np.uint8)
