@@ -58,13 +58,12 @@ from sv_pgs.host_kernels import launch, product as host_product, row_sums
 from sv_pgs.mean_field import tilted_laws
 from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker, device_pool, piece_rows, to_host
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
-from sv_pgs.phase_timer import TimedOracle, part, timing
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, resumed, swept_bytes
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
 from sv_pgs.posterior_chains import Posterior, sample_posterior
 from sv_pgs.prior_average import VALUE_SPACINGS, expected_heritability, heritability_prior, variance_walk
-from sv_pgs.progress import log
+from sv_pgs.progress import TimedOracle, log, part, timing
 from sv_pgs.settled import Verdict
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
@@ -2046,7 +2045,7 @@ def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
 
 
 def _timed(search: Callable[..., Any], prior: ScaleMixturePrior, starts: Sequence[Any], oracle: Callable, *given: Any) -> Any:
-    """``search`` from ``starts`` on ``oracle``, its rounds and its whole timed in the progress log (``phase_timer.TimedOracle``:
+    """``search`` from ``starts`` on ``oracle``, its rounds and its whole timed in the progress log (``progress.TimedOracle``:
     each round's solve and the rest, written as the search runs); what it finds is the unwrapped oracle's."""
     timed = TimedOracle(oracle)
     try:

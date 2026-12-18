@@ -1,7 +1,7 @@
 # Do the annotations of a structural variant predict which genes it moves?
 
 <!-- version -->
-*This page doesn't say with which version of the package its numbers were made.*
+*Made with 44169056 (2026-12-17).*
 <!-- /version -->
 
 *All but the answer and "What came out" was written before anything was counted or measured for this question.*

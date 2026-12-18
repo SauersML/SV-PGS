@@ -16,6 +16,7 @@ from typing import Sequence
 import numpy as np
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
+from sv_pgs.annotation_design import checked_log_reliability
 from sv_pgs.artifact import (
     FittedModel,
     Provenance,
@@ -23,17 +24,16 @@ from sv_pgs.artifact import (
     cohort_digest,
     offset_digest,
     problem_digest,
+    read_arrays,
     save_model,
     sites_digest,
     store_digest,
 )
 from sv_pgs.compute_budget import ComputeBudget
-from sv_pgs.config import TraitType
-from sv_pgs.data import InputError, read_arrays
+from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.finished import remove_tree
 from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
-from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.progress import log
 from sv_pgs import stage2_wiring

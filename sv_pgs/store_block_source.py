@@ -17,8 +17,7 @@ from sv_pgs.compute_budget import ComputeBudget, _try_import_cupy
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.memory_broker import MemoryBroker, current_broker, device_pool, meter_device, to_host
 from sv_pgs.packed_genotypes import PackedGenotypes
-from sv_pgs.phase_timer import GB, timing
-from sv_pgs.progress import log
+from sv_pgs.progress import GB, log, timing
 from sv_pgs.shared_codes import HeldRecords
 from sv_pgs.training_codes import TrainingCodes
 

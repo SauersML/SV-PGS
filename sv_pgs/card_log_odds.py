@@ -19,12 +19,12 @@ KEPT = "predictor", "chance", "weights", "pull"
 
 
 class LogOdds:
-    """The log odds that each trait's likelihood is written about, at first the covariates' alone. ``predictor``, ``chance``, ``weights`` and the likelihood's slope ``pull``, all [trait][person] on the
+    """The log odds that each trait's likelihood is written about, at first the covariates' and what is known from ``outside`` [trait][person]. ``predictor``, ``chance``, ``weights`` and the likelihood's slope ``pull``, all [trait][person] on the
     card in float32, are ``yes_no_terms.Reference``'s, 0 for people who don't count.
 
     ``labels`` [trait][person]: zeros and ones, NaN for who doesn't count. ``covariates`` are each trait's, with the intercept in their span. With a ``share`` the arrays on the card have its people."""
 
-    def __init__(self, cupy: Any, covariates: Sequence[Covariates], labels: np.ndarray, share: Share | None = None) -> None:
+    def __init__(self, cupy: Any, covariates: Sequence[Covariates], labels: np.ndarray, share: Share | None = None, outside: np.ndarray | None = None) -> None:
         self._cupy, self._share, counted = cupy, share or alone(labels.shape[1]), [own[~np.isnan(own)] for own in labels]
         prevalence, self._sizes = np.array([training_prevalence(own) for own in counted]), np.array([float(own.size) for own in counted])
         levels = np.log(prevalence) - np.log1p(-prevalence)
@@ -38,6 +38,8 @@ class LogOdds:
         self.weights, self.pull = cupy.empty_like(self._signs), cupy.empty_like(self._signs)
         score = cupy.empty_like(self._signs)
         score[...] = self._levels[:, None]
+        if outside is not None:
+            score += self._share.placed(cupy, outside)
         self.write_about(score)
 
     def only(self, traits: slice) -> LogOdds:

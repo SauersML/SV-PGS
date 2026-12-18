@@ -21,8 +21,9 @@ import numba
 import numpy as np
 from numpy.typing import NDArray
 
+from sv_pgs.code_arrays import MAXIMUM_CODE
 from sv_pgs.compiled import compiled
-from sv_pgs.dosage_store import CODES_PER_DOSAGE, MAXIMUM_CODE
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import _launch_blas
 from sv_pgs.shared_codes import _COPIES, _ROWS_OF_A_BLOCK, GROUP, PART, PARTS, PEOPLE, RUN, SIGNED_CODE_OFFSET
 from sv_pgs.shared_rows import SharedRows, _away

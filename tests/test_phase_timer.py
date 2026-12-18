@@ -1,4 +1,4 @@
-"""The phase timing lines (``phase_timer``) are in the one form benchmarks/profile_log.py reads, hand every answer
+"""The phase timing lines (``progress.timing``) are in the one form benchmarks/profile_log.py reads, hand every answer
 through, and never stop or change the work they time."""
 from __future__ import annotations
 
@@ -7,7 +7,7 @@ import time
 import pytest
 
 from benchmarks import profile_log
-from sv_pgs.phase_timer import TimedOracle, part, timing
+from sv_pgs.progress import TimedOracle, part, timing
 
 
 def _timing_lines(capsys) -> list[profile_log.Phase]:

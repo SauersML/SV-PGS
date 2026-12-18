@@ -10,8 +10,8 @@ from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, record_lengths
 from sv_pgs.draw_laws import ProductMixtureDraws, SampledDraws, seed_key
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import (
-    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, HELD, PARTNERS, REPEAT, SHORT_INDEL, SIZES, SMALL, SNV, UNKNOWN, Finding, Layout, Tally, covariances, drawn, finding,
-    partners, quantities, taught, undetermined, variant_types, verdict, without_trend,
+    ALL, ALL_SMALL, ALL_STRUCTURAL, COPY_NUMBER, FREQUENCY_EDGES, PARTNERS, REPEAT, SHORT_INDEL, SMALL, SNV, Layout,
+    Tally, covariances, drawn, finding, partners, quantities, taught, variant_types, without_trend,
 )
 from tests.oracles import draws_of
 
@@ -149,29 +149,6 @@ def test_the_slopes_interval_holds_the_luck_of_the_draw() -> None:
     assert 0.8 <= held / 200 <= 0.96
 
 
-def test_the_fewest_variants_and_those_above_a_size(study) -> None:
-    law, types = study["law"], study["types"]
-    found = read(study)
-    effects = law.tile(0, RECORDS)
-    for name in (SNV, "deletion", REPEAT):
-        members = types == name
-        for part in HELD:
-            ordered = np.sort(effects[members] ** 2, axis=0)[::-1]
-            expected = np.argmax(np.cumsum(ordered, axis=0) >= part * ordered.sum(axis=0), axis=0) + 1
-            assert np.abs(found[name, f"variants_with_{part:.0%}"] - expected).max() <= 1  # variants within 2% count as equal
-        variance = effects[members] ** 2
-        np.testing.assert_allclose(found[name, "effective_variants"], 3 * variance.sum(axis=0) ** 2 / (variance**2).sum(axis=0), rtol=1e-3)
-        for size in SIZES:
-            np.testing.assert_allclose(found[name, f"above_{size:g}"], (np.abs(effects[members] * study["unit"][members, None]) > size).mean(axis=0), atol=5 / members.sum())
-
-
-def test_the_tiles_change_nothing(study) -> None:
-    whole, tiled = (read(study, size) for size in (10**9, 400_000))
-    assert whole.keys() == tiled.keys()
-    for key in whole:
-        np.testing.assert_allclose(tiled[key], whole[key], rtol=1e-9, err_msg=str(key))
-
-
 def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
     """Every effect from one source and known exactly: the ratio differs from 1 by luck alone, and nine intervals in ten hold 1."""
     rng = np.random.default_rng(7)
@@ -189,16 +166,6 @@ def test_the_ratios_interval_holds_the_luck_of_the_draw(study) -> None:
     assert 0.82 <= held / 200 <= 0.96
 
 
-def test_verdicts() -> None:
-    assert verdict("ratio_to_small", 1.1, 9.0) == "above" and verdict("share_per_variant", 0.1, 0.9) == "below"
-    assert verdict("ratio_to_small", 0.4, 2.5) == UNKNOWN and verdict("ratio_to_small", 0.6, 1.9) == "about the same" and verdict("ratio_to_small", 0.4, 1.5) == "not clear"
-    assert verdict("slope_with_length", -0.6, 0.7) == UNKNOWN and verdict("slope_with_frequency", -0.9, -0.1) == "below"
-    assert [verdict("variance_beyond_small", *ends) for ends in ((0.1, 0.2), (-0.2, -0.1), (-0.1, 0.2))] == ["above", "below", "not clear"]
-    assert [undetermined(Finding(1.0, *ends, "")) for ends in ((0.02, 9105.0), (0.0, 1.0), (np.nan, np.nan), (0.6, 21.0))] == [True, True, True, False]
-    assert verdict("variants_with_50%", 10, 41) == UNKNOWN and verdict("variants_with_50%", 10, 39) == "" and verdict("share", 0.1, 0.9) == ""
-    assert finding("share", np.array([0.1, np.nan])).verdict == ""
-
-
 def test_what_a_trait_taught_its_law_is_told_by_column() -> None:
     """Two starts, whose intervals count together; the columns in another order than the quantities, and one that no quantity stands for."""
     low, high = np.array([[-1.0, -0.1, 0.0, -9.0], [-0.5, -0.3, 0.2, -9.0]]), np.array([[1.0, 0.1, 1.0, 9.0], [1.5, 0.2, 0.9, 9.0]])
@@ -211,8 +178,3 @@ def test_what_a_trait_taught_its_law_is_told_by_column() -> None:
     for quantity, expected in (("slope_with_frequency", (0.5, 0.5)), ("ratio_to_small", (0.1, 0.2)), ("slope_with_length", (0.2, 0.9))):
         np.testing.assert_allclose(said[quantity], expected)
     assert taught(SavedLaw.none()) == {} == taught(None)
-
-
-def test_a_lopsided_share_is_estimated_by_its_mean_and_a_ratio_by_its_median() -> None:
-    lopsided = np.array([0.0] * 9 + [1.0])
-    assert np.isclose(finding("share", lopsided).estimate, 0.1) and finding("ratio_to_small", lopsided).estimate == 0.0

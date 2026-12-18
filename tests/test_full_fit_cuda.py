@@ -9,8 +9,9 @@ import pytest
 from scipy.special import expit
 
 from sv_pgs import memory_broker, stage2_wiring
+from sv_pgs.code_arrays import write_column
 from sv_pgs.config import TraitType
-from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory, write_column
+from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.wide_sweeps import CardCodes
 from tests.budgets import cpu_budget

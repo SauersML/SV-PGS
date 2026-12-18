@@ -32,14 +32,14 @@ import numpy as np
 from threadpoolctl import threadpool_limits
 
 from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
+from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS
 from sv_pgs.compiled import compiled
 from sv_pgs.compute_budget import ComputeBudget, _cupy_device_context, _try_import_cupy
 from sv_pgs.config import TraitType
-from sv_pgs.dosage_store import DEFAULT_INNER_CHUNK_ROWS
+from sv_pgs.dosage_store import StoreRowReader, finish
 from sv_pgs.draw_laws import SampledDraws
 from sv_pgs.memory_broker import HOST, begin, broker_for, device_pool, each
 from sv_pgs.progress import log
-from sv_pgs.store_rows import StoreRowReader, finish
 
 SIGNED_CODE_OFFSET = 127.0
 _FLOAT64_BYTES = 8
