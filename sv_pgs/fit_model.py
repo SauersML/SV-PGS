@@ -34,7 +34,7 @@ from sv_pgs.dosage_store import DosageStore
 from sv_pgs.full_data_fit import MODE_ORDERS, FitCertificate
 from sv_pgs.imputation_reliability import checked_log_reliability
 from sv_pgs.related_traits import with_relatives
-from sv_pgs.progress import log
+from sv_pgs.progress import log, tell
 from sv_pgs import stage2_wiring
 from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
 from sv_pgs.units import remove_tree
@@ -368,7 +368,7 @@ def _tell(request: FitRequest) -> None:
     for index, (name, kind) in enumerate(zip(request.model_names, request.trait_types)):
         counted, adjusted = request.training[:, index], np.flatnonzero(request.covariate_columns[index])
         cases = f", {int(request.targets[counted, index].sum()):,} of them cases" if kind == TraitType.BINARY else ""
-        log(f"fit: model {index} is {name}, with {int(counted.sum()):,} people to learn from{cases}")
+        tell(f"trait {index + 1} of {request.model_count} is {name}, with {int(counted.sum()):,} people to learn from{cases}")
         alike = (np.ptp(request.covariates[np.ix_(counted, adjusted)], axis=0) == 0.0) & (np.ptp(request.covariates[:, adjusted], axis=0) > 0.0)
         for covariate in adjusted[alike]:
             log(
@@ -378,27 +378,34 @@ def _tell(request: FitRequest) -> None:
 
 
 def write_model(store_path: str | Path, cohort_path: str | Path, model_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
-    """``sv-pgs fit``: fit the cohort file's models (docs/formats.md) and save them in the new directory ``model_path``. Returns the
-    models without a fit, each with the reason (``FittedModel.failed``).
-
-    Each record's reliability is the store's ``quality`` column. The fit works in ``.<model name>.work`` beside the model and
-    deletes it at the end. A fit that stopped leaves it, and the same command goes on from its finished models and what the others had
-    saved (``fit_journal``). One command
-    at a time fits a model path."""
+    """``save_fit`` of the fit that a cohort file asks for (``cohort_request``)."""
     target = Path(model_path)
     if target.exists():
         raise FileExistsError(f"{target} exists; a model is never overwritten.")
-    work_dir = target.with_name(f".{target.name}.work")
-    request = cohort_request(store_path, cohort_path, work_dir, budget)
+    return save_fit(cohort_request(store_path, cohort_path, work_folder(target), budget), target)
+
+
+def work_folder(target: Path) -> Path:
+    """Where the fit of the model ``target`` works."""
+    return target.with_name(f".{target.name}.work")
+
+
+def save_fit(request: FitRequest, target: Path) -> dict[str, str]:
+    """Fit ``request``'s models and save them in the new directory ``target``. Returns the models without a fit, each with the reason
+    (``FittedModel.failed``).
+
+    The fit works in ``request.work_dir`` and deletes it at the end. A fit that stopped leaves it, and the same request goes on from its
+    finished models and what the others had saved (``fit_journal``). One process at a time fits a model."""
+    work_dir = request.work_dir
     work_dir.mkdir(parents=True, exist_ok=True)
-    log(f"fit: working in {work_dir}; if it stops, the same command goes on from there")
+    tell(f"fit: working in {work_dir}. You can stop it at any time; the same command goes on from there")
     _tell(request)
     try:
         fitted = fit(request)
         save_model(target, fitted)
         failed = fitted.failed
     except BaseException:
-        log(f"fit: stopped; the same command goes on from {work_dir}")
+        tell(f"fit: stopped; the same command goes on from {work_dir}")
         raise
     del fitted  # its arrays are files in there
     remove_tree(work_dir)
