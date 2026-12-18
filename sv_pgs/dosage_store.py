@@ -830,9 +830,9 @@ class StoreRowReader:
         bounds = np.unique([0, *cuts.tolist(), rows.shape[0]]).tolist()
         return [begin(self._pool, self._read, rows[first:last], out[first:last], shift) for first, last in zip(bounds[:-1], bounds[1:])]
 
-    def read(self, rows: I64Array) -> U8Array:
-        """The codes of ``rows`` in a new array."""
-        codes = np.empty((rows.shape[0], self._width), dtype=np.uint8)
+    def read(self, rows: I64Array, out: U8Array | None = None) -> U8Array:
+        """The codes of ``rows`` in a new array, or in the first rows of ``out``, whose memory needn't be found and cleared again."""
+        codes = np.empty((rows.shape[0], self._width), dtype=np.uint8) if out is None else out[: rows.shape[0]]
         finish(self.start(rows, codes))
         return codes
 

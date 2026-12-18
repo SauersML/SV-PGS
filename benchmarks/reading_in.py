@@ -53,9 +53,10 @@ def as_they_are(paths: list[Path], threads: int) -> tuple[int, float]:
 
 def unpacked(store: DosageStore, records: int) -> float:
     """The seconds in which the package reads the codes and does nothing with them."""
-    reader, piece, began = StoreRowReader(store), read_together(store, records), time.perf_counter()
+    reader, piece = StoreRowReader(store), read_together(store, records)
+    tile, began = np.empty((piece, store.n_samples), np.uint8), time.perf_counter()
     for start in range(0, records, piece):
-        reader.read(np.arange(start, min(start + piece, records)))
+        reader.read(np.arange(start, min(start + piece, records)), tile)
     return time.perf_counter() - began
 
 
