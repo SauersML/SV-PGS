@@ -15,10 +15,7 @@ import numpy as np
 import pandas as pd
 
 from all_of_us.config import PoppedSidecars, WorkspaceConfig
-from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
-from sv_pgs.config import VariantClass
-from sv_pgs.dosage_store import VARIANT_CLASSES, chromosome_number
-from sv_pgs.store_converter import (
+from all_of_us.store_converter import (
     ExpectedSites,
     MAXIMUM_KEPT_PATHS,
     NO_LOCUS,
@@ -31,8 +28,11 @@ from sv_pgs.store_converter import (
     plain_batch_fields,
     plain_record_site,
     refalt_digest,
-    unbreakable_group_first,
 )
+from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
+from sv_pgs.config import VariantClass
+from sv_pgs.dosage_store import VARIANT_CLASSES, chromosome_number
+from sv_pgs.genotype_files import unbreakable_group_first
 from sv_pgs.variant_typing import alt_is_symbolic_or_breakend, variant_class_and_length
 
 STRATA_COLUMNS = ("idx", "pos", "id", "refalt_md5", "ref_len", "alt_len", "n_paths", "n_paths_total", "cx")

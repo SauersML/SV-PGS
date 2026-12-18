@@ -9,8 +9,6 @@ block:
 - ``background_milli``: the imputation's error-rate background, which is removed where the dosage equals a background value the
   site's paths predict, and nowhere else.
 - ``tr_loci``: each record's tandem-repeat locus, the repeat interval that contains its core.
-- ``unbreakable_group_first``: the store's ``group_first``, merging bubbles, same-POS sets and
-  TR loci into contiguous row spans a Stage 0 block may never cut.
 - ``decode_batch`` / ``decode_plain_batch`` / ``decode_called_batch`` / ``no_call_fill`` /
   ``assemble_half``: one batch file, checked in lockstep against the site list (gate G2), read as
   popped imputed DS (FORMAT gate G4, background removed), as a plain imputation tool's DS (G4
@@ -48,6 +46,7 @@ from sv_pgs.dosage_store import (
     write_half_samples,
     write_manifest,
 )
+from sv_pgs.genotype_files import REPORTED_R2_FIELDS, declared_header_fields
 from sv_pgs.variant_typing import trimmed_allele_cores
 
 # GLIMPSE2 --err-imp of the aou2 imputation.
@@ -64,9 +63,6 @@ GENOTYPE_PROBABILITY_SUM_SLACK_MILLI = 1
 # batches' chr19 file has records further apart than that, so the gate allows any gap under one stored code step
 # (2000/254 thousandths): the store keeps DS, and a gap that small changes no stored code by more than one step.
 DOSAGE_FROM_PROBABILITY_SLACK_MILLI = MAXIMUM_DOSAGE_MILLI // MAXIMUM_CODE
-# The INFO fields in which the plain imputation tools report their own r^2: GLIMPSE2 and IMPUTE5
-# write INFO, Beagle 5 DR2, Minimac4 R2. A plain batch's header declares exactly one of them.
-REPORTED_R2_FIELDS = ("INFO", "DR2", "R2")
 # One unit of a dosage written to 2 decimals, in thousandths. Beagle 5 writes DS and GP to 2
 # decimals; GLIMPSE2, Minimac4 and IMPUTE5 write 3.
 TWO_DECIMAL_UNIT_MILLI = 10
@@ -225,48 +221,6 @@ def gene_overlap(
     }
 
 
-def unbreakable_group_first(*group_ids: NDArray) -> I64Array:
-    """Each row's ``group_first``: the first row of the contiguous span it must share a block with.
-
-    Each argument gives every row a group id (negative for no group) of one grouping (bubble,
-    same-POS set, TR locus) over rows in store order. A group spans its first to its last row;
-    overlapping spans merge, so a row between two members of a group is in the group's span.
-    """
-    row_count = np.asarray(group_ids[0]).shape[0]
-    span_starts: list[I64Array] = []
-    span_stops: list[I64Array] = []
-    rows = np.arange(row_count, dtype=np.int64)
-    for ids in group_ids:
-        ids = np.asarray(ids, dtype=np.int64)
-        if ids.shape != (row_count,):
-            raise ValueError("unbreakable_group_first needs one group id per row in every grouping.")
-        member = ids >= 0
-        labels, inverse = np.unique(ids[member], return_inverse=True)
-        first = np.full(labels.shape[0], row_count, dtype=np.int64)
-        last = np.full(labels.shape[0], -1, dtype=np.int64)
-        np.minimum.at(first, inverse, rows[member])
-        np.maximum.at(last, inverse, rows[member])
-        span_starts.append(first)
-        span_stops.append(last + 1)
-    starts = np.concatenate(span_starts)
-    stops = np.concatenate(span_stops)
-    group_first = rows.copy()
-    if starts.size == 0:
-        return group_first
-    # Merge overlapping spans: a span continues while the running stop passes the next start.
-    order = np.argsort(starts, kind="stable")
-    starts, stops = starts[order], stops[order]
-    running_stop = np.maximum.accumulate(stops)
-    opens = np.concatenate([[True], starts[1:] >= running_stop[:-1]])
-    merged_starts = starts[opens]
-    merged_stops = np.maximum.reduceat(stops, np.flatnonzero(opens))
-    covering = np.searchsorted(merged_starts, rows, side="right") - 1
-    inside = covering >= 0
-    inside[inside] = rows[inside] < merged_stops[covering[inside]]
-    group_first[inside] = merged_starts[covering[inside]]
-    return group_first
-
-
 def refalt_digest(ref: str, alt: str) -> int:
     """The sidecar's refalt_md5: the first 16 hex digits of md5("REF\tALT"), as strata writes it."""
     return int(hashlib.md5(f"{ref}\t{alt}".encode()).hexdigest()[:16], 16)
@@ -360,15 +314,6 @@ class PlainBatchFields:
 
     reported_r2: str
     probabilities: bool
-
-
-def declared_header_fields(path: str | Path) -> set[tuple[str, str]]:
-    """The (kind, ID) pairs a VCF/BCF header declares, e.g. ("FORMAT", "GP") or ("INFO", "DR2")."""
-    reader = VCF(str(path))
-    try:
-        return {(str(header.type), str(header.info().get("ID"))) for header in reader.header_iter()}
-    finally:
-        reader.close()
 
 
 POPPED_BATCH_FIELDS = (("FORMAT", "DS"), ("FORMAT", "GP"), ("INFO", "ID"), ("INFO", "INFO"))
