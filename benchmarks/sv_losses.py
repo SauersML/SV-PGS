@@ -11,10 +11,11 @@ from __future__ import annotations
 import csv
 import math
 import tomllib
+from collections import defaultdict
 from collections.abc import Callable
 from itertools import pairwise
 from pathlib import Path
-from statistics import NormalDist, fmean, stdev
+from statistics import NormalDist, fmean
 
 from benchmarks.summarize import filled, table_text
 
@@ -58,20 +59,26 @@ def as_medium(gain: float) -> dict[str, Gain]:
     return {kind: (gain * held(medium(kind)) / held(MEDIUM), 0.0) for kind in KINDS}
 
 
-def learning(signal: float) -> float:
-    """The r2 that a trait loses by learning its law from its own data: d numbers cost d / signal, and where there is little to learn from the prior stops it at a cap. Both numbers were fitted to 10,000 to
-    300,000 records of measured traits, before the learning step of 591f4350, and gave the losses of other traits after it (.0213 for .0224, .0030 for .0032)."""
-    return 1.0 / (1.0 / 0.165 + signal / 19.75)
+REACHED = {"measured": 0.19, "20% cases": 0.05, "5% cases": 0.024, "1% cases": 0.008}
+"""About the r2 of a whole genome's score under the true law, calculated for small effects everywhere, 1,200 effective records in 35 Mb."""
+
+
+def learning(signal: float, reached: float) -> float:
+    """The r2 that a trait loses by learning its law from its own data: d numbers cost d / signal, and no trait loses more than half of the r2 that the true law reaches. Provisional: 19.75 was fitted to
+    measured traits of 10,000 to 1,000,000 records before the learning step of 591f4350, with a guessed error for the largest. Two results after that step give nearly the same, 21, with large errors."""
+    return 1.0 / (2.0 / reached + signal / 19.75)
 
 
 def learned_alone() -> dict[str, Gain]:
-    """Eight measured traits with a signal of 809 lost .0501 (.0221) of the SVs' part of r2 when each learned its law alone. The loss falls with the signal of the whole genome as ``learning`` says."""
-    return {kind: tuple(SHARE * found * learning(signal(kind)) / learning(809.0) for found in (0.0501, 0.0221)) for kind in KINDS}
+    """Eight measured traits with a signal of 809 and an r2 of .347 under the true law lost .0501 (.0221) of the SVs' part of r2 when each learned its law alone. The SVs' part is taken to fall like the whole
+    score, as ``learning`` says. It did at least that when the eight learned one law together."""
+    return {kind: tuple(SHARE * found * learning(signal(kind), REACHED[kind]) / learning(809.0, 0.347) for found in (0.0501, 0.0221)) for kind in KINDS}
 
 
-RELATED = {"20% cases": ("20 % cases",), "5% cases": ("6.2 % cases", "3.4 % cases"), "1% cases": ("1.1 % cases",)}
 FAMILY = 0.2, 0.11, 0.062, 0.034, 0.019, 0.011, 0.0058, 0.0032, 0.0018, 0.001
 """The shares of cases of the ten traits of a family in ``results/shared_effects``."""
+STUDIED = 0.48
+"""The heritability of a whole genome in that study: .008 for each sixtieth."""
 
 
 def between(low: float, middle: float, high: float, shared: float) -> float:
@@ -80,35 +87,46 @@ def between(low: float, middle: float, high: float, shared: float) -> float:
     return low + (middle - low) * (shared / 0.25) ** math.log2((high - low) / (middle - low))
 
 
-def related_traits(shared: float = 0.25) -> dict[str, Gain]:
-    """Families of ten yes/no traits that share a part of their effects, 99,999 people, half a genome (``results/shared_effects``): the exact posterior from all traits' data against the step on main, which adds up
-    finished scores. SVs are drawn like all other records there, so their part is taken to gain as much as the whole. 5% is the mean of 6.2 and 3.4%. At a quarter it is the study's own number, paired by
-    seed; at other parts ``between``.
+def line(points: list[tuple[float, float]], says: float) -> float:
+    """A straight line between points over the logarithm of the information, and beyond them the nearest one's value."""
+    for (low, least), (high, most) in pairwise(points):
+        if low <= says <= high:
+            return least + (most - least) * math.log(says / low) / math.log(high / low)
+    return points[0][1] if says < points[0][0] else points[-1][1]
 
-    A measured trait isn't in the study, and main's step doesn't take one. Here it stands in the place of the trait with 20% cases. What a score reaches grows with the logarithm of the people's information, by
-    that trait alone and by what the whole family says of a shared effect, and of the way from one to the other a measured trait gets the same part as that trait."""
-    r2: dict[tuple[str, str, str, str], float] = {}
+
+def related_traits(shared: float = 0.25) -> dict[str, Gain]:
+    """Families of ten yes/no traits that share a part of their effects, 99,999 people (``results/shared_effects``): the exact posterior from all traits' data against the step on main, which adds up finished
+    scores. The study's heritability is .48, so here a person says less, by the ratio of the heritabilities.
+
+    What a score reaches follows from the information, by the trait's own data and by the whole family's for a shared effect. Of the way from one to the other a trait gets a part that is nearly the same for all
+    ten, .20 to .22 where a quarter is shared, and main's step gets .01 to .07. Both parts are the study's, read at the trait's own information; ``between`` has them for other shared parts. A measured trait
+    isn't in the study and main's step doesn't take one: it stands here in the place of the trait with 20% cases. SVs are drawn like all other records there, but act more often and more strongly, and it's an
+    assumption that their part gains as much as the whole."""
+    r2: dict[tuple[str, str, str], list[float]] = defaultdict(list)
     with open(RESULTS / "shared_effects" / "fits.tsv", encoding="utf-8", newline="") as table:
         for row in csv.DictReader(table, delimiter="\t"):
-            r2[row["scenario"], row["seed"], row["scored"], row["method"]] = float(row["r2"])
-    seeds = sorted({seed for _scenario, seed, _scored, _method in r2})
-
-    def mean(scenario: str, scored: str, method: str) -> float:
-        return fmean(r2[scenario, seed, scored, method] for seed in seeds)
-
-    def more(scored: str, method: str) -> float:
-        return between(*(mean(scenario, scored, method) - mean(scenario, scored, "nothing") for scenario in ("share_0", "share_25", "share_50")), shared)
-
+            r2[row["scenario"], row["scored"], row["method"]].append(float(row["r2"]))
+    mean = {key: fmean(values) for key, values in r2.items()}
+    names = {cases: f"{100.0 * cases:g} % cases" for cases in FAMILY}
+    everybody = sum(map(information, FAMILY))
+    pooled = (mean["share_90", names[0.011], "told"] - 0.1 * mean["share_90", names[0.011], "nothing"]) / 0.9
+    own: list[tuple[float, float]] = []
+    parts: dict[str, list[tuple[float, float]]] = {"told": [], "relatives": []}
+    for cases in sorted(FAMILY):
+        alone = fmean(mean[scenario, names[cases], "nothing"] for scenario in ("share_0", "share_25", "share_50"))
+        own.append((information(cases), alone))
+        for method, points in parts.items():
+            gains = [mean[scenario, names[cases], method] - mean[scenario, names[cases], "nothing"] for scenario in ("share_0", "share_25", "share_50")]
+            points.append((information(cases), between(*gains, shared) / (pooled - alone)))
+    own.append((everybody, pooled))
+    diseases = KINDS["1% cases"][1] / STUDIED
     found: dict[str, Gain] = {}
-    for kind, scored in RELATED.items():
-        apart = [fmean(r2["share_25", seed, one, "told"] - r2["share_25", seed, one, "relatives"] for one in scored) for seed in seeds]
-        found[kind] = (SHARE * fmean(apart), SHARE * stdev(apart) / math.sqrt(len(apart))) if shared == 0.25 else (SHARE * fmean(more(one, "told") - more(one, "relatives") for one in scored), 0.0)
-    own, everybody = information(FAMILY[0]), sum(map(information, FAMILY))
-    alone = mean("share_25", "20 % cases", "nothing")
-    pooled = (mean("share_90", "1.1 % cases", "told") - 0.1 * mean("share_90", "1.1 % cases", "nothing")) / 0.9
-    slope = (pooled - alone) / math.log(everybody / own)
-    part = (more("20 % cases", "told") - (mean("share_0", "20 % cases", "told") - mean("share_0", "20 % cases", "nothing"))) / (pooled - alone)
-    found["measured"] = SHARE * part * slope * math.log(everybody - own + 1.0), 0.0
+    for kind, (cases, heritability) in KINDS.items():
+        says = information(cases) * heritability / STUDIED
+        family = everybody * diseases if cases is not None else (everybody - information(FAMILY[0])) * diseases + says
+        left = line(parts["told"], says) - (line(parts["relatives"], says) if cases is not None else 0.0)
+        found[kind] = SHARE * left * (line(own, family) - line(own, says)), 0.0
     return found
 
 
@@ -210,7 +228,7 @@ def ranked(folder: Path) -> list[dict[str, object]]:
             own, worked_out = place.get("gain", {}).get(kind), gains.get(kind)
             row[kind], error = own or worked_out or (None, None)
             row[f"{kind} se"] = error or None
-            row[f"{kind} known by"] = place["known_by"] if own else "" if worked_out is None else place.get("calculated_by", "calculated") if error else "calculated"
+            row[f"{kind} known by"] = place["known_by"] if own else "calculated" if worked_out else ""
         row["under"] = place.get("under")
         row["largest"] = max((row[kind] for kind in KINDS if row[kind] is not None), default=None)
         found.append(row)
