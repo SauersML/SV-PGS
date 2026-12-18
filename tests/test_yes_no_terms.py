@@ -7,7 +7,7 @@ import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs import host_kernels, piece_chains, visits, yes_no_terms
+from sv_pgs import exponentials, piece_chains, visits, yes_no_terms
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compiled import compiled
 from sv_pgs.covariates import Adjusted
@@ -84,10 +84,10 @@ def test_no_likelihood_rises_for_ever(carriers: tuple[int, int], ill: tuple[int,
 
 def test_heights_in_single_precision_are_those_in_double() -> None:
     far = np.linspace(-40.0, 40.0, 161, dtype=np.float32)
-    heights, lines, powers, exponents = (np.empty(far.size, dtype=kind) for kind in (np.float32, np.float32, np.float32, np.int32))
+    heights = np.empty(far.size, dtype=np.float32)
     for bend, square in ((1e-3, 1.0), (0.02, 1.0), (-0.3, 1.0), (1.0, 0.4), (-1.0, 0.002)):
         for share in (1e-6, 0.01, 0.5):
-            yes_no_terms._heights(far, np.float32(0.7), np.float32(3.0), np.float32(bend), np.float32(share), np.float32(square), heights, lines, powers, exponents)
+            yes_no_terms._heights(far, np.float32(0.7), np.float32(3.0), np.float32(bend), np.float32(share), np.float32(square), heights)
             exact = [3.0 * at - yes_no_terms._lost(at + 0.7, float(np.float32(bend)), float(np.float32(share)), square) for at in far.astype(np.float64)]
             # Of a nearly straight curve the difference of two terms counts, 4e6 times over at the least bend: a rounding of 1e-9 is .004 nats there.
             np.testing.assert_allclose(heights, exact, rtol=2e-5, atol=0.02, err_msg=str((bend, share)))
@@ -114,10 +114,10 @@ def test_a_sum_over_the_points_is_the_integral(cases: int, carriers: int, chance
     peak = yes_no_terms._peak(*curve[:, 0])
     far, apart = yes_no_terms._points(abs(peak) + yes_no_terms.BEYOND, yes_no_terms._end(yes_no_terms._gain(0.0, peak, *curve[:, 0]), spread))
     line = np.concatenate([-far[:0:-1], far]).astype(np.float32)
-    heights, lines, powers, mass = (np.empty(line.size, dtype=np.float32) for _ in range(4))
+    heights, mass = np.empty(line.size, dtype=np.float32), np.empty(line.size, dtype=np.float32)
     yes_no_terms._wide_masses(far, apart, far.size - 1, np.zeros(1), np.array([spread]), np.zeros((0, 1)), np.zeros((0, 1)), mass, np.empty((0, line.size), dtype=np.float32))
     pull, bend, share, size = curve[:, 0].astype(np.float32)
-    yes_no_terms._heights(line, np.float32(0.0), pull, bend, share, size, heights, lines, powers, np.empty(line.size, dtype=np.int32))
+    yes_no_terms._heights(line, np.float32(0.0), pull, bend, share, size, heights)
     effect = np.linspace(-1.0, 1.0, 800_001) * (12.0 * np.sqrt(variance) + 15.0)
     exact = cases * effect - carriers * np.log1p(chance * np.expm1(effect)) - 0.5 * np.square(effect) / variance
     exact = np.logaddexp.reduce(exact) + np.log((effect[1] - effect[0]) / np.sqrt(2.0 * np.pi * variance))
@@ -145,10 +145,9 @@ def test_a_visit_goes_over_all_effects_that_count() -> None:
             line = own.line[own.middle[0] - half : own.middle[0] + half]
             curve, (unit, _per, peak) = own.curve[0, :, j] * np.array([less, less, 1.0, less * less]), own.units[0, :, j] / less
             for shift in (0.0, 0.4 * peak, -2.0, 3.0):
-                tight, centre, narrow, wide, lines, powers = (np.empty(max(nodes, points), dtype=np.float32) for _ in range(6))
+                tight, centre, narrow, wide, heights = (np.empty(max(nodes, points), dtype=np.float32) for _ in range(5))
                 of_narrow, of_wide, first, last, mean, spread, _steep = visits._weigh_own(
-                    line, own.mass[here], own.whole[0, j], own.close[0, j], curve, peak, shift, tight[:nodes], centre[:nodes], narrow[:nodes], wide, lines, powers,
-                    np.empty(points, dtype=np.int32),
+                    line, own.mass[here], own.whole[0, j], own.close[0, j], curve, peak, shift, tight[:nodes], centre[:nodes], narrow[:nodes], wide, heights,
                 )
                 far = effect * unit
                 height = curve[0] * far - _lost_at(far + shift, *curve[1:]) + yes_no_terms._lost(shift, *curve[1:])
@@ -281,14 +280,40 @@ def _lost_at(far, bend, share, square):
     return found
 
 
+def test_a_trade_gains_what_both_orders_do() -> None:
+    """The likelihood's part in single precision, all terms at once, against one term after the other in double; the law's under one node and under all wide ones."""
+    rng, work = np.random.default_rng(11), [np.empty(yes_no_terms._TRADED, dtype=np.float32) for _ in range(3)]
+
+    def height(curves: np.ndarray, shift: np.ndarray, link: np.ndarray, far: np.ndarray) -> float:
+        orders = 0.0
+        for one, other in ((0, 1), (1, 0)):
+            for own, before in ((one, 0.0), (other, far[one])):
+                there = shift[own] + link[own] * before
+                orders += yes_no_terms._lost(there, *curves[own, 1:]) - yes_no_terms._lost(there + far[own], *curves[own, 1:])
+        return float(curves[:, 0] @ far + 0.5 * orders)
+
+    for _trade in range(300):
+        bend, share = rng.choice([-1.0, 1.0], 2) * np.exp(rng.uniform(np.log(0.02), 0.0, 2)), np.exp(rng.uniform(np.log(0.01), np.log(0.5), 2))
+        curves = np.stack([rng.normal(0.0, 3.0, 2), bend, share, rng.uniform(0.01, 1.0, 2)], axis=1)
+        shift, link, held, new = rng.normal(0.0, 4.0, 2), rng.uniform(-1.0, 1.0, 2), rng.normal(0.0, 4.0, 2), rng.normal(0.0, 4.0, 2)
+        found = yes_no_terms._traded(*curves, *shift, *link, *held, *new, *work)
+        assert abs(found - (height(curves, shift, link, new) - height(curves, shift, link, held))) < 0.01
+
+    log_weight, variance = np.log([0.5, 0.2, 0.2, 0.1]), np.array([1e-4, 0.01, 1.0, 25.0])
+    law, chances = np.stack([log_weight, variance, log_weight - 0.5 * np.log(variance)]), np.empty(4, dtype=np.float32)
+    for far in (0.0, -0.3, 7.0, 90.0):
+        each = log_weight - 0.5 * (np.log(variance) + far * far / variance)
+        np.testing.assert_allclose([yes_no_terms._law_at(far, node, law, chances) for node in (0, 1)], each[:2], rtol=1e-12)
+        np.testing.assert_allclose(yes_no_terms._law_at(far, -1, law, chances), np.logaddexp.reduce(each[variance > yes_no_terms.NARROW]), rtol=1e-6)
+    assert yes_no_terms._law_at(1.0, -1, law[:, :2], chances[:2]) == -np.inf
+
+
 def test_growths_and_logarithms_are_right_to_the_last_digits() -> None:
     values = np.concatenate([np.linspace(-80.0, 80.0, 4_001), np.geomspace(1e-12, 1.0, 400), -np.geomspace(1e-12, 1.0, 400)]).astype(np.float32)
-    found = values.copy()
-    host_kernels._growths(found, np.empty_like(found))
+    found = np.array([exponentials.growth(value) for value in values])
     np.testing.assert_allclose(found, np.expm1(values.astype(np.float64)), rtol=1e-6)
     values = np.concatenate([np.linspace(-0.5, 3.0, 4_001), np.geomspace(1e-12, 1e34, 2_000)]).astype(np.float32)
-    found = values.copy()
-    host_kernels._logarithms(found, np.empty_like(found), np.empty(found.size, dtype=np.int32))
+    found = np.array([exponentials.logarithm(value) for value in values])
     np.testing.assert_allclose(found, np.log1p(values.astype(np.float64)), rtol=5e-7, atol=1e-30)
 
 
