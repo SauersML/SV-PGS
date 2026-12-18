@@ -21,7 +21,7 @@ from sv_pgs.exponentials import WIDEST, exponential, growth, logarithm, normal
 from sv_pgs.host_kernels import launch
 from sv_pgs.memory_broker import HOST, current_broker
 from sv_pgs.piece_sweeps import _UNIT, _add_row, _largest, _nodes
-from sv_pgs.yes_no_terms import BEYOND, CURVE, NARROW, Terms, _end, _gain, _lost_over, _peak, _points, _scale, _wide_masses, in_units
+from sv_pgs.yes_no_terms import BEYOND, CURVE, GROUPS, NARROW, SQUARE, _end, _gain, _lost_by, _peak, _points, _wide_masses, in_units
 
 SUMS = ("mean", "square of the mean", "variance", "shift")
 """What the sums of a set are over its chains' passes over a member: of the conditional law's mean, its square, the variance and the shift h."""
@@ -139,7 +139,7 @@ class Laws(NamedTuple):
     acting: np.ndarray
 
 
-OWN_TERMS = tuple(name for name in Terms._fields if name != "square")
+OWN_TERMS = CURVE[:SQUARE]
 """What a yes/no trait's member has beside its square."""
 
 _UNITS = ("an effect of 1", "a product of 1 with the residual", "the likelihood's peak")
@@ -195,10 +195,10 @@ def _own_units(terms, squares, curve, units):
     members = terms.shape[2]
     for one in numba.prange(terms.shape[0] * members):
         row, j = np.int64(one) // members, np.int64(one) % members
-        in_units(terms[row, :, j : j + 1], curve[row, :, j : j + 1])
-        size = np.sqrt(max(squares[row, j], _LEAST) / curve[row, 3, j])
+        in_units(terms[row, :, j], curve[row, :, j])
+        size = np.sqrt(max(squares[row, j], _LEAST) / curve[row, SQUARE, j])
         units[row, 0, j], units[row, 1, j] = size, size / squares[row, j] if squares[row, j] > 0.0 else 0.0
-        units[row, 2, j] = _peak(curve[row, 0, j], curve[row, 1, j], curve[row, 2, j], curve[row, 3, j])
+        units[row, 2, j] = _peak(curve[row, :, j])
 
 
 @compiled(parallel=True, nogil=True, error_model="numpy")
@@ -210,11 +210,11 @@ def _own_reach(products, record, signs, rows, less, squares, effect, curve, unit
         for j in range(record.shape[0]):
             gains[k, j] = 0.0
             if row >= 0 and squares[row, j] > 0.0:
-                pull, bend, share, square = curve[row, :, j]
+                own = curve[row, :, j]
                 size, per, peak = units[row, :, j]
-                shift = pull / square - signs[j] * products[record[j], k] * per - np.float64(effect[k, j]) * size
+                shift = own[0] / own[SQUARE] - signs[j] * products[record[j], k] * per - np.float64(effect[k, j]) * size
                 for start in (0.0, shift):
-                    gains[k, j], far = max(gains[k, j], _gain(start, peak, pull, bend, share, square)), max(far, abs(peak - start))
+                    gains[k, j], far = max(gains[k, j], _gain(start, peak, own)), max(far, abs(peak - start))
         reach[k] = (far + BEYOND) / less[k]
 
 
@@ -460,8 +460,8 @@ def _slope(rates, stretches, least, loss, share, seen):
     return found
 
 
-_OF_MEMBER = ("pull", "bend", "share", "scale", "square over bend", "square", "no effect", "an effect of 1", "a product of 1 with the residual", "the likelihood's peak")
-"""What a visit takes of a yes/no trait's member, in the units of a chain of its largest size: its curve, its curve's ``_scale``, and in ``no effect`` where the parabola about the reference has its peak."""
+_OF_MEMBER = (*CURVE[:SQUARE], "no effect", *_UNITS)
+"""What a visit takes of a yes/no trait's member, in the units of a chain of its largest size: its curve, in ``no effect`` where the parabola about the reference has its peak, and its ``units``."""
 
 
 def own_numbers(nodes: int, numbers: int) -> int:
@@ -475,9 +475,11 @@ def _told(curve, units, law):
     members, most = curve.shape[1], np.float64(np.finfo(np.float32).max)
     of_member, of_law = np.empty((members, len(_OF_MEMBER)), dtype=np.float32), np.empty(law.shape, dtype=np.float32)
     for j in range(members):
-        here, (pull, bend, share, square) = of_member[j], curve[:, j]
-        here[0], here[1], here[2], here[3], here[4], here[5], here[6] = pull, bend, share, _scale(bend, share, square), square / bend, square, pull / square
-        here[7], here[8], here[9] = units[:, j]
+        for number in range(SQUARE):
+            of_member[j, number] = curve[number, j]
+        of_member[j, SQUARE] = curve[0, j] / curve[SQUARE, j]
+        for number in range(len(_UNITS)):
+            of_member[j, SQUARE + 1 + number] = units[number, j]
         for m in range(law.shape[2]):
             of_law[j, 0, m], of_law[j, 1, m], of_law[j, 2, m] = law[j, 0, m], min(1.0 / law[j, 1, m], most), law[j, 2, m]
     return of_member, of_law
@@ -506,10 +508,10 @@ def _own_step(j, step, root, table, load, moved, way, row):
 
 
 @compiled(nogil=True, error_model="numpy")
-def _reached(line, mass, first, last, shift, pull, bend, share, scale, base, heights, most):
+def _reached(line, mass, first, last, shift, pull, bend, share, size, base, heights, most):
     """The log weights of the points from ``first`` to ``last`` go into ``heights``: the likelihood there against that of no effect, the ``base``, and the law's mass. The largest so far."""
     for p in range(first, last):
-        height = line[p] * pull - scale * _lost_over(bend * (line[p] + shift), share) - base + mass[p]
+        height = line[p] * pull - _lost_by(bend * (line[p] + shift), share, size) - base + mass[p]
         write(heights, LANES * p, height)
         most = larger(most, height)
     return most
@@ -523,10 +525,12 @@ def _weigh_own(line, mass, whole, close, here, less, shift, tight, centre, narro
     The points are taken in blocks, from no effect and the likelihood's peaks outwards. Beyond them the likelihood only falls: where it, times all of the law's mass, is ``_NOTHING`` beside the largest weight, nothing
     further out counts. The first block has the points next to all of them and eight more on either side, which nearly every visit needs."""
     one, half, middle, none = np.float32(1.0), np.float32(0.5), line.shape[0] // 2, every(np.float32(0.0))
-    pull, bend, share, scale = here[0] * less, here[1] * less, here[2], here[3]
-    growing = growth(smaller(bend * shift, WIDEST))
-    chance = one + share * growing
-    steep, bent = pull - here[4] * less * growing / chance, here[5] * less * less * (one + growing) / (chance * chance)
+    pull, bend, share, size = here[0] * less, here[1] * less, (here[2], here[3], here[4]), (here[5], here[6], here[7])
+    growing, slope, curvature = growth(smaller(bend * shift, WIDEST)), none, none
+    for group in range(GROUPS):
+        inside, chance = size[group] * share[group] * (one - share[group]), one + share[group] * growing
+        slope, curvature = slope + inside * growing / chance, curvature + inside * (one + growing) / (chance * chance)
+    steep, bent = pull - bend * slope, bend * bend * curvature
     most, first, last = every(np.float32(-np.inf)), middle, middle
     for node in range(close.shape[1]):
         sharp = one / (one + close[1, node] * bent)
@@ -537,18 +541,18 @@ def _weigh_own(line, mass, whole, close, here, less, shift, tight, centre, narro
         write(narrow, LANES * node, height)
         most = larger(most, height)
     if middle:
-        end, away = line.shape[0], here[9] / less - shift
+        end, away = line.shape[0], here[SQUARE + 3] / less - shift
         right, left = largest(away), largest(none - away)
         high = middle + np.searchsorted(line[middle:], right) if right > 0.0 else middle
         low = middle - np.searchsorted(line[middle:], left) if left > 0.0 else middle
         first, last = max(min(max(low, 0) // LANES * LANES, middle - LANES) - LANES, 0), min(min(high, end - 1) // LANES * LANES + 2 * LANES, end)
-        base = none - scale * _lost_over(bend * shift, share)
-        most = _reached(line, mass, first, last, shift, pull, bend, share, scale, base, heights, most)
+        base = none - _lost_by(bend * shift, share, size)
+        most = _reached(line, mass, first, last, shift, pull, bend, share, size, base, heights, most)
         while last < end and largest(read(heights, LANES * (last - 1)) - most) - mass[last - 1] + whole > _NOTHING:
-            most = _reached(line, mass, last, last + LANES, shift, pull, bend, share, scale, base, heights, most)
+            most = _reached(line, mass, last, last + LANES, shift, pull, bend, share, size, base, heights, most)
             last += LANES
         while first > 0 and largest(read(heights, LANES * first) - most) - mass[first] + whole > _NOTHING:
-            most = _reached(line, mass, first - LANES, first, shift, pull, bend, share, scale, base, heights, most)
+            most = _reached(line, mass, first - LANES, first, shift, pull, bend, share, size, base, heights, most)
             first -= LANES
     total = mean = none
     for node in range(close.shape[1]):
@@ -633,10 +637,10 @@ def _traded(own, other, less, shift_j, shift_i, link_j, link_i, far_j, far_i, ne
     each is without the other, which adds its effect times the ``link`` of the one it shifts. ``own`` and ``other`` [``_OF_MEMBER``] are what is told of the two."""
     gained = less * ((new_j - far_j) * own[0] + (new_i - far_i) * other[0])
     for of, shift, link, far, new, beside, besides in ((own, shift_j, link_j, far_j, new_j, far_i, new_i), (other, shift_i, link_i, far_i, new_i, far_j, new_j)):
-        bend, share, held, now = of[1] * less, of[2], shift + link * beside, shift + link * besides
-        first = _lost_over(bend * (shift + new), share) - _lost_over(bend * (shift + far), share)
-        second = (_lost_over(bend * (now + new), share) - _lost_over(bend * now, share)) - (_lost_over(bend * (held + far), share) - _lost_over(bend * held, share))
-        gained = gained - np.float32(0.5) * of[3] * (first + second)
+        bend, share, size, held, now = of[1] * less, (of[2], of[3], of[4]), (of[5], of[6], of[7]), shift + link * beside, shift + link * besides
+        first = _lost_by(bend * (shift + new), share, size) - _lost_by(bend * (shift + far), share, size)
+        second = (_lost_by(bend * (now + new), share, size) - _lost_by(bend * now, share, size)) - (_lost_by(bend * (held + far), share, size) - _lost_by(bend * held, share, size))
+        gained = gained - np.float32(0.5) * (first + second)
     return gained
 
 
@@ -661,12 +665,13 @@ def _trade_own(products, table, load, linked, partners, of_member, law, close, r
             continue
         free, own, other = read(places, 0), of_member[j], of_member[i]
         link = root[i] * root[j] * (np.float32(table[j, i]) * _UNIT - _along(load[j], load[i, : way.shape[0] // LANES]))
-        sign, link_j, link_i = np.float32(1.0 if link > 0.0 else -1.0), np.float32(link * own[8] / other[7]), np.float32(link * other[8] / own[7])
+        sign, link_j, link_i = np.float32(1.0 if link > 0.0 else -1.0), np.float32(link * own[SQUARE + 2] / other[SQUARE + 1]), np.float32(link * other[SQUARE + 2] / own[SQUARE + 1])
         held_j, held_i = read(effect, LANES * j), read(effect, LANES * i)
         to_j, to_i = sign * held_i, sign * held_j
-        far_j, far_i, new_j, new_i = held_j * own[7] / less, held_i * other[7] / less, to_j * own[7] / less, to_i * other[7] / less
-        shift_j = (own[6] - _own_pull(j, products, root, load, moved, way) * own[8]) / less - far_j - link_j * far_i
-        shift_i = (other[6] - _own_pull(i, products, root, load, moved, way) * other[8]) / less - far_i - link_i * far_j
+        unit_j, unit_i = own[SQUARE + 1] / less, other[SQUARE + 1] / less
+        far_j, far_i, new_j, new_i = held_j * unit_j, held_i * unit_i, to_j * unit_j, to_i * unit_i
+        shift_j = (own[SQUARE] - _own_pull(j, products, root, load, moved, way) * own[SQUARE + 2]) / less - far_j - link_j * far_i
+        shift_i = (other[SQUARE] - _own_pull(i, products, root, load, moved, way) * other[SQUARE + 2]) / less - far_i - link_i * far_j
         change = _traded(own, other, less, shift_j, shift_i, link_j, link_i, far_j, far_i, new_j, new_i)
         change = change + _law_at(new_j, b, law[j], close[j], places) + _law_at(new_i, a, law[i], close[i], places)
         change = change - _law_at(far_j, a, law[j], close[j], places) - _law_at(far_i, b, law[i], close[i], places)
@@ -710,7 +715,7 @@ def _own_passes(chains, products, record, signs, table, load, lanes, linked, par
         for j in range(members):
             here, there, was = of_member[j], slice(starts[j], starts[j + 1]), read(held, LANES * j)
             at, reach = _own_pull(j, own_products, root_here, load, moved, way), (starts[j + 1] - starts[j]) // 2
-            shift = (here[6] - at * here[8] - was * here[7]) / less if squares[j] > 0.0 else every(single(0.0))
+            shift = (here[SQUARE] - at * here[SQUARE + 2] - was * here[SQUARE + 1]) / less if squares[j] > 0.0 else every(single(0.0))
             line = own.line[middle - reach : middle + reach]
             first, last, total, mean, steep = _weigh_own(line, own.mass[there], own.whole[row, j], close[j], here, less, shift, tight, centre, narrow, heights)
             spread, new = _own_draw(line, close[j], first, last, total, mean, tight, centre, narrow, heights, state, places)
@@ -722,7 +727,7 @@ def _own_passes(chains, products, record, signs, table, load, lanes, linked, par
                 for number in range(numbers):
                     slope, at_sum = _own_slope(single_rates[number], single_stretches[number], own.slopes[number, there], first, last, tight, centre, steep, narrow, heights), (summed + number) * LANES
                     write(own_sums, at_sum, read(own_sums, at_sum) + slope / total)
-            new = new * less / here[7]
+            new = new * less / here[SQUARE + 1]
             write(held, LANES * j, new)
             _own_step(j, new - was, root_here, table, load, moved, way, whole_row)
         _trade_own(own_products, table, load, linked, partners, of_member, law, close, root_here, less, held, node, moved, way, whole_row, state, places)

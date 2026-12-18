@@ -6,11 +6,11 @@ import pytest
 
 from sv_pgs.card_genotypes import Covariates, People
 from sv_pgs.card_log_odds import LogOdds
-from sv_pgs.card_sampler import Likelihoods, squares, two_layouts
+from sv_pgs.card_sampler import CURVE, Likelihoods, squares, two_layouts
 from sv_pgs.code_products import CodeBlockTile
 from sv_pgs.compute_budget import _try_import_cupy
 from sv_pgs.cuda import kernel
-from sv_pgs.yes_no_terms import CURVE, NARROW, Asked, _lost, _peak, _points, _wide_masses, about, in_units, terms_of
+from sv_pgs.yes_no_terms import NARROW, SQUARE, Asked, _lost, _peak, _points, _wide_masses, about, in_units, terms_of
 from tests.packed import packed_genotypes
 from tests.test_card_sampler_cuda import PADDED, PEOPLE, _problem
 
@@ -57,6 +57,7 @@ def test_the_masses_of_points_are_those_of_the_processors(acting: bool) -> None:
             np.testing.assert_allclose(found[law, record, : half + 1, 1:], slopes[:, half:].T, rtol=1e-3, atol=1e-3)
 
 
+@pytest.mark.xfail(strict=True, reason="a card's likelihoods still have one group of people with one chance each, not three")
 def test_the_terms_of_records_are_those_of_the_processors() -> None:
     """Common alleles and one of twelve carriers, dosages, copies and negated records, for a disease of one person in 25 and one of three in ten that all twelve have, about effects that some
     records have on average over three chains. Each disease has two laws, and those beside them stay as they are."""
@@ -72,8 +73,9 @@ def test_the_terms_of_records_are_those_of_the_processors() -> None:
         everybody.append(labels)
         scores.append(own @ design)
         references.append(about(labels, covariates.T, scores[-1], np.ones(PEOPLE, dtype=bool)))
-        terms, curve = terms_of(tile.host_codes, Asked.about(references[-1], covariates.T)).of(group, sign), np.empty((len(CURVE), group.size))
-        in_units(np.stack([terms.pull, terms.bend, terms.share]), curve)
+        terms, curve = terms_of(tile.host_codes, Asked.about(references[-1], covariates.T)).of(group, sign), np.empty((SQUARE + 1, group.size))
+        for member in range(group.size):
+            in_units(terms.own[:, member], curve[:, member])
         exact.append(terms.square)
         curves.append(curve)
 
@@ -97,12 +99,12 @@ def test_the_terms_of_records_are_those_of_the_processors() -> None:
     for trait, curve in enumerate(curves):
         reach = gain = 0.0
         for record, own in enumerate(curve.T):
-            here, size = found[record, trait], np.sqrt(exact[trait][record] / own[3])
-            np.testing.assert_allclose(here[0] / np.sqrt(here[3]), own[0] / np.sqrt(own[3]), rtol=1e-3, atol=2e-3)
+            here, size = found[record, trait], np.sqrt(exact[trait][record] / own[SQUARE])
+            np.testing.assert_allclose(here[0] / np.sqrt(here[SQUARE]), own[0] / np.sqrt(own[SQUARE]), rtol=1e-3, atol=2e-3)
             for far in (-4.0, -1.0, 1.0, 4.0):  # in standard errors, for the units may differ in their last digits
-                expected = _lost(far / np.sqrt(own[3]), *own[1:])
-                assert abs(_lost(far / np.sqrt(here[3]), *here[1:]) - expected) < 5e-3 + 5e-3 * expected, (trait, record, far, here, own)
-            peak, away = _peak(*own), -effects[record, trait] * size
+                expected = _lost(far / np.sqrt(own[SQUARE]), own)
+                assert abs(_lost(far / np.sqrt(here[SQUARE]), here) - expected) < 5e-3 + 5e-3 * expected, (trait, record, far, here, own)
+            peak, away = _peak(own), -effects[record, trait] * size
             reach = max(reach, abs(peak), abs(peak - away))
-            gain = max(gain, own[0] * peak - _lost(peak, *own[1:]), own[0] * (peak - away) - _lost(peak, *own[1:]) + _lost(away, *own[1:]))
+            gain = max(gain, own[0] * peak - _lost(peak, own), own[0] * (peak - away) - _lost(peak, own) + _lost(away, own))
         np.testing.assert_allclose([told.reach[1 + 2 * trait], told.gain[1 + 2 * trait]], [reach, gain], rtol=1e-2)

@@ -25,7 +25,7 @@ from sv_pgs.packed_genotypes import GROUP, PackedGenotypes
 from sv_pgs.piece_sweeps import PIECE
 from sv_pgs.shared_codes import HeldRecords
 from sv_pgs.visits import SUMS
-from sv_pgs.yes_no_terms import BEYOND, CURVE, DEVIATIONS, _points
+from sv_pgs.yes_no_terms import BEYOND, DEVIATIONS, _points
 
 # A launch's threads: eight warps of 32, a power of two as the kernels' sums over a block need; no result depends on it.
 _THREADS = 256
@@ -203,6 +203,10 @@ def squares(cupy: Any, layout: Layout, people: People) -> Any:
     for members, (_here, found, _regressions) in zip(layout.members, layout.genotypes.squares(people), strict=True):
         out[members] = found
     return out
+
+
+CURVE = ("pull", "bend", "share", "square")
+"""A likelihood's numbers on a card (``cuda/yes_no.h``): those of ``yes_no_terms.CURVE`` for one group of people, whose size follows from the square."""
 
 
 @dataclass(frozen=True)

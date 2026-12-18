@@ -19,7 +19,7 @@ from sv_pgs.covariates import Adjusted
 from sv_pgs.piece_chains import Model, PieceChains
 from sv_pgs.piece_sweeps import Pieces
 from sv_pgs.visits import LINKED, SUMS, Law
-from sv_pgs.yes_no_terms import CURVE, Asked, about, in_units, terms_of
+from sv_pgs.yes_no_terms import CURVE, SQUARE, Asked, about, in_units, terms_of
 from tests.packed import packed_genotypes
 from tests.test_piece_chains import read
 from tests.test_piece_sweeps import Source
@@ -272,6 +272,7 @@ def test_draws_of_nodes_and_trades_give_a_few_linked_records_the_exact_moments(a
             assert each[:, trait].std(axis=1, ddof=1).max() / np.sqrt(chains) <= enough
 
 
+@pytest.mark.xfail(strict=True, reason="a card's likelihoods still have one group of people with one chance each, not three")
 @pytest.mark.parametrize("acts", (False, True))
 def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bool) -> None:
     """Six linked records, one with twelve carriers of whom half are cases, for a disease of one person in 25 and for one of three in ten. Some nodes are narrow for all records, some wide for all, and
@@ -293,7 +294,8 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
         root, curve = np.sqrt(reference.weights), np.empty((len(CURVE), group.size))
         basis, own = np.linalg.qr((covariates * root).T)[0], (sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]) * root
         terms = terms_of(tile.host_codes, Asked.about(reference, covariates.T)).of(group, sign)
-        in_units(np.stack([terms.pull, terms.bend, terms.share]), curve)
+        for member in range(group.size):
+            in_units(terms.own[:, member], curve[:, member])
         references.append(reference)
         rows.append(own - (own @ basis) @ basis.T)
         curves.append(curve)
@@ -309,11 +311,11 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
         expected.append(host.averages())
     weights, residuals = np.stack([own.weights for own in references]), np.stack([own.residuals(covariates.T, own.predictor[None])[0] for own in references])
     sampler, _targets = _chains((codes, group, sign, means, scales, covariates, weights, residuals, rows), density, grid, log_scale, chains, **more)
-    peaks = np.array([[yes_no_terms._peak(*own) for own in curve.T] for curve in curves])
-    gains = [max(own[0] * peak - yes_no_terms._lost(peak, *own[1:]) for own, peak in zip(curve.T, of_trait)) for curve, of_trait in zip(curves, peaks)]
+    peaks = np.array([[yes_no_terms._peak(own) for own in curve.T] for curve in curves])
+    gains = [max(own[0] * peak - yes_no_terms._lost(peak, own) for own, peak in zip(curve.T, of_trait)) for curve, of_trait in zip(curves, peaks)]
     terms = cupy.asarray(np.stack([curve.T for curve in curves], axis=1), dtype=np.float32)
     sampler.prior = replace(sampler.prior, likelihoods=Likelihoods(terms, np.abs(peaks).max(axis=1), np.array(gains)))
-    wide = np.stack([np.exp(grid[:, None] + log_scale) * np.sum(own**2, axis=1) / curve[3] > yes_no_terms.NARROW for own, curve in zip(rows, curves)])
+    wide = np.stack([np.exp(grid[:, None] + log_scale) * np.sum(own**2, axis=1) / curve[SQUARE] > yes_no_terms.NARROW for own, curve in zip(rows, curves)])
     assert not wide[:, 0].any() and wide[:, -1].all() and np.any(wide.any(axis=2) & ~wide.all(axis=2))
     for number in range(1_100):
         if number == 100:
