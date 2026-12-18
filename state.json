@@ -1,1 +1,1 @@
-{"name": "traits3-tests_b", "run": "50250822418", "time": 1797583379, "state": "started", "sha": "7db5465f8ec05a1f9b4a6e1f0c9c2a94fe6fa3b7", "minutes": 15, "waited": 1223}
+{"name": "traits3-tests_b", "run": "50250822418", "time": 1797583381, "state": "answered", "sha": "7db5465f8ec05a1f9b4a6e1f0c9c2a94fe6fa3b7", "minutes": 15, "waited": 1223, "machine": "4 x INTEL(R) XEON(R) PLATINUM 8573C", "exit": 1, "seconds": 31, "prepared": 1, "out": 0, "free": 89668567040}
