@@ -55,7 +55,7 @@ def lowest(_context, word):
     return signature(types.int64, types.uint64), look
 
 
-@compiled(nogil=True)
+@compiled(nogil=True, forceinline=True)
 def unlike(codes, at, code):
     """Bit i is set where person at + i is there and has another code than ``code``, for the next ``TOGETHER``."""
     if at + TOGETHER <= codes.shape[0]:
