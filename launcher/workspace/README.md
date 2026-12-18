@@ -56,6 +56,9 @@ with the other settings of a fit job. It installs no GPU packages and asks for n
 GPUs' price. `fit_memory_gb` still needs a `card`, which such a fit doesn't use, though a change of it makes the fit again. Both of a run's
 arms belong on the same type of machine.
 
+A fit's genotypes lie on the run disk, up to a quarter of a byte for each person and record, and are read from there at every pass. What of
+them fits into the memory that is left stays there by itself. A fit whose disk has no room for them stops before it begins.
+
 ## One disease first
 
     RUN_ID=<run> BUDGET_SLOT=first FIT_FIRST=type2_diabetes THROUGH=export python3 launcher/workspace/submit.py fit
