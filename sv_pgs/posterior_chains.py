@@ -29,7 +29,7 @@ from sv_pgs.compiled import compiled
 from sv_pgs.effect_law import second_moment
 from sv_pgs.fit_journal import Apart, arrived, once, pause
 from sv_pgs.host_kernels import launch
-from sv_pgs.memory_broker import HOST, current_broker
+from sv_pgs.memory_broker import HOST, current_broker, to_host
 from sv_pgs.piece_chains import Model, PieceChains, averaging_bytes
 from sv_pgs.piece_sweeps import _MEAN
 from sv_pgs.prior_average import expected_heritability, law_heritability, size_prior
@@ -184,7 +184,7 @@ def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = 0, stood
 
 def _moved_to(effects: F32Array, moving: Any, trait: Trait) -> Any:
     """The chains ``moving`` with these ``effects``: one read of the genotypes says what they leave of the target."""
-    moving.go_on(**(moving.held() | {"effect": effects, "residuals": trait.target - trait.explained(effects.T)}))
+    moving.go_on(**(moving.held() | {"effect": effects, "residuals": trait.target - to_host(trait.explained(effects.T))}))
     return moving
 
 
@@ -319,7 +319,7 @@ def _ended(trait: Trait, walk: _Walk, expected: F64Array, draws: F32Array) -> Po
     spread, positive = variance + np.maximum(square - np.square(mean), 0.0), walk.above / (reads * chains)
     # The last draws are the chains' states at the end.
     last = (draws.shape[1] - 1) % chains + 1
-    *halved, stood = trait.explained(np.column_stack([apart, mean, draws[:, -last:].mean(axis=1, dtype=np.float64)]))
+    *halved, stood = to_host(trait.explained(np.column_stack([apart, mean, draws[:, -last:].mean(axis=1, dtype=np.float64)])))
     _agree(trait.target, stood, walk.explained[:last], float(np.mean(noises)))
     wrong, whole = (float(np.sum(np.square(own))) for own in halved)
     if not np.isfinite(wrong + whole):

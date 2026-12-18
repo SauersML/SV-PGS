@@ -35,9 +35,9 @@ is followed by how long the others will take at that pace.
 
 There is nothing to choose: the commands use every NVIDIA card they find, if the package was installed with its extra `gpu`. A card
 needs only NVIDIA's driver, best version 575 or later; CUDA comes with the install. `--check` and the fit's first lines say which part runs on the cards and which on the
-processors. Part of every fit runs on the processors, also with a card. **For now that is all of it for a measured trait: only yes/no traits use the cards.** With
-several cards, each holds a part of the genotypes, and the traits are fitted one after the other. Whether a card makes a whole fit faster or cheaper has not been
-measured yet.
+processors. Part of every fit runs on the processors, also with a card. As many measured traits are fitted at once as every card has room for, and with several cards
+each has some of the people. Yes/no traits are fitted side by side on one card, and one after the other on several, which each hold a part of the genotypes. Whether a
+card makes a whole fit faster or cheaper has not been measured yet.
 
 To use only some of the cards, name them, as in `CUDA_VISIBLE_DEVICES=0`; with nothing after the `=`, the work runs on the processors. If a card can't be used, the
 log says why and what the work runs on instead; if you named it, the command ends.

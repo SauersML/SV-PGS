@@ -318,9 +318,8 @@ def memory_report(request: FitRequest) -> str:
 def fit(request: FitRequest) -> FittedModel | None:
     """Fit every model of ``request`` on its training rows and return the artifact; None where ``first_models`` left some for later. Each has a fit of its own; then the yes/no traits of the same
     people learn from each other (``related_traits``)."""
-    # A measured trait is fitted on the processors, also beside a card, and a yes/no trait only without one.
-    on_processors = frozenset(TraitType(kind).value for kind in request.trait_types if kind == TraitType.QUANTITATIVE or not request.budget.device_ids)
-    compile_first(on_processors, request.budget.cpu_threads)
+    if not request.budget.device_ids:  # beside a card a fit needs few of these loops
+        compile_first(frozenset(TraitType(kind).value for kind in request.trait_types), request.budget.cpu_threads)
     row_count, model_count = request.store_columns.shape[0], request.model_count
     store_key, sites = request.store.digest, sites_digest(request.store.root)
     genes = request.with_genes
