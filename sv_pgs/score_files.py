@@ -6,7 +6,7 @@ never moved from one build to another here.
 
 A variant is found by its place and both alleles, as a model's records are in another store (``other_records``): the effect of one that the store counts by its other allele changes its sign. Many files
 name the effect allele alone. Then the store tells the other one of an SNV, if it has only one there that has the effect allele, on either strand. What the Catalog itself infers is a list of all known
-alleles, or nothing where a study named the other strand.
+alleles, or nothing where a study named the other strand, or a wrong one: in PGS000041 332 of 1,311 aren't the other allele that the 1000 Genomes have on GRCh38.
 
 Whether an SNV with the alleles A and T or C and G is named by the other strand doesn't show. The others tell how likely that is: the chance p is their share that is, with one more
 counted as the file writes it, so that a single one doesn't turn all the rest. The effect of such a variant is what the file says with the chance 1 - p, and its opposite with p. So it counts for what is to
