@@ -405,7 +405,8 @@ def judged(products: YesNo, priors: Callable[[int], tuple], effect: np.ndarray, 
 def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, rounds: int, seed: int, acting: float = ACTING, one: np.ndarray | None = None, before: Prior | None = None, judge: Judge | None = None) -> Generator[tuple[np.ndarray, float], Products, dict]:
     """The effects' means per code over the last two thirds of the rounds, ``STATES`` of their draws, and the laws there: ``draws`` [rounds, numbers] and ``matters`` [columns]. With the numbers of ``one``
     law that one is held. ``before``: in place of the learner's prior with its middle at the share ``acting``. For a yes/no trait, which has a ``judge``, it gives its means so far on the way (``RENEWED``), with the mean
-    sum of squares of what its effects gave people, and wants the products about the effects that all chains go on with. ``heights``: the people's log likelihood at the end of each round."""
+    sum of squares of what its effects gave people, and wants the products about the effects that all chains go on with. ``heights``: the people's log likelihood at the end of each round.
+    ``allowed`` and ``missed``, over the counted rounds: the share of the sweeps that the people allowed, and the ends and the middle of nine tenths of what the judge ``missed`` in them."""
     count = len(products.gram)
     update = Update(name, products.level(), columns.shape[1], len(products.stretches), 1, seed, acting)
     varies = np.flatnonzero(np.diag(products.gram) > 0.0)
@@ -413,7 +414,7 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
     effect, explained, borders, burn = np.zeros(count), np.zeros(len(products.stretches)), [rows[0] for rows in products.stretches], rounds // 3
     total, early, squares, draws, matters, states = np.zeros(count), np.zeros(count), [], [], np.zeros(columns.shape[1]), []
     chosen, renewed = set(np.linspace(rounds - 1, burn, STATES).astype(int).tolist()), set() if judge is None else {round(part * burn) for part in RENEWED}
-    moves, heights = np.zeros(2), []
+    moves, heights, missed = np.zeros(2), [], list[float]()
     for turn in range(rounds):
         if turn in renewed:
             assert judge is not None
@@ -425,7 +426,11 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
             if judge is None:
                 _slopes, means = swept(products, products.priors(each(law.numbers, columns, base)), effect, explained, 0, SWEEPS, seed + 1000 * turn, Alone())
             else:
-                moves += judged(products, products.priors(each(law.numbers, columns, base)), effect, judge, law.rng, seed + 1000 * turn)
+                judge.missed.clear()
+                made = judged(products, products.priors(each(law.numbers, columns, base)), effect, judge, law.rng, seed + 1000 * turn)
+                if turn >= burn:
+                    moves += made
+                    missed += judge.missed
         except ValueError as error:
             raise ValueError(f"round {turn} from {name}, under the law {np.round(law.numbers, 2).tolist()}, the largest effect {np.abs(effect).max():.3g}: {error}") from error
         noise = products.noise(explained)
@@ -462,7 +467,7 @@ def chain(products: Products, columns: np.ndarray, base: np.ndarray, name: str, 
             early += products.per_code(means)
     kept = rounds - burn
     return {"mean": total / kept, "states": np.array(states), "draws": np.array(draws), "matters": matters / kept, "taken": law.taken / max(law.tried, 1), "carried": law.carried / max(law.carries, 1), "noise": products.noise(explained),
-            "allowed": float(moves[0] / max(moves[1], 1.0)), "heights": np.array(heights)}
+            "allowed": float(moves[0] / max(moves[1], 1.0)), "missed": np.quantile(missed or [0.0], [0.05, 0.5, 0.95]), "heights": np.array(heights)}
 
 
 def onwards(own: Generator[tuple[np.ndarray, float], Products, dict], about: Products | None = None) -> tuple[np.ndarray, float] | dict:
@@ -490,13 +495,13 @@ def together(found: Iterable[dict]) -> dict:
     found = list(found)
     draws = np.stack([own["draws"] for own in found])
     return {"means": np.stack([own["mean"] for own in found]), "states": np.concatenate([own["states"] for own in found]), "apart": apart(draws), "draws": draws.reshape(-1, draws.shape[2]), "matters": np.mean([own["matters"] for own in found], axis=0),
-            "taken": float(np.mean([own["taken"] for own in found])), "carried": float(np.mean([own["carried"] for own in found])), "noise": float(np.mean([own["noise"] for own in found])), "allowed": np.array([own["allowed"] for own in found]), "heights": np.stack([own["heights"] for own in found])}
+            "taken": float(np.mean([own["taken"] for own in found])), "carried": float(np.mean([own["carried"] for own in found])), "noise": float(np.mean([own["noise"] for own in found])), "allowed": np.array([own["allowed"] for own in found]), "missed": np.stack([own["missed"] for own in found]), "heights": np.stack([own["heights"] for own in found])}
 
 
 def joint(products: Products, columns: np.ndarray | OwnColumns, base: np.ndarray, rounds: int, chains: int, pool: ThreadPoolExecutor, acting: float = ACTING, seed: int = 11, one: np.ndarray | None = None, before: Prior | None = None) -> dict:
     """``odds``: the standard deviation of the log odds that each chain's means gave people beyond the covariates, each time a yes/no trait's likelihood was written anew [times, chains];
     ``scattered``: how far the draws of the chains it is written about lie from their mean, and the part between these chains [times, 2]. ``allowed``: the share of each chain's sweeps that the people
-    allowed; ``heights`` [chains, rounds]: their log likelihood."""
+    allowed; ``missed`` [chains, 3]: how far their likelihood rose beyond the chain's own by a sweep; ``heights`` [chains, rounds]: their log likelihood."""
     whole, odds, scattered = np.ascontiguousarray(columns[:]), [], []
     people = products.asked() if isinstance(products, YesNo) else None
     every = [chain(products, whole, base, ("few", "many")[at % 2], rounds, seed + 1_000_000 * (at + 1), acting, one, before, None if people is None else Judge(people)) for at in range(chains)]
@@ -550,6 +555,7 @@ def main() -> None:
                 "apart": np.round(found["apart"], 2).tolist(), "taken": round(found["taken"], 2), "carried": round(found["carried"], 2), "noise": round(found["noise"], 5),
                 "spread of the means' log odds, by chain": np.round(found["odds"], 2).tolist(),
                 "variance of the log odds about the shared mean, and between its chains": np.round(found["scattered"], 4).tolist(), "sweeps that the people allowed, by chain": np.round(found["allowed"], 2).tolist(),
+                "nats by which the chain misses the people's rise in a sweep, by chain": np.round(found["missed"], 1).tolist(),
                 "the people's log likelihood, by chain": np.round(found["heights"][:, given.rounds // 3 :].mean(axis=1), 1).tolist(), "r2 by chain": [round(trait.judged(one @ held)[0], 4) for one in found["means"].astype(np.float32)], "seconds": round(time.perf_counter() - began, 1),
             }), flush=True)
 

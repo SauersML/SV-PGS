@@ -110,6 +110,7 @@ def test_where_the_people_decide_the_means_are_right_even_if_the_chain_s_own_lik
             for turn in range(3300):
                 taken += joint_law.judged(wrong, wrong.priors(law), effect, judge, rng, 10_000_000 * seed + 100 * turn)
                 total += wrong.per_code(effect) * (turn >= 300)
+            assert len(judge.missed) == taken[1]
             shares.append(taken[0] / taken[1])
             return total / 3000
 
