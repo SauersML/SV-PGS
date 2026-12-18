@@ -13,7 +13,6 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from all_of_us import report
 from all_of_us import measurement_model, output_tables
 from all_of_us.config import ARMS, BASELINE_DIRECTORY, REGIONS_DIRECTORY, WorkspaceBindings, WorkspaceConfig
 from all_of_us.direct_sv import final_store
@@ -26,7 +25,7 @@ from all_of_us.phenotypes import disease_named, phenotype_fingerprint, prepare_s
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, run_pipeline
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES, read_config
 from all_of_us.traits import phenotype_inputs, phenotypes_step
-from benchmarks.bench_real import aou_compare, aou_rivals
+from benchmarks.bench_real import aou_rivals
 from sv_pgs import artifact, fit_model
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import DosageStore, HalfSamples, VARIANT_CLASS_LEGEND, encode_dosage_milli
@@ -236,7 +235,7 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     assert {line[1] for line in report[1:]} == set(ARMS)
     comparison = [line.split("\t") for line in (run / "report" / "comparison.tsv").read_text().splitlines()]
     assert comparison[0] == list(output_tables.COMPARISON.columns)
-    assert any(line[0] == "total_bilirubin" and line[5] == "delta_pgs_partial_r2" and line[6] for line in comparison[1:])
+    assert any(line[0] == "total_bilirubin" and line[7] == "delta_pgs_partial_r2" and line[8] for line in comparison[1:])
     for name in synthetic.raw["export"]:
         source = run / ("report" if name in ("accuracy.tsv", "comparison.tsv") else "effects") / name
         assert (run / "export" / name).read_text() == source.read_text()
@@ -572,19 +571,17 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
     summaries = run_pipeline(config, _bindings(recorder, client), BUDGET)
     assert not recorder.fit_calls and _completed_at(run, "score") == scored and summaries["report"]["baselines"] == ["ldpred2_auto"]
     assert summaries["report"]["baselines_refused"] == {} and summaries["report"]["baselines_incomplete"] == []
-    partial = pd.read_csv(run / "report" / "partial_r2.tsv", sep="\t", dtype=str, keep_default_na=False)
-    stacks = {"ldpred2_auto+with_sv", "ldpred2_auto+structural"}
-    assert set(partial["method"]) == {*ARMS, "ldpred2_auto", *stacks} and set(partial["cell"]) == {"all", "ancestry"}
-    paired = pd.read_csv(run / "report" / "paired_differences.tsv", sep="\t", dtype=str, keep_default_na=False)
-    assert set(zip(paired["candidate"], paired["baseline"])) == {
-        ("with_sv", "snv_indel"), ("with_sv", "ldpred2_auto"), ("snv_indel", "ldpred2_auto"), *((stack, "ldpred2_auto") for stack in stacks),
+    accuracy = read_table(run / "report" / "accuracy.tsv")
+    methods = {*ARMS, "ldpred2_auto", "ldpred2_auto+with_sv", "ldpred2_auto+structural"}
+    assert {row["method"] for row in accuracy} == methods
+    assert {(row["candidate"], row["baseline"]) for row in read_table(run / "report" / "comparison.tsv")} == {
+        ("with_sv", "snv_indel"), *((method, "ldpred2_auto") for method in methods - {"ldpred2_auto"}),
     }
     # The stacks' weights are cross-fitted within the test fold: each stack is finite wherever the baseline is read.
-    shown = partial[(partial["cell"] == "all") & (partial["partial_r2"] != "")]
-    assert set(shown.groupby("trait")["method"].apply(frozenset)) <= {frozenset({*ARMS, "ldpred2_auto", *stacks})}
+    shown = [row for row in accuracy if row["cell"] == "all" and row["metric"] == "pgs_partial_r2" and row["value"]]
+    assert shown and all({row["method"] for row in shown if row["trait"] == trait} == methods for trait in {row["trait"] for row in shown})
     assert summaries["report"]["files"] == [
-        "accuracy.tsv", "comparison.tsv", "quarantined.tsv", "uncertified.tsv", "partial_r2.tsv", "paired_differences.tsv", "meta_analysis.tsv",
-        "trait_covariance.tsv", "heterogeneity.tsv",
+        "accuracy.tsv", "comparison.tsv", "quarantined.tsv", "uncertified.tsv", "meta_analysis.tsv", "trait_covariance.tsv", "heterogeneity.tsv",
     ]
     for name in summaries["report"]["files"]:
         check_exportable(run / "report" / name)
@@ -593,10 +590,9 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
 
 
 def _drawn_ldpred2(monkeypatch: pytest.MonkeyPatch, bindings: WorkspaceBindings) -> list[np.ndarray]:
-    """LDpred2 and the comparison on ``bindings``, each fit's effects drawn; the list holds the records every fit read."""
-    for module in (aou_rivals, aou_compare):
-        monkeypatch.setattr(module, "workspace_bindings", lambda: bindings)
-        monkeypatch.setattr(module, "detect_compute_budget", lambda: BUDGET)
+    """LDpred2 on ``bindings``, each fit's effects drawn; the list holds the records every fit read."""
+    monkeypatch.setattr(aou_rivals, "workspace_bindings", lambda: bindings)
+    monkeypatch.setattr(aou_rivals, "detect_compute_budget", lambda: BUDGET)
     read: list[np.ndarray] = []
 
     def fold_effects(train, tuning, wanted, cores):
@@ -615,7 +611,7 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
 ) -> None:
     """The APOE run's shape: one disease with few cases (Alzheimer's: cases by their codes, controls 65 and over), a
     single split, both arms fitted on one window's records alone, every report table exportable, then LDpred2 on exactly
-    the snv_indel arm's records and the arms and LDpred2 compared on the same held-out people."""
+    the snv_indel arm's records and the arms compared with it on the same held-out people."""
     synthetic, client = fitting
     region = (22, 1500, 6500)
     raw = {
@@ -659,14 +655,12 @@ def test_a_regional_alzheimers_run_fits_its_window_suppresses_its_few_cases_and_
         np.testing.assert_array_equal(np.isfinite(saved["held_out_score"][0, :, 0]), cohort["held_out"][:, 0] & np.isfinite(cohort["targets"][:, 0]))
     [line] = (tmp_path / "ldpred2.jsonl").read_text().splitlines()
     assert json.loads(line)["variants"] == records.shape[0]
-    compared = tmp_path / "compare.tsv"
-    assert aou_compare.main(["--config", str(config_path), "--scores", str(scores_path), "--out", str(compared)]) == 0
-    rows = read_table(compared)
-    assert {row["region"] for row in rows} == {""} and [(row["score"], row["metric"]) for row in rows] == [
-        (score, metric) for metric in ("pgs_partial_r2", "pgs_auc") for score in ("snv_indel", "with_sv", "ldpred2", "with_sv - snv_indel", "snv_indel - ldpred2", "with_sv - ldpred2")
-    ]
+    # Its scores are in the run, so the report is made again with it, and nothing before the report.
+    assert run_pipeline(config, bindings, BUDGET)["report"]["baselines"] == ["ldpred2_auto"] and len(recorder.fit_calls) == len(ARMS)
+    rows = [row for row in read_table(run / "export" / "comparison.tsv") if row["baseline"] == "ldpred2_auto" and row["candidate"] in ARMS]
+    assert {(row["candidate"], row["metric"]) for row in rows} == {(arm, metric) for arm in ARMS for metric in ("delta_pgs_auc", "delta_pgs_partial_r2")}
     # The synthetic disease's few held-out cases and controls are never shown, nor any value read on them.
-    check_exportable(compared)
+    check_exportable(run / "export" / "comparison.tsv")
     assert all(row["estimate"] == "" for row in rows)
 
 
@@ -675,7 +669,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
 ) -> None:
     """Two named windows on one store: the steps before the fit made once, each region's fit and later steps in its own
     directory on its window alone; the mirror carries each region's own steps and the shared ones once, and a run on a
-    fresh disk fits nothing again; LDpred2 and the comparison run region by region."""
+    fresh disk fits nothing again; LDpred2 runs region by region, and each region's report compares its arms with it."""
     synthetic, client = fitting
     windows = {"left": (21, 1, 4500), "right": (22, 2500, 9500)}
     raw = {**synthetic.raw, "fit_regions": [{"name": name, **dict(zip(("chromosome", "start", "end"), window))} for name, window in windows.items()]}
@@ -717,7 +711,7 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
     fresh = dataclasses.replace(config, run_directory=tmp_path / "fresh")
     assert run_pipeline(fresh, _artifact_bindings(resumed, client), BUDGET, mirror=mirror) == summaries and not resumed.fit_calls
 
-    # LDpred2 region by region, each on its region's snv_indel records, then the comparison of each region's arms with it.
+    # LDpred2 region by region, each on its region's snv_indel records.
     read = _drawn_ldpred2(monkeypatch, bindings)
     scores_path, ldpred2_path = tmp_path / "ldpred2_held_out.npz", tmp_path / "ldpred2.jsonl"
     assert aou_rivals.main(["--config", str(config_path), "--out", str(tmp_path)]) == 0
@@ -742,17 +736,14 @@ def test_a_run_of_regions_fits_each_window_on_the_shared_steps_mirrors_each_once
         np.savez(tmp_path / "other" / scores_path.name, **{**{key: saved[key] for key in saved.files}, "trait_names": saved["trait_names"][::-1]})
     with pytest.raises(ValueError, match="another run's"):
         aou_rivals.main(["--config", str(config_path), "--from-scores", "--out", str(tmp_path / "other"), "--baselines", str(rebuilt)])
-    compared = tmp_path / "compare.tsv"
-    assert aou_compare.main(["--config", str(config_path), "--scores", str(scores_path), "--out", str(compared)]) == 0
-    rows = read_table(compared)
-    assert list(dict.fromkeys(row["region"] for row in rows)) == list(windows)
-    check_exportable(compared)
-    # On a disk that holds none of the run, from its mirror.
-    config_path.write_text(json.dumps({**raw, "run_directory": str(tmp_path / "new-disk")}))
-    monkeypatch.setattr(aou_compare, "mirrors", lambda url: (DirectoryRemote(Path(url)), []))
-    from_mirror = tmp_path / "from_mirror.tsv"
-    assert aou_compare.main(["--config", str(config_path), "--mirror", str(tmp_path / "mirror"), "--scores", str(scores_path), "--out", str(from_mirror)]) == 0
-    assert from_mirror.read_bytes() == compared.read_bytes()
+    # Each region's report compares its arms with LDpred2 fitted on its window; no arm is fitted again.
+    compared = run_pipeline(config, bindings, BUDGET)
+    assert len(recorder.fit_calls) == len(ARMS) * len(windows)
+    for name in windows:
+        assert compared[f"{REGIONS_DIRECTORY}/{name}/report"]["baselines"] == ["ldpred2_auto"]
+        table = run / REGIONS_DIRECTORY / name / "report" / "comparison.tsv"
+        assert "ldpred2_auto" in {row["baseline"] for row in read_table(table)}
+        check_exportable(table)
 
 
 @pytest.mark.parametrize("likelihood,cross_fit,flagged", [

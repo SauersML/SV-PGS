@@ -55,33 +55,30 @@ Rows: TypeAlias = list[tuple[Any, ...]]
 PEOPLE = "n cases"
 _INTERVAL = "estimate standard_error ci_low ci_high"
 
-ACCURACY = Table("accuracy.tsv", "trait arm cell level", PEOPLE, labels="metric", values="value")
-"""Each arm's held-out metrics per trait and cell. ``pgs_`` names those of the genetic score alone; a disease's log loss, Brier
-score and calibration line are its frozen probabilities', the line descriptive."""
-COMPARISON = Table("comparison.tsv", "trait cell level", PEOPLE, labels="metric", values="estimate standard_error z p_value", notes="inference certified")
-"""The paired difference of the arms on the same people, positive where ``with_sv`` predicts better, with a family-clustered
-variance (DeLong's, for an AUC). ``certified`` is yes where every fit of both arms is, and else no (UNCERTIFIED says which). A
-fit that never tried one of its penalty weights is not: its record beside the saved model counts them (``never_tried``)."""
+ACCURACY = Table("accuracy.tsv", "trait method cell level", PEOPLE, labels="metric", values="value standard_error ci_low ci_high inference")
+"""Each method's held-out metrics per trait and cell, with family-clustered errors: the arms, every baseline and what the arms add to it.
+``pgs_`` names those of the genetic score alone, which every method has; ``pgs_partial_r2`` is its squared correlation with the outcome (a
+disease's 0/1) after both are residualized on the trait's covariates. A disease's log loss, Brier score and calibration line are its
+frozen probabilities', the line descriptive."""
+COMPARISON = Table(
+    "comparison.tsv", "trait candidate baseline cell level", PEOPLE, labels="metric",
+    values=f"{_INTERVAL} z p_value relative_estimate relative_ci_low relative_ci_high inference", notes="certified",
+)
+"""The paired difference of two methods on the same people, positive where the ``candidate`` predicts better. A partial r^2's is also given
+over the baseline's, with no ends where the baseline's own may be 0 (``held_out_comparison.relative_gain``). ``certified`` is yes where
+every fit of both arms is, and else no (UNCERTIFIED says which). A fit that never tried one of its penalty weights is not: its record
+beside the saved model counts them (``never_tried``)."""
 QUARANTINED = Table("quarantined.tsv", "trait quarantined_fits")
 """Each trait left out of every other table as unscorable, with its arms and their models' codes."""
 UNCERTIFIED = Table("uncertified.tsv", "trait uncertified_fits")
 """Each reported trait with a fit that missed certification, with its arms and their fatal codes."""
 PANEL = Table("panel.tsv", "trait", PEOPLE, labels="metric", values="estimate standard_error z p_one_sided p_hommel", notes="weight", cell=("fold", ""))
 """Each trait's pre-registered test on the panel's primary fold, then the panel's weighted z."""
-PARTIAL_R2 = Table("partial_r2.tsv", "trait method cell level", PEOPLE, values="partial_r2 standard_error ci_low ci_high inference")
-"""The held-out partial r^2 of a method's genetic score: its squared correlation with the outcome (a disease's 0/1) after both are
-residualized on the trait's covariates, with a family-clustered error (``held_out_comparison.partial_r2s``)."""
-PAIRED_DIFFERENCES = Table(
-    "paired_differences.tsv", "trait candidate baseline cell level", PEOPLE,
-    values=f"{_INTERVAL} z p_value relative_estimate relative_ci_low relative_ci_high inference",
-)
-"""The candidate's partial r^2 less the baseline's on the same people, with the two-sided normal p of z; and that over the baseline's, whose
-interval has no ends where the baseline's own partial r^2 may be 0 (``held_out_comparison.relative_gain``)."""
 META_ANALYSIS = Table(
     "meta_analysis.tsv",
     f"candidate baseline cell level model traits {_INTERVAL} z p_value heterogeneity_q heterogeneity_p i_squared tau_squared positive_traits",
 )
-"""Each pair's differences combined over the traits whose single test fold gives them a p-value
+"""Each pair's differences in partial r^2 combined over the traits whose single test fold gives them a p-value
 (``held_out_comparison.meta_analysis``), fixed and random effects, under the traits' covariance."""
 TRAIT_COVARIANCE = Table("trait_covariance.tsv", "candidate baseline cell level trait other_trait covariance")
 """The covariance of every two traits' differences behind each meta-analysis, so a meta-analysis across
@@ -128,16 +125,11 @@ LOCUS_VARIANCE = Table(
 )
 """Per panel window and class, the all-rows model's summed E[beta^2 | data] on standardized genotypes, LD aside. Records with
 under 21 expected carriers are only counted, in ``rare_left_out`` (``locus_variance``)."""
-ARMS_AND_BASELINE = Table(
-    "compare.tsv", "region trait score", PEOPLE, labels="metric", values="estimate standard_error ci_lower ci_upper", cell=("all", "all"),
-)
-"""benchmarks/bench_real/aou_compare.py's comparison of the arms and LDpred2 on the same held-out people."""
-
 TABLES = {
     table.name: table for table in (
-        ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, PARTIAL_R2, PAIRED_DIFFERENCES, META_ANALYSIS, TRAIT_COVARIANCE, HETEROGENEITY,
+        ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, META_ANALYSIS, TRAIT_COVARIANCE, HETEROGENEITY,
         EFFECTS_BY_CLASS, GENETIC_VARIANCE, POSTERIOR_BY_LENGTH, POSTERIOR_ENRICHMENT, EFFECT_BY_FREQUENCY, FREQUENCY_ALPHA,
-        LOCUS_VARIANCE, ARMS_AND_BASELINE,
+        LOCUS_VARIANCE,
     )
 }
 """Every table that may be exported, by file name; one not named here never is."""

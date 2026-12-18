@@ -367,9 +367,13 @@ def test_report_keeps_degenerate_scores_and_labels_cross_fit_inference(tmp_path,
     run = _reported(tmp_path, monkeypatch, labels, np.arange(n) // 2 % fold_count, score, families=np.arange(n) // 2)
     summary = report.report_step(run, tmp_path)
     rows = read_table(tmp_path / "comparison.tsv")
-    assert len(rows) == 8
-    assert "shared-training covariance" in summary["comparison_inference"]
+    assert len(rows) == 10
+    assert "shared-training covariance" in summary["inference"]
     for row in rows:
+        if row["metric"] == "delta_pgs_partial_r2" and not separated:
+            # A score that is one number has no partial r^2.
+            assert row["estimate"] == row["z"] == "" and row["inference"] == ("undefined" if fold_count == 1 else "descriptive_cross_fit")
+            continue
         if fold_count > 1:
             assert row["inference"] == "descriptive_cross_fit"
             assert row["z"] == row["p_value"] == ""
@@ -397,8 +401,10 @@ def test_a_fold_model_without_a_calibration_has_blank_probability_metrics_and_ke
         output_tables.check_exportable(tmp_path / name)
         for row in read_table(tmp_path / name):
             # Every cell but the other two folds' reads fold 0; a comparison reads both arms.
-            without = row['metric'] in probabilities and row.get('arm') != 'snv_indel' and (row['cell'], row['level']) not in {('fold', '1'), ('fold', '2')}
-            shown = [row[column] for column in ('value', 'estimate', 'standard_error') if column in row]
+            without = row['metric'] in probabilities and row.get('method') != 'snv_indel' and (row['cell'], row['level']) not in {('fold', '1'), ('fold', '2')}
+            # The calibration line has no error.
+            columns = ('value',) if row['metric'].startswith('calibration_') else ('value', 'estimate', 'standard_error')
+            shown = [row[column] for column in columns if column in row]
             assert shown and all((text == '') == without and text != 'nan' for text in shown)
 
 
