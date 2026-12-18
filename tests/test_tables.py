@@ -95,9 +95,9 @@ def test_the_accuracy_s_ranges_hold_the_truth_as_often_as_they_say() -> None:
     shift = 0.9538725524
     for _sample in range(2_000):
         score, noise, age = rng.normal(size=(3, 300))
-        measured = {row[4]: row for row in accuracy("x", TraitType.QUANTITATIVE, 0.5 * score + age + np.sqrt(0.75) * noise, 0.5 * score, 0.5 * score + age)}
+        measured = {row[4]: row for row in accuracy("x", TraitType.QUANTITATIVE, 0.5 * score + age + np.sqrt(0.75) * noise, 0.5 * score, 0.5 * score + age, 1)}
         held[0] += measured["score"][7] <= 0.25 <= measured["score"][8]
         ill = np.arange(300) < 90
-        case, = accuracy("y", TraitType.BINARY, ill.astype(float), score + shift * ill, score + shift * ill)
+        case, = accuracy("y", TraitType.BINARY, ill.astype(float), score + shift * ill, score + shift * ill, 1)
         held[1] += case[7] <= truth <= case[8]
     assert np.all(np.abs(held / 2_000 - 0.95) < 0.02)

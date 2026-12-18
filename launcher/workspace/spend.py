@@ -127,18 +127,21 @@ def usd_per_hour(machine: str, model: str, disks: list[dict]) -> tuple[float | N
 
 
 def job_hours(job: dict, now: datetime.datetime) -> tuple[float, str]:
-    """The hours Batch reports the job RUNNING (for a running job, since it became RUNNING), and a note on how."""
+    """The hours the job was RUNNING in all its attempts, to now where it still is, and a note on how: what Batch reports or what its
+    own events give, whichever is more. A machine that was taken away can put a job back in the queue, and each start after that is an event more."""
     status = job.get("status", {})
     reported = float(str(status.get("runDuration", "0s")).rstrip("s") or 0) / 3600
-    events = status.get("statusEvents", [])
-    started = [moment(event["eventTime"]) for event in events if "taskState" not in event and "to RUNNING" in event.get("description", "")]
-    if status.get("state") == "RUNNING":
-        if started:
-            return max(reported, hours_between(max(started), now)), ""
+    events, running = status.get("statusEvents", []), status.get("state") == "RUNNING"
+    changes = sorted((moment(event["eventTime"]), event.get("description", "")) for event in events if "taskState" not in event)
+    if running and not any("to RUNNING" in said for _at, said in changes):
         return max(reported, hours_between(moment(job["createTime"]), now)), "counted from creation"
-    if reported == 0 and started:
-        return hours_between(max(started), max(moment(event["eventTime"]) for event in events)), ""
-    return reported, ""
+    counted, since = 0.0, None
+    for at, said in [*changes, (now if running or not events else max(moment(event["eventTime"]) for event in events), "from RUNNING")]:
+        if "to RUNNING" in said:
+            since = since or at
+        elif "from RUNNING" in said and since is not None:
+            counted, since = counted + hours_between(since, at), None
+    return max(reported, counted), ""
 
 
 def task_hours(tasks: list[dict], now: datetime.datetime) -> float:

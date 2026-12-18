@@ -455,7 +455,7 @@ def test_a_trait_goes_by_the_weights_that_its_people_have_now() -> None:
     (own,), (wanted,) = chains._by_trait, fresh._by_trait
     now_there = wanted.tables.table(0)
     np.testing.assert_array_equal(own.tables.table(0), now_there)
-    np.testing.assert_array_equal(own.links[0][2], wanted.links[0][2])
+    np.testing.assert_array_equal(own.links[0][1], wanted.links[0][1])
     assert abs(now_there[0, 1]) < 0.75 * old[0, 0]
     assert np.max(np.abs(chains.states() / (scales / CODES_PER_DOSAGE))) < 10.0
 

@@ -1,33 +1,40 @@
 """``sv-pgs fit`` and ``sv-pgs score``: a store and a table of people in, tables that a person can open out. docs/files.md explains every column.
 
-A result is a folder. ``summary.txt`` is written last: with it the result is finished, and without it the same command goes on where the last one stopped."""
+A result is a folder. ``summary.txt`` is written last: with it the result is finished, and without it the same command goes on where the last one stopped.
+
+The traits are fitted twice. A first model learns without the people held out and is measured on them; the model that is handed out then learns from everybody. Each is saved as soon as it is
+there, so what stops the second fit doesn't cost the first."""
 from __future__ import annotations
 
 import hashlib
+import itertools
 import os
 import shutil
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from dataclasses import replace
+from operator import itemgetter
 from pathlib import Path
 
 import numpy as np
 from scipy import stats
 
 from sv_pgs._typing import BoolArray, F64Array, I64Array
-from sv_pgs.artifact import FittedModel, Prediction, load_model, predict, with_fit
+from sv_pgs.artifact import FittedModel, Prediction, code_digest, load_model, predict, with_fit
 from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, REPORT_PEOPLE, effect_report
-from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, save_fit, work_folder
+from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, require_memory, save_fit, work_folder
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.tables import People, missing_by_name, read_table, write_table
 
-MODEL, LOG, PEOPLE, SCORES, ACCURACY, TYPES, SUMMARY = "model", "log.txt", "people.tsv", "held_out_scores.tsv", "accuracy.tsv", "variant_types.tsv", "summary.txt"
-TRAINING, HELD_OUT = "training", "held out"
+MODEL, FIRST_MODEL, LOG, PEOPLE, SCORES, ACCURACY, TYPES, SUMMARY = "model", "first_model", "log.txt", "people.tsv", "held_out_scores.tsv", "accuracy.tsv", "variant_types.tsv", "summary.txt"
+TRAINING, HELD_OUT, HELD_OUT_FIRST = "training", "held out", "held out first"
+"""What somebody was to a model. ``HELD_OUT_FIRST``: held out from the first one, and trained the one that is handed out."""
 SCORE_COLUMNS = ("id", "trait", "score", "score_low", "score_high", "prediction", "observed", "used_as")
-ACCURACY_COLUMNS = ("trait", "kind", "people", "cases", "from", "measure", "value", "low", "high", "note")
+ACCURACY_COLUMNS = ("trait", "kind", "people", "cases", "from", "measure", "value", "low", "high", "learned_from", "note")
 PAGE = "https://github.com/SauersML/SV-PGS/blob/main/docs/files.md"
 _NORMAL = stats.norm.ppf(0.975)
 """How many standard errors a 95% range reaches to either side: 2.5% lie outside on each."""
@@ -60,9 +67,9 @@ def _auc(observed: F64Array, predicted: F64Array) -> tuple[float, float, float]:
     return value, float(max(value - reach, 0.0)), float(min(value + reach, 1.0))
 
 
-def accuracy(trait: str, kind: TraitType, observed: F64Array, score: F64Array, prediction: F64Array) -> list[tuple[object, ...]]:
+def accuracy(trait: str, kind: TraitType, observed: F64Array, score: F64Array, prediction: F64Array, learned_from: object) -> list[tuple[object, ...]]:
     """The rows of ACCURACY_COLUMNS for people whose trait was ``observed``: of the genetic ``score`` alone, of the covariates alone, and of the ``prediction``
-    from both, a yes/no trait's on the log odds. Of a measured trait the score explains what the covariates leave."""
+    from both, a yes/no trait's on the log odds. Of a measured trait the score explains what the covariates leave. ``learned_from``: how many people trained the model."""
     covariates = prediction - score
     binary = kind == TraitType.BINARY
     measure, of = ("auc", _auc) if binary else ("r2", _r2)
@@ -71,14 +78,15 @@ def accuracy(trait: str, kind: TraitType, observed: F64Array, score: F64Array, p
     if np.ptp(covariates) <= 2.0 * np.finfo(np.float64).eps * (np.abs(prediction).max() + np.abs(score).max()):
         found = {"score": found["score"]}
     cases = int(observed.sum()) if binary else "NA"
-    return [(trait, "yes/no" if binary else "measured", observed.size, cases, source, measure, *values, "") for source, values in found.items()]
+    return [(trait, "yes/no" if binary else "measured", observed.size, cases, source, measure, *values, learned_from, "") for source, values in found.items()]
 
 
 # ---- Scores
 
 
-def _scored(
-    model: FittedModel, store: DosageStore, people: People, chosen: I64Array, covariates: F64Array, observed: dict[str, F64Array], used_as: dict[str, list[str]], budget: ComputeBudget,
+def scored(
+    model: FittedModel, store: DosageStore, people: People, chosen: I64Array, covariates: F64Array, observed: dict[str, F64Array], used_as: dict[str, list[str]],
+    learned_from: Mapping[str, object], budget: ComputeBudget,
 ) -> tuple[list[tuple[object, ...]], list[tuple[object, ...]]]:
     """The rows of SCORE_COLUMNS for the people ``chosen`` of the table, and those of ACCURACY_COLUMNS from the ones who have a value ``observed`` and didn't train the model.
     Whoever lacks a covariate has a score, but no prediction."""
@@ -94,7 +102,7 @@ def _scored(
         rows += zip([people.names[place] for place in chosen.tolist()], [trait] * chosen.size, score, low, high, prediction, known, roles)
         counted = np.isfinite(known) & whole & (np.array(roles, dtype=object) != TRAINING)
         if counted.any():
-            measured += accuracy(trait, kind, known[counted], score[counted], found.linear_predictor[counted, index])
+            measured += accuracy(trait, kind, known[counted], score[counted], found.linear_predictor[counted, index], learned_from.get(trait, "NA"))
     return rows, measured
 
 
@@ -105,7 +113,8 @@ def score_people(result: Path, store_path: Path, table: Path, output: Path, budg
     for path in (output, beside):
         if path.exists():
             raise FileExistsError(f"{path} exists already. Choose another name, or delete it")
-    if not ((result / MODEL).exists() and (result / PEOPLE).exists()):
+    # A version to give away has no list of people, and is written whole.
+    if not (result / MODEL).exists() or not ((result / PEOPLE).exists() or (result / SUMMARY).exists()):
         raise InputError(f"{result} has no fitted model yet. `sv-pgs fit` writes one; if it stopped, run the same command again and it goes on")
     with kept_in(output.with_name(f"{output.stem}.{LOG}")):
         return _score_people(result, store_path, table, output, beside, budget)
@@ -114,22 +123,21 @@ def score_people(result: Path, store_path: Path, table: Path, output: Path, budg
 def _score_people(result: Path, store_path: Path, table: Path, output: Path, beside: Path, budget: ComputeBudget) -> dict[str, str]:
     (model,), failed = with_fit([load_model(result / MODEL)])
     with DosageStore.open(store_path) as store:
-        people = People.read(table, _names(store), store_path)
+        people = People.read(table, people_of(store), store_path)
         covariates = people.as_fitted(model.covariate_names)
         if gaps := missing_by_name(model.covariate_names, covariates):
             tell("no prediction for " + ", ".join(f"{count:,} people without {name}" for name, count in gaps.items()) + "; their scores don't need it")
-        used = read_table(result / PEOPLE)
-        place = {name: row for row, name in enumerate(used["id"])}
-        used_as = {trait: [used[trait][place[name]] or "new" if name in place else "new" for name in people.names] for trait in model.model_names}
+        roles, _absent, learned_from = used_by(result, people, model.model_names)
+        used_as = {trait: [TRAINING if role == HELD_OUT_FIRST else role for role in own] for trait, own in roles.items()}
         observed = {trait: people.trait(trait)[0] for trait in model.model_names if trait in people.table and any(people.table[trait])}
         model, cost = carried_over(model, result / SITES_FILE, store, store_path / SITES_FILE)
         for line in cost:
             log(line)
-        rows, measured = _scored(model, store, people, np.arange(len(people.names)), covariates, observed, used_as, budget)
+        rows, measured = scored(model, store, people, np.arange(len(people.names)), covariates, observed, used_as, learned_from, budget)
     write_table(output, SCORE_COLUMNS, rows)
     nobody = "How good the scores are can only be said from people whose trait is known and who weren't in the fit, and here are none."
     if (result / ACCURACY).exists():
-        nobody += f" {result / ACCURACY} says it for the people held out of the fit."
+        nobody += f" {result / ACCURACY} says it of a first model, for the people held out from that one; {result / SCORES} has their scores."
     print("\n".join([*(_said_of_accuracy(measured, model) if measured else [nobody, ""]), *cost, *_doubts(model, failed), f"Scores: {output}"]))
     if measured:
         write_table(beside, ACCURACY_COLUMNS, measured)
@@ -137,16 +145,26 @@ def _score_people(result: Path, store_path: Path, table: Path, output: Path, bes
     return failed
 
 
-def _names(store: DosageStore) -> list[str]:
+def people_of(store: DosageStore) -> list[str]:
     """The people of a store, by its columns."""
     return [name for half in store.half_samples() for name in half.names]
+
+
+def used_by(result: Path, people: People, traits: Sequence[str]) -> tuple[dict[str, list[str]], list[str], dict[str, object]]:
+    """What each of the ``people`` was to the model of each trait: training, held out first or new; whom of the fit's people the table lacks; and how many trained each trait. A version to give
+    away (``share``) doesn't say who trained it, so everybody is new to it."""
+    used = read_table(result / PEOPLE) if (result / PEOPLE).exists() else {"id": []}
+    place, here = {name: row for row, name in enumerate(used["id"])}, set(people.names)
+    roles = {trait: [used[trait][place[name]] or "new" if name in place else "new" for name in people.names] for trait in traits}
+    learned_from: dict[str, object] = {trait: sum(role in (TRAINING, HELD_OUT_FIRST) for role in used[trait]) for trait in traits if trait in used}
+    return roles, [name for name in used["id"] if name not in here], learned_from
 
 
 # ---- The fit
 
 
 def _request(store: DosageStore, people: People, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, budget: ComputeBudget) -> tuple[FitRequest, People]:
-    """The fit of ``traits`` on the people of the table, and those who count for it: they have every covariate and one of the traits."""
+    """The first fit of ``traits`` on the people of the table (``_with_everybody`` makes the second one of it), and those who count for it: they have every covariate and one of the traits."""
     if both := sorted(set(traits) & set(covariates)):
         raise InputError(f"{both[0]} is given as a trait and as a covariate; it can only be one of them")
     if len(set(traits)) != len(traits):
@@ -173,61 +191,145 @@ def _request(store: DosageStore, people: People, folder: Path, traits: Sequence[
     return FitRequest(
         store=store, store_columns=people.store_columns, covariates=design[kept], covariate_names=tuple(names), covariate_columns=np.ones((len(traits), len(names)), dtype=bool),
         targets=targets[kept], training=known & ~held[:, None], model_names=tuple(traits), trait_types=tuple(kinds), research_ids=tuple(people.names), log_variance_offset=None,
-        budget=budget, work_dir=work_folder(folder / MODEL), seed=cohort_seed(store.root, people.names),
+        budget=budget, work_dir=work_folder(folder / FIRST_MODEL), seed=cohort_seed(store.root, people.names),
     ), people
 
 
-def check_fit(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, budget: ComputeBudget) -> None:
+def _with_everybody(first: FitRequest, folder: Path) -> FitRequest:
+    """The fit that is handed out: nobody is held out from it."""
+    return replace(first, training=np.isfinite(first.targets), work_dir=work_folder(folder / MODEL))
+
+
+def _fitted(request: FitRequest, target: Path) -> FittedModel:
+    """The model of ``request`` in ``target``, fitted now or by an earlier run that stopped later on."""
+    if not target.exists():
+        save_fit(request, target)
+    model = load_model(target)
+    if model.provenance.problem_digest != request_problem(request):
+        raise InputError(f"{target.parent} has a model of other people, traits or covariates than this command asks for. Choose another name, or delete it")
+    # A finished result stands as it is, whoever fitted it, and only its tables are made anew.
+    if model.provenance.code_digest != code_digest() and not (target.parent / SUMMARY).exists():
+        raise InputError(f"{target} was fitted by another version of this package. Delete that folder and it is fitted again, or choose another name for the result")
+    return model
+
+
+def _prevalences(asked: Sequence[str], request: FitRequest) -> dict[str, float]:
+    """How common yes/no traits are in the population, from what was ``asked``, each TRAIT=SHARE."""
+    kinds, found = dict(zip(request.model_names, request.trait_types)), dict[str, float]()
+    for given in asked:
+        trait, _is, share = given.rpartition("=")
+        if trait not in kinds:
+            raise InputError(f"--prevalence {given}: it takes TRAIT=SHARE, and {trait or given!r} is none of the traits {', '.join(kinds)}")
+        if kinds[trait] != TraitType.BINARY:
+            raise InputError(f"--prevalence {given}: {trait} is a measured trait; only a yes/no trait has a prevalence")
+        try:
+            found[trait] = float(share)
+        except ValueError:
+            found[trait] = np.nan
+        if not 0.0 < found[trait] < 1.0:
+            raise InputError(f"--prevalence {given}: the share of the population that has {trait} is a number between 0 and 1, such as 0.1 for one in ten")
+    return found
+
+
+def check_fit(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, prevalence: Sequence[str], budget: ComputeBudget) -> None:
     """``sv-pgs fit --check``: read the files as the fit would, say whom it learns from and what memory it needs, and stop."""
     with DosageStore.open(store_path) as store:
-        request, _people = _request(store, People.read(table, _names(store), store_path), folder, traits, covariates, hold_out, budget)
+        request, _people = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget)
         for name, kind, training, known in zip(request.model_names, request.trait_types, request.training.T, np.isfinite(request.targets).T):
-            print(f"{name}: {'yes/no' if kind == TraitType.BINARY else 'measured'}, {training.sum():,} people to learn from, {(known & ~training).sum():,} held out")
-        print(memory_report(request))
+            held = f"; {(known & ~training).sum():,} of them are held out from a first fit, which measures the score" if (known & ~training).any() else ""
+            print(f"{name}: {'yes/no' if kind == TraitType.BINARY else 'measured'}, {known.sum():,} people to learn from{held}")
+        _prevalences(prevalence, request)
+        print(memory_report(_with_everybody(request, folder)))
 
 
-def fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, budget: ComputeBudget) -> dict[str, str]:
-    """``sv-pgs fit``: fit the traits, measure them on the people held out, and write the result. Returns the traits without a fit, each with the reason."""
-    if (folder / SUMMARY).exists():
+def fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, prevalence: Sequence[str], budget: ComputeBudget) -> dict[str, str]:
+    """``sv-pgs fit``: fit the traits without the people held out, measure them on these, fit them on everybody, and write the result. Returns the traits without a fit, each with the reason.
+    With a ``prevalence`` a finished result is taken up again: its models stay, and what each type of variant contributes is worked out anew."""
+    if (folder / SUMMARY).exists() and not prevalence:
         raise FileExistsError(f"{folder} holds a finished result. Choose another name, or delete it")
     folder.mkdir(parents=True, exist_ok=True)
     with kept_in(folder / LOG):
         log(f"this machine: {budget.describe()}")
-        return _fit_people(store_path, table, folder, traits, covariates, hold_out, budget)
+        return _fit_people(store_path, table, folder, traits, covariates, hold_out, prevalence, budget)
 
 
-def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, budget: ComputeBudget) -> dict[str, str]:
+def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[str], covariates: Sequence[str], hold_out: str, prevalence: Sequence[str], budget: ComputeBudget) -> dict[str, str]:
     with DosageStore.open(store_path) as store:
-        request, people = _request(store, People.read(table, _names(store), store_path), folder, traits, covariates, hold_out, budget)
-        held = np.isfinite(request.targets) & ~request.training
-        used_as = {trait: [TRAINING if trained else HELD_OUT if out else "NA" for trained, out in zip(request.training[:, index], held[:, index])] for index, trait in enumerate(request.model_names)}
-        if not (folder / MODEL).exists():
-            save_fit(request, folder / MODEL)
-        whole = load_model(folder / MODEL)
-        if whole.provenance.problem_digest != request_problem(request):
-            raise InputError(f"{folder} has a model of other people, traits or covariates than this command asks for. Choose another name, or delete it")
-        write_table(folder / PEOPLE, ("id", *traits), zip(people.names, *used_as.values()))
+        first, people = _request(store, People.read(table, people_of(store), store_path), folder, traits, covariates, hold_out, budget)
+        common = _prevalences(prevalence, first)
+        everybody, held = _with_everybody(first, folder), np.isfinite(first.targets) & ~first.training
+        measured: list[tuple[object, ...]] = []
+        unmeasured: dict[str, str] = {}
+        if held.any():
+            if not (folder / MODEL).exists():
+                # The second fit is the larger one: what it lacks is said now, and not when the first is done.
+                require_memory(replace(everybody, work_dir=folder))
+                tell("two fits follow: a first one without the people held out, to measure the score on them, and then the model itself, on everybody")
+            if not (folder / FIRST_MODEL).exists():
+                (folder / ACCURACY).unlink(missing_ok=True)  # one that is there is that of a first model which somebody deleted
+            measuring, unmeasured = _measuring(_fitted(first, folder / FIRST_MODEL))
+            if (folder / ACCURACY).exists():
+                measured = _measured_before(folder)
+            elif measuring is not None:
+                measured = _measured(measuring, first, held, store, people, folder, budget)
+            _write_accuracy(folder, first, measured, unmeasured)
+            if not (folder / MODEL).exists():
+                tell(f"the score is measured, and {folder} has the accuracy. Now the model on everybody")
+        whole = _fitted(everybody, folder / MODEL)
+        roles = np.where(first.training, TRAINING, np.where(held, HELD_OUT_FIRST, "NA"))
+        write_table(folder / PEOPLE, ("id", *traits), zip(people.names, *roles.T.tolist()))
         if (store_path / SITES_FILE).exists():
             shutil.copyfile(store_path / SITES_FILE, folder / SITES_FILE)
         (model,), failed = with_fit([whole])
-        measured: list[tuple[object, ...]] = []
-        if held.any():
-            tell(f"scoring the {np.count_nonzero(held.any(axis=1)):,} people held out")
-            observed = {trait: request.targets[:, index] for index, trait in enumerate(request.model_names)}
-            rows, measured = _scored(model, store, people, np.flatnonzero(held.any(axis=1)), request.covariates, observed, used_as, budget)
-            write_table(folder / SCORES, SCORE_COLUMNS, [row for row in rows if row[-1] == HELD_OUT])
-        if measured or failed:
-            write_table(folder / ACCURACY, ACCURACY_COLUMNS, [*measured, *_without_fit(request, failed)])
+        _write_accuracy(folder, first, measured, unmeasured | failed)
         tell("what each type of variant contributes")
-        types, = effect_report([model], store, _some(people, request.training.any(axis=1)), {}, budget.host_bytes // 2, budget.cpu_threads)
+        types, = effect_report([model], store, _some(people, everybody.training.any(axis=1)), common, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
-    good = _said_of_accuracy(measured, model) if measured else ["Nobody was held out, so nothing here says how good the score is.", ""]
-    summary = "\n".join([*good, *_said_of_types(types), *_doubts(model, failed), *_files(folder, bool(measured))]) + "\n"
+    good = _said_of_accuracy(measured, model, first=True) if measured else ["Nobody was measured, so nothing here says how good the score is.", ""]
+    doubts = _doubts(model, failed, {trait: reason for trait, reason in unmeasured.items() if trait not in failed}, first=bool(measured))
+    unknown = [trait for trait, kind in zip(model.model_names, model.trait_types) if kind == TraitType.BINARY and trait not in common]
+    more = [
+        f"How much variance each type of variant has in {', '.join(unknown)} depends on how common that is in the population. If you know it, give the same command with --prevalence {unknown[0]}=SHARE: "
+        f"the models stay, and {TYPES} gets those numbers.", "",
+    ] if unknown else []
+    summary = "\n".join([*good, *_said_of_types(types), *more, *doubts, *_files(folder)]) + "\n"
     aside = folder / f".{SUMMARY}"
     aside.write_text(summary, encoding="utf-8")
     os.replace(aside, folder / SUMMARY)
     print(summary, end="")
     return failed
+
+
+def _measuring(first: FittedModel) -> tuple[FittedModel | None, dict[str, str]]:
+    """The first model's traits that have a fit, None for none, and the others, each with the reason: everybody may still be enough for these."""
+    if len(first.failed) == len(first.model_names):
+        return None, first.failed
+    (model,), failed = with_fit([first])
+    return model, failed
+
+
+def _measured(model: FittedModel, first: FitRequest, held: BoolArray, store: DosageStore, people: People, folder: Path, budget: ComputeBudget) -> list[tuple[object, ...]]:
+    """The accuracy of the first ``model`` in the people ``held`` out from it [people, traits], whose scores under it are written."""
+    tell(f"scoring the {np.count_nonzero(held.any(axis=1)):,} people held out")
+    used_as = dict(zip(first.model_names, np.where(first.training, TRAINING, np.where(held, HELD_OUT, "NA")).T.tolist()))
+    observed, learned_from = dict(zip(first.model_names, first.targets.T)), dict(zip(first.model_names, first.training.sum(axis=0).tolist()))
+    rows, measured = scored(model, store, people, np.flatnonzero(held.any(axis=1)), first.covariates, observed, used_as, learned_from, budget)
+    write_table(folder / SCORES, SCORE_COLUMNS, [row for row in rows if row[-1] == HELD_OUT])
+    return measured
+
+
+def _measured_before(folder: Path) -> list[tuple[object, ...]]:
+    """What ``_measured`` gave in an earlier run that stopped later on, but for the digits that a table leaves out."""
+    table = read_table(folder / ACCURACY)
+    return [
+        (trait, kind, int(people), int(cases) if cases else "NA", source, measure, *(float(number) if number else np.nan for number in numbers), int(learned_from), "")
+        for trait, kind, people, cases, source, measure, *numbers, learned_from, note in zip(*(table[name] for name in ACCURACY_COLUMNS)) if not note
+    ]
+
+
+def _write_accuracy(folder: Path, request: FitRequest, measured: Sequence[tuple[object, ...]], failed: dict[str, str]) -> None:
+    if measured or failed:
+        write_table(folder / ACCURACY, ACCURACY_COLUMNS, [*measured, *_without_fit(request, failed)])
 
 
 def _without_fit(request: FitRequest, failed: dict[str, str]) -> list[tuple[object, ...]]:
@@ -249,18 +351,26 @@ def _some(people: People, trained: BoolArray) -> I64Array:
 # ---- What is said at the end
 
 
-def _said_of_accuracy(measured: Sequence[tuple[object, ...]], model: FittedModel) -> list[str]:
-    """The accuracy in words, a paragraph for each trait."""
-    lines: list[str] = []
-    before = None
-    for trait, _kind, people, cases, source, measure, value, low, high, _note in measured:
-        if trait != before:
-            lines += [""] * bool(lines) + [f"{trait}, in {people:,} people who weren't in the fit" + (f", {cases:,} of them cases" if isinstance(cases, int) else "") + ":"]
-        before = trait
-        what = {"score": "the genetic score alone", "covariates": f"only {', '.join(dict.fromkeys(name.partition('=')[0] for name in model.covariate_names))}", "both": "both together"}[str(source)]
-        named = "AUC (0.5 is chance, 1 is perfect)" if measure == "auc" else "share of the variance explained"
-        lines.append(f"  {what}: {named} {value:.3f}, 95% range {low:.3f} to {high:.3f}" if np.isfinite(float(value)) else f"  {what}: can't be measured, it is the same for everybody or there are too few people")
-    return [*lines, ""]
+def _said_of_accuracy(measured: Sequence[tuple[object, ...]], model: FittedModel, first: bool = False) -> list[str]:
+    """The accuracy in words, a paragraph for each trait. What stands below each other is a share of the same thing: what a measured trait's score explains of what the covariates leave has a
+    sentence of its own. ``first``: it is that of the first model, and not of the one that is handed out."""
+    names, lines = ", ".join(dict.fromkeys(name.partition("=")[0] for name in model.covariate_names)), list[str]()
+    for trait, rows in itertools.groupby(measured, itemgetter(0)):
+        found = {row[4]: row for row in rows}
+        _trait, _kind, people, cases, _from, measure, _value, _low, _high, learned_from, _note = found["score"]
+        head = f"{trait}, in {people:,} people " + (f"held out from a first model, which learned from {learned_from:,} others" if first else "who weren't in the fit") + (f", {cases:,} of them cases" if isinstance(cases, int) else "")
+        lines += [""] * bool(lines) + [f"{head}: {'AUC (0.5 is chance, 1 is perfect)' if measure == 'auc' else 'share of the variance explained'}"]
+        if "covariates" not in found:
+            lines.append(f"  the genetic score: {_shown(found['score'])}")
+            continue
+        lines += [f"  {names} alone: {_shown(found['covariates'])}", f"  with the genetic score: {_shown(found['both'])}"]
+        lines.append(f"  the genetic score alone: {_shown(found['score'])}" if measure == "auc" else f"Of what {names} leave, the genetic score explains: {_shown(found['score'])}")
+    return [*lines, *(["The final model learned from everybody. It should be a little better than that, but nobody is left to measure it."] if first else []), ""]
+
+
+def _shown(row: tuple[object, ...]) -> str:
+    value, low, high = (float(str(number)) for number in row[6:9])
+    return f"{value:.3f} (95% range {low:.3f} to {high:.3f})" if np.isfinite(value) else "can't be measured, it is the same for everybody or there are too few people"
 
 
 def _said_of_types(types: Sequence[tuple[object, ...]]) -> list[str]:
@@ -278,21 +388,25 @@ def _said_of_types(types: Sequence[tuple[object, ...]]) -> list[str]:
     return lines
 
 
-def _doubts(model: FittedModel, failed: dict[str, str]) -> list[str]:
+def _doubts(model: FittedModel, failed: dict[str, str], unmeasured: Mapping[str, str] | None = None, first: bool = False) -> list[str]:
+    """What to be careful about: the traits that ``failed``, those ``unmeasured`` because only the first model has no fit for them, and what didn't settle. ``first``: the accuracy that was told is
+    the first model's."""
     lines = [f"{trait}: NO FIT, so it has no scores: {reason}" for trait, reason in failed.items()]
+    lines += [f"{trait}: its accuracy isn't measured, because the first model has no fit for it: {reason}" for trait, reason in (unmeasured or {}).items()]
+    accuracy = "The accuracy above is the first model's and need not hold for this one" if first else "Go by the accuracy in people who weren't in the fit"
     for trait, kind, settled in zip(model.model_names, model.trait_types, model.converged):
         if trait in failed:
             continue
         if not settled:
-            lines.append(f"{trait}: the fit did not settle (its {LOG} says what was left). Go by the accuracy in people who weren't in the fit; what the score's range and the types of variants say is less sure.")
+            lines.append(f"{trait}: the fit did not settle (its {LOG} says what was left). {accuracy}; what the score's range and the types of variants say is less sure.")
         if kind == TraitType.BINARY:
             lines.append(f"{trait}: the range from score_low to score_high is usually too narrow for a yes/no trait.")
     return [*lines, ""] if lines else []
 
 
-def _files(folder: Path, held_out: bool) -> list[str]:
+def _files(folder: Path) -> list[str]:
     said = {
-        ACCURACY: "how good the score is in the people held out", SCORES: "their scores", TYPES: "what each type of variant contributes", PEOPLE: "who trained the model and who was held out",
-        MODEL: "the model, for `sv-pgs score`; it names nobody", SITES_FILE: "the variants it knows, without genotypes", LOG: "everything the run said",
+        MODEL: "the model, for `sv-pgs score`", ACCURACY: "how good the first model is in the people held out from it", SCORES: "their scores under it, for a study on these same people",
+        TYPES: "what each type of variant contributes", PEOPLE: "who trained the model, and who was held out first", FIRST_MODEL: "the first model, which `sv-pgs share` needs", SITES_FILE: "the variants it knows, without genotypes", LOG: "everything the run said",
     }
-    return [f"In {folder} ({PAGE} explains every column):"] + [f"  {name}: {what}" for name, what in said.items() if (folder / name).exists() and (held_out or name not in (ACCURACY, SCORES))]
+    return [f"In {folder} ({PAGE} explains every column):"] + [f"  {name}: {what}" for name, what in said.items() if (folder / name).exists()]

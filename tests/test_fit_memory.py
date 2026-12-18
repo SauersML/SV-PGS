@@ -29,7 +29,7 @@ def test_more_of_anything_never_takes_less(on_card: bool) -> None:
         *([SIZE._replace(covariates=20)] if on_card else [SIZE._replace(columns=2 * SIZE.columns), SIZE._replace(strong=2 * SIZE.strong), SIZE._replace(products=2 * SIZE.products)]),
     ]
     assert all(peak_bytes(size, 16, on_card=on_card) > least for size in larger)
-    assert peak_bytes(SIZE._replace(tables=False), 16, on_card=on_card) == least - table_bytes(SIZE.records, SIZE.people)
+    assert peak_bytes(SIZE._replace(tables=False), 16, on_card=on_card) == least - table_bytes(SIZE.records)
     # Another set's annotations are made while the first one's models are fitted.
     assert peak_bytes(SIZE._replace(sets=5), 16, on_card=on_card) > least
     assert peak_bytes(SIZE._replace(sets=5), 16, 2, on_card=on_card) > peak_bytes(SIZE, 16, 2, on_card=on_card) > least and peak_bytes(SIZE, 64, 1, 64, on_card) > peak_bytes(SIZE, 64, on_card=on_card)
@@ -72,10 +72,11 @@ def test_a_fit_says_beforehand_what_it_asks_for(tmp_path: Path) -> None:
     people = np.array([f"p{person}" for person in range(store.n_samples)])
     np.savez(
         tmp_path / "cohort.npz", research_ids=people, store_columns=np.arange(store.n_samples), covariates=covariate[:, None], covariate_names=np.array(["age"]),
-        covariate_columns=np.ones((3, 1), dtype=bool), targets=np.column_stack([trait] * 3), training=np.ones((store.n_samples, 3), dtype=bool),
-        model_names=np.array(["a", "b", "c"]), trait_types=np.array(["quantitative"] * 3),
+        covariate_columns=np.ones((3, 1), dtype=bool), targets=np.column_stack([trait, trait, trait > np.median(trait)]), training=np.ones((store.n_samples, 3), dtype=bool),
+        model_names=np.array(["a", "b", "c"]), trait_types=np.array(["quantitative", "quantitative", "binary"]),
     )
     said = memory_report(cohort_request(store.root, tmp_path / "cohort.npz", tmp_path / "work", detect_compute_budget())).splitlines()
-    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 3 measured traits; genotypes 0\.0 GB in memory", said[0])
+    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 2 measured traits; genotypes 0\.0 GB in memory", said[0])
+    assert re.fullmatch(rf"{store.n_samples:,} people, [\d,]+ records, 1 yes/no trait; genotypes 0\.0 GB in memory", said[4])
     assert re.fullmatch(r"all of it runs on \d+ processors?(, none of it on a graphics card)?", said[1])
     assert fit_memory.PROCESS_BYTES / GB < float(re.fullmatch(r"one trait after the other, however many: (\d+\.\d) GB", said[2])[1])

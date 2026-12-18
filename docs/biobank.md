@@ -66,7 +66,7 @@ All are for GRCh38, with `chr` before the chromosome's number.
 
 ## Diseases and measured traits
 
-`diseases` and `traits` name definitions in [`all_of_us/phenotypes.py`](../all_of_us/phenotypes.py): which codes, drugs and
+`diseases` and `traits` name definitions in [`all_of_us/trait_definitions.py`](../all_of_us/trait_definitions.py): which codes, drugs and
 readings make a case, a control or a value. They are read from tables in the OMOP common data model.
 
 A disease that isn't there is an entry of its own in `diseases`:

@@ -16,7 +16,7 @@ from all_of_us.config import ARMS
 from all_of_us.held_out_comparison import Measured, covariance, relative_gain, weighted_sum, with_interval
 from all_of_us.output_tables import ACROSS_TRAITS, ALL_TRAITS, HETEROGENEITY, Rows, TRAIT_COVARIANCE, cases_text, number_text
 from all_of_us.people import Cohort
-from all_of_us.phenotypes import reportable_count, reportable_partition
+from all_of_us.small_counts import reportable_count, reportable_partition
 from all_of_us.run import Run
 from sv_pgs._typing import BoolArray, F64Array, I64Array
 from sv_pgs.artifact import cohort_digest

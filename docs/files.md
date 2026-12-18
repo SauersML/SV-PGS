@@ -19,6 +19,8 @@ The files of the Python functions and of the biobank pipeline are on [another pa
 - **A missing genotype** gets the mean of the other people's.
 - **Structural variants** are recognised in a VCF by their alleles, `SVTYPE`, `SVLEN` and `END`. PLINK and BGEN files can't say these:
   give a table with `--svs`, with the columns `id` (as in the genotype file), `type` (`DEL`, `DUP`, `INS`, `INV` and so on) and `length`.
+- **The genome build** is read from a VCF's header, where it gives the length of chromosome 1. For other files say it with `--build GRCh38` (or `GRCh37`, `T2T-CHM13`). For
+  GRCh38, also called hg38, a fit knows what each variant does to genes; for the others it does without.
 
 At the end the command says how many variants of each type it found, how well they are imputed, and what it left out and why.
 
@@ -43,13 +45,16 @@ genotypes, which `plink2 --pca` makes. Without them a score can learn where peop
 
 ## The result: `sv-pgs fit STORE PEOPLE RESULT`
 
-One in five people is held out to measure the score. They are drawn from their names, so they are the same in every run and for every trait.
-`--hold-out 0.1` holds out a tenth, `--hold-out COLUMN` those whom a column marks with 1, and `--hold-out 0` nobody.
+The traits are fitted twice. **A first model** learns without one in five people and is measured on these. **The model itself** then learns from everybody. So the accuracy is that of a model from four fifths
+of the people. The final one should be a little better, but nobody is left to measure that.
+
+Who is held out is drawn from their names, so they are the same in every run and for every trait. `--hold-out 0.1` holds out a tenth, `--hold-out COLUMN` those whom a column marks with 1. With
+`--hold-out 0` there is only the fit on everybody, and nothing says how good it is.
 
 `summary.txt` has the result in words. It is written last: if it is there, the run is finished. All tables have tabs between their
 columns and `NA` where there is no value.
 
-### `accuracy.tsv`: how good the score is in the people held out
+### `accuracy.tsv`: how good the first model is in the people held out from it
 
 | Column | |
 |---|---|
@@ -58,11 +63,13 @@ columns and `NA` where there is no value.
 | `from` | what predicts: the genetic `score` alone, the `covariates` alone, or `both` |
 | `measure` | `r2`, the share of the variance explained, for a measured trait: for the score, of what the covariates leave. `auc` for a yes/no trait: the chance that a case has a higher value than somebody who isn't one, 0.5 for a useless prediction |
 | `value`, `low`, `high` | the measure and its 95% range, which says how much the people held out leave open. An r2 below 0 means that the prediction goes the wrong way |
+| `learned_from` | how many people the model that was measured learned from |
 | `note` | why there is no value |
 
 ### `held_out_scores.tsv`, and the table that `sv-pgs score` writes
 
-A line for each person and trait.
+A line for each person and trait. **For a study on the same people take `held_out_scores.tsv`**, which has the scores of the first model for the people it didn't see. The final model learned from
+everybody in the fit, so the scores that it gives these people look better than they are.
 
 | Column | |
 |---|---|
@@ -71,7 +78,7 @@ A line for each person and trait.
 | `score_low`, `score_high` | the score's 90% range: how unsure the genetic score is, not the trait, which varies much more. **Usually too narrow**, the more so for yes/no traits: see below |
 | `prediction` | what score and covariates say together: the trait, or the chance to have it. `NA` for who lacks a covariate |
 | `observed` | the trait as the table of people has it |
-| `used_as` | `training`, `held out`, or `new` for people whom the fit didn't know |
+| `used_as` | what they were to the model that gives the score: `training`, `held out`, or `new` for people whom the fit didn't know |
 
 **The range isn't repaired yet.** In simulated traits of 1,000 people and 600 variants it held the true genetic value of about 80 to 90% of the people for measured traits and of
 66 to 78% for yes/no traits, where it should be 90% ([the runs](../benchmarks/results/correctness/README.md)).
@@ -89,7 +96,7 @@ matters more than another, and its numbers don't support any yet.
 |---|---|
 | `trait`, `status` | |
 | `type`, `variants` | the type of variant, and how many of them the fit used |
-| `quantity`, `estimate` | what is estimated, from the table below. Effects are in standard deviations of what the covariates leave of the trait |
+| `quantity`, `estimate` | what is estimated, from the table below. Effects are in standard deviations of what the covariates leave of the trait; with `--prevalence`, in those of a yes/no trait's liability |
 | `left_of_prior`, `chance_it_matters` | how much the trait said about it, see below |
 | `note` | what to know about this number |
 
@@ -106,11 +113,12 @@ matters more than another, and its numbers don't support any yet.
 
 A variance or a share is the mean over draws of all effects, so the shares of all types add up to 1; a ratio, a slope or a count is the median.
 All of it comes from the effects after the data, none from what the learned prior expects. A note says so if the fit did not settle, and a
-trait in which the fit found no genetic variance it can measure gets a single row. A yes/no trait has no variances and no counts of effects above a
-size: they need its share in the population, which the people in the table don't tell where cases were collected on purpose.
+trait in which the fit found no genetic variance it can measure gets a single row. The variances of a yes/no trait and its counts of effects above a
+size need its share in the population, which the people in the table don't tell where cases were collected on purpose. If you know it, say so with `--prevalence TRAIT=SHARE`, such as
+`--prevalence diabetes=0.1`. A finished result takes it too: the same command with this option keeps the models and makes only this table and `summary.txt` anew. Without it these rows are missing.
 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published
-slope with frequency of -0.5, flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and
+slope with frequency of -0.5, for yes/no traits flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and
 long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
 say so. For a measured trait two columns tell how much it learned about the ratio and the slopes:
 
@@ -130,8 +138,9 @@ was 92, 85 and 67%: for small variants most of the gap comes from the learned pr
 
 | File | |
 |---|---|
-| `people.tsv` | for each trait who trained the model (`training`), who was `held out`, and `NA` for who lacks the trait |
-| `model/` | the model for `sv-pgs score`. It names nobody, so it can be given away without the people's data. One of another version of the package is refused: fit it again |
+| `people.tsv` | for each trait who trained both models (`training`), who was `held out first` and trained only the final one, and `NA` for who lacks the trait |
+| `model/` | the model for `sv-pgs score`, with every variant. One of another version of the package is refused: fit it again |
+| `first_model/` | the first model, which the accuracy is of. `sv-pgs share` measures its price on it |
 | `sites.vcf.gz` | the variants that the model knows, without genotypes |
 | `log.txt` | everything the run said, with times and memory |
 
@@ -150,12 +159,25 @@ model's variants among theirs and says how many are there, and how much of the s
 
 Impute an array's genotypes before you import them: that brings most small variants back.
 
+## A version to give away: `sv-pgs share RESULT STORE PEOPLE OUTPUT --carriers N`
+
+The full model holds rare variants, so make this version before you pass it on. `STORE` and `PEOPLE` are those of the fit, whose result stays as it is.
+
+- **A variant stays** for a trait if at least `N` of the people who trained it carry the rarer allele. A dosage counts as the nearest number of copies, and of a copy number those count who
+  have another one than most.
+- **A trait is left out** if fewer than `N` people trained it, are its cases or aren't, or tell the effect of one of its covariates, such as a small centre. The command says which.
+- **`OUTPUT` holds** `model/` and `sites.vcf.gz` with what stays, `accuracy.tsv` and `summary.txt`, which says how many variants went and what that costs: the accuracy of the first model
+  without the same variants, in the people held out from it, beside that with all. No table there counts fewer than `N` people, none lists anybody, and the model has no fingerprints of the data.
+
+`sv-pgs score OUTPUT ...` takes it like the result of a fit. What the rare variants would add is missing for everybody, so the range is wider.
+
 ## When a fit did not settle
 
 A measured trait is learned twice, from starts far from each other. The fit has settled where both give the same scores, or the trait can't tell
 their two laws apart, and what they learned no longer moves. For a yes/no trait it has settled where the search for its prior met its own
 criterion. Otherwise `summary.txt` says so, and `log.txt` says what was left. The scores are then those of the state the fit reached, and can be far from
-the best ones. The accuracy in the people held out is still true, so go by it.
+the best ones. The accuracy in the people held out is true of the first model as it is. Where the final
+model didn't settle, it need not be as good.
 
 A trait can also have **no fit** at all, for example with fewer people than covariates. It has no scores, the tables give the reason, the other traits
 are fitted as usual, and the command ends with exit status 3 instead of 0.

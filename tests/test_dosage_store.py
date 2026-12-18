@@ -9,6 +9,7 @@ import time
 import numpy as np
 import pytest
 
+from benchmarks.run_commit import made_up_alleles
 from sv_pgs.code_arrays import MAXIMUM_CODE, CodeArray, CodeShardWriter, code_sums, create_code_array, open_column, write_column
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import (
@@ -22,7 +23,6 @@ from sv_pgs.dosage_store import (
     variant_column_directory,
     write_dosage_store,
 )
-from sv_pgs.example import made_up_alleles
 from tests.budgets import cpu_budget
 from tests.stores import INNER_ROWS, SHARD_ROWS, write_store
 
@@ -126,6 +126,22 @@ def test_corrupted_shards_and_missing_codes_fail_loudly(tmp_path: Path) -> None:
         with CodeShardWriter(tmp_path / "bad", layout, 0) as writer:
             writer.write_rows(np.zeros((3, 3), dtype=np.uint8))
     assert not list((tmp_path / "bad" / "c" / "0").iterdir())
+
+
+def test_a_file_of_codes_is_brought_when_it_is_first_read(tmp_path: Path) -> None:
+    """The store opens and tells its records without any of them. Many threads read at once, and each file is asked for once."""
+    write_store(tmp_path / "store", _two_half_dosage(), "zstd")
+    with DosageStore.open(tmp_path / "store") as store:
+        expected, table = store.read_codes(0, store.n_variants), store.variant_table
+    away = {path: path.rename(tmp_path / f"away{number}") for number, path in enumerate(sorted((tmp_path / "store" / "dosage").glob("*/*/c/*/0")))}
+    asked: list[Path] = []
+    with DosageStore.open(tmp_path / "store", bring=lambda path: asked.append(path) or away[path].rename(path)) as store:
+        np.testing.assert_array_equal(store.variant_table.position, table.position)
+        assert not asked
+        np.testing.assert_array_equal(store.read_codes(0, 4), expected[:4])
+        assert 0 < len(asked) < len(away)
+        np.testing.assert_array_equal(store.read_codes(0, store.n_variants), expected)
+    assert sorted(asked) == sorted(away)
 
 
 @pytest.mark.parametrize("codec", ["raw", "zstd"])

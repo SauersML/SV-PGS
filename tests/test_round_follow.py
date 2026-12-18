@@ -18,7 +18,7 @@ from pathlib import Path
 
 import pytest
 
-from launcher.workspace import budget_guard
+from launcher.workspace import budget_guard, submit
 from launcher.workspace.cloud import Contended
 from launcher.workspace import round as planner
 from tests.test_round import BUCKET, LAUNCHER, _bucket, _ledger, _repository, _spec, cloud  # noqa: F401 - cloud is a fixture
@@ -144,18 +144,19 @@ def test_a_time_cap_is_resubmitted_only_after_progress_and_the_spend_cap_stops_s
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
     assert follower.cap == 50
     # The attempt reached its cap after the mirror last changed: stuck, not resubmitted.
-    restart = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/run/restart/snv_indel/eb/k"
+    restart = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/run/restart/snv_indel/model0/stage0"
     restart.mkdir(parents=True)
-    (restart / "model0.npz").write_text("start")
-    os.utime(restart / "model0.npz", (1_000_000_000, 1_000_000_000))
+    (restart / "_COMPLETE.json").write_text("{}")
+    os.utime(restart / "_COMPLETE.json", (1_000_000_000, 1_000_000_000))
+    (restart / "half_sent.npy").write_text("a file whose unit has no record is nothing to go on from")
     _set(fake, "svpgs-aou-r7-l-train-1", "FAILED", [50005], hours=8)
     _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED", hours=1)
     follower.forget()
     follower.resubmit()
     assert not _submitted(fake) and "stuck" in follower.ended["svpgs-aou-r7-l-train-1"][1]
-    # The same, with an EB start written during the attempt: resubmitted (9 h at $4.41 is $40 of the $50 cap).
+    # The same, with a unit written during the attempt: resubmitted (9 h at $4.41 is $40 of the $50 cap).
     follower = planner.Follower(plan, gcloud, cloud, "p", "r")
-    os.utime(restart / "model0.npz", None)
+    os.utime(restart / "_COMPLETE.json", None)
     follower.forget()
     follower.resubmit()
     assert [entry["BUDGET_SLOT"] for entry in _submitted(fake)] == ["train-3"]
@@ -190,6 +191,52 @@ def test_max_resubmissions_and_a_deleted_job_end_a_chain(tmp_path, cloud) -> Non
     follower.forget()
     follower.resubmit()
     assert follower.ended["svpgs-aou-r7-l-train-1"] == ("FAILED", "deleted") and len(_submitted(fake)) == 1
+
+
+def test_lost_machines_end_nothing_as_long_as_each_saved_something(tmp_path, cloud) -> None:  # noqa: F811
+    plan, fake = _round(tmp_path, max_resubmissions=1, spend_cap_usd=1000)
+    follower = planner.Follower(plan, planner.Gcloud(BUCKET, True), cloud, "p", "r")
+    _set(fake, "svpgs-aou-r7-l-train-2", "SUCCEEDED")
+    restart = fake / "gcs" / BUCKET / "svpgs/aou-r7-l/run/restart/snv_indel/model0/underway/0"
+
+    def lost(number: int, code: int, saved: bool) -> int:
+        """The arm's job ``number`` loses its machine; how many jobs have been submitted after it."""
+        if saved:
+            (restart / f"course{number}").mkdir(parents=True)
+            (restart / f"course{number}" / "_COMPLETE.json").write_text("{}")
+        for path in restart.glob("*/_COMPLETE.json"):
+            os.utime(path, None if saved else (1_000_000_000, 1_000_000_000))
+        _set(fake, f"svpgs-aou-r7-l-train-{number}", "FAILED", [code], hours=1)
+        follower.forget()
+        follower.resubmit()
+        return len(_submitted(fake))
+
+    # Preempted, answering no more or at its time cap: each is followed by another job, far more often than max_resubmissions.
+    assert [lost(number, code, saved=True) for number, code in ((1, 50001), (3, 50004), (4, 50004), (5, 50005), (6, 50001), (7, 50001))] == [1, 2, 3, 4, 5, 6]
+    # Two in a row without anything new: one more job, then the end.
+    assert lost(8, 50001, saved=False) == 7 and lost(9, 50001, saved=False) == 7
+    assert "2 jobs in a row saved nothing new" in follower.ended["svpgs-aou-r7-l-train-1"][1]
+
+
+def test_a_store_s_job_is_followed_too_and_the_next_converts_what_is_left(tmp_path, cloud, monkeypatch) -> None:  # noqa: F811
+    _plan, fake = _round(tmp_path)
+    monkeypatch.setenv("SVPGS_FOLLOW_STATE", str(tmp_path / "state"))
+    job = {name: default or "" for name, (_form, default, _meaning) in submit.JOB.items()}
+    job.update(RUN_ID="base", BUDGET_SLOT="store-1", THROUGH="store", MACHINE_TYPE="c3d-highmem-30", RUN_DISK_GB="1000", PROVISIONING_MODEL="SPOT",
+               MAX_RUN_HOURS="4", MAX_RETRIES="1", TASK_COUNT="3")
+    file = submit.record(job, 40.0)
+    run = fake / "gcs" / BUCKET / "svpgs/base"
+    (run / "run/store/chromosomes").mkdir(parents=True)
+    (run / "run_config.json").write_text(json.dumps({"chromosomes": ["chr20", "chr21", "chr22"]}))
+    (run / "run/store/chromosomes/chr21.json").write_text("{}")
+    follower = planner.Follower(planner.submitted(json.loads(file.read_text())), planner.Gcloud(BUCKET, True), cloud, "p", "r")
+    _set(fake, "svpgs-base-store-1", "FAILED", [50001, 50001], hours=1)
+    follower.forget()
+    follower.resubmit()
+    (sent,) = _submitted(fake)
+    assert (sent["BUDGET_SLOT"], sent["THROUGH"], sent["STORE_SHARDS"], sent["TASK_COUNT"]) == ("train-3", "store", "0 2", "2")
+    # No further job starts once they have cost what the first alone could have.
+    assert follower.cap == 40.0
 
 
 def test_the_follower_ends_with_the_round_and_stops_on_stop(tmp_path, cloud) -> None:  # noqa: F811

@@ -42,7 +42,7 @@ def test_the_codes_are_the_store_s_and_each_is_read_once(store: DosageStore, mon
     candidates, people = np.flatnonzero(np.arange(store.n_variants) % 7 != 3), np.arange(1, store.n_samples, 3)
     asked: list[np.ndarray] = []
     read = shared_codes.StoreRowReader.read
-    monkeypatch.setattr(shared_codes.StoreRowReader, "read", lambda reader, rows: asked.append(rows) or read(reader, rows))
+    monkeypatch.setattr(shared_codes.StoreRowReader, "read", lambda reader, rows, out: asked.append(rows) or read(reader, rows, out))
     codes = TrainingCodes(store, candidates, people)
     np.testing.assert_array_equal(np.concatenate(asked), candidates)
     expected = store.read_codes(0, store.n_variants)[candidates][:, people].astype(np.int64) - 127

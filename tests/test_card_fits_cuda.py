@@ -85,7 +85,7 @@ class Made:
 
     def learnt(self, trait: int, source: Any) -> dict[str, np.ndarray]:
         """The trait's fit as ``learned_fit`` has it, in few rounds; a yes/no trait's effects are averaged where they were learned."""
-        learned = law_learning.learn(self.trait(trait, source), self.columns[trait], self.base, seed=3, rounds=12, share=2, again=0)
+        learned = law_learning.learn(self.trait(trait, source), self.columns[trait], self.base, seed=3, rounds=12, share=2)
         found = {"numbers": np.stack([own["numbers"] for own in learned.laws]), "means": learned.means}
         if self.labels[trait] is None:
             return found | self._sampled(learned.chains)

@@ -32,7 +32,7 @@ from all_of_us.held_out import (
 from all_of_us.held_out_comparison import Measured, auc, covariance, mean_of, partial_r2_interval, partial_r2s, relative_gain, summand, weighted_sum, with_interval
 from all_of_us.output_tables import ACCURACY, COMPARISON, PANEL, QUARANTINED, Rows, UNCERTIFIED, number_text, shown_counts, write_tables
 from all_of_us.people import Cohort, read_cohort
-from all_of_us.phenotypes import is_small
+from all_of_us.small_counts import is_small
 from all_of_us.run import Run
 from all_of_us.score import Scores, read_scores
 from sv_pgs._typing import F64Array, I64Array

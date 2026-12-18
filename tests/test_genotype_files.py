@@ -1,6 +1,7 @@
 """``sv-pgs import``: the same genotypes give the same store from every kind of file."""
 from __future__ import annotations
 
+import json
 import struct
 import zlib
 from pathlib import Path
@@ -11,6 +12,7 @@ import pytest
 from sv_pgs import genotype_files
 from sv_pgs.config import InputError, VariantClass
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASSES, DosageStore
+from sv_pgs.finished import IDENTITY_FILE
 from sv_pgs.genotype_files import import_genotypes
 
 PEOPLE = [f"P{person}" for person in range(37)]
@@ -124,3 +126,23 @@ def test_a_stopped_import_goes_on_and_ends_with_the_same_bytes(tmp_path: Path, m
     assert len(pieces) == 4  # one before the stop, the stop, and the two others
     files = {path.relative_to(tmp_path / "at_once") for path in (tmp_path / "at_once").rglob("*") if path.is_file()}
     assert files and all((tmp_path / "at_once" / path).read_bytes() == (tmp_path / "stopped" / path).read_bytes() for path in files)
+
+
+def test_a_store_says_which_genome_build_its_files_are_of(tmp_path: Path) -> None:
+    people = [f"P{person}" for person in range(5)]
+    values = np.random.default_rng(4).integers(0, 3, (len(SITES[:2]), len(people))).astype(float)
+    plink = _plink(tmp_path / "some.bed", SITES[:2], values, people)
+
+    def said(name: str, build: str | None) -> set[str]:
+        import_genotypes([plink], tmp_path / name, None, 1, 1 << 30, build)
+        return {chromosome["genome_build"] for chromosome in json.loads((tmp_path / name / IDENTITY_FILE).read_text()).values()}
+
+    assert said("silent", None) == {"not stated"}
+    assert said("told", "GRCh38") == {"GRCh38"}
+    vcf = tmp_path / "other.vcf"
+    vcf.write_text(
+        "##fileformat=VCFv4.2\n##contig=<ID=chr1,length=249250621>\n##FORMAT=<ID=GT,Number=1,Type=String,Description=\"\">\n#CHROM\tPOS\tID\tREF\tALT\tQUAL\tFILTER\tINFO\tFORMAT\t"
+        + "\t".join(people) + "\nchr1\t1000\ta\tA\tC\t.\t.\t.\tGT" + "\t0/1" * len(people) + "\n"
+    )
+    with pytest.raises(InputError, match="other.vcf says GRCh37, --build says GRCh38"):
+        import_genotypes([vcf], tmp_path / "both", None, 1, 1 << 30, "GRCh38")

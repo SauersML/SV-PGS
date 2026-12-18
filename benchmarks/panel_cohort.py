@@ -39,7 +39,7 @@ from benchmarks.contest import SV_NAMES
 from benchmarks.panel_people import CLASSES, SVS
 from benchmarks.prior_study.cohort import EFFECTIVE_POPULATION_SIZE, GROUPS, SUPERPOPS, draw_people
 from benchmarks.prior_study.traits import study_table
-from benchmarks.run_commit import overlap_group_first
+from benchmarks.run_commit import made_up_alleles, overlap_group_first
 
 HERITABILITY = 0.1
 """Of the measured trait and of each disease's liability unless others are asked for, for about an eighth of the genome."""
@@ -285,7 +285,6 @@ def store_table(records: dict[str, np.ndarray], sums: np.ndarray, squares: np.nd
 def build(parts: list[Path], out: Path, training: int, test: int, wanted: int, diseases: int, shares: list[float], heritabilities: list[float], seed: int) -> dict:
     from sv_pgs.code_arrays import code_sums
     from sv_pgs.dosage_store import write_dosage_store
-    from sv_pgs.example import made_up_alleles
 
     begun, people = time.time(), training + test
     say = lambda *words: print(f"[{time.time() - begun:6.0f} s]", *words, flush=True)
@@ -390,7 +389,6 @@ def extend(parts: list[Path], out: Path, around: Path, wanted: int) -> None:
     """The cohort ``around`` with further records of its chromosomes, ``wanted`` in all."""
     from sv_pgs.code_arrays import code_sums
     from sv_pgs.dosage_store import DosageStore, write_dosage_store
-    from sv_pgs.example import made_up_alleles
 
     begun, summary = time.time(), json.loads((around / "cohort" / "summary.json").read_text())
     say = lambda *words: print(f"[{time.time() - begun:6.0f} s]", *words, flush=True)

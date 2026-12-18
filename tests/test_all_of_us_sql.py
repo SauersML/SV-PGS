@@ -18,20 +18,9 @@ import pytest
 import sqlglot
 from sqlglot.optimizer.scope import traverse_scope
 
-from all_of_us.phenotypes import (
-    DISEASE_DEFINITIONS,
-    PersonOccasions,
-    cases_and_controls,
-    check_diagnosis_codes,
-    diagnosis_codes_sql,
-    disease_named,
-    disease_of,
-    disease_sql,
-    measurement_sql,
-    measurement_targets,
-    person_occasions,
-    trait_named,
-)
+from all_of_us.phenotypes import PersonOccasions, cases_and_controls, measurement_targets, person_occasions
+from all_of_us.trait_definitions import DISEASE_DEFINITIONS, disease_named, disease_of, trait_named
+from all_of_us.trait_queries import check_diagnosis_codes, diagnosis_codes_sql, disease_sql, measurement_sql
 from tests.made_up_cdr import CONCEPTS, CONCEPT_ANCESTORS, DATASET, FEMALE, MALE, PAIN, SELF_REPORT_TYPE, SYNTHETIC_CONCEPTS, SYNTHETIC_CONCEPT_ANCESTORS, _Cdr, _date, cdr  # noqa: F401
 from tests.oracles import fit_at_exponent
 from tests.phenotype_bounds import sampling_bound, within_rounding

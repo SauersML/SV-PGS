@@ -27,7 +27,7 @@ from collections import deque
 from concurrent.futures import Future, ThreadPoolExecutor, wait
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterable, Iterator, Mapping, Sequence, cast
+from typing import Any, Callable, Iterable, Iterator, Mapping, Sequence, cast
 
 import numpy as np
 
@@ -420,10 +420,11 @@ class DosageStore:
     """An svpgs-store v1 opened for reading.
 
     The variant axis concatenates the chromosomes in manifest order and the sample axis the
-    selected halves (all halves unless ``half_indices`` names a subset).
+    selected halves (all halves unless ``half_indices`` names a subset). The files of codes, nearly all of a store, may come
+    later: one that isn't there when it is first read is asked for with ``bring`` (``CodeArray``).
     """
 
-    def __init__(self, root: Path, half_indices: Sequence[int] | None = None) -> None:
+    def __init__(self, root: Path, half_indices: Sequence[int] | None = None, bring: Callable[[Path], None] | None = None) -> None:
         self.root = Path(root)
         manifest = read_manifest(self.root)
         self.chromosomes: tuple[str, ...] = tuple(manifest["chromosomes"])
@@ -439,7 +440,7 @@ class DosageStore:
         self.half_sample_starts = np.concatenate([[0], np.cumsum(half_counts)]).astype(np.int64)
         self._arrays: list[list[CodeArray]] = []
         for half, sample_count in zip(selected, half_counts):
-            arrays = [CodeArray(dosage_array_directory(self.root, half, chromosome)) for chromosome in self.chromosomes]
+            arrays = [CodeArray(dosage_array_directory(self.root, half, chromosome), bring) for chromosome in self.chromosomes]
             for array, record_count in zip(arrays, self.record_counts):
                 if (array.layout.row_count, array.layout.sample_count) != (record_count, sample_count):
                     raise ValueError(f"{array.directory} does not match the manifest's {record_count} x {sample_count}.")
@@ -453,8 +454,8 @@ class DosageStore:
         self._pool = ThreadPoolExecutor(max_workers=self.reader_threads, thread_name_prefix="dosage-store")
 
     @classmethod
-    def open(cls, path: str | Path, half_indices: Sequence[int] | None = None) -> DosageStore:
-        return cls(Path(path), half_indices)
+    def open(cls, path: str | Path, half_indices: Sequence[int] | None = None, bring: Callable[[Path], None] | None = None) -> DosageStore:
+        return cls(Path(path), half_indices, bring)
 
     @property
     def n_variants(self) -> int:
@@ -830,9 +831,9 @@ class StoreRowReader:
         bounds = np.unique([0, *cuts.tolist(), rows.shape[0]]).tolist()
         return [begin(self._pool, self._read, rows[first:last], out[first:last], shift) for first, last in zip(bounds[:-1], bounds[1:])]
 
-    def read(self, rows: I64Array) -> U8Array:
-        """The codes of ``rows`` in a new array."""
-        codes = np.empty((rows.shape[0], self._width), dtype=np.uint8)
+    def read(self, rows: I64Array, out: U8Array | None = None) -> U8Array:
+        """The codes of ``rows`` in a new array, or in the first rows of ``out``, whose memory needn't be found and cleared again."""
+        codes = np.empty((rows.shape[0], self._width), dtype=np.uint8) if out is None else out[: rows.shape[0]]
         finish(self.start(rows, codes))
         return codes
 

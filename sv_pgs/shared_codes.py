@@ -69,6 +69,8 @@ _FEWEST = PART // 2
 """A run is halved down to so many records at the most: four have 81 rows of whole genotypes and never too many."""
 _COPIES = MAXIMUM_CODE // CODES_PER_DOSAGE + 1
 """The whole genotypes: 0, 1 and 2 copies. The rows of a part are numbers of ``PART`` digits to this base, 6,561 at the most."""
+_OF_A_BYTE = PART // 2
+"""The records whose copies fill a byte, at 2 bits each: with bytes a processor adds a record to the rows of the most people at a time."""
 _HALF = CODES_PER_DOSAGE // 2
 """The most a code lies above the whole genotype that is nearest to it."""
 _SPREAD = np.uint64(0x9E3779B97F4A7C15)
@@ -78,6 +80,8 @@ _HALF_WORD = np.uint64(32)
 # Tables counted in by turns, so that no count waits for the one before; it changes the time alone.
 _TABLES = 4
 """The tables ``_count`` counts in by turns."""
+_COUNTED = _ROWS_OF_A_BLOCK // 2
+"""The people whose codes are compared together: a byte can count them, and with bytes a processor compares the most at a time."""
 
 
 class Places(NamedTuple):
@@ -205,14 +209,22 @@ def _take(row, columns, line):
 
 @compiled(nogil=True)
 def _count(line, counts):
-    """counts[0, code] = the people with that code. Several tables, since a count can't rise twice in a row without waiting."""
+    """counts[0, code] = the people with that code. One by one only where somebody has no whole number of copies, and then in several tables,
+    since a count can't rise twice in a row without waiting."""
     counts[:] = 0
-    whole = line.shape[0] // _TABLES * _TABLES
-    for k in range(0, whole, _TABLES):
-        for table in range(_TABLES):
-            counts[table, line[k + table]] += 1
-    for k in range(whole, line.shape[0]):
-        counts[0, line[k]] += 1
+    for start in range(0, line.shape[0], _COUNTED):
+        part, none, one, two = line[start : start + _COUNTED], np.uint8(0), np.uint8(0), np.uint8(0)
+        for i in range(part.shape[0]):
+            none = np.uint8(none + (part[i] == 0))
+            one = np.uint8(one + (part[i] == CODES_PER_DOSAGE))
+            two = np.uint8(two + (part[i] == MAXIMUM_CODE))
+        if np.int64(none) + np.int64(one) + np.int64(two) == part.shape[0]:
+            counts[0, 0] += np.int64(none)
+            counts[0, CODES_PER_DOSAGE] += np.int64(one)
+            counts[0, MAXIMUM_CODE] += np.int64(two)
+        else:
+            for i in range(part.shape[0]):
+                counts[i % _TABLES, part[i]] += 1
     for table in range(1, _TABLES):
         for code in range(counts.shape[1]):
             counts[0, code] += counts[table, code]
@@ -221,6 +233,15 @@ def _count(line, counts):
 @compiled(nogil=True)
 def _differs(code, in_run, most):
     return (code != 0) & (code != CODES_PER_DOSAGE) & (code != MAXIMUM_CODE) if in_run else code != most
+
+
+@compiled(nogil=True)
+def _apart(part, in_run, most):
+    """How many of at most ``_COUNTED`` people differ from the record's rule."""
+    found = np.uint8(0)
+    for i in range(part.shape[0]):
+        found = np.uint8(found + _differs(part[i], in_run, np.uint8(most)))
+    return np.int64(found)
 
 
 @compiled(parallel=True, nogil=True)
@@ -249,8 +270,8 @@ def _tally(tile, columns, base, in_run, line_of, counts, missing, fractions, sum
         for b in range(counts.shape[1]):
             found, part = 0, line[b * PEOPLE : min(people, (b + 1) * PEOPLE)]
             if not whole:
-                for i in range(part.shape[0]):
-                    found += _differs(part[i], shared, most)
+                for start in range(0, part.shape[0], _COUNTED):
+                    found += _apart(part[start : start + _COUNTED], shared, most)
             counts[row // GROUP, b, row % GROUP] = found
 
 
@@ -264,10 +285,12 @@ def _write_lists(tile, people, base, in_run, counts, at, person, code):
             if not counts[group, b, own]:
                 continue
             entry, part = at[group, b, own], tile[row, b * PEOPLE : min(people, (b + 1) * PEOPLE)]
-            for i in range(part.shape[0]):
-                if _differs(part[i], in_run[row], most):
-                    person[entry], code[entry] = i, np.int64(part[i]) - SIGNED_CODE_OFFSET
-                    entry += 1
+            for start in range(0, part.shape[0], _COUNTED):
+                if _apart(part[start : start + _COUNTED], in_run[row], most):
+                    for i in range(start, min(start + _COUNTED, part.shape[0])):
+                        if _differs(part[i], in_run[row], most):
+                            person[entry], code[entry] = i, np.int64(part[i]) - SIGNED_CODE_OFFSET
+                            entry += 1
 
 
 @compiled(parallel=True, nogil=True)
@@ -279,113 +302,116 @@ def _write_plain(tile, records, plain):
 
 
 @compiled(nogil=True)
-def _add_digit(line, weight, keys):
-    for i in range(keys.shape[0]):
-        keys[i] += np.uint16(weight * ((line[i] > _HALF) + (line[i] > CODES_PER_DOSAGE + _HALF)))
+def _words_of(tile, records, words):
+    """Each person's row over a run's ``records`` (-1: none) as one word: 2 bits for the copies of each, the first record's lowest."""
+    held = np.empty(PEOPLE, np.uint8)
+    for start in range(0, words.shape[0], PEOPLE):
+        block = words[start : start + PEOPLE]
+        copies = held[: block.shape[0]]
+        block[:] = 0
+        for first in range(RUN - _OF_A_BYTE, -1, -_OF_A_BYTE):
+            copies[:] = 0
+            for record in records[first : first + _OF_A_BYTE][::-1]:
+                if record >= 0:
+                    line = tile[record, start : start + PEOPLE]
+                    for i in range(copies.shape[0]):
+                        copies[i] = copies[i] << 2 | (line[i] > _HALF) + (line[i] > CODES_PER_DOSAGE + _HALF)
+            for i in range(copies.shape[0]):
+                block[i] = block[i] << np.uint64(2 * _OF_A_BYTE) | np.uint64(copies[i])
 
 
 @compiled(nogil=True)
-def _rows_of_part(tile, records, place, table):
-    """Each person's place among the different rows of a part's records (-1: none), numbered as they appear, and how many there are."""
-    weight = 1
-    place[:] = 0
-    for record in records:
-        if record >= 0:
-            _add_digit(tile[record], weight, place)
-            weight *= _COPIES
-    number, found = np.full(weight, -1), 0
-    for i in range(place.shape[0]):
-        key = np.int64(place[i])
-        if number[key] < 0:
-            number[key], rest = found, key
-            for j in range(records.shape[0]):
-                table[found, j] = rest % _COPIES * CODES_PER_DOSAGE - SIGNED_CODE_OFFSET if records[j] >= 0 else 0
-                rest //= _COPIES
-            found += 1
-        place[i] = number[key]
-    return found
-
-
-@compiled(nogil=True)
-def _seat_of(seats, key):
-    """Where ``key`` stands in ``seats`` [seats, (key, number)], or the free seat (-1) for it."""
-    at = np.int64((np.uint64(key) * _SPREAD >> _HALF_WORD) * np.uint64(seats.shape[0]) >> _HALF_WORD)
-    while seats[at, 0] != key and seats[at, 0] >= 0:
+def _seat_of(seats, words, word):
+    """Where the number of ``word`` among ``words`` stands in ``seats``, or the free seat (-1) for it."""
+    at = np.int64((word * _SPREAD >> _HALF_WORD) * np.uint64(seats.shape[0]) >> _HALF_WORD)
+    while seats[at] >= 0 and words[seats[at]] != word:
         at = at + 1 if at + 1 < seats.shape[0] else 0
     return at
 
 
 @compiled(nogil=True)
-def _pairs(left, right, across, who):
-    """Each person's place among the different pairs of places, those on the right below ``across``, numbered as they appear, and how many there are."""
-    seats, found = np.full((2, 2), -1), 0
-    for i in range(who.shape[0]):
-        key = np.int64(left[i]) * across + np.int64(right[i])
-        at = _seat_of(seats, key)
-        if seats[at, 0] < 0:
-            if 2 * (found + 1) > seats.shape[0]:
-                wider = np.full((2 * seats.shape[0], 2), -1)
-                for old in range(seats.shape[0]):
-                    if seats[old, 0] >= 0:
-                        new = _seat_of(wider, seats[old, 0])
-                        wider[new, 0], wider[new, 1] = seats[old, 0], seats[old, 1]
-                seats = wider
-                at = _seat_of(seats, key)
-            seats[at, 0], seats[at, 1] = key, found
-            found += 1
-        who[i] = seats[at, 1]
+def _different(words, above, below, near, rows, spot, different):
+    """The different rows among ``words``, of each only the bits that are left when it has gone up by ``above`` and down by ``below``, numbered as they appear: those that occur
+    in each block of people (``rows``) with their borders (``spot``), each person's place among those (``near``), and how many there are; 0: too many."""
+    here, own, seats, found = np.empty(_ROWS_OF_A_BLOCK, np.uint64), np.empty(2 * _ROWS_OF_A_BLOCK, np.int64), np.full(2, -1), 0
+    spot[0] = 0
+    for b in range(spot.shape[0] - 1):
+        own[:], many = -1, 0
+        for i in range(b * PEOPLE, min(words.shape[0], (b + 1) * PEOPLE)):
+            word = words[i] << above >> below
+            at = _seat_of(own, here, word)
+            if own[at] < 0:
+                seat = _seat_of(seats, different, word)
+                if many == _ROWS_OF_A_BLOCK or seats[seat] < 0 and found == _ROWS_OF_ALL:
+                    return 0
+                own[at], here[many] = many, word
+                if seats[seat] >= 0:
+                    rows[spot[b] + many] = seats[seat]
+                else:
+                    seats[seat], different[found], rows[spot[b] + many] = found, word, found
+                    found += 1
+                    if 2 * found > seats.shape[0]:
+                        seats = np.full(2 * seats.shape[0], -1)
+                        for number in range(found):
+                            seats[_seat_of(seats, different, different[number])] = number
+                many += 1
+            near[i] = own[at]
+        spot[b + 1] = spot[b] + many
     return found
 
 
 @compiled(nogil=True)
-def _rows_of_run(tile, records, near, split, rows, table, edges, spot):
-    """A run's different rows as the places of their parts (``split``), the rows of its parts (``table``) with their borders (``edges``), the rows that
-    occur in each block of people (``rows``) with theirs (``spot``), each person's place among those (``near``), and how many there are; 0: too many."""
-    people = near.shape[0]
-    parts, many, who = np.empty((PARTS, people), np.uint16), np.empty(PARTS, np.int64), np.empty((PARTS, people), np.uint32)
-    edges[0], spot[0] = 0, 0
+def _parts_of(different, records, split, table, edges):
+    """The ``different`` rows of a run as the places of their parts (``split``), and the rows of its parts (``table``) with their borders (``edges``)."""
+    number = np.empty(1 << 2 * PART, np.int16)
+    edges[0] = 0
     for q in range(PARTS):
-        many[q] = _rows_of_part(tile, records[q * PART : (q + 1) * PART], parts[q], table[edges[q] :])
-        edges[q + 1] = edges[q] + many[q]
-    _pairs(parts[0], parts[1], many[1], who[0])
-    found = _pairs(who[0], who[1], _pairs(parts[2], parts[PARTS - 1], many[PARTS - 1], who[1]), who[2])
-    if found > _ROWS_OF_ALL:
-        return 0
-    seen, place, shown, written = np.full(found, -1), np.empty(found, np.int64), 0, 0
-    for b in range(spot.shape[0] - 1):
-        for i in range(b * PEOPLE, min(people, (b + 1) * PEOPLE)):
-            row = np.int64(who[2, i])
-            if seen[row] != b:
-                if written - spot[b] == _ROWS_OF_A_BLOCK:
-                    return 0
-                seen[row], place[row], rows[written] = b, written - spot[b], row
-                written += 1
-                if row == shown:
-                    for q in range(PARTS):
-                        split[row, q] = edges[q] + parts[q, i]
-                    shown += 1
-            near[i] = place[row]
-        spot[b + 1] = written
-    return found
+        number[:], many = -1, 0
+        for row in range(different.shape[0]):
+            part = np.int64(different[row] >> np.uint64(2 * PART * q)) & number.shape[0] - 1
+            if number[part] < 0:
+                number[part] = many
+                for j in range(PART):
+                    table[edges[q] + many, j] = (part >> 2 * j & _COPIES) * CODES_PER_DOSAGE - SIGNED_CODE_OFFSET if records[q * PART + j] >= 0 else 0
+                many += 1
+            split[row, q] = edges[q] + number[part]
+        edges[q + 1] = edges[q] + many
 
 
 @compiled(parallel=True, nogil=True)
 def _share(tile, members, slot, near, split, rows, table, edges, spot, found):
     """The runs [members, piece] that each 32 ``members`` (-1 at the end: none) come to. One with too many rows is halved, and its halves the same."""
+    people = near.shape[2]
     for task in numba.prange(members.shape[0]):
         run = np.int64(task)
+        words, different = np.empty(people, np.uint64), np.empty(min(people, _ROWS_OF_ALL), np.uint64)
+        _words_of(tile, members[run], words)
         first, length, piece = 0, RUN, 0
         while first < RUN and members[run, first] >= 0:
-            slot[run, piece] = -1
-            slot[run, piece, :length] = members[run, first : first + length]
-            found[run, piece] = _rows_of_run(
-                tile, slot[run, piece], near[run, piece], split[run, piece], rows[run, piece], table[run, piece], edges[run, piece], spot[run, piece],
-            )
-            if found[run, piece]:
+            above, below = np.uint64(2 * (RUN - first - length)), np.uint64(2 * (RUN - length))
+            many = _different(words, above, below, near[run, piece], rows[run, piece], spot[run, piece], different)
+            if many:
+                slot[run, piece] = -1
+                slot[run, piece, :length] = members[run, first : first + length]
+                _parts_of(different[:many], slot[run, piece], split[run, piece], table[run, piece], edges[run, piece])
+                found[run, piece] = many
                 first, piece = first + length, piece + 1
                 length = first & -first  # the other half, or the next as long as the halves before together
             else:
                 length //= 2
+
+
+@compiled(parallel=True, nogil=True)
+def _close_up(runs, pieces, stops, near, split, rows, table, all_near, all_split, all_rows, all_table):
+    """The runs [``runs``, ``pieces``] one after the other in the arrays for all, number k from ``stops`` [array, k] to ``stops`` [array, k + 1]."""
+    for task in numba.prange(runs.shape[0]):
+        k = np.int64(task)
+        u, p = runs[k], pieces[k]
+        starts, sizes = stops[:, k], stops[:, k + 1] - stops[:, k]
+        all_near[starts[0] : stops[0, k + 1]] = near[u, p, : sizes[0]]
+        all_split[starts[1] : stops[1, k + 1]] = split[u, p].reshape(-1)[: sizes[1]]
+        all_rows[starts[2] : stops[2, k + 1]] = rows[u, p, : sizes[2]]
+        all_table[starts[3] : stops[3, k + 1]] = table[u, p].reshape(-1)[: sizes[3]]
 
 
 # A mebibyte: long enough that a disk is busy with reading and not with being asked, short enough that many threads share a block; it changes the time alone.
@@ -676,18 +702,16 @@ class SharedCodes:
         seats, there = RUN * (before + np.arange(found.size))[:, None] + np.arange(RUN), slot >= 0
         slot[there] += start
         self._seat[slot[there]] = seats[there]
-        lengths = np.full(found.size, self.people), found * PARTS, spot[:, -1].copy(), edges[:, -1] * PART
-        spot += self._rows.size + (np.cumsum(lengths[2]) - lengths[2])[:, None]
+        stops = np.zeros((4, found.size + 1), np.int64)  # a row for each of the 4 arrays ``of_rows``
+        np.cumsum((np.full(found.size, self.people), found * PARTS, spot[:, -1], edges[:, -1] * PART), axis=1, out=stops[:, 1:])
+        spot += self._rows.size + stops[2, :-1, None]
         first, few = self._first.array[-1] + np.cumsum(found), self._few.array[-1] + np.cumsum(edges[:, -1])
         of_runs = (self._slot, slot), (self._edges, edges), (self._spot, spot), (self._first, first), (self._few, few)
-        of_rows = (self._near, near), (self._split, split), (self._rows, rows), (self._table, table)
-        with self._more(*((held, part.size) for held, part in of_runs), *((held, length.sum()) for (held, _), length in zip(of_rows, lengths))) as ends:
+        of_rows = self._near, self._split, self._rows, self._table
+        with self._more(*((held, part.size) for held, part in of_runs), *zip(of_rows, stops[:, -1])) as ends:
             for (_, part), end in zip(of_runs, ends):
                 end[:] = part.reshape(-1)
-            for (_, part), length, end in zip(of_rows, lengths, ends[len(of_runs) :]):
-                stops = np.cumsum(length)
-                for run, piece, size, stop in zip(*made, length, stops):
-                    end[stop - size : stop] = part[run, piece].reshape(-1)[:size]
+            launch(_close_up, *made, stops, near, split, rows, table, *ends[len(of_runs) :])
 
     def ahead(self, records: NDArray[np.int64]) -> None:
         """A product with ``records`` comes next: the codes of their groups are read from the disk now, beside whatever else runs."""
@@ -765,8 +789,9 @@ def read_together(store: DosageStore, records: int) -> int:
 def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I64Array) -> None:
     piece, broker, reader = read_together(store, records.shape[0]), current_broker(), StoreRowReader(store)
     reading = None if broker is None else broker.reserve(HOST, piece * store.n_samples, "the genotypes being read")
+    tile = np.empty((piece, store.n_samples), np.uint8)
     for start in range(0, records.shape[0], piece):
-        codes.put(start, reader.read(records[start : start + piece]), columns)
+        codes.put(start, reader.read(records[start : start + piece], tile), columns)
     if reading is not None:
         reading.release()
 

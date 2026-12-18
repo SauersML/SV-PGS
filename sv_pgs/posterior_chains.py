@@ -33,9 +33,10 @@ from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 from sv_pgs.trait_data import Trait
 from sv_pgs.visits import SUMS, Law
 
-# Chosen by hand: how long a posterior is sampled, enough on small problems and real haplotypes: go on until the chains' own error, which the log states, is
-# below what the scorer needs.
-CHAINS, PASSES, BURN, READS = 32, 10, 2, 8
+# Measured (benchmarks.averages.reads_needed): in seven cases of measured traits with their laws held and pieces that move, after 2 + 8 reads of 10 passes from no effects, 16 chains lose
+# .0006 of r2 against endless ones, .0011 in the worst case, and 32 lose .0004 and .0009. How long is chosen by hand: go on until the chains' own error, which the log states, is below what
+# the scorer needs.
+CHAINS, PASSES, BURN, READS = 16, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
 
 _HALVES = 2
@@ -139,11 +140,11 @@ def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN) ->
     where those stand, and their first ``burn`` reads don't count. ``draws`` as in ``sample_posterior``."""
 
     def begun() -> _Beginning:
-        trait, count = starts.trait, len(starts.laws)
-        priors, of_law = [size_prior(law_heritability(law, trait.own)) for law in starts.laws], np.repeat(np.arange(count), CHAINS // count)
+        trait, laws, of_law = starts.trait, starts.laws, np.repeat(np.arange(starts.count), CHAINS // starts.count)
+        priors = [size_prior(law_heritability(law, trait.own)) for law in laws]
         return _Beginning(
             chains=lambda: starts.copied(CHAINS, PASSES), noise=starts.noise[of_law], priors=[priors[law] for law in of_law],
-            expected=np.stack([np.where(trait.own, second_moment(law) / trait.left, 0.0) for law in starts.laws]),
+            expected=np.stack([np.where(trait.own, second_moment(law) / trait.left, 0.0) for law in laws]),
         )
 
     return _Sampling(starts.trait, draws, [seed, 0], burn).posterior(begun)

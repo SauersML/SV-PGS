@@ -189,7 +189,7 @@ def _made(run: Run, step: Step) -> tuple[str, dict[str, Any] | None]:
     (place / KEY_FILE).write_text(key, encoding="utf-8")
     write_marker(run.config, step.name, "started")
     if run.mirror is not None:
-        fetch_units(run.mirror, place, key, run.arms)
+        fetch_units(run.mirror, place, key, run.arms, run.store_chromosomes if step.name == "store" else None)
     summary = step.body(run, place)
     if summary is None:
         return "part", None
