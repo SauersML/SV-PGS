@@ -135,7 +135,7 @@ def test_heights_in_single_precision_are_those_in_double() -> None:
             for number, group in enumerate(groups):
                 own[2 + number], own[2 + GROUPS + number] = group[2], group[2 + GROUPS]
             heights = _heights(far, 0.7, own)
-            np.testing.assert_array_equal(heights, heights[:, :1])
+            np.testing.assert_array_equal(heights, np.broadcast_to(heights[:, :1], heights.shape))
             single = own.astype(np.float32).astype(np.float64)
             exact = [3.0 * at - yes_no_terms._lost(at + 0.7, single) for at in far.astype(np.float64)]
             # Of a nearly straight curve the difference of two terms counts, each n q c times the way: at the least c and a q of .95 they are 3e5, and rounded by .03 nats.
