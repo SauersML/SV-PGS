@@ -12,7 +12,7 @@ themselves expect, before the effects are looked at; and of a learned one what i
 square per allele, and ``structural_factor``, by how much a structural variant's is larger than that of a small one alike in all else. ``--starts`` without a name learns nothing: the true law alone. ``type_coverage`` reads the rows.
 
 ``--joint`` adds the chains of ``joint_law``, in which effects and law are drawn in turn, so that nothing is taken from a quadratic: ``joint`` with its rounds and chains, and
-``joint, limited`` where no law expects more variance than a trait can have.
+``joint, by its share`` with the package's prior of the share of the variance that a law expects.
 
 With the cohort's STORE a measured trait also goes through the package itself: ``package`` are the draws that its fit keeps for reports and intervals. The fit samples under the middle of each start's law,
 with an overall size drawn beside. The same two laws then run in the chains here, the first under the one start's and the second under the other's: ``package's middle`` holds them where the fit does, without
@@ -219,7 +219,7 @@ def main() -> None:
                 write(start, rounds, share, learned["seconds"], [[each(numbers, columns, base) for numbers in chosen[copy::2]] for copy in range(2)], numbers=learned["draws"])
             if given.joint is not None:
                 (rounds, count), its = given.joint, products if trait.cases is None else YesNo.read(given.cohort, trait, gram, 1, reading)
-                for way, before in (("joint", None), ("joint, limited", joint_law.limited(its, columns, base))):
+                for way, before in (("joint", None), ("joint, by its share", joint_law.of_share(its, columns, base))):
                     began, found = time.perf_counter(), joint_law.joint(its, columns, base, rounds, count, pool, before=before)
                     # One start's chains, then the other's.
                     states, numbers = (values.reshape(count, -1, values.shape[1])[np.argsort(np.arange(count) % 2, kind="stable")] for values in (found["states"], found["draws"]))
