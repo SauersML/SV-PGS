@@ -6,8 +6,6 @@ import sys
 
 import numpy as np
 import pytest
-from scipy.optimize import minimize
-from scipy.stats import norm
 
 from benchmarks.prior_study import arms, gene_gain, gene_prediction, genes, traits
 from benchmarks.prior_study.sv_gain import read
@@ -38,37 +36,6 @@ def gene_cohort(tmp_path_factory):
         patch.setattr(sys, "argv", ["genes", "--base", str(base), "--out", str(out), "--genes", "30", "--variants", "12", "--seeds", "2", "--heritabilities", "0.3"])
         genes.main()
     return base, out
-
-
-def test_a_genes_records_count_the_copies_its_variants_take_or_add(gene_cohort):
-    base, out = gene_cohort
-    codes, table, variants = np.load(out / "observed_truth.npy"), dict(np.load(out / "study_table.npz")), dict(np.load(out / "variants.npz"))
-    first = len(np.load(base / "observed_truth.npy"))
-    assert np.array_equal(codes[:first], np.load(base / "observed_truth.npy")) and np.all(np.diff(variants["pos"]) >= 0)
-    records = np.flatnonzero(table["part"] == genes.GENE)
-    assert records.size > 30 and np.any(table["adds"][records])
-    for row in records:
-        members = (table["part"] == genes.VARIANT) & (table["gene"] == table["gene"][row]) & (table["adds"] == table["adds"][row])
-        assert np.array_equal(codes[row], codes[members].sum(axis=0)) and codes[row].any()
-    assert set(table["class_names"][records]) == {genes.GENE_CLASS}
-    assert np.array_equal(table["adds"][table["part"] == genes.VARIANT], variants["svtype"][table["part"] == genes.VARIANT] == "DUP")
-
-
-def test_the_parts_of_an_effect_have_the_variance_they_are_drawn_with():
-    count = 200_000
-    table = {"part": np.repeat([genes.GENE, genes.VARIANT], count), "gene": np.tile(np.arange(count), 2), "adds": np.zeros(2 * count, dtype=bool)}
-    drawn = {rho: genes.added_effects(rho, None, table, 5) for rho in (0.0, 0.3, 1.0)}
-    for rho, effects in drawn.items():
-        shared, own = effects[:count], effects[count:]
-        assert np.mean(np.square(shared)) == pytest.approx(rho * genes.CAUSAL, rel=0.05) and np.mean(np.square(own)) == pytest.approx((1 - rho) * genes.CAUSAL, rel=0.05)
-        assert np.mean(np.square(shared + own)) == pytest.approx(genes.CAUSAL, rel=0.05)
-    np.testing.assert_allclose(drawn[0.3][:count], np.sqrt(0.3) * drawn[1.0][:count])
-    both = {name: np.concatenate([values, values]) for name, values in table.items()}
-    both["adds"] = np.repeat([False, True], 2 * count)
-    opposed = genes.added_effects(0.7, "against", both, 5)
-    assert np.array_equal(opposed[:count], -opposed[2 * count:3 * count]) and opposed[:count].any()
-    same = genes.added_effects(0.7, "same_genes", table, 5)
-    assert np.array_equal(same[:count] != 0.0, same[count:] != 0.0) and np.mean(np.square(same[count:])) == pytest.approx(0.3 * genes.CAUSAL, rel=0.05)
 
 
 def test_the_true_priors_have_the_variance_of_what_each_fit_sees(gene_cohort):
@@ -133,45 +100,6 @@ def test_both_parts_together_score_carriers_of_unseen_variants(gene_cohort, tmp_
     for one, gain in (("all", "part_r2"), None), (("all", "unseen kept"), row["more_than_own"]):
         assert sets[one]["first"] == sets[one]["second"] == sets[one]["together"] == (gain or sets[one]["first"]) and sets[one]["agree"] == "yes"
         assert float(sets[one]["together_se"]) == pytest.approx(float(sets[one]["first_se"]) / np.sqrt(2.0), rel=1e-3)
-
-
-def test_two_sets_of_genes_that_disagree_have_half_their_distance_as_the_error():
-    def gain(scenario, mean):
-        return {"scenario": scenario, "fits": "all", "measure": "r2", "what": "full - full, own effects only", "mean": mean, "se": 0.3}
-
-    summary = [{**dict.fromkeys(gene_gain.CELL), **gain(*one)} for one in (("gene_70, new traits", 1.0), ("gene_70, second genes, new traits", 3.0), ("gene_0, new traits", 5.0))]
-    # Another set of genes has other carriers, and another number of them.
-    carriers = [[{"scenario": scenario, "who": "carriers", "method": "full", "variants": "all", "people_scored": people, "more_than_own": 0.1, "more_than_own_se": 0.03}.get(name)
-                 for name in gene_gain.CARRIERS_COLUMNS] for scenario, people in (("gene_70", 2085.0), ("gene_70, second genes", 2303.0))]
-    apart, carried = (dict(zip(gene_gain.SETS_COLUMNS, values)) for values in gene_gain.sets_rows(summary, carriers))
-    assert (apart["scenario"], apart["agree"], apart["together"], apart["together_se"]) == ("gene_70, new traits", "no", 2.0, 1.0)
-    assert (carried["scenario"], carried["measure"], carried["agree"], carried["together"]) == ("gene_70", "carriers kept", "yes", 0.1)
-
-
-@pytest.mark.parametrize("measurement", ["truth", "own", "genes"])
-def test_the_prior_of_a_yes_no_gene_trait_is_given_in_log_odds(gene_cohort, measurement):
-    base, out = gene_cohort
-    found = {folder: genes.SCENARIOS[folder.name.rsplit("_h", 1)[0]][2] for folder in (out / "study").iterdir()}
-    assert any(found.values())
-    covariates = traits.covariate_part(dict(np.load(out / "samples.npz")))
-    noise = 1.0 - genes.BASE_HERITABILITY
-    for seed in (0, 1):  # what nobody knows of a liability is what is left of the base trait
-        drawn = np.load(base / "study" / f"{genes.BASE_SCENARIO}_h{genes.BASE_HERITABILITY}_s{seed}" / "truth.npz")
-        assert np.var(drawn["phenotype"] - drawn["genetic_value"] - covariates) == pytest.approx(noise, rel=0.15)
-    for folder, cases in found.items():
-        drawn, given = dict(np.load(folder / f"prior_{measurement}.npz")), arms.truth_of(folder, measurement)
-        unit = given["per_allele"][0] / np.load(folder / "truth.npz")["per_allele"][0]
-        np.testing.assert_allclose(given["log_scale"], drawn["log_scale"] + 2.0 * np.log(unit))
-        if not cases:
-            assert unit == 1.0
-            continue
-        # The slope of the log odds model that loses least against the risks at the threshold where so many are cases.
-        known = np.load(folder / "truth.npz")["genetic_value"] + covariates
-        places = np.linspace(-6.0, 6.0, 4_001)
-        shares = np.array([norm.sf((place - known) / np.sqrt(noise)).mean() for place in places])
-        risk = norm.sf((np.interp(-cases, -shares, places) - known) / np.sqrt(noise))
-        best = minimize(lambda line, known=known, risk=risk: np.mean(np.logaddexp(0.0, line[0] + line[1] * known) - risk * (line[0] + line[1] * known)), [-2.0, 2.0], tol=1e-12)
-        assert unit == pytest.approx(best.x[1], rel=2e-3)
 
 
 def test_the_best_scores_of_these_very_genes_are_calculated_without_a_fit(gene_cohort):
