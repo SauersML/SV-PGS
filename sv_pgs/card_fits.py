@@ -32,7 +32,6 @@ from sv_pgs.card_sampler import (
     Own,
     Prior,
     drawn_at_once,
-    squares,
 )
 from sv_pgs.card_shares import Share
 from sv_pgs.covariates import covariate_basis
@@ -167,7 +166,7 @@ class _Shared:
 
             targets = about = told = None
             if labels is not None:
-                about, told = LogOdds(cupy, [placed[id(own)] for own in adjusted], labels, share, np.stack([one.trait.outside for one in asked])), Likelihoods.of(cupy, records, laws)
+                about, told = LogOdds(cupy, [placed[id(own)] for own in adjusted], labels, share, np.stack([one.trait.outside for one in asked])), Likelihoods.of(cupy, records, len(asked))
                 weights, without = cupy.repeat(about.weights, count, axis=0), about.pull[cupy.asarray(self._law // count)]
                 weighed = cupy.empty((records, laws), dtype=np.float32)
             else:
@@ -226,9 +225,7 @@ class _Shared:
         state.weights[laws] = cupy.repeat(about.weights, count, axis=0)
         state.weigh(cupy, laws)
         people = state.only(cupy, range(laws.start, laws.stop, count))
-        found = squares(cupy, sampler.layouts[0], people)
-        card.squares[:, laws] = cupy.repeat(found, count, axis=1)
-        card.likelihoods.tell(cupy, sampler.layouts[0], people, found, about, effects, laws)
+        card.squares[:, laws] = cupy.repeat(card.likelihoods.tell(cupy, sampler.layouts[0], people, about, effects, traits), count, axis=1)
         for own in filter(None, (card.learning, card.sampling)):
             own.weighed()
 
@@ -343,7 +340,7 @@ class _Shared:
             parts = self._on_each(lambda card, _share: card.sampling.held(self._samples(own)) if samples else card.learning.held(self._learns(own)))
             whole = {"residuals": np.concatenate([part["residuals"] for part in parts], axis=1)}
             if (told := self._cards[0].likelihoods) is not None:
-                whole |= {"about": self._about(own), "farthest": np.array([told.reach[own * self._count], told.gain[own * self._count]])}
+                whole |= {"about": self._about(own), "farthest": np.array([told.reach[own], told.gain[own]])}
             return parts[0] | whole | ({"sums": self.laid.together([part["sums"] for part in parts])} if "sums" in parts[0] else {})
 
         return [of(own, samples) for own, samples in zip(places, sampling, strict=True)]
@@ -353,10 +350,10 @@ class _Shared:
         def on(card: _OnCard, _share: Share) -> None:
             for own, (samples, chains, means) in zip(places, held, strict=True):
                 if card.about is not None:
-                    traits, laws = slice(own, own + 1), slice(own * self._count, (own + 1) * self._count)
+                    traits = slice(own, own + 1)
                     card.about.only(traits).go_on(chains["about"])
                     self._written(card, traits, (card.learning or card.sampling).effect[:, :0])
-                    card.likelihoods.reach[laws], card.likelihoods.gain[laws] = chains["farthest"]
+                    card.likelihoods.reach[own], card.likelihoods.gain[own] = chains["farthest"]
                 if samples:
                     card.sampling.go_on(chains, self._samples(own))
                     continue

@@ -15,9 +15,10 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
-from sv_pgs.card_genotypes import PEOPLE_A_BLOCK, CardGenotypes, Covariates, People, far_apart
+from sv_pgs.card_curves import Curves, curves_bytes
+from sv_pgs.card_genotypes import PEOPLE_A_BLOCK, CardGenotypes, Covariates, Group, People, far_apart
 from sv_pgs.card_log_odds import LogOdds
-from sv_pgs.card_shares import CHUNK, Share, Shares, alone, by_chunk
+from sv_pgs.card_shares import CHUNK, Share, Shares, alone
 from sv_pgs.card_tables import WORD, Tables, tables_bytes
 from sv_pgs.cuda import kernel
 from sv_pgs.memory_broker import current_broker, device_pool, to_host
@@ -71,18 +72,20 @@ def laid_out_bytes(people: int, records: int, covariates: int, columns: int, car
     return products + 2 * (tables + records * (6 * whole + 2 * single + 2 * long + double)) + single * covariates * own
 
 
-def sampler_bytes(people: int, records: int, covariates: int, traits: int, chains: int, sets: int, numbers: int = 0, terms: int = 0, points: int = 0, lacked: int = 0, cards: int = 1) -> int:
+def sampler_bytes(people: int, records: int, covariates: int, traits: int, chains: int, sets: int, numbers: int = 0, yes_no: int = 0, points: int = 0, lacked: int = 0, cards: int = 1) -> int:
     """The bytes of a ``CardSampler`` on each of ``cards``, beside what is laid out: so many ``chains`` of each trait, whose sums are in so many ``sets``, and the law's ``numbers``. A card has
-    the sums of its own part of the records. So many of the traits have tables of their own: those ``lacked`` by some of the people, and all yes/no ones. These have so many ``terms`` of each record, and their draws are summed over so many ``points``, for every chain with a law of its own."""
+    the sums of its own part of the records. So many of the traits have tables of their own: those ``lacked`` by some of the people, and all yes/no ones. Whose traits these are, ``yes_no`` of them, have a curve of each record, and their draws are summed over so many ``points``, for every chain with a law of its own."""
     whole, single, double = _bytes(np.int32, np.float32, np.float64)
     (own, width, parts), columns, laws = _on_a_card(people, records, cards), traits * chains, len(SUMS) + numbers
     kept = min(records, PIECE * -(-(-(-records // PIECE)) // parts))
-    by_record = records * (single * (columns + traits * (2 + terms)) + whole + columns) + kept * single * laws * traits * sets
+    by_record = records * (single * (columns + 2 * traits + len(CURVE) * yes_no) + whole + columns) + kept * single * laws * traits * sets
     crossing = 0 if parts == 1 else 2 * double
-    by_group = columns * width * (2 * double + single * (laws + points * (1 + numbers)) + crossing)
+    by_group = columns * width * (2 * double + single * laws + crossing)
+    # The points of a read are gone when curves are written, and these before the next one.
+    for_a_time = max(single * columns * width * points * (1 + numbers), curves_bytes(own, covariates, yes_no, 1, PIECE, -(-own // CHUNK)) if yes_no else 0)
     # A trait's weights, start and target by person, and what a column's sums hold beside the covariates.
     by_person = own * (single * (columns + 3 * traits)) + double * columns * max(own // GROUP, -(-people // CHUNK)) * (3 + covariates)
-    return by_record + by_group + by_person + tables_bytes(own, width, -(-width // PIECE // parts), PIECE, covariates, lacked)
+    return by_record + by_group + for_a_time + by_person + tables_bytes(own, width, -(-width // PIECE // parts), PIECE, covariates, lacked)
 
 
 def traits_within(limit: int, traits: int, people: int, records: int, covariates: int, chains: int, sets: int, **more: int) -> int:
@@ -197,45 +200,38 @@ def _own_tables(cupy: Any, state: People) -> tuple[list[int], np.ndarray]:
     return first, places
 
 
-def squares(cupy: Any, layout: Layout, people: People) -> Any:
-    """Every record's x'Wx without the covariates' part [record][trait]."""
+def squares(cupy: Any, layout: Layout, people: People, told: Callable[[Group, Any, Any, Any], None] | None = None) -> Any:
+    """Every record's x'Wx without the covariates' part [record][trait]. ``told`` hears of each group while its values are in the tile: its members, all squares so far and its regressions."""
     out = cupy.empty((sum(members.size for members in layout.members), people.weights.shape[0]), dtype=np.float32)
-    for members, (_here, found, _regressions) in zip(layout.members, layout.genotypes.squares(people), strict=True):
+    for group, members, (_here, found, regressions) in zip(layout.genotypes.groups, layout.members, layout.genotypes.squares(people), strict=True):
         out[members] = found
+        if told is not None:
+            told(group, members, out, regressions)
     return out
 
 
 @dataclass(frozen=True)
 class Likelihoods:
-    """What the people say of each record's effect on yes/no traits, written about effects that all chains of a trait share (``yes_no_terms``): ``terms`` [record][law][``CURVE``], on the card in
-    float32, each in its record's own unit. ``reach`` and ``gain`` [law], on the host, are the largest of any record: how many units its best effect is from none, beside no other effects or
-    beside those it is written about, and how many nats that effect wins. A trait's laws have the same."""
+    """What the people say of each record's effect on yes/no traits, written about effects that all chains of a trait share (``yes_no_terms``): ``terms`` [record][trait][``CURVE``], on the card in
+    float32, each in its record's own unit. ``reach`` and ``gain`` [trait], on the host, are the largest of any record: how many units its best effect is from none, beside no other effects or
+    beside those it is written about, and how many nats that effect wins. All laws of a trait go by the same."""
 
     terms: Any
     reach: np.ndarray
     gain: np.ndarray
 
     @classmethod
-    def of(cls, cupy: Any, records: int, laws: int) -> Likelihoods:
-        """Of so many ``laws``, before the people have said anything."""
-        return cls(cupy.empty((records, laws, len(CURVE)), dtype=np.float32), np.zeros(laws), np.zeros(laws))
+    def of(cls, cupy: Any, records: int, traits: int) -> Likelihoods:
+        """Of so many ``traits``, before the people have said anything."""
+        return cls(cupy.empty((records, traits, len(CURVE)), dtype=np.float32), np.zeros(traits), np.zeros(traits))
 
-    def tell(self, cupy: Any, layout: Layout, people: People, squares: Any, about: LogOdds, effects: Any, laws: slice) -> None:
-        """What the ``people``, who have the weights of the log odds that the likelihoods are written ``about``, say there, for a run of the ``laws``: as many of each trait. ``squares``
-        [record][trait] are the records' at these weights, and ``effects`` [record][column] those in the log odds: the mean of each trait's columns. Both are on the card in float32."""
-        chance, traits, terms = about.chance, len(about.chance), self.terms[:, laws]
-        # The fourth derivative of log(1 + e^eta) is p (1 - p) (1 - 6 p (1 - p)).
-        columns = cupy.concatenate([people.weights, people.weights * (1.0 - 2.0 * chance), people.weights * (1.0 - 6.0 * chance * (1.0 - chance)), about.pull])
-        totals = people.share.sum_of_chunks(cupy, by_chunk(cupy, columns, cupy.ones_like(columns[:1])))[:, 0]
-        each, chains, far = terms.shape[1] // traits, effects.shape[1] // traits, []
-        for group, members, sums in zip(layout.genotypes.groups, layout.members, layout.genotypes.powers(people, columns), strict=True):
-            farthest = cupy.empty((2, members.size, traits), dtype=np.float32)
-            kernel("yes_no", "terms", SIZES=_LANES, NODES=1, ACTING=0, NUMBERS=0)((-(-members.size * traits // _THREADS),), (_THREADS,), (
-                sums, totals, squares, members, group.means, group.scales, effects, np.int64(effects.strides[0] // effects.itemsize), np.int32(chains), terms, np.int64(self.terms.shape[1]),
-                np.int32(each), farthest, np.int32(members.size), np.int32(traits),
-            ))
-            far.append(farthest.max(axis=1))
-        self.reach[laws], self.gain[laws] = np.repeat(to_host(cupy.stack(far).max(axis=0)), each, axis=1)
+    def tell(self, cupy: Any, layout: Layout, people: People, about: LogOdds, effects: Any, traits: slice) -> Any:
+        """What the ``people``, who have the weights of the log odds that the likelihoods are written ``about``, say there, for a run of the ``traits``. ``effects`` [record][column] are those in
+        the log odds: the mean of each trait's columns, on the card in float32. Returns the records' ``squares`` at these weights."""
+        curves, far = Curves(layout.genotypes, people, about), []
+        found = squares(cupy, layout, people, lambda group, members, every, regressions: far.append(curves.tell(group, members, every, regressions, effects, self.terms, traits.start)))
+        self.reach[traits], self.gain[traits] = to_host(cupy.stack(far).max(axis=0))
+        return found
 
 
 class _Points(NamedTuple):
@@ -380,13 +376,15 @@ class CardSampler:
 
     def _points(self, likelihoods: Likelihoods) -> _Points:
         """They go out to where the widest node of any record has lost what its likelihood wins there, and what ``DEVIATIONS`` cost."""
-        cupy, prior, traits = self._cupy, self.prior, len(likelihoods.reach)
+        cupy, prior, traits = self._cupy, self.prior, self.prior.squares.shape[1]
+        each = traits // len(likelihoods.reach)
         ratio = cupy.ReductionKernel("T scale, T square, T unit", "T largest", "scale + log(square / unit)", "a > b ? a : b", "-__int_as_float(0x7F800000)", "largest", "largest_ratio")
-        largest = to_host(ratio(prior.log_scale, prior.squares, likelihoods.terms[:, :, CURVE.index("square")], axis=0)).astype(np.float64)
+        largest = to_host(ratio(*(own.reshape(len(own), -1, each) for own in (prior.log_scale, prior.squares)), likelihoods.terms[:, :, None, CURVE.index("square")], axis=0)).astype(np.float64).ravel()
         size, there = np.full(traits, -np.inf), np.any(to_host(prior.density) > 0.0, axis=1)
         np.maximum.at(size, self._owner, self.sizes)
         widest = np.exp(largest + size) * np.where(there, to_host(prior.node_exp), 0.0).max(axis=1)
-        found = [_points(reach + BEYOND, end) for reach, end in zip(likelihoods.reach, np.sqrt((DEVIATIONS**2 + 2.0 * likelihoods.gain) * widest), strict=True)]
+        ends = np.sqrt((DEVIATIONS**2 + 2.0 * np.repeat(likelihoods.gain, each)) * widest)
+        found = [_points(reach + BEYOND, end) for reach, end in zip(np.repeat(likelihoods.reach, each), ends, strict=True)]
         count = -(-max(far.size for far, _apart in found) // _LANES) * _LANES
         filled = np.zeros((2, traits, count), dtype=np.float32)
         for trait, own in enumerate(found):
@@ -462,14 +460,14 @@ class CardSampler:
         first_pass, counted = self._cupy.asarray(np.where(moving, self.reads * turns, -1), dtype=np.int32), np.bincount(to_host(self._sets), moving, self._chains.size) > 0.0
         nowhere = np.uint64(0)
         more = [nowhere if values is None else values for values in (prior.acting, prior.acts, prior.rates, prior.stretches)]  # an address, or none
-        points, told = (0, (nowhere, nowhere, nowhere, nowhere)), None
+        points, told = (0, (nowhere, np.int32(1), nowhere, nowhere, nowhere)), None
         if (likelihoods := prior.likelihoods) is not None:
             if np.any(noise != 1.0):
                 raise ValueError("a yes/no trait's noise is in its weights")
-            told = self._points(likelihoods)
+            told, each = self._points(likelihoods), np.int32(prior.squares.shape[1] // len(likelihoods.reach))
             longest = max(spans[state.share.number].stop - spans[state.share.number].start for spans in layout.spans)
             masses = self._cupy.empty(told.laws * longest * told.count * (1 + self._numbers), dtype=np.float32)
-            points = told.count, (likelihoods.terms, told.far, masses, told.law_of)
+            points = told.count, (likelihoods.terms, each, told.far, masses, told.law_of)
         genotypes.begin(state)
         for number in range(len(layout.members)) if part is None else part:
             group, members, own, spans = genotypes.groups[number], layout.members[number], layout.own[number], layout.spans[number]
@@ -486,7 +484,7 @@ class CardSampler:
                 if told is not None:
                     kernel("yes_no", "masses", SIZES=told.count, **self._made_of())((-(-told.laws * here.size * told.count // _THREADS),), (_THREADS,), (
                         here, prior.squares, prior.log_scale, likelihoods.terms, prior.classes, prior.density, prior.node_exp, *more, told.far, told.apart, told.traits, told.sizes, masses,
-                        np.int32(here.size), np.int32(told.laws), np.int32(prior.density.shape[0]), np.int32(prior.density.shape[1]),
+                        np.int32(here.size), np.int32(told.laws), np.int32(prior.density.shape[0]), np.int32(prior.density.shape[1]), each,
                     ))
                 self._launch("draw", points[0])((columns, own.stop - own.start), (_THREADS,), (
                     products, tables, group.places[own.start :], members, prior.squares, prior.log_scale, prior.classes, prior.density, prior.node_exp, noises,

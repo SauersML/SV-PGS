@@ -57,7 +57,7 @@ class Curves:
                 forms[lane] = people.share.sum_of_chunks(cupy, by_chunk)
             self._together.append(_Together(places, rows[id(own)], chances, pulls, forms))
 
-    def tell(self, group: Group, members: Any, squares: Any, regressions: Any, effects: Any, terms: Any, first: int) -> np.ndarray:
+    def tell(self, group: Group, members: Any, squares: Any, regressions: Any, effects: Any, terms: Any, first: int) -> Any:
         """Writes the curves of a ``group`` whose values are in the tile to ``terms`` [record][trait][``CURVE``], for the traits from the ``first`` on. ``squares`` [record][trait] are all records' at
         these weights, ``regressions`` the group's, and ``effects`` [record][column] those in the log odds: the mean of each trait's columns. Returns [2][trait] the farthest that any record's best
         effect is from none, in units, and the most that it wins, in nats."""

@@ -293,7 +293,8 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
         root, curve = np.sqrt(reference.weights), np.empty((len(CURVE), group.size))
         basis, own = np.linalg.qr((covariates * root).T)[0], (sign[:, None] * ((codes - means[:, None]) / scales[:, None])[group]) * root
         terms = terms_of(tile.host_codes, Asked.about(reference, covariates.T)).of(group, sign)
-        in_units(np.stack([terms.pull, terms.bend, terms.share]), curve)
+        for record in range(group.size):
+            in_units(terms.own[:, record], curve[:, record])
         references.append(reference)
         rows.append(own - (own @ basis) @ basis.T)
         curves.append(curve)
@@ -314,11 +315,11 @@ def test_yes_no_traits_have_the_moments_that_the_processors_chains_have(acts: bo
         expected.append(host.averages())
     weights, residuals = np.stack([own.weights for own in references]), np.stack([own.residuals(covariates.T, own.predictor[None])[0] for own in references])
     sampler, _targets = _chains((codes, group, sign, means, scales, covariates, weights, residuals, rows), density, grid, log_scale, chains, **more)
-    peaks = np.array([[yes_no_terms._peak(*own) for own in curve.T] for curve in curves])
-    gains = [max(own[0] * peak - yes_no_terms._lost(peak, *own[1:]) for own, peak in zip(curve.T, of_trait)) for curve, of_trait in zip(curves, peaks)]
+    peaks = np.array([[yes_no_terms._peak(own) for own in curve.T] for curve in curves])
+    gains = [max(yes_no_terms._gain(0.0, peak, own) for own, peak in zip(curve.T, of_trait)) for curve, of_trait in zip(curves, peaks)]
     terms = cupy.asarray(np.stack([curve.T for curve in curves], axis=1), dtype=np.float32)
     sampler.prior = replace(sampler.prior, likelihoods=Likelihoods(terms, np.abs(peaks).max(axis=1), np.array(gains)))
-    wide = np.stack([np.exp(grid[:, None] + log_scale) * np.sum(own**2, axis=1) / curve[3] > yes_no_terms.NARROW for own, curve in zip(rows, curves)])
+    wide = np.stack([np.exp(grid[:, None] + log_scale) * np.sum(own**2, axis=1) / curve[yes_no_terms.SQUARE] > yes_no_terms.NARROW for own, curve in zip(rows, curves)])
     assert not wide[:, 0].any() and wide[:, -1].all() and np.any(wide.any(axis=2) & ~wide.all(axis=2))
     for number in range(1_100):
         if number == 100:
