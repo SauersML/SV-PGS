@@ -691,6 +691,34 @@ def visits_apart(states: np.ndarray) -> np.ndarray:
     return found
 
 
+def test_a_record_that_none_of_a_trait_s_people_carries_keeps_its_law_and_moves_no_other() -> None:
+    """All its carriers lack the trait. The variance and the slope are those of the law alone, and the other records have the same bits however wide that is."""
+    rng, people, count, weights, variances = np.random.default_rng(6), 2_000, LANES, np.array([0.7, 0.3]), np.array([1e-5, 0.5])
+    alleles, covariates = rng.binomial(2, [[0.3], [0.1], [0.02]], (3, people)), np.ones((people, 1))
+    codes = (alleles * CODES_PER_DOSAGE - CODES_PER_DOSAGE).astype(np.int8)
+    means, scales = codes.mean(axis=1), codes.std(axis=1)
+    problem = {"tiles": [CodeBlockTile(codes, means, scales, np, 1 << 24)], "bounds": [(0, 3)]}
+    reference = about((rng.random(people) < 0.1).astype(np.float64), covariates, np.zeros(people), alleles[2] == 0)
+
+    def averages(wider: float) -> np.ndarray:
+        law = Law(np.log(weights)[None], np.log(variances)[None], np.array([0.0, 0.0, wider]), rates=np.array([[0.0, 1.0]]), stretches=np.array([[0.0, 1.0]]))
+        names = np.column_stack([np.zeros(count, dtype=np.int64), np.arange(count)])
+        chains = YesNoChains(
+            Source(), Pieces([np.arange(3)]), np.arange(3), np.ones(3), {0: Model.yes_no(Adjusted.alone(covariates), reference, law)}, names=names, sets=range(count), passes=5, seed=3, numbers=1,
+        )
+        for _turn in range(3):
+            read(chains, problem, np.ones(count))
+        assert np.all(np.isfinite(chains.states()))
+        return chains.averages()
+
+    narrow, wide = averages(0.0), averages(4.0)
+    np.testing.assert_array_equal(wide[:, :, :2], narrow[:, :, :2])
+    for found, scale in ((narrow, 1.0), (wide, np.exp(4.0))):
+        assert np.all(found[:, SUMS.index("mean"), 2] == 0.0)
+        np.testing.assert_allclose(found[:, SUMS.index("variance"), 2], scale * (weights @ variances), rtol=1e-5)
+        np.testing.assert_allclose(found[:, len(SUMS), 2], weights[1], rtol=1e-5)
+
+
 def test_a_chain_among_eight_has_the_distribution_of_one_alone() -> None:
     """64 chains with a processor's task of their own each, and 64 in eights: every effect's mean, its square and how often it is next to nothing, for two linked records that trade places, a common and a rare one.
     A chain's mean over the reads is one independent number. And the chains of a task know nothing of each other: that they propose the same trades leaves them independent, for each proposal by itself leaves the
