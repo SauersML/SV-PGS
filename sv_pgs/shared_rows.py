@@ -144,10 +144,9 @@ def _bytes_of(kind):
 def _put_vector(typingctx, target, t, value, source, s, lanes):
     """target[t] += value source[s]."""
     def generated(context, builder, signature, arguments):
-        kinds, size = signature.args, _bytes_of(signature.args[0])
-        at, of = (context.cast(builder, arguments[place], kinds[place], types.intp) for place in (1, 4))
-        into, out_of = _row(context, builder, kinds[0], arguments[0], at, lanes), _row(context, builder, kinds[3], arguments[3], of, lanes)
-        product = builder.fmul(_everywhere(builder, arguments[2], lanes), builder.load(out_of, align=size), flags=tuple(_FAST))
+        size, (own, at, (factor, _kind), other, of, _lanes) = _bytes_of(target), zip(arguments, signature.args)
+        into, out_of = (_row(context, builder, kind, array, context.cast(builder, *place, types.intp), lanes) for (array, kind), place in ((own, at), (other, of)))
+        product = builder.fmul(_everywhere(builder, factor, lanes), builder.load(out_of, align=size), flags=tuple(_FAST))
         builder.store(builder.fadd(builder.load(into, align=size), product, flags=tuple(_FAST)), into, align=size)
         return context.get_dummy_value()
     return types.void(target, t, target.dtype, source, s, lanes), generated
@@ -157,12 +156,10 @@ def _put_vector(typingctx, target, t, value, source, s, lanes):
 def _add_four(typingctx, target, t, source, places, lanes):
     """target[t] += (source[a] + source[b]) + (source[c] + source[d]) for the ``places`` a to d: the target is read and written once for all four."""
     def generated(context, builder, signature, arguments):
-        kinds, size = signature.args, _bytes_of(signature.args[0])
-        a, b, c, d = (
-            builder.load(_row(context, builder, kinds[2], arguments[2], context.cast(builder, builder.extract_value(arguments[3], q), places.dtype, types.intp), lanes), align=size)
-            for q in range(places.count)
-        )
-        into = _row(context, builder, kinds[0], arguments[0], context.cast(builder, arguments[1], kinds[1], types.intp), lanes)
+        size, ((own, kind), at, (rows, of_rows), (those, _kind), _lanes) = _bytes_of(target), zip(arguments, signature.args)
+        four = (context.cast(builder, builder.extract_value(those, q), places.dtype, types.intp) for q in range(places.count))
+        a, b, c, d = (builder.load(_row(context, builder, of_rows, rows, place, lanes), align=size) for place in four)
+        into = _row(context, builder, kind, own, context.cast(builder, *at, types.intp), lanes)
         builder.store(builder.fadd(builder.load(into, align=size), builder.fadd(builder.fadd(a, b), builder.fadd(c, d))), into, align=size)
         return context.get_dummy_value()
     return types.void(target, t, source, places, lanes), generated
@@ -172,17 +169,19 @@ def _add_four(typingctx, target, t, source, places, lanes):
 def _add_rows(typingctx, target, t, values, source, places, lanes):
     """target[t] += the sum of values[e] source[places[e]] over all ``places``. It stays in registers, the terms by turns in one of two, so that none waits for the one before to come back from memory."""
     def generated(context, builder, signature, arguments):
-        kinds, size, one = signature.args, _bytes_of(signature.args[0]), context.get_constant(types.intp, 1)
-        into = _row(context, builder, kinds[0], arguments[0], context.cast(builder, arguments[1], kinds[1], types.intp), lanes)
-        halves = [cgutils.alloca_once_value(builder, ir.Constant(into.type.pointee, None)) for _half in range(2)]
+        size, one = _bytes_of(target), context.get_constant(types.intp, 1)
+        (own, kind), at, (factors, of_factors), (rows, of_rows), (those, of_those), _lanes = zip(arguments, signature.args)
+        into = _row(context, builder, kind, own, context.cast(builder, *at, types.intp), lanes)
+        nothing = ir.Constant(ir.VectorType(context.get_value_type(target.dtype), lanes.count), None)
+        halves = [cgutils.alloca_once_value(builder, nothing) for _half in range(2)]
 
         def term(e, half):
-            place = context.cast(builder, builder.load(_entry(context, builder, kinds[4], arguments[4], e)), kinds[4].dtype, types.intp)
-            value = _everywhere(builder, builder.load(_entry(context, builder, kinds[2], arguments[2], e)), lanes)
-            product = builder.fmul(value, builder.load(_row(context, builder, kinds[3], arguments[3], place, lanes), align=size), flags=tuple(_FAST))
+            place = context.cast(builder, builder.load(_entry(context, builder, of_those, those, e)), of_those.dtype, types.intp)
+            value = _everywhere(builder, builder.load(_entry(context, builder, of_factors, factors, e)), lanes)
+            product = builder.fmul(value, builder.load(_row(context, builder, of_rows, rows, place, lanes), align=size), flags=tuple(_FAST))
             builder.store(builder.fadd(builder.load(half), product, flags=tuple(_FAST)), half)
 
-        count = builder.extract_value(arrayobj.make_array(kinds[4])(context, builder, arguments[4]).shape, 0)
+        count = builder.extract_value(arrayobj.make_array(of_those)(context, builder, those).shape, 0)
         with cgutils.for_range(builder, builder.lshr(count, one)) as loop:
             first = builder.shl(loop.index, one)
             term(first, halves[0])
@@ -378,7 +377,7 @@ def _forward_block(form, part, b, power, right, factor, column, values, held, ti
     """tile += the ``power`` of the variants' codes, counted from their base, times their factors and the columns of ``right`` from ``column`` on, for the
     people of block ``b``. ``values``: those of the parts' rows (``_run_values``), ``held``: room for the rows of four runs, which a person takes at once."""
     value, start = np.zeros((1, len(lanes)), dtype=tile.dtype), b * form.people
-    stop, columns, runs, four = start + tile.shape[0], min(len(lanes), right.shape[1] - column), part.runs.shape[0], np.int64(4)
+    stop, columns, runs, four = start + tile.shape[0], min(len(lanes), right.shape[1] - column), part.runs.shape[0], np.int64(form.people // _ROWS_OF_A_BLOCK)
     for first in range(0, runs, four):
         last = min(first + four, runs)
         for r in range(first, last):
@@ -387,9 +386,9 @@ def _forward_block(form, part, b, power, right, factor, column, values, held, ti
         if last - first == four:
             of_a, of_b = form.near[part.runs[first], start:stop], form.near[part.runs[first + 1], start:stop]
             of_c, of_d = form.near[part.runs[first + 2], start:stop], form.near[part.runs[first + 3], start:stop]
+            of_b_from, of_c_from = np.int64(_ROWS_OF_A_BLOCK), np.int64(2 * _ROWS_OF_A_BLOCK)
             for i in range(tile.shape[0]):
-                places = np.int64(of_a[i]), _ROWS_OF_A_BLOCK + np.int64(of_b[i]), 2 * _ROWS_OF_A_BLOCK + np.int64(of_c[i]), 3 * _ROWS_OF_A_BLOCK + np.int64(of_d[i])
-                _add_four(tile, i, held, places, lanes)
+                _add_four(tile, i, held, (np.int64(of_a[i]), of_b_from + of_b[i], of_c_from + of_c[i], of_b_from + of_c_from + of_d[i]), lanes)
         else:
             for r in range(first, last):
                 _take(tile, form.near[part.runs[r], start:stop], held[(r - first) * _ROWS_OF_A_BLOCK :], lanes)
