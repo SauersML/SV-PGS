@@ -355,7 +355,8 @@ class _Rounds:
                 odds = f"; the farthest log odds of each start: {', '.join(map(str, farthest))}"
             for update, gain, noise, far, way in zip(updates, gains, starts.noise, farthest, self.ways, strict=True):
                 way.append({"round": turn, "promised": gain, "noise": float(noise), "farthest": far, "numbers": update.numbers[:NUMBERS].tolist()})
-            log(f"the effects' law, round {turn + 1} of {self._rounds}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most{odds}")
+            log(f"the effects' law, round {turn + 1} of {self._rounds}: {self.seconds:.1f} s, {starts.seconds:.1f} s of them in reads; the next step promises {max(gains):.2f} nats at most{odds}; "
+                f"{', '.join(effect_law.TRAIT)}: {'; '.join(f'{name} ' + ', '.join(f'{number:.3g}' for number in update.by_round[-1][:NUMBERS]) for name, update in zip(self._names, updates))}")
 
     def journal_state(self) -> _Standing:
         explained = None if self._explained is None else vars(self._explained)
