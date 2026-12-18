@@ -211,7 +211,7 @@ def test_a_dry_run_builds_every_step_from_synthetic_inputs(workspace) -> None:
     # 5049 is genotyped but in no table: a cohort row with no target and no fit row.
     untabled = list(cohort["research_ids"]).index("5049")
     assert np.all(np.isnan(cohort["targets"][untabled])) and not fit_rows[untabled] and "7099" in cohort["research_ids"]
-    assert all(read_record(run / "fit" / "models" / arm / trait)["values"]["outer_criterion_met"] == [True] * 3 for arm in ARMS for trait in traits)
+    assert all(read_record(run / "fit" / "models" / arm / trait)["values"]["settled"] == [True] * 3 for arm in ARMS for trait in traits)
 
     # Scores: in both arms every observed target has its own fold's held-out prediction, and the arms differ.
     predictions = np.load(run / "score" / "predictions.npz")
@@ -371,7 +371,7 @@ def test_an_uncertified_fit_is_scored_and_reported_and_named(fitting) -> None:
     def uncertified(request: FitRequest) -> _Fitted:
         fitted = fit(request)
         if len(recorder.fit_calls) == 1:
-            fitted.certificate["outer_criterion_met"][0] = False
+            fitted.certificate["settled"][0] = False
         return fitted
 
     recorder.fit = uncertified
@@ -383,7 +383,7 @@ def test_an_uncertified_fit_is_scored_and_reported_and_named(fitting) -> None:
     flagged = cohort["trait_names"][0]
     score = json.loads((run / "score" / "_COMPLETE.json").read_text())["summary"]
     assert score["quarantined"] == {} and list(score["uncertified"]) == [flagged]
-    assert "outer_criterion_met" in score["uncertified"][flagged][0]
+    assert "not_settled" in score["uncertified"][flagged][0]
     predictions = np.load(run / "score" / "predictions.npz")
     assert np.any(np.isfinite(predictions["held_out_genetic"][:, :, 0])) and np.any(np.isfinite(predictions["held_out_genetic"][:, :, 1]))
     for table in ("accuracy.tsv", "comparison.tsv"):

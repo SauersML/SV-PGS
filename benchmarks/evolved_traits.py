@@ -418,7 +418,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, log_file: Path | Non
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fit_model import fit
-    from sv_pgs.model_acceptance import found_nothing, subset_refusals
+    from sv_pgs.model_acceptance import subset_refusals
 
     count, everybody = people.genotypes.shape
     training = np.arange(everybody) < people.training
@@ -451,10 +451,8 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, log_file: Path | Non
     per_record = {name: np.zeros(count) for name in ("mean", "square", "prior")}
     for name, values in (("mean", found.mean), ("square", found.second_moment), ("prior", scoring.posterior_draws.prior_variance * np.square(found.unit))):
         per_record[name][found.store_rows] = values
-    report = {} if effects is None else {"report": None if found_nothing(model.certificate)[0] else reported(people, effects, scoring), "settled": bool(model.certificate["prior_settled"][0])}
+    report = {} if effects is None else {"report": reported(people, effects, scoring) if scoring.coefficients.any() else None, "settled": bool(model.converged[0])}
     return {"effects": per_record, "law": learned_law(model), **report, "seconds": seconds, "peak_gb": peak, **verdict, **profile_log.row(told), "refusals": subset_refusals(model.refusals, [0]),
-            "never_tried": int(model.certificate["never_tried"][0]) if "never_tried" in model.certificate else None,
-            "untried_weights": str(model.certificate["untried_weights"][0]) if "untried_weights" in model.certificate else None,
             "noise": float(np.asarray(model.noise_variance).ravel()[0]),
             # The bound under the law the fit ended with, before any average over laws: at the main solution and at the highest, and the penalty on that law,
             # which neither has in it. A version that doesn't write them gives None.

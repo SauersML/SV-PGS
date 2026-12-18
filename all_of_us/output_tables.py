@@ -69,8 +69,7 @@ COMPARISON = Table(
 )
 """The paired difference of two methods on the same people, positive where the ``candidate`` predicts better. A partial r^2's is also given
 over the baseline's, blank where the baseline's own may be 0 (``held_out_comparison.relative_gain``). ``certified`` is yes where
-every fit of both arms is, and else no (UNCERTIFIED says which). A fit that never tried one of its penalty weights is not: its record
-beside the saved model counts them (``never_tried``)."""
+every fit of both arms is, and else no (UNCERTIFIED says which)."""
 QUARANTINED = Table("quarantined.tsv", "trait quarantined_fits")
 """Each trait left out of every other table as unscorable, with its arms and their models' codes."""
 UNCERTIFIED = Table("uncertified.tsv", "trait uncertified_fits")

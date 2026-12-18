@@ -58,7 +58,7 @@ def test_the_second_fit_learns_no_law_and_is_as_good_as_one_that_does(tmp_path: 
     outside = np.arange(store.n_samples) >= store.n_samples * 4 // 5
     everybody, most = ~outside, ~outside & (np.arange(store.n_samples) % 5 > 0)
     first = fit(trait_request(store, covariate, trait, most, tmp_path / "first", budget=budget()))
-    first.certificate["prior_settled"][:] = True  # with so few people it may not have
+    first.certificate["settled"][:] = True  # with so few people it may not have
     save_model(tmp_path / "first_model", first)
     alone = fit(trait_request(store, covariate, trait, everybody, tmp_path / "alone", budget=budget()))
 
@@ -76,7 +76,7 @@ def test_the_chains_begin_where_those_of_the_first_fit_ended_and_only_a_settled_
     save_model(tmp_path / "model", fit(trait_request(store, covariate, trait, np.arange(store.n_samples) % 5 > 0, tmp_path / "work")))
     model = load_model(tmp_path / "model")
     (name,), scoring = model.model_names, model.scoring[0]
-    settled = replace(model, certificate=model.certificate | {"prior_settled": np.array([True])})
+    settled = replace(model, certificate=model.certificate | {"settled": np.array([True])})
     # One record of the first fit isn't there, and one that is there is new.
     rows = np.append(scoring.store_rows[1:], scoring.store_rows[-1] + 1)
     stood = Ended.of(settled, name).stood(rows, np.full(rows.size, 50.0))
@@ -85,4 +85,4 @@ def test_the_chains_begin_where_those_of_the_first_fit_ended_and_only_a_settled_
     np.testing.assert_allclose(stood.effects[:, :-1].T / 50.0, last, rtol=1e-5)
 
     assert Ended.of(settled, "another trait") is None
-    assert Ended.of(replace(model, certificate=model.certificate | {"prior_settled": np.array([False])}), name) is None
+    assert Ended.of(replace(model, certificate=model.certificate | {"settled": np.array([False])}), name) is None

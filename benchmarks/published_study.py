@@ -44,7 +44,6 @@ from sv_pgs import effect_law, law_learning
 from sv_pgs.compute_budget import detect_compute_budget
 from sv_pgs.config import TraitType
 from sv_pgs.fit_model import DRAW_COUNT, FitRequest, fit
-from sv_pgs.model_acceptance import found_nothing
 
 WHOLE, DENSE, KNOWN, ACROSS = 0.5, 0.05, 0.44, 0.9
 RECORDS = 100_000 * 3_000 / 35
@@ -167,7 +166,7 @@ def by_package(problem: Problem, score: np.ndarray | None, seed: int) -> tuple[n
         whole[own.store_rows] = effects
         unsure = np.sqrt(np.square(own.covariate_spread[-1]).sum()) * np.random.default_rng(seed).standard_normal(DRAW_COUNT)
         weights = np.zeros(1 + DRAW_COUNT) if score is None else np.append(own.alpha[-1], own.covariate_draws[-1] + unsure) / score.std()
-        return whole[:, 0], whole[:, 1:], weights, {"settled": bool(model.converged[0]), "found_nothing": bool(found_nothing(model.certificate)[0]), "failed": model.failed}
+        return whole[:, 0], whole[:, 1:], weights, {"settled": bool(model.converged[0]), "found_nothing": bool(model.certificate["found_nothing"][0]), "failed": model.failed}
 
 
 def ridge(folder: Path, problem: Problem, left: np.ndarray, explained: float) -> np.ndarray:

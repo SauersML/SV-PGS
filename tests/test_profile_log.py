@@ -127,28 +127,18 @@ def _text(*lines: tuple[float, str]) -> str:
 
 
 @pytest.mark.parametrize("names", [["trait"], ["other", "trait"]])
-def test_a_saved_model_says_whether_it_converged_and_what_it_left_open(tmp_path: Path, capsys: pytest.CaptureFixture[str], names: list[str]) -> None:
-    from sv_pgs.trait_fit import LAW_TERMS
-    from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
-
-    model, zeros = len(names) - 1, np.zeros(len(names))
-    terms = {name: zeros for name in (*FINITE_TERMS, *ENDING_TERMS, "budget_unresolved", "restored_best", "unresolved")}
-    terms |= {"remaining_gain": np.arange(len(names)) + 0.00123, "outer_criterion_met": np.arange(len(names)) == model}
-    terms["best_other"] = np.array([np.nan, 1.0])[-len(names):]
-    terms |= dict.fromkeys(LAW_TERMS, np.full(len(names), np.nan))
-    np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in terms.items()})
+def test_a_saved_model_says_whether_it_converged(tmp_path: Path, capsys: pytest.CaptureFixture[str], names: list[str]) -> None:
+    model = len(names) - 1
+    np.savez(tmp_path / "arrays.npz", **{"certificate/settled": np.arange(len(names)) == model})
     # Of two traits, the other one failed: the folder's own verdict is on both.
     (tmp_path / "model.json").write_text(json.dumps({"model_names": names, "refusals": [], "acceptance": {"accepted": len(names) == 1, "issues": []}}))
-    assert profile_log.verdict(tmp_path, model) == {"converged": "yes", "open_gain": f"{model + 0.00123:.3g}", "best_other": "1"}
+    assert profile_log.verdict(tmp_path, model) == {"converged": "yes"}
     if model:
-        assert profile_log.verdict(tmp_path) == {"converged": "no", "open_gain": "0.00123", "best_other": ""}
+        assert profile_log.verdict(tmp_path) == {"converged": "no"}
         (tmp_path / "model.json").write_text(json.dumps({"model_names": names, "refusals": ["model 0: the fit failed: no start"]}))
         assert [profile_log.verdict(tmp_path, index)["converged"] for index in range(2)] == ["failed", "yes"]
         return
     (tmp_path / "fit.log").write_text(_text(*FIT))
     assert profile_log.main([str(tmp_path / "fit.log"), "--row", "--model", str(tmp_path)]) == 0
     header, values = (line.split("\t") for line in capsys.readouterr().out.splitlines())
-    assert dict(zip(header, values, strict=True)) == {"converged": "yes", "open_gain": "0.00123", "best_other": "1"} | profile_log.row(_text(*FIT))
-    # A law learned from samples had no search that could have left a gain: its certificate's zero says nothing of one.
-    np.savez(tmp_path / "arrays.npz", **{f"certificate/{name}": values for name, values in (terms | {"remaining_gain": zeros, "law_apart": zeros}).items()})
-    assert profile_log.verdict(tmp_path)["open_gain"] == ""
+    assert dict(zip(header, values, strict=True)) == {"converged": "yes"} | profile_log.row(_text(*FIT))

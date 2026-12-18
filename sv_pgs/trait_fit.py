@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import contextlib
 import dataclasses
-import hashlib
 import tempfile
 import time
 from collections.abc import Callable, Iterator, Sequence
@@ -20,7 +19,7 @@ from typing import Any
 import numpy as np
 
 from sv_pgs import law_learning
-from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
+from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.binary_likelihood import BinaryComponent, fit_binary_covariates, predictive_intercept_shift, shared_genetic_variance
 from sv_pgs.config import TraitType
@@ -28,142 +27,18 @@ from sv_pgs.covariates import column_space, covariance_root
 from sv_pgs.draw_laws import SampledDraws, seed_key
 from sv_pgs.effect_law import TRAIT, Nodes, OwnColumns, SavedLaw, factors
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.finished import named_digest
 from sv_pgs.first_fit import Ended
 from sv_pgs.host_kernels import row_sums
 from sv_pgs.memory_broker import HOST, current_broker, piece_rows, to_host
-from sv_pgs.model_acceptance import FIT_FAILED, SIZE_OPEN
+from sv_pgs.model_acceptance import FIT_FAILED, FitCertificate
 from sv_pgs.posterior_chains import Posterior, sample_further
 from sv_pgs.progress import log, timing
-from sv_pgs.settled import Verdict
 from sv_pgs.side_by_side import BlockWork, joined, shares
 from sv_pgs.store_block_source import GenotypeSufficientStatistics, TieGroups
 from sv_pgs.trait_data import DualGaussian, Trait, moment_starts
 
 _EPSILON = float(np.finfo(np.float64).eps)
 _FLOAT_BYTES = np.dtype(np.float64).itemsize
-
-
-@dataclass(frozen=True)
-class FitCertificate:
-    """Why a fit is accepted, per model; recorded in the artifact.
-
-    - ``remaining_gain``: the last outer check's Newton-B decrement plus its weights' B-evidence gain and remaining
-      gain, in nats (at most 1/(2K)); ``newton_decrement`` is its first part, 1/2 g'|B + S|^-1 g;
-    - ``smoothing_gradient``: the B-evidence's largest |dV/drho| over interior weights, from its analytic gradient,
-      with the curvature's difference steps in ``stationarity_steps`` and the gradient's error bounds in
-      ``stationarity_errors``;
-    - ``mean_move``: twice the ELBO gain still to come at the fixed point (of a mixture's components, the largest), extrapolated
-      from the last two sweeps' gains (their ratio taken as the sweeps' contraction), against ``draw_tolerance`` = 1 / K, i.e.
-      at most 1 / (2K) nats. An estimate, no bound: near a saddle the gains shrink and later grow again, and a component that
-      stopped there can have many times this left;
-      ``noise_gain``: the noise update's evidence gain there, or for a binary model an estimate of the gain its site updates
-      have left, which can be several times too low (``SiteAscent``);
-    - ``effective_effects``: p_eff = sum_j omega_j v_j;
-    - ``outer_iterations``, ``halvings`` and ``unresolved``: accepted outer steps, refused trials, and those refused for
-      having no fixed point, whose reasons ``refusals`` keeps; ``outer_history``: each model's decrement plus remaining
-      gain at every outer evaluation (the outer rate);
-    - ``prediction_move``: the certifying Newton step's move of q's mean in q's posterior metric, against
-      ``prediction_tolerance`` = p_eff / K (the certificate includes the prediction change);
-      ``refreshes`` and ``passes``: the oracle's calls that found fixed points, and the passes over the
-      genotypes or their Gram band.
-    """
-
-    remaining_gain: F64Array
-    newton_decrement: F64Array
-    smoothing_gradient: F64Array
-    stationarity_steps: tuple[F64Array, ...]
-    stationarity_errors: tuple[F64Array, ...]
-    mean_move: F64Array
-    draw_tolerance: F64Array
-    noise_gain: F64Array
-    effective_effects: F64Array
-    outer_iterations: I64Array
-    halvings: I64Array
-    prediction_move: F64Array
-    prediction_tolerance: F64Array
-    unresolved: I64Array
-    refusals: tuple[str, ...]
-    outer_history: tuple[tuple[float, ...], ...]
-    refreshes: int
-    passes: int
-    # Per model: ``prior_settled``, whether the search of the prior met the outer loop's own stopping criterion
-    # (``OuterFit.certified``) in the last stage of the fit: its remaining gain is within the tolerance and its certifying
-    # step's prediction move within its own; and ``outer_criterion_met``, whether it did and left no penalty weight untried
-    # (``never_tried``), of whose gain that criterion knows nothing.
-    #
-    # This is NOT certification of the fit, and nothing may report it as such. ``OuterFit.fixed_point_term_measured``
-    # is False for every fit this package can produce, so the outer steps' decisions charge the fixed points' own
-    # error along them as zero (the oracles' perturbation probes are not wired yet); its docstring says a
-    # caller must then treat the result as uncertified. The name says what the outer loop did establish, so no reader
-    # has to know that rule to avoid overclaiming.
-    # ``sampled``: the model's posterior is sampled at the prior it returns (``posterior_chains``), so its draws spread as that posterior does wherever
-    # the search of the prior ended. ``chains_error``: how far its chains' halves lie apart, as a share of the score's variance; NaN for one not sampled. The other
-    # terms don't know of it.
-    prior_settled: BoolArray
-    outer_criterion_met: BoolArray
-    sampled: BoolArray
-    chains_error: F64Array
-    # The certificate's binding to the state the fit returns (``fit_empirical_bayes``). ``restored_best``: the model's
-    # returned state is its best-ELBO one, not where the outer loop ended, so the outer loop's remaining gain, Newton
-    # decrement and prediction move are withheld (NaN) and its criterion is unmet; ``budget_unresolved``: the mode
-    # search's solves that ended unresolved, and one where the empirical Bayes spent its allowance of sweeps (a nonzero count also leaves the criterion unmet; a refused trial's
-    # solve is in ``unresolved`` only, since the state returned is one whose own solve converged);
-    # ``mixture_components``: the components of the returned mixture, whose largest mean move and noise gain the
-    # fixed-point terms report; ``best_other``: how far the best of its other solutions lies above the fit's own, in nats (``_Average.best_other``), NaN where there is none;
-    # ``state_digest``: models x 32 uint8, the SHA-256 of the returned state (``state_digest``).
-    restored_best: BoolArray
-    budget_unresolved: I64Array
-    mixture_components: I64Array
-    best_other: F64Array
-    state_digest: np.ndarray
-    # What stands beside the criterion, per model (``prior_search.Course``): how many stages of the fit ended without
-    # meeting theirs (``refusals`` name them, with the reason); the number of its prior's penalty weights;
-    # of those, how many stand at infinity (their part of the prior is off) and no plan of the fit was free to move, so
-    # that nothing says what they would gain, and their names; how many stand there after their release was taken back;
-    # and how far, in nats, a stage ended below an earlier place of its own, 0 where none did.
-    open_stages: I64Array
-    penalty_weights: I64Array
-    never_tried: I64Array
-    untried_weights: np.ndarray
-    refused_releases: I64Array
-    fell: F64Array
-    # What ``settled.Verdict`` says of a law that was learned from samples (``LAW_TERMS``), NaN for a model without one. ``prior_settled`` and ``outer_criterion_met`` are then its verdict.
-    law_apart: F64Array
-    law_apart_error: F64Array
-    law_evidence: F64Array
-    law_chance: F64Array
-    law_change: F64Array
-    law_change_error: F64Array
-    law_alike: F64Array
-    law_drift: F64Array
-
-    @classmethod
-    def without_search(
-        cls, draw_count: int, settled: bool, notes: tuple[str, ...], state: np.ndarray, verdict: Verdict | None = None, chains_error: float = np.nan, effective: float = np.nan,
-    ) -> FitCertificate:
-        """That of one model without a search for its prior, which leaves nothing of a search to report. ``verdict``: on the law it learned from samples. ``effective``: how many effects its data
-        determine, where that is known."""
-        zero, none, met = np.zeros(1), np.zeros(1, dtype=np.int64), np.array([settled])
-        return cls(
-            remaining_gain=zero, newton_decrement=zero, smoothing_gradient=zero, stationarity_steps=(np.zeros(0),), stationarity_errors=(np.zeros(0),), mean_move=zero,
-            draw_tolerance=np.full(1, 1.0 / draw_count), noise_gain=zero, effective_effects=np.array([effective]), prediction_move=zero, prediction_tolerance=zero, fell=zero,
-            outer_iterations=none, halvings=none, unresolved=none, budget_unresolved=none, mixture_components=none, best_other=np.full(1, np.nan), open_stages=none, penalty_weights=none, never_tried=none,
-            refused_releases=none, untried_weights=np.array([""]), refusals=notes, outer_history=((),), refreshes=0, passes=0, prior_settled=met, outer_criterion_met=met,
-            sampled=np.array([not np.isnan(chains_error)]), chains_error=np.array([chains_error]), restored_best=np.zeros(1, dtype=bool), state_digest=state[None, :],
-            **law_terms([verdict]),
-        )
-
-
-LAW_TERMS = {
-    "law_apart": "apart", "law_apart_error": "error", "law_evidence": "evidence", "law_chance": "chance", "law_change": "change", "law_change_error": "change_error", "law_alike": "alike",
-    "law_drift": "drift",
-}
-"""The certificate's terms of a learned law, and which numbers of its ``Verdict`` they are."""
-
-
-def law_terms(verdicts: Sequence[Verdict | None]) -> dict[str, F64Array]:
-    return {term: np.array([np.nan if verdict is None else getattr(verdict, name) for verdict in verdicts], dtype=np.float64) for term, name in LAW_TERMS.items()}
 
 
 @dataclass(frozen=True)
@@ -201,26 +76,7 @@ class ModelFit:
     noise: float
     hyperparameters: SavedLaw
     certificate: FitCertificate
-    prior_digest: str
     people: FittedPeople | None = None
-
-
-def prior_schema_digest(
-    *, nodes: F64Array, floor: F64Array, top: F64Array, class_index: I64Array, offsets: F64Array, rows: I64Array,
-    annotations: str = "", annotation_names: Sequence[str] = (), codes_per_unit: NDArray | None = None, log_reliability: F64Array | None = None,
-) -> str:
-    """The prior's schema, which its fitted coefficients do not carry: the lattice its density is written on, the
-    variant class of each row the prior covers, those rows in the store, the offset each one was given, and the
-    digest of the annotation design theta multiplies (its columns by name), and the covered rows' encoding scales and log
-    reliabilities. Without it the saved hyperparameters name no density
-    (``artifact.Provenance.prior_digest``). Empty arrays for a model with no prior at all (the null genetic model)."""
-    return named_digest({
-        "nodes": nodes, "floor": floor, "top": top, "class_index": class_index, "offsets": offsets, "rows": rows,
-        "annotations": annotations,
-        "annotation_names": np.array(list(annotation_names), dtype=str),
-        **({} if codes_per_unit is None else {"codes_per_unit": codes_per_unit}),
-        **({} if log_reliability is None else {"log_reliability": log_reliability}),
-    })
 
 
 GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
@@ -248,7 +104,7 @@ def fit_from_samples(
         learned = law_learning.learn(trait, columns, scale, seed=seed, known=law.known)
         saved, verdict, chains = _saved(law, learned), learned.verdict, learned.chains
         chains.hold_at(saved.numbers)
-        settled, notes = verdict.settled, (*verdict.reasons, *([SIZE_OPEN + verdict.remark] if verdict.remark else []))
+        settled, notes = verdict.settled, (*verdict.reasons, *([f"the data leave its scores open: {verdict.remark}"] if verdict.remark else []))
         timing("law_learning", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
     else:
         held = given(np.asarray(statistics.active_rows, dtype=np.int64), np.asarray(statistics.scales, dtype=np.float64), trait.squares / trait.people)
@@ -259,12 +115,12 @@ def fit_from_samples(
     posterior = sample_further(chains, draws, seed, **stood)
     timing("posterior_chains", time.perf_counter() - began, models=1, reads=gaussian.count.passes - before)
     alpha = trait.covariate_coefficients(posterior.mean)
+    if posterior.error > 1.0 / draw_count:
+        notes += (f"its chains leave an error of {posterior.error:.2g} of its score's variance, more than the {1.0 / draw_count:.2g} that its draws have",)
     return FullDataFit(
         gaussian=gaussian, hyperparameters=(saved,), noise_variance=np.array([posterior.noise]), member_mean=posterior.mean[:, None], covariate_coefficients=alpha[:, None],
         working_bytes=working_bytes, binary_components=(None,), posteriors=(posterior,),
-        certificate=FitCertificate.without_search(
-            draw_count, settled, notes, state_digest([posterior.mean, saved.numbers, np.array([posterior.noise]), alpha, posterior.variance, posterior.draws]), verdict, posterior.error,
-        ),
+        certificate=FitCertificate.of(verdict, settled=settled, notes=notes, chains_error=posterior.error),
     )
 
 
@@ -340,25 +196,6 @@ def _draw_covariates(source: Any, wanted: list[tuple[SampledDraws, TieGroups, F6
             part[number] = cross.T @ moves
 
     return BlockWork(block=block, shared={"weighted": joined(source.array_module, weighted)}, answers=lambda: [part.sum(axis=0) for part in parts])
-
-
-_HASHED = 1 << 20
-"""The bytes that ``state_digest`` takes at once where rows are shorter. They take about a millisecond, a call one or two thousandths of that; and Python runs on in other threads meanwhile."""
-
-
-def state_digest(parts: Sequence[F64Array]) -> np.ndarray:
-    """SHA-256 over the returned state's arrays, in order (each one's dtype, shape and bytes), as 32 uint8: what the
-    certificate is bound to, so a reader can check that the diagnostics it holds are the ones of the model it scores."""
-    digest = hashlib.sha256()
-    for part in parts:
-        array = np.atleast_1d(np.asarray(part))
-        digest.update(f"{np.dtype(np.float64).str}{array.shape}".encode())
-        # Never all of it a second time: some have a row as long as the records, others as many rows as there are records.
-        rows = array if array.ndim > 1 else array[None]
-        step = max(1, _HASHED // (_FLOAT_BYTES * max(1, rows[0].size))) if len(rows) else 1
-        for start in range(0, len(rows), step):
-            digest.update(np.ascontiguousarray(rows[start : start + step], dtype=np.float64))
-    return np.frombuffer(digest.digest(), dtype=np.uint8).copy()
 
 
 def _filed(shape: tuple[int, ...], dtype: Any, folder: Path | None) -> np.ndarray:
@@ -487,25 +324,15 @@ def null_genetic_model(covariate_fit: CovariateFit, draw_count: int, reason: str
         covariate_draws=np.repeat(covariate_fit.alpha[:, None], draw_count, axis=1),
         covariate_spread=np.sqrt(covariate_fit.noise) * covariate_fit.spread if np.isfinite(covariate_fit.noise) else np.zeros((covariate_fit.alpha.size, 0)),
     )
-    # The covariates' least squares is exact, and there is no effect.
-    certificate = FitCertificate.without_search(draw_count, True, (reason,), state_digest([covariate_fit.alpha, np.array([covariate_fit.noise])]), effective=0.0)
     return ModelFit(
-        scoring=scoring,
-        noise=covariate_fit.noise,
-        hyperparameters=SavedLaw.none(),
-        certificate=certificate,
-        prior_digest=prior_schema_digest(
-            nodes=np.zeros(0), floor=np.zeros(0), top=np.zeros(0), class_index=np.zeros(0, np.int64),
-            offsets=np.zeros(0), rows=np.zeros(0, np.int64),
-        ),
+        scoring=scoring, noise=covariate_fit.noise, hyperparameters=SavedLaw.none(), certificate=FitCertificate(settled=True, notes=(reason,), found_nothing=True),
     )
 
 
 def null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, reason: str) -> ModelFit:
     """A binary training set with no genetic column to fit: the covariates alone
     (``binary_likelihood.fit_binary_covariates``: q(alpha) Gaussian at its fixed point), its predictive's
-    intercept shift calibrated to the training prevalence. The certificate is the null genetic model's, with the sites'
-    remaining gain as the likelihood's pending one."""
+    intercept shift calibrated to the training prevalence."""
     state, ascent = fit_binary_covariates(covariates, labels, 0.5 / draw_count)
     alpha, covariance = state.detail
     spread = covariance_root(covariance)
@@ -518,19 +345,17 @@ def null_binary_model(covariates: F64Array, labels: F64Array, draw_count: int, r
         base.scoring, trait_type=TraitType.BINARY, covariate_spread=spread,
         predictive_intercept_shift=predictive_intercept_shift(state.mean, state.variance, labels),
     )
-    certificate = dataclasses.replace(base.certificate, noise_gain=np.array([ascent.pending]))
-    return dataclasses.replace(base, scoring=scoring, noise=1.0, certificate=certificate)
+    return dataclasses.replace(base, scoring=scoring, noise=1.0)
 
 
 def failed_model(trait_type: TraitType, covariate_count: int, draw_count: int, cause: Exception | str) -> ModelFit:
     """The place of a model whose fit failed, so that the request still returns one fit per model: no effect, not even the
-    covariates', its outer criterion unmet and ``cause`` as its refusal, by which ``model_acceptance`` knows it. It is saved
+    covariates', not settled, and ``cause`` as its note, by which ``model_acceptance`` knows it. It is saved
     and never scored."""
     reason = str(cause) or type(cause).__name__  # Python's own MemoryError says nothing
     log(f"stage2 wiring: {FIT_FAILED}{reason}")
     nothing = CovariateFit(alpha=np.zeros(covariate_count), noise=0.0, degrees=0, explained=False, spread=np.zeros((covariate_count, 0)))
     empty = null_genetic_model(nothing, draw_count, f"{FIT_FAILED}{reason}")
     return dataclasses.replace(
-        empty, scoring=dataclasses.replace(empty.scoring, trait_type=trait_type),
-        certificate=dataclasses.replace(empty.certificate, prior_settled=np.zeros(1, dtype=bool), outer_criterion_met=np.zeros(1, dtype=bool)),
+        empty, scoring=dataclasses.replace(empty.scoring, trait_type=trait_type), certificate=dataclasses.replace(empty.certificate, settled=False),
     )

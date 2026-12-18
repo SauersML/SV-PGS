@@ -35,7 +35,7 @@ from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, VariantTable
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel, ScoringPlan, score_genetic, score_linear_predictor
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
+from sv_pgs.model_acceptance import FitCertificate, certificate_terms
 from tests.budgets import cpu_budget
 from tests.oracles import fit_at_exponent, normal_law
 
@@ -395,6 +395,10 @@ class _Fitted:
         if not self.hyperparameters:
             self.hyperparameters = (None,) * len(self.model_names)
 
+    @property
+    def converged(self) -> np.ndarray:
+        return self.certificate["settled"]
+
 
 class _Recorder:
     def __init__(self, fits_before_failing: int | None = None) -> None:
@@ -434,12 +438,11 @@ class _Recorder:
                 alpha[0], alpha[1:][own] = coefficients[0], coefficients[1:]
             models.append(ScoringModel(active.astype(np.int64), means[active], scales[active], effects, draws, alpha, trait_type, 0.0, 0.0,
                                       np.repeat(alpha[:, None], draws.shape[1], axis=1), np.zeros((alpha.size, alpha.size))))
-        certificate = {name: np.zeros(len(models)) for name in ("unresolved", "budget_unresolved", "restored_best", *FINITE_TERMS)}
-        certificate |= {name: np.zeros(len(models), dtype=np.int64) for name in ENDING_TERMS} | {"outer_criterion_met": np.ones(len(models), dtype=bool), "untried_weights": np.full(len(models), "")}
+        certificate = certificate_terms([FitCertificate(settled=True, notes=())] * len(models))
         return _Fitted(tuple(model_names), tuple(request.covariate_names), tuple(models), np.ones(len(models)), certificate, covariate_columns=np.asarray(request.covariate_columns), provenance=artifact.Provenance(
             code_digest="synthetic fitter", store_digest=store.digest, sites_digest=artifact.sites_digest(store.root),
             cohort_digest=artifact.cohort_digest(request.research_ids), offset_digest=artifact.offset_digest(offset),
-            problem_digest=fit_model.request_problem(request), prior_digest="synthetic prior",
+            problem_digest=fit_model.request_problem(request),
         ))
 
 
@@ -561,14 +564,13 @@ def _artifact_bindings(recorder: _Recorder, client: _FakeBigQuery, *, flagged: s
     def fit(request: FitRequest):
         fitted = recorder.fit(request)
         if flagged == "uncertified":
-            fitted.certificate["outer_criterion_met"][0] = False
+            fitted.certificate["settled"][0] = False
         elif flagged == "quarantined":
             fitted.refusals = ("model 0: the fit failed: synthetic refusal",)
         return artifact.FittedModel(
             model_names=fitted.model_names, covariate_names=fitted.covariate_names, covariate_columns=request.covariate_columns,
             scoring=fitted.scoring, noise_variance=fitted.noise_variance, certificate=fitted.certificate, refusals=fitted.refusals,
-            hyperparameters=tuple(SavedLaw.none() for _ in fitted.scoring), fit_counts={},
-            provenance=fitted.provenance,
+            hyperparameters=tuple(SavedLaw.none() for _ in fitted.scoring), provenance=fitted.provenance,
         )
 
     return dataclasses.replace(_bindings(recorder, client), fit=fit, save_model=artifact.save_model, load_model=artifact.load_model, predict=artifact.predict_models)

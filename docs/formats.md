@@ -138,6 +138,6 @@ Fitting and scoring print a warning with what is left open.
 
 `converged` does not speak for the sampling of a trait's posterior, whose own error is the model's `chains_error`: a share of the score's variance, and a warning above 1/64.
 
-A converged fit can also find no genetic variance it can measure: all effects together are then worth less than the tolerance
-the fit is solved to. Its scores stay, near 0, but `genetic_variance` and the range are NaN, because a value near 0 would claim that they are
+A trait about which no variant can tell anything, such as one without variable genotypes, has the covariates alone. Its
+`genetic_mean` is 0, but `genetic_variance` and the range are NaN, because 0 would claim that the scores are
 known exactly. `predictive_variance` stays too: what the fit does not explain is part of its noise.

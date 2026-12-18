@@ -137,8 +137,8 @@ def main() -> None:
         patch.object(trait_fit, "sample_further", sampled), patch.object(stage2_wiring, "fit_from_samples", watched),
     ):
         fitted = problem.fitted(prior_regions.SEED)
-        scoring, terms = fitted.scoring[0], fitted.certificate
-        print("CERTIFICATE", json.dumps({name: float(getattr(terms, name)[0]) for name in ("law_apart", "law_evidence", "law_drift", "chains_error")} | {"settled": bool(terms.prior_settled[0]), "parts": parts} | clock()), flush=True)
+        scoring, said = fitted.scoring[0], fitted.certificates[0]
+        print("CERTIFICATE", json.dumps({**said.law, "chains_error": said.chains_error, "settled": said.settled, "parts": parts} | clock()), flush=True)
         if parts:
             law = fitted.hyperparameters[0]
             for start, by_round, numbers, factors in zip(law.starts, law.by_round, law.numbers, law.factors, strict=True):

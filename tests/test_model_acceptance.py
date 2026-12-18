@@ -1,46 +1,37 @@
-"""Which saved fits count as converged and which can be scored (``model_acceptance``)."""
+"""Which saved fits count as settled and which can be scored (``model_acceptance``)."""
 from types import SimpleNamespace
 
 import numpy as np
 import pytest
 
-from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS, acceptance, failures, require_scorable
+from sv_pgs.model_acceptance import FIT_FAILED, LAW_TERMS, FitCertificate, acceptance, certificate_terms, failures, refusals_of, require_scorable, subset_refusals
+from sv_pgs.settled import Verdict
 
 
-def _certificate():
-    return {name: np.array([0.]) for name in ('unresolved', 'budget_unresolved', 'restored_best', *FINITE_TERMS, *ENDING_TERMS)} | {'outer_criterion_met': np.array([True])}
+def test_only_a_fit_that_settled_is_accepted_whatever_its_notes_say():
+    assert acceptance(np.array([True]), ("model 0: no variable genetic columns",)) == {
+        "accepted": True, "issues": [{"code": "fit_note", "severity": "info", "detail": "model 0: no variable genetic columns"}],
+    }
+    verdict = acceptance(np.array([True, False]), ())
+    assert not verdict["accepted"] and [(issue["code"], issue["severity"], issue["detail"]) for issue in verdict["issues"]] == [("not_settled", "fatal", "model 1: its fit did not settle")]
 
 
-def test_acceptance_fails_unresolved_fits_but_allows_null_notes():
-    good, notes = _certificate(), ('no variable genetic columns',)
-    assert acceptance(good, notes)['accepted']
-    bad = {'outer_criterion_met': False, 'budget_unresolved': 1, 'restored_best': True} | {name: np.nan for name in FINITE_TERMS}
-    for term, value in bad.items():
-        verdict = acceptance(good | {term: np.array([value])}, notes)
-        assert not verdict['accepted'] and [issue['code'] for issue in verdict['issues'] if issue['severity'] == 'fatal'] == [term]
-        with pytest.raises(KeyError, match=term):
-            acceptance({name: values for name, values in good.items() if name != term}, notes)
-    for term in ENDING_TERMS:
-        with pytest.raises(KeyError, match=term):
-            acceptance({name: values for name, values in good.items() if name != term}, notes)
-    assert acceptance(good | {'unresolved': np.array([3])}, notes)['accepted']  # Failed trials do not invalidate a converged final state.
-    assert not acceptance(good, ('lattice check unresolved: refit failed',))['accepted']
-    # A fit that found nothing is a result, and the verdict says so.
-    verdict = acceptance(good | {'effective_effects': np.array([1e-3]), 'draw_tolerance': np.array([1 / 64])}, notes)
-    assert verdict['accepted'] and [issue['detail'] for issue in verdict['issues'] if issue['code'] == 'fit_ending'] == [
-        'model 0: it found no genetic variance it can measure, so its genetic scores have no variance']
-    # So does one whose chains disagree by more than its draws' own error. A trait that no chains sampled has no such number.
-    said = {error: [issue['detail'] for issue in acceptance(good | {'effective_effects': np.array([1.0]), 'draw_tolerance': np.array([1 / 64]), 'chains_error': np.array([error])}, notes)['issues']
-                    if issue['code'] == 'fit_ending'] for error in (0.03, 0.01, np.nan)}
-    assert [len(details) for details in said.values()] == [1, 0, 0] and 'its chains leave an error of 0.03' in said[0.03][0]
-
-
-def test_an_uncertified_model_is_scorable_but_a_failed_fit_is_not():
-    model = SimpleNamespace(refusals=('lattice check unresolved: refit failed',),
-                            certificate=_certificate() | {name: np.array([value]) for name, value in
-                                                          (('outer_criterion_met', False), ('budget_unresolved', 1), ('restored_best', True))})
+def test_a_model_that_did_not_settle_is_scorable_but_a_failed_fit_is_not():
+    model = SimpleNamespace(refusals=("model 0: its starts lie apart",), converged=np.array([False]))
     require_scorable(model)
-    model.refusals = ('model 0: models 0: the fit failed: a starting point has no certified fixed point',)
-    with pytest.raises(ValueError, match='a starting point has no certified fixed point'):
+    model.refusals = (f"model 0: {FIT_FAILED}it ran out of memory",)
+    with pytest.raises(ValueError, match="it ran out of memory"):
         require_scorable(model)
-    assert failures(model.refusals, 2) == ['a starting point has no certified fixed point', '']
+    assert failures(model.refusals, 2) == ["it ran out of memory", ""]
+
+
+def test_the_terms_have_an_entry_a_model_and_the_notes_their_model_s_index():
+    verdict = Verdict(False, ("its starts lie apart",), "", *(0.01 * number for number in range(1, 12)))
+    fits = [FitCertificate(True, ("no records",), found_nothing=True), FitCertificate.of(verdict, settled=False, notes=verdict.reasons, chains_error=0.02), FitCertificate(True, ())]
+    terms = certificate_terms(fits)
+    assert terms["settled"].tolist() == [True, False, True] and terms["found_nothing"].tolist() == [True, False, False]
+    np.testing.assert_array_equal(terms["chains_error"], [np.nan, 0.02, np.nan])
+    for term, name in LAW_TERMS.items():
+        np.testing.assert_array_equal(terms[term], [np.nan, getattr(verdict, name), np.nan])
+    assert refusals_of(fits) == ("model 0: no records", "model 1: its starts lie apart")
+    assert subset_refusals(refusals_of(fits), [1]) == ("model 0: its starts lie apart",)

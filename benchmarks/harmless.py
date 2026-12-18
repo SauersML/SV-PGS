@@ -190,9 +190,7 @@ def scored(given: Given) -> tuple[np.ndarray, np.ndarray, dict]:
             effects, draws = np.asarray(scoring.coefficients), scoring.posterior_draws.tile(0, scoring.coefficients.size)
             score = standardized.T @ effects
             spread = np.sqrt(np.square(standardized.T @ (draws - effects[:, None])).mean(axis=1))
-    # ``prior_settled``: the search ended by its own criterion. ``outer_criterion_met`` also asks that it tried every penalty weight.
-    said = {"converged": bool(model.certificate["prior_settled"][0]), "open_gain": float(model.certificate["remaining_gain"][0])}
-    return given.back * (score - score.mean()), abs(given.back) * spread, said
+    return given.back * (score - score.mean()), abs(given.back) * spread, {"converged": bool(model.converged[0])}
 
 
 def one(out: Path, setting: str, seed: int) -> None:

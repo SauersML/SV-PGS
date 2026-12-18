@@ -144,10 +144,10 @@ def test_a_null_arm_or_an_arm_fitted_under_another_key_or_seed_excludes_a_pair_a
         (tmp_path / name / "run" / ("fit" if name.endswith("1") else "fit.partial")).mkdir(parents=True)
         (tmp_path / name / "run" / ("fit" if name.endswith("1") else "fit.partial") / "_KEY").write_text(key + "\n", encoding="utf-8")
         (tmp_path / name / "run_config.json").write_text(f'{{"seed": {seed}}}', encoding="utf-8")
-    summary = {"quarantined": {}, "uncertified": {"gout": ["with_sv (outer_criterion_met)"]}}
+    summary = {"quarantined": {}, "uncertified": {"gout": ["with_sv (not_settled)"]}}
     assert sv_gain_meta.partners_of("aou-p1") == ["aou-p2"] and sv_gain_meta.partners_of("aou-wl15") == []
     reasons, uncertified = sv_gain_meta.validity("aou-p1", ["aou-p2"], "gout", {"snv_indel": 1e-4, "with_sv": 2e-4}, summary)
-    assert reasons == [] and uncertified == ["with_sv (outer_criterion_met)"]
+    assert reasons == [] and uncertified == ["with_sv (not_settled)"]
     reasons, _ = sv_gain_meta.validity("aou-p1", ["aou-p2"], "gout", {"snv_indel": 1.6e-35, "with_sv": float("nan")}, summary)
     assert len(reasons) == 2 and all("null" in reason for reason in reasons)
     reasons, _ = sv_gain_meta.validity("aou-q1", ["aou-q2"], "ldl", {"snv_indel": 1.0, "with_sv": 1.0}, {"quarantined": {"ldl": ["with_sv (nonfinite)"]}})

@@ -186,7 +186,7 @@ from sv_pgs.compute_budget import ComputeBudget
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
 from sv_pgs.fit_memory import PROCESS_BYTES
-from sv_pgs.model_acceptance import failures
+from sv_pgs.model_acceptance import failures, refusals_of
 from sv_pgs.stage2_wiring import fit_models
 from tests.stores import SAMPLES, trait_store, write_store
 
@@ -202,7 +202,7 @@ def run(work, budget):
         covariate_columns=np.ones((1, 2), dtype=bool), targets=targets[:, None], training=np.ones((SAMPLES, 1), dtype=bool),
         trait_types=[TraitType.QUANTITATIVE], log_variance_offset=None, budget=budget, work_dir=work, seed=3, draw_count=8,
     )
-    failed, = failures(fitted.certificate.refusals, 1)
+    failed, = failures(refusals_of(fitted.certificates), 1)
     return failed, None if failed else score_genetic(store, ScoringPlan.from_models(fitted.scoring), budget)
 
 

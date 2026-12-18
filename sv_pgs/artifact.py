@@ -45,7 +45,7 @@ from sv_pgs.fast_scoring import (
     score_linear_predictor,
 )
 from sv_pgs.finished import IDENTITY_FILE, layout_digest, named_digest
-from sv_pgs.model_acceptance import PUBLISHED_WEIGHT, SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
+from sv_pgs.model_acceptance import PUBLISHED_WEIGHT, acceptance, failures, subset_refusals
 
 
 def read_arrays(path: str | Path, names: Sequence[str], optional: Sequence[str] = ()) -> dict[str, NDArray]:
@@ -107,7 +107,7 @@ def map_archive(path: str | Path, names: Sequence[str]) -> dict[str, NDArray]:
 
 LOGGER = logging.getLogger(__name__)
 
-MODEL_FORMAT = "svpgs-model v15"
+MODEL_FORMAT = "svpgs-model v16"
 _METADATA = "model.json"
 _ARRAYS = "arrays.npz"
 _SCORING_FIELDS = ("store_rows", "signed_means", "signed_scales", "coefficients", "alpha", "covariate_draws", "covariate_spread")
@@ -119,8 +119,8 @@ _DRAW_LAW_PREFIX = "draw_law"
 class Provenance:
     """SHA-256 digests of what produced a model, no identifiers: the ``sv_pgs`` sources, the store's contents, its allele
     identities and transformations (``sites_digest``: any store scored with the model must have the same), the training cohort in
-    any order (``fit_model.cohort_seed``), the whole problem in its own order (``problem_digest``), the records' log
-    reliabilities (``offset_digest``), and each model's prior schema, without which its saved coefficients name no density."""
+    any order (``fit_model.cohort_seed``), the whole problem in its own order (``problem_digest``) and the records' log
+    reliabilities (``offset_digest``)."""
 
     code_digest: str
     store_digest: str
@@ -128,7 +128,6 @@ class Provenance:
     cohort_digest: str
     offset_digest: str
     problem_digest: str
-    prior_digest: str
 
 
 def code_digest() -> str:
@@ -200,8 +199,8 @@ def problem_digest(
 @dataclass(frozen=True)
 class FittedModel:
     """One fitted model per (trait, fold) training set, in ``model_names`` order. ``covariate_columns`` [models, covariates] says
-    which of ``covariate_names`` each adjusted for; alpha is exactly 0 on the others. ``certificate`` holds the certificate's terms
-    as arrays over the models, ``refusals`` why trial steps were refused or a model is the null genetic one. ``noise_variance``
+    which of ``covariate_names`` each adjusted for; alpha is exactly 0 on the others. ``certificate`` holds the terms of the models' certificates
+    as arrays over the models (``model_acceptance.certificate_terms``), ``refusals`` what each has to say in words. ``noise_variance``
     enters a quantitative model's predictive variance."""
 
     model_names: tuple[str, ...]
@@ -211,7 +210,6 @@ class FittedModel:
     noise_variance: F64Array
     hyperparameters: tuple[SavedLaw, ...]
     certificate: Mapping[str, F64Array]
-    fit_counts: Mapping[str, int]
     refusals: tuple[str, ...]
     provenance: Provenance
 
@@ -237,11 +235,7 @@ class FittedModel:
             term = np.asarray(values)
             if term.shape[:1] != (model_count,):
                 raise ValueError(f"certificate term {name!r} needs one entry per model.")
-            # A padded term carries NaN past each model's count, so only the kind is checked, never finiteness.
-            if name == "untried_weights":
-                if term.dtype.kind != "U":
-                    raise ValueError("certificate term 'untried_weights' must hold each model's names as text.")
-            elif term.dtype.kind not in "fiub":
+            if term.dtype.kind not in "fiub":
                 raise ValueError(f"certificate term {name!r} must be a numeric or boolean array.")
 
     @property
@@ -250,9 +244,8 @@ class FittedModel:
 
     @property
     def converged(self) -> BoolArray:
-        """Per model, whether its fit met its own stopping criterion and left no penalty weight untried, or whether the law it learned from samples has settled. Where False, the
-        model is the best state the fit reached."""
-        return np.asarray(self.certificate["outer_criterion_met"], dtype=bool)
+        """Per model, whether its fit has settled. Where False, the model is the state the fit reached."""
+        return np.asarray(self.certificate["settled"], dtype=bool)
 
     @property
     def failed(self) -> dict[str, str]:
@@ -260,43 +253,29 @@ class FittedModel:
         return {name: reason for name, reason in zip(self.model_names, failures(self.refusals, len(self.model_names))) if reason}
 
     def warn_endings(self) -> None:
-        """One warning for each model whose fit failed or did not converge, with the fit's own reasons, or that converged
-        with something left to say (``ending_notes``)."""
+        """One warning for each model whose fit failed or did not settle, and for each that has something to say beside."""
         failed = self.failed
-        for index, converged in enumerate(self.converged):
-            if self.model_names[index] in failed:
-                LOGGER.error("%s FAILED: it has no effects and is never scored; %s", self.model_names[index], failed[self.model_names[index]])
+        for index, (name, settled) in enumerate(zip(self.model_names, self.converged)):
+            if name in failed:
+                LOGGER.error("%s FAILED: it has no effects and is never scored; %s", name, failed[name])
                 continue
-            own, notes, searched = f"model {index}: ", ending_notes(self.certificate, index), bool(self.certificate["penalty_weights"][index])
-            reasons = [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
-            if not searched and self.certificate["effective_effects"][index] == 0.0:  # the covariates alone
+            own = f"model {index}: "
+            notes = [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
+            if self.certificate["found_nothing"][index]:
                 own_score = "genetic score of its own, only what the published scores and its covariates say" if PUBLISHED_WEIGHT in self.certificate else "genetic score, only what its covariates say"
-                LOGGER.warning("%s has no %s: %s", self.model_names[index], own_score, "; ".join(reasons))
-                continue
-            if not converged and searched:
-                notes = [what_was_left(self.certificate, index), *notes]
-            # A search that converged also leaves notes of trials that nobody needs.
-            notes += [reason for reason in reasons if not converged or not searched or reason.startswith(SIZE_OPEN)]
-            if converged and not notes:
-                continue
-            LOGGER.warning("%s %s", self.model_names[index], "; ".join((
-                "converged at the place it reached" if converged
-                else "DID NOT CONVERGE: its effects and scores are the best state the fit reached, not its solution, so compare its scores with the trait in "
-                "people who weren't in the fit before you use them", *notes,
-            )))
+                LOGGER.warning("%s has no %s: %s", name, own_score, "; ".join(notes))
+            elif notes or not settled:
+                LOGGER.warning("%s %s", name, "; ".join(("settled" if settled else (
+                    "DID NOT SETTLE: its effects and scores are those of the state the fit reached and can be far from the best ones, so compare its scores with the trait in "
+                    "people who weren't in the fit before you use them"
+                ), *notes)))
 
 
 def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
     """The models ``names`` of ``model``, in that order, as a fitted model of their own, in the layout a fit of those
     models alone has: each one's scoring model, noise variance, hyperparameters, covariate columns and certificate terms,
-    a term padded to its longest sequence (``fit_model.certificate_parts``: ``<term>_count`` beside it) cut to the
-    subset's longest, and each one's refusals (``fit_model.fit`` writes every one as "model <index>: <reason>"),
-    renumbered to the subset. The whole-fit counts and the provenance are the fit's that made them."""
+    and its refusals, renumbered to the subset. The provenance is the fit's that made them."""
     indices = [model.model_names.index(name) for name in names]
-    certificate = {term: np.asarray(values)[indices] for term, values in model.certificate.items()}
-    for term in model.certificate:
-        if f"{term}_count" in certificate:
-            certificate[term] = certificate[term][:, : int(certificate[f"{term}_count"].max(initial=0))]
     return replace(
         model,
         model_names=tuple(names),
@@ -304,7 +283,7 @@ def model_subset(model: FittedModel, names: Sequence[str]) -> FittedModel:
         scoring=tuple(model.scoring[index] for index in indices),
         noise_variance=np.asarray(model.noise_variance)[indices],
         hyperparameters=tuple(model.hyperparameters[index] for index in indices),
-        certificate=certificate,
+        certificate={term: np.asarray(values)[indices] for term, values in model.certificate.items()},
         refusals=subset_refusals(model.refusals, indices),
     )
 
@@ -370,7 +349,7 @@ def save_model(path: str | Path, model: FittedModel) -> None:
     for name, values in model.certificate.items():
         arrays[f"certificate/{name}"] = np.asarray(values)
     metadata = {
-        "acceptance": acceptance(model.certificate, model.refusals),
+        "acceptance": acceptance(model.converged, model.refusals),
         "format": MODEL_FORMAT,
         "model_names": list(model.model_names),
         "trait_types": [trait_type.value for trait_type in model.trait_types],
@@ -380,7 +359,6 @@ def save_model(path: str | Path, model: FittedModel) -> None:
         "draw_spreads": [scoring.draw_spread for scoring in model.scoring],
         # Only a version to give away (``share``) lacks records that its scores would need.
         **({"missing_variances": missing} if any(missing := [scoring.missing_variance for scoring in model.scoring]) else {}),
-        "fit_counts": {name: int(count) for name, count in model.fit_counts.items()},
         "refusals": list(model.refusals),
         "provenance": asdict(model.provenance),
         "arrays": sorted(arrays),
@@ -463,7 +441,6 @@ def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:
         noise_variance=arrays["noise_variance"],
         hyperparameters=tuple(_law(arrays, index) for index in range(len(scoring))),
         certificate={name.removeprefix("certificate/"): values for name, values in arrays.items() if name.startswith("certificate/")},
-        fit_counts=metadata["fit_counts"],
         refusals=tuple(metadata["refusals"]),
         provenance=Provenance(**metadata["provenance"]),
     )
@@ -572,10 +549,8 @@ def predict_models(
 
 def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, covariates: F64Array, budget: ComputeBudget) -> Prediction:
     """Score the models of ``model`` that have a fit on the store columns ``sample_indices``, distinct and in any order, whose covariates are
-    ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. A model whose
-    search did not settle (``prior_settled``) has no variances and no ranges (NaN) unless its posterior was ``sampled``: its draws spread about the state it stopped at, not about
-    a solution, where sampled ones spread as the posterior at the prior it returns. One
-    that found nothing (``found_nothing``) has none of its genetic scores, near 0 and no measure of what it missed; its
+    ``covariates`` in the model's ``covariate_names`` order without the intercept, from one read of the store. One
+    that found nothing (``found_nothing``) has no variances and no ranges (NaN) of its genetic scores, which are no measure of what it missed; its
     predictive variance stands, since what a fit does not explain is in its noise."""
     (model,), failed = with_fit([model])
     _checked_store([model], store)
@@ -610,14 +585,12 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
             predictive_mean[:, index], predictive_variance[:, index] = probability, probability * (1.0 - probability)
     if not np.all(np.isfinite(predictive_variance)) or np.any(predictive_variance < 0.0):
         raise ValueError("the predictive variance is not finite and non-negative.")
-    known = np.asarray(model.certificate["prior_settled"], dtype=bool) | np.asarray(model.certificate["sampled"], dtype=bool)
     genetic.variances[:] += missing
     # What the people's records lack is a sum over many of them, so nearly normal, and independent of the draws: it lengthens each side of a range as variances add up.
     ends += np.array([-1.0, 1.0])[:, None, None] * (np.hypot(ends, stats.norm.ppf(0.5 * (1.0 + LEVEL)) * np.sqrt(missing)) - np.abs(ends))
     ends += genetic.means
     for unknown in (genetic.variances, *ends):
-        unknown[:, ~known | found_nothing(model.certificate)] = np.nan
-    predictive_variance[:, ~known] = np.nan
+        unknown[:, np.asarray(model.certificate["found_nothing"], dtype=bool)] = np.nan
     given = np.argsort(order)
     return Prediction(
         model_names=model.model_names, failed=failed,
@@ -629,9 +602,8 @@ def predict(model: FittedModel, store: DosageStore, sample_indices: NDArray, cov
 def write_predictions(model_path: str | Path, store_path: str | Path, people_path: str | Path, output_path: str | Path, budget: ComputeBudget) -> dict[str, str]:
     """Score the people of an NPZ file holding ``sample_indices`` [n], their store columns,
     ``covariates`` [n, k] without the intercept and, unless the model has none, the k ``covariate_names``, the model's in
-    any order; write an NPZ of ``model_names``, those with a fit, whether each model ``converged``, how many of its
-    ``penalty_weights`` were ``never_tried``, ``sample_indices`` and the prediction's arrays [n, models], the people in the
-    order given. The models without a fit have no column: the file names them (``failed``, ``failed_reasons``), and they are
+    any order; write an NPZ of ``model_names``, those with a fit, whether each model ``converged``,
+    ``sample_indices`` and the prediction's arrays [n, models], the people in the order given. The models without a fit have no column: the file names them (``failed``, ``failed_reasons``), and they are
     returned, each with the reason. An existing output is never overwritten."""
     output = Path(output_path)
     if output.exists():
@@ -652,12 +624,6 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
     with DosageStore.open(store_path) as store:
         prediction = predict(model, store, people["sample_indices"], values, budget)
     model = model_subset(model, prediction.model_names)
-    unsampled = ~np.asarray(model.certificate["sampled"], dtype=bool) & np.isfinite(prediction.genetic.variances).all(axis=0)
-    if unsampled.any():
-        LOGGER.warning(
-            "genetic_variance is usually too small for %s. In simulations the score plus or minus 1.64 standard deviations held the true genetic value of 66 to 85%% "
-            "of the people, not of 90%% (docs/files.md)", ", ".join(name for name, own in zip(model.model_names, unsampled) if own),
-        )
     with _staging(output) as staging:
         with open(staging / output.name, "wb") as handle:
             np.savez(
@@ -666,8 +632,6 @@ def write_predictions(model_path: str | Path, store_path: str | Path, people_pat
                 failed=np.array(list(prediction.failed), dtype=str),
                 failed_reasons=np.array(list(prediction.failed.values()), dtype=str),
                 converged=model.converged,
-                penalty_weights=model.certificate["penalty_weights"],
-                never_tried=model.certificate["never_tried"],
                 sample_indices=people["sample_indices"],
                 genetic_mean=prediction.genetic.means,
                 genetic_variance=prediction.genetic.variances,

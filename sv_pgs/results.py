@@ -29,7 +29,7 @@ from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_pro
 from sv_pgs.gene_records import GENE_EFFECTS, gene_effects
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.known_genes import add_where_known
-from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, found_nothing
+from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT
 from sv_pgs.neighbours import NEIGHBOURS, Neighbours, gauge_rows, learn, told_rows
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
@@ -473,7 +473,7 @@ def _said_of_published(scores: Sequence[PublishedScore], model: FittedModel, fir
                 before = first.model_names.index(trait)
                 weights += f"; in the first model {first.certificate[PUBLISHED_WEIGHT][before, place]:.3g} ({first.certificate[PUBLISHED_ERROR][before, place]:.2g})"
             lines.append(f"  {trait}: {name} {weights}")
-        if found_nothing(model.certificate)[index]:
+        if model.certificate["found_nothing"][index]:
             lines.append(f"  {trait}: beyond the published scores the fit found no genetic variance it can measure, so its scores have no range")
     behind = "the study behind " + names[0] if len(names) == 1 else "the studies behind " + ", ".join(names[:-1]) + " and " + names[-1]
     return [

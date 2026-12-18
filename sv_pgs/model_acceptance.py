@@ -1,21 +1,17 @@
-"""Whether a fit is certified, and whether its model can be scored.
+"""What a fit says of itself, and whether its model can be scored.
 
-A fit is certified where the state it returns meets the outer criterion with every solve and search finished and every
-diagnostic finite. A model that misses this is still scored and reported, since held-out accuracy measures it whatever
-its convergence, and the report lists it with its codes. ``require_scorable`` refuses only a model whose fit failed;
-no ``ScoringModel`` holds a value that cannot be scored.
-"""
+A trait's fit has settled where the starts of its chains agree on what its data say (``settled``). A model whose fit hasn't is still scored and reported, since held-out accuracy
+measures it all the same, and the report lists it. ``require_scorable`` refuses only a model whose fit failed; no ``ScoringModel`` holds a value that cannot be scored."""
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
+from dataclasses import dataclass, field
 
 import numpy as np
 
 from sv_pgs._typing import BoolArray, NDArray
 from sv_pgs.config import InputError
-
-FINITE_TERMS = ("remaining_gain", "mean_move", "noise_gain", "prediction_move")
-"""The certificate's measured terms, one number a model: one that is not finite was not measured."""
+from sv_pgs.settled import Verdict
 
 PUBLISHED_WEIGHT, PUBLISHED_ERROR = "published_weight", "published_error"
 """The terms [models, scores] that a model with published scores has (``published_parts``)."""
@@ -23,12 +19,48 @@ PUBLISHED_WEIGHT, PUBLISHED_ERROR = "published_weight", "published_error"
 
 FIT_FAILED = "the fit failed: "
 """How the refusal begins of a model whose fit has no solution on any route: the model has no effects, not even its covariates'."""
-SIZE_OPEN = "the data leave its scores open: "
-"""How the note begins of a model whose average is over scores that differ from it by more than its own size."""
+
+LAW_TERMS = {
+    "law_apart": "apart", "law_apart_error": "error", "law_evidence": "evidence", "law_chance": "chance", "law_change": "change", "law_change_error": "change_error", "law_alike": "alike",
+    "law_drift": "drift",
+}
+"""What is saved of the ``Verdict`` on a law, under which names."""
+
+
+@dataclass(frozen=True)
+class FitCertificate:
+    """What one model's fit says of itself, saved beside the model.
+
+    ``settled``: whether it has settled, as every fit has that learned no law. ``notes``: what there is to say of it, in words. ``found_nothing``: whether it has the covariates alone,
+    since no record can tell anything about the trait. ``chains_error``: how far its chains' halves lie apart, as a share of the score's variance, NaN for a model that no chains sampled.
+    ``law``: the numbers of the verdict on the law that it learned (``LAW_TERMS``), none where it learned none."""
+
+    settled: bool
+    notes: tuple[str, ...]
+    found_nothing: bool = False
+    chains_error: float = np.nan
+    law: dict[str, float] = field(default_factory=dict)
+
+    @classmethod
+    def of(cls, verdict: Verdict | None, *, settled: bool, notes: tuple[str, ...], chains_error: float) -> FitCertificate:
+        """That of a sampled model, with the ``verdict`` on its law where it learned one."""
+        return cls(settled, notes, chains_error=chains_error, law={} if verdict is None else {term: float(getattr(verdict, name)) for term, name in LAW_TERMS.items()})
+
+
+def certificate_terms(certificates: Sequence[FitCertificate]) -> dict[str, NDArray]:
+    """The certificates' terms as a model's file holds them, one entry a model."""
+    return {name: np.array([getattr(own, name) for own in certificates]) for name in ("settled", "found_nothing", "chains_error")} | {
+        term: np.array([own.law.get(term, np.nan) for own in certificates]) for term in LAW_TERMS
+    }
+
+
+def refusals_of(certificates: Sequence[FitCertificate]) -> tuple[str, ...]:
+    """The certificates' notes, each with its model's index."""
+    return tuple(f"model {index}: {note}" for index, own in enumerate(certificates) for note in own.notes)
 
 
 def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[str, ...]:
-    """Select and renumber the model-indexed refusal notes written by ``stage2_wiring.fit_models``."""
+    """Select and renumber the notes that ``refusals_of`` wrote."""
     renumbered = {index: position for position, index in enumerate(indices)}
     selected = []
     for refusal in refusals:
@@ -41,73 +73,12 @@ def subset_refusals(refusals: Sequence[str], indices: Sequence[int]) -> tuple[st
     return tuple(selected)
 
 
-ENDING_TERMS = ("open_stages", "penalty_weights", "never_tried", "untried_weights", "refused_releases", "fell", "effective_effects", "draw_tolerance", "prior_settled", "chains_error")
-
-
-def found_nothing(terms: Mapping[str, NDArray]) -> BoolArray:
-    """Per model, whether the number of effects its data determine (``effective_effects``) is below half of ``draw_tolerance``,
-    1 / (2K). All effects together are then worth less than the tolerance the fit is solved to: it cannot tell its prior
-    from none, so how far its genetic scores spread says nothing about how well they are known. A published score doesn't count here: beside it the error of its weight is known, but not that of
-    what the trait's own effects would add."""
-    return np.asarray(terms["effective_effects"]) < 0.5 * np.asarray(terms["draw_tolerance"])
-
-
-def ending_notes(terms: Mapping[str, np.ndarray], index: int) -> list[str]:
-    """What stands with the word "converged" for model ``index``: it speaks for the last stage of the fit, whose criterion
-    looks only at the penalty weights its plans were free to move, from the place it reached
-    (``trait_fit.FitCertificate``'s last terms), and it may have found nothing there (``found_nothing``)."""
-    open_stages, weights, untried, names, refused, fell, *_, tolerance, _settled, chains = (np.asarray(terms[name])[index] for name in ENDING_TERMS)
-    return [note for said, note in (
-        (open_stages, f"stages of its fit that ended without meeting their criterion: {open_stages}"),
-        (untried, f"{untried} of {weights} penalty weights were never tried: {names}"),
-        (refused, f"{refused} of {weights} penalty weights were released and put back"),
-        (fell, f"a stage of its fit ended at least {fell:.3g} nats below an earlier place of its own"),
-        (found_nothing(terms)[index], ("beyond the published scores " if PUBLISHED_WEIGHT in terms else "") + "it found no genetic variance it can measure, so its genetic scores have no variance"),
-        (chains > tolerance, f"its chains leave an error of {chains:.2g} of its score's variance, more than the {tolerance:.2g} that its draws have"),
-    ) if said]
-
-
-def what_was_left(terms: Mapping[str, np.ndarray], index: int) -> str:
-    """How far model ``index``, whose fit did not converge, was from its criterion, as far as the search measured it: the gain its
-    last look at the prior still promised. No measure of the scores: a fit can be close here and predict badly, or the reverse."""
-    gain, enough = float(np.asarray(terms["remaining_gain"])[index]), 0.5 * float(np.asarray(terms["draw_tolerance"])[index])
-    if gain <= enough and np.asarray(terms["never_tried"])[index]:
-        return "its prior promised no more where it was searched, and nobody knows what the weights it never tried would gain"
-    if np.isfinite(gain):
-        return f"its prior still promised a gain of {gain:.3g} nats, and {enough:.2g} is where a fit has converged"
-    looks = np.asarray(terms["outer_history"])[index][: int(np.asarray(terms["outer_history_count"])[index])]
-    looks = looks[np.isfinite(looks)]
-    return "how much its prior could still gain is not known at the state it returned" + (f"; the search's last look that could tell promised {looks[-1]:.3g} nats" if looks.size else "")
-
-
-def acceptance(certificate: Mapping[str, NDArray], refusals: Sequence[str]) -> dict:
-    """The verdict on the models a certificate's per-model terms and ``refusals`` are of (``fit_model.certificate_parts``):
-    ``accepted``, and ``issues``, each a code, a severity and a detail. A fatal issue is what costs acceptance."""
-    issues = []
-
-    def issue(code: str, severity: str, detail: str) -> None:
-        issues.append({"code": code, "severity": severity, "detail": detail})
-
-    for code, failed in (("outer_criterion_met", ~np.asarray(certificate["outer_criterion_met"], dtype=bool)),
-                         ("budget_unresolved", certificate["budget_unresolved"]), ("restored_best", certificate["restored_best"])):
-        if np.any(failed):
-            issue(code, "fatal", "At least one returned model failed this check")
-    # Refused trials of the line search without a fixed point, not the state of the returned model.
-    if np.any(certificate["unresolved"]):
-        issue("unresolved_trials", "info", "Some refused trial states had no fixed point")
-    for code in FINITE_TERMS:
-        if not np.all(np.isfinite(certificate[code])):
-            issue(code, "fatal", "Non-finite returned-state diagnostic")
-    for index in range(len(certificate["outer_criterion_met"])):
-        for note in ending_notes(certificate, index):
-            issue("fit_ending", "info", f"model {index}: {note}")
+def acceptance(settled: BoolArray, refusals: Sequence[str]) -> dict:
+    """The verdict on the models of which ``settled`` and ``refusals`` speak: ``accepted``, and ``issues``, each a code, a severity and a detail. A fatal issue is what costs acceptance."""
+    issues = [{"code": "not_settled", "severity": "fatal", "detail": f"model {index}: its fit did not settle"} for index in np.flatnonzero(~np.asarray(settled, dtype=bool)).tolist()]
     for reason in refusals:
-        if f": {FIT_FAILED}" in reason:
-            issue("fit_failed", "fatal", reason)
-        elif "lattice check unresolved" in reason:
-            issue("quadrature_unresolved", "fatal", reason)
-        else:
-            issue("fit_note", "info", reason)
+        code, severity = ("fit_failed", "fatal") if f": {FIT_FAILED}" in reason else ("fit_note", "info")
+        issues.append({"code": code, "severity": severity, "detail": reason})
     return {"accepted": not any(entry["severity"] == "fatal" for entry in issues), "issues": issues}
 
 
@@ -128,7 +99,7 @@ def failures(refusals: Sequence[str], model_count: int) -> list[str]:
 
 
 def require_scorable(model) -> None:
-    decision = acceptance(model.certificate, model.refusals)
+    decision = acceptance(model.converged, model.refusals)
     codes = unscorable_codes(decision)
     if codes:
         raise InputError(f"Model cannot be scored: {'; '.join(i['detail'] for i in decision['issues'] if i['code'] in codes)}")

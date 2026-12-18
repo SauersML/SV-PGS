@@ -267,7 +267,6 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
                 store, np.arange(cohort.training.size), cohort.covariates[cohort.training], phenotypes, seed=traits.STUDY_SEED, **{"laws": [true_law(truth)] * len(folders)} if given else {},
             )
         seconds = time.time() - started
-    certificate = fitted.certificate
     results = []
     for index, folder in enumerate(folders):
         scoring = fitted.scoring[index]
@@ -284,8 +283,7 @@ def fit_arm(cohort: Cohort, folders: list[Path], arm: str) -> list[dict]:
             "scores": None if not found else engine_scores(scoring, cohort),
             "meta": {
                 "arm": arm, "fit_seconds": seconds, "fitted_together": len(folders), "noise_variance": float(fitted.noise_variance[index]),
-                "converged": bool(certificate.outer_criterion_met[index]), "passes": int(certificate.passes),
-                "refusals": [reason for reason in certificate.refusals if reason.startswith(f"model {index}: ")],
+                "converged": fitted.certificates[index].settled, "refusals": list(fitted.certificates[index].notes),
             },
         })
     return results

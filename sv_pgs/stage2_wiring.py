@@ -55,6 +55,7 @@ from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.fit_memory import FitSize, Learning, kept_bytes, learned_bytes, learned_on_card_bytes, learned_within, once_bytes, placed, require_learned, table_size, unasked_bytes
 from sv_pgs.host_kernels import one_processor_free
 from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker, memory_scope
+from sv_pgs.model_acceptance import FitCertificate
 from sv_pgs.annotation_design import LawColumns, checked_log_reliability, most_law_columns, small_kinds, structural_records
 from sv_pgs.covariates import CovariateBasis, covariate_basis, shared_covariates
 from sv_pgs.effect_law import OwnColumns, SavedLaw
@@ -66,7 +67,7 @@ from sv_pgs.store_block_source import (
 from sv_pgs.shared_codes import Held, TrainingCodes, free_bytes, held_bytes, on_memory, reading_bytes
 from sv_pgs.trait_data import DualGaussian
 from sv_pgs.trait_fit import (
-    FitCertificate, FittedPeople, GivenLaw, ModelFit, covariate_least_squares, failed_model, fit_from_samples, null_binary_model, null_genetic_model,
+    FittedPeople, GivenLaw, ModelFit, covariate_least_squares, failed_model, fit_from_samples, null_binary_model, null_genetic_model,
     scoring_models,
 )
 from sv_pgs.variant_typing import REPLACED_BASE
@@ -76,9 +77,7 @@ class FittedModels:
     scoring: list[ScoringModel]
     noise_variance: F64Array
     hyperparameters: tuple[SavedLaw, ...]
-    certificate: FitCertificate
-    # Each model's prior schema (``prior_schema_digest``), which its fitted hyperparameters alone do not identify.
-    prior_digests: tuple[str, ...]
+    certificates: tuple[FitCertificate, ...]
     # What each yes/no trait's fit says about the people of its group, and the groups: their models and their rows of the cohort, in that order (``related_traits``).
     people: tuple[FittedPeople | None, ...]
     groups: tuple[tuple[I64Array, I64Array], ...]
@@ -130,23 +129,6 @@ def stage0_candidates(store: DosageStore, training_columns: I64Array, log_reliab
     table = store.variant_table
     sums = np.asarray(table.sum_code, dtype=np.float64)[rows]
     return rows[count * np.asarray(table.sum_code2, dtype=np.float64)[rows] - sums * sums > 0.0]
-
-
-def _merged_certificate(certificates: Sequence[FitCertificate]) -> FitCertificate:
-    """One certificate over the request's models from each one's, in model order: per-model terms stacked, whole-fit counts summed,
-    refusals joined with their model's index."""
-    values = {}
-    for field in dataclasses.fields(FitCertificate):
-        parts = [getattr(certificate, field.name) for certificate in certificates]
-        if field.name == "refusals":
-            values[field.name] = tuple(f"model {model}: {reason}" for model, part in enumerate(parts) for reason in part)
-        elif isinstance(parts[0], tuple):
-            values[field.name] = tuple(entry for part in parts for entry in part)
-        elif np.ndim(parts[0]) == 0:
-            values[field.name] = sum(map(int, parts))
-        else:
-            values[field.name] = np.concatenate([np.asarray(part) for part in parts])
-    return FitCertificate(**values)
 
 
 def _for_covariates(coefficients: F64Array, scoring: ScoringModel) -> ScoringModel:
@@ -429,7 +411,7 @@ def _stage0(
 @dataclass(frozen=True)
 class _LawRecords:
     """The records that say something about the measured traits of one Stage 0, its ``statistics``: their ``places`` among the group's, and what a law is learned over, over all of the group's:
-    the ``columns`` and each one's own log ``scale``, 0 for a record that isn't among theirs. The ``digest`` names all of it.
+    the ``columns`` and each one's own log ``scale``, 0 for a record that isn't among theirs.
 
     ``LawColumns.at`` has the scale per standard deviation, a law's is per standard deviation that the covariates leave (``trait_data.Trait.left``). So their share goes into it: an effect per allele
     then has the variance that its record's frequency and annotations say, however much of the record the covariates explain."""
@@ -438,7 +420,6 @@ class _LawRecords:
     places: I64Array
     columns: OwnColumns
     scale: F64Array
-    digest: str
 
     @classmethod
     def of(cls, statistics: GenotypeSufficientStatistics, members: I64Array, codes_per_unit: NDArray, law: LawColumns) -> _LawRecords:
@@ -447,7 +428,7 @@ class _LawRecords:
         places = np.searchsorted(members, rows)
         columns, scale = law.at(places, _dosage_variance(statistics, codes_per_unit), statistics.sample_count)
         scale[places] += np.log(statistics.diagonal)[statistics.ties.group]
-        return cls(statistics, places, columns, scale, named_digest({"rows": rows, "law": law.digest, "frequency": columns.frequency, "scale": scale}))
+        return cls(statistics, places, columns, scale)
 
 
 def _dosage_variance(statistics: GenotypeSufficientStatistics, codes_per_unit: NDArray) -> F64Array:
@@ -668,7 +649,6 @@ def _fit_group(
         scoring, = scoring_models(learned, statistics, [trait_type], seed=_seed(seed, 2), records=own.places, folder=work_dir)
         return ModelFit(
             scoring=_for_covariates(coefficients[genetic[column]], scoring), noise=float(learned.noise_variance[0]), hyperparameters=learned.hyperparameters[0], certificate=learned.certificate,
-            prior_digest=own.digest,
         )
 
     for column in set(range(count)) - set(lacking):
@@ -932,8 +912,7 @@ def fit_models(
         scoring=[fit.scoring for fit in finished],
         noise_variance=np.array([fit.noise for fit in finished]),
         hyperparameters=tuple(fit.hyperparameters for fit in finished),
-        certificate=_merged_certificate([fit.certificate for fit in finished]),
-        prior_digests=tuple(fit.prior_digest for fit in finished),
+        certificates=tuple(fit.certificate for fit in finished),
         people=tuple(fit.people for fit in finished),
         groups=tuple(fitted_groups),
     )

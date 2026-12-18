@@ -39,51 +39,17 @@ from sv_pgs.first_compile import compile_first
 from sv_pgs.first_fit import Ended
 from sv_pgs.gene_records import WithGenes
 from sv_pgs.known_genes import add_where_known
+from sv_pgs.model_acceptance import certificate_terms, refusals_of
 from sv_pgs.progress import log, tell, timing
 from sv_pgs.published_parts import parts_of, with_published
 from sv_pgs.related_traits import with_relatives
 from sv_pgs.score_files import PublishedScore
 from sv_pgs import stage2_wiring
 from sv_pgs.stage2_wiring import Needed, fit_models, held_out, model_groups, request_needs, store_log_reliability
-from sv_pgs.trait_fit import FitCertificate
 
 # Chosen by hand: derive it from the Monte Carlo accuracy that the scores need.
 DRAW_COUNT = 64
-"""The posterior draws of a model's effects, K. Every tolerance of the certificate is 1/(2K) nats."""
-
-
-@dataclasses.dataclass(frozen=True)
-class CertificateParts:
-    terms: dict[str, np.ndarray]
-    counts: dict[str, int]
-    refusals: tuple[str, ...]
-
-
-def certificate_parts(certificate: FitCertificate, model_count: int) -> CertificateParts:
-    """The certificate as arrays with one row per model, counts of the whole fit, and refusals.
-
-    Sequences of different lengths are padded with NaN; ``<name>_count`` holds the length of each."""
-    terms: dict[str, np.ndarray] = {}
-    counts: dict[str, int] = {}
-    refusals: tuple[str, ...] = ()
-    for field in dataclasses.fields(certificate):
-        value = getattr(certificate, field.name)
-        if isinstance(value, tuple) and all(isinstance(entry, str) for entry in value):
-            refusals = value
-        elif isinstance(value, tuple):
-            lengths = np.array([np.asarray(entry).shape[0] for entry in value], dtype=np.int64)
-            if lengths.shape != (model_count,):
-                raise ValueError(f"certificate term {field.name!r} needs one sequence per model.")
-            padded = np.full((model_count, int(lengths.max(initial=0))), np.nan)
-            for model, entry in enumerate(value):
-                padded[model, : lengths[model]] = entry
-            terms[field.name] = padded
-            terms[f"{field.name}_count"] = lengths
-        elif np.ndim(value) == 0:
-            counts[field.name] = int(value)
-        else:
-            terms[field.name] = np.asarray(value)
-    return CertificateParts(terms=terms, counts=counts, refusals=refusals)
+"""The posterior draws of a model's effects."""
 
 
 def _where_any(names: Sequence[str], people: BoolArray) -> str:
@@ -342,13 +308,12 @@ def fit(request: FitRequest) -> FittedModel | None:
     )
     if fitted is None:
         return None
-    parts = certificate_parts(fitted.certificate, model_count)
     trained = request.training.any(axis=1)
     scoring = with_relatives(fitted, covariates, adjusted, request.targets, request.work_dir)
     if genes is not None:
         people = request.store_columns[request.training.argmax(axis=0)]  # one whom each model is fitted on
         scoring = [genes.on_variants(own, int(person), request.work_dir) for own, person in zip(scoring, people)]
-    scoring, certificate = with_published(scoring, published, parts.terms, request.work_dir)
+    scoring, certificate = with_published(scoring, published, certificate_terms(fitted.certificates), request.work_dir)
     result = FittedModel(
         model_names=request.model_names,
         covariate_names=request.covariate_names,
@@ -357,8 +322,7 @@ def fit(request: FitRequest) -> FittedModel | None:
         noise_variance=np.asarray(fitted.noise_variance, dtype=np.float64),
         hyperparameters=tuple(fitted.hyperparameters),
         certificate=certificate,
-        fit_counts=parts.counts,
-        refusals=parts.refusals,
+        refusals=refusals_of(fitted.certificates),
         provenance=Provenance(
             code_digest=code_digest(),
             store_digest=store_key,
@@ -366,8 +330,6 @@ def fit(request: FitRequest) -> FittedModel | None:
             cohort_digest=cohort_digest([research_id for research_id, kept in zip(request.research_ids, trained) if kept]),
             offset_digest=identity["offset"],
             problem_digest=identity["problem"],
-            # One digest over the models' own prior schemas, in model order.
-            prior_digest=hashlib.sha256("\n".join(fitted.prior_digests).encode()).hexdigest(),
         ),
     )
     result.warn_endings()

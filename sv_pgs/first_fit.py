@@ -36,7 +36,7 @@ class Ended:
         index = model.model_names.index(name)
         law, scoring = model.hyperparameters[index], model.scoring[index]
         learned = scoring.trait_type == TraitType.QUANTITATIVE and isinstance(law, SavedLaw) and law.starts.size > 0
-        return cls(model, index, row_of) if learned and model.certificate["prior_settled"][index] and scoring.draw_count >= CHAINS else None
+        return cls(model, index, row_of) if learned and model.converged[index] and scoring.draw_count >= CHAINS else None
 
     def law_over(self, columns: LawColumns) -> SavedLaw | None:
         """The same law in numbers for these ``columns``, whose means, spreads and level are those of other people; None where they are other columns."""

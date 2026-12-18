@@ -227,21 +227,15 @@ def _offset_digests(store: DosageStore, reliability: F64Array) -> dict[str, str]
     return {arm: fit_model.offset_digest(arm_log_reliability(store.variant_table, reliability, arm)) for arm in ARMS}
 
 
-def _endings(fitted: Any) -> dict[str, list[Any]]:
-    """Per model of a trait's fit, whether it converged and, beside that, how many of its stages ended without meeting their
-    criterion, its penalty weights and how many were never tried, and how far other random orders would move its scores."""
-    return {term: np.asarray(fitted.certificate[term]).tolist() for term in ("outer_criterion_met", "open_stages", "penalty_weights", "never_tried")}
-
-
 def _described(fitted: Any, offsets: Mapping[str, str], variants: Mapping[str, Any]) -> dict[str, Any]:
     """The values of a saved model's record: its models, their verdicts, the ``offsets`` (``_offset_digests``) it was fitted with and the run's
     ``variants`` (``_variants``), which a driver without the store reads here."""
     return {
         "models": list(fitted.model_names),
         "fitted_records": [int(scoring.store_rows.shape[0]) for scoring in fitted.scoring],
-        **_endings(fitted),
+        "settled": np.asarray(fitted.converged).tolist(),
         "refusals": [str(refusal) for refusal in fitted.refusals],
-        "acceptance": acceptance(fitted.certificate, fitted.refusals),
+        "acceptance": acceptance(fitted.converged, fitted.refusals),
         "offset_digests": dict(offsets),
         "variants": dict(variants),
     }
@@ -398,7 +392,7 @@ def fit_step(run: Run, directory: Path) -> dict[str, Any] | None:
         "arms": {
             arm: {
                 "models": sum(len(values["models"]) for values in by_trait.values()),
-                "outer_criterion_met": sum(sum(values["outer_criterion_met"]) for values in by_trait.values()),
+                "settled": sum(sum(values["settled"]) for values in by_trait.values()),
                 "refusals": sum(len(values["refusals"]) for values in by_trait.values()),
                 "uncertified": [name for name in cohort.trait_names if not by_trait[name]["acceptance"]["accepted"]],
                 "failed": [name for name in cohort.trait_names if unscorable_codes(by_trait[name]["acceptance"])],

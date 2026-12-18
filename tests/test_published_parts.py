@@ -13,7 +13,7 @@ from sv_pgs.config import InputError
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.fit_model import FitRequest, fit, request_problem
 from sv_pgs.genotype_files import import_genotypes
-from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, ending_notes
+from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT
 from sv_pgs.published_parts import PublishedPart, parts_of, with_published
 from sv_pgs.results import MODEL, SUMMARY, fit_people
 from sv_pgs.score_files import PublishedScore
@@ -89,12 +89,11 @@ def test_a_trait_that_adds_nothing_to_a_published_score_has_scores_and_no_range(
     model, people, rows = _with_covariate(_model(rng, root), rng, 5, 0.0, None), np.arange(PEOPLE), np.arange(9)
     with DosageStore.open(root) as store:
         part, = parts_of([_score(rows, rng.normal(size=rows.size))], store, people, cpu_budget())
-        scoring, terms = with_published(model.scoring, [part], {**model.certificate, "effective_effects": np.array([5.0, 0.0])}, tmp_path)
+        scoring, terms = with_published(model.scoring, [part], {**model.certificate, "found_nothing": np.array([False, True])}, tmp_path)
         out = replace(model, covariate_names=("age",), covariate_columns=np.ones((2, 1), dtype=bool), scoring=scoring, certificate=terms)
         found = predict(out, store, people, rng.normal(size=(PEOPLE, 1)), cpu_budget())
     assert np.isfinite(found.genetic.means).all() and np.isfinite(found.predictive_mean).all()
     assert np.isfinite(found.genetic_range[:, :, 0]).all() and np.isnan(found.genetic_range[:, :, 1]).all()
-    assert any("beyond the published scores it found no genetic variance" in note for note in ending_notes(terms, 1))
 
 
 def test_a_trait_without_a_fit_gets_no_effects(tmp_path: Path) -> None:
@@ -103,7 +102,7 @@ def test_a_trait_without_a_fit_gets_no_effects(tmp_path: Path) -> None:
     own = model.scoring[0]
     nothing = replace(own, alpha=np.zeros(3), covariate_draws=np.zeros((3, 5)), covariate_spread=np.zeros((3, 0)))
     part = PublishedPart(name="PGS000001", rows=np.arange(RECORDS), effects=np.ones(RECORDS), means=np.zeros(RECORDS), scales=np.ones(RECORDS), above=0.0, values=rng.normal(size=PEOPLE))
-    (left,), _terms = with_published([nothing], [part], {"effective_effects": np.zeros(1)}, tmp_path)
+    (left,), _terms = with_published([nothing], [part], {"found_nothing": np.ones(1, dtype=bool)}, tmp_path)
     np.testing.assert_array_equal(left.store_rows, own.store_rows)
     assert left.alpha.size == 2
 
@@ -145,7 +144,7 @@ def test_a_finished_result_is_not_taken_for_that_of_another_file(tmp_path: Path,
     store, file = tmp_path / "stated", tmp_path / "PGS000001.txt"
     import_genotypes([tmp_path / "own.vcf"], store, None, 1, 1 << 30, build="GRCh38")
     model = _model(np.random.default_rng(1), store)
-    model = replace(model, certificate={**model.certificate, "effective_effects": np.array([5.0, 0.0]), PUBLISHED_WEIGHT: np.array([[0.5], [0.25]]), PUBLISHED_ERROR: np.array([[0.1], [0.05]])})
+    model = replace(model, certificate={**model.certificate, "found_nothing": np.array([False, True]), PUBLISHED_WEIGHT: np.array([[0.5], [0.25]]), PUBLISHED_ERROR: np.array([[0.1], [0.05]])})
 
     def written(weight: float) -> None:
         rows = "".join(f"1\t{1_000 + 100 * number}\tG\tA\t{weight}\n" for number in range(5))

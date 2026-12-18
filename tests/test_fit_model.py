@@ -22,8 +22,7 @@ from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import IDENTITY_FILE, Unit, tree_digest
 from sv_pgs.fit_model import write_model
-from sv_pgs.model_acceptance import FIT_FAILED
-from sv_pgs.trait_fit import FitCertificate
+from sv_pgs.model_acceptance import FIT_FAILED, LAW_TERMS, FitCertificate, certificate_terms, refusals_of
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store
@@ -39,27 +38,12 @@ def _request(store_root: Path, arguments: dict[str, Any], work_dir: Path, seed: 
     return fit_model.FitRequest(store=DosageStore.open(store_root), **arguments, budget=cpu_budget(), work_dir=work_dir, seed=seed)
 
 
-def _certificate(model_count: int, generator: np.random.Generator) -> FitCertificate:
-    """A certificate with every field filled by its annotated kind, so a new driver field needs no test change."""
-    values: dict[str, Any] = {}
-    for field in dataclasses.fields(FitCertificate):
-        kind = str(field.type)
-        if kind == "tuple[str, ...]":
-            values[field.name] = ("model 1: the test refuses it",)
-        elif kind.startswith("tuple["):
-            values[field.name] = tuple(generator.normal(size=model + 1) for model in range(model_count))
-        elif kind == "int":
-            values[field.name] = int(generator.integers(1, 50))
-        elif kind.startswith("I64Array"):
-            values[field.name] = generator.integers(0, 9, size=model_count)
-        elif kind.startswith("BoolArray"):
-            values[field.name] = generator.uniform(size=model_count) < 0.5
-        else:
-            values[field.name] = generator.uniform(size=model_count)
-    values.update(outer_criterion_met=np.arange(model_count) != 1, unresolved=np.zeros(model_count, dtype=np.int64),
-                  budget_unresolved=np.zeros(model_count, dtype=np.int64), restored_best=np.zeros(model_count, dtype=bool),
-                  untried_weights=np.array(["length"] * model_count))
-    return FitCertificate(**values)
+def _certificates(model_count: int, generator: np.random.Generator) -> tuple[FitCertificate, ...]:
+    """Every fit but the second has settled."""
+    return tuple(
+        FitCertificate(settled=model != 1, notes=("the test refuses it",) * (model == 1), chains_error=generator.uniform(), law={term: generator.uniform() for term in LAW_TERMS})
+        for model in range(model_count)
+    )
 
 
 @dataclasses.dataclass(frozen=True)
@@ -67,8 +51,7 @@ class _StubFit:
     scoring: list[ScoringModel]
     noise_variance: np.ndarray
     hyperparameters: tuple[SavedLaw, ...]
-    certificate: FitCertificate
-    prior_digests: tuple[str, ...]
+    certificates: tuple[FitCertificate, ...]
     people: tuple[None, ...]
     groups: tuple[tuple[np.ndarray, np.ndarray], ...] = ()
 
@@ -122,8 +105,7 @@ class _StubDriver:
             scoring=scoring,
             noise_variance=np.array(noise),
             hyperparameters=tuple(dataclasses.replace(SavedLaw.none(), level=generator.normal(size=1)) for _ in scoring),
-            certificate=_certificate(len(scoring), generator),
-            prior_digests=tuple(f"prior-schema-of-model-{index}" for index in range(len(scoring))),
+            certificates=_certificates(len(scoring), generator),
             people=(None,) * len(scoring),
         )
         self.results.append(result)
@@ -188,24 +170,13 @@ def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path:
         (store_root / IDENTITY_FILE).unlink()
     cohort = _cohort(np.random.default_rng(2))
     model = fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 5))
-    fitted = driver.results[0].certificate
+    fitted = driver.results[0].certificates
     assert model.model_names == cohort.model_names and model.trait_types == cohort.trait_types
     np.testing.assert_array_equal(model.covariate_columns, cohort.covariate_columns)
     assert all(scoring.alpha[2] == 0.0 for scoring in model.scoring[:2]) and model.scoring[2].alpha[2] != 0.0
-    for field in dataclasses.fields(FitCertificate):
-        value = getattr(fitted, field.name)
-        if str(field.type) == "tuple[str, ...]":
-            assert model.refusals == value
-        elif str(field.type).startswith("tuple["):
-            counts = model.certificate[f"{field.name}_count"]
-            np.testing.assert_array_equal(counts, [entry.shape[0] for entry in value])
-            for index, entry in enumerate(value):
-                np.testing.assert_array_equal(model.certificate[field.name][index, : counts[index]], entry)
-                assert np.all(np.isnan(model.certificate[field.name][index, counts[index] :]))
-        elif str(field.type) == "int":
-            assert model.fit_counts[field.name] == value
-        else:
-            np.testing.assert_array_equal(model.certificate[field.name], value)
+    assert model.refusals == refusals_of(fitted) and model.certificate.keys() == certificate_terms(fitted).keys()
+    for name, values in certificate_terms(fitted).items():
+        np.testing.assert_array_equal(model.certificate[name], values)
     assert model.provenance.store_digest == tree_digest(store_root)
     assert model.provenance.sites_digest == sites_digest(store_root)
     assert model.provenance.cohort_digest == cohort_digest(cohort.research_ids)
@@ -215,15 +186,14 @@ def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path:
 def test_a_fit_names_the_model_that_did_not_converge(tmp_path: Path, store_root: Path, driver: _StubDriver, caplog) -> None:
     cohort = _cohort(np.random.default_rng(7))
     model = fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 7))
-    np.testing.assert_array_equal(model.certificate["outer_criterion_met"], driver.results[0].certificate.outer_criterion_met)
-    warned = [record.getMessage().split(" DID NOT CONVERGE")[0] for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
+    assert model.converged.tolist() == [own.settled for own in driver.results[0].certificates]
+    warned = [record.getMessage().split(" DID NOT SETTLE")[0] for record in caplog.records if "DID NOT SETTLE" in record.getMessage()]
     assert warned == [cohort.model_names[1]]
 
 
 def test_the_provenance_identifies_the_whole_fitting_problem(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
     """I11: the cohort digest sorts, so it is blind to which store column each person was read from and to every
-    model's own training set. The problem digest is not, and the prior digest identifies the schema the saved
-    hyperparameters are written on."""
+    model's own training set. The problem digest is not."""
     cohort = _cohort(np.random.default_rng(8))
     base = fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "a", 5)).provenance
     order = np.argsort(cohort.research_ids)
@@ -250,8 +220,6 @@ def test_the_provenance_identifies_the_whole_fitting_problem(tmp_path: Path, sto
         fit_model.request_problem(_request(store_root, cohort.arguments() | {"targets": np.where(cohort.training, cohort.targets, value)}, tmp_path / "g", 5)) for value in (0.0, 7.0)
     )
     assert known == other_known != base.problem_digest
-    # The prior schema is the driver's, and the same problem twice gives the same provenance.
-    assert base.prior_digest == fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "e", 5)).provenance.prior_digest
     assert base.problem_digest == fit_model.fit(_request(store_root, cohort.arguments(), tmp_path / "f", 5)).provenance.problem_digest
 
 
@@ -322,7 +290,8 @@ def test_a_trait_without_a_fit_is_named_failed(
 ) -> None:
     def failing(**arguments):
         fitted = driver(**arguments)
-        return dataclasses.replace(fitted, certificate=dataclasses.replace(fitted.certificate, refusals=(f"model 1: {FIT_FAILED}no start",)))
+        first, second, *others = fitted.certificates
+        return dataclasses.replace(fitted, certificates=(first, dataclasses.replace(second, notes=(f"{FIT_FAILED}no start",)), *others))
 
     monkeypatch.setattr(fit_model, "fit_models", failing)
     cohort = _cohort(np.random.default_rng(5))

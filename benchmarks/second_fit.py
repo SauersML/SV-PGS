@@ -86,10 +86,10 @@ class Fits:
         found = {
             "trait": name, "fit": label, "seed": seed, "people": np.count_nonzero(people), "genetic r2": round(r2[0], 5), "r2": round(r2[1], 5), "seconds": round(seconds, 1),
             "learning": round(parts.get("law_learning", 0.0), 1), "sampling": round(parts["posterior_chains"], 1), "noise": round(float(model.noise_variance[0]), 5),
-            "settled": bool(model.certificate["prior_settled"][0]),
+            "settled": bool(model.converged[0]),
         }
         if kept is not None:
-            model.certificate["prior_settled"][:] = True  # so that the others can go on from it: whether it had settled is in its row
+            model.certificate["settled"][:] = True  # so that the others can go on from it: whether it had settled is in its row
             save_model(kept, model)
         # The model has files in the folder mapped. A network disk keeps the names of such files until the program ends, so what it keeps stays for now.
         del model

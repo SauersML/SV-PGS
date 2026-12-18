@@ -44,7 +44,7 @@ SCORED = 500
 CLEARLY = 0.02
 STOPPED = 10
 COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2",
-           "modes", "seconds", "sweeps", "again", "commit", "note")
+           "seconds", "sweeps", "again", "commit", "note")
 
 
 @dataclass
@@ -253,10 +253,10 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
         own = model_subset(model, [trait_name])
         row: dict[str, object] = {"ridge_r2": accuracy(data.genetic[scored, index], ridge(data, index))[0],
                                   "converged": "yes" if own.converged[0] else "no"}
-        failed = bool(unscorable_codes(acceptance(own.certificate, own.refusals)))
+        failed = bool(unscorable_codes(acceptance(own.converged, own.refusals)))
         row |= {"outcome": "failed" if failed else "score", "note": " | ".join(own.refusals)[:300]}
         genetic, _linear = _scores([own], store, scored, data.covariates[scored], budget, None)
-        row |= {"r2": accuracy(data.genetic[scored, index], genetic.means[:, 0])[0], "modes": int(own.certificate["mixture_components"][0])}
+        row["r2"] = accuracy(data.genetic[scored, index], genetic.means[:, 0])[0]
         row["collapse"] = "yes" if row["ridge_r2"] - row["r2"] > max(CLEARLY, 0.2 * row["ridge_r2"]) else "no"
         rows.append(row)
     return rows

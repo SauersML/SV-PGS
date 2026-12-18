@@ -320,9 +320,9 @@ def counts(studies: Sequence[Mapping[str, Any]]) -> list[dict[str, object]]:
         traits = [trait for fitted in ended for trait in fitted]
         if ended or stopped:
             made.append(dict(zip(COUNTS, (
-                moved, fit, len(ended) + stopped, stopped, len(traits), sum(not trait["components"] for trait in traits),
-                sum(bool(trait["components"]) and trait["found_nothing"] == "yes" for trait in traits),
-                sum(bool(trait["components"]) and trait["found_nothing"] == "no" and trait["settled"] == "no" for trait in traits),
+                moved, fit, len(ended) + stopped, stopped, len(traits), sum(trait["converged"] == "failed" for trait in traits),
+                sum(trait["converged"] != "failed" and trait["found_nothing"] == "yes" for trait in traits),
+                sum(trait["converged"] != "failed" and trait["found_nothing"] == "no" and trait["settled"] == "no" for trait in traits),
             ))))
     return made
 

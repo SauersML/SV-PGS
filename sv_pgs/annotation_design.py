@@ -5,7 +5,6 @@ A missing value is a state of its own: one more level of a factor, one more colu
 from __future__ import annotations
 
 from dataclasses import dataclass
-from functools import cached_property
 from typing import Callable, Mapping, NamedTuple, Sequence
 
 import numpy as np
@@ -14,7 +13,6 @@ from sv_pgs._typing import BoolArray, F64Array, I64Array, NDArray
 from sv_pgs.config import VariantClass
 from sv_pgs.effect_law import CODING, FREQUENCY_SLOPE, TRAIT, OwnColumns
 from sv_pgs.gene_changes import CODING_BASE, OTHER_PROTEIN, OUTSIDE, SAME_PROTEIN
-from sv_pgs.finished import named_digest
 from sv_pgs.memory_broker import HOST_PIECE_BYTES
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
@@ -164,11 +162,6 @@ class LawColumns:
             names=(_ALWAYS[0], *(column.name for column in columns)), means=np.append(frequency.mean(), means), spreads=np.append(1.0, spreads),
             level=float(np.log(np.exp(scale).mean())), known=np.hstack([np.full((2, len(TRAIT)), np.nan), half, half]), others=others, _log_reliability=log_reliability,
         )
-
-    @cached_property
-    def digest(self) -> str:
-        """Names what all traits have in common."""
-        return named_digest({"names": np.array(self.names), "others": self.others})
 
     def at(self, rows: I64Array | slice, variance: F64Array, people: int) -> tuple[OwnColumns, F64Array]:
         """A trait's columns and every record's log scale where all their numbers are 0. ``rows``: the places of its records among all, for another one has 0 as its frequency and its scale;

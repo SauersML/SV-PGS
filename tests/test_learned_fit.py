@@ -53,9 +53,9 @@ def test_a_measured_trait_s_law_is_learned_from_two_starts_and_saved_with_its_ve
     np.testing.assert_allclose(law.by_round[:, 0, 0], np.log([0.003 / 0.997, 0.2 / 0.8]))
     assert 0.0 < np.abs(np.diff(law.by_round, axis=1)).max() < 1.0 + 1e-9
     assert law.prior.shape == (law.columns.size, 3) and np.all((law.prior[:, 1] < 0.0) & (law.prior[:, 2] > 0.0))
-    assert all(np.isfinite(terms[name][0]) for name in ("law_apart", "law_apart_error", "law_evidence", "law_chance", "law_change", "law_change_error", "law_alike", "law_drift", "chains_error")) and terms["sampled"][0]
+    assert all(np.isfinite(terms[name][0]) for name in ("law_apart", "law_apart_error", "law_evidence", "law_chance", "law_change", "law_change_error", "law_alike", "law_drift", "chains_error"))
     # A trait that hasn't settled says why, and only such a one isn't called converged.
-    assert fitted.converged[0] == terms["prior_settled"][0] and (fitted.converged[0] or fitted.refusals)
+    assert fitted.converged[0] or fitted.refusals
     assert _r2(_scores(store, fitted.scoring[0])[~training], genetic[~training]) > 0.2
     save_model(tmp_path / "model", fitted)
     loaded = load_model(tmp_path / "model")
@@ -70,7 +70,7 @@ def test_a_given_law_is_sampled_and_nothing_is_learned(tmp_path: Path, monkeypat
     training = np.arange(store.n_samples) < store.n_samples * 4 // 5
     fitted = _fit(store, covariate, trait[:, None], training[:, None], tmp_path / "work", 3, laws=[_half_acting(2.0 * np.var(genetic) / store.n_variants)])
     law, scoring = fitted.hyperparameters[0], fitted.scoring[0]
-    assert law.starts.size == 0 and fitted.certificate.outer_criterion_met[0] and np.isnan(fitted.certificate.law_apart[0])
+    assert law.starts.size == 0 and fitted.certificates[0].settled and not fitted.certificates[0].law
     # The law's variances are per standard deviation that the covariates leave, the score's per standard deviation of the codes.
     codes = (np.asarray(store.read_codes(0, store.n_variants))[scoring.store_rows][:, training] - scoring.signed_means[:, None]) / scoring.signed_scales[:, None]
     design = np.column_stack([np.ones(np.count_nonzero(training)), covariate[training]])

@@ -246,24 +246,17 @@ def row(text: str) -> dict:
 
 
 def verdict(folder: Path, model: int = 0) -> dict:
-    """``converged``, ``open_gain`` and ``best_other`` of a saved model, the last two in nats: the gain its last check still
-    saw, empty where it saw none that is finite or the law was learned from samples, without a search, and how far the best other solution of the search lies above the fit's own,
-    empty where it found none or the posterior was sampled, over all solutions at once. ``model`` counts the traits fitted together."""
+    """Whether a saved model ``converged``: yes, no or failed. ``model`` counts the traits fitted together."""
     import numpy as np
 
-    from sv_pgs.trait_fit import LAW_TERMS
     from sv_pgs.model_acceptance import acceptance, subset_refusals, unscorable_codes
 
     content = json.loads((folder / "model.json").read_text(encoding="utf-8"))
-    with np.load(folder / "arrays.npz") as arrays:
-        terms = {name.split("/", 1)[1]: arrays[name][[model]] for name in arrays.files if name.startswith("certificate/")}
-    alone = len(content["model_names"]) == 1
-    decision = content["acceptance"] if alone else acceptance(terms, subset_refusals(content["refusals"], [model]))
-    state = "failed" if unscorable_codes(decision) else "yes" if decision["accepted"] else "no"
-    gain, other = (float(terms[name][0]) for name in ("remaining_gain", "best_other"))
-    if any(np.isfinite(terms[name][0]) for name in LAW_TERMS):
-        gain = math.nan
-    return {"converged": state, "open_gain": f"{gain:.3g}" if math.isfinite(gain) else "", "best_other": "" if math.isnan(other) else f"{other:.3g}"}
+    decision = content["acceptance"]
+    if len(content["model_names"]) > 1:
+        with np.load(folder / "arrays.npz") as arrays:
+            decision = acceptance(arrays["certificate/settled"][[model]], subset_refusals(content["refusals"], [model]))
+    return {"converged": "failed" if unscorable_codes(decision) else "yes" if decision["accepted"] else "no"}
 
 
 def _quantile(values: list, share: float) -> float:

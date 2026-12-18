@@ -13,7 +13,7 @@ from sv_pgs.saved_values import read, write
 from sv_pgs.trait_fit import ModelFit
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
-from tests.test_fit_model import _certificate
+from tests.test_fit_model import _certificates
 
 
 def _fit(seed):
@@ -23,7 +23,7 @@ def _fit(seed):
         np.zeros(1), TraitType.BINARY, 0.3, 0.7, np.zeros((1, 8)), np.zeros((1, 1)),
     )
     return ModelFit(
-        scoring, 1.0, SavedLaw.none(), _certificate(1, rng), "prior",
+        scoring, 1.0, SavedLaw.none(), _certificates(1, rng)[0],
     )
 
 
@@ -33,14 +33,7 @@ def _equal(left, right):
             np.testing.assert_array_equal(getattr(left.scoring, field.name), getattr(right.scoring, field.name))
     np.testing.assert_array_equal(left.scoring.posterior_draws.tile(0, 3), right.scoring.posterior_draws.tile(0, 3))
     assert type(right.scoring.trait_type) is TraitType
-    for field in dataclasses.fields(left.certificate):
-        a, b = getattr(left.certificate, field.name), getattr(right.certificate, field.name)
-        if isinstance(a, tuple):
-            assert isinstance(b, tuple) and len(a) == len(b)
-            for first, second in zip(a, b):
-                np.testing.assert_array_equal(first, second)
-        else:
-            np.testing.assert_array_equal(a, b)
+    assert left.certificate == right.certificate
 
 
 def test_a_saved_model_keeps_its_certificate_and_draw_law(tmp_path):
@@ -88,8 +81,7 @@ def test_folds_that_ended_before_a_stop_are_not_fitted_again(tmp_path, monkeypat
 
 def test_a_group_whose_fit_raises_is_failed_and_the_other_groups_are_fitted(tmp_path, monkeypatch):
     # Three quantitative models on different training rows: three groups. The middle group's fit has no certified
-    # fixed point; its model comes back empty, with the failure as its refusal and its outer criterion unmet, and the
-    # request still returns every model.
+    # fixed point; its model comes back empty and not settled, with the failure as its note, and the request still returns every model.
     monkeypatch.setattr(stage2_wiring, "store_log_reliability", lambda *args: None)
     monkeypatch.setattr(stage2_wiring, "request_size", lambda *args, keep: None)
 
@@ -97,9 +89,7 @@ def test_a_group_whose_fit_raises_is_failed_and_the_other_groups_are_fitted(tmp_
         if int(args[10][0]) == 1:
             raise FloatingPointError("a starting point has no certified fixed point")
         fit = _fit(args[8])
-        # A fit's state digest is its 32 bytes per model, as the null model's (the stub certificate's is per model).
-        certificate = dataclasses.replace(fit.certificate, state_digest=np.zeros((1, 32), dtype=np.uint8))
-        return [dataclasses.replace(fit, scoring=dataclasses.replace(fit.scoring, trait_type=TraitType.QUANTITATIVE), certificate=certificate)]
+        return [dataclasses.replace(fit, scoring=dataclasses.replace(fit.scoring, trait_type=TraitType.QUANTITATIVE))]
 
     monkeypatch.setattr(stage2_wiring, "_fit_group", engine)
     rng = np.random.default_rng(5)
@@ -111,9 +101,9 @@ def test_a_group_whose_fit_raises_is_failed_and_the_other_groups_are_fitted(tmp_
         trait_types=(TraitType.QUANTITATIVE,) * 3, log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path, seed=91,
         draw_count=8, identity={"store": "store", "problem": "problem"},
     )
-    assert len(fitted.scoring) == 3 and np.asarray(fitted.certificate.outer_criterion_met).tolist() == [True, False, True]
+    assert len(fitted.scoring) == 3 and [own.settled for own in fitted.certificates] == [True, False, True]
     assert fitted.scoring[1].store_rows.shape[0] == 0
-    assert any(reason.startswith("model 1: the fit failed: a starting point has no certified fixed point") for reason in fitted.certificate.refusals)
+    assert fitted.certificates[1].notes == ("the fit failed: a starting point has no certified fixed point",)
     # The failure is kept like a finished fit, so a rerun does not fit the group again.
     monkeypatch.setattr(stage2_wiring, "_fit_group", lambda *args: pytest.fail("refitted a finished group"))
     repeated = stage2_wiring.fit_models(
@@ -122,4 +112,4 @@ def test_a_group_whose_fit_raises_is_failed_and_the_other_groups_are_fitted(tmp_
         trait_types=(TraitType.QUANTITATIVE,) * 3, log_variance_offset=None, budget=cpu_budget(), work_dir=tmp_path, seed=91,
         draw_count=8, identity={"store": "store", "problem": "problem"},
     )
-    assert np.asarray(repeated.certificate.outer_criterion_met).tolist() == [True, False, True]
+    assert [own.settled for own in repeated.certificates] == [True, False, True]

@@ -24,7 +24,7 @@ from sv_pgs.finished import discard
 from sv_pgs.fit_memory import FitSize, Learning
 from sv_pgs.fit_model import write_model
 from sv_pgs.memory_broker import TooLittleMemory
-from sv_pgs.model_acceptance import failures
+from sv_pgs.model_acceptance import failures, refusals_of
 from sv_pgs.shared_codes import TrainingCodes
 from tests.budgets import cpu_budget, cuda_budget
 from tests.stores import statistics_of, trait_store, write_store
@@ -65,7 +65,7 @@ def test_a_small_problem_with_three_effects_certifies(tmp_path: Path) -> None:
         DosageStore.open(tmp_path / "store"), covariate, target[:, None], np.ones((160, 1), dtype=bool), tmp_path / "work", 0, draw_count=64,
         annotated_prior=False,
     )
-    assert fitted.certificate.outer_criterion_met[0], fitted.certificate.refusals
+    assert fitted.certificates[0].settled, fitted.certificates[0].notes
 
 
 def test_the_covariates_covariance_covers_every_direction_of_their_coefficients() -> None:
@@ -120,7 +120,7 @@ def test_a_measured_trait_s_covariate_that_hardly_varies_is_worth_what_it_is_in_
     found = []
     for name, given in (("plain", covariate), ("narrow", 7.0 + 1e-9 * covariate), ("lost", np.ones(covariate.size))):
         fitted, design = fit_with(name, given)
-        (scoring,), (noise,), (error,) = fitted.scoring, fitted.noise_variance, fitted.certificate.chains_error
+        (scoring,), (noise,), error = fitted.scoring, fitted.noise_variance, fitted.certificates[0].chains_error
         own = codes[scoring.store_rows]
         predicted = scoring.coefficients @ ((own - own.mean(axis=1, keepdims=True)) / scoring.signed_scales[:, None]) + design @ scoring.alpha
         # What is left of the score beside the covariates is the prediction less theirs, and the chains' error is a share of its square.
@@ -185,9 +185,9 @@ def test_a_training_set_with_no_genetic_column_fits_the_covariates_alone(tmp_pat
     expected = [float(np.mean(targets[training]))] if covariate is None else [3.5, 2.0]
     assert scoring.store_rows.shape == (0,) and scoring.coefficients.shape == (0,)
     np.testing.assert_allclose(scoring.alpha, expected, rtol=0.0, atol=1e-12)
-    (refusal,) = fitted.certificate.refusals
-    assert refusal.startswith("model 0: ") and reason in refusal
-    assert fitted.certificate.outer_criterion_met.tolist() == [True]
+    (refusal,) = fitted.certificates[0].notes
+    assert reason in refusal
+    assert fitted.certificates[0].settled
     rows = int(training.sum())
     if case == "covariates_explain_the_target":
         # The residual is zero to the covariates' own rank tolerance, so the reported variance is below it, not a floor.
@@ -292,7 +292,7 @@ def test_the_yes_no_traits_of_one_cohort_share_stage_0_and_are_each_the_model_th
     assert set(fitted) == {0, 2, 3, 4} and len(passes) == 4 and seated == [1, 1, 4]
     alone = {disease: fit([disease], f"alone{disease}").scoring[0] for disease in (0, 4)}
     for together in (in_turn, side_by_side):
-        assert [bool(reason) for reason in failures(together.certificate.refusals, 5)] == [False, True, False, True, False]
+        assert [bool(reason) for reason in failures(refusals_of(together.certificates), 5)] == [False, True, False, True, False]
         assert [scoring.store_rows.shape[0] > 0 for scoring in together.scoring] == [True, False, True, False, True]
         for disease, expected in alone.items():
             for name in ("coefficients", "alpha", "covariate_draws", "covariate_spread", "predictive_intercept_shift", "genetic_variance"):
@@ -428,7 +428,7 @@ def test_a_trait_without_room_or_people_costs_only_itself(tmp_path: Path, monkey
 
     monkeypatch.setattr(stage2_wiring, "fit_from_samples", watched)
     fitted = _fit(store, covariate, np.column_stack([trait] * 3), training, tmp_path / "work", 5)
-    room, people, none = failures(fitted.certificate.refusals, 3)
+    room, people, none = failures(refusals_of(fitted.certificates), 3)
     assert "no room (stub)" in room and "no residual degrees of freedom" in people and not none
     assert [scoring.store_rows.size > 0 for scoring in fitted.scoring] == [False, False, True]
 
@@ -473,7 +473,7 @@ def test_a_machine_that_is_too_small_ends_the_request_before_anything_is_made(tm
     assert said and float(said[1]) <= int(said[2])
     roomy = cpu_budget(int(said[2]) * 10**9)
     fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5, budget=roomy, **keep)
-    assert not any(failures(fitted.certificate.refusals, 1)) and fitted.scoring[0].store_rows.size
+    assert not any(failures(refusals_of(fitted.certificates), 1)) and fitted.scoring[0].store_rows.size
     again = _fit(store, covariate, targets, training, tmp_path / "work", 5, budget=cpu_budget(100_000_000), **keep)  # nothing is left to fit
     np.testing.assert_array_equal(again.scoring[0].coefficients, fitted.scoring[0].coefficients)
 
@@ -512,7 +512,7 @@ def test_an_error_without_text_fails_its_trait_all_the_same(tmp_path: Path, monk
     store, covariate, targets, training = _one_trait(tmp_path / "store")
     monkeypatch.setattr(stage2_wiring, "compute_product_statistics", no_room)
     fitted = _fit(store, covariate, targets, training, tmp_path / "work", 5)
-    assert failures(fitted.certificate.refusals, 1) == ["MemoryError"] and not fitted.scoring[0].store_rows.size
+    assert failures(refusals_of(fitted.certificates), 1) == ["MemoryError"] and not fitted.scoring[0].store_rows.size
 
 
 def _three_traits(root: Path):
@@ -544,7 +544,7 @@ def test_a_measured_trait_whose_fit_fails_is_named_and_leaves_the_other_the_bits
 
     monkeypatch.setattr(stage2_wiring, "fit_from_samples", failing)
     together = _fit(store, covariate, targets, rows, tmp_path / "together", 5)
-    first, failed = failures(together.certificate.refusals, 2)
+    first, failed = failures(refusals_of(together.certificates), 2)
     assert not first and "the test's stub" in failed and together.scoring[1].store_rows.size == 0
     for name in ("store_rows", "coefficients", "alpha", "covariate_draws"):
         np.testing.assert_array_equal(getattr(together.scoring[0], name), getattr(alone.scoring[0], name), err_msg=name)
@@ -616,4 +616,4 @@ def test_a_group_resumes_only_when_every_one_of_its_models_is_kept(tmp_path: Pat
     again = fit()
     assert fitted_groups == [[0, 1], [2], [0, 1]]
     np.testing.assert_array_equal(again.noise_variance, first.noise_variance)
-    assert again.certificate.refusals == ("model 0: stand-in", "model 1: stand-in", "model 2: stand-in")
+    assert [own.notes for own in again.certificates] == [("stand-in",)] * 3

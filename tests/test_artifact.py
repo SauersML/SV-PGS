@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import dataclasses
 import json
 import re
 import shutil
@@ -26,12 +25,10 @@ from sv_pgs.effect_law import SavedLaw
 from sv_pgs.effects_by_type import REPORT, effect_report
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest, tree_digest
-from sv_pgs.fit_model import certificate_parts
-from sv_pgs.model_acceptance import FINITE_TERMS
+from sv_pgs.model_acceptance import LAW_TERMS, FitCertificate, certificate_terms
 from tests.budgets import cpu_budget
 from tests.oracles import normal_law
 from tests.stores import write_store
-from tests.test_fit_model import _certificate
 
 _SAMPLES = 40
 _VARIANTS = 30
@@ -71,16 +68,9 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
         ),
         noise_variance=np.array([0.7, 1.0]),
         hyperparameters=tuple(replace(SavedLaw.none(), level=generator.normal(size=1), means=generator.normal(size=3), spreads=generator.normal(size=3)) for _model in range(2)),
-        certificate={
-            **{name: np.zeros(2) for name in ("unresolved", "budget_unresolved", "restored_best", *FINITE_TERMS)},
-            "remaining_gain": np.array([0.01, 0.02]),
-            "noise_gain": np.array([0.0, 0.003]),
-            "outer_iterations": np.array([4, 6]),
-            "outer_criterion_met": np.array([True, True]),
-            "open_stages": np.array([1, 0]), "penalty_weights": np.array([3, 3]), "never_tried": np.zeros(2, dtype=np.int64), "untried_weights": np.array(["", ""]), "prior_settled": np.array([True, True]), "sampled": np.zeros(2, dtype=bool), "chains_error": np.full(2, np.nan), "refused_releases": np.array([1, 0]), "fell": np.zeros(2),
-            "effective_effects": np.array([5.0, 0.4]), "draw_tolerance": np.full(2, 1.0 / _DRAWS),
-        },
-        fit_counts={"refreshes": 3, "passes": 41},
+        certificate=certificate_terms([
+            FitCertificate(settled=True, notes=(), chains_error=0.01, law=dict.fromkeys(LAW_TERMS, 0.02)), FitCertificate(settled=True, notes=(), chains_error=0.03),
+        ]),
         refusals=("model 1: the test refuses it",),
         provenance=Provenance(
             code_digest=code_digest(),
@@ -89,7 +79,6 @@ def _model(generator: np.random.Generator, store_root: Path) -> FittedModel:
             cohort_digest=cohort_digest(["b", "a"]),
             offset_digest=offset_digest(np.log(generator.uniform(size=_VARIANTS))),
             problem_digest=named_digest({"cohort": np.array(["a", "b"]), "seed": "5"}),
-            prior_digest=named_digest({"nodes": np.linspace(-9.0, 1.0, 11)}),
         ),
     )
 
@@ -111,7 +100,6 @@ def test_a_saved_model_loads_back_exactly(tmp_path: Path, store_root: Path) -> N
     np.testing.assert_array_equal(loaded.covariate_columns, model.covariate_columns)
     assert loaded.trait_types == model.trait_types
     assert loaded.provenance == model.provenance
-    assert loaded.fit_counts == model.fit_counts
     assert loaded.refusals == model.refusals
     np.testing.assert_array_equal(loaded.noise_variance, model.noise_variance)
     for original, restored in zip(model.scoring, loaded.scoring, strict=True):
@@ -268,27 +256,21 @@ def test_a_model_part_scores_exactly_the_share_of_the_genetic_score_its_records_
 def test_a_model_subset_is_laid_out_as_a_fit_of_those_models_alone(store_root: Path) -> None:
     generator = np.random.default_rng(10)
     base = _model(generator, store_root)
-    parts = certificate_parts(dataclasses.replace(_certificate(3, generator), refusals=(
-        "model 0: a", "model 2: b", "model 1: c", "model 2: d",
-    )), 3)
     model = replace(
         base, model_names=("a/fold0", "b/fold0", "b/all"), covariate_columns=np.array([[True, False], [True, True], [True, True]]),
         scoring=(*base.scoring, base.scoring[1]), noise_variance=np.array([0.7, 1.0, 1.3]), hyperparameters=(*base.hyperparameters, base.hyperparameters[0]),
-        certificate=parts.terms, fit_counts=parts.counts, refusals=parts.refusals,
+        certificate=certificate_terms([FitCertificate(settled=index != 1, notes=(), chains_error=0.01 * index) for index in range(3)]),
+        refusals=("model 0: a", "model 2: b", "model 1: c", "model 2: d"),
     )
     subset = model_subset(model, ["b/all", "a/fold0"])
     assert subset.model_names == ("b/all", "a/fold0") and subset.scoring == (model.scoring[2], model.scoring[0])
     np.testing.assert_array_equal(subset.covariate_columns, model.covariate_columns[[2, 0]])
     np.testing.assert_array_equal(subset.noise_variance, [1.3, 0.7])
     assert subset.hyperparameters == (model.hyperparameters[2], model.hyperparameters[0])
-    # The refusals of the subset's models, renumbered to it; the fit's counts and provenance unchanged.
+    # The refusals of the subset's models, renumbered to it; the fit's provenance unchanged.
     assert subset.refusals == ("model 1: a", "model 0: b", "model 0: d")
-    assert subset.fit_counts == model.fit_counts and subset.provenance == model.provenance
-    # A padded sequence is cut to the subset's longest, as a fit of these models alone pads it (model k's has k + 1 entries).
-    assert model.certificate["stationarity_steps"].shape == (3, 3) and subset.certificate["stationarity_steps"].shape == (2, 3)
-    alone = model_subset(model, ["a/fold0"])
-    assert alone.certificate["stationarity_steps"].shape == (1, 1) and alone.certificate["stationarity_steps_count"].tolist() == [1]
-    np.testing.assert_array_equal(alone.certificate["remaining_gain"], model.certificate["remaining_gain"][[0]])
+    assert subset.provenance == model.provenance
+    assert subset.certificate["settled"].tolist() == [True, True] and subset.certificate["chains_error"].tolist() == [0.02, 0.0]
     save_model(store_root.parent / "subset", subset)
     assert load_model(store_root.parent / "subset").model_names == subset.model_names
 
@@ -374,17 +356,11 @@ def test_people_s_covariates_are_taken_by_name_and_other_ones_refused(tmp_path: 
     assert sorted(path.name for path in tmp_path.iterdir() if path.name.startswith(".")) == []
 
 
-@pytest.mark.parametrize("sampled", [False, True])
-@pytest.mark.parametrize("untried", [False, True])
-def test_a_score_file_has_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path, caplog, untried: bool, sampled: bool) -> None:
-    """The first model's search settled and the second's stopped at a limit. With two weights ``untried`` the first has not converged either, and keeps its scores
-    and their variances: what it says of itself changes, not what it predicts. The second has variances only where its posterior was ``sampled``."""
+def test_a_score_file_has_the_predictions_of_the_people_file(tmp_path: Path, store_root: Path, caplog) -> None:
+    """The first model has settled, the second hasn't: it keeps its scores and their variances, and a warning says so."""
     generator = np.random.default_rng(9)
     model = _model(generator, store_root)
-    ended = {"outer_criterion_met": np.array([not untried, False]), "prior_settled": np.array([True, False]), "sampled": np.array([False, sampled])}
-    if untried:
-        ended |= {"never_tried": np.array([2, 0]), "untried_weights": np.array(["length, pooled roughness", ""])}
-    model = replace(model, certificate={**model.certificate, **ended}, refusals=("model 1: stopped at a limit",))
+    model = replace(model, certificate={**model.certificate, "settled": np.array([True, False])}, refusals=("model 1: its starts lie apart",))
     save_model(tmp_path / "model", model)
     samples = np.arange(0, _SAMPLES, 3, dtype=np.int64)
     covariates = generator.normal(size=(samples.shape[0], _COVARIATES))
@@ -393,32 +369,12 @@ def test_a_score_file_has_the_predictions_of_the_people_file(tmp_path: Path, sto
     expected = predict(model, DosageStore.open(store_root), samples, covariates, cpu_budget())
     with np.load(tmp_path / "scores.npz") as scores:
         assert tuple(scores["model_names"]) == model.model_names and np.array_equal(scores["sample_indices"], samples)
-        np.testing.assert_array_equal(scores["converged"], [not untried, False])
-        assert scores["penalty_weights"].tolist() == [3, 3] and scores["never_tried"].tolist() == [2 * untried, 0]
+        assert scores["converged"].tolist() == [True, False]
         np.testing.assert_allclose(scores["genetic_mean"], expected.genetic.means, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
         np.testing.assert_allclose(scores["predictive_mean"], expected.predictive_mean, rtol=0.0, atol=np.finfo(np.float64).eps * _VARIANTS)
-        assert np.all(scores["genetic_low"][:, 0] < scores["genetic_high"][:, 0])
-        for end in ("genetic_low", "genetic_high"):
-            np.testing.assert_array_equal(np.isnan(scores[end]), np.isnan(scores["genetic_variance"]), end)
-        for name in ("genetic_variance", "predictive_variance"):
-            assert np.all(scores[name][:, 0] > 0.0), name
-            assert np.all(scores[name][:, 1] > 0.0) if sampled else np.all(np.isnan(scores[name][:, 1])), name
-    *first, warning = [record.getMessage() for record in caplog.records if "DID NOT CONVERGE" in record.getMessage()]
-    assert warning.startswith(model.model_names[1]) and warning.endswith("; stopped at a limit")
-    # Only the first has variances that no chains sampled.
-    (narrow,) = [message for message in caplog.messages if "usually too small" in message]
-    assert f"too small for {model.model_names[0]}. In" in narrow
-    assert f"its prior still promised a gain of 0.02 nats, and {0.5 / _DRAWS:.2g} is where a fit has converged" in warning
-    if untried:
-        (said,) = first
-        assert said.startswith(f"{model.model_names[0]} DID NOT CONVERGE") and "nobody knows what the weights it never tried would gain" in said
-        assert "2 of 3 penalty weights were never tried: length, pooled roughness; 1 of 3 penalty weights were released and put back" in said
-    else:
-        # "Converged" never stands alone where a stage of the fit gave up.
-        assert not first and (
-            f"{model.model_names[0]} converged at the place it reached; stages of its fit that ended without meeting their criterion: 1; "
-            "1 of 3 penalty weights were released and put back"
-        ) in caplog.messages
+        assert np.all(scores["genetic_low"] < scores["genetic_high"]) and np.all(scores["genetic_variance"] > 0.0) and np.all(scores["predictive_variance"] > 0.0)
+    warning, = [message for message in caplog.messages if "SETTLE" in message or " settled" in message]
+    assert warning.startswith(f"{model.model_names[1]} DID NOT SETTLE") and warning.endswith("; its starts lie apart")
     with pytest.raises(FileExistsError):
         write_predictions(tmp_path / "model", store_root, tmp_path / "people.npz", tmp_path / "scores.npz", cpu_budget())
 
@@ -432,7 +388,7 @@ def test_the_models_whose_fit_failed_are_named_and_cost_the_others_no_score(tmp_
     for name, met, refusals in (
         ("one", [False, True], ("model 0: the fit failed: no start",)), ("both", [False, False], ("model 0: the fit failed: no start", "model 1: the fit failed: no start")),
     ):
-        broken[name] = replace(model, certificate={**model.certificate, "outer_criterion_met": np.array(met)}, refusals=refusals)
+        broken[name] = replace(model, certificate={**model.certificate, "settled": np.array(met)}, refusals=refusals)
         save_model(tmp_path / name, broken[name])
     assert write_predictions(tmp_path / "one", store_root, tmp_path / "people.npz", tmp_path / "one.scores.npz", cpu_budget()) == {failed: "no start"}
     with pytest.raises(InputError, match="no model has a fit") as refused:
@@ -454,7 +410,7 @@ def test_the_models_whose_fit_failed_are_named_and_cost_the_others_no_score(tmp_
     np.testing.assert_allclose(one.predictive_variance, expected.predictive_variance[:, [1]], rtol=1e-12)
 
 
-def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_scores(store_root: Path, caplog) -> None:
+def test_a_model_of_the_covariates_alone_has_no_variance_of_its_genetic_scores(store_root: Path, caplog) -> None:
     """A value near 0 would claim that the scores are known exactly. The trait's own variance holds what the fit did not explain."""
     generator = np.random.default_rng(12)
     model = _model(generator, store_root)
@@ -462,25 +418,22 @@ def test_a_converged_fit_that_found_nothing_has_no_variance_of_its_genetic_score
     with DosageStore.open(store_root) as store:
         whole = predict(model, store, samples, covariates, cpu_budget())
         for index in range(2):
-            effects = model.certificate["effective_effects"].copy()
-            for effects[index], nothing in ((0.5 / _DRAWS, False), (np.nextafter(0.5 / _DRAWS, 0.0), True)):
-                weak = replace(model, certificate={**model.certificate, "effective_effects": effects.copy()})
-                scores = predict(weak, store, samples, covariates, cpu_budget())
-                expected = whole.genetic.variances.copy()
-                expected[:, index] = np.nan if nothing else expected[:, index]
-                np.testing.assert_array_equal(scores.genetic.variances, expected)
-                np.testing.assert_array_equal(scores.genetic.means, whole.genetic.means)
-                np.testing.assert_array_equal(scores.predictive_mean, whole.predictive_mean)
-                np.testing.assert_array_equal(scores.predictive_variance, whole.predictive_variance)
-                caplog.clear()
-                weak.warn_endings()
-                said = [message.split()[0] for message in caplog.messages if "it found no genetic variance it can measure" in message]
-                assert said == [model.model_names[index]] * nothing
+            alone = replace(model, certificate={**model.certificate, "found_nothing": np.arange(2) == index}, refusals=(f"model {index}: no records",))
+            scores = predict(alone, store, samples, covariates, cpu_budget())
+            expected = whole.genetic.variances.copy()
+            expected[:, index] = np.nan
+            np.testing.assert_array_equal(scores.genetic.variances, expected)
+            np.testing.assert_array_equal(scores.genetic.means, whole.genetic.means)
+            np.testing.assert_array_equal(scores.predictive_mean, whole.predictive_mean)
+            np.testing.assert_array_equal(scores.predictive_variance, whole.predictive_variance)
+            caplog.clear()
+            alone.warn_endings()
+            assert caplog.messages == [f"{model.model_names[index]} has no genetic score, only what its covariates say: no records"]
 
 
 def test_two_fits_are_reported_together_as_each_is_alone(store_root: Path) -> None:
     models = [_model(np.random.default_rng(seed), store_root) for seed in (9, 10)]
-    models[1] = replace(models[1], certificate={**models[1].certificate, "effective_effects": np.array([0.0, 5.0])})  # its first trait found nothing
+    models[1] = replace(models[1], certificate={**models[1].certificate, "found_nothing": np.array([True, False])})  # its first trait found nothing
     with DosageStore.open(store_root) as store:
         together, first, second = ([[(*row[:5], f"{row[5]:.6g}", *row[6:]) for row in rows] for rows in effect_report(asked, store, np.arange(_SAMPLES), {"t2d/fold0": 0.1}, 10**9, 2)]
                                    for asked in (models, models[:1], models[1:]))
@@ -489,7 +442,7 @@ def test_two_fits_are_reported_together_as_each_is_alone(store_root: Path) -> No
 
 def test_the_report_is_a_table_of_the_model_s_types(tmp_path: Path, store_root: Path) -> None:
     model = _model(np.random.default_rng(9), store_root)
-    model = replace(model, certificate={**model.certificate, "outer_criterion_met": np.zeros(2, dtype=bool), "prior_settled": np.array([True, False])}, refusals=())
+    model = replace(model, certificate={**model.certificate, "settled": np.array([True, False])}, refusals=())
     law = SavedLaw(
         starts=np.array(["few", "many"]), columns=np.array(["frequency", "SV", "SV length"]), means=np.zeros(3), spreads=np.ones(3), level=np.zeros(1), numbers=np.zeros((2, 10)),
         matters=np.array([[0.9, 0.5, 0.5], [0.7, 0.5, 0.5]]), factors=np.array([[[0.1, -0.2, 0.3]] * 3, [[0.2, -0.1, 0.4]] * 3]), prior=np.array([[0.0, -3.0, 3.0]] * 3), by_round=np.zeros((2, 5, 10)),
@@ -519,7 +472,7 @@ def test_the_report_is_a_table_of_the_model_s_types(tmp_path: Path, store_root: 
     sized = [{row["model"] for row in found if row["quantity"].startswith("above_")} for found in (rows, cases)]
     assert sized == [{model.model_names[0]}, set(model.model_names)]
     # A fit that found nothing would report the shares of its prior.
-    nothing = replace(model, certificate={**model.certificate, "effective_effects": np.array([0.0, 1.0])})
+    nothing = replace(model, certificate={**model.certificate, "found_nothing": np.array([True, False])})
     empty = [list(row.values())[2:] for row in reported(nothing, {}) if row["model"] == model.model_names[0]]
     assert empty == [["all", "20", "genetic_variance", *["nan"] * 5, "the fit found no genetic variance it can measure"]]
     # A trait whose fit failed costs the others nothing and is named with its reason.

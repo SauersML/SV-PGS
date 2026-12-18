@@ -30,7 +30,6 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, VARIANT_CLASS_LEGEND, DosageSt
 from sv_pgs.draw_laws import _FLOAT64_BYTES, SampledDraws, range_of, tile_rows
 from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw
 from sv_pgs.memory_broker import each
-from sv_pgs.model_acceptance import found_nothing
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
 if TYPE_CHECKING:
@@ -494,7 +493,7 @@ def effect_report(
     """The rows of REPORT for each of ``models``, over the ``people`` (ascending columns of the store), whose genotypes are read once for as many models as ``working_bytes`` holds (``drawn``). An
     effect is in standard deviations of what the covariates leave of the trait. A yes/no trait's is on the liability scale, from its ``prevalence`` in the population, by the model's name; without
     one, neither a variance is given nor are effects above a size counted. A ratio that these data don't determine gets no number. A model whose fit did not settle says so in each line, and one that
-    found nothing (``model_acceptance.found_nothing``) gets one line that says so: its shares would be those of its prior."""
+    found nothing (``model_acceptance.FitCertificate``) gets one line that says so: its shares would be those of its prior."""
     table, reader = store.variant_table, StoreRowReader(store, people)
     classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
     lengths = record_lengths(table)
@@ -515,7 +514,7 @@ def effect_report(
 
     asked = {
         (place, index): Fitted(own.posterior_draws, own.store_rows, own.signed_scales, layout_of(own.store_rows))
-        for place, model in enumerate(models) for index, (own, nothing) in enumerate(zip(model.scoring, found_nothing(model.certificate), strict=True)) if not nothing
+        for place, model in enumerate(models) for index, (own, nothing) in enumerate(zip(model.scoring, model.certificate["found_nothing"], strict=True)) if not nothing
     }
     read = drawn(list(asked.values()), centred, np.asarray(table.codes_per_unit, dtype=np.float64), people.size, working_bytes, workers)
     lines = {
@@ -530,7 +529,7 @@ def effect_report(
 
 def _lines(model: FittedModel, index: int, tally: Tally, covariance: F64Array, prevalence: float) -> list[tuple[object, ...]]:
     """The rows of REPORT for one model of ``model``, from what ``drawn`` read of it."""
-    layout, binary, settled = tally.layout, model.scoring[index].trait_type == TraitType.BINARY, bool(model.certificate["prior_settled"][index])
+    layout, binary, settled = tally.layout, model.scoring[index].trait_type == TraitType.BINARY, bool(model.converged[index])
     if not binary:
         size = 1.0 / np.sqrt(np.mean(covariance.sum(axis=(0, 1))) + model.noise_variance[index])
     elif np.isnan(prevalence):

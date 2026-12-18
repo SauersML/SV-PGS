@@ -255,7 +255,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
     from sv_pgs.artifact import predict, save_model
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.dosage_store import DosageStore
-    from sv_pgs.model_acceptance import ending_notes, found_nothing, subset_refusals
+    from sv_pgs.model_acceptance import subset_refusals
 
     people, count = study.traits.shape
     training, binary = np.arange(people) < study.training, np.unique(study.traits).size == 2
@@ -277,7 +277,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
             predicted = predict(model, store, np.flatnonzero(~training), study.covariates[~training], budget)
         save_model(root / "model", model)
         verdicts = [profile_log.verdict(root / "model", trait) for trait in range(count)]
-    terms, column = model.certificate, {name: place for place, name in enumerate(predicted.model_names)}
+    column = {name: place for place, name in enumerate(predicted.model_names)}
 
     def score(trait: int) -> dict[str, float]:
         if f"trait{trait}" in predicted.failed:
@@ -293,9 +293,7 @@ def package(study: Study, hidden: bool, keep: Path | None = None, law: str = "le
         keep_posterior(keep, study, model.scoring, [{"noise": np.array(noise)} for noise in model.noise_variance])
     return [{
         **score(trait), **verdicts[trait], "seconds": seconds, "peak_gb": peak,
-        "log": profile_log.row(log.getvalue()), "open_stages": int(terms["open_stages"][trait]), "never_tried": int(terms["never_tried"][trait]),
-        "found_nothing": "yes" if found_nothing(terms)[trait] else "no", "settled": "yes" if terms["prior_settled"][trait] else "no",
-        "components": int(terms["mixture_components"][trait]), "endings": ending_notes(terms, trait),
+        "log": profile_log.row(log.getvalue()), "found_nothing": "yes" if model.certificate["found_nothing"][trait] else "no", "settled": "yes" if model.converged[trait] else "no",
         "refusals": subset_refusals(model.refusals, [trait]), "effects": by_side(study, trait, model.scoring[trait]), "law": told_law(model.hyperparameters[trait], seen),
     } for trait in range(count)]
 

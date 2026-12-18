@@ -34,7 +34,6 @@ def test_the_public_binary_fit_calibrates_and_ranks(tmp_path: Path) -> None:
 
     model = fit_model.fit(trait_request(store, covariate, labels, training, tmp_path / "work", trait_types=(TraitType.BINARY,)))
     assert model.scoring[0].trait_type == TraitType.BINARY
-    assert model.certificate["noise_gain"][0] <= 0.5 / fit_model.DRAW_COUNT
     prediction = predict(model, store, np.arange(samples), covariate[:, None], cpu_budget())
     chance = prediction.predictive_mean[:, 0]
     assert np.all((chance > 0.0) & (chance < 1.0))
