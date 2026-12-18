@@ -37,8 +37,8 @@ from sv_pgs.store_block_source import compute_product_statistics
 from tests.budgets import cpu_budget
 
 PART = 1 << 20
-STEPS = ("read", "_tally", "_write_plain", "_write_lists", "_share", "_close_up", "write", "the rest")
-"""From the store; three passes over the codes that arrived; runs of records, made and put in their place; to the file; and what no step names, such as copies from one array to another."""
+STEPS = ("finish", "_tally", "_write_plain", "_write_lists", "_share", "_close_up", "write", "the rest")
+"""Waiting for the store, whose next records are read during the other steps; three passes over the codes that arrived; runs of records, made and put in their place; to the file; and what no step names, such as copies from one array to another."""
 
 
 def large_files(store: Path) -> list[Path]:
@@ -98,7 +98,7 @@ def timed(*places: tuple[ModuleType | type, str]) -> Iterator[Counter]:
 
 def brought_in(store: DosageStore, records: int, disk: Disk | None) -> tuple[SharedCodes, float, Counter]:
     """The genotypes as a fit holds them, the seconds, and those of each of ``STEPS``."""
-    with timed((shared_codes, "launch"), (StoreRowReader, "read"), (Disk, "write")) as spent:
+    with timed((shared_codes, "launch"), (shared_codes, "finish"), (Disk, "write")) as spent:
         began, codes = time.perf_counter(), SharedCodes(records, store.n_samples, disk=disk)
         shared_codes._fill(codes, store, np.arange(records), np.arange(store.n_samples))
         seconds = time.perf_counter() - began
@@ -128,7 +128,7 @@ def other_steps(store: DosageStore, records: int, threads: int, folder: Path) ->
     }
     print("\t".join(("step", "seconds", "per million records", "of all threads", "of it", "load")), flush=True)
     for name, work in steps.items():
-        with timed((shared_codes, "launch"), (shared_rows, "launch"), (StoreRowReader, "read")) as kernels:
+        with timed((shared_codes, "launch"), (shared_rows, "launch"), (shared_codes, "finish")) as kernels:
             profile, began, busy = cProfile.Profile(), time.perf_counter(), time.process_time()
             profile.runcall(work)
             seconds, busy = time.perf_counter() - began, time.process_time() - busy
