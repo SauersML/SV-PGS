@@ -102,7 +102,7 @@ def own_columns(covariates: np.ndarray, counted: np.ndarray, first: int) -> tupl
 def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float], one_ancestry: Sequence[int], own: bool, quantitative: bool, seed: int, parts: int, part: int | None) -> None:
     """Fit and, but for a ``part``, score; ``folder/found.json`` has the job's counts, and ``folder/scores.npy`` each trait's scores in the new people."""
     from all_of_us.mirror import fetch_models
-    from sv_pgs.artifact import model_subset, predict_models
+    from sv_pgs.artifact import predict_models
     from sv_pgs.compute_budget import detect_compute_budget
     from sv_pgs.config import TraitType
     from sv_pgs.dosage_store import DosageStore
@@ -131,8 +131,7 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
         return
     scores, fitted = np.full((int((~training).sum()), count), np.nan), [name not in model.failed for name in model.model_names]
     if any(fitted):
-        scorable = model_subset(model, [name for name in model.model_names if name not in model.failed])
-        scores[:, fitted] = predict_models([scorable], store, np.flatnonzero(~training), covariates[~training], budget).genetic
+        scores[:, fitted] = predict_models([model], store, np.flatnonzero(~training), covariates[~training], budget).genetic
     np.save(folder / "scores.npy", scores)
     issues = [[] for _trait in range(count)]
     for refusal in model.refusals:
