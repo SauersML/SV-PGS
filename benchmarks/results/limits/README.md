@@ -183,8 +183,12 @@ loop and two newer ones were loaded:
 The newer ones (385f5d27, 720de613) are gone again. Copies of one and the same newer loop took up to a third longer where another copy had been loaded before in the same process, and why isn't known. So two forms of a loop in one process
 have to be timed in both orders.
 
-**The limit of a visit is in doubt.** The 500 instructions of 32 bytes that the tables on this page count make 100 ns, and 1,024 records take three times that. A later count, also by hand, has 1,600 operations, eight an instruction: 40 ns,
-and 7.2 to 7.6 times that. Nobody has checked yet which one is right for this loop. If it is the later one, the limits of the draws in the tables of whole fits are 2.5 times too high and their ratios as much too low.
+**2.6 to 2.8 times the limit** at 1,024 records, on a quiet machine and for the loop alone. The tables on this page count 500 instructions of 32 bytes a visit, 100 ns, and the trades as an eleventh visit beside the ten passes of a
+read. The times above have the trades in them and are divided by the ten passes, so the limit beside them is 110 ns.
+
+Counted by hand from the code, perhaps a tenth off, the loop takes about 655 such instructions a visit without the trades. 384 of them go through the record's row of the table, whose 16-bit numbers are widened and converted
+first. Multiplied in whole numbers the row would take about 195 and a visit about 470, but the loop of that kind in the table above was not faster. In the sampling of a whole fit with a million records a visit took about 1,150
+instructions, the trades among them. Where the difference comes from isn't known yet.
 
 ## Eight traits together, 100,000 records
 
