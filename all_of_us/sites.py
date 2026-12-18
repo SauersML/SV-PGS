@@ -482,7 +482,7 @@ def store_variant_classes(sites: RecordSites, positions: NDArray, record_locus: 
 def store_group_first(bubble: NDArray, positions: NDArray, classes: NDArray, record_locus: NDArray) -> I64Array:
     """Each record's ``group_first``, the store's site key: its bubble, its same-POS set and its TR locus are one
     unsplittable group (``unbreakable_group_first``), a TR locus grouping only its TR-class records, as
-    ``store_converter.overlap_group_first`` groups bench-sim's: a locus's SNVs join a group only through a bubble or a
+    ``overlap_group_first`` of benchmarks/run_commit.py groups made-up records': a locus's SNVs join a group only through a bubble or a
     shared position, so a locus spans no more records than its repeat holds."""
     tr_class = np.asarray(classes) == VARIANT_CLASSES.index(VariantClass.STR_VNTR_REPEAT)
     # A TR-class record outside every repeat interval (typed by its SVTYPE or ALT token) stands in no locus group; NO_LOCUS, a
