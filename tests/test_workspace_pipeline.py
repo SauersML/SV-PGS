@@ -25,6 +25,7 @@ from all_of_us.phenotypes import prepare_sample_table, write_own_table
 from all_of_us.trait_definitions import disease_named, trait_named
 from all_of_us.trait_queries import phenotype_fingerprint
 from all_of_us.pipeline import _STEPS, _stop_before_repeating, run_pipeline
+from all_of_us.report import OF_DISEASES
 from all_of_us.run import COMPLETE_FILE, KEY_FILE, RESTART_DIRECTORY, Run, STEP_NAMES, STEP_VERSIONS, TABLES, read_config, step_versions
 from all_of_us.traits import phenotype_inputs, phenotypes_step
 from benchmarks import profile_log
@@ -755,7 +756,7 @@ def test_a_single_split_fits_one_model_per_trait_and_reports_its_test_fold_alone
     recorder = _Recorder()
     summaries = run_pipeline(config, _bindings(recorder, client), BUDGET)
     assert not recorder.fit_calls and _completed_at(run, "score") == scored and summaries["report"]["baselines"] == ["ldpred2_auto"]
-    assert summaries["report"]["baselines_refused"] == {} and summaries["report"]["baselines_incomplete"] == []
+    assert summaries["report"]["baselines_refused"] == {} and summaries["report"]["baselines_incomplete"] == [] and summaries["report"]["diseases"] == OF_DISEASES
     accuracy = read_table(run / "report" / "accuracy.tsv")
     methods = {*ARMS, "ldpred2_auto", "ldpred2_auto+with_sv", "ldpred2_auto+structural"}
     assert {row["method"] for row in accuracy} == methods

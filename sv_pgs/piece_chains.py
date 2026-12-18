@@ -141,13 +141,13 @@ class Model(NamedTuple):
 def chains_bytes(chains: int, members: int, samples: int, nodes: int, numbers: int = 0, drawing: int | None = None) -> int:
     """The host's bytes of ``chains`` of one trait, beside its ``Model``, the laws they are told of and the sums of their sets. Each holds its effects and of every person its residual, in a read also the
     carried one in single precision and, as it begins or ends, the residual once more (``_OneSet``); and what it finds at a piece, also for ``numbers`` of the law. The piece's
-    terms under each node, what was seen of the nodes, a member's correlations within its block and what else it has there (``visits``) are there once for each processor, or in their place so many bytes
-    ``drawing`` a member."""
+    terms under each node, what was seen of the nodes and what else a member has there (``visits``) are there once for each processor, or in their place so many bytes ``drawing`` a member; and its
+    correlations within its block at most once for each chain."""
     single, double, piece = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize, min(PIECE, members)
     of_people = single * len(("carried",)) + double * len(("residual", "weighted by person"))
-    at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect")))
-    once = ("middle", "start", "own", "per", "drawn", "least", "moved", "step", "left of it", "over", *SUMS, *LOTS), ("unit", "node", "linked")
-    on_processor = single * ((KINDS + 2) * (nodes + LANES) + BLOCK + len(once[0])) + double * len(once[1]) if drawing is None else drawing
+    at_piece = double * (len(SUMS) + numbers + len(("square", "step", "effect"))) + single * BLOCK
+    once = ("middle", "start", "own", "per", "acting", "resting", "drawn", "least", "moved", "step", "over", *SUMS, *LOTS), ("unit", "precise", "node", "linked")
+    on_processor = single * ((KINDS + 2) * (nodes + LANES) + len(once[0])) + double * len(once[1]) if drawing is None else drawing
     return chains * (single * members + of_people * samples + at_piece * piece) + min(chains, all_workers()) * on_processor * piece
 
 
@@ -521,12 +521,12 @@ class PieceChains:
                 own /= each * self.visits
         return sums
 
-    def resize(self, factors: np.ndarray, targets: np.ndarray) -> None:
-        """Every chain's effects times its factor c, and the variances they are drawn from times c^2. ``targets`` [traits, n], the traits in rising order: W^1/2 (z - C g),
-        what the residuals are without any effect. They follow without a read, for their distance from the target goes as the effects do."""
+    def resize(self, factors: np.ndarray, kept: np.ndarray, targets: np.ndarray) -> None:
+        """Every chain's effects times its factor c, or 0 where they aren't ``kept``, and the variances they are drawn from times c^2. ``targets`` [traits, n], the traits in rising
+        order: W^1/2 (z - C g), what the residuals are without any effect. They follow without a read, for their distance from the target goes as the effects do."""
         factors = np.asarray(factors, dtype=np.float64)
         self.sizes += 2.0 * np.log(factors)
-        for effect, residual, factor, trait in zip(self.effect, self._residuals, factors, self._owner, strict=True):
+        for effect, residual, factor, trait in zip(self.effect, self._residuals, factors * kept, self._owner, strict=True):
             effect[:] = effect * factor
             residual *= factor
             residual += (1.0 - factor) * targets[trait]

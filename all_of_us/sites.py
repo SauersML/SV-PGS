@@ -6,6 +6,7 @@ from collections import Counter
 from dataclasses import dataclass, replace
 import gzip
 import hashlib
+from itertools import product
 import json
 from pathlib import Path
 from typing import Any, Callable, Sequence
@@ -33,7 +34,7 @@ from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import VARIANT_CLASSES, chromosome_number
 from sv_pgs.genotype_files import unbreakable_group_first
-from sv_pgs.variant_typing import alt_is_symbolic_or_breakend, variant_class_and_length
+from sv_pgs.variant_typing import alt_is_symbolic_or_breakend, replaced_bases, variant_class_and_length
 
 STRATA_COLUMNS = ("idx", "pos", "id", "refalt_md5", "ref_len", "alt_len", "n_paths", "n_paths_total", "cx")
 """The strata sidecar v2 columns the store needs (the imputation's chrK.strata.tsv.gz, header after '#')."""
@@ -122,6 +123,20 @@ def read_strata_sites(directory: Path, chromosome: str, complexity_legend: tuple
         sites_md5=str(manifest["sites_md5"]),
         ids_md5=str(manifest["ids_md5"]),
     )
+
+
+_REPLACED = {f"{refalt_digest(ref, alt):016x}": int(replaced_bases([ref], [alt])[0]) for ref, alt in product("ACGTacgt", repeat=2)}
+"""``replaced_bases`` of a REF and an ALT of one letter each, by the sidecar's digest of the two."""
+
+
+def strata_replaced_bases(directory: Path, chromosome: str, positions: I64Array) -> U8Array:
+    """``replaced_bases`` of a chromosome's popped records, whose ``positions`` the store has in the sidecar's order. The sidecar holds no bases, but a digest
+    of each record's REF and ALT, and one base in place of another has only a few."""
+    path = directory / f"{chromosome}.strata.tsv.gz"
+    table = pd.read_csv(path, sep="\t", skiprows=1, header=None, names=_strata_names(path), usecols=["pos", "refalt_md5"], dtype={"refalt_md5": str}, keep_default_na=False)
+    if not np.array_equal(table["pos"].to_numpy(dtype=np.int64), positions):
+        raise ValueError(f"{path}: its records are not those that the store was made from.")
+    return table["refalt_md5"].map(_REPLACED).fillna(0).to_numpy(dtype=np.uint8)
 
 
 def site_reader(path: Path) -> VCF:

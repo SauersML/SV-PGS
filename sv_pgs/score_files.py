@@ -30,9 +30,11 @@ import numpy as np
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.config import InputError
 from sv_pgs.finished import NOT_STATED
+from sv_pgs.dosage_store import CHROMOSOME_NAMES
 from sv_pgs.genotype_files import chromosome_of
 from sv_pgs.other_records import COMPLEMENT, MIRRORED, SNV, Allele, chromosomes, shortest, ways
 from sv_pgs.tables import MISSING
+from sv_pgs.x_copies import X, outside_the_ends
 
 _BUILDS = {"grch38": "GRCh38", "hg38": "GRCh38", "grch37": "GRCh37", "hg19": "GRCh37"}
 """The builds of the Catalog's harmonized files, by the names that files give them."""
@@ -81,13 +83,17 @@ class PublishedScore:
     """How many that are in the store don't show it while others name the other strand, so that they count for less, or for nothing."""
     either_counts: float = 1.0
     """The part of their weight that these count for, below zero if they are turned round."""
+    on_x: int = 0
+    """How many of ``rows`` are where a man has one copy of X."""
+    x_carried: float = 0.0
+    """The part of all lines' squared weights that these have."""
 
     def said(self) -> list[str]:
         """What a person should know about it."""
         lines = [f"{self.name}: in the store are {self.rows.size:,} of its {self.listed:,} variants, with {math.floor(100.0 * self.carried)}% of the sum of its squared weights"]
         for count, why in (
             (self.not_per_copy, "their weight isn't that of each copy of an allele"),
-            (self.without_place, "they have no place on chromosomes 1 to 22, or no sequence for their effect allele"),
+            (self.without_place, "they have no place on chromosomes 1 to 22 or X, or no sequence for their effect allele"),
             (self.without_other, "they don't name the variant's other allele, and more than one could be meant"),
         ):
             if count:
@@ -96,6 +102,11 @@ class PublishedScore:
             lines.append(
                 f"{self.name}: {100.0 * self.other_strand:.1f}% of its variants name the other strand. Where that doesn't show, with A and T or C and G ({self.either_strand:,} of them), a variant counts for "
                 f"{100.0 * abs(self.either_counts):.0f}% of its weight" + (", turned round" if self.either_counts < 0.0 else "")
+            )
+        if self.on_x:
+            lines.append(
+                f"{self.name}: {self.on_x:,} of these variants, with {math.floor(100.0 * self.x_carried)}% of the sum of its squared weights, are on chromosome X, where a man's one copy counts as two. "
+                "If the score was made with one, they count for twice as much in men as they should"
             )
         if self.carried < _HALF:
             lines.append(
@@ -243,7 +254,7 @@ def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
         else:
             absent.append(weight)
     placed.sort(key=lambda one: one[0])
-    found = ways(((f"chr{chromosome}", [allele for _chromosome, allele, _weight in own]) for chromosome, own in itertools.groupby(placed, lambda one: one[0])), chromosomes(sites))
+    found = ways(((CHROMOSOME_NAMES[chromosome], [allele for _chromosome, allele, _weight in own]) for chromosome, own in itertools.groupby(placed, lambda one: one[0])), chromosomes(sites))
     certain = found.found().row >= 0
     # Where no SNV is turned round, one with A and T or C and G that is may be named by the other strand, and nothing says how likely that is.
     either = (found.row >= 0) & (found.kind == MIRRORED) & ~certain & ~(found.turned & found.in_order)
@@ -256,6 +267,8 @@ def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
     there = there[np.argsort(found.row[there])]
     given = np.array([weight for _chromosome, _allele, weight in placed])
     effects = (counts * given)[there]
+    single = np.array([placed[at][0] == X for at in there.tolist()])
+    single[single] = outside_the_ends(np.array([placed[at][1].position for at in there[single].tolist()], dtype=np.int64), build)
     # fsum rounds once, whatever the order, so that all of them are exactly the whole.
     squares = [math.fsum(np.square(part)) for part in (weights, effects, [*absent, *given[found.row < 0]], left_out)]
     carried, lacking, unread = (part / squares[0] if squares[0] else 0.0 for part in squares[1:])
@@ -265,4 +278,5 @@ def read_score(path: Path, sites: Path, build: str) -> PublishedScore:
         name=facts.get("pgs_id") or path.name.split(".")[0], digest=digest, rows=found.row[there], effects=np.where(found.turned[there], -effects, effects), listed=len(weights),
         not_per_copy=not_per_copy, without_other=without_other, carried=carried, absent=lacking, left_out=unread,
         without_place=without_place, other_strand=found.other_strand, either_strand=int(np.count_nonzero(either)), either_counts=either_counts,
+        on_x=int(np.count_nonzero(single)), x_carried=math.fsum(np.square(effects[single])) / squares[0] if squares[0] else 0.0,
     )

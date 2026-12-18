@@ -187,7 +187,7 @@ def test_the_overall_size_is_drawn_where_the_effects_are_next_to_nothing() -> No
     chains = chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=2, seed=5)
     read(chains, problem, noise)
     # What they explain is then a share of 1e-18 of the trait, or less.
-    chains.resize(np.full(count, 1e-9), target)
+    chains.resize(np.full(count, 1e-9), np.ones(count, dtype=bool), target)
 
     def prior(size: float) -> float:
         asked.append(size)
@@ -196,6 +196,9 @@ def test_the_overall_size_is_drawn_where_the_effects_are_next_to_nothing() -> No
 
     rescaled(chains, target, noise, noise, [prior] * count, np.random.default_rng(3))
     assert np.isfinite(chains.sizes).all() and np.isfinite(chains.effect).all()
+    # A larger size must not make the residuals' rounding as large as itself.
+    assert chains.sizes.max() > 0.0
+    assert_residuals(problem, np.zeros(count, dtype=np.int64), chains, chains.residuals())
 
 
 def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
@@ -212,7 +215,7 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 
     chains, target, taken = 4_000, np.array([0.6, 0.8]), []
     # The effects explain the whole trait, so the best factor is 1.
-    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.ones(chains), np.ones(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
+    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.ones(chains), np.ones(chains)), sizes=np.zeros(chains), resize=lambda factors, _kept, _targets: taken.append(factors))
     rescaled(moving, [target], np.full(chains, 1e-24), np.ones(chains), [lambda _place: 0.0] * chains, np.random.default_rng(3))
     # Uniform over slices of half width sqrt(2 E) deviations, E exponential: a variance of two thirds.
     moves = (taken[0] - 1.0) / 1e-12
@@ -228,8 +231,9 @@ def test_a_chain_never_holds_more_than_counted() -> None:
     problem = linked_problem(1, samples=samples)
     model = model_of(problem)
 
-    def most(count: int) -> tuple[int, int]:
-        tracemalloc.start()
+    def most(count: int, traced: bool = True) -> tuple[int, int]:
+        if traced:
+            tracemalloc.start()
         try:
             chains = chains_over(problem, {0: (model, count)}, source=source, sets=2 * np.arange(count) // count, passes=1, seed=1)
             made = tracemalloc.get_traced_memory()[1]
@@ -239,8 +243,9 @@ def test_a_chain_never_holds_more_than_counted() -> None:
         finally:
             tracemalloc.stop()
 
+    # The first rounds only compile the loops, which takes twice as long while memory is traced.
     for count in (few, many):
-        most(count)
+        most(count, traced=False)
     counted = chains_bytes(many, 8, samples, 3) - chains_bytes(few, 8, samples, 3)
     made, whole = np.subtract(most(many), most(few))
     assert made <= whole <= 1.001 * counted <= 1.05 * whole
@@ -506,7 +511,7 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     assert np.isnan(chains.averages()[..., ~moved]).all() and np.isfinite(chains.averages()[..., moved]).all()
     # All effects at once by a factor.
     before = chains.states().copy()
-    chains.resize(np.linspace(0.5, 2.0, 6), problem["residuals"])
+    chains.resize(np.linspace(0.5, 2.0, 6), np.ones(6, dtype=bool), problem["residuals"])
     np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
     residuals = chains.residuals()
     assert_residuals(problem, models, chains, residuals)
@@ -745,7 +750,7 @@ def test_chains_go_on_elsewhere_to_the_bit() -> None:
     here, there, plain = (chains_over(problem, {2: (model_of(problem, 2), 3)}, sets=range(3), passes=2, seed=6) for _place in range(3))
     for _turn in range(2):
         read(here, problem, noise)
-    here.resize(factors, problem["residuals"][[2]])
+    here.resize(factors, np.ones(3, dtype=bool), problem["residuals"][[2]])
     held = here.held()
     there.go_on(**held)
     plain.go_on(**held | {"sizes": np.zeros(3)})
@@ -918,8 +923,8 @@ def _terms(density: np.ndarray, grid: np.ndarray, middle: float) -> tuple[np.nda
     laws[0, 0, : len(grid)], laws[1] = density, 0.0
     laws[1, 0, : len(grid)] = grid
     terms, least = np.empty((1, len(visits._TERMS), nodes), dtype=np.float32), np.empty(1, dtype=np.float32)
-    ones = np.ones(nodes, dtype=np.float32)
-    visits._lay_out(np.array([middle], dtype=np.float32), np.zeros(1, dtype=np.uint8), laws[0], laws[1], ones, np.zeros((2, 1)), terms, least)
+    ones, nothing = np.ones(nodes, dtype=np.float32), np.zeros(1, dtype=np.float32)
+    visits._lay_out(np.array([middle], dtype=np.float32), np.zeros(1, dtype=np.uint8), laws[0], laws[1], ones, nothing, nothing, terms, least)
     return terms, least
 
 
@@ -977,7 +982,7 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
     laws, one, none = Laws(*visits.laid([law], 1), *(values[None] for values in law.at(np.arange(1)))), np.ones(1), np.zeros(1, dtype=np.int64)
     effect, sums = np.zeros(1, dtype=np.float32), np.empty((len(SUMS) + 1, 1))
     visits._passes(
-        np.zeros((1, 1), dtype=np.int16), np.zeros((1, 0), dtype=np.float32), 0, none[:0], np.zeros((1, 1), dtype=np.uint64), laws, 0, 0.0,
+        np.zeros((1, 1), dtype=np.int16), np.zeros((1, visits.BLOCK), dtype=np.float32), np.zeros((1, 0), dtype=np.float32), 0, none[:0], none, np.zeros((1, 1), dtype=np.uint64), laws, 0, 0.0,
         np.zeros(1), 1.0, one, none, one, np.full((1, 1), product, dtype=np.float32), 0, 1, passes, 5, np.float32(1.0), effect, sums,
     )
     np.testing.assert_allclose(sums[SUMS.index("variance"), 0] / passes, density @ np.exp(grid), rtol=1e-5)
@@ -985,41 +990,25 @@ def test_a_record_that_a_trait_s_people_lack_keeps_its_law(product: float) -> No
     assert sums[SUMS.index("mean"), 0] == 0.0 and np.isfinite(effect[0])
 
 
-@pytest.mark.parametrize("members", [5, 32, 70])
-def test_a_member_has_the_correlations_of_its_own_block_beside_the_covariates(members: int) -> None:
-    rng, block = np.random.default_rng(9), (np.arange(members) - members) // visits.BLOCK
-    table, load = rng.integers(-32767, 32768, (members, members)).astype(np.int16), 0.2 * rng.standard_normal((members, 3 * lanes.LANES)).astype(np.float32)
-    # The last eight directions are another trait's.
-    of_trait = 2 * lanes.LANES
-    beside, close = table * piece_sweeps._UNIT - load[:, :of_trait].astype(np.float64) @ load[:, :of_trait].T, visits._close(table, load, of_trait)
-    for j in range(members):
-        own = np.flatnonzero(block == block[j])
-        np.testing.assert_allclose(close[j, : own.size], beside[j, own], atol=1e-6)
-        assert not close[j, own.size :].any()
-
-
 @compiled(error_model="numpy")
 def _passed_on(table: np.ndarray, taken: np.ndarray, moved: np.ndarray, seen: np.ndarray, whole: np.ndarray) -> None:
     """``moved`` after passes in which the members take the steps ``taken`` [passes, members] block by block, what each had been told of when its turn came, ``seen`` [passes, members], and at the end of each pass, ``whole``."""
-    members, blocks, sums, now = moved.shape[0], -(-moved.shape[0] // visits.BLOCK), np.empty((visits.BLOCK, lanes.LANES), dtype=np.float32), np.empty(visits.BLOCK, dtype=np.int16)
-    steps, left, units = np.zeros(members, dtype=np.int16), np.zeros(members, dtype=np.float32), np.zeros(blocks, dtype=np.float32)
+    members, steps, sums = moved.shape[0], np.zeros(moved.shape[0], dtype=np.float32), np.empty((visits.BLOCK, lanes.LANES), dtype=np.float32)
     for turn in range(taken.shape[0]):
-        for block in range(blocks):
+        for block in range(-(-members // visits.BLOCK)):
             first, end = visits._border(members, block), visits._border(members, block + 1)
-            visits._tell(table, first, end, steps, units, sums, moved)
+            visits._tell(table, first, end, steps, sums, moved)
             seen[turn, first:end] = moved[first:end]
-            units[block] = visits._in_whole_numbers(taken[turn, first:end], left[first:end], now)
-            visits._move_on(table, first, end, now, units[block], moved)
-            steps[first:end] = now[: end - first]
+            visits._move_on(table, first, taken[turn, first:end], moved)
+            steps[first:end] = taken[turn, first:end]
         for j in range(members):
-            whole[turn, j] = moved[j] + visits._behind(table, j, visits._end_of_block(members, j), steps, units)
+            whole[turn, j] = moved[j] + visits._behind(table, j, visits._end_of_block(members, j), steps)
 
 
 @pytest.mark.parametrize("members", [1, 7, 31, 32, 33, 64, 65, 96, 200])
 def test_each_block_is_told_of_every_step_before_its_turn(members: int) -> None:
-    """From half of the table: the steps of the earlier blocks in the same pass and of all others in the last one. After a pass every member has the whole sum, the others' last steps added. The steps are told in units of
-    1/8192 of a block's largest, and what is still to be told of a member stays below half a unit whatever the number of passes."""
-    rng, passes = np.random.default_rng(members), 20
+    """From half of the table: the steps of the earlier blocks in the same pass and of all others in the last one. After a pass every member has the whole sum, the others' last steps added."""
+    rng, passes = np.random.default_rng(members), 3
     table = np.tril(rng.integers(-30_000, 30_000, (members, members), dtype=np.int16))
     table += np.tril(table, -1).T
     taken = rng.standard_normal((passes, members)).astype(np.float32)
@@ -1027,10 +1016,9 @@ def test_each_block_is_told_of_every_step_before_its_turn(members: int) -> None:
     _passed_on(table, taken, np.zeros(members, dtype=np.float32), seen, whole)
     for turn in range(passes):
         before = taken[:turn].sum(axis=0) + np.where(block < block[:, None], taken[turn], 0.0)
-        # Of each member less than half a unit of some pass is left, and a sum of so many products of single precision is rounded to about 1e-7 of their size.
-        within = np.abs(table.astype(np.float64)).sum(axis=1).max() * (0.51 * np.abs(taken).max() / visits._MOST + 1e-6 * passes)
-        np.testing.assert_allclose(seen[turn], np.sum(table * before, axis=1), atol=within)
-        np.testing.assert_allclose(whole[turn], table.astype(np.float64) @ taken[: turn + 1].sum(axis=0), atol=within)
+        # A sum of so many products of single precision is rounded to about 1e-7 of their size.
+        np.testing.assert_allclose(seen[turn], np.sum(table * before, axis=1), atol=1e-6 * 30_000 * members)
+        np.testing.assert_allclose(whole[turn], table.astype(np.float64) @ taken[: turn + 1].sum(axis=0), atol=1e-6 * 30_000 * members)
 
 
 def _weighing(weights: np.ndarray) -> np.ndarray:

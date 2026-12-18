@@ -1,11 +1,12 @@
 # What does it save to fit several traits in the same reads of the genotypes?
 
 <!-- version -->
-*Made with 73a17071 (2026-12-17), the newest of 2 versions here.*
+*Made with c0a5a5bd (2026-12-18), the newest of 3 versions here.*
 <!-- /version -->
 
 **Answer.** With 100,000 people and 100,000 records, drawing the chains of 5 or 8 measured traits together takes .80 and .87 of the time of the same fits side by side with chains of their own, with 32 traits .94, and with 2 nothing that
 could be told from chance (73a17071, one or two runs each). The learning of the effects' law gains at every number of traits, the sampling after it hardly or not at all. Every trait has the same result to the last bit either way.
+With a million records a whole fit of 15 measured traits takes 940 s, 63 s a trait, and a lone one 159 s (c0a5a5bd, 16 processors, one run each).
 
 **What was compared.** `apart`: the traits share every read of the genotypes, and each one's chains go through a piece of 1,024 records by themselves. `joined`: the chains of all traits go through it as one set of at most 256, as the
 package has done since 6823e8f6. All traits have the same values here and random numbers of their own. 16 processors of an EPYC 7763, other programs beside.
@@ -31,10 +32,22 @@ package has done since 6823e8f6. All traits have the same values here and random
 **Before the package could do it,** a stand-in was timed at 5568d390 on an EPYC 9534. All chains together took .65 of the time apart at 8 traits (two runs) and .75 at 32 (one run). That was a larger gain than the package's own step shows, on
 another type of processor and without the limit of 256, so the two can't be told apart here.
 
+## Whole fits with a million records
+
+Measured with c0a5a5bd: 100,000 made-up people with 999,986 records, measured traits, 16 processors of an EPYC 7702 that others used too (load 30 to 54), one run each. The seconds are those of the learning and of the reads after it. Opening the genotypes isn't in them.
+
+| traits | seconds | seconds a trait | core-hours a trait | peak memory, GB |
+|---:|---:|---:|---:|---:|
+| 1 | 159 | 159 | .71 | 10.1 |
+| 4 | 323 | 81 | .36 | 12.4 |
+| 15 | 940 | 63 | .28 | 19.8 |
+
+A trait among 15 takes .39 of the time of a lone one. The first trait learned the same law to the last bit alone, among 4 and among 15. The core-hours count all 16 processors, though on average only 8.9, 9.5 and 12.3 of them were busy during the reads.
+
 ## What this doesn't show
 
-- **Whole fits.** Timed are 17 rounds of the learner and 2 reads of the sampler, scaled to the 65 rounds and 10 reads of a fit whose law settles at once. Reading the genotypes and preparing them aren't in it.
-- The time with millions of records, which is what a real study has.
+- **Whole fits, `apart` against `joined`.** Timed for that comparison are 17 rounds of the learner and 2 reads of the sampler, scaled to the 65 rounds and 10 reads of a fit whose law settles at once. Reading the genotypes and preparing them aren't in it.
+- The time and the memory of several traits with 5 to 10 million records, which is what a real study has. The largest fits here have one million.
 - Traits with missing people, traits whose laws settle at different times, and yes/no traits.
 - Small differences. Two joined runs, one with 2 and one with 8 traits, spent 9 and 19 seconds more than their twins outside the reads. Nobody knows why, and the scaling counts them five times.
 
@@ -48,3 +61,10 @@ the large one of [`learn_on_genotypes`](../learn_on_genotypes/README.md), 100,00
 A word is a way and a number of traits. It takes up to 3 minutes for 8 traits and 10 for 32, on 16 cores, with up to 17 GB of memory.
 
 `seconds` in `fits.tsv` is what was timed, `seconds_a_fit`, `learning_a_fit` and `sampling_a_fit` are scaled. `draws`, `residuals` and `products` are the seconds of all reads together. `repeated.tsv` has the second run of each.
+
+The whole fits with a million records are made at c0a5a5bd with
+
+    uv run python -m benchmarks.averages.learn_together WORK --traits 1 4 15
+
+on the cohort of `benchmarks/panel_cohort.py` with its default sizes. WORK holds that cohort's `people.npz`, `records.npz` and `store`, a `traits.npz` with the first trait as `binary` and its genetic value as `genetic`, and a `many.npz` with the 15 traits as the columns of `labels` and their genetic values as those of `genetic`.
+The first trait is the cohort's `quantitative`. Each further one has the same genetic value and the first one's remainder in a new order of the people. The script that wrote these two files isn't in the repository. The three fits take 24 minutes on 16 cores, with up to 20 GB of memory.

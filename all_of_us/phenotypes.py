@@ -281,8 +281,9 @@ def _trait_table(definition: MeasurementDefinition, rows: Iterable[Mapping[str, 
     people, summary = measurement_targets(definition, rows)
     reported = _reported_trait_counts(summary)
     LOGGER.info(
-        "All of Us trait %s: n_persons=%s repeatability=%.3f+-%.3f mean_reliability=%.3f",
+        "All of Us trait %s: n_persons=%s repeatability=%.3f+-%.3f mean_reliability=%.3f n_persons_with_gross_errors=%s",
         definition.canonical_name, reported["n_persons"], summary["repeatability"], summary["repeatability_sd"], summary["mean_target_reliability"],
+        reported["n_persons_with_gross_errors"],
     )
     columns = ("sample_id", "person_id", "target", "occasion_count", "target_reliability", "measurement_source", *TRAIT_COVARIATES)
     return columns, people, {
@@ -473,6 +474,7 @@ def measurement_targets(
         slopes=np.concatenate([slopes for _person, _selected, _readings, slopes, _source in kept]),
     )
     fit = fit_occasion_model(occasions)
+    gross = fit.gross_error > 0.5  # more likely than not
     training_rows = []
     for position, (person, selected, _readings, _slopes, source) in enumerate(kept):
         occasion_ages = person.ages[selected]
@@ -513,6 +515,8 @@ def measurement_targets(
         "occasions_per_person_quartiles": [float(value) for value in np.quantile(counts, (0.25, 0.5, 0.75))],
         "box_cox_exponent": fit.exponent,
         "level_variance": fit.level_variance,
+        "n_persons_with_gross_errors": int(np.unique(person_index[gross]).size),
+        "gross_error_share": float(np.mean(gross)),
         "noise_second_moment": fit.noise_second_moment,
         "repeatability": fit.repeatability,
         "repeatability_sd": fit.repeatability_deviation,
@@ -571,6 +575,8 @@ def _reported_trait_counts(summary: Mapping[str, Any]) -> dict[str, Any]:
     reported["n_persons_by_source"] = reportable_partition(reported["n_persons"], summary["n_persons_by_source"])
     reported["n_measurement_rows"] = _beside(persons, summary["n_measurement_rows"])
     reported["n_occasions"] = _beside(reported["n_persons"], summary["n_occasions"])
+    reported["n_persons_with_gross_errors"] = reportable_count(summary["n_persons_with_gross_errors"])
+    reported["gross_error_share"] = summary["gross_error_share"] if reported["n_persons_with_gross_errors"].isdigit() else "suppressed"
     reported["excluded_row_person_counts"] = {
         reason: reportable_count(count) for reason, count in summary["excluded_row_person_counts"].items()
     }

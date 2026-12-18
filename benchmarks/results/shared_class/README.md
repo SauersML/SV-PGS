@@ -1,5 +1,9 @@
 # What can the traits of one cohort tell each other about a class of variants?
 
+<!-- version -->
+*Made with 6c422876 (2026-12-18), the newest of 3 versions here.*
+<!-- /version -->
+
 *A trial on one draw (draw 0) showed a fault in the first version, see "What the trial showed". Everything from "What is compared" on was then written anew, before any other
 draw. The page as it stood before the trial is at 4d134c08.*
 

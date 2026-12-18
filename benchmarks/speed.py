@@ -3,7 +3,13 @@
     uv run --with msprime==1.4.5 python -m benchmarks.speed fit 2k WORK
     uv run --with msprime==1.4.5 python -m benchmarks.speed fit 100k WORK [--people 30000] [--commit COMMIT] [--minutes 110] [--orders 4]
     uv run --with msprime==1.4.5 python -m benchmarks.speed fit 100k WORK --traits 8 [--cases 0.01]
+    OPENBLAS_NUM_THREADS=1 uv run python -m benchmarks.speed size svpgs COHORT SVPGS.npy [--people 12000]
+    uv run python -m benchmarks.speed size ridge COHORT RIDGE.npy [--people 12000] [--against SVPGS.npy]
     uv run python -m benchmarks.speed row LOG
+
+``size`` fits the measured trait of a cohort kept on disk (``cohort`` and ``store``, as ``benchmarks.panel_cohort`` leaves them) with the
+package or with ridge regression, keeps the scores of the people outside the fit and prints seconds, memory and r2; ``--against`` adds how
+much more r2 the other scores have for the same people.
 
 ``fit`` simulates the cohort in WORK unless it is there, checks that it is the one the table's fits had, fits its quantitative
 trait and prints the fit's row, also where the time limit ended it. ``--traits`` fits so many others together instead, with
@@ -21,14 +27,16 @@ import re
 import subprocess
 import sys
 import tempfile
+import time
+from collections.abc import Iterator
 from pathlib import Path
 
 import numpy as np
 
-from benchmarks import profile_log, simulate
+from benchmarks import prior_regions, profile_log, simulate
 from benchmarks.compare_commits import REPOSITORY, RUNNER, Commit, Unfinished, trait_of
-from benchmarks.judge import accuracy_beyond
-from benchmarks.machine import processor
+from benchmarks.judge import accuracy_beyond, beyond, score_beyond
+from benchmarks.machine import peak_gb, processor
 from benchmarks.summarize import read_table, table_text
 
 CAP = 8192
@@ -137,6 +145,84 @@ def fit(name: str, work: Path, people: int | None, commit_name: str, minutes: fl
     }
 
 
+def package_scores(problem: prior_regions.Problem, truth: np.ndarray) -> tuple[np.ndarray, dict[str, object]]:
+    """The package's scores of the people outside the fit, and the share of them whose genetic value lies in its 90 % interval."""
+    began = time.perf_counter()
+    fitted = problem.fitted(prior_regions.SEED)
+    found = {"seconds": round(time.perf_counter() - began, 1), "peak_gb": round(peak_gb(), 2), "settled": bool(fitted.certificate.prior_settled[0])}
+    scoring = fitted.scoring[0]
+    rows, scales, draws = scoring.store_rows, scoring.signed_scales, scoring.posterior_draws
+    scores = np.zeros((1 + draws.draw_count, problem.test.size))
+    for part, codes in prior_regions.codes_of(problem.store, rows, problem.test):
+        effects = np.concatenate([scoring.coefficients[None, part], draws.tile(part.start, min(part.stop, rows.size)).T]).astype(np.float32) / scales[part]
+        scores += effects @ (codes.astype(np.float32) - np.float32(prior_regions.ZERO_CODE))
+    low, high = np.quantile(np.stack([score_beyond(problem.covariates[problem.test], drawn) for drawn in scores[1:]]), (0.05, 0.95), axis=0)
+    return scores[0], {**found, "interval": round(float(np.mean((truth >= low) & (truth <= high))), 4)}
+
+
+def ridge_scores(problem: prior_regions.Problem) -> tuple[np.ndarray, dict[str, object]]:
+    """The scores of ridge regression: one normal law for every effect per allele, its share of the variance by restricted maximum likelihood."""
+    began = time.perf_counter()
+    training, test = problem.training, problem.test
+    everybody = np.sort(np.concatenate([training, test]))
+    inside, outside = np.searchsorted(everybody, training), np.searchsorted(everybody, test)
+
+    def centred() -> Iterator[tuple[np.ndarray, np.ndarray]]:
+        for _part, codes in prior_regions.codes_of(problem.store, np.arange(problem.kind.size), everybody):
+            table = codes.astype(np.float32)
+            mean = table[:, inside].mean(axis=1, keepdims=True)
+            yield table[:, inside] - mean, table[:, outside] - mean
+
+    products = np.zeros((training.size, training.size), np.float32)
+    for own, _new in centred():
+        products += own.T @ own
+    basis = np.linalg.qr(np.column_stack([np.ones(training.size), problem.covariates[training]]))[0]
+    relations = products.astype(np.float64)
+    relations -= basis @ (basis.T @ relations)
+    relations -= (relations @ basis) @ basis.T
+    size = np.trace(relations) / training.size
+    values, vectors = np.linalg.eigh(relations / size)
+    free = training.size - basis.shape[1]
+    values, vectors = np.maximum(values[-free:], 0.0), vectors[:, -free:]
+    outcome = problem.values[training]
+    turned = vectors.T @ (outcome - basis @ (basis.T @ outcome))
+
+    def loss(share: float) -> float:
+        spread = share * values + 1.0 - share
+        return float(free * np.log(np.sum(turned**2 / spread) / free) + np.log(spread).sum())
+
+    share = float(min(np.concatenate([[1e-4], np.arange(0.002, 0.6, 0.002)]), key=loss))
+    weights = (vectors @ (turned * share / (share * values + 1.0 - share)) / size).astype(np.float32)
+    score = np.zeros(test.size)
+    for own, new in centred():
+        score += new.T @ (own @ weights)
+    return score, {"seconds": round(time.perf_counter() - began, 1), "peak_gb": round(peak_gb(), 2), "share": share}
+
+
+def size(method: str, folder: Path, out: Path, people: int | None, against: Path | None) -> dict[str, object]:
+    """One fit of a kept cohort's measured trait. r2 is with the genetic value, both beyond the covariates."""
+    with prior_regions.Problem.open(folder, out.parent, "quantitative", people) as problem:
+        covariates = problem.covariates[problem.test]
+        truth = beyond(covariates, problem.genetic[problem.test])
+        line = {
+            "method": method, "people": int(problem.training.size), "outside": int(problem.test.size), "records": int(problem.kind.size),
+            "cores": len(os.sched_getaffinity(0)), "processor": processor(), "load": os.getloadavg()[0],
+        }
+        score, found = package_scores(problem, truth) if method == "svpgs" else ridge_scores(problem)
+    score = score_beyond(covariates, score)
+    np.save(out, score)
+
+    def r2(scores: np.ndarray, chosen: np.ndarray | slice = slice(None)) -> float:
+        return float(np.corrcoef(scores[chosen], truth[chosen])[0, 1] ** 2) if scores.any() else 0.0
+
+    line |= {**found, "r2": round(r2(score), 5)}
+    if against is not None:
+        other, rng = np.load(against), np.random.default_rng(1)
+        again = [r2(other, chosen) - r2(score, chosen) for chosen in (rng.integers(0, truth.size, truth.size) for _ in range(1000))]
+        line |= {"against_more": round(r2(other) - r2(score), 5), "se_over_people": round(float(np.std(again)), 5)}
+    return line
+
+
 def tables(folder: Path) -> dict[str, str]:
     """``summary.tsv`` from ``fits.tsv``. The fits stopped after different numbers of rounds, so each has its seconds after the same ones too;
     the shares are of all its finished rounds."""
@@ -162,12 +248,20 @@ def main() -> None:
     fitting.add_argument("--cases", type=float, help="make them diseases that this share of the people has")
     fitting.add_argument("--orders", type=int, help="the orders the search for other solutions tries, 64 unless given")
     fitting.add_argument("--cap", type=int, default=CAP, help="the widest LD block, in records, for commits that choose it by memory")
+    sizing = commands.add_parser("size")
+    sizing.add_argument("method", choices=("svpgs", "ridge"))
+    sizing.add_argument("cohort", type=Path)
+    sizing.add_argument("scores", type=Path, help="where the scores of the people outside the fit go, a .npy file")
+    sizing.add_argument("--people", type=int, help="fit the first so many training people alone")
+    sizing.add_argument("--against", type=Path, help="other scores of the same people, to compare in pairs")
     commands.add_parser("row").add_argument("log", type=Path)
     given = parser.parse_args()
     if given.command == "fit" and given.cases is not None and given.traits is None:
         parser.error("--cases needs --traits")
     if given.command == "fit":
         print(table_text(COLUMNS, [fit(given.cohort, given.work, given.people, given.commit, given.minutes, given.traits, given.cases, given.orders, given.cap)]), end="")
+    elif given.command == "size":
+        print(json.dumps(size(given.method, given.cohort, given.scores, given.people, given.against)))
     else:
         print(json.dumps(timed(given.log.read_text(errors="replace"))))
 

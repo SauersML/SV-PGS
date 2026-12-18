@@ -32,7 +32,7 @@ at its first step.
 a chromosome have the same records in the same order, and all files of a batch the same people.
 
 **Plain imputation output** (`strata_directory` and `bubble_split` null) needs FORMAT/DS and exactly one of INFO/INFO, INFO/DR2 and
-INFO/R2, the imputation's own r².
+INFO/R2, the imputation's own r². Write each record's ID as CHROM:POS:REF:ALT or `.`: the fit then knows what a single changed letter does to a protein.
 
 **Popped batches**, a graph panel's variants split into atomic alleles, have FORMAT GT:DS:GP and, on each record, INFO/ID (the
 allele's name) and INFO/INFO. GP has three values with sum 1, and DS = GP₁ + 2 GP₂, both to the third decimal. SVs also have
@@ -95,8 +95,18 @@ A disease that isn't there is an entry of its own in `diseases`:
 a measured trait already has. A person with one of the codes, or a more special one, on two dates is a case. A code that the
 database's `concept` table lacks stops the run, which then names it.
 
-**The measured traits that the package names aren't released yet**, because making their values from the raw measurements doesn't end for some of
-them. The launcher starts no job that would make them. Until then a measured trait comes from a table of your own, as an entry in `traits`:
+A measured trait that the package names gets one value for each person from all of their readings. What became of the readings stands in the trait's
+`.tsv.metadata.json`, where small numbers of people are hidden:
+
+- A reading in another known unit is converted. One in a unit that the package doesn't know is left out, and `unrecognized_unit_person_counts` says how many
+  people have such readings, by the unit's label.
+- Zero, a negative number and "less than" or "more than" are left out. `excluded_row_counts` counts them by reason.
+- An impossible value under a right unit, such as 9,999,999, stays in and hardly moves the person's value: these traits have no range of plausible values. The
+  same holds for a reading whose unit's label is wrong. `n_persons_with_gross_errors` and `gross_error_share` estimate how many people and
+  which share of the readings that concerns. In a made-up LDL table, 706 readings were counted where 670 had been made wrong.
+- `mean_target_reliability` says how good the people's values are, and `repeatability` how well two ordinary readings of one person agree.
+
+This was tested on made-up readings, not yet on real health records. A measured trait can also come from a table of your own, as an entry in `traits`:
 
 ```json
 {"name": "my_ldl", "table": "/data/my_ldl.tsv"}

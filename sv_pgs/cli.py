@@ -45,6 +45,7 @@ def build_parser() -> argparse.ArgumentParser:
     reads.add_argument("files", nargs="+", type=Path, metavar="FILE", help=".vcf, .vcf.gz, .bcf, .bed (PLINK 1, with its .bim and .fam) or .bgen")
     reads.add_argument("store", type=Path, metavar="STORE", help="the new store, a folder")
     reads.add_argument("--svs", type=Path, metavar="TABLE", help="which records are structural variants, for files that don't say it: a table with the columns id, type (DEL, DUP, INS, INV, ...) and length")
+    reads.add_argument("--sex", type=Path, metavar="TABLE", help="who is a man, for files with chromosome X that have too few common SNVs to tell it: a table with the columns id and sex (male or female)")
     reads.add_argument("--build", choices=BUILDS, help="the genome build of the positions, for files with too few common variants to tell it; a fit knows the genes of GRCh38 (hg38)")
 
     fits = commands.add_parser("fit", help="Fit a score for each trait, and measure it on people held out.", description="Fit a score for each trait, measure it on people held out, and say what each type of variant contributes. A run that stopped goes on with the same command.")
@@ -147,7 +148,7 @@ def _do(args: argparse.Namespace, command: bool) -> dict[str, str]:
         raise InputError(f"{args.store} is not a store. `sv-pgs import FILE STORE` makes one from a VCF, BCF, PLINK or BGEN file")
     budget = detect_compute_budget(command)
     if args.command == "import":
-        import_genotypes(args.files, args.store, args.svs, budget.cpu_threads, budget.host_bytes, args.build)
+        import_genotypes(args.files, args.store, args.svs, budget.cpu_threads, budget.host_bytes, args.build, args.sex)
         return {}
     from sv_pgs.results import check_fit, fit_people, score_people
 

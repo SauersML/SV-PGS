@@ -13,7 +13,11 @@ The files of the Python functions and of the biobank pipeline are on [another pa
 
 - **Several files**, such as one for each chromosome or one for the SVs, are put together by their variants, for the people whom all of
   them have. To put different people together, use `bcftools merge` first.
-- **Only chromosomes 1 to 22** are used. A record with several ALT alleles becomes several variants.
+- **Chromosomes 1 to 22 and X** are used. A record with several ALT alleles becomes several variants.
+- **A man's one copy of X** counts as two, because in a woman one of her two is silent in most cells. It makes no difference whether a file writes his
+  copy as `1`, `1/1` or a dosage up to 1 or up to 2. Who has one copy is read from the genotypes. With too few common SNVs on X it is
+  taken from the `.fam` or `.sample` file, or you give a table with the columns `id` and `sex` (`--sex`). People who stay unclear get the likelier number, unless that would be wrong for more than about 1 in 100 of all people: then the import stops and asks for the table. `x_copies.tsv` in the store says who was taken to have how many. The
+  ends of X that Y has too are like any other chromosome.
 - **Imputed genotypes must be dosages.** A best guess hides how unsure it is, and its effects come out too small. How well each variant is
   imputed is read from `DR2`, `R2` or `INFO`; where the file doesn't say, it is estimated from the dosages.
 - **A missing genotype** gets the mean of the other people's.
@@ -66,6 +70,8 @@ score counts for each of your traits, and their own effects beside it. Give the 
 - **What to expect:** about the accuracy of the score itself, in your trait's own unit, as long as the study behind it is much larger than your cohort. With 1,000 made-up people and a study of
   10,000, a measured trait had an r2 with the true genetic value of .08 without the score and .55 with it, and the score alone had .55 too. **The ranges were too narrow there:** those of 90 % held the
   true value of 72 % of new people. For yes/no traits neither is measured yet ([the study](../benchmarks/results/published_gain)).
+- **On chromosome X** a man's one copy counts as two here. If the score was made with one, its variants there count for twice as much in men as they should. Its file mostly doesn't say, so the command says how
+  much of the score is on X.
 - **The variants** are found by position and both alleles. The command says how many are there and how much of the score they carry. One that your genotypes lack is missing for new people too.
 - **Files that say less are fine too.** If a file names only the effect allele of a single letter, your genotypes tell the other one. If some of its variants name the other strand, they are turned, and those where
   that can't be seen, with A and T or C and G, count for less, by how often it happens in this file. The command says how many lines it left out and why.
@@ -169,8 +175,7 @@ the table counts that part for them: 62% of a deletion's variance, 58% of an ins
 The row `all_structural` has the SVs outside of repeats, which give away 59%: if they hold 5% of the genetic variance (assumed) and are typed with an r2 of 0.9 (assumed), it shows 1.9%.
 Of what is booked on small variants, about 2.5% belongs to SVs, if all SVs, those in repeats included, hold 5% (assumed): about 1.0% to deletions, 0.6% to insertions and 0.8% to SVs in tandem repeats.
 With 10% in place of 5% (assumed) all of this is about twice as much. How well your SVs are typed, the fit doesn't know. These numbers are
-[calculated from public genomes](../benchmarks/results/sv_neighbours/README.md) for very many people, not measured in a fit. With today's learned prior the SVs' share comes out too low even where they are
-typed well ([the runs](../benchmarks/results/ranges_by_type/README.md)).
+[calculated from public genomes](../benchmarks/results/sv_neighbours/README.md) for very many people, not measured in a fit.
 
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved
 ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the variants' own variances added up to 70% of the truth for single letters,

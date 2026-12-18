@@ -2,7 +2,9 @@
 import numpy as np
 import pytest
 
+from benchmarks import drivers, variant_effects
 from benchmarks.as_typed import Linked, best_effects, explained, linked, shares, taper
+from tests.test_drivers import haplotypes  # noqa: F401  a fixture
 
 
 def typed(alleles: np.ndarray, frequency: np.ndarray, quality: np.ndarray, rng: np.random.Generator) -> np.ndarray:
@@ -70,3 +72,19 @@ def test_covariates_are_taken_out_even_if_they_repeat_each_other() -> None:
     frequency, quality = genotypes.mean(axis=1) / 2, np.ones(2)
     apart, together = linked(genotypes, quality, frequency, both).covariance, linked(genotypes, quality, frequency, np.empty((5_000, 0))).covariance
     assert abs(apart[0, 1]) < 0.02 < 0.2 < together[0, 1]
+
+
+def test_a_row_has_the_truth_about_the_variants_as_they_were_typed(haplotypes, tmp_path) -> None:  # noqa: F811
+    found = {}
+    for error in (0.0, 0.6):
+        knobs = drivers.setting(0) | {"records": 300, "people": 1_000, "traits": 1, "cases": 0.0, "heritability": 0.5, "causal": 1.0, "sv_variance": 0.5, "sv_error": error}
+        study = drivers.simulate(knobs, 1)
+        draws = np.repeat(study.effects.reshape(1, -1), 20, axis=0)
+        np.savez(tmp_path / "kept.npz", effects=study.effects, trait0_effects=draws)
+        line = {"knobs": knobs, "seed": 1, "point": 0, "moved": [], "best": [{"apart": 1.0}]}
+        rows, _ = variant_effects.studied(tmp_path / "kept.npz", line, "best", None)
+        assert all(np.isfinite(row.typed) == row.quantity.startswith(variant_effects.OVER_PEOPLE) for row in rows if np.isfinite(row.truth))
+        found[error] = [(row.truth, row.typed) for row in rows if row.quantity.startswith(variant_effects.OVER_PEOPLE) and row.truth > 0.01]
+    assert found[0.0] and found[0.6]
+    well, badly = (max(abs(typed / truth - 1) for truth, typed in found[error]) for error in (0.0, 0.6))
+    assert well < 0.1 < badly

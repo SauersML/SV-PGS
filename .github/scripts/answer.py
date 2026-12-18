@@ -214,13 +214,17 @@ def answer(name: str, oid: str, old: str, long: bool) -> None:
         return  # another runner was faster
     print(f"== {name} at {sha}, waited {facts['waited']} s", flush=True)
     began, folder = time.time(), state(name, state="answered", **facts)
-    trouble, prepared = ready(sha), round(time.time() - began)
+    script = mail("show", f"{oid}:question.sh")
+    trouble = "" if script.stdout.strip() else f"the question's script is empty or can't be read: {script.stderr}"
+    if not trouble and (missing := ready(sha)):
+        trouble = f"the commit's files or packages can't be had: {missing}"
+    prepared = round(time.time() - began)
     with open(f"{folder}/log", "w") as log:
         if trouble:
-            log.write(f"the commit's files or packages can't be had: {trouble}")
+            log.write(trouble)
             code: int | str = 128
         else:
-            process = begun(part("question.sh"), name, log)
+            process = begun(script.stdout, name, log)
             code = ended(process, 60 * minutes, long)
             end(process, 10 if code == "cut off" else 1)
             own(f"{TEMP}/out", "")

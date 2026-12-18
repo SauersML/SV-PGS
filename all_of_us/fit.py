@@ -15,6 +15,7 @@ import pandas as pd
 
 from all_of_us.config import ARMS, ARM_KEEPS_STRUCTURAL, KEY_HINTS, WorkspaceConfig
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES, final_measurement_model, final_store
+from all_of_us.genes import with_genes
 from all_of_us.mirror import fetch_models, fetch_restart, restart_folders
 from all_of_us.people import Cohort, read_cohort
 from all_of_us.run import OFFSETS, RESTART_DIRECTORY, Run, json_digest, remove_own
@@ -27,7 +28,6 @@ from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore, VARIANT_CLASSES, 
 from sv_pgs.finished import Unit, clean, empty, facts, places
 from sv_pgs.fit_model import FitRequest
 from sv_pgs.function_annotations import GENE_CHANGES
-from sv_pgs.known_genes import add_gene_columns
 from sv_pgs.model_acceptance import acceptance, unscorable_codes
 from sv_pgs.progress import GB, timing
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
@@ -98,7 +98,7 @@ def region_records(table: VariantTable, region: tuple[int, int, int]) -> BoolArr
 
 def record_kinds(table: VariantTable) -> dict[str, BoolArray]:
     """The records of each kind that has limits of its own in the fit: structural ones (``structural_records``), small variants that cost a
-    gene a copy (``add_gene_columns``), and all other small ones. Every record is of one kind."""
+    gene a copy (``genes.with_genes``), and all other small ones. Every record is of one kind."""
     of_svs = structural_records(table)
     breaking = ~of_svs & (np.asarray(table.annotations["gene_change"]) == GENE_CHANGES.index("copy lost"))
     return {"small": ~(of_svs | breaking), "gene_breaking": breaking, "structural": of_svs}
@@ -298,8 +298,7 @@ def _arm_request(run: Run, cohort: Cohort, store: DosageStore, reliability: F64A
 def _asked(run: Run, budget: ComputeBudget, ask: Callable[[FitRequest], Any]) -> dict[str, Any]:
     """``ask`` of the request of each arm that ``run`` makes, from the finished steps before the fit. Nothing is made."""
     cohort = read_cohort(run)
-    with final_store(run) as store:
-        add_gene_columns(store)  # GRCh38, as every public file that the store is made from
+    with with_genes(run, final_store(run)) as store:
         reliability = _fitted_reliability(run, store)
         return {arm: ask(_arm_request(run, cohort, store, reliability, arm, Path(), budget)) for arm in run.arms}
 
@@ -336,8 +335,7 @@ def _fit_models(run: Run, directory: Path, cohort: Cohort, saved: dict[str, dict
     # Before the store, which can take an hour to come here: a machine with too little memory is told so at once.
     budget = fit_budget(run.config, run.budget)
     names, opened = cohort.trait_names, time.perf_counter()
-    with final_store(run) as store:
-        add_gene_columns(store)  # GRCh38, as every public file that the store is made from
+    with with_genes(run, final_store(run)) as store:
         reliability = _fitted_reliability(run, store)
         offsets, variants = _offset_digests(store, reliability), _variants(store.variant_table, reliability)
         if any(values["offset_digests"] != offsets for by_trait in saved.values() for values in by_trait.values()):
