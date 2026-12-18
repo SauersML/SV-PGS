@@ -79,7 +79,8 @@ def test_the_size_is_judged_once(store: DosageStore, tmp_path: Path, monkeypatch
     """Also for a fit that was stopped before its genotypes were written. For other people it is judged anew."""
     rows, people, unit = np.arange(1, store.n_variants), np.arange(1, store.n_samples, 2), Unit(tmp_path / "genotypes", {"of": "these"})
     judged = shared_codes.held_bytes(store, rows, people, unit)
-    assert judged == shared_codes.held_bytes(store, rows, people) and unit.record() is None
+    assert judged == shared_codes.held_bytes(store, rows, people) and [path.name for path in tmp_path.iterdir()] == ["store"]  # who only asks writes nothing
+    assert shared_codes.held_bytes(store, rows, people, unit, keep=True) == judged and unit.record() is None
     monkeypatch.setattr(DosageStore, "read_codes", lambda *_arguments, **_keywords: pytest.fail("read the store again"))
     assert shared_codes.held_bytes(store, rows, people, unit) == judged
     with pytest.raises(pytest.fail.Exception):
@@ -95,7 +96,7 @@ def test_a_fit_goes_on_without_a_copy(store: DosageStore, tmp_path: Path, monkey
     codes = TrainingCodes(store, np.arange(4), np.arange(store.n_samples), unit)
     genotypes_written()
     assert unit.record() is None and not list(tmp_path.glob("*genotypes*"))
-    np.testing.assert_array_equal(codes.signed(np.arange(4)) + np.int64(127), store.read_codes(0, 4))
+    np.testing.assert_array_equal(codes.signed(np.arange(4)).astype(np.int64) + 127, store.read_codes(0, 4))
 
 
 def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -142,7 +143,7 @@ def test_a_fit_reads_the_store_before_stage_0_and_never_again(tmp_path: Path, mo
     monkeypatch.setattr(stage2_wiring, "fit_from_samples", engine)
     there = len(reads)
     again = fit("stopped")
-    assert len(reads) == there and not list((tmp_path / "stopped").glob("model*"))
+    assert len(reads) == there and [path.name for path in (tmp_path / "stopped").iterdir()] == ["models"]  # the finished ones, for a later run
     assert reads.count("before") >= 3 and "fit" not in reads
     np.testing.assert_array_equal(again.scoring[0].coefficients, whole.scoring[0].coefficients)
     np.testing.assert_array_equal(again.scoring[0].alpha, whole.scoring[0].alpha)

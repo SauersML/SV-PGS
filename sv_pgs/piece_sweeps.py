@@ -36,7 +36,7 @@ from sv_pgs.device_sweep import MOMENTS, PIECE_COLUMNS
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.host_kernels import launch, row_sums
 from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker
-from sv_pgs.shared_crosses import WHOLE, Crosses, all_or_nothing, covariance, crosses, products_between, without
+from sv_pgs.shared_crosses import WHOLE, Crosses, all_or_nothing, count_of, covariance, crosses, products_between, steps_of, without
 from sv_pgs.shared_rows import SharedRows, column_sums
 
 # The records with one correlation for all orders and traits: 2 kB a record, which stays in a core's share of the third-level cache. The solution does not
@@ -185,7 +185,7 @@ def _correlate_between(products, count, sums, root, lines, roots, table):
 
 
 def correlations_between(products: np.ndarray, count: float, left: _Alone, right: _Alone) -> np.ndarray:
-    """``correlations`` of records with others, whose ``products`` with each other these are (``products_between``), among people whose shares add up to ``count``."""
+    """``correlations`` of records with others, whose ``products`` with each other these are (``products_between``), among people whose weights add up to ``count`` (``Crosses``)."""
     table = np.empty(products.shape, dtype=np.int16)
     launch(_correlate_between, products, count, left.sums, left.root, right.lines, right.root, table)
     return table
@@ -227,7 +227,7 @@ def _lay_between(across, rows, columns, table):
 
 def shares_of(weights: np.ndarray) -> np.ndarray | None:
     """The people's ``weights`` as shares of the largest one, in ``WHOLE``; None where all are the same."""
-    shares = np.rint(weights * (WHOLE / weights.max())).astype(np.int32)
+    shares, _step = steps_of(weights)
     return None if (shares == WHOLE).all() else shares
 
 
@@ -402,7 +402,7 @@ class _MovedTables(_Tables):
 
     def __init__(self, first: _Tables, seen: dict[int, _Genotypes], pieces: Pieces, shares: np.ndarray | None = None, everybody: _Tables | None = None) -> None:
         super().__init__(seen, pieces, shares, everybody)
-        self._first, self._count = first, None if shares is None else float(shares.sum(dtype=np.int64)) / WHOLE
+        self._first, self._count = first, None if shares is None else count_of(shares)
         self._at_hand: dict[int, tuple[np.ndarray, ...]] = {}  # the last two of the first ones, for the next piece lies in the second
 
     def lay(self, piece: int, table: np.ndarray) -> None:

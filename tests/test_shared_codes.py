@@ -3,6 +3,7 @@ import numba
 import numpy as np
 import pytest
 
+from sv_pgs.codes_together import TOGETHER, unlike
 from sv_pgs.shared_codes import GROUP, WARP, WORD, Places, SharedCodes, stretch
 from tests.test_shared_rows import _cohort
 
@@ -21,6 +22,15 @@ def _put(codes, columns, *stops):
 def _same(one, other):
     for mine, theirs in zip((*one.arrays, one.sums, one.squares, one.fractions), (*other.arrays, other.sums, other.squares, other.fractions)):
         np.testing.assert_array_equal(mine, theirs)
+
+
+def test_a_word_has_a_bit_for_everybody_with_another_code():
+    """Also where the last word isn't full, and nobody after the last person has one."""
+    codes = np.random.default_rng(6).choice(np.array([0, 127, 128, 254, 255], np.uint8), 3 * TOGETHER + 5)
+    for people in (1, TOGETHER - 1, TOGETHER, codes.size):
+        for at in range(people):
+            for code in (0, 128, 255):
+                assert unlike(codes[:people], at, code) == sum(1 << i for i, own in enumerate(codes[at:people][:TOGETHER]) if own != code)
 
 
 @pytest.mark.parametrize("imputed", [False, True])

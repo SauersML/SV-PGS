@@ -64,7 +64,7 @@ class Reads:
             with progress.part("the rest of a read"):
                 answers = one_read(source, asked)
             ended, all_work = time.perf_counter(), time.process_time()
-            moved = [(chains.model_count, chains._of_read) for _work, requests in asked for chains, *_rest in requests]
+            moved = [(chains.model_count, chains._of_read) for work, requests in asked if work is piece_chains.one_read for chains, *_rest in requests]
             self.spans.append((
                 began, ended, worked, all_work, len(moved), len(set().union(*(pieces for _chains, pieces in moved))), sum(len(pieces) for _chains, pieces in moved),
                 sum(chains * len(pieces) for chains, pieces in moved),
