@@ -37,7 +37,7 @@ from benchmarks.law_test import STRUCTURAL, Trait, commit, write_law
 from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.compiled import compiled
-from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, Update, factors, level_of, nodes_of, slopes_of
+from sv_pgs.effect_law import ACTING, FREQUENCY_SLOPE, MATTERS, PRIOR_SPREAD, SHARES, SPREAD, TRAIT, WIDTHS, OwnColumns, Update, factors, level_of, nodes_of, slopes_of
 
 REGION = 1500
 SIDE_BY_SIDE = 4
@@ -360,7 +360,7 @@ def in_form(law: Law, columns: np.ndarray, base: np.ndarray, varies: np.ndarray,
     columns can't say, a step in frequency for one, is left out. The width is a half, which the data hardly tell from none, and ``small`` the log small variance."""
     chance, middle = law[:2]
     weight, width = np.sqrt(chance * varies), 0.5
-    table = np.column_stack([np.ones(chance.size), columns]) * weight[:, None]
+    table = np.column_stack([np.ones(chance.size), columns[:]]) * weight[:, None]
     odds, sizes = (np.linalg.lstsq(table, weight * values, rcond=1e-8)[0] for values in (np.log(chance / (1.0 - chance)), middle - base))
     return np.concatenate([[odds[0], sizes[0] - 0.5 * width**2, np.log(width), small], odds[1:], sizes[1:]])
 
@@ -383,7 +383,7 @@ def told(found: dict, names: Sequence[str]) -> dict:
     return row
 
 
-def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> tuple[LawColumns, np.ndarray, np.ndarray]:
+def columns_of(records: dict[str, np.ndarray], spread: np.ndarray) -> tuple[LawColumns, OwnColumns, np.ndarray]:
     """``LawColumns``, its columns and the log scale for a cohort's records and the annotations that it names, ``law_test``'s. ``spread``: the variance of each stored genotype per allele; one that never varies
     counts as nearly constant. A cohort says nothing about its records' reliability, so each counts as the true genotype."""
     annotations = {str(name): records[name] for name in records["annotation_names"]}

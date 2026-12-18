@@ -14,7 +14,7 @@ from sv_pgs import law_learning
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.annotation_design import LawColumns
 from sv_pgs.dual_solve import DualGaussian
-from sv_pgs.effect_law import TRAIT, Nodes, SavedLaw, factors
+from sv_pgs.effect_law import TRAIT, Nodes, OwnColumns, SavedLaw, factors
 from sv_pgs.full_data_fit import FitCertificate, FullDataFit, _filed, _FullDataMeanField, moment_starts, state_digest
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.model_acceptance import SIZE_OPEN
@@ -27,12 +27,11 @@ GivenLaw = Callable[[I64Array, F64Array, F64Array], Nodes]
 
 
 def fit_from_samples(
-    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, own: GenotypeSufficientStatistics, places: I64Array, law: LawColumns, columns: F64Array, scale: F64Array, *,
+    gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, own: GenotypeSufficientStatistics, places: I64Array, law: LawColumns, columns: OwnColumns, scale: F64Array, *,
     draw_count: int, working_bytes: int, seed: int, folder: Path, given: GivenLaw | None = None,
 ) -> FullDataFit:
     """The fit of ``gaussian``'s only trait on the records of ``statistics``, those of its group. ``own``: Stage 0's statistics of the trait's own people, whose records have these ``places`` among the
-    group's. ``columns`` [records of the group, columns] and the log ``scale`` are what the law is learned over (``law.at``), 0 for a record that isn't the trait's. With a ``given`` law nothing is
-    learned, and there is no verdict on it."""
+    group's. ``columns`` and the log ``scale``, of every record of the group, are what the law is learned over (``law.at``). With a ``given`` law nothing is learned, and there is no verdict on it."""
     moment, = moment_starts(own, np.zeros(own.ties.member_count), gaussian.training_counts)
     main = _FullDataMeanField(gaussian, statistics, None, draw_count, working_bytes, seed, np.array([moment.noise]))
     began, before = time.perf_counter(), gaussian.count.passes

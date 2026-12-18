@@ -98,7 +98,7 @@ def main() -> None:
     began, fit = time.perf_counter(), learned_fit.fit_from_samples
     clock = lambda: {"at": round(time.perf_counter() - began), "peak_gb": peak()}
 
-    def watched(gaussian: Any, statistics: Any, own: Any, places: np.ndarray, law: Any, columns: np.ndarray, scale: np.ndarray, **options: Any) -> FullDataFit:
+    def watched(gaussian: Any, statistics: Any, own: Any, places: np.ndarray, law: Any, columns: effect_law.OwnColumns, scale: np.ndarray, **options: Any) -> FullDataFit:
         moment, = moment_starts(own, np.zeros(own.ties.member_count), gaussian.training_counts)
         level = moment.mean_variance / float(np.exp(scale[places]).mean())  # ``law_learning.learn``'s
         print("WHOLE", json.dumps({"commit": commit(), "records": int(places.size), "people": int(problem.training.size), "outside": int(problem.test.size),
