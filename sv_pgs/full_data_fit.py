@@ -57,7 +57,6 @@ from sv_pgs.fit_journal import Apart, Gone, OtherCourse, arrived, branch, kept, 
 from sv_pgs.host_kernels import launch, product as host_product, row_sums
 from sv_pgs.mean_field import tilted_laws
 from sv_pgs.memory_broker import HOST, TooLittleMemory, current_broker, device_pool, piece_rows, to_host
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
 from sv_pgs.piece_sweeps import PIECE, Part, Pieces, PieceSweeps, entering, resumed, swept_bytes
 from sv_pgs.model_acceptance import SIZE_OPEN
 from sv_pgs.place_weights import PlaceWeights, Solutions, weigh_places
@@ -67,7 +66,7 @@ from sv_pgs.progress import TimedOracle, log, part, timing
 from sv_pgs.settled import Verdict
 from sv_pgs.shared_arrays import in_shared, shared
 from sv_pgs.side_by_side import side_by_side
-from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
+from sv_pgs.tie_members import MemberSplit, group_sites, member_moments
 from sv_pgs.wide_sweeps import SINGLE, WHOLE, WideSweeps, card_back_and_there, card_codes, card_columns, card_spreads, card_squares, entering as entering_card, model_bytes, passing_bytes
 from sv_pgs.line_integrals import _data_value
 from sv_pgs.prior_curvature import CavityMoves, NoCertifiedProgress, NoResponse
@@ -77,6 +76,7 @@ from sv_pgs.scale_mixture import (
     class_log_density, derived_lattice, embed_hyperparameters, initial_hyperparameters, kind_log_density, log_scale, moment_start,
     prior_over, prior_records, prior_second_moment, without_annotations,
 )
+from sv_pgs.store_block_source import GenotypeSufficientStatistics, TieGroups
 from sv_pgs.tilted_laws import Cavity, device_scope, noise_gain, tilted_moments
 
 _EPSILON = float(np.finfo(np.float64).eps)
@@ -150,23 +150,6 @@ def moments_on_log_odds(moment: MomentStart, sites: BernoulliSites) -> MomentSta
     prevalence = training_prevalence(sites.labels[sites.training])
     genetic = min(moment.heritability / (prevalence * (1.0 - prevalence)), LOGISTIC_VARIANCE)
     return replace(moment, genetic_variance=genetic, noise=1.0, mean_variance=moment.mean_variance * genetic / moment.genetic_variance)
-
-
-def covariate_residual_variance(targets: F64Array, training: F64Array, covariates: F64Array) -> F64Array:
-    """(M,): covariate-only residual variance, over n - rank(C) training directions."""
-    noise = np.empty(int(targets.shape[1]))
-    for model in range(noise.shape[0]):
-        weights = training[:, model]
-        selected = weights != 0.0
-        design = covariates[selected]
-        outcome = targets[selected, model]
-        coefficients, _, rank, _ = np.linalg.lstsq(design, outcome, rcond=None)
-        residual = outcome - design @ coefficients
-        degrees = int(selected.sum()) - rank
-        if degrees <= 0:
-            raise ValueError("residual variance requires training directions outside the covariate span.")
-        noise[model] = float(residual @ residual) / degrees
-    return noise
 
 
 @dataclass(frozen=True)
@@ -2129,11 +2112,6 @@ def learned_shift(
     finally:
         # The fit's oracle forms its own.
         oracle._panel_grams.clear()
-
-
-def fit_full_data(**problem: Any) -> FullDataFit:
-    """``fit_empirical_bayes`` and every model's mode search."""
-    return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
 
 
 def fit_empirical_bayes(

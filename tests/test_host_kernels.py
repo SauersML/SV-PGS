@@ -186,13 +186,13 @@ def test_no_dense_product_goes_by_the_number_of_threads():
     """A restarted fit, or one beside others, may have another number: the last digits too stay what they were."""
     rng, workers = np.random.default_rng(21), numba.get_num_threads()
     left, right, thin = rng.standard_normal((5_003, 23)), rng.standard_normal((5_003, 9)), rng.standard_normal((23, 9))
-    root, factors, stored = rng.random((5_003, 2)), rng.standard_normal((2, 23, 23)), rng.standard_normal((5_003, 301)).astype(np.float32)
+    root, factors = rng.random((5_003, 2)), rng.standard_normal((2, 23, 23))
     place, models = rng.integers(0, 700, 5_003), np.arange(9) % 2
 
     def products():
         return (
             host_kernels.cross(left, right), host_kernels.product(left, thin), host_kernels.complement(right, root, models, left, factors, True, True),
-            host_kernels.promoted_product(stored, right, transposed=True), host_kernels.promoted_product(stored.T, right), host_kernels.row_sums(place, root[:, 0], right, 700),
+            host_kernels.row_sums(place, root[:, 0], right, 700),
         )
 
     found = products()

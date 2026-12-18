@@ -23,7 +23,7 @@ from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import discard
 from sv_pgs.memory_broker import TooLittleMemory
 from sv_pgs.model_acceptance import acceptance, failures
-from sv_pgs.product_statistics import compute_product_statistics
+from sv_pgs.store_block_source import compute_product_statistics
 from sv_pgs.training_codes import TrainingCodes
 from tests.engine_support import patch_engine
 from tests.budgets import cpu_budget

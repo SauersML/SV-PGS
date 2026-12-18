@@ -4,7 +4,8 @@ from __future__ import annotations
 import numpy as np
 import pytest
 
-from sv_pgs.tie_members import MemberSplit, TieGroups, group_sites, member_moments
+from sv_pgs.store_block_source import TieGroups
+from sv_pgs.tie_members import MemberSplit, group_sites, member_moments
 
 
 def _problem(seed: int):

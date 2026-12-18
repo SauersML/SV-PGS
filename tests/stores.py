@@ -8,7 +8,7 @@ from unittest.mock import patch
 
 import numpy as np
 
-from sv_pgs import product_statistics
+from sv_pgs import store_block_source
 from sv_pgs.code_arrays import CodeShardWriter, create_code_array, write_column
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import (
@@ -25,10 +25,9 @@ from sv_pgs.dosage_store import (
 )
 from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.full_data_fit import covariate_residual_variance, fit_full_data, stage0_lattice
-from sv_pgs.genotype_statistics import GenotypeSufficientStatistics
+from sv_pgs.full_data_fit import FullDataFit, fit_empirical_bayes, stage0_lattice
 from sv_pgs.scale_mixture import ScaleMixturePrior, scale_mixture_prior
-from sv_pgs.store_block_source import StoreGenotypeBlockSource
+from sv_pgs.store_block_source import GenotypeSufficientStatistics, StoreGenotypeBlockSource
 from sv_pgs.training_codes import TrainingCodes
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
@@ -144,11 +143,27 @@ def training_statistics(store: DosageStore, covariate: np.ndarray, targets: np.n
     """Stage 0 on the first ``TRAINING`` samples, in blocks of at most ``BLOCK_CAP`` records: ``targets`` one trait or a column per
     trait, the covariates a constant and ``covariate`` (one or several columns)."""
     training = np.arange(TRAINING)
-    with patch.object(product_statistics, "BLOCK_RECORDS", BLOCK_CAP):
-        return product_statistics.compute_product_statistics(
+    with patch.object(store_block_source, "BLOCK_RECORDS", BLOCK_CAP):
+        return store_block_source.compute_product_statistics(
             store, TrainingCodes(store, np.arange(store.n_variants), training), np.column_stack([np.ones(TRAINING), covariate[training]]),
             targets.reshape(SAMPLES, -1)[training], 1, cpu_budget(), WORKSPACE_BYTES,
         )
+
+
+def covariate_residual_variance(targets: np.ndarray, training: np.ndarray, covariates: np.ndarray) -> np.ndarray:
+    """(M,): each trait's variance about its covariates' least squares fit, over the n - rank(C) directions of its training people."""
+    noise = np.empty(targets.shape[1])
+    for model, weights in enumerate(training.T):
+        chosen = weights != 0.0
+        coefficients, _, rank, _ = np.linalg.lstsq(covariates[chosen], targets[chosen, model], rcond=None)
+        residual = targets[chosen, model] - covariates[chosen] @ coefficients
+        noise[model] = float(residual @ residual) / (np.count_nonzero(chosen) - rank)
+    return noise
+
+
+def fit_full_data(**problem: Any) -> FullDataFit:
+    """``fit_empirical_bayes`` and every model's mode search."""
+    return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
 
 
 @dataclass(frozen=True)
