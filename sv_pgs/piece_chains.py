@@ -261,10 +261,11 @@ def _partner(own, number):
 def _trade(
     products, k, record, signs, table, load, linked, partners, classes, squares, log_scale, log_density, grid, acts, acting, resting, noise, root, effect, node, moved, way,
 ):
-    """As many proposals as members have a partner: two linked ones trade their effects and nodes."""
+    """As many proposals as members have a partner: two linked ones trade their effects and nodes. Each takes the same random numbers whatever comes of it, so the draws that follow don't hang on records without an
+    effect."""
     for _proposal in range(linked.shape[0]):
         j = linked[np.random.randint(linked.shape[0])]
-        i = _partner(partners[j], np.random.randint(_partner_count(partners[j])))
+        i, uniform = _partner(partners[j], np.random.randint(_partner_count(partners[j]))), np.random.random()
         link = root[i] * root[j] * (table[j, i] * _UNIT - _along(load[j], load[i, : way.shape[0]]))
         sign = 1.0 if link > 0.0 else -1.0
         held_j, held_i, a, b = np.float64(effect[j]), np.float64(effect[i]), node[j], node[i]
@@ -278,7 +279,7 @@ def _trade(
         change -= _worth(log_density[of_j], acts, acting[j], resting[j], a) + _worth(log_density[of_i], acts, acting[i], resting[i], b)
         change -= 0.5 * (j_b + i_a - j_a - i_b)
         change -= 0.5 * (held_i * held_i * (np.exp(-j_b) - np.exp(-i_b)) + held_j * held_j * (np.exp(-i_a) - np.exp(-j_a)))
-        if change >= 0.0 or np.random.random() < np.exp(change):
+        if change >= 0.0 or uniform < np.exp(change):
             effect[j], effect[i], node[j], node[i] = sign * held_i, sign * held_j, b, a
             _step(j, step_j, root, table, load, moved, way)
             _step(i, step_i, root, table, load, moved, way)
@@ -358,7 +359,7 @@ def _trade_own(products, k, record, signs, table, load, linked, partners, curve,
     not for the other stays where it is."""
     for _proposal in range(linked.shape[0]):
         j = linked[np.random.randint(linked.shape[0])]
-        i = _partner(partners[j], np.random.randint(_partner_count(partners[j])))
+        i, uniform = _partner(partners[j], np.random.randint(_partner_count(partners[j]))), np.random.random()
         a, b = node[j], node[i]
         if (a >= 0 and law[i, 1, a] > NARROW) or (b >= 0 and law[j, 1, b] > NARROW):
             continue
@@ -372,7 +373,7 @@ def _trade_own(products, k, record, signs, table, load, linked, partners, curve,
         change = _together(curve, j, i, shift_j, shift_i, link_j, link_i, new_j, new_i) - _together(curve, j, i, shift_j, shift_i, link_j, link_i, far_j, far_i)
         change += _law_at(new_j, b, law[j, 0], law[j, 1]) + _law_at(new_i, a, law[i, 0], law[i, 1])
         change -= _law_at(far_j, a, law[j, 0], law[j, 1]) + _law_at(far_i, b, law[i, 0], law[i, 1])
-        if change >= 0.0 or np.random.random() < np.exp(change):
+        if change >= 0.0 or uniform < np.exp(change):
             effect[j], effect[i], node[j], node[i] = sign * held_i, sign * held_j, b, a
             _step(j, sign * held_i - held_j, root, table, load, moved, way)
             _step(i, sign * held_j - held_i, root, table, load, moved, way)
