@@ -37,6 +37,7 @@ FILE = Path(__file__).with_name("known_genes.npz")
 BUILD = "GRCh38"
 SOURCES = ("genes", "tolerance", "elements")
 """The public tables (``function_annotations.TABLES``) that the package's is made from."""
+# Human autosomes, chr1 to chr22, and chrX: a store has no others.
 CHROMOSOMES = (*(f"chr{number}" for number in range(1, 23)), "chrX")
 _COPY_NUMBER, _SNV = (VARIANT_CLASSES.index(kind) for kind in (VariantClass.COPY_NUMBER, VariantClass.SNV))
 
@@ -56,7 +57,7 @@ class KnownGenes:
 def _packed(bounds: NDArray) -> NDArray:
     """The [parts, 2] as the gap before each part and its length, [gap or length, byte, part]. Bytes of one kind stand together, since they compress best like that."""
     steps = np.diff(np.asarray(bounds, dtype=np.int64).ravel(), prepend=0).astype("<i4")
-    return np.ascontiguousarray(steps.view(np.uint8).reshape(-1, 2, 4).transpose(1, 2, 0))
+    return np.ascontiguousarray(steps.view(np.uint8).reshape(-1, 2, steps.itemsize).transpose(1, 2, 0))
 
 
 def _unpacked(steps: NDArray) -> I64Array:
@@ -152,10 +153,10 @@ def gene_columns(table: VariantTable, rows: slice, lengths: F64Array, known: Kno
     return around(first.size, changed_spans(first, stop, kind == "INV"), changes, known), changes
 
 
-def add_gene_columns(store: DosageStore, file: Path = FILE) -> None:
+def add_gene_columns(store: DosageStore, file: Path | None = None) -> None:
     """Give the opened ``store``'s table of records the columns that say what each does to genes and regulatory elements. The store on the disk stays as it is. A column
-    that it has already stays, and one that ``sv-pgs annotate`` made has all of them."""
-    table = store.variant_table
+    that it has already stays, and one that ``sv-pgs annotate`` made has all of them. ``file`` is the package's table unless it is given."""
+    table, file = store.variant_table, file or FILE
     if "gene_change" in table.annotations:
         return
     lengths, parts, counts = record_lengths(table), [], np.zeros(len(LEGENDS["gene_change"]), dtype=np.int64)
