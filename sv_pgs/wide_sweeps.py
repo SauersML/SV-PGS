@@ -20,10 +20,10 @@ from sv_pgs.card_genotypes import PEOPLE_A_BLOCK, CardGenotypes, Covariates, Gro
 from sv_pgs.card_sweep import CardSweeps, Laws
 from sv_pgs.device_plan import ShardedDualSource
 from sv_pgs.device_sweep import MOMENTS, PANEL, PIECE_COLUMNS
-from sv_pgs.dual_solve import BlockWork
 from sv_pgs.memory_broker import to_host
 from sv_pgs.packed_genotypes import GROUP
 from sv_pgs.piece_sweeps import _WHILE_JOINING, PIECE, Pieces
+from sv_pgs.side_by_side import BlockWork
 
 _BESIDE = 4
 """The most blocks, far apart in the genome, that step from the same residuals, and how many people there have to be for each: unrelated records correlate by
@@ -231,7 +231,7 @@ def card_back_and_there(source: Any, wanted: Sequence[tuple[CardCodes, Covariate
 
 
 def card_squares(source: Any, wanted: Sequence[tuple[CardCodes, Covariates, np.ndarray, np.ndarray]]) -> BlockWork:
-    """``dual_solve.column_squares`` of each (codes, covariates C, weights W, F with F F' = (C'WC)^+): every variant's x'Wx without the covariates' part, and its
+    """``covariates.column_squares`` of each (codes, covariates C, weights W, F with F F' = (C'WC)^+): every variant's x'Wx without the covariates' part, and its
     x'WCF, from the first one's codes, in single precision's digits."""
     codes = wanted[0][0]
 

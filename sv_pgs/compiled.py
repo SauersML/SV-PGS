@@ -7,7 +7,7 @@ file that a power cut left short ends every later run. Here each variant is one 
 compiled from what the kernel and everything it calls are now: their own code, wherever it lies, not the rest of their files. So a
 folder of compiled kernels (``NUMBA_CACHE_DIR``) serves every checkout and every version of the package at once, and can be taken to
 another machine: kernels for another kind of processor lie beside those of this one. A kernel runs what is in its file, so nobody else may be able to
-write to the folder. Files of older versions stay until someone deletes them.
+write to the folder. Files of older versions stay until someone deletes them. Whoever changes what is written into a file gives the files another ending.
 """
 
 from __future__ import annotations
@@ -33,8 +33,7 @@ from numba.core.dispatcher import Dispatcher
 from numba.core.serialize import dumps
 from numba.core.types import BaseNamedTuple
 
-from sv_pgs.progress import tell
-
+from sv_pgs.progress import log, tell
 
 # Numba's workqueue layer, its fallback without TBB and OpenMP, crashes where two threads launch parallel kernels at once.
 # Every launch holds this lock and uses every worker anyway. A read for several fits holds it from its first kernel to its last
@@ -101,9 +100,23 @@ def _places(kinds: Iterable[Any]) -> Iterator[tuple[str, ...]]:
         yield from _places(getattr(kind, "types", ()))
 
 
+says_what_it_compiles = True
+"""Not in a process that compiles for another one, which speaks for it (``first_compile``)."""
+
+
 @functools.cache
-def _say_that_it_compiles(folder: str) -> None:
-    tell(f"compiling loops that aren't in {folder} yet. The first time on a machine this takes minutes; later runs find them there")
+def _tell_that_it_compiles(folder: str) -> None:
+    tell(f"compiling loops that aren't in {folder} yet, which can take minutes; later runs find them there")
+
+
+def folder_of(kernel: Any) -> str:
+    """Where the compiled variants of ``kernel`` lie."""
+    return kernel._cache._cache_path
+
+
+def file_of(kernel: Any, kinds: tuple[Any, ...]) -> str:
+    """Where the variant for arguments of these types lies once it is compiled. The name follows its code, so other code has another file."""
+    return kernel._cache._file(kernel._cache._index_key(kinds, kernel.targetctx.codegen()))
 
 
 class _VariantFiles(FunctionCache):
@@ -138,14 +151,18 @@ class _VariantFiles(FunctionCache):
         return repr(sorted(found.items()))
 
     def _elsewhere(self, value: Any) -> str:
-        """Numba's and NumPy's by name, since the file's name has their versions."""
+        """Numba's and NumPy's by name, since the file's name has their versions. ``compiled``, which every kernel names, by its own definition: the rest of this
+        file keeps results and changes none."""
         module = value.__name__ if isinstance(value, ModuleType) else getattr(value, "__module__", None) or self._py_func.__module__
         if module.partition(".")[0] in ("numba", "numpy"):
             return getattr(value, "__name__", None) or repr(value)
         if module == self._py_func.__module__:
             return self._source
         path = getattr(sys.modules[module], "__file__", None) or ""
-        return _text(path, (os.path.getmtime(path), os.path.getsize(path))) if path.endswith(".py") else module
+        if not path.endswith(".py"):
+            return module
+        text = _text(path, (os.path.getmtime(path), os.path.getsize(path)))
+        return _definition(text, compiled.__code__.co_firstlineno)[0] if value is compiled else text
 
     def _file(self, key: Any) -> str:
         made_by = sys.implementation.cache_tag, numba.__version__, np.__version__
@@ -157,7 +174,9 @@ class _VariantFiles(FunctionCache):
             with open(self._file(self._index_key(sig, target_context.codegen())), "rb") as file:
                 seal, content = file.read(hashlib.sha256().digest_size), file.read()
         except FileNotFoundError:
-            _say_that_it_compiles(self._cache_path)
+            if says_what_it_compiles:
+                _tell_that_it_compiles(self._cache_path)
+                log(f"compiling {self._kernel}")
             return None
         return self._impl.rebuild(target_context, pickle.loads(content)) if seal == hashlib.sha256(content).digest() else None
 

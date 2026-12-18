@@ -1,14 +1,14 @@
 """The law of a trait's effects (``effect_law``), learned from samples of the effects on the fit's own genotypes, without the products of all records with each other: so for any number of records.
 
-The samples are those of ``piece_chains.PieceChains``. The genotypes, the records' squares beyond the covariates and the pieces come as Stage 0 leaves them: nothing is solved or searched before. Every
+The samples are those of ``piece_chains.PieceChains``, or of ``yes_no_chains.YesNoChains`` for a yes/no trait. The genotypes, the records' squares beyond the covariates and the pieces come as Stage 0 leaves them: nothing is solved or searched before. Every
 start has a law of its own and several chains, and all chains are columns of the same reads. In a round the law is held. The pieces of the genome that move are drawn several times over; the others keep
 their effects, which stay taken off in every person's residual. Half of a start's chains give one half of the slopes and the rest the other, so that their product has no sampling error in it. The noise of
 a start is what its chains leave of the trait on average.
 
 After its rounds a trait is asked whether it has settled (``settled``). If not, it keeps the law that it has, and the fit says so: more rounds gain nothing (``ROUNDS``).
 
-The way from a start to the answer takes many rounds, and a law has a dozen numbers: a part of a large genome shows where they lie. So the rounds begin on a small part (``growing``), the rest of the genome
-without effects and what it explains in the noise. Then they go on with more of it, from where laws and chains stand, and at last with all. Only what all of it says is handed out.
+A measured trait's rounds are with all of the genome from the first one. A yes/no trait's begin on a small part of a large genome (``growing``), the rest of it without effects and what it explains in the
+noise. Then they go on with more of it, from where laws and chains stand, and at last with all. Only what all of it says is handed out.
 
 A yes/no trait's effects are on the log odds, with the people's exact likelihood (``yes_no_terms``), and its noise is 1. All chains write that likelihood about the same log odds: at first the
 covariates' and what published scores say, and after a twentieth of the rounds, before a larger part of the genome, before those whose means are kept, and before reads under laws that are held for good (``Starts.turn``), what they have come to on average."""
@@ -31,34 +31,37 @@ from sv_pgs.card_fits import CardStarts
 from sv_pgs._typing import F64Array, I64Array
 from sv_pgs.fit_journal import Apart, Gone, arrived, midway, once, pause
 from sv_pgs.memory_broker import HOST, current_broker, each
-from sv_pgs.piece_chains import LAYOUTS, Model, PieceChains, one_read
+from sv_pgs.piece_chains import Model, PieceChains, one_read
 from sv_pgs.progress import log, spelled, tell
 from sv_pgs.settled import CHAINS, Explained, OnLogOdds, Verdict, verdict
 from sv_pgs.trait_data import Trait
-from sv_pgs.visits import NO_EFFECT, SUMS, Law
+from sv_pgs.visits import NO_EFFECT, SUMS, Law, log_chances
+from sv_pgs.yes_no_chains import YesNoChains
 from sv_pgs.yes_no_terms import Reference, about
 
 NUMBERS = len(effect_law.TRAIT)
 
 STARTS = ("few", "many")
 """Two starts of ``effect_law.start``: three records in a thousand act, or one in five. From "wide", where nearly all do and with very different sizes, a strong trait's law comes to the same place, but at one
-step a round: it took 520 and 260 rounds where these two take 65."""
+step a round, which takes several times as many (benchmarks/results/learning_schedules)."""
 
 # Nine passes over the genome, chosen by hand among schedules of the learner with a table of all pairs, where half as many lost r2
 # (benchmarks/results/learning_schedules): begin with as many as the steps' own error asks for.
 ROUNDS, SHARE = 65, 8
-"""How many rounds a law gets, and that an eighth of its pieces moves in each: nine passes over them, as the first round reads all twice. Going on for as long again where a trait hadn't settled, up to three
-times, gained nothing: r2 changed by -.0043 (standard error .0029; 15 measured traits of 10,000 people and 10,000 records, two seeds each, c3b61781)."""
+"""How many rounds a law gets, and that an eighth of its pieces moves in each: nine passes over them, as the first round reads all twice. Going on where a trait
+hasn't settled gained nothing (the same page)."""
 
-# How much of the genome a law begins on, chosen by hand: as much as tells its numbers within a step, from the people and the heritability.
+# How much of the genome a yes/no trait's law begins on, chosen by hand: as much as tells its numbers within a step, from the people and the heritability.
 FIRST, GROWS, RUN = 96, 8, 8
-"""A law begins on so many pieces of the genome, about 100,000 records, and goes on with so many times more, until what would come next is over half of it: then with all. ``RUN`` pieces follow each other in
-the genome, so that what LD brings in from pieces without effects comes at few borders."""
+"""A yes/no trait's law begins on so many pieces of the genome, about 100,000 records, and goes on with so many times more, until what would come next is over half of it: then with all. ``RUN`` pieces
+follow each other in the genome, so that what LD brings in from pieces without effects comes at few borders.
+
+A measured trait's law begins on all of them, because a part can mislead it for good: one that held all of a trait's strong records still did after many more rounds with
+everything (benchmarks/results/learning_schedules). Nobody has measured it for yes/no traits."""
 
 # How many rounds a further part gets, chosen by hand: as few as give the law that everything at once gives. Down to ``2 * SHARE`` their last half still moves every piece.
 LATER = ROUNDS
-"""How many rounds a law gets with each further part of the genome, the last one of everything too. Fewer aren't enough where the first part misleads: with all 15 strong records of a trait in it, 32 rounds lost
-.0096 of r2 (standard error .0047) and 16 lost .0127 (.0062) against everything at once, and the fit still counted as settled (100,000 people, a million records, one seed, 967ab1c5; ``strong_on_weak``)."""
+"""How many rounds a law that began on a part gets with each further one, the last one of everything too."""
 
 # How often a round draws the effects that move, chosen by hand: as often as makes the slopes' own error smallest for the time of a read.
 PASSES = 10
@@ -94,15 +97,15 @@ def nothing_yet(trait: Trait, reference: Reference | None = None) -> Model:
     return Model(adjusted, trait.root, trait.target, trait.gaussian.unit_factor[0], trait.squares, law) if reference is None else Model.yes_no(adjusted, reference, law)
 
 
-_LEARNING_ARRAYS = ("an effect's sum over half of the chains", "over the other half", "how often it was added to", "its mean over half of the chains", "over the other half")
-"""What each start has a record until its chains go on elsewhere."""
+_KEPT_ARRAYS = ("an effect's sum over half of the chains", "over the other half", "how often it was added to", "its mean over half of the chains", "over the other half")
+"""What each start has a record where reads are kept for the effects' means."""
 _ASKED_ARRAYS = ("its scale", "its chance to act", "the variance that it expects of an effect")
-"""What there is of each start's law a record beside them, once it is asked for at all records at the end."""
+"""What there is of each start's law a record, once it is asked for at all records at the end."""
 
 
-def laws_bytes(starts: int, members: int) -> int:
-    """The host's bytes of the laws of a trait's ``starts`` beside its chains, while they are learned."""
-    return np.dtype(np.float64).itemsize * starts * (len(_LEARNING_ARRAYS) + len(_ASKED_ARRAYS)) * members
+def laws_bytes(starts: int, members: int, keeps: bool = False) -> int:
+    """The host's bytes of the laws of a trait's ``starts`` beside its chains, and of the effects' means where it ``keeps`` reads for them."""
+    return np.dtype(np.float64).itemsize * starts * (len(_ASKED_ARRAYS) + keeps * len(_KEPT_ARRAYS)) * members
 
 
 def standing_bytes(chains: int, members: int, people: int) -> int:
@@ -110,11 +113,10 @@ def standing_bytes(chains: int, members: int, people: int) -> int:
     return chains * (np.dtype(np.float32).itemsize * members + np.dtype(np.float64).itemsize * people)
 
 
-def learning_save_bytes(starts: int, chains: int, members: int, people: int) -> int:
-    """The copy of ``starts`` that is saved, of so many ``chains`` in all: these' effects and residuals, within a read also as its pieces have left them, the effects' sums over each half and how often
-    they were added to."""
+def learning_save_bytes(chains: int, members: int, people: int) -> int:
+    """The copy of a trait's starts that is saved, of so many ``chains`` in all: these' effects and residuals, within a read also as its pieces have left them."""
     single, double = np.dtype(np.float32).itemsize, np.dtype(np.float64).itemsize
-    return chains * (single * members + (single + double) * people) + double * (2 * starts + 1) * members
+    return chains * (single * members + (single + double) * people)
 
 
 class _Learned(NamedTuple):
@@ -135,7 +137,7 @@ class _Learned(NamedTuple):
 
     def at(self, members: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
         law, trait = self.law(members), self.trait
-        return np.zeros(members.size, dtype=np.uint8), np.where(trait.own[members], law.log_scale - np.log(trait.left[members]), NO_EFFECT), law.acting
+        return np.zeros(members.size, dtype=np.uint8), np.where(trait.own[members], law.log_scale - np.log(trait.left[members]), NO_EFFECT), log_chances(law.acting)
 
 
 def _law_at(numbers: np.ndarray, columns: effect_law.OwnColumns, base: F64Array, records: np.ndarray | slice) -> effect_law.Nodes:
@@ -143,7 +145,7 @@ def _law_at(numbers: np.ndarray, columns: effect_law.OwnColumns, base: F64Array,
 
 
 class Starts:
-    """The chains of ``count`` starts of a trait, side by side, and all that has an entry for each record: ``learned`` sees numbers, slopes by piece and means, so the same calls can stand for a card.
+    """The chains of ``count`` starts of a trait, side by side, and all that has an entry for each record: ``learned`` sees numbers and slopes by piece, so the same calls can stand for a card.
     What the chains add up at a piece becomes slopes there, so no start holds sums by record. A stretch is what a piece has of the trait's own records: the others say nothing about its law, and a
     piece without any own is no stretch."""
 
@@ -157,19 +159,20 @@ class Starts:
         self._lease = None if broker is None else broker.reserve(HOST, laws_bytes(count, members), "the laws that are learned")
         if self._lease is not None:
             self._lease.release_with(self)
-        self._total, self._visits = np.zeros((count, 2, members)), np.zeros(members)
+        self._total: np.ndarray | None = None
+        """The effects' sums over the reads that are kept [starts, halves, records], from the first one until ``means`` tells them. No fit keeps any."""
         self._parts, self._often = effect_law.pieces_of(len(self.stretches)), (passes * np.bincount(sets))[:, None, None]
         self._slopes: dict[int, list[np.ndarray]] = {}
         self._midway = False
         self.moving = self._chains(np.column_stack([start, chain]), sets, passes, passes // _BEFORE, NUMBERS)
 
-    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, layouts: int = 1, paired: bool = False) -> PieceChains:
-        """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``layouts``, ``paired``: ``PieceChains``'."""
+    def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0, paired: bool = False) -> PieceChains:
+        """Chains of these ``names``, each one's start and its number there, that have no effects yet. ``paired``: ``PieceChains``'."""
         trait = self.trait
         model = nothing_yet(trait, None if trait.outside is None else self._about(trait.outside))
-        return PieceChains(
+        return (PieceChains if trait.labels is None else YesNoChains)(
             trait.gaussian.source, trait.pieces, trait.ties.group, trait.ties.sign, dict.fromkeys(range(self.count), model), names=names, sets=sets, passes=passes, before=before, numbers=numbers,
-            seed=self._seed, layouts=layouts, paired=paired,
+            seed=self._seed, paired=paired,
         )
 
     def copied(self, chains: int, passes: int) -> PieceChains:
@@ -184,13 +187,13 @@ class Starts:
         origin = np.repeat(np.arange(self.count * self._each), copies)
         (start, chain), held, laws, broker = np.divmod(origin, self._each), self.moving.held(), self.moving.laws, current_broker()
         members, people, weighed = held["effect"].shape[1], held["residuals"].shape[1], self.moving.weighed
-        del self.moving, self._total, self._visits
+        del self.moving
         if self._lease is not None:
             self._lease.release()
         # No number that one of these chains has: the random numbers go by it.
         number = self._each + copies * chain + np.arange(chains) % copies
         with nullcontext() if broker is None else broker.reserve(HOST, standing_bytes(self.count * self._each, members, people), "where the chains stood that learned a law"):
-            moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes, layouts=LAYOUTS, paired=self.trait.labels is None)
+            moving = self._chains(np.column_stack([start, number]), 2 * chain // self._each, passes, paired=self.trait.labels is None)
             moving.laws.update(laws)
             moving.weighed = weighed
             moving.go_on(held["residuals"][origin], 0, held.get("about"))
@@ -242,6 +245,10 @@ class Starts:
         ``keep``: the effects' means in this read count for ``means``."""
         if not self._midway:
             self._slopes = {}
+        if keep and self._total is None:
+            if self._lease is not None:
+                self._lease.resize(laws_bytes(self.count, self.trait.own.size, keeps=True))
+            self._total, self._visits = np.zeros((self.count, 2, self.trait.own.size)), np.zeros(self.trait.own.size)
         began, trait, self._midway, self.moving.saves = time.perf_counter(), self.trait, False, midway()
         pieces = None if stretches is None else [self._pieces[at] for at in stretches]
         residuals = trait.gaussian.source.together(one_read, (self.moving, np.repeat(self.noise, self._each), pieces, partial(self._gather, pieces is not None, keep)))
@@ -277,23 +284,19 @@ class Starts:
     def means(self) -> np.ndarray:
         """The effects' means over the reads that were kept since the last call, per standard deviation of the genotypes' scale [starts, halves, records]. Every record of the trait's own needs one."""
         found = self._total / np.where(self.trait.own, self._visits, 1.0)
-        self.restart()
+        self._total = None
         return found
-
-    def restart(self) -> None:
-        """The reads that were kept so far no longer count."""
-        self._total[:], self._visits[:] = 0.0, 0.0
 
     def held(self) -> dict[str, Any]:
         """All that starts made in the same way need to ``go_on`` elsewhere to the bit, once they ``hold`` the same laws. Within a read that is what its pieces have said so far, too."""
         chains = self.moving.held()
         slopes = {"slopes": self._slopes} if "midway" in chains else {}
-        return {"chains": chains, "noise": self.noise, "total": self._total, "visits": self._visits, "seconds": self.seconds, **slopes}
+        return {"chains": chains, "noise": self.noise, "seconds": self.seconds, **slopes}
 
-    def go_on(self, chains: dict[str, Any], noise: np.ndarray, total: np.ndarray, visits: np.ndarray, seconds: float, slopes: dict[int, list[np.ndarray]] | None = None) -> None:
+    def go_on(self, chains: dict[str, Any], noise: np.ndarray, seconds: float, slopes: dict[int, list[np.ndarray]] | None = None) -> None:
         self._midway, self._slopes = slopes is not None, deepcopy(slopes or {})
         self.moving.go_on(**chains)
-        self.noise, self.seconds, self._total[:], self._visits[:] = np.array(noise), seconds, total, visits
+        self.noise, self.seconds = np.array(noise), seconds
 
 
 @dataclass
@@ -335,8 +338,8 @@ class _Rounds:
                 # First what a stopped fit left at the end of the part before, which this one goes on from. What it left on the way below had begun, and beginning again changes nothing there.
                 self._arrive()
                 self._begin(part, rounds)
-                if number:
-                    self._restart()
+                if number and self._explained is not None:
+                    self._explained.restart()
                 once("the way to the first laws", self._way, whole=True)
                 pause()
                 for turn in range(rounds):
@@ -355,12 +358,6 @@ class _Rounds:
         self._spent, self._moved = 0.0, 0
         for update in self._updates:
             update.begin(len(part), rounds)
-
-    def _restart(self) -> None:
-        """What chains explained and their effects' means begin anew."""
-        if self._explained is not None:
-            self._explained.restart()
-        self._starts.restart()
 
     @property
     def _where(self) -> str:
@@ -384,14 +381,14 @@ class _Rounds:
         self._starts.read(self._part)
 
     def _round(self, turn: int, pool: ThreadPoolExecutor) -> None:
-        starts, updates, keep = self._starts, self._updates, turn >= self._late
+        starts, updates = self._starts, self._updates
         self._ready(anew=turn > 0 and turn in (self._rounds // _FIRST_TURN, self._late))
         moved = self._part if turn == 0 else self._sets[turn % len(self._sets)]
         places = [self._places[stretch] for stretch in moved]
         began = time.perf_counter()
-        starts.read(moved, keep=keep)
+        starts.read(moved)
         self._spent, self._moved = self._spent + time.perf_counter() - began, self._moved + len(moved)
-        if self._explained is not None and keep:
+        if self._explained is not None and turn >= self._late:
             self._explained.add(starts.explained(), 2 * (turn - self._late) // (self._rounds - self._late))
         gains = each(pool, lambda update, slopes: update.take(places, slopes), updates, starts.slopes(moved, updates[0].pieces))
         if turn % max(self._rounds // _TOLD, 1) == 0 or turn == self._rounds - 1:
@@ -429,17 +426,16 @@ class _Rounds:
 
 def learned(
     starts: Starts, names: Sequence[str], levels: Sequence[float], columns: int, rounds: int, share: int, seed: int, explained: Explained | None = None, first: int = FIRST, later: int = LATER,
-) -> tuple[list[dict], np.ndarray]:
-    """What ``effect_law.Update.found`` gives of each law, with the ``way`` there, the ``seconds``, the number of ``rounds`` and the ``parts`` that they were with (``_Rounds.parts``), and the effects' means over the last half of these. Each law begins at a start of
-    ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read whose means are
-    kept. ``first``: how many stretches it begins on (``Starts.parts``), and ``later`` how many rounds it gets with each further part. In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
+) -> list[dict]:
+    """What ``effect_law.Update.found`` gives of each law, with the ``way`` there, the ``seconds``, the number of ``rounds`` and the ``parts`` that they were with (``_Rounds.parts``). Each law begins at a start of
+    ``effect_law``, one of the ``names``, with the expected variance of an effect in ``levels``, and has numbers for that many ``columns``. ``explained`` is told of every read in the last half of the rounds. ``first``: how many stretches it begins on (``Starts.parts``), and ``later`` how many rounds it gets with each further part. In a fit with a journal the ``starts`` have ``Starts.held`` and ``go_on``."""
     updates = [effect_law.Update(name, level, columns, len(starts.stretches), rounds, seed) for name, level in zip(names, levels, strict=True)]
     on_the_way = _Rounds(starts, names, updates, explained, rounds, share, starts.parts(first), later)
     once("the law's rounds", on_the_way.run, owner=on_the_way, keeps=True)
     with ThreadPoolExecutor(len(os.sched_getaffinity(0))) as pool:
         found = each(pool, effect_law.Update.found, updates)
     seconds = round(on_the_way.seconds, 1)
-    return [{**own, "way": way, "seconds": seconds, "rounds": len(update.by_round), "parts": on_the_way.parts} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)], starts.means()
+    return [{**own, "way": way, "seconds": seconds, "rounds": len(update.by_round), "parts": on_the_way.parts} for own, way, update in zip(found, on_the_way.ways, updates, strict=True)]
 
 
 def _begun(trait: Trait, columns: effect_law.OwnColumns, base: F64Array, count: int, chains: int, passes: int, seed: int) -> Starts | CardStarts:
@@ -480,8 +476,6 @@ class Learned(NamedTuple):
 
     laws: list[dict]
     """``learned``'s."""
-    means: np.ndarray
-    """The effects' means over the last half of the rounds, by each half of the chains, per standard deviation of the genotypes' scale [starts, halves, records]; 0 for one that isn't the trait's own."""
     noise: np.ndarray
     chains: Starts | CardStarts
     """Where the chains stopped, with the laws of the last round."""
@@ -491,16 +485,17 @@ class Learned(NamedTuple):
 
 def learn(
     trait: Trait, columns: effect_law.OwnColumns, base: F64Array, starts: Sequence[str] = STARTS, *, seed: int,
-    rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, first: int = FIRST, later: int = LATER,
+    rounds: int = ROUNDS, share: int = SHARE, chains: int = CHAINS, passes: int = PASSES, first: int | None = None, later: int = LATER,
 ) -> Learned:
     """The law of the ``trait`` from each of the ``starts``. ``columns`` and ``base`` [records], per standard deviation beyond the covariates, are the law's (``effect_law.nodes_of``); what they say of
-    a record that isn't the trait's own changes nothing. ``rounds`` is how many it gets, ``first`` how many pieces of the genome it begins on, and ``later`` how many rounds it gets with each further part."""
+    a record that isn't the trait's own changes nothing. ``rounds`` is how many it gets, ``first`` how many pieces of the genome it begins on, by itself all
+    for a measured trait and ``FIRST`` for a yes/no one, and ``later`` how many rounds it gets with each further part."""
     side = _begun(trait, columns, base, len(starts), chains, passes, seed)
     if trait.labels is None:
-        explained = Explained(trait.target, len(starts), chains)
+        explained, usual = Explained(trait.target, len(starts), chains), len(side.stretches)
     else:
-        explained = OnLogOdds(trait.labels, trait.gaussian.adjusted.own, trait.counted, len(starts), chains)
+        explained, usual = OnLogOdds(trait.labels, trait.gaussian.adjusted.own, trait.counted, len(starts), chains), FIRST
     # The moment's variance is the mean over the trait's own records, a law's level that of a record whose log scale is 0.
     level = trait.expected / float(np.exp(base[trait.own]).mean())
-    laws, means = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, first, later)
-    return Learned(laws, means, side.noise, side, verdict(starts, explained, laws))
+    laws = learned(side, starts, [level] * len(starts), columns.shape[1], rounds, share, seed, explained, usual if first is None else first, later)
+    return Learned(laws, side.noise, side, verdict(starts, explained, laws))

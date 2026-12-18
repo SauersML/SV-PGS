@@ -10,6 +10,7 @@ submits the job (budget_guard.submit) with a task script of its own, run_step.sh
 cannot change it underneath a running job."""
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor
 import datetime
 import json
 import math
@@ -22,11 +23,11 @@ import tempfile
 
 try:
     from launcher.workspace import budget_guard, spend
-    from launcher.workspace.cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, begun_with, left_in, steps_of
+    from launcher.workspace.cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, Unavailable, begun_with, left_in, steps_of, unreleased
 except ImportError:  # run as a script, from its own directory
     import budget_guard
     import spend
-    from cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, begun_with, left_in, steps_of
+    from cloud import ARMS, PREPARED, STEPS, Gcloud, RoundError, Unavailable, begun_with, left_in, steps_of, unreleased
 
 HERE = Path(__file__).resolve().parent
 LOCAL_SSD_GB = 375
@@ -70,6 +71,8 @@ JOB = {
                   "of the same STAGED_SOURCE, keeps them and fits the others"),
     "SPEND_ROUND": ("|[a-z][a-z0-9-]*", "", "the name of the round whose jobs share SPEND_CAP_USD; the job's own when empty"),
     "SPEND_CAP_USD": (r"|[0-9]+(\.[0-9]+)?", "", "the most in dollars that they, or this job and those that go on from it, can cost together; what this job alone can when empty"),
+    "QUERY_CAP_USD": (r"[0-9]+(\.[0-9]+)?", "10", "the most in dollars that the run's database queries can cost together in one attempt, on top of its machines: beyond it none of them runs"),
+    "OWN_CAP": ("|1", "", f"1 where the job counts against its run's own cap, at most ${budget_guard.OWN_CAP_USD} (budget_guard.py cap --run RUN_ID), and not against the study's"),
     "REFIT": ("|1", "", "1 where the job may set a finished fit aside and fit again: a person is asked"),
     "AFTER_SCRIPT": (r"|(?!.*\.\.)[A-Za-z0-9_][A-Za-z0-9_./-]*\.sh", "", "a .sh file of the staged source, run once the run is finished, such as benchmarks/bench_real/aou_rivals.sh"),
 }
@@ -150,7 +153,7 @@ def task_script(job: str, settings: dict) -> str:
     """run_step.sh behind the settings it reads, and the likelihood for ``expected``. The mounts let it key an input file by its object's generation
     (sv_pgs/finished.py) instead of a pass over its bytes, terabytes for the imputed and GATK-SV calls."""
     values = {
-        **{name: settings[name] for name in TASK}, "DISEASE_LIKELIHOOD": settings.get("DISEASE_LIKELIHOOD", ""), "UV_EXTRAS": GPU_EXTRAS if uses_gpus(job, settings) else "",
+        **{name: settings[name] for name in TASK}, "QUERY_CAP_USD": settings["QUERY_CAP_USD"], "DISEASE_LIKELIHOOD": settings.get("DISEASE_LIKELIHOOD", ""), "UV_EXTRAS": GPU_EXTRAS if uses_gpus(job, settings) else "",
         "SVPGS_GCS_MOUNTS": json.dumps({folder: f"gs://{bucket}" for folder, bucket in mounts(settings).items()}),
     }
     return "".join(f"{name}={shlex.quote(value)}\n" for name, value in values.items()) + (HERE / "run_step.sh").read_text(encoding="utf-8")
@@ -231,6 +234,68 @@ def named_in(config: dict) -> list:
     return [entry if isinstance(entry, str) else entry["name"] for key in ("diseases", "traits") for entry in config.get(key, ())]
 
 
+NOT_NEEDED = ("run_directory", "marker_directory", "baseline_directory", "left_out_people")
+"""The paths of a run config that its jobs write themselves, or do without where nothing is there."""
+READ_FROM = {
+    **dict.fromkeys(("strata_directory", "bubble_split", "genetic_map", "tandem_repeats", "gene_annotation"), "store"),
+    "direct_sv": "direct_sv", "fit_variant_sites": "fit", "locus_panel": "effects",
+}
+"""The first step that reads the files of a key of the run config, for the keys that the first of all doesn't read. A job that ends before that step needs none of them."""
+STRATA = ("{chromosome}.strata.tsv.gz", "{chromosome}.json", "_done/{chromosome}.json")
+"""What the run config's strata_directory holds for each chromosome (all_of_us/sites.py)."""
+
+
+def input_files(config: dict, last: str) -> list:
+    """The path of every file that a job reads whose last step is ``last``, for each chromosome and batch of its run config. Every start reads the files of
+    all its steps, also of the finished ones."""
+    found = set()
+
+    def look(value, batches=("",)) -> None:
+        # The run disk holds what the job brings along, such as its source.
+        if isinstance(value, str) and value.startswith("/") and not value.startswith("/mnt/disks/run/"):
+            value = os.path.normpath(value)
+            found.update(value.replace("{chromosome}", chromosome).replace("{batch}", str(batch)) for chromosome in config["chromosomes"] for batch in batches)
+        elif isinstance(value, dict):
+            for part in value.values():
+                look(part, value.get("batches", batches))
+        elif isinstance(value, list):
+            for part in value:
+                look(part, batches)
+
+    for key, value in config.items():
+        if key == "strata_directory" and value:
+            value = [f"{value}/{name}" for name in STRATA]
+        if key not in NOT_NEEDED and STEPS.index(READ_FROM.get(key, STEPS[0])) <= STEPS.index(last):
+            look(value)
+    return sorted(found)
+
+
+def look_for_inputs(cloud: Gcloud, settings: dict, config: dict) -> None:
+    """Raise where a file that the job reads is in none of the job's buckets: the job would find that out one file at a time, on a paid
+    machine. A folder that can't be listed from here is only named, as the job's account may see it."""
+    seen, missing, folders = mounts(settings), [], {}
+    for path in input_files(config, "fit" if settings["FIT_FIRST"] else settings["THROUGH"]):
+        mount = next((mount for mount in seen if path.startswith(f"{mount}/")), None)
+        if mount is None:
+            missing.append(f"{path} (the job sees only {', '.join(seen)})")
+        else:
+            url = f"gs://{seen[mount]}{path[len(mount):]}"
+            folders.setdefault((url.rpartition("/")[0], settings["GOOGLE_PROJECT"] if mount == "/mnt/disks/cdr" else ""), []).append(url)
+
+    def absent(folder: tuple) -> list:
+        try:
+            return sorted(set(folders[folder]) - cloud.names(*folder))
+        except Unavailable as error:
+            print(f"{folder[0]} couldn't be listed, so its {len(folders[folder])} files weren't looked for: {error}")
+            return []
+
+    with ThreadPoolExecutor(8) as pool:  # by hand: each listing is a gcloud of its own, and a whole genome has some fifty folders
+        missing += [url for urls in pool.map(absent, folders) for url in urls]
+    if missing:
+        more = f"; and {len(missing) - 20} more" if len(missing) > 20 else ""
+        raise RoundError(f"{len(missing)} files that this job reads are not where {settings['RUN_ID']}'s run config names them, so nothing is submitted: {'; '.join(missing[:20])}{more}")
+
+
 def likelihood_of(cloud: Gcloud, run: str, config: dict) -> str:
     """The ``disease_likelihood`` that a run's config names. A run begun before it had to goes on with gaussian_working (``all_of_us.run.read_config``)."""
     if named := config.get("disease_likelihood"):
@@ -241,10 +306,16 @@ def likelihood_of(cloud: Gcloud, run: str, config: dict) -> str:
     return "gaussian_working"
 
 
+def asks_the_database(config: dict) -> bool:
+    """Whether a run's phenotypes come from the health records: those of its diseases, and of each measured trait that has no table of its own."""
+    return bool(config.get("diseases")) or any(isinstance(entry, str) for entry in config.get("traits") or [])
+
+
 def expected(settings: dict, jobs: list, config: dict) -> str:
     """What the run's jobs of its first diseases (FIT_FIRST) have cost, and the hours and dollars of this fit job if each of the others
     takes as much in each arm; empty where none is left. Only jobs with this one's DISEASE_LIKELIHOOD count."""
     likelihood = settings["DISEASE_LIKELIHOOD"]
+    fitting = f" with disease_likelihood {likelihood}" if config.get("diseases") else ""
     fitted, hours, usd, now = set(), 0.0, 0.0, datetime.datetime.now(datetime.timezone.utc)
     for job in jobs:
         run, slot = spend.run_of(job)
@@ -256,12 +327,12 @@ def expected(settings: dict, jobs: list, config: dict) -> str:
     names = settings["FIT_FIRST"].split() or named_in(config)
     left = {(name, arm) for name in names for arm in settings["FIT_ARMS"].split() or ARMS} - fitted
     if not fitted:
-        return (f"Expected bill: no hours measured at this size yet with disease_likelihood {likelihood}. "
-                + ("This job measures them." if settings["FIT_FIRST"] else "A job with FIT_FIRST measures them on one disease."))
+        return (f"Expected bill: no hours measured at this size yet{fitting}. "
+                + ("This job measures them." if settings["FIT_FIRST"] else "A job with FIT_FIRST measures them on one disease or trait."))
     if not left:
         return ""
     share = len(left) / len(fitted)
-    return (f"{', '.join(sorted({name for name, _arm in fitted}))}: {hours:.1f} h and ${usd:.2f} so far in this run, with disease_likelihood {likelihood}. "
+    return (f"{', '.join(sorted({name for name, _arm in fitted}))}: {hours:.1f} h and ${usd:.2f} so far in this run{fitting}. "
             f"At the same cost for each disease and arm, this job's {len({name for name, _arm in left})} others take {hours * share:.1f} h and ${usd * share:.2f} on such a machine. "
             f"Diseases differ, and many fitted together can take longer than one after another. An attempt ends after {settings['MAX_RUN_HOURS']} h, and a job submitted again goes on from the finished models.")
 
@@ -284,7 +355,14 @@ def agreed(settings: dict, most_usd: float, config: dict) -> bool:
                          "a run without that store to convert it again.")
     if base and (left := left_in(cloud, base)):
         print(left)
-    print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {settings['DISEASE_LIKELIHOOD']}." if "fit" in steps and config else ""))
+    print(f"This job can cost at most ${most_usd:.2f}." + (f" It fits diseases with disease_likelihood {settings['DISEASE_LIKELIHOOD']}." if "fit" in steps and config.get("diseases") else ""))
+    if any(why[name] for name in shown if name == "phenotypes"):
+        if no := unreleased(config):
+            raise RoundError(no)
+        if asks_the_database(config):
+            print(f"Its database queries come on top, at most ${settings['QUERY_CAP_USD']} (QUERY_CAP_USD) in each attempt that still lacks tables. all-of-us queries says beforehand what they cost, free of charge.")
+        else:
+            print("It asks the database nothing, so no queries come on top: every trait of the run has a table of your own.")
     # A step made again before the fit also ends the fit that read it, in a job that goes no further than that step.
     fits = [name for name in again if name.rpartition("/")[2] == "fit"] + lost
     if not settings["REFIT"] and not (fits and any(why[name] for name in shown if name in {*PREPARED, *fits})):
@@ -317,14 +395,19 @@ def main() -> None:
     try:
         settings = settings_of(job, os.environ)
         spec = job_spec(job, settings)
-        budget_guard.read()  # a ledger that cannot be read is named before a person is asked anything
+        own = settings["RUN_ID"] if settings["OWN_CAP"] else ""
+        budget_guard.read(own)  # a ledger that cannot be read is named before a person is asked anything
         refuse_a_second_job(settings, jobs := budget_guard.jobs())
         print(f"{job} job {settings['BUDGET_SLOT']} of {settings['RUN_ID']}, through {settings['THROUGH']}: {settings['TASK_COUNT']} task(s), "
               f"at most {int(settings['MAX_RETRIES']) + 1} attempts of {settings['MAX_RUN_HOURS']} hours")
         cloud, run = Gcloud(settings["OPS_BUCKET"], False), settings["RUN_ID"]
-        config = json.loads(cloud.read(f"{run}/run_config.json") or "{}")
-        settings["DISEASE_LIKELIHOOD"] = likelihood_of(cloud, run, config) if config else ""
-        if job == "fit" and config and (bill := expected(settings, jobs, config)):
+        staged = cloud.read(f"{run}/run_config.json")
+        if staged is None:
+            raise RoundError(f"{cloud.url(run)}/run_config.json is not there. stage.sh sends it last, so {run} isn't staged, or not to the end: run stage.sh again")
+        config = json.loads(staged)
+        look_for_inputs(cloud, settings, config)
+        settings["DISEASE_LIKELIHOOD"] = likelihood_of(cloud, run, config)
+        if job == "fit" and (bill := expected(settings, jobs, config)):
             print(bill)
         settings["REFIT"] = "1" if agreed(settings, budget_guard.most(spec), config) else ""
         name = f"svpgs-{settings['RUN_ID']}-{settings['BUDGET_SLOT']}"
@@ -334,7 +417,7 @@ def main() -> None:
             script, described = Path(folder) / "run_step.sh", Path(folder) / "job.json"
             script.write_text(task_script(job, settings), encoding="utf-8")
             described.write_text(json.dumps(spec), encoding="utf-8")
-            budget_guard.submit(name, described, (str(script), f"gs://{settings['OPS_BUCKET']}/{launcher_of(settings)}/run_step.sh"), settings["SPEND_ROUND"], float(settings["SPEND_CAP_USD"]))
+            budget_guard.submit(name, described, (str(script), f"gs://{settings['OPS_BUCKET']}/{launcher_of(settings)}/run_step.sh"), settings["SPEND_ROUND"], float(settings["SPEND_CAP_USD"]), own)
         print(f"To have it go on by itself when its machines are taken away: {HERE / 'follow.sh'} start {record(settings)}")
     except (RoundError, budget_guard.BudgetError, budget_guard.GcloudError) as error:
         sys.exit(f"submit: {error}")

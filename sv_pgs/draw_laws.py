@@ -14,9 +14,10 @@ for the node and two for the normal by its inverse CDF."""
 from __future__ import annotations
 
 from collections.abc import Mapping
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, fields, replace
 
 import numpy as np
+from scipy import sparse
 from scipy.special import ndtr, ndtri
 
 from sv_pgs._typing import F32Array, F64Array, I64Array
@@ -270,9 +271,40 @@ class ProductMixtureDraws:
 
 
 @dataclass(frozen=True)
+class ThroughGenes:
+    """The part of some members' effects that each shares with all that change the same genes (``gene_records``): the sum of its genes' effects, each times a ``weight``. An entry of ``member``, ascending,
+    ``gene`` and ``weight`` for each pair; ``effects`` [genes, K] in every draw, and the genes' ``mean``s over the whole posterior."""
+
+    member: I64Array
+    gene: I64Array
+    weight: F64Array
+    effects: F32Array
+    mean: F64Array
+
+    def means(self, count: int) -> F64Array:
+        """The part of each of ``count`` members on average, 0 for one that changes no gene."""
+        return np.bincount(self.member, weights=self.weight * self.mean[self.gene], minlength=count)
+
+    def tile(self, start: int, stop: int) -> tuple[I64Array, F64Array]:
+        """Which of the members start..stop-1 have such a part, counted from ``start``, and it in every draw."""
+        here = slice(*np.searchsorted(self.member, (start, stop)).tolist())
+        (found, line), (genes, column) = (np.unique(values[here], return_inverse=True) for values in (self.member, self.gene))
+        return found - start, sparse.csr_matrix((self.weight[here], (line, column)), shape=(found.size, genes.size)) @ np.asarray(self.effects[genes], dtype=np.float64)
+
+    def subset(self, selected: I64Array) -> ThroughGenes:
+        """That of the members ``selected``, in their order."""
+        place = np.full(max(int(self.member.max(initial=-1)), int(selected.max(initial=-1))) + 1, -1)
+        place[selected] = np.arange(selected.size)
+        kept = np.flatnonzero(place[self.member] >= 0)
+        kept = kept[np.argsort(place[self.member[kept]], kind="stable")]
+        return replace(self, member=place[self.member[kept]], gene=self.gene[kept], weight=self.weight[kept])
+
+
+@dataclass(frozen=True)
 class SampledDraws:
     """K draws of a posterior: ``effects`` [members, K], each draw all members together, and over the whole posterior each member's ``mean``, ``variance`` and how often it is
-    ``positive``. ``prior_variance`` is what the learned prior expects of its square. ``key`` makes the weights of ``random_weights``."""
+    ``positive``. ``prior_variance`` is what the learned prior expects of its square. ``key`` makes the weights of ``random_weights``. ``genes`` is what of the effects comes through genes, None in a
+    fit without them."""
 
     effects: F32Array
     mean: F64Array
@@ -282,11 +314,12 @@ class SampledDraws:
     key: tuple[int, int]
     # Each row's member number for its weights (None: row j is member j), so a subset of the rows has the weights they have among all (``subset``).
     row_ids: I64Array | None = None
+    genes: ThroughGenes | None = None
 
     def __post_init__(self) -> None:
         if np.ndim(self.effects) != 2 or not np.all(np.isfinite(self.effects)):
             raise ValueError("the effects drawn must be finite [members, draws].")
-        if any(np.shape(getattr(self, name)) != (self.shape[0],) for name in _BY_MEMBER[1:]):
+        if any(np.shape(values) != (self.shape[0],) for name, values in self._by_member().items() if name != "effects"):
             raise ValueError(f"{', '.join(_BY_MEMBER[1:])} need one entry per member.")
 
     @property
@@ -302,6 +335,11 @@ class SampledDraws:
         """Rows start..stop-1 of every draw."""
         return np.asarray(self.effects[int(start) : int(stop)], dtype=np.float64)
 
+    @property
+    def through_genes(self) -> F64Array | None:
+        """What of each member's ``mean`` it shares with all that change the same genes."""
+        return None if self.genes is None else self.genes.means(self.shape[0])
+
     def random_weights(self, start: int, stop: int) -> F64Array:
         """A weight for each of the rows start..stop-1 in every draw, exponential with mean 1 and independent of the effects: a Bayesian
         bootstrap over the rows (Rubin 1981)."""
@@ -309,9 +347,12 @@ class SampledDraws:
         ids = (rows if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[rows]).astype(np.uint64)
         return -np.log1p(-_uniforms(ids, np.arange(self.draw_count, dtype=np.uint64), WEIGHT_STREAM, self.key)[0])
 
+    def _by_member(self) -> dict[str, np.ndarray]:
+        return {name: np.asarray(values) for name in _BY_MEMBER if (values := getattr(self, name)) is not None}
+
     def arrays(self) -> dict[str, np.ndarray]:
         """All of it by name (``artifact``)."""
-        return {name: np.asarray(getattr(self, name)) for name in _BY_MEMBER} | {
+        return self._by_member() | ({} if self.genes is None else {f"{_OF_GENES}{name}": values for name, values in vars(self.genes).items()}) | {
             "key": np.asarray(self.key, dtype=np.uint64), "row_ids": np.arange(self.shape[0], dtype=np.int64) if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64),
         }
 
@@ -319,18 +360,25 @@ class SampledDraws:
     def from_arrays(cls, arrays: Mapping[str, np.ndarray]) -> SampledDraws:
         """The draws whose ``arrays`` these are."""
         first, second = arrays["key"]
-        return cls(**(dict(arrays) | {"key": (int(first), int(second))}))
+        genes = {name.removeprefix(_OF_GENES): values for name, values in arrays.items() if name.startswith(_OF_GENES)}
+        own = {name: values for name, values in arrays.items() if not name.startswith(_OF_GENES)}
+        return cls(**(own | {"key": (int(first), int(second)), "genes": ThroughGenes(**genes) if genes else None}))
 
     def subset(self, rows: np.ndarray) -> SampledDraws:
         """The draws of ``rows`` (indices or a mask), each with the weights it has among all."""
         selected = np.arange(self.shape[0], dtype=np.int64)[rows]
         return replace(
-            self, **{name: np.asarray(getattr(self, name))[selected] for name in _BY_MEMBER}, row_ids=selected if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[selected],
+            self, **{name: values[selected] for name, values in self._by_member().items()}, row_ids=selected if self.row_ids is None else np.asarray(self.row_ids, dtype=np.int64)[selected],
+            genes=None if self.genes is None else self.genes.subset(selected),
         )
 
 
 _BY_MEMBER = ("effects", "mean", "variance", "positive", "prior_variance")
 """What ``SampledDraws`` has an entry of for each member."""
+_OF_GENES = "genes_"
+"""Before the names of the arrays of ``SampledDraws.genes``."""
+STORED = (*_BY_MEMBER, "key", "row_ids", *(f"{_OF_GENES}{field.name}" for field in fields(ThroughGenes)))
+"""The names that ``SampledDraws.arrays`` can have."""
 
 
 def tile_rows(draws: SampledDraws, working_bytes: int) -> int:

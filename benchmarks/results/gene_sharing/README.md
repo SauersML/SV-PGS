@@ -212,3 +212,16 @@ is there to be gained, and that a fit finds it. In r2 of the genes' part, everyb
 - **At strength 10** both keep .576 (.053) in the carriers and .400 (.057) in the never seen, own effects only .341 and 0.
 
 Of these 1,152 fits 12 didn't converge. They stay in the means, and the converged ones stand beside them in `summary.tsv`. The yes/no traits are in [`gene_sharing_yes_no`](../gene_sharing_yes_no/README.md).
+
+## Calculate the best scores again
+
+The script that calculated `predicted_law.tsv`, `predicted_spread.tsv` and `predicted.tsv` has done its work and is no longer on main. It and its test are at commit 20f2a112:
+
+    git checkout 20f2a1122ccc5aeed7f63b0cd10a5b1e77c51b34
+    uv run python -m benchmarks.prior_study.gene_prediction law --out predicted_law.tsv
+    uv run python -m benchmarks.prior_study.gene_prediction spread --out predicted_spread.tsv
+    uv run python -m benchmarks.prior_study.gene_prediction cohort --set '' GENES 0 32 --set ', second genes' SECOND_GENES 0 32 --out predicted.tsv
+
+The first two need no data. GENES and SECOND_GENES are the two cohorts that `benchmarks/prior_study/genes.py` writes.
+
+The tables of the fits come from `benchmarks/prior_study/gene_gain.py`, which is on main.

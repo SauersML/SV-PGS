@@ -30,11 +30,36 @@ place = "Rare variants that hit the same gene"
 what = "Every variant has an effect of its own, though SVs that break the same gene share .87 of their effect on its expression"
 calculated = "same_gene"
 on_main = "no"
-found = "exact posterior means for 200,000 genes as strong as published for measured traits, and taken to be as strong for diseases, .7 of the effect shared. At most: it counts all of the SVs' variance as lying in such rare SVs. With 12,000 people it is .0006. For a trait with few, ten times stronger genes it is .021, and .007 at 1% cases"
-source = "`benchmarks/gene_ceiling.py`"
+found = "exact posterior means for 200,000 genes as strong as published for measured traits, .7 of the effect shared. By the published burden heritability of 1.3% of a trait such genes hold .078 of the genetic variance and their SVs .02 of it, a fifth of what SVs are given here. A disease is taken to have the same part. Until 1ff43f65 this row had .0082, which is the limit below"
+source = "`rare_genes.tsv`"
 commit = "1ff43f65"
 file = "sv_pgs/gene_changes.py"
 next = "small variants that break the gene have to share too, SVs alone bring a fifth of it; being built"
+
+[[place]]
+place = "The same for the whole score, all variants"
+under = "Rare variants that hit the same gene"
+what = "Not only the SVs' part, a quarter of the variance of such genes"
+calculated = "same_gene_all"
+on_main = "no"
+found = "the same calculation"
+source = "`rare_genes.tsv`"
+commit = "1ff43f65"
+file = "sv_pgs/gene_changes.py"
+next = "the same work. It pays mostly by small variants"
+
+[[place]]
+place = "The same, if all of the SVs' variance lay in such SVs"
+under = "Rare variants that hit the same gene"
+what = "The SVs' whole tenth of the genetic variance in rare SVs that break a gene"
+calculated = "same_gene_at_most"
+at_most = ["measured", "20% cases", "5% cases", "1% cases"]
+on_main = "no"
+found = "the same calculation. With 12,000 people it is .0006. For a trait with few, ten times stronger genes it is .021, and .007 at 1% cases"
+source = "`rare_genes.tsv`"
+commit = "1ff43f65"
+file = "sv_pgs/gene_changes.py"
+next = "none of its own"
 
 [[place]]
 place = "The law of the effects, learned from one trait alone"
@@ -65,8 +90,9 @@ next = "not worth building for measured traits. At 5 and 1% cases it is open unt
 place = "SVs called in only some of the people"
 what = "Who wasn't called gets the mean of their ancestry group, or the imputed SV's value where there is one, not what the neighbours say of the SV"
 calculated = "called_in_some"
+at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
-found = "called in 23% of the people, an SV of medium strength with an r2 of .75 with its neighbours and no imputed partner"
+found = "called in 23% of the people, an SV of medium strength with an r2 of .75 with its neighbours. At most: it takes every SV to have no imputed partner, and how many have none isn't counted. Where everybody was called it is 0"
 source = "the rule of sv_grid"
 file = "all_of_us/gatksv_store_rows.py"
 next = "none planned; the step before the fit stays as it is"
@@ -85,6 +111,7 @@ next = "being built; a man's one copy will count as two"
 place = "SVs that change what a neighbour does"
 what = "Effects add up in the model"
 calculated = "changed_neighbour"
+at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
 found = "at most, if a fiftieth of the genetic variance lies in neighbours that an SV of 5% frequency can switch off"
 file = ""
@@ -105,11 +132,23 @@ what = "The alleles of a repeat are records of their own, each with its own effe
 calculated = "repeat_length"
 at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
-found = "5,269 repeats on chromosome 22 in public phased haplotypes, 417 of them with an SV, .41 of all SVs there. At medium strength their alleles hold .08 of an effect that goes by length, where one number for the length holds .42. At most: every repeat is taken to act by its length in a straight line, and no neighbour to help. Where each allele acts in its own way nothing is lost. Among the SVs that long reads find, .73 lie in a tandem repeat"
+found = "5,269 repeats on chromosome 22 in public phased haplotypes, 417 of them with an SV, .41 of all SVs there. At medium strength their alleles hold .08 of an effect that goes by length, where one number for the length holds .42. At most: every repeat is taken to act by its length in a straight line, and no neighbour to help. Tried with scores that know the law, 400 made-up traits and true genotypes: the length as one more record brings .0064 (.0009) if all repeats act by it and .0029 (.0006) if half do, and costs .0006 (.0002) if none does, more than the .0004 that was allowed. If an effect only begins beyond a length, it brings .0009 of a possible .0161. Among the SVs that long reads find, .73 lie in a tandem repeat"
 source = "`repeat_length.tsv`"
 commit = "b3506cd7"
 file = "sv_pgs/annotation_design.py"
-next = "nobody knows how many repeats act by their length. Fits where half of them do, with and without the length as one more record beside the alleles, would say what it brings and what it costs"
+next = "again once traits share a law, which would learn whether lengths matter and could take the cost away. With imputed genotypes it is being measured"
+
+[[place]]
+place = "Effects of haplotypes"
+what = "Every record has an effect of its own. What the haplotype around a missing SV knows of it beyond the records nearby isn't used"
+gain = {"measured" = [0.0008, 0.0], "20% cases" = [0.0002, 0.0], "5% cases" = [0.0001, 0.0], "1% cases" = [0.0, 0.0]}
+known_by = "at most"
+on_main = "no"
+found = "156 SVs hidden in 2,590 people, 4 of 34 million bases of chromosome 22: haplotypes add .010 (.008) of their variance to the .773 that nearby records tell. The best estimate is .0003, this is with two standard errors, on the limits of this page. It shrinks with more people"
+source = "[`haplotype_effects`](../haplotype_effects)"
+commit = "536c2f70"
+file = ""
+next = "not worth building. To be measured again only if repeats with 2 to 4 alleles turn out to matter for a trait"
 
 [[place]]
 place = "Calls that fail the call set's filters"
@@ -129,19 +168,32 @@ what = "Short reads have no call, or only a loose end, for half of the common SV
 calculated = "no_call"
 at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
-found = "the same comparison: .526 of what they could bring. At most: small variants beside such an SV tell part of it, and that part isn't lost"
+found = "the same comparison: .526 of what they could bring. At most: small variants beside such an SV tell part of it, and that part isn't lost. Where an SV is called they tell .4 to .5 of it (`called_twice.tsv`), and .68 of 108 better called ones in tandem repeats ([`haplotype_effects`](../haplotype_effects)), so calls from long reads would bring a third to a half of this"
 source = "`long_reads.tsv`"
 commit = "b3506cd7"
 file = "all_of_us/gatksv_source.py"
 next = "nothing in the fit can bring them back. It takes calls from long reads, or imputing them from people who have some"
 
 [[place]]
-place = "People from other files"
-what = "An SV is found again only if its position is the same to the base and so is its end or its length, or its bases. One that was called with other ends, or has its bases in one file and is called `<DEL>` in the other, counts as missing"
+place = "People whose files have no SVs"
+what = "A model that was fitted with SVs has their effects in them, and not in the small variants beside them. Somebody without called SVs gets the mean for each, and is scored worse than by a model that never saw an SV"
+calculated = "without_svs"
+at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
-found = "a model of one public call set, scored in another"
+found = "2,590 unrelated people, chromosome 22: common small variants within 250,000 bases tell .46 of what the SVs from short reads are worth, and .42 of those told from assembled genomes, in people who weren't in the regression. Of 156 SVs of the phased panel, which are called better, they tell .77 ([`haplotype_effects`](../haplotype_effects)); by that it would be .017 for a measured trait. At most: a fit leaves some of an SV's effect with its neighbours anyway. That the loss is real shows in one made-up cohort, where many of the effects are SVs', not how large it is in people: 200 new people with imputed small variants alone have an r2 of .286 (height) and .355 (LDL) by a model fitted with SVs, and .428 and .552 by one without (36cdae2e). Only for people outside the study"
+source = "`called_twice.tsv`"
 file = "sv_pgs/other_records.py"
-next = "the same 3,202 people called twice (`benchmarks/sv_sites.py`); a first run failed because the files came too slowly. Could reach the top three, but only for people outside the study"
+next = "the small variants beside a missing variant speak for it; being built"
+
+[[place]]
+place = "People whose SVs were called in another way"
+what = "A model finds its SVs in somebody's files by position and end, length, ID or bases. One that was called with other ends, or that has its bases in one file and is called `<DEL>` in the other, counts as missing"
+calculated = "found_near"
+on_main = "no"
+found = "the same people in two public lists of SVs, from short reads alone (GATK-SV) and told from assembled genomes (PanGenie): hardly any record is written the same way in both. A single one fits by kind, place and size for .43 of what the SVs of the first are worth and .22 the other way round, with an r2 of .52 and .54. But once the small variants have spoken it adds .009 (.002) and .004 (.001): what is left of an SV then is mostly each caller's own errors. Before that was measured, .0058 stood here as a limit"
+source = "`called_twice.tsv`"
+file = "sv_pgs/other_records.py"
+next = "not worth building: the small variants beside an SV tell nearly all that such a record would"
 
 [[place]]
 place = "One strong rare SV in a trait with few cases"
@@ -157,11 +209,11 @@ what = "Until b3506cd7 a biobank run knew an SV's length and whether it touches 
 gain = {"measured" = [0.0048, 0.0008]}
 known_by = "measured"
 on_main = "yes"
-found = "a signal as in a real trait, effects that follow function as strongly as published; the true law with these annotations against their averages, so the loss before b3506cd7. With 10,000 people and a strong signal it is .0068 (.0014)"
+found = "a signal as in a real trait, effects that follow function as strongly as published; the true law with these annotations against their averages, so the loss before b3506cd7. With 10,000 people and a strong signal it is .0068 (.0014). With a learned law, eight weak traits at 100,000 people, 35 Mb and a heritability of .01, over three times the signal of this page (5e347a5b): .0108 (.0015) for the whole score and .0191 (.0054) for the SVs' part if all eight share one law, which is a best case, and .0037 (.0019) and .0151 (.0110) if each trait learns alone. Where genes don't matter the annotations cost .0011 (.0014), all of it in one of the eight"
 source = "function_annotations"
 commit = "a173cbb7"
 file = "sv_pgs/known_genes.py"
-next = "what the learned law gains from it is being measured. Alleles that replace other bases got the wrong stretch in b3506cd7; repaired in 9380c77e, whose tests pass"
+next = "why one trait loses by the annotations is being looked at. Alleles that replace other bases got the wrong stretch in b3506cd7; repaired in 9380c77e, whose tests pass"
 
 [[place]]
 place = "Scores in another ancestry"
@@ -185,11 +237,23 @@ file = "sv_pgs/copy_number.py"
 next = "none needed"
 
 [[place]]
-place = "Filters on frequency and quality in the fit"
-what = "Nothing: both are 0 unless a study sets them"
-gain = {"measured" = [0.0, 0.0], "20% cases" = [0.0, 0.0], "5% cases" = [0.0, 0.0], "1% cases" = [0.0, 0.0]}
-known_by = "read"
-on_main = "nothing to do"
-found = "read in the code"
-file = "all_of_us/config.py"
-next = "none needed"
+place = "Limits on frequency and quality in the fit"
+what = "The package has none. Since bfbc9aee the biobank run's template leaves out SVs with a frequency under .0001 or an r2 under .1"
+calculated = "sv_limits"
+on_main = "no"
+found = "rare SVs that break a gene, each with an effect of its own. All other SVs under .0001 add at most .0001 for a measured trait, and the limit on r2 at most .0002, if every SV had an r2 of .1. Where the variants of a gene share an effect it is .0010"
+source = "`limits.tsv`"
+file = "launcher/workspace/run_config.template.json"
+next = "to be lowered once the variants of a gene share an effect"
+
+[[place]]
+place = "The same for the whole score, all variants"
+under = "Limits on frequency and quality in the fit"
+what = "The template also leaves out small variants under .01, and with them nearly all that break a gene"
+calculated = "all_limits"
+on_main = "no"
+found = "the same calculation, for genotypes without errors. Rare variants that are only imputed say less, so less is lost. Where the variants of a gene share an effect it is .0143, .0065, .0030 and .0009"
+source = "`limits.tsv`"
+file = "launcher/workspace/run_config.template.json"
+next = "proposed: small variants that break a gene get the SVs' limit. Then .0002 is lost for a measured trait"
+

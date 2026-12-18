@@ -128,7 +128,7 @@ def _text(*lines: tuple[float, str]) -> str:
 
 @pytest.mark.parametrize("names", [["trait"], ["other", "trait"]])
 def test_a_saved_model_says_whether_it_converged_and_what_it_left_open(tmp_path: Path, capsys: pytest.CaptureFixture[str], names: list[str]) -> None:
-    from sv_pgs.full_data_fit import LAW_TERMS
+    from sv_pgs.trait_fit import LAW_TERMS
     from sv_pgs.model_acceptance import ENDING_TERMS, FINITE_TERMS
 
     model, zeros = len(names) - 1, np.zeros(len(names))

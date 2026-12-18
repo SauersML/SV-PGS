@@ -55,9 +55,18 @@ VERSION = re.compile(r"<!-- version -->\n.*?<!-- /version -->\n\n", re.DOTALL)
 COMMIT = re.compile(r"\b(?=[a-f]*\d)(?=\d*[a-f])[0-9a-f]{8,40}\b|(?<=`)\d{8}(?=`)")
 """In a text: one with digits alone has to stand as code, or it could be any number."""
 MODULE = re.compile(r"python3? (?:-\S+ )*-m (benchmarks[\w.]*)|\b(benchmarks/[\w/]+\.(?:py|sh|R))\b|\buv run (?:--\S+ \S+ )*python (benchmarks/[\w/]+\.py)")
+NO_FIT, NOT_OF_THE_PACKAGE = "othing here is a fit", "othing here comes from the package's fit"
+"""What a page says that counts or bounds without any fit, so that a fault of the fits doesn't concern it; and one whose fits are the benchmarks' own, which can have such faults."""
+MEASURED_ALONE = re.compile("[Aa]t ([0-9a-f]{8}) no yes/no trait is fitted")
 TIME = re.compile(r"\b(?:\d[\d,.]*(?: to | or |-))?\d[\d,.]* (?:seconds|minutes|hours|days|core hours)\b|\b(?:an|one|two|three|four|five|half an) (?:hours?|minutes?|days?)\b")
 SEVERAL_LINES = re.compile(r"```.*?```|(?:(?<=\n\n)|(?<=^))(?: {4}[^\n]*\n)+", re.DOTALL)
 """Code: between two fences, or indented after an empty line."""
+OTHER_TOOLS = re.compile(r"(?:logistic_)?ridge|(?:gblup|ldpred2|megaprs|sbayesrc|lasso|elastic|bayesr|gmrm|gvamp|mtag)")
+"""How the names of methods begin that aren't SV-PGS. The commit of their rows is that of the script, and says nothing about the package."""
+TABLE_ROW = re.compile(r"^\| `([0-9a-f]{8,40})`", re.MULTILINE)
+"""A row of a table on a page that begins with a commit: a version that the page has numbers of, though not each fit."""
+CHECKOUT = re.compile(r"git checkout ([0-9a-f]{8,40})\b(?! --)")
+"""Where a page's scripts stand. With ``-- sv_pgs`` behind it the line brings that version's package, and then it is one that made a number."""
 COMMAND_AT = re.compile(r"`[^`\n]*\bpython3? -m benchmarks[^`\n]*` at `?[0-9a-f]{8,40}\b")
 """A command within a sentence, with its commit."""
 MEASURED = re.compile(r"r2|r\^2|AUC|±|standard error|interval|seconds|minutes|hours|\bGB\b|faster|slower|percent|%|times (?:as|the|more|less)|better by|worse by")
@@ -95,7 +104,7 @@ class History:
         self.sampled = self.since(SAMPLED)
 
     def full(self, commit: str) -> str | None:
-        if "/" in commit:  # a tag
+        if "/" in commit or "-" in commit:  # a tag
             return subprocess.run(["git", "rev-parse", "-q", "--verify", f"{commit}^{{commit}}"], cwd=REPOSITORY, capture_output=True, text=True).stdout.strip() or None
         return next((known for known in self.day if known.startswith(commit)), None)
 
@@ -161,7 +170,7 @@ def scripts_of(name: str, page: str, steps: Sequence[Mapping[str, str]], history
                  and re.search(rf"results/{name}\b", (REPOSITORY / path).read_text(encoding="utf-8"))]
     helpers = {"benchmarks/summarize.py", "benchmarks/simulate.py", "benchmarks/fetch.py"}
     files = [file for file in files if file not in helpers] or files
-    commits = list(dict.fromkeys([*COMMIT.findall(page), *(step["commit"] for step in steps if "commit" in step)]))
+    commits = list(dict.fromkeys([*CHECKOUT.findall(page), *COMMIT.findall(page), *(step["commit"] for step in steps if "commit" in step)]))
     shown, problems = [], []
     for file in files:
         short = file.removeprefix("benchmarks/")
@@ -191,23 +200,48 @@ def of_rows_elsewhere(name: str, page: str) -> set[str]:
     return {word[:8] for word in COMMIT.findall(re.sub(r"git show [0-9a-f]{8,40}:|experiment/[\w/]+", "", page))}
 
 
+def versions_fitted(rows: Iterable[Mapping[str, str]], page: str) -> set[str]:
+    """The versions of SV-PGS in a folder's rows and in the tables of its page; those of other tools' rows only where there are no others. Without rows none."""
+    by_tool: dict[bool, set[str]] = {False: set(), True: set()}
+    for row in rows:
+        by_tool[bool(OTHER_TOOLS.match(row.get("method") or ""))] |= {
+            word[:8] for key in ("commit", "version") for word in (row.get(key) or "").split() if re.fullmatch("[0-9a-f]{8,40}", word)}
+    own = by_tool[False] | ({commit[:8] for commit in TABLE_ROW.findall(page)} if any(by_tool.values()) else set())
+    return own or by_tool[True]
+
+
+def versions_named(page: str) -> set[str]:
+    """The versions of a page without a table of fits: all commits it names, without those it only checks out for their scripts, unless it names no others."""
+    return {word[:8] for word in COMMIT.findall(CHECKOUT.sub("", page)) or COMMIT.findall(page)}
+
+
+def faults_told(page: str, commits: Sequence[str], known: Mapping[str, str | None], faults: Iterable[tuple[Fault, set[str]]]) -> list[str]:
+    """The faults of the package that concern what ``page`` says of its versions: none where it has no fit, and none of yes/no fits for a version that made none."""
+    if NO_FIT in page:
+        return []
+    measured, told = set(MEASURED_ALONE.findall(page)), []
+    for fault, affected in faults:
+        hit = [commit for commit in commits if known[commit] in affected and not ("yes/no" in fault.told_by and commit in measured)]
+        if hit and re.search(fault.told_by, page):
+            told.append(f"{', '.join(hit)}: {fault.what}")
+    return told
+
+
 def read_result(folder: Path, history: History) -> Result:
     page = VERSION.sub("", (folder / "README.md").read_text(encoding="utf-8"))
     page = without_departed(page, (REPOSITORY / "benchmarks" / "ANSWERED.md").read_text(encoding="utf-8"))
     rows = list(rows_of(folder))
     recipe = tomllib.loads((folder / "run.toml").read_text(encoding="utf-8")) if (folder / "run.toml").exists() else {}
     scripts, problems = scripts_of(folder.name, page, recipe.get("step", ()), history)
-    fitted = {word[:8] for row in rows for key in ("commit", "version") for word in (row.get(key) or "").split() if re.fullmatch("[0-9a-f]{8,40}", word)}
-    known = {commit: history.full(commit) for commit in (fitted | of_rows_elsewhere(folder.name, page) if fitted else {word[:8] for word in COMMIT.findall(page)})}
+    fitted = versions_fitted(rows, page)
+    known = {commit: history.full(commit) for commit in (fitted | of_rows_elsewhere(folder.name, page) if fitted else versions_named(page))}
     age = {commit: number for number, commit in enumerate(history.day)}
     commits = sorted(known, key=lambda commit: (age.get(known[commit] or "", len(age)), commit))
     if not commits:
         problems.append("names no commit")
     if lost := [commit for commit in commits if not known[commit]]:
         problems.append(f"git doesn't have {', '.join(lost)}")
-    for fault, affected in history.faults:
-        if re.search(fault.told_by, page) and (hit := [commit for commit in commits if known[commit] in affected]):
-            problems.append(f"{', '.join(hit)}: {fault.what}")
+    problems += faults_told(page, commits, known, history.faults)
     answered = bool(re.search(r"\*\*Answer[.:]\*\*(?!\s+Not known yet)", page))
     if not answered:
         problems.append("no answer yet")
@@ -225,7 +259,7 @@ def read_result(folder: Path, history: History) -> Result:
     if not answered and not fitted:  # what a plan lacks isn't missing yet
         problems = [UNREAD if commits else PLAN]
     return Result(folder.name, scripts, commits, history.day[known[commits[0]]] if commits and known[commits[0]] else "",
-                  any(whole in history.sampled for whole in known.values()), "othing here comes from the package's fit" not in page and (bool(fitted) or answered and bool(re.search("SV-PGS|the package", page))),
+                  any(whole in history.sampled for whole in known.values()), NO_FIT not in page and NOT_OF_THE_PACKAGE not in page and (bool(fitted) or answered and bool(re.search("SV-PGS|the package", page))),
                   spread(row.get("seed") or "" for row in rows), data, time, problems)
 
 
@@ -330,8 +364,15 @@ One row for each section with measured numbers: the results it links to, and how
 {table(("Page", "Section", "With numbers", "Rests on"), ([f"[{quote.page}](../{quote.page})", quote.section, str(quote.numbers), standing(quote)] for quote in quotes))}"""
 
 
+def tags_missing(pages: Iterable[str], history: History) -> list[str]:
+    """The tags that ``pages`` name and this copy of the repository hasn't fetched. What stands at one of them the index can't say."""
+    return sorted(tag for tag in {found for page in pages for found in re.findall(r"experiment/\w+/[0-9a-f]{8}|(?<=origin tag )[a-z0-9-]+(?=[`\s])", page)} if not history.full(tag))
+
+
 def main() -> None:
     history = History()
+    if missing := tags_missing((path.read_text(encoding="utf-8") for path in RESULTS.glob("*/README.md")), history):
+        raise SystemExit("The index would lack what stands at tags that aren't here. Fetch them first:\n  git fetch origin " + " ".join(f"tag {tag}" for tag in missing))
     results = [read_result(path.parent, history) for path in sorted(RESULTS.glob("*/README.md"))]
     quotes = [quote for page in PAGES for quote in quotes_of(page, (REPOSITORY / page).read_text(encoding="utf-8"))]
     lines = {RESULTS / result.name / "README.md": version_of(result) for result in results}

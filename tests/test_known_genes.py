@@ -11,9 +11,10 @@ from sv_pgs.code_arrays import write_column
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, VARIANT_CLASSES, DosageStore, variant_column_directory
 from sv_pgs.function_annotations import GENE_CHANGES, annotate_store, variant_of
 from sv_pgs.finished import IDENTITY_FILE
+from sv_pgs.gene_changes import COMPLEMENT, STOPS
 from sv_pgs.genotype_files import import_genotypes
-from sv_pgs.known_genes import CHROMOSOMES, FILE, SOURCES, add_gene_columns, add_where_known, changed_bases, read_known_genes, write_known_genes
-from sv_pgs.variant_typing import variant_class_and_length
+from sv_pgs.known_genes import CHROMOSOMES, FILE, SOURCES, CodingBases, add_gene_columns, add_where_known, changed_bases, coding_parts, read_known_genes, write_known_genes
+from sv_pgs.variant_typing import BASES, REPLACED_BASE, replaced_bases, variant_class_and_length
 from tests.test_function_annotations import CODING, GENES, made, records, write_inputs  # noqa: F401  (made: a fixture)
 
 COLUMNS = ("gene_change", "coding_share", "gene_tolerance", "log_tss_distance", "promoters", "enhancers")
@@ -86,6 +87,38 @@ def test_a_fit_says_of_each_record_what_the_sequence_says(made: dict, known: Pat
         np.testing.assert_allclose(found[name][same], exact[name][same], rtol=1e-6, err_msg=name)
 
 
+def test_a_replaced_base_says_what_it_does_where_the_store_names_it(made: dict, known: Path, tmp_path: Path) -> None:  # noqa: F811
+    rows = sorted([*records(made["bases"]), *in_place(made["bases"])], key=lambda row: row[0])
+    store, _sites = typed(rows, tmp_path)
+    refs, alts = [row[1] for row in rows], [row[2] for row in rows]
+    # As the same file on another reference would have it: the base that it says is replaced isn't the one that stands there.
+    for replaced, open_ones in ((replaced_bases(refs, alts), 0), (replaced_bases([ref.translate(str.maketrans("ACGT", "CGTA")) for ref in refs], alts), 3)):
+        with DosageStore.open(store) as opened:
+            opened.variant_table = dataclasses.replace(opened.variant_table, annotations=opened.variant_table.annotations | {REPLACED_BASE: replaced})
+            add_gene_columns(opened, known)
+            found = dict(opened.variant_table.annotations)
+        said_of = [GENE_CHANGES[code] for code in found["gene_change"]]
+        assert said_of.count("coding base") == open_ones
+        if not open_ones:
+            assert said_of == [change for *_, change, _share, _gene in rows]
+            stated = np.array([gene != "" for *_, gene in rows])  # ``in_place`` says nothing of the share
+            np.testing.assert_allclose(found["coding_share"][stated], np.log1p([share for *_, share, _gene in rows])[stated], rtol=1e-6)
+
+
+def test_the_coding_bases_are_those_of_the_sequence(made: dict, known: Path) -> None:  # noqa: F811
+    genes = read_known_genes(known, "chr22")
+    coded = {place for gene in genes.genes for place in gene.read.tolist()}
+    assert {place: genes.bases[place] for place in coded} == {place: made["bases"][place] for place in coded}
+    for place in (0, min(coded) - 1, max(coded) + 1):
+        with pytest.raises(IndexError):
+            genes.bases[place]
+    # Two genes can code with the same bases, and one can lie within another.
+    apart = [dataclasses.replace(genes.genes[0], coding=np.array(parts)) for parts in ([[10, 20], [40, 50]], [[15, 25], [42, 45]], [[25, 27]])]
+    assert coding_parts(apart).tolist() == [[10, 27], [40, 50]] and coding_parts([]).shape == (0, 2)
+    with pytest.raises(ValueError, match="other letters"):
+        CodingBases.of(np.array([[0, 3]]), "ANA")
+
+
 def test_a_written_out_duplication_doubles_the_bases_behind_it(made: dict, known: Path, tmp_path: Path) -> None:  # noqa: F811
     """An allele with all its bases and SVTYPE=DUP is no insertion that breaks a gene: here it doubles the whole one."""
     bases = made["bases"]
@@ -119,7 +152,7 @@ def test_a_fit_uses_the_genes_only_of_the_build_that_they_are_of(made: dict, tmp
         add_where_known(opened)
         assert set(COLUMNS) <= set(opened.variant_table.annotations)
     identity = store / IDENTITY_FILE
-    for build, why in (("GRCh37", "the genotypes are on GRCh37, and the genes are known on GRCh38"), ("not stated", "don't say their genome build")):
+    for build, why in (("GRCh37", "the genotypes are on GRCh37, and the genes are known on GRCh38"), ("not stated", "the store doesn't say which genome build the files are of")):
         identity.write_text(identity.read_text().replace('"GRCh38"', f'"{build}"').replace('"GRCh37"', f'"{build}"'))
         with DosageStore.open(store) as opened:
             add_where_known(opened)
@@ -129,20 +162,23 @@ def test_a_fit_uses_the_genes_only_of_the_build_that_they_are_of(made: dict, tmp
 
 
 def test_a_file_that_tells_its_build_only_by_a_chromosomes_length_gets_the_genes(tmp_path: Path) -> None:
-    coding = next(gene.coding for gene in read_known_genes(FILE, "chr21").genes if gene.coding[0, 1] - gene.coding[0, 0] > 30)
+    genes = read_known_genes(FILE, "chr21")
+    coding = next(gene.coding for gene in genes.genes if gene.coding[0, 1] - gene.coding[0, 0] > 30)
     first = int(coding[0, 0]) + 9
+    here = genes.bases[first + 8]
     lines = [
         "##fileformat=VCFv4.2", "##contig=<ID=chr21,length=46709983>", '##FORMAT=<ID=GT,Number=1,Type=String,Description="">',
         "\t".join(["#CHROM", "POS", "ID", "REF", "ALT", "QUAL", "FILTER", "INFO", "FORMAT", "P0", "P1", "P2"]),
         # The first shifts the reading, the second replaces one base.
-        *("\t".join(["chr21", str(position), ".", ref, alt, ".", ".", ".", "GT", "0/0", "0/1", "1/1"]) for position, ref, alt in ((first, "AC", "A"), (first + 9, "A", "G"))),
+        *("\t".join(["chr21", str(position), ".", ref, alt, ".", ".", ".", "GT", "0/0", "0/1", "1/1"]) for position, ref, alt in ((first, "AC", "A"), (first + 9, here, BASES[BASES.index(here) - 1]))),
     ]
     (tmp_path / "some.vcf").write_text("\n".join(lines) + "\n")
     import_genotypes([tmp_path / "some.vcf"], tmp_path / "store", None, 1, 1 << 30)
     with DosageStore.open(tmp_path / "store") as opened:
         add_where_known(opened)
         table = opened.variant_table
-        assert [table.annotation_legends["gene_change"][level] for level in table.annotations["gene_change"]] == ["copy lost", "coding base"]
+        shifts, replaces = (table.annotation_legends["gene_change"][level] for level in table.annotations["gene_change"])
+        assert shifts == "copy lost" and replaces in ("synonymous", "amino acids", "copy lost")
 
 
 def test_the_package_has_the_genes_of_every_chromosome() -> None:
@@ -157,3 +193,12 @@ def test_the_package_has_the_genes_of_every_chromosome() -> None:
     # BRCA1 is read backwards, has 22 coding exons, and lies on chromosome 17 (GRCh38, 43,044,295 to 43,125,364).
     (brca1,) = [gene for gene in genes["chr17"].genes if gene.gene == "ENSG00000012048"]
     assert not brca1.forward and len(brca1.coding) == 22 and (brca1.exons[0, 0], brca1.exons[-1, 1]) == (43_044_294, 43_125_364)
+    # Every gene's reading begins with the codon of methionine and ends with a stop, but for a few that are known not to.
+    begins = ends = 0
+    for known in genes.values():
+        for gene in known.genes:
+            first, last = ("".join(known.bases[int(place)] for place in codon) for codon in (gene.read[:3], gene.read[-3:]))
+            begins += (first if gene.forward else first.translate(COMPLEMENT)) == "ATG"
+            ends += (last if gene.forward else last.translate(COMPLEMENT)) in STOPS
+    count = sum(len(known.genes) for known in genes.values())
+    assert begins > 0.995 * count and ends > 0.995 * count

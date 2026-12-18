@@ -75,6 +75,7 @@ def _imputed(panel: np.ndarray, typed: np.ndarray, switch: np.ndarray, error: fl
                 total += 0.0 if other == target else state[other]
             for other in range(states):
                 state[other] = (1.0 - switch[marker + 1]) * state[other] / total * (states - 1) + switch[marker + 1]
+            state[target] = 0.0  # it matches itself everywhere, and would grow past what a float32 holds
             total = np.float32(0.0)
             for other in range(states):
                 belief[marker, other] *= state[other]

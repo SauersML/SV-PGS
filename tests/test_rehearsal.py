@@ -6,7 +6,7 @@ import numpy as np
 import pytest
 from cyvcf2 import VCF
 
-from all_of_us import phenotypes, trait_definitions, trait_queries
+from all_of_us import phenotypes, query_cost, trait_definitions, trait_queries
 from benchmarks import bcf, made_up_records
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
 
@@ -41,12 +41,19 @@ def test_the_pipelines_query_finds_the_made_up_cases(tmp_path, monkeypatch):
         for name, value in (("BIGQUERY_EMULATOR_HOST", f"http://localhost:{server.server_port}"), ("GOOGLE_APPLICATION_CREDENTIALS", str(tmp_path / "account.json")),
                             ("GOOGLE_PROJECT", "rehearsal"), ("WORKSPACE_CDR", made_up_records.DATASET)):
             monkeypatch.setenv(name, value)
-        phenotypes.prepare_sample_table(disease, tmp_path / "table.tsv", trait_queries.workspace_client())
+        client = trait_queries.workspace_client()
+        sizes = query_cost.sizes_of(client, [disease])
+        limited = query_cost.LimitedClient(client, sizes)
+        before = limited.left
+        phenotypes.prepare_sample_table(disease, tmp_path / "table.tsv", limited)
     finally:
         server.shutdown()
         server.server_close()
     with (tmp_path / "table.tsv").open() as handle:
         rows = list(csv.DictReader(handle, delimiter="\t"))
+    # Google's own client reads the size of the codes' query and the disease's from dry runs, and the bill of the one that ran.
+    size = (tmp_path / "omop.duckdb").stat().st_size
+    assert sizes == {"made_up_disease": [size, size]} and limited.left == before - size
     truth, found = set(ids[has_it].tolist()), {int(row["person_id"]) for row in rows if row["target"] == "1"}
     assert found <= truth and len(found) > 0.85 * len(truth)
     assert len(rows) > 0.8 * people

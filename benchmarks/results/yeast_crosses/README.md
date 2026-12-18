@@ -1,11 +1,22 @@
 # Real traits of 13,950 yeast offspring: is SV-PGS better than ridge regression, and how long does it take?
 
-*Fits end, and no score has been read. In a trial of their cost on 17 December 2026 (57ba366e, cohort `strains`, 4 cores each) 8 of 13 ended, after 10 to 26 minutes and with at most 4.5 GB; 5 were still going after 25 minutes. All 38 traits, each held out in both ways below, would take about 100 core hours or more, and ridge regression has to be fitted again. So eight traits come first, by the rule [below](#eight-traits-first). The split, the rule and the expectations on this page were written before anyone had looked at a score.*
+<!-- version -->
+*Made with f948bbdf (2026-12-17).*
+<!-- /version -->
+
+*Eight of the 38 traits are fitted, by the rule [below](#eight-traits-first), in new offspring of known crosses and in whole new crosses. The split, the rules and the expectations on this page were
+written before anyone had looked at a score; what was added afterwards says so.*
 
 **Question.** With few individuals and very many variants, and linkage as strong as it gets: how much more does SV-PGS
 explain than ridge regression, does it still when whole families are new, and where does its time go?
 
-**Answer.** Not known yet.
+**Answer.** In new offspring of known crosses SV-PGS explains .060 more of these eight traits than the best of three forms of ridge regression (95% interval .040 to .079 over the 16 crosses), and .073 more
+than the usual one (.057 to .088): .454 against .381 on average, more in each trait and in each cross. It also explains .026 more (.015 to .037) than the authors' loci.
+**In whole new crosses no lead is shown:** SV-PGS explains .053 less than ridge regression (-.185 to .080), ahead in 9 of 16 crosses, and neither explains much there, -.013 and .039 on average.
+A fit of 11,159 offspring and 310,240 records took 8 minutes on 4 cores and 4.5 GB, and all sixteen settled.
+
+**Seen afterwards, so a hint and no verdict:** in the new crosses SV-PGS puts the offspring in a better order. Its mean r2 is .255 against .201, higher in 7 of 8 traits. But the scores of both are too large there, with a mean slope
+of .61 and .64 where 1 is right, and the share explained counts that. One cross weighs heavily: without 3049 the difference is -.004, with 95% from -.091 to .084.
 
 **The data.** Bloom et al., eLife 2019;8:e49212: 16 crosses among 16 yeast strains, about 870 haploid offspring each, and 38 growth traits, measured for
 all of them. The crosses form a ring in which each parent has offspring with its two neighbours. Within a cross neighbouring variants change
@@ -48,6 +59,28 @@ outcome's variance within the crosses, so a score of the wrong size loses too.
 - **Expected.** The .015 of `predicted.tsv` (.005 to .03).
 - **Afterwards.** If the interval lies above 0, eight fits follow in which whole crosses are new. If not, the first question is why.
 
+## Why does ridge regression stay below its promise?
+
+*Written on 18 December 2026, after the eight traits' scores were read and before any of these fits.* The promise holds for effects of any distribution, as long as it is the same for every record. The authors
+found that rare variants act more strongly than frequent ones in these crosses, and then it isn't. Three fits on the same offspring tell:
+
+- **`simulated`**, whose causal records were drawn at random. If ridge regression reaches the .391 of `expected.tsv` there within .03, it is calculated as it should be.
+- **Ridge regression per standard deviation** (`--as standardized`), which lets rare variants act more strongly. Guess: .04 more than per dosage.
+- **Ridge regression in each cross alone** (`--as in_crosses`), where a record may act differently in every cross. Guess: .02 more.
+
+**Found.** None comes within .02 of SV-PGS, so the gain is not mostly ridge regression's weakness.
+
+| Ridge regression | Share explained | SV-PGS explains more by | Better than per dosage by | Guess |
+|---|---|---|---|---|
+| per dosage | .381 | .073 (.057 to .088) | | |
+| per standard deviation | .390 | .064 (.053 to .076) | .008 (.001 to .016) | .04 |
+| in each cross alone | .394 | .060 (.040 to .079) | .013 (.000 to .026) | .02 |
+
+On `simulated` the one per dosage reaches .367 where .391 was promised, within the .03, so it is calculated as it should be. On the real traits the best of the three still stays about .1 below the promise in r2, and what these
+traits have that the simulated one hasn't isn't known.
+
+The rule was: if one of them comes within .02 of SV-PGS, the gain was mostly the weakness of ridge regression per dosage, and the answer above will say so. From then on SV-PGS is compared with the best of the three.
+
 ## What was expected
 
 `predicted.tsv`. A cross has about 100 independent stretches and 700 offspring in the training, so ridge is close to what any linear score can reach there, and SV-PGS can
@@ -61,12 +94,9 @@ ridge by .06, SV-PGS by .075.
 
 ## How to repeat it
 
-```
-uv run python -m benchmarks.yeast_crosses build DATA COHORTS
-uv run python -m benchmarks.yeast_crosses ridge COHORTS FITS > benchmarks/results/yeast_crosses/expected.tsv
-uv run --with msprime==1.4.5 python -m benchmarks.contest fit --cohort COHORTS/* --methods svpgs --traits '*' --commit COMMIT --limit SECONDS --out FITS
-uv run --with xlrd==2.0.1 python -m benchmarks.yeast_crosses read COHORTS FITS DATA
-```
+    python -m benchmarks.reproduce yeast_crosses --data DATA
 
-The first fetches 0.8 GB, checks it and writes five cohorts of about 4 GB each, in five minutes. The second fits all traits of a cohort from one decomposition: 13 minutes for
-the five cohorts on 16 cores, where BLAS may use them all.
+[`run.toml`](run.toml) has the steps: the cohorts, ridge regression and SV-PGS at f948bbdf2, the two other forms of ridge regression at fb7cd5d6. They ran on 17 and 18 December 2026 as three jobs on 16 cores and need 22 GB of disk while they run.
+
+The first fetches 0.8 GB, checks it and writes five cohorts of about 4 GB each, in five minutes. Ridge regression fits all traits of a cohort from one decomposition: 13 minutes for
+each of the new crosses' four cohorts and 18 for the other on 16 cores, where BLAS may use them all.

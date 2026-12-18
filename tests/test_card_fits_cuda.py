@@ -13,14 +13,13 @@ from sv_pgs import card_sampler, effect_law, law_learning, posterior_chains
 from sv_pgs.binary_likelihood import BernoulliSites
 from sv_pgs.card_sampler import CardSampler
 from sv_pgs.covariates import shared_covariates
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.law_learning import CHAINS, PASSES, STARTS, CardStarts, Starts
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.shared_codes import TrainingCodes
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import StreamedDualSource, side_by_side
 from sv_pgs.stage2_wiring import stage2_source
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.trait_data import Trait, moment_starts, moments_on_log_odds
+from sv_pgs.trait_data import DualGaussian, Trait, moment_starts, moments_on_log_odds
 from tests.budgets import cpu_budget, detected_cards
 from tests.stores import SAMPLES, TRAINING, WORKSPACE_BYTES, trait_store, training_statistics
 
@@ -86,7 +85,7 @@ class Made:
     def learnt(self, trait: int, source: Any) -> dict[str, np.ndarray]:
         """The trait's fit as ``learned_fit`` has it, in few rounds; a yes/no trait's effects are averaged where they were learned."""
         learned = law_learning.learn(self.trait(trait, source), self.columns[trait], self.base, seed=3, rounds=12, share=2)
-        found = {"numbers": np.stack([own["numbers"] for own in learned.laws]), "means": learned.means}
+        found = {"numbers": np.stack([own["numbers"] for own in learned.laws]), "effects": learned.chains.held()["chains"]["effect"].copy()}
         if self.labels[trait] is None:
             return found | self._sampled(learned.chains)
         return found | {"averages": law_learning.averaged(learned.chains, *AVERAGED), "log odds": learned.chains.explained()}
@@ -123,14 +122,14 @@ def test_a_trait_is_beside_others_the_trait_it_is_alone_and_they_are_read_togeth
         together = made.beside(range(3), made.learnt)
         count = len(reads)
         alone = made.learnt(1, made.on["cards"])
-    assert count == len(reads) - count == cards * (1 + 12 + sum(AVERAGED if yes_no else (posterior_chains.BURN, posterior_chains.READS)))
+    assert count == len(reads) - count == cards * (1 + 12 + sum(AVERAGED if yes_no else (posterior_chains.READS_ON,)))
     _same(alone, together[1])
 
 
 @ON_CARDS
 def test_the_posterior_under_a_given_law_is_the_processors_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int) -> None:
     """By root mean square, no further from it than twice what lies between the processors' own and that with other random numbers."""
-    monkeypatch.setattr(posterior_chains, "READS", 128)
+    monkeypatch.setattr(posterior_chains, "READS_ON", 128)
     with memory_scope(detected_cards(cards)):
         made = Made(tmp_path / "store", cards)
         host, card = (made.beside(range(3), made.given, on) for on in ("host", "cards"))
@@ -178,21 +177,21 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
         first.hold_at(made.numbers(1))
         first.read()
         first.turn()
-        first.read(first.rounds(2, first.parts(1)[0])[1], keep=True)
+        first.read(first.rounds(2, first.parts(1)[0])[1])
         learning = first.held()
 
         def ended(starts: CardStarts) -> dict[str, np.ndarray]:
             starts.hold_at(made.numbers(1))
-            starts.read(starts.rounds(2, starts.parts(1)[0])[0], keep=True)
+            starts.read(starts.rounds(2, starts.parts(1)[0])[0])
             explained = starts.explained()
             starts.turn()
-            means, chains, noise = starts.means(), starts.copied(posterior_chains.CHAINS, PASSES), np.full(posterior_chains.CHAINS, 1.0 if yes_no else 0.8)
+            effects, chains, noise = starts.held()["chains"]["effect"].copy(), starts.copied(posterior_chains.CHAINS, PASSES), np.full(posterior_chains.CHAINS, 1.0 if yes_no else 0.8)
             chains.read(noise)
             sampling = chains.held()
             chains.restart()
             chains.go_on(**sampling)
             chains.read(noise)
-            found = {"noise": starts.noise, "explained": explained, "means": means, "averages": chains.averages(), "states": chains.states(), "above": chains.above()}
+            found = {"noise": starts.noise, "explained": explained, "effects": effects, "averages": chains.averages(), "states": chains.states(), "above": chains.above()}
             return found if yes_no else found | {"measured": chains.measured([])}
 
         def beside(trait: int, seat: Any) -> dict[str, np.ndarray]:
@@ -201,7 +200,7 @@ def test_a_trait_goes_on_elsewhere_from_what_was_held(tmp_path: Path, cards: int
             if trait == 1:
                 starts.go_on(**learning)
             else:
-                starts.read(starts.rounds(2, starts.parts(1)[0])[1], keep=True)
+                starts.read(starts.rounds(2, starts.parts(1)[0])[1])
             return ended(starts)
 
         together = made.beside(range(3), beside)

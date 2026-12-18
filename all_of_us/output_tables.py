@@ -56,6 +56,8 @@ Rows: TypeAlias = list[tuple[Any, ...]]
 PEOPLE = "n cases"
 _INTERVAL = "estimate standard_error ci_low ci_high"
 
+VARIANTS = Table("variants.tsv", "kind", notes="in_the_store in_the_fit minimum_frequency minimum_r2")
+"""How many small and structural variants the genotypes have, how many of them the fit read, and the limits that left out the others."""
 ACCURACY = Table("accuracy.tsv", "trait method cell level", PEOPLE, labels="metric", values="value standard_error ci_low ci_high inference")
 """Each method's held-out metrics per trait and cell, with family-clustered errors: the arms, every baseline and what the arms add to it.
 ``pgs_`` names those of the genetic score alone, which every method has; ``pgs_partial_r2`` is its squared correlation with the outcome (a
@@ -109,10 +111,10 @@ GENETIC_VARIANCE = Table("genetic_variance.tsv", "trait", "n", labels="quantity"
 """The variance of the all-rows ``with_sv`` model's genetic score over the trait's n observed cohort rows, split between
 its structural part and the rest (``genetic_variance_decomposition``). The structural share is of this score's variance, not of the trait's."""
 EFFECTS_BY_TYPE = Table(
-    "effects_by_type.tsv", "trait arm variant_type", "variants", labels="quantity", values="estimate left_of_prior chance_it_matters", notes="status note",
+    "effects_by_type.tsv", "trait arm variant_type", "variants", labels="quantity", values="estimate assumed_low assumed_high left_of_prior chance_it_matters", notes="status note",
 )
 """What each arm's all-rows model says of each type of variant: the package's own report (``sv_pgs.effects_by_type``; docs/formats.md says what each
-quantity is and how far to trust it), over people drawn from the cohort. Numbers of variants among the quantities are estimates, not counts of
+quantity is and how far to trust it; ``share_through_genes`` is what of a type's share comes through genes), over people drawn from the cohort. Numbers of variants among the quantities are estimates, not counts of
 records. For a disease no variance is given, since its share of cases in the population isn't known here."""
 SV_CARRIERS = Table("sv_carriers.tsv", "trait cell level", PEOPLE, labels="metric chosen_variants", values=_INTERVAL)
 """How much better the arm with structural variants predicts the held-out people who carry (``carriers`` yes) one of those with the largest learned
@@ -127,7 +129,7 @@ LOCUS_VARIANCE = Table(
 under 21 expected carriers are only counted, in ``rare_left_out`` (``locus_variance``)."""
 TABLES = {
     table.name: table for table in (
-        ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY,
+        VARIANTS, ACCURACY, COMPARISON, QUARANTINED, UNCERTIFIED, PANEL, ACROSS_TRAITS, TRAIT_COVARIANCE, HETEROGENEITY,
         EFFECTS_BY_CLASS, EFFECTS_BY_TYPE, GENETIC_VARIANCE, SV_CARRIERS, LOCUS_VARIANCE,
     )
 }

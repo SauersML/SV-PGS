@@ -77,7 +77,8 @@ def test_a_sweep_over_two_devices_is_the_one_device_sweep() -> None:
 def _store_oracles(tmp_path: Path, budget):
     """test_full_data_fit's two-trait oracle over one store and Stage 0, built on the host and on ``budget``'s CUDA
     devices (``stage2_wiring.stage2_source``: streamed on one, sharded over two), all on Stage 0's people, as in a fit."""
-    from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
+    from sv_pgs.side_by_side import StreamedDualSource
+    from sv_pgs.trait_data import DualGaussian
     from sv_pgs.full_data_fit import _FullDataMeanField, stage0_lattice
     from sv_pgs.scale_mixture import initial_hyperparameters, scale_mixture_prior
     from sv_pgs.shared_codes import TrainingCodes
@@ -108,11 +109,13 @@ def _store_oracles(tmp_path: Path, budget):
         "cuda": stage2_source(codes, statistics, budget, WORKSPACE_BYTES),
     }
 
-    def oracle(kind: str, order_seed: int | None = None) -> _FullDataMeanField:
+    def oracle(kind: str, order_seed: int | None = None, ended: _FullDataMeanField | None = None) -> _FullDataMeanField:
+        """It begins without effects, or where another one has ``ended``."""
+        begun = (noise, order_seed) if ended is None else (ended.noise, order_seed, ended.mean)
         gaussian = DualGaussian(
             source=sources[kind], training=mask, targets=traits, covariates=covariates,
         )
-        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, noise, order_seed)
+        return _FullDataMeanField(gaussian, statistics, prior, DRAWS, 1 << 22, 13, *begun)
 
     return oracle, starts
 

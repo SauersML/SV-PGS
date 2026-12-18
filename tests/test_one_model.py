@@ -8,7 +8,9 @@ from dataclasses import replace
 import numpy as np
 import pytest
 
-from benchmarks.prior_study.one_model import DIFFER, INHERITED, NODES, SHARES, Chain, Data, laws
+from benchmarks import run, summarize
+from benchmarks.prior_study import one_model
+from benchmarks.prior_study.one_model import DIFFER, INHERITED, NODES, SHARES, TABLES, Chain, Data, laws, settings, table
 from sv_pgs.effect_law import MATTERS, WIDTHS
 
 BLOCKS, SIZE, TRAITS, COLUMNS = 2, 6, 3, 1
@@ -105,3 +107,38 @@ def test_a_step_leaves_the_posterior_as_it_is(step: str, relations: bool) -> Non
     worst = np.argsort(np.abs(apart))[-5:]
     print("largest differences in standard errors", apart[worst].round(2), "themselves", mean[worst].round(4), "at", worst, "of", apart.size, "moved", int((error > 1e-9).sum()))
     assert np.abs(apart).max() < 4.5
+
+
+def test_what_rounding_left_does_not_grow_with_the_effects() -> None:
+    chain = Chain(_data(np.random.default_rng(6)), np.arange(TRAITS), False, 3, wide=WIDE)
+    chain.effect[0] = 1e-18
+    chain.field[:] = 1e-17  # as after effects near 1 that are gone
+    for _time in range(5):
+        chain.draw_sizes()
+    np.testing.assert_allclose(chain.field, np.einsum("bij,bju->biu", chain.data.gram, chain.effect.reshape(BLOCKS, SIZE, -1)).reshape(chain.field.shape), rtol=1e-12)
+
+
+def test_the_table_counts_a_data_set_once_and_takes_the_slope_of_all_its_traits_together(tmp_path) -> None:
+    """The second trait's score is nearly empty, so its own slope of 3 says nothing."""
+    name, = settings("half shared records=1000")
+    r2 = {"alone": [(0.2, 0.4), (0.4, 0.6)], "one model": [(0.3, 0.5), (0.7, 0.9)]}
+    lines = [
+        {"setting": name, "seed": seed, "traits": 2, "method": arm, "scores": [
+            {"r2": value, "slope": slope, "varies": varies, "inside": 0.9, "apart": 0.01, "strength": 1.0, "seconds": 1.0} for value, slope, varies in zip(values, (1.0, 3.0), (0.999, 0.001))
+        ]} for arm, each in r2.items() for seed, values in enumerate(each)
+    ]
+    lines.append({"setting": name, "seed": 1, "traits": 2, "method": "told", "why": "MemoryError: none left", "seconds": 1.0})
+    (tmp_path / "fits.tsv").write_text(summarize.table_text((*run.FITS, *one_model.COLUMNS), run.rows(lines, one_model.COLUMNS)))
+    (tmp_path / "columns.tsv").write_text(summarize.table_text(("scenario", "seed", "method", *TABLES["columns"]), ()))
+    said = table(tmp_path)
+    assert "2 data sets" in said and "| 1 | 0.4000 | 0.6000 |" in said
+    assert "| 1 | +0.2000 (0.1000) | +0.0000 (0.0000) |" in said  # .1 and .3 in the two data sets
+    assert "slope: alone 1.002; one model 1.002" in said
+    assert "left out: told in data set 1" in said
+
+
+def test_a_setting_that_nobody_has_is_refused() -> None:
+    assert len(settings("every sweeps=10")) == len(one_model.SCENARIOS)
+    for text in ("half", "half shared record=1000"):
+        with pytest.raises(SystemExit):
+            settings(text)

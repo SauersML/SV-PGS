@@ -112,6 +112,11 @@ class Gcloud:
     def sizes(self, path: str) -> dict:
         return {name: size for name, (size, _written) in self.listing(path).items()}
 
+    def names(self, folder: str, payer: str = "") -> set:
+        """The URL of every object directly under ``folder``, a gs:// URL of any bucket, for ``payer`` where the bucket has its readers pay."""
+        paid = [f"--billing-project={payer}"] if payer else []
+        return {line.strip() for line in (self._read(["storage", "ls", *paid, folder.rstrip("/") + "/"]) or "").splitlines()}
+
     def children(self, path: str) -> set:
         """The names directly under the directory ``path`` (one listing, not recursive)."""
         root = self.url(path.rstrip("/") + "/") if path else self.url("")
@@ -162,11 +167,12 @@ class Gcloud:
         """A job's tasks as Batch lists them."""
         return self._json(["batch", "tasks", "list", f"--job={name}", f"--project={project}", f"--location={region}"]) or []
 
-    def reserved(self) -> dict:
-        """The study's ledger's jobs, by name (budget_guard.py)."""
-        text = self.read(budget_guard.LEDGER)
+    def reserved(self, run: str = "") -> dict:
+        """The jobs of the study's ledger, or of ``run``'s own, by name (budget_guard.py)."""
+        ledger = budget_guard.ledger_of(run)
+        text = self.read(ledger)
         if text is None:
-            raise Unavailable(f"the study has no ledger at {self.url(budget_guard.LEDGER)} (budget_guard.py)")
+            raise Unavailable(f"there is no ledger at {self.url(ledger)} (budget_guard.py)")
         return json.loads(text)["jobs"]
 
 
@@ -234,8 +240,20 @@ def records(cloud: Gcloud, held: dict) -> dict:
 def same_versions(step: str, record: dict, wanted: dict, config: dict) -> bool | None:
     """Whether a finished step's ``record`` names the versions a commit writes (``wanted``, its ``step_versions``) of what the
     run's ``config`` lists; None for a record that names none."""
-    names = [name for name in wanted if name == step or (name.startswith(f"{step} of ") and config.get(name.rpartition(" ")[2]))]
+    traits = config.get("traits") or []
+    # A trait is a name, or an entry with a table of the user's own.
+    listed = {**config, "traits": [name for name in traits if isinstance(name, str)], "trait_tables": [entry for entry in traits if not isinstance(entry, str)]}
+    names = [name for name in wanted if name == step or (name.startswith(f"{step} of ") and listed.get(name.rpartition(" ")[2]))]
     return record["versions"] == {name: wanted[name] for name in names} if record.get("versions") else None
+
+
+def unreleased(config: dict) -> str:
+    """Why no job may make a run's phenotypes yet, empty where one may: for some of the measured traits that the package defines, making their
+    values from the raw measurements doesn't end. Goes away with the version of "phenotypes of traits" that mends it."""
+    named = [entry for entry in config.get("traits") or [] if isinstance(entry, str)]
+    if not named:
+        return ""
+    return f"{', '.join(named)}: values from raw measurements aren't released yet. Give a table of your own, as {{name, table}} in traits (docs/biobank.md)"
 
 
 def unfinished_fits(cloud: Gcloud, run: str, within: str = "") -> set:

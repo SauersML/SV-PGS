@@ -20,7 +20,7 @@ import sys
 from collections import defaultdict
 from collections.abc import Iterable, Mapping, Sequence
 from concurrent.futures import ProcessPoolExecutor, as_completed
-from dataclasses import dataclass, fields, replace
+from dataclasses import dataclass, replace
 from itertools import product
 from pathlib import Path
 from typing import Any, NamedTuple
@@ -31,7 +31,7 @@ from scipy.stats import norm
 from benchmarks import drivers, panel_people, run, side_by_side
 from benchmarks.drivers_map import APART
 from benchmarks.simulate import CODES_PER_ALLELE
-from sv_pgs.draw_laws import SampledDraws
+from sv_pgs.draw_laws import STORED, SampledDraws
 from sv_pgs.effects_by_type import ALL, ALL_STRUCTURAL, SMALL, UNKNOWN, Fitted, Layout, Tally, covariances, drawn, finding, quantities, variant_types
 
 WORKING_BYTES = 1_000_000_000
@@ -104,6 +104,7 @@ class Drawn:
     """Draws of the ``effects`` [records, draws] per allele, with what ``effects_by_type.drawn`` asks of a fit's."""
 
     effects: np.ndarray
+    genes: None = None
 
     @property
     def shape(self) -> tuple[int, ...]:
@@ -188,7 +189,7 @@ def studied(path: Path, line: Mapping[str, Any], fit: str, panel: Path | None) -
             continue
         else:
             fitted, scales, settled = kept[f"trait{trait}_store_rows"], kept[f"trait{trait}_signed_scales"].astype(np.float64), ending["settled"] == "yes"
-            law = SampledDraws.from_arrays({field.name: kept[f"trait{trait}_{field.name}"] for field in fields(SampledDraws)})
+            law = SampledDraws.from_arrays({name: kept[key] for name in STORED if (key := f"trait{trait}_{name}") in kept})
         frequency, length = records["frequency"][fitted], records["sv_length"][fitted].astype(np.float64)
         types = variant_types(classes[fitted], length)
         layout = Layout.of(types, records["chromosome"][fitted], records["position"][fitted], frequency, length)

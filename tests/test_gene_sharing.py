@@ -7,7 +7,7 @@ import sys
 import numpy as np
 import pytest
 
-from benchmarks.prior_study import arms, gene_gain, gene_prediction, genes, traits
+from benchmarks.prior_study import arms, gene_gain, genes, traits
 from benchmarks.prior_study.sv_gain import read
 
 
@@ -100,23 +100,3 @@ def test_both_parts_together_score_carriers_of_unseen_variants(gene_cohort, tmp_
     for one, gain in (("all", "part_r2"), None), (("all", "unseen kept"), row["more_than_own"]):
         assert sets[one]["first"] == sets[one]["second"] == sets[one]["together"] == (gain or sets[one]["first"]) and sets[one]["agree"] == "yes"
         assert float(sets[one]["together_se"]) == pytest.approx(float(sets[one]["first_se"]) / np.sqrt(2.0), rel=1e-3)
-
-
-def test_the_best_scores_of_these_very_genes_are_calculated_without_a_fit(gene_cohort):
-    _base, out = gene_cohort
-    rows = gene_prediction.of_cohort(((", second genes", out, 0, 2), "gene_70", 0.3, "all", 800, 200))
-    value = {(row["scored"], row["measure"], row["what"]): row for row in rows}
-    assert len(rows) == len(value) == 5 + 3 * 2 * 5 and {row["scenario"] for row in rows} == {"gene_70, second genes"}
-    middle = {what: (row["low"] + row["high"]) / 2 for (_scored, measure, what), row in value.items() if measure == "part_r2"}
-    assert 0.0 < max(middle["oracle, own effects only"], middle["oracle, genes only"]) < middle["oracle"] < 1.0
-    assert value["all", "unseen kept", "oracle, own effects only"]["predicted"] == 0.0
-    both, own, gain = (value["all", "part_r2", what]["predicted"] for what in ("oracle", "oracle, own effects only", "oracle - oracle, own effects only"))
-    assert gain == pytest.approx(both - own, abs=2e-4) and 0.0 < both < 1.0
-    kept, kept_own, kept_more = (value["first", "carriers kept", what]["predicted"] for what in ("oracle", "oracle, own effects only", "oracle - oracle, own effects only"))
-    assert kept_more == pytest.approx(kept - kept_own, abs=2e-4)
-    # Of two traits the standard error is half of their difference.
-    single = [gene_prediction.of_cohort((("", out, seed, 1), "gene_70", 0.3, "all", 800, 50))[0]["predicted"] for seed in (0, 1)]
-    assert rows[0]["se"] == pytest.approx(abs(single[0] - single[1]) / 2, abs=2e-4)
-    # Posterior means shrink by the right amount, so what is kept of the squares is about the r2.
-    assert value["all", "carriers kept", "oracle"]["predicted"] == pytest.approx(both, abs=0.15)
-    assert gene_prediction.of_cohort((("", out, 5, 2), "gene_70", 0.3, "all", 800, 50)) == []

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from collections import defaultdict
+from types import SimpleNamespace
 
 import pytest
 
@@ -100,3 +101,36 @@ def test_versions_of_rows_that_left_the_folder_still_count() -> None:
     page = "`git show 5864bba9:benchmarks/results/gain/sampled.tsv` has the rows of `1d8f0355`; the script is in the tag `experiment/gain/3f6868fb`."
     assert index.of_rows_elsewhere("gain", page) == {"1d8f0355"}
     assert index.of_rows_elsewhere("loss", page) == set()
+
+
+def test_a_commit_that_is_only_checked_out_says_where_the_scripts_stand() -> None:
+    fits, scripts = "The fits are by `a4c4258a` and `00588216`.\n\n", "    git checkout e4737871\n    python -m benchmarks.gain\n"
+    assert index.versions_named(fits + scripts) == {"a4c4258a", "00588216"}
+    assert index.versions_named(scripts) == {"e4737871"}
+    assert index.versions_named(fits + scripts + "By e4737871 it is .3.") == {"a4c4258a", "00588216", "e4737871"}
+    assert index.versions_named("`a4c4258a`\n    git checkout e00102c6 -- sv_pgs\n") == {"a4c4258a", "e00102c6"}
+    held = SimpleNamespace(files=set(), holds=lambda commit, file: file == "benchmarks/gain.py")
+    assert index.scripts_of("gain", fits + scripts, (), held) == (["`gain.py` at e4737871"], [])
+
+
+def test_a_fault_of_the_fits_concerns_only_versions_that_fitted_such_traits() -> None:
+    faults = [(SimpleNamespace(told_by="yes/no", what="runs away"), {"A", "B"}), (SimpleNamespace(told_by="measured", what="too wide"), {"A"})]
+    known, page = {"0000000a": "A", "0000000b": "B"}, "Of measured and yes/no traits."
+    assert index.faults_told(page, list(known), known, faults) == ["0000000a, 0000000b: runs away", "0000000a: too wide"]
+    assert index.faults_told(page + " At 0000000a no yes/no trait is fitted.", list(known), known, faults) == ["0000000b: runs away", "0000000a: too wide"]
+    assert index.faults_told("Nothing here is a fit. " + page, list(known), known, faults) == []
+    assert len(index.faults_told("Nothing here comes from the package's fit. " + page, list(known), known, faults)) == 2
+
+
+def test_tags_that_were_never_fetched_are_named() -> None:
+    here = SimpleNamespace(full=lambda tag: "abc" if tag == "experiment/gain/3f6868fb" else None)
+    assert index.tags_missing(["At `experiment/gain/3f6868fb` and `experiment/gain/6eeda0b6`.", "`experiment/gain/6eeda0b6`"], here) == ["experiment/gain/6eeda0b6"]
+    assert index.tags_missing(["It stands at a tag: `git fetch origin tag first-run-2`."], here) == ["first-run-2"]
+
+
+def test_the_commit_of_another_tools_rows_is_no_version() -> None:
+    ours, ridge = {"method": "svpgs", "commit": "0c139f4c"}, {"method": "ridge", "commit": "d4a9190a"}
+    assert index.versions_fitted([ours, ridge], "By `d4a9190a`.") == {"0c139f4c"}
+    assert index.versions_fitted([ours, ridge], "| version | r2 |\n|---|---|\n| `b85dbb88`, one start | .052 |\n") == {"0c139f4c", "b85dbb88"}
+    assert index.versions_fitted([ridge], "") == {"d4a9190a"}
+    assert index.versions_fitted([{"r2": ".3"}], "| `b85dbb88` | .052 |\n") == set()

@@ -17,6 +17,8 @@ from all_of_us.trait_definitions import (
 if TYPE_CHECKING:
     from google.cloud import bigquery
 
+    from all_of_us.query_cost import LimitedClient
+
 
 def workspace_name(variable: str) -> str:
     """The BigQuery project or dataset an environment variable of the workspace names. It stands in the queries between backticks,
@@ -545,16 +547,20 @@ def query_config(parameters: Mapping[str, tuple[str, Any]]) -> bigquery.QueryJob
     ])
 
 
-def query_rows(client: bigquery.Client, query: _Query) -> Iterator[dict[str, Any]]:
+def query_rows(client: bigquery.Client | LimitedClient, query: _Query) -> Iterator[dict[str, Any]]:
     """The query's rows, one dict at a time, as BigQuery pages them in."""
     sql, parameters = query
     return (dict(row.items()) for row in client.query(sql, job_config=query_config(parameters)).result())
 
 
-def check_diagnosis_codes(definition: DiseaseDefinition, client: bigquery.Client) -> None:
+def codes_query(definition: DiseaseDefinition) -> _Query:
+    """The query for the disease's diagnosis codes that the CDR has a concept of (``check_diagnosis_codes``)."""
+    return diagnosis_codes_sql(), {"case_snomed_codes": disease_parameters(definition)["case_snomed_codes"]}
+
+
+def check_diagnosis_codes(definition: DiseaseDefinition, client: bigquery.Client | LimitedClient) -> None:
     """Refuse a disease with a diagnosis code the CDR has no concept of: its cases would be missing, or counted as controls, unseen."""
-    codes = {"case_snomed_codes": disease_parameters(definition)["case_snomed_codes"]}
-    found = {row["concept_code"] for row in query_rows(client, (diagnosis_codes_sql(), codes))}
+    found = {row["concept_code"] for row in query_rows(client, codes_query(definition))}
     if unknown := [code for code in definition.case_snomed_codes if code not in found]:
         raise ValueError(f"the CDR has no standard SNOMED concept with the code {', '.join(unknown)}")
 

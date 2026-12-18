@@ -4,8 +4,14 @@ from __future__ import annotations
 import dataclasses
 
 import numpy as np
+from scipy.special import expit
 
 from benchmarks import judge
+
+RISKS = "calibrated_saved", "calibrated_top", "auc_gain", "own_saved", "own_top"
+"""What ``calibrated`` finds, for the columns of an experiment."""
+TOP = 0.05
+"""The share of people with the highest predicted risks, those a study would call first."""
 
 
 @dataclasses.dataclass(frozen=True)
@@ -39,6 +45,8 @@ class Study:
     beyond the covariates [people, draws]."""
     annotated: np.ndarray | None = None
     """What the distance to a gene adds to the log of each record's ``variance``."""
+    calibration: int = 0
+    """So many of the held-out people, the first ones, calibrate a yes/no trait's prediction, which is then judged on the others (``calibrated``)."""
 
     @property
     def held(self) -> slice:
@@ -58,14 +66,45 @@ def judged(study: Study, trait: int, score: np.ndarray) -> dict[str, float]:
     return found
 
 
+def without_the_score(study: Study, trait: int) -> np.ndarray:
+    """The held-out people's log odds of being a case, from the covariates alone."""
+    from benchmarks.methods import covariates_alone
+
+    alone = covariates_alone(study.covariates[: study.training], study.traits[: study.training, trait])
+    return alone[0] + study.covariates[study.held] @ alone[1:]
+
+
 def risks(study: Study, trait: int, score: np.ndarray, predicted: np.ndarray) -> dict[str, float]:
     """How good the held-out people's ``predicted`` risks are, against their true ones: with few cases the drawn ones say little.
     ``excess_log_loss`` is above that of the true risks."""
     from benchmarks.contest import against_the_risk
-    from benchmarks.methods import covariates_alone
 
-    training, true = study.training, study.risk[study.held, trait]
-    held = study.covariates[study.held]
-    alone = covariates_alone(study.covariates[:training], study.traits[:training, trait])
-    found = against_the_risk(true, held, {"genetic_mean": score, "predictive_mean": predicted}, alone[0] + held @ alone[1:])
+    true = study.risk[study.held, trait]
+    found = against_the_risk(true, study.covariates[study.held], {"genetic_mean": score, "predictive_mean": predicted}, without_the_score(study, trait))
     return found | {"excess_log_loss": found["expected_log_loss"] + float(np.mean(true * np.log(true) + (1 - true) * np.log1p(-true)))}
+
+
+def calibrated(study: Study, trait: int, prediction: np.ndarray, log_odds: bool) -> dict[str, float]:
+    """What a ``prediction`` of a yes/no trait is worth to a study that calibrates it on people of its own, against the true risks of others: the log loss that it takes off the covariates
+    alone (``saved``), its predicted over the true risk of the ``TOP`` (``top``), and what it adds to the covariates' AUC. If it is ``log_odds``, also both risks as they come (``own``).
+    There is no calibration where the people for it are all controls, or all cases, or where the prediction separates them: then its two numbers are missing."""
+    from all_of_us.held_out_comparison import RecalibrationSeparationError
+    from all_of_us.probability_calibration import FrozenCalibration
+    from benchmarks.contest import expected_auc, expected_log_loss
+
+    if not study.calibration:
+        return {}
+    outcome, risk = study.traits[study.held, trait][: study.calibration], study.risk[study.held, trait][study.calibration :]
+    alone, others = without_the_score(study, trait)[study.calibration :], prediction[study.calibration :]
+
+    def worth(kind: str, predicted: np.ndarray) -> dict[str, float]:
+        chance = expit(predicted)
+        top = chance >= np.quantile(chance, 1 - TOP)
+        return {f"{kind}_saved": expected_log_loss(alone, risk) - expected_log_loss(predicted, risk), f"{kind}_top": float(chance[top].mean() / risk[top].mean())}
+
+    found = {"auc_gain": expected_auc(others, risk) - expected_auc(alone, risk)} | (worth("own", others) if log_odds else {})
+    try:
+        found |= worth("calibrated", FrozenCalibration.fit(prediction[: study.calibration], outcome).logits(others))
+    except RecalibrationSeparationError:
+        pass
+    return found

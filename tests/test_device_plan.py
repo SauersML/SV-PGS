@@ -61,7 +61,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     threads of a read run as on two devices. Every block's products are the streamed source's bit for bit, a
     read summed over the devices is within the reassociation bound of the streamed one, and a mean-field fit is the
     streamed source's to its tolerance."""
-    from sv_pgs import compute_budget, dual_solve, stage2_wiring, store_block_source
+    from sv_pgs import compute_budget, side_by_side, stage2_wiring, store_block_source, trait_data
     from sv_pgs.device_plan import ShardedDualSource
     from sv_pgs.shared_codes import TrainingCodes
     from tests.stores import DRAWS, TRAINING, WORKSPACE_BYTES, fit_full_data, trait_problem
@@ -78,7 +78,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     monkeypatch.setattr(store_block_source, "StoreGenotypeBlockSource", host_shard)
     streamed = stage2_wiring.stage2_source(codes, statistics, host, WORKSPACE_BYTES)
     sharded = stage2_wiring.stage2_source(codes, statistics, _budget((0, 1)), WORKSPACE_BYTES)
-    assert isinstance(sharded, ShardedDualSource) and isinstance(streamed, dual_solve.StreamedDualSource)
+    assert isinstance(sharded, ShardedDualSource) and isinstance(streamed, side_by_side.StreamedDualSource)
     assert sharded.sample_count == streamed.sample_count == TRAINING and sharded.variant_count == streamed.variant_count
     assert len(set(sharded.plan.block_devices.tolist())) == 2 and sharded.block_bounds == streamed.block_bounds
 
@@ -104,8 +104,8 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
 
     # One read carries both works: on two devices the sum over all blocks at once, and the visits in the blocks' order.
     works = [
-        dual_solve.BlockWork(block=work, shared={"left": left}, rows={"right": right}, images=(2,), answers=list),
-        dual_solve.BlockWork(block=visit, answers=list, in_order=True),
+        side_by_side.BlockWork(block=work, shared={"left": left}, rows={"right": right}, images=(2,), answers=list),
+        side_by_side.BlockWork(block=visit, answers=list, in_order=True),
     ]
     ((total,), nothing), ((sequential,), _nothing) = sharded.read(works), streamed.read(works)
     assert nothing == [] and visited == 2 * [(start, stop - start) for start, stop in sharded.block_bounds]
@@ -115,7 +115,7 @@ def test_stage2_shards_its_reads_over_the_devices_as_one_streamed_source_reads(t
     # devices are summed in.
     means = []
     for source in (streamed, sharded):
-        gaussian = dual_solve.DualGaussian(
+        gaussian = trait_data.DualGaussian(
             source=source, training=np.ones((TRAINING, 1)), targets=problem.targets[training, None], covariates=problem.covariates[training],
         )
         fit = fit_full_data(gaussian=gaussian, statistics=statistics, prior=problem.prior, draw_count=DRAWS, working_bytes=1 << 26, seed=13)

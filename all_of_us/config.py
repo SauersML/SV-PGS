@@ -12,7 +12,15 @@ import numpy as np
 
 from all_of_us import measurement_model
 from all_of_us.cohort import CALLED_SOURCE, LONG_READ_SOURCE
-from all_of_us.trait_definitions import DiseaseDefinition, disease_of, trait_named
+from all_of_us.output_tables import TABLES
+from all_of_us.trait_definitions import (
+    DISEASE_DEFINITIONS,
+    MEASUREMENT_DEFINITIONS,
+    DiseaseDefinition,
+    disease_of,
+    require_new_name,
+    trait_named,
+)
 from all_of_us.trait_queries import workspace_client
 from sv_pgs import artifact, fit_model
 from sv_pgs.code_arrays import Codec
@@ -94,6 +102,12 @@ def _is_disease(value: Any) -> bool:
     )
 
 
+def _is_trait(value: Any) -> bool:
+    if not isinstance(value, Mapping):
+        return _is_text(value)
+    return set(value) == {"name", "table"} and all(map(_is_text, value.values())) and FILE_NAME.fullmatch(value["name"]) is not None
+
+
 def _is_text_or_null(value: Any) -> bool:
     return value is None or _is_text(value)
 
@@ -115,7 +129,9 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
     ("a path or null", _is_text_or_null, _path_or_null, ("marker_directory", "baseline_directory", "left_out_people")),
     ("a path or null", _is_text_or_null, _unchanged,
      ("strata_directory", "bubble_split", "truth_calls", "genetic_map", "fit_variant_sites", "locus_panel")),
-    ("a list of names", _are_texts, tuple, ("chromosomes", "traits", "export")),
+    ("a list of names", _are_texts, tuple, ("chromosomes", "export")),
+    ("a list of names, or of {name, table} for a trait with a table of your own: a name of a-z, 0-9 and _, and the table's path",
+     lambda value: isinstance(value, (list, tuple)) and all(map(_is_trait, value)), tuple, ("traits",)),
     ("a list of names, or of {name, snomed_codes, sex} for a disease the package does not define: a name of a-z, 0-9 and _, a list of codes "
      "as text, and 'female' or 'male' where only one sex has it",
      lambda value: isinstance(value, (list, tuple)) and all(map(_is_disease, value)), tuple, ("diseases",)),
@@ -130,7 +146,7 @@ CONFIG_VALUES: tuple[tuple[str, Callable[[Any], bool], Callable[[Any], Any], tup
     ("a genome build's name", _is_text, _unchanged, ("genome_build",)),
     ("a boolean", lambda value: isinstance(value, bool), _unchanged, ("annotated_prior", "cross_fit")),
     ("a number in [0, 1)", lambda value: _is_number(value) and 0 <= value < 1, float,
-     ("calibration_fraction", "fit_minimum_minor_allele_frequency", "fit_minimum_r2")),
+     ("calibration_fraction", "fit_minimum_minor_allele_frequency", "fit_minimum_r2", "fit_minimum_sv_minor_allele_frequency", "fit_minimum_sv_r2")),
     ("an integer of at least 2, never rounded or coerced", lambda value: _is_integer(value) and value >= 2, _unchanged, ("fold_count",)),
     ("an integer of at least 0, never rounded or coerced", lambda value: _is_integer(value) and value >= 0, _unchanged, ("seed",)),
     ("{host, card}, two positive numbers of GB, or null",
@@ -169,7 +185,8 @@ class PoppedSidecars:
 class PanelInputs:
     """The pre-registered panel test, frozen before any test phenotype is
     read: the outer fold its per-trait tests are read on, and each trait's non-negative weight, proportional to the
-    trait's expected z under a power model that uses no SV biology."""
+    trait's expected z under a power model that uses no SV biology. No weights where the run lacks one of the panel's traits:
+    the test was planned for all of them, so it isn't made."""
 
     primary_fold: int
     weights: tuple[tuple[str, float], ...]
@@ -184,14 +201,18 @@ class PanelInputs:
         if not _is_integer(fold) or not 0 <= fold < fold_count:
             raise ValueError(f"panel primary_fold must be an integer fold in [0, {fold_count}).")
         weights = raw["weights"]
-        if not isinstance(weights, Mapping) or set(weights) != set(phenotypes):
-            raise ValueError("panel weights name every disease and trait of the run, each once.")
-        values = [weights[name] for name in phenotypes]
+        defined = {definition.canonical_name for definition in (*DISEASE_DEFINITIONS, *MEASUREMENT_DEFINITIONS)}
+        if not isinstance(weights, Mapping):
+            raise ValueError("panel weights are a number for each of the panel's diseases and traits.")
+        if unknown := sorted(set(weights) - {*phenotypes, *defined}):
+            raise ValueError(f"panel weights name {', '.join(unknown)}, which neither the run nor the package defines.")
+        values = list(weights.values())
         if not all(_is_number(value) and 0 <= value < np.inf for value in values):
             raise ValueError("panel weights are finite and non-negative.")
         if not sum(values) > 0:
             raise ValueError("panel weights cannot all be 0.")
-        return cls(primary_fold=int(fold), weights=tuple((name, float(weights[name])) for name in phenotypes))
+        tested = [name for name in phenotypes if name in weights] if set(weights) <= set(phenotypes) else []
+        return cls(primary_fold=int(fold), weights=tuple((name, float(weights[name])) for name in tested))
 
 
 @dataclass(frozen=True, slots=True)
@@ -242,8 +263,10 @@ class WorkspaceConfig:
     relatedness_columns: tuple[str, str, str]
     diseases: tuple[str, ...]
     disease_definitions: tuple[DiseaseDefinition, ...]
-    """The definition of each of ``diseases``, in their order: the package's, or the config's own (``phenotypes.disease_of``)."""
+    """The definition of each of ``diseases``, in their order: the package's, or the config's own (``trait_definitions.disease_of``)."""
     traits: tuple[str, ...]
+    trait_tables: Mapping[str, Path]
+    """The traits, by name, whose values come from a table of the user's own (``phenotypes.read_own_table``) and not from the health records."""
     fold_count: int
     seed: int
     codec: Codec
@@ -262,8 +285,10 @@ class WorkspaceConfig:
     trained on every fold but the test fold (the panel's primary fold, else fold 0), scored on that one, and released."""
     fit_minimum_minor_allele_frequency: float = 0.0
     fit_minimum_r2: float = 0.0
-    """The fit leaves out records below these floors: the minor allele frequency over the store's samples (of a copy number the
-    variance, ``fit_filtered``) and the measurement model's r^2."""
+    fit_minimum_sv_minor_allele_frequency: float = 0.0
+    fit_minimum_sv_r2: float = 0.0
+    """The fit leaves out records below these floors, the first two for small variants and the others for structural ones: the minor allele
+    frequency over the store's samples (of a copy number the variance, ``fit_filtered``) and the measurement model's r^2."""
     fit_variant_sites: str | None = None
     """A site list (``listed_sites``), such as HapMap3's: of the records above the floors, the fit keeps the single-base
     substitutions at its sites and every structural record. None keeps them all."""
@@ -297,7 +322,7 @@ class WorkspaceConfig:
         ``strata_directory`` and ``bubble_split``, a disease's definition in ``diseases``. A value that is not what its key takes
         (``CONFIG_VALUES``) is refused, never converted into one that is."""
         optional = {field.name: field.default for field in dataclasses.fields(cls) if field.default is not dataclasses.MISSING}
-        required = {field.name for field in dataclasses.fields(cls)} - set(optional) - {"popped", "disease_definitions"} | {"strata_directory", "bubble_split"}
+        required = {field.name for field in dataclasses.fields(cls)} - set(optional) - {"popped", "disease_definitions", "trait_tables"} | {"strata_directory", "bubble_split"}
         missing, unknown = sorted(required - set(raw)), sorted(set(raw) - required - set(optional))
         if missing or unknown:
             hints = "".join(f" {KEY_HINTS[key]}" for key in missing if key in KEY_HINTS)
@@ -308,6 +333,8 @@ class WorkspaceConfig:
                 if not accepts(values[key]):
                     raise ValueError(f"{key} must be {what}.")
                 values[key] = convert(values[key])
+        if unknown := sorted(set(values["export"]) - set(TABLES)):
+            raise ValueError(f"export names {', '.join(unknown)}, which no run writes. The tables that can leave the workspace are {', '.join(TABLES)}.")
 
         halves = values["imputed_halves"] = tuple(
             HalfInput(label=str(half["label"]), batches=tuple(str(batch) for batch in half["batches"]), batch_path=str(half["batch_path"]))
@@ -326,10 +353,15 @@ class WorkspaceConfig:
         values["direct_sv"] = DirectSvInputs.from_mapping(raw["direct_sv"])
 
         diseases = values["disease_definitions"] = tuple(map(disease_of, values["diseases"]))
-        for name, definition in zip(values["diseases"] + values["traits"], (*diseases, *map(trait_named, values["traits"])), strict=True):
+        own = values["trait_tables"] = {entry["name"]: Path(entry["table"]) for entry in values["traits"] if isinstance(entry, Mapping)}
+        for name in own:
+            require_new_name(name, "trait")
+        named = tuple(entry for entry in values["traits"] if isinstance(entry, str))
+        for name, definition in zip(values["diseases"] + named, (*diseases, *map(trait_named, named)), strict=True):
             if isinstance(name, str) and definition.canonical_name != name:
                 raise ValueError(f"name {name!r} by its canonical name, which model names and files carry.")
         values["diseases"] = tuple(definition.canonical_name for definition in diseases)
+        values["traits"] = tuple(entry if isinstance(entry, str) else entry["name"] for entry in values["traits"])
         phenotypes = values["diseases"] + values["traits"]
         if len(set(phenotypes)) != len(phenotypes) or not phenotypes:
             raise ValueError("diseases and traits must name at least one phenotype, each once.")
@@ -367,6 +399,12 @@ class WorkspaceConfig:
         """Each trait's models by the fold they leave out, in model order: every fold then fold_count (the all-rows
         model, which leaves out no one) when cross-fitting; the test fold alone for a single split."""
         return tuple(range(self.fold_count + 1)) if self.cross_fit else (self.test_fold(),)
+
+    def fit_floors(self) -> tuple[tuple[float, float], tuple[float, float]]:
+        """The least minor allele frequency and r^2 of the small variants that the fit reads, and of the structural ones."""
+        return (
+            (self.fit_minimum_minor_allele_frequency, self.fit_minimum_r2), (self.fit_minimum_sv_minor_allele_frequency, self.fit_minimum_sv_r2),
+        )
 
     def test_fold(self) -> int:
         """The fold a single split tests, and the one the main number is read on when cross-fitting too: the panel's primary fold, 0 without one."""

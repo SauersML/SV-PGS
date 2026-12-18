@@ -15,12 +15,14 @@ from dataclasses import dataclass
 from functools import cached_property
 from itertools import pairwise
 from pathlib import Path
+from typing import Protocol
 
 import numpy as np
 
-SV_CHANGES = {"whole deletion": -1, "deletion": -1, "insertion": -1, "inversion": -1, "whole duplication": 1}
-SMALL_CHANGES = {"stop": -1, "frameshift": -1, "splice": -1}
-WORKING_COPIES = SV_CHANGES | SMALL_CHANGES
+WORKING_COPIES = {
+    "whole deletion": -1, "deletion": -1, "insertion": -1, "inversion": -1, "whole duplication": 1,  # SVs
+    "stop": -1, "frameshift": -1, "splice": -1,
+}
 """What one allele adds to the working copies of its gene."""
 SAME_PROTEIN, OTHER_PROTEIN = "synonymous", "amino acids"
 CODING_BASE = "coding base"
@@ -32,11 +34,17 @@ CODE = dict(zip(
     "FFLLSSSSYY**CC*WLLLLPPPPHHQQRRRRIIIMTTTTNNKKSSRRVVVVAAAADDEEGGGG",
 ))
 """The standard genetic code: the amino acid of each codon."""
-COMPLEMENT = str.maketrans("ACGT", "TGCA")
+LETTERS, COMPLEMENT = frozenset("ACGT"), str.maketrans("ACGT", "TGCA")
 # The 50-nucleotide rule of nonsense-mediated decay: an RNA whose reading ends more than about 50 bases before its last exon junction is destroyed (Nagy and
 # Maquat 1998, Trends Biochem Sci 23:198).
 NEAR_LAST_JUNCTION = 50
 """The cell destroys an RNA whose reading ends more than about this many bases before its last exon junction."""
+
+
+class Bases(Protocol):
+    """A chromosome's forward strand in capitals, or the parts of it that genes code with, by the bases' places from 0."""
+
+    def __getitem__(self, place: int, /) -> str: ...
 
 
 @dataclass(frozen=True)
@@ -104,8 +112,10 @@ def transcripts(gencode: Path, chrom: str) -> dict[str, Transcript]:
     return {gene: Transcript(gene, ahead, np.array(sorted(parts[gene, "exon"])), _joined(parts[gene, "coding"])) for gene, ahead in forward.items() if (gene, "coding") in parts}
 
 
-def _small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: str | None) -> tuple[str, float] | None:
-    """``small_change`` and the share of the coding sequence that is changed, or no longer read."""
+def small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: Bases | None) -> tuple[str, float] | None:
+    """What a small variant does whose first reference base is ``position``, and the share of the coding sequence that is changed, or no
+    longer read. None where it touches neither the coding sequence nor one of the two bases beside a coding exon. ``sequence`` is the chromosome's. Codons are only
+    read for a single replaced base, so several replaced bases that make a stop are "amino acids"."""
     same = len(os.path.commonprefix([ref, alt]))
     ref, alt, first = ref[same:], alt[same:], position + same
     same = len(os.path.commonprefix([ref[::-1], alt[::-1]]))
@@ -119,7 +129,7 @@ def _small_change(transcript: Transcript, position: int, ref: str, alt: str, seq
             return None
         index = np.flatnonzero(transcript.read == first)[0]
         codon = transcript.read[index // 3 * 3 :][:3]
-        if sequence is None:
+        if sequence is None or alt not in LETTERS:
             return CODING_BASE, codon.size / transcript.read.size
         before = "".join(sequence[place] for place in codon)
         after = "".join(alt if place == first else letter for place, letter in zip(codon, before))
@@ -138,14 +148,6 @@ def _small_change(transcript: Transcript, position: int, ref: str, alt: str, seq
             return OTHER_PROTEIN, max(inserted, coding.size) / transcript.read.size
         change, base = "frameshift", int(coding[0]) if coding.size else first
     return (change, 1.0) if transcript.destroyed(base) else (f"late {change}", transcript.left_after(base))
-
-
-def small_change(transcript: Transcript, position: int, ref: str, alt: str, sequence: str) -> str | None:
-    """What a small variant does whose first reference base is ``position``; ``sequence`` is the chromosome's. None where it
-    touches neither the coding sequence nor one of the two bases beside a coding exon. Codons are only read for a single
-    replaced base, so several replaced bases that make a stop are "amino acids"."""
-    found = _small_change(transcript, position, ref, alt, sequence)
-    return None if found is None else found[0]
 
 
 def sv_change(transcript: Transcript, kind: str, first: int, stop: int) -> str | None:
@@ -193,9 +195,9 @@ class GeneChange:
     share: float
 
 
-def _changes_of(transcript: Transcript, number: int, variant: Variant, sequence: str | None) -> GeneChange | None:
+def _changes_of(transcript: Transcript, number: int, variant: Variant, sequence: Bases | None) -> GeneChange | None:
     if not variant.kind:
-        small = _small_change(transcript, variant.first, variant.ref, variant.alt, sequence)
+        small = small_change(transcript, variant.first, variant.ref, variant.alt, sequence)
         if small is None:
             return None
         change, share = small
@@ -209,9 +211,9 @@ def _changes_of(transcript: Transcript, number: int, variant: Variant, sequence:
     return GeneChange(number, transcript.gene, change, WORKING_COPIES.get(change), share)
 
 
-def gene_table(genes: Iterable[Transcript], variants: Sequence[Variant], sequence: str | None) -> list[GeneChange]:
+def gene_table(genes: Iterable[Transcript], variants: Sequence[Variant], sequence: Bases | None) -> list[GeneChange]:
     """A line for each of the ``variants`` and each of the ``genes`` whose coding sequence or splice sites it changes.
-    ``sequence`` is the chromosome's, in capitals, or None: a small variant's alleles then count by their lengths alone, and one replaced base is a ``CODING_BASE``."""
+    ``sequence`` is the chromosome's, or None: a small variant's alleles then count by their lengths alone, and one replaced base is a ``CODING_BASE``, as it is where the new base isn't known."""
     first, stop = (np.array([getattr(variant, name) for variant in variants], dtype=np.int64) for name in ("first", "stop"))
     structural = np.array([bool(variant.kind) for variant in variants], dtype=bool)
     small, large = np.flatnonzero(~structural), np.flatnonzero(structural)

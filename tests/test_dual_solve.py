@@ -11,7 +11,8 @@ import sys
 import numpy as np
 import pytest
 
-from sv_pgs import dual_solve
+from sv_pgs import dual_solve, side_by_side, trait_data
+from sv_pgs.covariates import DualModels, column_squares
 from tests.oracles import DenseDualSource, mean_from_dual, rounded_operand
 from tests.memory_budget import run_within_budget
 
@@ -56,7 +57,7 @@ def _dense(genotypes, covariates, weights, variances, model):
 def _setup(seed: int):
     genotypes, bounds, covariates, weights, variances, prior_mean, response = _problem(seed)
     source = DenseDualSource(genotypes, bounds)
-    models = dual_solve.DualModels(weights, variances, covariates)
+    models = DualModels(weights, variances, covariates)
     return genotypes, source, models, covariates, weights, variances, prior_mean, response
 
 
@@ -71,8 +72,8 @@ def _exact_solve(source, models, right, count):
 
 def budgeted_solve(genotypes, bounds, weights, variances, covariates, right, column_models, bound):
     """A certified solve, built and run inside the budget."""
-    source, count = DenseDualSource(genotypes, bounds), dual_solve.PassCount()
-    models = dual_solve.DualModels(weights, variances, covariates)
+    source, count = DenseDualSource(genotypes, bounds), side_by_side.PassCount()
+    models = DualModels(weights, variances, covariates)
     _solution, norms = dual_solve.certified_block_cg(source, models, right, column_models, bound, count, "test")
     return norms, count.passes
 
@@ -93,7 +94,7 @@ def test_the_certified_solve_holds_only_sample_side_state() -> None:
     genotypes, bounds, covariates, weights, variances, _prior_mean, _response = _problem(71, sample_count=100, variant_count=40000, block=100)
     columns_per_model = 16
     column_models = np.repeat(np.arange(MODEL_COUNT), columns_per_model)
-    models = dual_solve.DualModels(weights, variances, covariates)
+    models = DualModels(weights, variances, covariates)
     right = models.complement(np.random.default_rng(72).standard_normal((genotypes.shape[0], column_models.size)), column_models)
     bound = _solve_bound(right)
     primal_block = genotypes.shape[1] * column_models.size * np.dtype(np.float64).itemsize
@@ -111,7 +112,7 @@ def test_the_certified_solve_holds_only_sample_side_state() -> None:
 def test_the_certificate_is_the_exact_residual() -> None:
     genotypes, source, models, covariates, weights, variances, prior_mean, response = _setup(6)
     right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
-    solution, norms = _exact_solve(source, models, right, dual_solve.PassCount())
+    solution, norms = _exact_solve(source, models, right, side_by_side.PassCount())
     assert np.all(norms <= _solve_bound(right))
     operators = [_dense(genotypes, covariates, weights, variances, model)[3] for model in range(MODEL_COUNT)]
     exact = right - np.column_stack([operators[model] @ solution[:, model] for model in range(MODEL_COUNT)])
@@ -187,9 +188,9 @@ def test_the_dual_mean_is_the_posterior_mean_of_every_model(problem) -> None:
     """On a model's own rows, also where the covariates lose rank on them: the squares and the mean are off their column space."""
     genotypes, bounds, covariates, weights, variances, prior_mean, response = problem(21)
     source = DenseDualSource(genotypes, bounds)
-    models = dual_solve.DualModels(weights, variances, covariates)
-    count = dual_solve.PassCount()
-    squares = dual_solve.column_squares(source, models, count)
+    models = DualModels(weights, variances, covariates)
+    count = side_by_side.PassCount()
+    squares = column_squares(source, models, count)
     right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
     solution, norms = _exact_solve(source, models, right, count)
     mean = mean_from_dual(source, models, prior_mean, solution, count)
@@ -206,10 +207,10 @@ def test_the_dual_mean_is_the_posterior_mean_of_every_model(problem) -> None:
 def test_the_likelihood_takes_rank_losing_covariates_and_missing_targets_off_its_rows() -> None:
     genotypes, bounds, covariates, weights, variances, _prior_mean, response = _rank_losing_problem(22)
     training, source = (weights > 0).astype(np.float64), DenseDualSource(genotypes, bounds)
-    gaussian = dual_solve.DualGaussian(source=source, training=training, targets=np.where(training > 0, response, np.nan), covariates=covariates)
+    gaussian = trait_data.DualGaussian(source=source, training=training, targets=np.where(training > 0, response, np.nan), covariates=covariates)
     np.testing.assert_array_equal(gaussian.targets, np.where(training > 0, response, 0.0))
     with pytest.raises(ValueError, match="finite"):
-        dual_solve.DualGaussian(source=source, training=training, targets=np.where(training > 0, np.nan, response), covariates=covariates)
+        trait_data.DualGaussian(source=source, training=training, targets=np.where(training > 0, np.nan, response), covariates=covariates)
     for model in range(MODEL_COUNT):
         expected = np.sum(np.square(_dense(genotypes, covariates, training, variances, model)[1]), axis=0)
         np.testing.assert_allclose(gaussian.unit_squares[:, model], expected, rtol=0.0, atol=genotypes.shape[0] * np.sqrt(EPS) * expected.max())
@@ -220,7 +221,7 @@ def test_a_residual_that_is_not_finite_is_never_certified() -> None:
     right = dual_solve.mean_right_hand_side(models, response, genotypes @ prior_mean)
     right[5, 1] = np.nan
     with np.testing.assert_raises(FloatingPointError):
-        _exact_solve(source, models, right, dual_solve.PassCount())
+        _exact_solve(source, models, right, side_by_side.PassCount())
 
 
 def test_each_models_covariate_whitener_projects_onto_its_rows_covariates_when_they_lose_rank() -> None:
@@ -230,7 +231,7 @@ def test_each_models_covariate_whitener_projects_onto_its_rows_covariates_when_t
     _genotypes, _bounds, covariates, weights, variances, _prior_mean, _response = _rank_losing_problem(24)
     training = (weights > 0).astype(np.float64)
     noise = np.array([0.7, 0.9, 1.3, 1.1])
-    models = dual_solve.DualModels(training / noise[None, :], variances, covariates)
+    models = DualModels(training / noise[None, :], variances, covariates)
     for model in (1, 2):
         weighted_covariates = np.sqrt(training[:, model] / noise[model])[:, None] * covariates
         assert np.linalg.matrix_rank(weighted_covariates) < covariates.shape[1]

@@ -91,7 +91,9 @@ class Fits:
         if kept is not None:
             model.certificate["prior_settled"][:] = True  # so that the others can go on from it: whether it had settled is in its row
             save_model(kept, model)
-        shutil.rmtree(folder)
+        # The model has files in the folder mapped. A network disk keeps the names of such files until the program ends, so what it keeps stays for now.
+        del model
+        shutil.rmtree(folder, ignore_errors=True)
         return found
 
 
@@ -125,7 +127,7 @@ def main() -> None:
                 told(fits.row(trait, "anew", fits.training, seed))
             for plan in given.again:
                 left, kept = map(int, plan.split("+"))
-                with patch.multiple(posterior_chains, BURN_AGAIN=left, READS_AGAIN=kept):
+                with patch.multiple(posterior_chains, BURN_AGAIN=left, READS_ON=kept):
                     told(fits.row(trait, plan, fits.training, 1, begun=first))
 
 

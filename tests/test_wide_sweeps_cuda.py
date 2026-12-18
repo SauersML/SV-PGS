@@ -10,11 +10,11 @@ import pytest
 
 from sv_pgs import full_data_fit, wide_sweeps
 from sv_pgs.card_genotypes import CardGenotypes
+from sv_pgs.covariates import DualModels, column_squares
 from sv_pgs.device_sweep import MOMENTS
-from sv_pgs.dual_solve import DualModels, column_squares, one_read
 from sv_pgs.memory_broker import device_pool, memory_scope
 from sv_pgs.packed_genotypes import PackedGenotypes
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import one_read, side_by_side
 from sv_pgs.tie_members import MemberSplit
 from sv_pgs.wide_sweeps import WideSweeps, card_back_and_there, card_columns, card_spreads, card_squares
 from tests.budgets import detected_cards
@@ -26,6 +26,7 @@ pytestmark = pytest.mark.cuda
 
 @pytest.mark.parametrize("beside", (1, 3))
 def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> None:
+    """The host's solve begins where the card's has ended, and stays there. The first trait has several optima: from no effects the card's ended 1.3 nats above the host's."""
     monkeypatch.setattr(full_data_fit, "PanelSweeps", None)  # nothing goes in panels on the card
     monkeypatch.setattr(wide_sweeps, "PEOPLE_A_BLOCK", TRAINING // beside)
     budget = detected_cards(1)
@@ -36,7 +37,7 @@ def test_a_solve_ends_at_the_host_s_fixed_point(beside: int, tmp_path: Path, mon
         assert all(point is not None for point in device(list(starts)))
         assert max(len(group.blocks) for group in device._codes._sweeps.genotypes.groups) == beside
         monkeypatch.undo()
-        host = oracle_of("host")
+        host = oracle_of("host", ended=device)
         host.draw_count = device.draw_count
         assert all(point is not None for point in host(list(starts)))
     assert "residual_check" in capsys.readouterr().err

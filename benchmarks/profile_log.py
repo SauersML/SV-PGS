@@ -28,7 +28,7 @@ from pathlib import Path
 
 STAMP = re.compile(r"(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d)")
 RESIDENT = re.compile(r"\| (\d+) MB\] ")
-MESSAGE = re.compile(r"^.*?\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:,\d+ \S+ [A-Z]+ |[^\]]*\] )(.*)$")
+MESSAGE = re.compile(r"^.*?\d{4}-\d\d-\d\d \d\d:\d\d:\d\d(?:,\d+ \S+ [A-Z]+ |.*? MB\] |[^\]]*\] )(.*)$")
 TIMING = re.compile(r"^timing: (\S+) ([0-9.]+) s(.*)$")
 EXTRA = re.compile(r"(\w+)=(\S+)")
 QUIET = re.compile(r"^quiet \d+ s; main thread at (.*)$")
@@ -251,7 +251,7 @@ def verdict(folder: Path, model: int = 0) -> dict:
     empty where it found none or the posterior was sampled, over all solutions at once. ``model`` counts the traits fitted together."""
     import numpy as np
 
-    from sv_pgs.full_data_fit import LAW_TERMS
+    from sv_pgs.trait_fit import LAW_TERMS
     from sv_pgs.model_acceptance import acceptance, subset_refusals, unscorable_codes
 
     content = json.loads((folder / "model.json").read_text(encoding="utf-8"))

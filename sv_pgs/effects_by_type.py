@@ -3,7 +3,7 @@ of small variants, how few variants hold most of it, and how effects change with
 
 Every quantity is a function of the effects, worked out in each draw of all effects from the fit's posterior law
 (``draw_laws``); ``Finding`` holds its estimate and its range (``draw_laws.range_of``). No estimate comes from the learned prior: its
-variance is no estimate of heritability (docs/model.md). It only says how much the trait taught it (``taught``). ``benchmarks/results/variant_effects`` has the definitions and says
+variance is no estimate of heritability (docs/model.md). It only says what it expected before the trait was seen, and how much that taught it (``taught``). ``benchmarks/results/variant_effects`` has the definitions and says
 how far the intervals can be trusted; until they can, all of this is experimental.
 
 A share, Cov(g_c, g) / Var(g) for g_c the part of the genetic value g from type c, gives half of what two types share through
@@ -143,6 +143,8 @@ class Tally:
         self.sums, self.weights, self.places = np.zeros((len(layout.keys), draws)), np.zeros((len(layout.keys), draws)), np.zeros((len(layout.keys), draws))
         self.variances = np.zeros((len(layout.keys), draws))
         self.counts, self.held, self.sized = np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins)), np.zeros((kinds, draws, bins))
+        self.through_genes: F64Array | None = None
+        """[types, draws]: the covariance of what each type gives the people through genes (``draw_laws.ThroughGenes``) with all that they get; None for a law without that part."""
         self.lock = threading.Lock()
 
     @property
@@ -260,11 +262,15 @@ def quantities(tally: Tally, covariance: F64Array, size: float = 1.0) -> dict[tu
     total = with_all.sum(axis=0)
     records = np.bincount(tally.layout.index, minlength=len(tally.layout.types))
     found = {(ALL, "genetic_variance"): total * size**2}
+    if tally.through_genes is not None:
+        found[ALL, "share_through_genes"] = tally.through_genes.sum(axis=0) / total
     for name, group in tally.layout.groups().items():
         carried, count = with_all[group].sum(axis=0), int(records[group].sum())
         share = carried / total
         found[name, "share"] = share
         found[name, "share_with_others"] = (carried - covariance[np.ix_(group, group)].sum(axis=(0, 1))) / total
+        if tally.through_genes is not None:
+            found[name, "share_through_genes"] = tally.through_genes[group].sum(axis=0) / total
         found[name, "share_per_variant"] = share / (count / records.sum())
         found[name, "effective_variants"] = tally.effective(group)
         for part_held in HELD:
@@ -321,7 +327,7 @@ def verdict(quantity: str, low: float, high: float) -> str:
     return UNKNOWN if low <= below and high >= above else "about the same" if low > below and high < above else "not clear"
 
 
-ADDED_UP = ("genetic_variance", "share", "share_with_others", "share_per_variant", "variance_beyond_small")
+ADDED_UP = ("genetic_variance", "share", "share_with_others", "share_through_genes", "share_per_variant", "variance_beyond_small")
 """The quantities whose estimate is the mean over the draws. The means of the shares still add up to 1, and none is low only because its draws are
 lopsided. A ratio, a slope or a count keeps the median, because a few extreme draws would decide its mean."""
 
@@ -351,51 +357,63 @@ def drawn(
     ``working_bytes`` holds, and one at least. The workers share the other half, each for a run of records. ``per_unit``: how many codes of each of all records are an allele or a copy."""
     waiting, room = list(models), working_bytes // 2
     while waiting:
-        together: list[tuple[Fitted, Tally, F64Array]] = []
+        together: list[tuple[Fitted, Tally, F64Array, F64Array | None]] = []
         held = 0
         while waiting:
             tally = Tally(waiting[0].layout, waiting[0].law.draw_count)
             values = np.zeros((len(tally.layout.types), people, tally.draws))
-            held += tally.nbytes + values.nbytes
+            through = None if waiting[0].law.genes is None else np.zeros_like(values)
+            held += tally.nbytes + values.nbytes * (1 if through is None else 2)
             if together and held > room:
                 break
-            together.append((waiting.pop(0), tally, values))
+            together.append((waiting.pop(0), tally, values, through))
         _read_through(together, centred, per_unit, people, room // workers, workers)
         while together:
-            yield together.pop(0)[1:]
+            _model, tally, values, through = together.pop(0)
+            if through is not None:
+                whole = values.sum(axis=0)
+                tally.through_genes = np.einsum("ipd,pd->id", through, whole - whole.mean(axis=0), optimize=True) / people
+            yield tally, values
 
 
 def _read_through(
-    together: Sequence[tuple[Fitted, Tally, F64Array]], centred: Callable[[I64Array], NDArray], per_unit: F64Array, people: int, share: int, workers: int,
+    together: Sequence[tuple[Fitted, Tally, F64Array, F64Array | None]], centred: Callable[[I64Array], NDArray], per_unit: F64Array, people: int, share: int, workers: int,
 ) -> None:
     """One pass over the genotypes for ``drawn``. Each worker has ``share`` bytes, half of them for genotypes."""
     asked = np.zeros(per_unit.size, dtype=bool)
-    for model, _tally, _values in together:
+    for model, *_found in together:
         asked[model.rows] = True
     every = np.flatnonzero(asked)
-    step = min(max(1, share // (2 * _FLOAT64_BYTES * people)), *(tile_rows(model.law, share // 2) for model, _tally, _values in together))
+    step = min(max(1, share // (2 * _FLOAT64_BYTES * people)), *(tile_rows(model.law, share // 2) for model, *_found in together))
 
     def add(start: int) -> None:
         rows = every[start : start + step]
         codes = centred(rows)
-        for model, tally, values in together:
+        for model, tally, values, through in together:
             first, last = np.searchsorted(model.rows, (rows[0], rows[-1] + 1)).tolist()
             if first == last:
                 continue
             own, index, effects = model.rows[first:last], model.layout.index[first:last], model.law.tile(first, last)
             places, per_code = np.searchsorted(rows, own), effects / model.scales[first:last, None]
-            for kind in np.unique(index):
-                members = np.flatnonzero(index == kind)
-                part = codes[places[members]].T @ per_code[members].astype(codes.dtype)
-                with tally.lock:
-                    values[kind] += part
+            sums = [(values, np.arange(own.size), per_code)]
+            if through is not None:
+                among, shared = model.law.genes.tile(first, last)
+                sums.append((through, among, shared / model.scales[first:last][among, None]))
+            for total, among, each_code in sums:
+                for kind in np.unique(index[among]):
+                    members = np.flatnonzero(index[among] == kind)
+                    part = codes[places[among[members]]].T @ each_code[members].astype(codes.dtype)
+                    with tally.lock:
+                        total[kind] += part
             tally.add(first, effects * effects, np.square(per_code * per_unit[own, None]), model.law.random_weights(first, last))
 
     with ThreadPoolExecutor(workers) as pool, threadpool_limits(1, user_api="blas"):
         each(pool, add, range(0, every.size, step))
 
 
-REPORT = ("model", "status", "type", "variants", "quantity", "estimate", "left_of_prior", "chance_it_matters", "note")
+OF_THE_LAW = ("assumed_low", "assumed_high", "left_of_prior", "chance_it_matters")
+"""The columns that only the rows of the law's own numbers (``SHARED``) fill."""
+REPORT = ("model", "status", "type", "variants", "quantity", "estimate", *OF_THE_LAW, "note")
 REPORT_PEOPLE = 5_000
 """The most people over whom the report takes its variances. The variance of a score over so many has a standard error of about 2%, sqrt(2 / 5,000)."""
 STATUS = "experimental, no interval"
@@ -411,11 +429,37 @@ STARTS = {
     "slope_with_length": "every fit starts from 0: a value near it can mean that this trait didn't show a slope",
     "ratio_to_small": "every fit starts from 1: a value near it can mean that this trait didn't show a difference, not that there is none",
 }
-"""What is said beside a quantity that the learned prior shapes where the data are weak. The draws of the effects come from that prior."""
+"""What is said beside a quantity that the prior shapes where the data are weak, for a law that wasn't learned from samples. The draws of the effects come from that prior."""
 LEARNED = {"slope_with_frequency": "frequency", "slope_with_length": "SV length", "ratio_to_small": "SV"}
 """The column of a learned law (``annotation_design.LawColumns``) that stands for each of these quantities. All types of SVs share theirs. A ratio's column compares with single bases alone, the ratio itself
 with short indels too."""
 OF_REPEATS = LEARNED | {"ratio_to_small": "repeat"}
+
+
+class Shared(NamedTuple):
+    """A number that a learned law has once for many variants: the ``quantity`` and the ``group`` of its own row, ``whom`` it holds for, ``what`` it is, and its value ``in_unit`` of the report."""
+
+    quantity: str
+    group: str
+    whom: str
+    what: str
+    in_unit: Callable[[F64Array], F64Array]
+
+    def expected(self, low: float, high: float) -> str:
+        said = f"{self.whom} to have {low:.2g} to {high:.2g} times the effect variance of SNVs of the same frequency" if self.what == "factor" else f"a slope of {low:.2g} to {high:.2g}"
+        return f"before this trait was seen, the model expected {said} (95%). This is one {self.what} for all {self.whom}"
+
+    def followed(self) -> str:
+        return f"where this trait says little, this number follows the model's one {self.what} for all {self.whom}: see the row {self.quantity}"
+
+
+SHARED = {
+    "SV": Shared("model_ratio", ALL_STRUCTURAL, "SVs", "factor", np.exp),
+    "repeat": Shared("model_ratio", REPEAT, "repeats", "factor", np.exp),
+    "frequency": Shared("model_slope_with_frequency", ALL, "variants", "slope", lambda ends: FREQUENCY_SLOPE[0] + ends),
+    "SV length": Shared("model_slope_with_length", ALL_STRUCTURAL, "SVs", "slope", lambda ends: np.log(10.0) * ends),  # the law's is per factor of e
+}
+"""By the law's column. A type's own quantity is worked out from its effects; these come from the law, so they aren't given an estimate."""
 NOTHING = "the fit found no genetic variance it can measure"
 TOGETHER = f"linked SNVs and short indels are hard to tell apart: rely on the row {ALL_SMALL}"
 
@@ -425,14 +469,23 @@ def undetermined(ratio: Finding) -> bool:
     return not ratio.high <= FARTHEST * ratio.low
 
 
-def taught(law: object) -> dict[str, tuple[float, float]]:
+class Taught(NamedTuple):
+    """Of one column's factor, in the law's own unit: the 95% interval that the prior alone gives it, how wide it is after the data in units of that, and the column's chance to matter."""
+
+    low: float
+    high: float
+    left: float
+    matters: float
+
+
+def taught(law: object) -> dict[str, Taught]:
     """What a trait taught the ``law`` about each of its columns: how wide the 95% interval of the column's factor still is, over all starts together, in units of its width under the prior alone; and
     the column's chance to matter, the mean over the starts. Nothing for a law that wasn't learned from samples."""
     if not isinstance(law, SavedLaw) or not law.starts.size:
         return {}
     after, before = law.factors[:, :, 2].max(axis=0) - law.factors[:, :, 1].min(axis=0), law.prior[:, 2] - law.prior[:, 1]
-    told = zip(law.columns.tolist(), zip((after / before).tolist(), law.matters.mean(axis=0).tolist()))
-    return dict(reversed(list(told)))  # an annotation can have the name of a column before it, which then counts
+    told = map(Taught, *law.prior[:, 1:].T.tolist(), (after / before).tolist(), law.matters.mean(axis=0).tolist())
+    return dict(reversed(list(zip(law.columns.tolist(), told))))  # an annotation can have the name of a column before it, which then counts
 
 
 def effect_report(
@@ -470,7 +523,7 @@ def effect_report(
         for (place, index), (tally, values) in zip(asked, read, strict=True)
     }
     return [
-        [line for index, name in enumerate(model.model_names) for line in lines.get((place, index), [(name, STATUS, ALL, model.scoring[index].store_rows.size, "genetic_variance", np.nan, np.nan, np.nan, NOTHING)])]
+        [line for index, name in enumerate(model.model_names) for line in lines.get((place, index), [(name, STATUS, ALL, model.scoring[index].store_rows.size, "genetic_variance", np.nan, *np.full(len(OF_THE_LAW), np.nan), NOTHING)])]
         for place, model in enumerate(models)
     ]
 
@@ -491,8 +544,13 @@ def _lines(model: FittedModel, index: int, tally: Tally, covariance: F64Array, p
             continue
         found = finding(quantity, draws)
         open_ratio = quantity == "ratio_to_small" and undetermined(found)
-        notes = [UNDETERMINED] if open_ratio else [STARTS[quantity]] if quantity in STARTS else []
+        column = (OF_REPEATS if group == REPEAT else LEARNED).get(quantity)
+        notes = [UNDETERMINED] if open_ratio else [SHARED[column].followed() if column in told else STARTS[quantity]] if column else []
         notes += [LOW] * (quantity in ("genetic_variance", "variance_beyond_small")) + [TOGETHER] * (group in SMALL and ALL_SMALL in counts) + ["the fit did not settle"] * (not settled)
-        left, matters = told.get((OF_REPEATS if group == REPEAT else LEARNED).get(quantity, ""), (np.nan, np.nan))
-        lines.append((model.model_names[index], STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, f"{left:.2g}", f"{matters:.2g}", "; ".join(notes)))
+        lines.append((model.model_names[index], STATUS, group, counts[group], quantity, np.nan if open_ratio else found.estimate, *np.full(len(OF_THE_LAW), np.nan), "; ".join(notes)))
+    for column, shared in SHARED.items():
+        if column in told and shared.group in counts:
+            low, high = shared.in_unit(np.array(told[column][:2])).tolist()
+            said = (f"{number:.2g}" for number in (low, high, told[column].left, told[column].matters))
+            lines.append((model.model_names[index], STATUS, shared.group, counts[shared.group], shared.quantity, np.nan, *said, "; ".join([shared.expected(low, high)] + ["the fit did not settle"] * (not settled))))
     return lines

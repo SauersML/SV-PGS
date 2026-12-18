@@ -152,22 +152,55 @@ def slopes_of(parts: np.ndarray, columns: np.ndarray, pieces: int) -> np.ndarray
     return found
 
 
-def information(slopes: list[np.ndarray]) -> np.ndarray:
-    """From the pieces' slopes, neighbours in a region counted together; one half of the sweeps against the other, which leaves the sampling error out. Not always positive: ``positive``."""
-    size = slopes[0].shape[2]
-    found, pieces = np.zeros((size, size)), sum(own.shape[1] for own in slopes)
-    middle = sum(own.sum(axis=1) for own in slopes) / pieces
-    for own in slopes:
-        first, second = own - middle[:, None]
-        found += first.T @ second + first[1:].T @ second[:-1] + first[:-1].T @ second[1:]
-    return 0.5 * (found + found.T)
+# Chosen by hand: with 44 numbers 256 pieces are 90 kB, so what is multiplied at once lies in a processor's own memory.
+_AT_ONCE = 256
+"""How many pieces the information is added up over at once, or one region's where that has more."""
 
 
-def chance_error(slopes: list[np.ndarray]) -> np.ndarray:
-    """The covariance of the whole slope's sampling error, from what the two halves of the sweeps differ by in each region."""
-    apart = np.stack([(own[0] - own[1]).sum(axis=0) for own in slopes])
+@compiled(nogil=True)
+def _add_regions(slopes, given, at_once, total, apart, found):
+    """``total`` [2, numbers] += the slopes of all pieces, ``apart`` [regions, numbers] += by how much the first half of the sweeps is above the second in each region, and ``found`` += each piece's first
+    slope times the second one of it and its neighbours, both from their mean."""
+    regions, _halves, _pieces, size = slopes.shape
+    counts = np.empty(regions, dtype=np.int64)
+    for region in range(regions):
+        count = 0
+        for piece in range(given.shape[1]):
+            count += given[region, piece]
+        counts[region] = count
+        for piece in range(count):
+            for number in range(size):
+                first, second = slopes[region, 0, piece, number], slopes[region, 1, piece, number]
+                total[0, number] += first
+                total[1, number] += second
+                apart[region, number] += first - second
+    middle, most = total / counts.sum(), max(at_once, counts.max())
+    firsts, beside, filled = np.empty((most, size)), np.empty((most, size)), 0
+    for region in range(regions):
+        count = counts[region]
+        if filled + count > most:
+            found += firsts[:filled].T @ beside[:filled]
+            filled = 0
+        for piece in range(count):
+            for number in range(size):
+                firsts[filled + piece, number] = slopes[region, 0, piece, number] - middle[0, number]
+                beside[filled + piece, number] = 0.0
+            for other in range(max(piece - 1, 0), min(piece + 2, count)):
+                for number in range(size):
+                    beside[filled + piece, number] += slopes[region, 1, other, number] - middle[1, number]
+        filled += count
+    found += firsts[:filled].T @ beside[:filled]
+
+
+def said(slopes: np.ndarray, given: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """What the pieces' ``slopes`` [regions, 2, pieces, numbers] say together: the whole slope, its information and the covariance of its sampling error. ``given`` [regions, pieces]: which pieces a region
+    has, the first ones. In the information neighbours in a region count together, and one half of the sweeps goes against the other, which leaves the sampling error out. It isn't always positive:
+    ``positive``. The error is from what the two halves differ by in each region."""
+    regions, _halves, _pieces, size = slopes.shape
+    total, apart, found = np.zeros((2, size)), np.zeros((regions, size)), np.zeros((size, size))
+    _add_regions(slopes, given, _AT_ONCE, total, apart, found)
     # The mean of two independent halves has a quarter of the variance of their difference.
-    return 0.25 * apart.T @ apart
+    return total.mean(axis=0), 0.5 * (found + found.T), 0.25 * apart.T @ apart
 
 
 def positive(matrix: np.ndarray) -> np.ndarray:
@@ -283,14 +316,14 @@ class Update:
     that left some out for that and scaled up the rest would take its information from too few pieces, where some directions have none, and which ones it took would hang on what they said. After
     ``rounds`` of them ``found`` is the posterior."""
 
-    def __init__(self, name: str, level: float, columns: int, stretches: int, rounds: int, seed: int, acting: float = ACTING, known: np.ndarray | None = None) -> None:
-        """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``acting``: the prior's middle for the share of records that act. ``known``
+    def __init__(self, name: str, level: float, columns: int, stretches: int, rounds: int, seed: int, known: np.ndarray | None = None) -> None:
+        """``name``: a start (``start``). ``level``: an effect's expected variance per standard deviation. ``known``
         [2, numbers]: the middle and the standard deviation of each number's prior, NaN for one that isn't given. Then a column's width is learned around 0, and the acting records' log variance has
         its middle where they have all of the expected variance, at the middles of their share and width."""
         self.numbers, self.seed = start(name, level, columns), seed
         # Acting records with a log-normal of width 1 and all of the expected variance: the same for every start.
         given, self.spread = (np.full(self.numbers.size, np.nan), None) if known is None else known
-        share, width = acting if np.isnan(given[0]) else 1.0 / (1.0 + np.exp(-given[0])), np.nan_to_num(given[2])
+        share, width = ACTING if np.isnan(given[0]) else 1.0 / (1.0 + np.exp(-given[0])), np.nan_to_num(given[2])
         # The middle of the prior for the small variance, a twentieth of the expected one, chosen by hand: learn it from the traits of a cohort.
         middles = np.concatenate([[np.log(share / (1.0 - share)), np.log(level / share) - 0.5 * np.exp(2.0 * width), width, np.log(0.05 * level)], np.zeros(2 * columns)])
         self.centre = np.where(np.isnan(given), middles, given)
@@ -305,7 +338,9 @@ class Update:
     def begin(self, stretches: int, rounds: int) -> None:
         """The law goes on from where it is for so many ``rounds``, with so many stretches that haven't said anything yet. Each gives as many ``pieces`` as before."""
         self.rounds, self.turn = rounds, 0
-        self.last, self.stood = [np.zeros(0)] * stretches, np.zeros((stretches, self.numbers.size))
+        self.last, self.given = np.zeros((stretches, 2, self.pieces, self.numbers.size)), np.zeros((stretches, self.pieces), dtype=bool)
+        """Each stretch's last slopes, and which pieces it has: one with few records has fewer."""
+        self.stood = np.zeros((stretches, self.numbers.size))
         self.matrix: np.ndarray | None = None
         self.late: list[tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray, int]] = []
         """Of each round in the second half: where it was, its slope, its information, the slope's sampling error and how many stretches moved."""
@@ -316,15 +351,17 @@ class Update:
         count = 0
         self.by_round.append(self.numbers)
         for at, own in zip(moved, slopes, strict=True):
-            self.last[at], self.stood[at] = own, self.numbers
+            self.last[at, :, : own.shape[1]], self.given[at, : own.shape[1]], self.stood[at] = own, True, self.numbers
             count += 1
-        place, fresh, slope = self.stood.mean(axis=0), information(self.last), sum(part.sum(axis=1).mean(axis=0) for part in self.last)
+        if not self.given[:, 0].all():
+            raise ValueError("a stretch has given no slopes yet")
+        place, (slope, fresh, error) = self.stood.mean(axis=0), said(self.last, self.given)
         # 0.7, 0.3, 60: how the information is averaged over rounds and how many sweeps over the widths a step takes, chosen by hand: weigh the rounds by their
         # own errors, and end the sweeps by theirs.
         self.matrix = fresh if self.matrix is None else 0.7 * self.matrix + 0.3 * fresh
         whole = positive(self.matrix)
         step = posterior(whole, slope + whole @ place, self.centre, 60, self.seed + self.turn, self.spread).mean - self.numbers
-        here, error = slope + whole @ (place - self.numbers), chance_error(self.last)
+        here = slope + whole @ (place - self.numbers)
         gain = float(here @ step - 0.5 * step @ whole @ step)
         if self.before is not None:
             stood, there, matrix, its_error = self.before

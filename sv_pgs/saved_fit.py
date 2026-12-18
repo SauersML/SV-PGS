@@ -1,4 +1,4 @@
-"""One finished model, which ``stage2_wiring.fit_models`` keeps as a unit (``units``) whose facts say which fit it is of."""
+"""One finished model, which ``stage2_wiring.fit_models`` keeps as a unit (``finished``) whose facts say which fit it is of."""
 from __future__ import annotations
 
 from collections.abc import Sequence
@@ -10,8 +10,8 @@ from sv_pgs._typing import F64Array, I64Array, NDArray
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.finished import named_digest
-from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.scale_mixture import MixtureHyperparameters
+from sv_pgs.trait_fit import FitCertificate
 
 
 @dataclass(frozen=True)

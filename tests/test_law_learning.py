@@ -12,14 +12,13 @@ import pytest
 
 from sv_pgs import effect_law, law_learning, piece_chains, store_block_source
 from sv_pgs.dosage_store import DosageStore
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
-from sv_pgs.law_learning import CHAINS, FIRST, GROWS, NUMBERS, PASSES, RUN, STARTS, Learned, Starts, growing, learn
+from sv_pgs.law_learning import CHAINS, FIRST, GROWS, NUMBERS, PASSES, RUN, STARTS, Learned, Starts, averaged, growing, learn
 from sv_pgs.memory_broker import memory_scope
 from sv_pgs.piece_chains import chains_bytes
 from sv_pgs.progress import spelled
-from sv_pgs.side_by_side import side_by_side
+from sv_pgs.side_by_side import StreamedDualSource, side_by_side
 from sv_pgs.store_block_source import StoreGenotypeBlockSource
-from sv_pgs.trait_data import MomentStart, Trait
+from sv_pgs.trait_data import DualGaussian, MomentStart, Trait
 from sv_pgs.visits import SUMS
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
@@ -81,28 +80,29 @@ def test_a_law_is_the_same_to_the_bit_beside_pieces_that_only_other_people_carry
     one, other = alone.learnt(yes_no), beside.learnt(yes_no)
     assert len(one.chains.stretches) == len(other.chains.stretches) < len(beside.trait().pieces.bounds) - 1
     np.testing.assert_array_equal(one.noise, other.noise)
-    np.testing.assert_array_equal(one.means, other.means[:, :, ~beside.foreign])
-    assert not other.means[:, :, beside.foreign].any() and np.isfinite(one.means).all() and one.verdict == other.verdict
+    np.testing.assert_array_equal(one.chains.moving.effect, other.chains.moving.effect[:, ~beside.foreign])
+    assert not other.chains.moving.effect[:, beside.foreign].any() and np.isfinite(one.chains.moving.effect).all() and one.verdict == other.verdict
     for law, same in zip(one.laws, other.laws, strict=True):
         for name in ("numbers", "draws", "matters", "matrix", "linear", "linear_error", "chance"):
             assert np.isfinite(law[name]).all()
             np.testing.assert_array_equal(law[name], same[name], err_msg=name)
 
 
-def test_a_measured_and_a_yes_no_trait_drawn_as_one_set_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    made, beside, sets, one_set = Made(tmp_path / "store", ""), dict[bool, Learned](), list[int](), piece_chains._OneSet
+def test_a_measured_and_a_yes_no_trait_in_the_same_reads_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Each in a set of its own."""
+    made, beside, sets, alike = Made(tmp_path / "store", ""), dict[bool, Learned](), list[list[int]](), piece_chains._alike
     alone = {yes_no: made.learnt(yes_no) for yes_no in (False, True)}
-    monkeypatch.setattr(piece_chains, "_OneSet", lambda fits: sets.append(len(fits)) or one_set(fits))
+    monkeypatch.setattr(piece_chains, "_alike", lambda wanted: sets.append([len(own) for own in alike(wanted)]) or alike(wanted))
 
     def fit(yes_no: bool, seat: Any) -> None:
         beside[yes_no] = made.learnt(yes_no, seat=seat)
 
     side_by_side(made.source, (False, True), 2, fit)
-    assert 2 in sets
+    assert [1, 1] in sets and all(set(own) == {1} for own in sets)
     for yes_no, own in alone.items():
         np.testing.assert_array_equal(own.noise, beside[yes_no].noise)
-        np.testing.assert_array_equal(own.means, beside[yes_no].means)
-        assert np.isfinite(own.means).all() and own.verdict == beside[yes_no].verdict
+        np.testing.assert_array_equal(own.chains.moving.effect, beside[yes_no].chains.moving.effect)
+        assert np.isfinite(own.chains.moving.effect).all() and own.verdict == beside[yes_no].verdict
         for law, same in zip(own.laws, beside[yes_no].laws, strict=True):
             for name in ("numbers", "draws", "matrix", "linear", "linear_error"):
                 np.testing.assert_array_equal(law[name], same[name], err_msg=name)
@@ -124,7 +124,7 @@ def test_a_trait_that_has_not_settled_keeps_the_law_of_its_rounds_and_says_so(tm
     # It is asked once, after its last round, and the last half of the rounds with all pieces counts: of eight, or of four after eight with one piece.
     rounds, counted = (8, 4) if first == FIRST else (12, 2)
     assert reads == [counted] and not found.verdict.settled
-    assert [law["rounds"] for law in found.laws] == [rounds] * len(STARTS) and np.isfinite(found.means).all()
+    assert [law["rounds"] for law in found.laws] == [rounds] * len(STARTS) and np.isfinite(found.chains.moving.effect).all()
 
 
 @pytest.mark.parametrize("count", [1, 95, 191, 192, 977, 1535, 1536, 9766, 40_000])
@@ -161,32 +161,47 @@ def test_the_time_left_leaves_out_what_only_the_first_read_and_the_first_step_ta
     assert told[0].startswith("learning how large effects are: round 1 of 8, ") and f"about {spelled(3.5 * count)} left" in told[0]
 
 
+def test_a_measured_trait_s_law_begins_on_the_whole_genome_and_a_yes_no_one_s_on_a_part(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    monkeypatch.setattr(law_learning, "FIRST", 1)
+    made = Made(tmp_path / "store", "")
+    for yes_no in (False, True):
+        found = made.learnt(yes_no)
+        count = len(found.chains.stretches)
+        assert count >= 2 and [law["parts"] for law in found.laws] == [[(1, 8), (count, 4)] if yes_no else [(count, 8)]] * len(STARTS)
+
+
 @pytest.mark.parametrize("yes_no", [False, True])
 def test_a_law_goes_on_from_a_part_with_all_pieces_and_only_these_say_what_it_is(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, yes_no: bool) -> None:
     monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
-    made, read, turn, reads, turns = Made(tmp_path / "store", ""), Starts.read, Starts.turn, list[tuple[list[int], bool]](), list[int]()
+    made, read, turn, reads, turns = Made(tmp_path / "store", ""), Starts.read, Starts.turn, list[list[int]](), list[int]()
+    kind, counted = law_learning.OnLogOdds if yes_no else law_learning.Explained, list[int]()
+    add = kind.add
 
     def reading(starts: Starts, stretches: Any = None, keep: bool = False) -> None:
         assert starts.moving.effect.any() == bool(reads)  # the chains go on from where they stand
-        reads.append((list(stretches), keep))
+        assert not keep  # a fit has no use for the effects' means
+        reads.append(list(stretches))
         read(starts, stretches, keep)
 
     monkeypatch.setattr(Starts, "read", reading)
     monkeypatch.setattr(Starts, "turn", lambda starts: turns.append(len(reads)) or turn(starts))
+    monkeypatch.setattr(kind, "add", lambda explained, *told: counted.append(len(reads)) or add(explained, *told))
     found = made.learnt(yes_no, first=1)
     count = len(found.chains.stretches)
     part, whole = growing(count, 1)
     assert count >= 2 and len(part) == 1 < len(whole)
     # Eight rounds with the part after the way there, then with all as few as move every piece in their last half, after a read of its own. The likelihood is written anew before each half.
     first, last = [part] * 9, [list(whole), list(whole), *([list(whole)[at % 2 :: 2] for at in (1, 2, 3)])]
-    assert [moved for moved, _keep in reads] == first + last
-    assert [keep for _moved, keep in reads] == [False] * 5 + [True] * 4 + [False] * 3 + [True] * 2
+    assert reads == first + last and counted == [6, 7, 8, 9, 13, 14]
     assert turns == [0, 5, 9, 12]
     for law in found.laws:
         assert law["parts"] == [(1, 8), (count, 4)] and law["rounds"] == len(law["by_round"]) == 12 and law["near"] <= 2 and np.isfinite(law["numbers"]).all()
         # The step from the last round with the part to the first with all is as long as any other at most.
         assert np.abs(np.diff(law["by_round"], axis=0)).max() < 1.0 + 1e-9
-    assert np.isfinite(found.means).all() and found.means.any(axis=(0, 1)).all()
+    monkeypatch.setattr(Starts, "read", read)
+    means = averaged(found.chains, 0, 1)
+    assert np.isfinite(means).all() and means.any(axis=(0, 1)).all()
 
 
 @pytest.mark.parametrize("order", [("quick", "slow"), ("slow", "quick")])
@@ -217,8 +232,8 @@ def test_two_traits_on_different_parts_of_the_genome_have_the_laws_that_each_has
     assert [alone[name].laws[0]["parts"][0] for name in ("quick", "slow")] == [(1, 8), (1, 16)]
     for name, own in alone.items():
         np.testing.assert_array_equal(own.noise, beside[name].noise)
-        np.testing.assert_array_equal(own.means, beside[name].means)
-        assert np.isfinite(own.means).all() and own.verdict == beside[name].verdict
+        np.testing.assert_array_equal(own.chains.moving.effect, beside[name].chains.moving.effect)
+        assert np.isfinite(own.chains.moving.effect).all() and own.verdict == beside[name].verdict
         for law, same in zip(own.laws, beside[name].laws, strict=True):
             assert law["parts"] == same["parts"]
             for number in ("numbers", "draws", "matrix", "linear", "linear_error", "by_round"):
@@ -294,13 +309,13 @@ def test_chains_that_go_on_from_others_go_by_the_same_tables_and_draw_as_with_th
         return starts
 
     starts, others = learning(), learning()
-    own, = set(starts.moving._by_trait)
+    own, = set(starts.moving.weighed)
     sampling, alone = (each.copied(len(STARTS) * CHAINS, PASSES) for each in (starts, others))
     sampling.read(np.repeat(starts.noise, CHAINS))
     made.source.kept().clear()
     alone.weighed = [None] * len(STARTS)
     alone.read(np.repeat(starts.noise, CHAINS))
-    assert set(sampling._by_trait) == {own} and all(its is not own and its.tables is not own.tables for its in alone._by_trait)
+    assert set(sampling.weighed) == {own} and all(its is not own and its.tables is not own.tables for its in alone.weighed)
     np.testing.assert_array_equal(sampling.effect, alone.effect)
     np.testing.assert_array_equal(sampling.residuals(), alone.residuals())
 

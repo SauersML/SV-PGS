@@ -1,7 +1,9 @@
 """One model for many traits of the same people: what sharing effects, learning a law from other traits and learning annotations give together, and each by itself.
 
-    python -m benchmarks.prior_study.one_model run OUT.tsv [--records 2000] [--seeds 30] [--sweeps 1000]
-    python -m benchmarks.prior_study.one_model table OUT.tsv
+    python -m benchmarks.run benchmarks.prior_study.one_model --settings "every records=1000 sweeps=1000" --seeds 0-29 --workers 16 --threads 1 --out FOLDER
+    python -m benchmarks.prior_study.one_model FOLDER
+
+A setting is one of ``SCENARIOS`` or ``every``, with ``records=`` (2,000 where it isn't said) and ``sweeps=`` (1,000). The second command prints the tables.
 
 The traits stand in an order, the most informative first. Trait t's effect at record j, per standard deviation, is
 
@@ -24,11 +26,10 @@ says how far the two are from each other in r2.
 r2 and slope are those of the score in the population that the correlations belong to, against the true genetic value; ``inside`` is for how many of 200 people the true value lies in the 90 % interval."""
 from __future__ import annotations
 
-import argparse
-import os
+import sys
 import time
-from concurrent.futures import ProcessPoolExecutor
 from dataclasses import dataclass, replace
+from functools import partial
 from pathlib import Path
 
 import numpy as np
@@ -163,8 +164,22 @@ def swept(gram, said, across, chance, kinds, variance, factors, effect, field, e
 
 
 @compiled(nogil=True, error_model="numpy")
-def resized(effect, field, said, across, numbers, middle, precision):
-    """Every trait's new effects by a factor of their own, together with their expected variance: the law's density of them stays, so only the data and the variance's prior weigh it."""
+def multiplied(gram, effect, field):
+    """``field`` = ``gram`` x ``effect``."""
+    size = gram.shape[1]
+    field[:] = 0.0
+    for j in range(effect.shape[0]):
+        for u in range(effect.shape[1]):
+            if effect[j, u] != 0.0:
+                for i in range(size):
+                    field[j - j % size + i, u] += gram[j // size, j % size, i] * effect[j, u]
+
+
+@compiled(nogil=True, error_model="numpy")
+def resized(gram, effect, field, said, across, numbers, middle, precision):
+    """Every trait's new effects by a factor of their own, together with their expected variance: the law's density of them stays, so only the data and the variance's prior weigh it.
+
+    ``field`` is made anew and not multiplied: what rounding left of effects that are gone would grow with the effects of a trait that was next to nothing, until the two no longer belong together."""
     effects, traits = effect.shape[1], numbers.shape[0]
     met, overlap, factor = np.zeros(effects), np.zeros((effects, effects)), np.ones(effects)
     for j in range(effect.shape[0]):
@@ -188,7 +203,7 @@ def resized(effect, field, said, across, numbers, middle, precision):
                 factor[:] = there
                 numbers[t, 1] += 2.0 * step
     effect *= factor
-    field *= factor
+    multiplied(gram, effect, field)
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -297,12 +312,7 @@ def related(gram, score, reach, precision, weight, whole, effect, field, varianc
             for a in range(t, traits):
                 shareable[j, a] += down[a] * gone[j]
                 left[j, a] -= reach[a] * (ways[0, a] * its_image[0, j] + ways[1, a] * its_image[1, j])
-    for j in range(records):
-        block, first = j // size, j - j % size
-        for u in range(effect.shape[1]):
-            field[j, u] = 0.0
-            for i in range(size):
-                field[j, u] += gram[block, j - first, i] * effect[first + i, u]
+    multiplied(gram, effect, field)
     return count, total, squares
 
 
@@ -572,7 +582,7 @@ class Chain:
 
     def draw_sizes(self) -> None:
         middle, precision = self.prior()
-        resized(self.effect, self.field, *self.said(), self.numbers, middle, precision)
+        resized(self.data.gram, self.effect, self.field, *self.said(), self.numbers, middle, precision)
 
     def draw_relations(self) -> None:
         data, traits = self.data, len(self.weight)
@@ -692,6 +702,9 @@ ARMS = {
 other people."""
 
 
+EVERY = ("ridge", *ARMS, "told")
+
+
 def scored(data: Data, truth: Truth, means: np.ndarray, draws: np.ndarray | None, seed: int) -> pd.DataFrame:
     """From the effects' ``means`` [records, traits] and ``draws`` of them [draws, records, traits]."""
     blocks, traits = len(data.gram), means.shape[1]
@@ -768,67 +781,69 @@ class Told(Chain):
         return self.draw_effects()
 
 
-def _one(task: tuple[str, int, int, int]) -> tuple[pd.DataFrame, pd.DataFrame]:
-    name, seed, records, sweeps = task
-    data, truth = simulated(records, seed, **SCENARIOS[name])
-    found = []
-    for arm in ("ridge", *ARMS, "told"):
-        began = time.perf_counter()
-        rows, factors = fitted(data, truth, arm, sweeps, 1000 * seed + 7)
-        found.append([own.assign(scenario=name, seed=seed, arm=arm, strength=np.round(data.reach**2 * HERITABILITY * np.square(data.gram).sum() / records**2, 3)[own["trait"]] if len(own) else [],
-                                 seconds=time.perf_counter() - began) for own in (rows, factors)])
-    print(name, seed, "done", flush=True)
-    return tuple(pd.concat(own) for own in zip(*found))
+COLUMNS = "apart", "inside", "varies", "strength"
+TABLES = {"columns": ("column", "true", "mean", "low", "high")}
+"""What an arm says of each column of the records, trait by trait."""
 
 
-def table(rows: pd.DataFrame, factors: pd.DataFrame) -> str:
-    """Means over the data sets, and the one model less each other arm with the standard error of the pairs, for the traits of each strength."""
-    text, count = [], rows["seed"].nunique()
-    for name in SCENARIOS:
-        its = rows[rows["scenario"] == name]
-        if its.empty:
-            continue
-        text += [f"\n### {name}, {its['seed'].nunique()} data sets\n", "| people x h2 a piece | " + " | ".join(("ridge", *ARMS, "told")) + " |", "|---|" + "---|" * (len(ARMS) + 2)]
-        by = its.groupby(["strength", "seed", "arm"])[["r2", "slope", "inside", "apart", "varies"]].mean().unstack("arm")
+def settings(text: str) -> list[str]:
+    moved = {"records": "2000", "sweeps": "1000"} | dict(word.split("=") for word in text.split() if "=" in word)
+    name = " ".join(word for word in text.split() if "=" not in word)
+    if name not in ("every", *SCENARIOS) or len(moved) > 2:
+        raise SystemExit(f"{text!r} isn't one of {', '.join(('every', *SCENARIOS))} with records= and sweeps=")
+    return [" ".join([scenario, *(f"{knob}={value}" for knob, value in moved.items())]) for scenario in (SCENARIOS if name == "every" else (name,))]
+
+
+def study(name: str, seed: int, _data: Path | None) -> tuple[Data, Truth, int, int]:
+    """What ``simulated`` makes, the sweeps and the seed of the chains."""
+    *scenario, records, sweeps = name.split()
+    return *simulated(int(records.removeprefix("records=")), seed, **SCENARIOS[" ".join(scenario)]), int(sweeps.removeprefix("sweeps=")), 1000 * seed + 7
+
+
+def facts(study: tuple[Data, Truth, int, int]) -> dict[str, int]:
+    return dict(zip(("records", "traits"), study[0].score.shape))
+
+
+def arm_scores(arm: str, study: tuple[Data, Truth, int, int], _keep: Path | None, _threads: int) -> list[dict[str, object]]:
+    began, data = time.perf_counter(), study[0]
+    rows, columns = fitted(*study[:2], arm, *study[2:])
+    rows = rows.assign(strength=np.round(data.reach**2 * HERITABILITY * np.square(data.gram).sum() / len(data.score) ** 2, 3), seconds=time.perf_counter() - began)
+    return [row | {"columns": columns[columns["trait"] == row["trait"]].to_dict("records") if len(columns) else []} for row in rows.to_dict("records")]
+
+
+METHODS = {arm: partial(arm_scores, arm) for arm in EVERY}
+
+
+def table(folder: Path) -> str:
+    """Means over the data sets, and the one model less each other arm with the standard error of the pairs, for the traits of each strength. A data set counts once: its traits have the same people.
+    The slope is that of all traits of a strength together, since a trait's own says nothing where its score hardly varies."""
+    rows, factors = (pd.read_csv(folder / f"{name}.tsv", sep="\t") for name in ("fits", "columns"))
+    rows = rows.assign(seed=rows["seed"].str.partition(":")[0], met=rows["slope"] * rows["varies"])
+    text = []
+    for name, its in rows.groupby("scenario", sort=False):
+        count, arms = its["seed"].nunique(), [arm for arm in EVERY if arm in set(its.loc[its["strength"].notna(), "method"])]
+        text += [f"\n### {name}, {count} data sets\n", "| people x h2 a piece | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
+        by = its.groupby(["strength", "seed", "method"])[["r2", "inside", "apart", "varies"]].mean().unstack("method")
         for strength, own in sorted(by.groupby(level="strength"), reverse=True):
-            text.append(f"| {strength:g} | " + " | ".join(f"{own['r2'][arm].mean():.4f}" for arm in ("ridge", *ARMS, "told")) + " |")
-        text += ["\n| one model less | " + " | ".join(("ridge", *ARMS, "told")) + " |", "|---|" + "---|" * (len(ARMS) + 2)]
-        for strength, own in sorted(by.groupby(level="strength"), reverse=True):
-            differences = {arm: own["r2"]["one model"] - own["r2"][arm] for arm in ("ridge", *ARMS, "told")}
+            text.append(f"| {strength:g} | " + " | ".join(f"{own['r2'][arm].mean():.4f}" for arm in arms) + " |")
+        if "one model" in arms:
+            text += ["\n| one model less | " + " | ".join(arms) + " |", "|---|" + "---|" * len(arms)]
+        for strength, own in sorted(by.groupby(level="strength"), reverse=True) if "one model" in arms else []:
+            differences = {arm: own["r2"]["one model"] - own["r2"][arm] for arm in arms}
             text.append(f"| {strength:g} | " + " | ".join(f"{one.mean():+.4f} ({one.std(ddof=1) / np.sqrt(one.count()):.4f})" if count > 1 else f"{one.mean():+.4f}" for one in differences.values()) + " |")
-        overall = by.groupby(level="strength").mean()
-        for what in ("slope", "inside", "apart", "varies"):
-            text.append(f"\n{what}: " + "; ".join(f"{arm} " + ", ".join(f"{overall[what][arm][strength]:.3f}" for strength in sorted(overall.index, reverse=True)) for arm in ("alone", "errors", "relations", "one model", "told") if arm in overall[what]))
-        text.append("\nseconds: " + ", ".join(f"{arm} {seconds:.0f}" for arm, seconds in its.groupby("arm")["seconds"].mean().items()))
-        columns = factors[(factors["scenario"] == name) & (factors["arm"] != "told")].reset_index(drop=True)
-        for arm, own in columns.groupby("arm"):
+        overall, sums = by.groupby(level="strength").mean(), its.groupby(["strength", "method"])[["met", "varies"]].sum()
+        for what, own in {"slope": (sums["met"] / sums["varies"]).unstack("method"), **{what: overall[what] for what in ("inside", "apart", "varies")}}.items():
+            text.append(f"\n{what}: " + "; ".join(f"{arm} " + ", ".join(f"{own[arm][strength]:.3f}" for strength in sorted(own.index, reverse=True)) for arm in ("alone", "errors", "relations", "one model", "told") if arm in own))
+        text.append("\nseconds: " + ", ".join(f"{arm} {seconds:.0f}" for arm, seconds in its.groupby("method")["seconds"].mean().items()))
+        if len(failed := its[its["note"].notna()]):
+            text.append("\nwithout a score, and left out: " + ", ".join(f"{arm} in data set {seed}" for arm, seed in sorted(set(zip(failed["method"], failed["seed"])))))
+        columns = factors[(factors["scenario"] == name) & (factors["method"] != "told")].reset_index(drop=True)
+        for arm, own in columns.groupby("method"):
             good = (own["low"] <= own["true"]) & (own["true"] <= own["high"])
             text.append(f"\ncolumns, {arm}: " + "; ".join(f"{int(column)}: true {one['true'].mean():+.2f}, found {one['mean'].mean():+.2f}, error {np.sqrt(np.square(one['mean'] - one['true']).mean()):.2f}, inside {good[one.index].mean():.2f}"
                                                         for column, one in own.groupby("column")))
     return "\n".join(text)
 
 
-def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("step", choices=("run", "table"))
-    parser.add_argument("out", type=Path)
-    parser.add_argument("--records", type=int, default=2000)
-    parser.add_argument("--seeds", type=int, default=30)
-    parser.add_argument("--first", type=int, default=0)
-    parser.add_argument("--sweeps", type=int, default=1000)
-    parser.add_argument("--scenarios", nargs="+", choices=tuple(SCENARIOS), default=list(SCENARIOS))
-    given = parser.parse_args()
-    beside = given.out.with_suffix(".columns.tsv")
-    if given.step == "run":
-        tasks = [(name, seed, given.records, given.sweeps) for seed in range(given.first, given.first + given.seeds) for name in given.scenarios]
-        done: list[tuple[pd.DataFrame, pd.DataFrame]] = []
-        with ProcessPoolExecutor(len(os.sched_getaffinity(0))) as pool:
-            for found in pool.map(_one, tasks):
-                done.append(found)
-                for path, own in zip((given.out, beside), zip(*done)):
-                    pd.concat(own).round(6).to_csv(path, sep="\t", index=False)
-    print(table(*(pd.read_csv(path, sep="\t") for path in (given.out, beside))))
-
-
 if __name__ == "__main__":
-    main()
+    print(table(Path(sys.argv[1])))

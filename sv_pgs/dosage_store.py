@@ -34,6 +34,7 @@ import numpy as np
 
 from sv_pgs._typing import F64Array, I64Array, NDArray, U8Array
 from sv_pgs.code_arrays import (
+    _ZARR_METADATA_FILE,
     DEFAULT_INNER_CHUNK_ROWS,
     STORE_FORMAT,
     CodeArray,
@@ -94,7 +95,7 @@ def statistic_column_directory(root: Path, half_index: int, chromosome: str, col
 
 
 CHROMOSOMES = {**{f"chr{number}": number for number in range(1, 23)}, "chrX": 23}
-"""The chromosomes that a store can have, and their numbers: people have 22 pairs of autosomes, and X comes after them, as PLINK counts."""
+"""The chromosomes' numbers: people have 22 pairs of autosomes, and X comes after them, as PLINK counts. The tables of genes and of known places have X; an import reads 1 to 22."""
 
 
 def chromosome_number(chromosome: str) -> int:
@@ -395,6 +396,16 @@ def _read_variant_table(root: Path, manifest: Mapping[str, Any], half_indices: S
 # ---- The store
 
 
+def _read_tables_ahead(root: Path) -> None:
+    """All files of a store but its codes are in the system's memory afterwards. They are some hundred small ones, and a network disk that is
+    asked for one after the other takes its time for each."""
+    codes = root / "dosage"
+    tables = [path for path in root.rglob("*") if (path.name == _ZARR_METADATA_FILE or codes not in path.parents) and path.is_file()]
+    with ThreadPoolExecutor(thread_name_prefix="dosage-store-tables") as pool:
+        for _content in pool.map(Path.read_bytes, tables):
+            pass
+
+
 def _allow_open_files(required: int) -> None:
     """Raise the soft open-file limit to the hard one, which has to reach the store's ``required``. It is always raised, because more files are opened
     later: every finished model of a fit keeps its own open (``saved_values.read``), and a usual soft limit is 1,024."""
@@ -432,6 +443,7 @@ class DosageStore:
     def __init__(self, root: Path, half_indices: Sequence[int] | None = None, bring: Callable[[Path], None] | None = None) -> None:
         self.root = Path(root)
         manifest = read_manifest(self.root)
+        _read_tables_ahead(self.root)
         self.chromosomes: tuple[str, ...] = tuple(manifest["chromosomes"])
         self.record_counts: tuple[int, ...] = tuple(manifest["record_counts"])
         all_half_counts = tuple(manifest["half_sample_counts"])
@@ -455,6 +467,8 @@ class DosageStore:
             2 * sum(array.shard_count for arrays in self._arrays for array in arrays) + len(os.listdir("/proc/self/fd"))
         )
         self.variant_table = _read_variant_table(self.root, manifest, selected)
+        self.gene_copies: list[tuple[int, str, int]] | None = None
+        """Which record takes away (-1) or adds (1) a working copy of which gene, where that is known (``known_genes.add_gene_columns``)."""
         self.reader_threads = len(os.sched_getaffinity(0))
         self._pool = ThreadPoolExecutor(max_workers=self.reader_threads, thread_name_prefix="dosage-store")
 

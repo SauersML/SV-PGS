@@ -1,4 +1,4 @@
-"""The weights of published scores (``published_scores``) against sums over their whole posterior, and what the chains of a yes/no trait make of the log odds that they give."""
+"""The weights of published scores (``benchmarks.published_weights``) against sums over their whole posterior, and what the chains of a yes/no trait make of the log odds that they give."""
 from __future__ import annotations
 
 from pathlib import Path
@@ -8,9 +8,9 @@ import pytest
 from scipy.special import expit
 from scipy.stats import t as student
 
+from benchmarks.published_weights import WIDE, WORTH, said, spread_of, weights_of
 from sv_pgs.law_learning import CHAINS, PASSES, STARTS, Starts
 from sv_pgs.memory_broker import memory_scope
-from sv_pgs.published_scores import WIDE, WORTH, said, spread_of, weights_of
 from sv_pgs.yes_no_terms import about
 from tests.budgets import cpu_budget
 from tests.test_law_learning import Made
