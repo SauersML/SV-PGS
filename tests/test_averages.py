@@ -199,7 +199,7 @@ def test_only_a_structural_variant_has_a_length():
     records = {"annotation_names": np.array([], dtype=str), "kind": np.array([0, 3, 4, 5, 6]), "sv_length": np.array([1, 5000, 100, 1000, 10000])}
     design, columns, _base = learn_law.columns_of(records, np.full(5, 0.3))
     assert design.names == ("frequency", "SV", "SV length")
-    np.testing.assert_allclose(columns[:, 2], np.log([1.0, 1.0, 0.1, 1.0, 10.0]), atol=1e-12)
+    np.testing.assert_allclose(columns.others[:, 1], np.log([1.0, 1.0, 0.1, 1.0, 10.0]), atol=1e-12)
 
 
 def test_a_prior_known_from_other_traits_keeps_its_middle_and_spread(tmp_path):

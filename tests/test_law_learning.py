@@ -116,8 +116,8 @@ def test_a_trait_that_has_not_settled_gets_as_many_rounds_again_and_only_these_c
     judged, reads, given = law_learning.verdict, list[int](), 2
 
     def told(names: Any, explained: Any, laws: Any) -> Any:
-        reads.append(explained.reads)
-        assert all(law["near"] <= explained.reads for law in laws)
+        reads.append(int(explained.reads.sum()))
+        assert all(law["near"] <= reads[-1] for law in laws)
         return judged(names, explained, laws)._replace(settled=len(reads) >= settles_after)
 
     monkeypatch.setattr(law_learning, "verdict", told)

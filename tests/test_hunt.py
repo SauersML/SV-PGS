@@ -138,5 +138,5 @@ def test_a_failed_trait_has_its_reason_and_costs_no_other_and_a_stopped_one_has_
         raise hunt.drivers.Stopped("at the limit")
 
     monkeypatch.setattr(hunt.drivers, "package", stopped)
-    ended = hunt.fitted(hunt.alone(study, 0), tmp_path / "kept.npz", 60, False)
+    ended = hunt.fitted(hunt.alone(study, 0), tmp_path / "kept.npz", 60)
     assert not hunt.scored(ended) and ended["why"] == "Stopped: at the limit" and ended["last"] == ["a line"]
