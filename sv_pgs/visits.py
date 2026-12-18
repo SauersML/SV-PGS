@@ -362,7 +362,8 @@ def _weight(height):
     return where(height, every(_FAINT), exponential(height), every(np.float32(0.0)))
 
 
-LOTS = ("lane", "node", "normal", "first", "second", "wait")
+SWEEPS = 2
+LOTS = ("lane", "node", "normal", "first", "second", "wait", *("lane again", "node again", "normal again") * (SWEEPS - 1))
 """A pass's random numbers for each member: two uniform ones that pick its node and a normal one for its effect, then two that pick a pair and minus the logarithm of one that says whether it trades."""
 
 
@@ -377,6 +378,11 @@ def _draw_lots(state, side, lots):
         write(lots, 3 * room + at, uniform(state))
         write(lots, 4 * room + at, uniform(state))
         write(lots, 5 * room + at, 0.0 - logarithm(0.0 - uniform(state)))
+        for sweep in range(1, SWEEPS):
+            of = (3 + 3 * sweep) * room + at
+            write(lots, of, uniform(state))
+            write(lots, of + room, uniform(state))
+            write(lots, of + 2 * room, side * normal(uniform(state), uniform(state)))
 
 
 @compiled(nogil=True, error_model="numpy")
@@ -552,14 +558,17 @@ def _towards(way, load, member, size):
 
 
 @compiled(nogil=True, error_model="numpy", fastmath={"contract"})
-def _visit(first, close, terms, start, own, per, lots, counts, effect, node, moved, load, way, weights, upto, here, sizes, tally, seen):
+def _visit(sweeps, first, close, terms, start, own, per, lots, counts, effect, node, moved, load, way, weights, upto, here, sizes, tally, seen):
     """Each member of a block in turn is drawn given all others; ``sizes`` are its steps in the units of ``moved``. An effect is told in the units in which its likelihood has the width 1. There it has the pull ``start`` when the
     visits to the piece begin, ``per`` is how much a step of another moves it for each unit of their correlation, and ``own`` is 1, or 0 for a member that doesn't vary. Where the pass ``counts``, the law's mean, its
     square, the variance and the pull go into the ``tally`` [members, ``SUMS``], and the nodes' weights, plain and times the squared pull, into ``seen``."""
     rows, nodes, zero = sizes.shape[0], terms.shape[2], every(np.float32(0.0))
     for r in range(rows):
         here[r] = moved[first + r] - _inner(load, (first + r) * load.shape[1], way, 0, way.shape[0])
-    for r in range(rows):
+    sizes[:] = np.float32(0.0)
+    for one in range(sweeps * rows):
+        r, sweep = one % rows, one // rows
+        of = 0 if sweep == 0 else 3 + 3 * sweep
         j, held = first + r, effect[first + r]
         pull = start[j] + own[j] * held - per[j] * here[r]
         square, at = pull * pull, j * KINDS * nodes
@@ -576,15 +585,15 @@ def _visit(first, close, terms, start, own, per, lots, counts, effect, node, mov
         sums = upwards(whole)
         everything = last(sums)
         # First a lane by the sums of the lanes, then a node by the sums within it.
-        lane = reached(whole, sums, every(lots[0, j] * everything))
-        within, before = lots[1, j] * upto[nodes - LANES + lane], 0
+        lane = reached(whole, sums, every(lots[of, j] * everything))
+        within, before = lots[of + 1, j] * upto[nodes - LANES + lane], 0
         for v in range(0, nodes - LANES, LANES):
             before += upto[v + lane] <= within
         chosen = before * LANES + lane
         variance = terms[j, 2, chosen]
-        new = pull * variance + np.sqrt(variance) * lots[2, j]
+        new = pull * variance + np.sqrt(variance) * lots[of + 2, j]
         size = per[j] * (new - held)
-        effect[j], node[j], sizes[r] = new, chosen, size * np.float32(_UNIT)
+        effect[j], node[j], sizes[r] = new, chosen, sizes[r] + size * np.float32(_UNIT)
         for q in range(0, BLOCK, LANES):
             write(here, q, read(here, q) + every(size) * read(close, r * BLOCK + q))
         if counts:
@@ -710,13 +719,13 @@ def _passes(table, load, lanes, linked, partners, laws, t, size, squares, noise,
     for lane in range(LANES):
         seeds[lane] = key + (lane << KEY)  # a key has the lower half of the bits
     begin(seeds, state)
-    for turn in range(before + passes):
+    for turn in range(before + passes // SWEEPS):
         _draw_lots(state, side, lots)
         for block in range(blocks):
             first, end = _border(members, block), _border(members, block + 1)
             taken = sizes[: end - first]
             _tell(table, first, end, whole, units, told, moved)
-            _visit(first, close[first:end], terms, start, own, per, lots, turn >= before, drawn, node, moved, load, way, weights, upto, here, taken, tally, seen)
+            _visit(SWEEPS if turn >= before else 1, first, close[first:end], terms, start, own, per, lots, turn >= before, drawn, node, moved, load, way, weights, upto, here, taken, tally, seen)
             for r in range(end - first):
                 _towards(way, load, first + r, taken[r] * np.float32(1.0 / _UNIT))
             units[block] = _in_whole_numbers(taken, left_over[first:end], now)
