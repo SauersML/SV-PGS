@@ -115,7 +115,7 @@ def test_somebody_hears_of_a_value_that_outweighs_all_others_and_of_a_trait_that
     assert line.startswith("height: one person's value, 1750000.0, makes up 99.8% of its variance") and line.endswith("write NA there")
     drinks = np.concatenate([np.zeros(470), np.arange(1.0, 31.0)])
     (line,) = results.said_of_values("drinks", drinks, [str(value) for value in drinks])
-    assert line.startswith("drinks is 0 for 94.0% of the people. A yes/no trait")
+    assert line.startswith("drinks is 0 for 94.0% of the people. Once yes/no fits are released, a yes/no trait")
 
 
 def test_a_result_is_not_written_into_the_store(tmp_path: Path) -> None:

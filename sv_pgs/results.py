@@ -194,7 +194,7 @@ def said_of_values(trait: str, values: F64Array, written: Sequence[str]) -> list
         lines.append(f"{trait}: one person's value, {written[farthest]}, makes up {away[farthest] / away.sum():.1%} of its variance, and the more that is, the less the fit learns from all others. "
                      "If it is a mistake, write NA there")
     elif counts.max() >= _MOSTLY_ALIKE * values.size:
-        lines.append(f"{trait} is {kinds[np.argmax(counts)]:g} for {counts.max() / values.size:.1%} of the people. A yes/no trait, 1 for everybody else, is probably predicted better")
+        lines.append(f"{trait} is {kinds[np.argmax(counts)]:g} for {counts.max() / values.size:.1%} of the people. Once yes/no fits are released, a yes/no trait, 1 for everybody else, is probably predicted better")
     return lines
 
 
