@@ -337,9 +337,12 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         "baselines_refused": refused_baselines,
         "baselines_incomplete": incomplete,
         "main_number": (
-            "relative_gain in the row \"all traits\" of across_traits.tsv: how much larger the summed r^2 of all traits is with the candidate than with the "
-            "baseline, each trait weighted by its number of people and share of cases. It was chosen on made-up data. The traits that are predicted best lead it (led_by), so each trait's own gain stands below it. The "
-            "panel's test, where a run has one, keeps its own table and its own weights."
+            "relative_gain in the row \"all traits\" of across_traits.tsv: how much larger the summed r^2 of all traits is with the candidate than with "
+            "the baseline, each trait weighted by its number of people and share of cases. The traits that are predicted best lead it (led_by), so each "
+            "trait's own gain stands below it. Its weights were chosen by a comparison on made-up data on 17 December 2026 (commit 8c1efbec), after results "
+            "of earlier fits on real people had been seen, so it is no pre-registered test. The pre-registered analysis of the gain from SVs "
+            "(benchmarks/bench_real/SV_GAIN_PRESPEC.txt) stands beside it unchanged. The panel's test, where a run has one, keeps its own table and its "
+            "own weights."
         ),
         "inference": (
             "Errors are summed within each family of the held-out people, for every method and trait on the same people. They are conditional "
