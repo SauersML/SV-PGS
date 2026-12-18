@@ -236,6 +236,26 @@ begin. That isn't tested yet; the test of the start above had weak traits only.
 
 **What the standard errors leave out.** The thirty parts of a scenario have one set of relations together, so all errors here are for these relations. Which families are found is chance too, and with ten families in one run that chance isn't in them.
 
+**Nothing shared: no trait loses, with either odds.** Thirty parts; 058afbc8.
+
+| Cases | own fit | even odds | gain | slope | inside | learned odds, gain | ceiling |
+|---|---|---|---|---|---|---|---|
+| 20 % | .3218 | .3341 | +.0123 (.0010) | 1.00 | .900 | +.0119 (.0010) | .3352 |
+| 11 % | .2389 | .2518 | +.0129 (.0009) | .99 | .898 | +.0124 (.0009) | .2521 |
+| 6.2 % | .1614 | .1701 | +.0087 (.0008) | .99 | .898 | +.0085 (.0008) | .1703 |
+| 3.4 % | .0996 | .1035 | +.0039 (.0007) | .98 | .899 | +.0037 (.0007) | .1035 |
+| 1.9 % | .0528 | .0553 | +.0025 (.0007) | .98 | .900 | +.0026 (.0007) | .0555 |
+| 1.1 % | .0253 | .0260 | +.0008 (.0003) | 1.02 | .899 | +.0008 (.0003) | .0261 |
+| .58 % | .0115 | .0115 | +.0001 (.0001) | .94 | .900 | +.0001 (.0001) | .0116 |
+| .32 % | .0074 | .0073 | .0000 (.0001) | .97 | .900 | .0000 (.0001) | .0073 |
+| .18 % | .0042 | .0043 | +.0001 (.0000) | .99 | .900 | +.0001 (.0000) | .0043 |
+| .1 % | .0026 | .0026 | .0000 (.0000) | 1.00 | .902 | +.0001 (.0001) | .0026 |
+
+- **The gain here isn't from shared effects, for there are none.** The ten traits of a family have three tenths of the rest of their liability in common, so their chance errors go together, and the chains are told how much. Knowing one trait's
+  error says something about the other's. A part of the frequent traits' gain in `share_25` and `share_50` must be of this kind too. What the chains do without being told is the next question; until then none of this says that a program
+  that doesn't know it loses nothing.
+- By point 4, *switched on* would be even odds: in `share_0` and `share_25` no kind is below its own fit. Against it stand the missed families, the missed line in point 2, and the question above.
+
 ### An open beginning
 
 *Written before its first run.*
