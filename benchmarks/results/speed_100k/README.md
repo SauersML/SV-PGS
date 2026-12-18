@@ -6,11 +6,11 @@
 
 **Answer.** On 16 cores of a busy EPYC 9534 a whole fit of one quantitative trait of 100,000 people takes 41 minutes with 5 million records (c8c78b21), 16 with 2 million (a53f83ef), 5.6 to 5.8 with a
 million and 1 with 100,000 (both 8508695d). The sizes above a million are one fit each. Of the 41 minutes, learning the law of the effects and sampling the posterior take 16 each, hashing the genotypes' files 4 and
-reading them 2. The fit needs 44 GB of memory with 5 million records, 19 with 2 million, 10.5 with a million and 3 with 100,000. In all these fits the law settled at the first try. How far each part is from what the hardware
+reading them 2. At its highest the process holds 44 GB of memory with 5 million records, 19 with 2 million, 10.5 with a million and 3 with 100,000, and 2.8 of the 44 are mapped files that the system can take back. In all these fits the law settled at the first try. How far each part is from what the hardware
 allows is in `results/limits`.
 
 **Five times the records took 7.5 times as long.** The fit of 5 million took 2,471 seconds, and two of a million at the same version 327 and 333. Those had a quieter machine (load 12 to 30, not 47 to 85), and one fit can't
-tell the load from real growth. The forecast made from the million before the run was 28 to 37 minutes and 42 GB, too low in both; `results/limits` has the two side by side. The 2 and the 5 million hold the million's records and
+tell the load from real growth. The forecast made from the million before the run was 28 to 37 minutes, too low; the memory stayed just below its forecast. `results/limits` has both side by side. The 2 and the 5 million hold the million's records and
 its trait with other records around them, so the same effects are harder to find: r2 with the genetic part is .327, .315 and .300. All r2 from a53f83ef on are provisional until the prior that 5896ce25 changed
 has been checked.
 

@@ -92,7 +92,7 @@ Calculated from the list prices in `spend.py`, with a run disk of 2,000 GB:
 Twenty lost machines at 30 minutes each would turn 10 hours into 20, and $12 into $24 on c3d-highmem-60. That is still less than the normal price.
 
 **Keep the same `MACHINE_TYPE` until a fit of yes/no traits has finished.** On another type of processor such a fit stops at its start and says so. All C3D machines have
-[the same processor](https://docs.cloud.google.com/compute/docs/cpu-platforms), so a new C3D machine always fits. A fit of measured traits also continues on another processor. Going on from a machine with
+the same processor, by Google's page "CPU platforms", so a new C3D machine always fits. A fit of measured traits also continues on another processor. Going on from a machine with
 GPUs to one without, or back, isn't tested. A machine with less free memory than `fit_memory_gb` is refused before the fit begins.
 
 ## One disease first
@@ -119,6 +119,21 @@ whatever is still missing, lets the diseases learn from each other and makes the
   rarest up, so that every job gets rare and common ones.
 - If a job dies, start it again with the same `FIT_FIRST`: it goes on from its own finished models, and the others notice nothing.
 - Start the last job only when the others have ended. It would fit again what they are still at.
+
+## A small first run
+
+A run of one trait on one chromosome needs only these lines changed in the filled template; its panel of 15 diseases can stay, and isn't tested:
+
+    "chromosomes": ["chr19"], "diseases": [], "traits": ["ldl_cholesterol"]
+
+Such a run can have a cap of its own, at most $50, beside the study's. You type it once, and give each of the run's jobs `OWN_CAP=1`:
+
+    python3 launcher/workspace/budget_guard.py cap --run <run>
+    OWN_CAP=1 RUN_ID=<run> ... python3 launcher/workspace/submit.py store
+
+No job starts that could take the run's jobs over that cap together, and the study's needs no room for them, nor does it have to exist. The
+cap is for machines and their disks. **Storage and database queries come on top**, because nothing is kept back for them as in the study's.
+`budget_guard.py show --run <run>` says what is left. The study's own ledger counts these jobs too, as it does every job that Batch lists.
 
 ## A round
 

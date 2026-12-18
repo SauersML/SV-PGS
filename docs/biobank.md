@@ -88,8 +88,7 @@ A disease that isn't there is an entry of its own in `diseases`:
 
 `sex` is only for a disease that one sex has. The name takes lower-case letters, digits and `_`, and it can't be one that a disease or
 a measured trait already has. A person with one of the codes, or a more special one, on two dates is a case. A code that the
-database's `concept` table lacks stops the run, which then names it. Where the config has a `panel`, such a disease needs a weight there
-too; 0 keeps it out of the panel's joint test.
+database's `concept` table lacks stops the run, which then names it.
 
 ## Choices
 
@@ -105,7 +104,7 @@ too; 0 keeps it out of the panel's joint test.
 | `fit_minimum_sv_minor_allele_frequency`, `fit_minimum_sv_r2` | the same for structural variants, which most often are rare. The template's .0001 is 20 copies among 100,000 people. Below its r² of .1 an SV brings next to nothing: at .5 a fifth of the gain is left ([measured](../benchmarks/results/sv_pays)). The fit's log says how many of each kind it keeps |
 | `fit_memory_gb` | `{"host": GB, "card": GB}`, what a fit may take of the machine's memory, and what it plans with of each graphics card's. `all-of-us memory --config run_config.json` says what the fits need, once the steps before the fit are finished. No fit starts without it. It changes no model, only how many are fitted at once, so a run can go on on a machine with more or less memory: finished models stay |
 | `codec` | `zstd` or `raw`, how the store keeps its genotypes |
-| `panel` | null, or a test planned in advance: `{"primary_fold", "weights"}` with a weight for every disease and trait |
+| `panel` | null, or a test planned in advance: `{"primary_fold", "weights"}` with a weight for each of its diseases and traits. The run can have others too. If it lacks one of the panel's, the test isn't made and the report says so, so `"diseases": []` and `"traits": ["ldl_cholesterol"]` are enough for a run of one trait |
 | `left_out_people` | null (the default), or the path of a list of research IDs, one a line or in a table's column `research_id`. The report's main number, the gain over all traits, leaves these people out, and the number for everybody stands beside it. Without a list there is no main number, and the report says so. Only the report reads the list, so it can be named when everything else is finished: a second start makes only the report and the export again. No ID and no count of them is written anywhere. With a run for each trait, `all-of-us main-number` gives the number over all of them ([the launcher's README](../launcher/workspace/README.md)) |
 | `export` | the report files that may leave the workspace, by name |
 

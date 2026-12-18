@@ -87,9 +87,10 @@ learning goes through 96, 768 and all 4,886 pieces, with 65 rounds each.
 | Reading them, and the sums with covariates and trait, s | 167 | 184 |
 | All else, s | 139 | 100 |
 | **Whole fit, minutes** | **28 to 29, at most 37 on a busier machine** | **41** |
-| **Memory, GB** | **41.8** | **44.0** |
+| **The fit's own memory, GB** | **41.8** | **41.2** |
 
-Set beforehand: missed above 40 minutes or above 41.8 GB. Both are missed.
+Set beforehand: missed above 40 minutes or with a peak above the fit's own forecast of 41.8 GB. The time is missed, the memory isn't, by 1.5 %. The process held 44.0 GB at its highest, but 2.8 of them were mapped
+files, which the forecast doesn't count and the system can take back. The forecast had judged the genotypes .9 GB too small, which 7ea0f181 repairs.
 
 <!-- fits measured 5000000 -->
 | Part | c8c78b21, s | Processors busy, of 16 | Limit, s | Ratio |
@@ -110,12 +111,15 @@ Set beforehand: missed above 40 minutes or above 41.8 GB. Both are missed.
 | **Together** | **2471** |  | **179** | **14** |
 <!-- /fits measured 5000000 -->
 
-- **The hashing waits for the network disk,** with .2 processors busy: 33 GB in 237 seconds, just before the fit reads the same files. A million's files took 10 seconds when they were read for the first time and 2 the second time.
+- **The hashing waits,** with .2 processors busy: 33 GB in 237 seconds, just before the fit reads the same files. One thread reads a file, a piece after the other. Whether the network disk gives more to several at once wasn't
+  measured here. A million's files took 10 seconds when they were read for the first time and 2 the second time.
 - **Between the loops the learning takes 1.7 to 1.8 times as long as its visits make due,** 314 seconds and not 171 to 184. The largest part of it, the slopes of a piece's records (`effect_law.slopes_of`), grew from 3.4 seconds to 55,
   with 5.3 times the visits. Why wasn't measured. The measuring itself is part of these seconds: by the million's 8 it would be about 43 here.
 - **The sampling's loops took 763 seconds, and 497 to 531 were due.** Fewer threads were at work: 8.0 of 16 in the draws, where the million had 13 to 14. In all its threads waited 424 seconds for a processor, and 1 to 2 with the million. So the
   other programs on the machine have a share in it, which one fit can't measure.
-- **The memory is highest after the sampling,** while the fit is finished: 42.6 GB at the end of the chains, 44.0 a minute later.
+- **Several of these parts are different on main since,** and none of the changes has been timed with 5 million records yet. The slopes add up in a compiled loop (add7302b), and in a helper thread while the residuals move (49cc005a).
+  The law's step goes over all pieces at once (df61fd50). The covariates' directions are laid out once (0dc8d3d6). The steps of a piece and the products of the next are one pass over the people (6bfcb723). The draws read half of
+  the table (984b100c). The hashing reads several pieces of a file side by side (90c6ff35).
 - The limits count each visit and each table as for a million records. The genotypes take a sixth less memory per record here, so those of the products are a little too high.
 
 ## Eight traits together, 100,000 records

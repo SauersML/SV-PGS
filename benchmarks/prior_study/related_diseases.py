@@ -24,13 +24,73 @@ from pathlib import Path
 import numba
 import numpy as np
 
-from benchmarks.prior_study.shared_places import ACTIVE, CASES, COPIES, DISEASES, GROUPS, OTHERS, PER_CASES, SEED, Region, _move
+from benchmarks.prior_study.traits import ALPHA
 from benchmarks.summarize import FITS, table_text
+from sv_pgs.dosage_store import CODES_PER_DOSAGE
 from sv_pgs.related_traits import odds_per_liability
 
+SEED = 20261216
 HERITABILITY = 0.008
 SWEEPS, BURN = 2000, 300
+COPIES = 10
+"""One region is far too small for a genome, so a genome is so many copies of it: in each the people are shuffled within their ancestry group, which leaves the LD as it is and makes the copies independent."""
+PLACE_RECORDS = 100
+ACTIVE, CAUSAL_PER_PLACE = 0.1, 2.0
+"""A place of so many neighbouring records is active in a disease with this probability, and then holds so many effects on average."""
+SV_OFTEN, SV_LARGE = 3.0, 2.0
+"""An SV is causal so many times as often as another record of its place, with so many times the variance."""
+GROUPS = 10
+CASES = (50, 200, 500, 2000)
+PER_CASES = 10
+OTHERS = (0.01, 0.3)
+"""The remaining diseases' shares of cases, evenly spread on the log scale."""
+DISEASES = 100
 RARE = PER_CASES * len(CASES)
+
+
+class Region:
+    """The cohort's records without what the ancestry groups explain, and their LD."""
+
+    def __init__(self, root: Path) -> None:
+        samples = np.load(root / "samples.npz")
+        codes = np.load(root / "observed_truth.npy", mmap_mode="r")
+        records = len(codes) // PLACE_RECORDS * PLACE_RECORDS
+        self.group, self.test = samples["group"].astype(np.int64), samples["is_test"].astype(bool)
+        self.genotypes = np.empty((self.group.size, records), dtype=np.float32)
+        for first in range(0, records, 1000):
+            self.genotypes[:, first : first + 1000] = np.asarray(codes[first : first + 1000]).T.astype(np.float32) / CODES_PER_DOSAGE
+        frequency = self.genotypes[~self.test].mean(axis=0) / 2.0
+        for group in np.unique(self.group):
+            members = self.group == group
+            self.genotypes[members] -= self.genotypes[members & ~self.test].mean(axis=0)
+        self.training = self.genotypes[~self.test]
+        self.gram = self.training.T @ self.training
+        self.places = records // PLACE_RECORDS
+        self.place = np.arange(records) // PLACE_RECORDS
+        structural = np.load(root / "variants.npz")["cls"][:records] == 3
+        often = np.where(structural, SV_OFTEN, 1.0)
+        self.share = CAUSAL_PER_PLACE * often / np.bincount(self.place, often)[self.place]
+        """How often a record of an active place has an effect."""
+        self.variance = np.where(structural, SV_LARGE, 1.0) * np.maximum(2.0 * frequency * (1.0 - frequency), 1e-6) ** ALPHA
+        self.variance /= COPIES * ACTIVE * np.sum(self.share * self.variance * np.diag(self.gram) / len(self.training))
+        """An effect's variance per allele, for a heritability of 1 over all copies."""
+
+    def shuffled(self, rng: np.random.Generator) -> np.ndarray:
+        """Whose genotypes each row holds in one copy: the people of the same ancestry group and side in another order."""
+        order = np.empty(self.group.size, dtype=np.int64)
+        for group in np.unique(self.group):
+            for side in (False, True):
+                members = np.flatnonzero((self.group == group) & (self.test == side))
+                order[members] = rng.permutation(members)
+        return order
+
+    def within_groups(self, values: np.ndarray, chosen: np.ndarray) -> np.ndarray:
+        """``values`` [chosen people, columns] less their ancestry group's mean."""
+        result = values.astype(np.float64)
+        for group in np.unique(self.group):
+            members = self.group[chosen] == group
+            result[members] -= result[members].mean(axis=0)
+        return result
 
 
 @dataclass(frozen=True)
@@ -61,6 +121,12 @@ def case_counts() -> np.ndarray:
     """Cases among 100,000 people: ten diseases of each rare kind, then the others from few to many."""
     others = np.exp(np.linspace(*np.log(OTHERS), DISEASES - RARE))
     return np.concatenate([np.repeat(CASES, PER_CASES), np.rint(100_000 * others).astype(np.int64)])
+
+
+@numba.njit(cache=True, fastmath={"reassoc", "contract"})
+def _move(left, row, step):
+    for i in range(left.size):
+        left[i] -= step * row[i]
 
 
 @numba.njit(parallel=True, cache=True, fastmath={"reassoc", "contract"})
