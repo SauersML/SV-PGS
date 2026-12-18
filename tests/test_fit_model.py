@@ -20,7 +20,7 @@ from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import CODES_PER_DOSAGE, DosageStore
 from sv_pgs.effect_law import SavedLaw
 from sv_pgs.fast_scoring import ScoringModel
-from sv_pgs.finished import Unit
+from sv_pgs.finished import IDENTITY_FILE, Unit
 from sv_pgs.fit_model import write_model
 from sv_pgs.full_data_fit import FitCertificate
 from sv_pgs.model_acceptance import FIT_FAILED
@@ -181,7 +181,11 @@ def driver(monkeypatch: pytest.MonkeyPatch) -> _StubDriver:
     return stub
 
 
-def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
+@pytest.mark.parametrize("alleles", [True, False])
+def test_the_artifact_carries_the_whole_certificate_and_the_provenance(tmp_path: Path, store_root: Path, driver: _StubDriver, alleles: bool) -> None:
+    """Also from a store that doesn't record its alleles: a fit doesn't need them."""
+    if not alleles:
+        (store_root / IDENTITY_FILE).unlink()
     cohort = _cohort(np.random.default_rng(2))
     model = fit_model.fit(_request(store_root, cohort.arguments(), tmp_path, 5))
     fitted = driver.results[0].certificate
