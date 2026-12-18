@@ -1,0 +1,62 @@
+"""The effects of variants as they were typed (``benchmarks.as_typed``)."""
+import numpy as np
+import pytest
+
+from benchmarks.as_typed import Linked, best_effects, explained, linked, shares, taper
+
+
+def typed(alleles: np.ndarray, frequency: np.ndarray, quality: np.ndarray, rng: np.random.Generator) -> np.ndarray:
+    """Dosages as ``benchmarks.simulate.imputed`` makes them, not rounded."""
+    known = np.where(rng.random(alleles.shape) < quality[:, None], alleles, frequency[:, None])
+    return known[:, 0::2] + known[:, 1::2]
+
+
+def test_they_are_what_a_regression_on_very_many_people_finds() -> None:
+    rng = np.random.default_rng(1)
+    people, variants = 200_000, 6
+    shared = rng.normal(size=(variants, 2 * people))
+    shared = np.cumsum(shared, axis=0) / np.sqrt(np.arange(1, variants + 1))[:, None]  # neighbours are alike
+    alleles = (shared > np.array([0.3, 0.8, 1.2, 0.0, 1.6, 0.5])[:, None]).astype(float)
+    frequency, quality = alleles.mean(axis=1), np.array([0.98, 0.5, 0.99, 0.97, 0.7, 1.0])
+    genotypes, dosages = alleles[:, 0::2] + alleles[:, 1::2], typed(alleles, frequency, quality, rng)
+    effects = np.array([[0.0, 1.0, 0.0, 0.2, 0.0, -0.3], [0.5, 0.0, 0.1, 0.0, 1.0, 0.0]]).T
+
+    of_all = linked(genotypes, quality, frequency, np.empty((people, 0)))
+    best = best_effects(of_all, quality, effects)
+    centred = dosages - dosages.mean(axis=1, keepdims=True)
+    genetic = effects.T @ genotypes
+    found = np.linalg.solve(centred @ centred.T, centred @ (genetic - genetic.mean(axis=1, keepdims=True)).T)
+    np.testing.assert_allclose(best, found, atol=0.01)
+
+    predicted = found.T @ centred
+    np.testing.assert_allclose(explained(of_all, quality, effects, best), predicted.var(axis=1) / genetic.var(axis=1), atol=0.01)
+    own = found[1:3].T @ centred[1:3]
+    np.testing.assert_allclose(shares(of_all, quality, best, np.array([False, True, True, False, False, False])), np.mean(own * predicted, axis=1) / predicted.var(axis=1), atol=0.01)
+
+
+@pytest.mark.parametrize(("quality", "told"), [(0.9, 0.5), (0.5, 0.77), (0.98, 0.2)])
+def test_a_neighbour_takes_over_what_the_closed_form_for_one_variant_says(quality: float, told: float) -> None:
+    """A variant whose typing has an r2 of q and whose neighbour, typed without error, tells R of it keeps (1 - R) / (1 / q - R)."""
+    people = Linked(np.array([[1.0, np.sqrt(told)], [np.sqrt(told), 1.0]]), np.array([quality * (1 - quality), 0.0]))
+    kept = (1 - told) / (1 / quality - told)
+    best = best_effects(people, np.array([quality, 1.0]), np.array([[1.0], [0.0]]))
+    share = shares(people, np.array([quality, 1.0]), best, np.array([True, False]))
+    assert share[0] == pytest.approx(kept / (kept + (1 - kept) * told), abs=1e-4)
+
+
+def test_a_taper_leaves_a_covariance_a_covariance() -> None:
+    rng = np.random.default_rng(2)
+    place, few = np.sort(rng.random(300)) * 20, rng.normal(size=(300, 40))
+    kept = taper(place, 1.5)
+    assert np.all(kept[np.abs(place[:, None] - place) >= 3] == 0) and np.allclose(np.diag(kept), 1)
+    assert np.linalg.eigvalsh(kept * (few @ few.T))[0] > -1e-9
+
+
+def test_covariates_are_taken_out_even_if_they_repeat_each_other() -> None:
+    rng = np.random.default_rng(3)
+    group = rng.integers(0, 2, 5_000)
+    genotypes = rng.binomial(2, np.where(group, 0.6, 0.1), size=(2, 5_000))
+    both = np.column_stack([group, 1 - group])
+    frequency, quality = genotypes.mean(axis=1) / 2, np.ones(2)
+    apart, together = linked(genotypes, quality, frequency, both).covariance, linked(genotypes, quality, frequency, np.empty((5_000, 0))).covariance
+    assert abs(apart[0, 1]) < 0.02 < 0.2 < together[0, 1]
