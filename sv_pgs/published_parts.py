@@ -118,6 +118,7 @@ def folded(scoring: ScoringModel, parts: Sequence[PublishedPart], folder: Path) 
 
     shift, unsure = moved @ weight, np.empty(rows.size)
     coefficients, positive = laid(scoring.coefficients) + shift, laid(draws.positive)
+    folder.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryFile(dir=folder) as file:
         effects = np.memmap(file, dtype=np.float32, mode="w+", shape=(rows.size, draws.draw_count))
     for start in range(0, rows.size, _AT_ONCE):
