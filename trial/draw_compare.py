@@ -11,14 +11,14 @@ import numpy as np
 
 from sv_pgs import effect_law, visits
 from sv_pgs.piece_sweeps import _UNIT
-from trial import before_visits, old_visits
+from trial import old_visits
 from trial.draw_look import BEFORE, MEMBERS, PASSES, given, load, table_of
 
 
 def new_of(fixed):
     """The new loop's arguments from the old one's."""
     own = list(fixed)
-    own[12], own[13] = visits.Laws(*own[12]), visits.all_measured(1, MEMBERS)
+    own[12] = visits.Laws(*own[12])
     return own
 
 
@@ -35,7 +35,7 @@ def run(draw, own, chains, repeat, effect, found, seed=0):
     own[1] = (own[1] - moved_by(own, effect)).astype(np.float32)
     if draw is visits.draw:
         keys = np.random.SeedSequence([5 + seed, repeat]).generate_state(chains).astype(np.int64)
-        given_now = visits._tasks(own[0], own[13].which[own[14]]), *own[1:]
+        given_now = *own[1:13], np.full(1, -1), np.empty((0, MEMBERS, len(visits.BENT)), dtype=np.float32), *own[14:]
         sides = np.ones(chains, dtype=np.float32),
     else:
         keys, given_now, sides = np.arange(chains) + 1000 * repeat + 10_000_000 * seed, own, ()
@@ -80,7 +80,7 @@ def main():
             for trades in (True, False):
                 said, some, busy = [], {}, {}
                 for turn in range(12):
-                    for name, draw, own in (("old", old_visits.draw, old), ("before", before_visits.draw, new), ("new", visits.draw, new)):
+                    for name, draw, own in (("old", old_visits.draw, old), ("new", visits.draw, new)):
                         here = list(own)
                         here[0] = np.arange(workers)
                         if not trades:
