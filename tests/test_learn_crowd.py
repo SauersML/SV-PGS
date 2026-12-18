@@ -10,8 +10,9 @@ import pytest
 
 from benchmarks import law_test
 from benchmarks.averages import learn_crowd, learn_law
+from benchmarks.averages.law_by_size import Laws, started, swept
 from benchmarks.averages.shared_step import SPREAD, gathered, moved, shared
-from sv_pgs.effect_law import PRIOR_SPREAD, TRAIT, posterior
+from sv_pgs.effect_law import PRIOR_SPREAD, TRAIT, Update, posterior
 
 COLUMNS = 3
 OWN = len(TRAIT)
@@ -103,6 +104,27 @@ def test_the_program_goes_from_a_cohort_s_files_to_laws_that_the_test_of_laws_re
                 assert law.expected.shape == (records,) and np.all(np.isfinite(law.expected)) and law.expected.min() > 0.0
     rounds = np.load(tmp_path / "laws" / "weak_0.many.6.rounds.npz")
     assert rounds["traits"].tolist() == names[:2] and rounds["numbers"].shape[:2] == (4, 2) and rounds["common"].shape == (4, 2 * rounds["names"].size)
+
+
+def test_a_trait_alone_learns_in_all_rounds_what_today_s_learner_does():
+    rng, count, people, rounds, sweeps = np.random.default_rng(12), 1500, 100_000, 40, 40
+    marks = np.column_stack([rng.random(count) < 0.2, rng.standard_normal(count)]).astype(float)
+    columns, base = marks - marks.mean(axis=0), np.zeros(count)
+    effect = (rng.random(count) < 1.0 / (1.0 + np.exp(3.5 - np.log(6.0) * columns[:, 0]))) * rng.normal(0.0, 0.012, count)
+    scores = people * effect + np.sqrt(people) * rng.standard_normal(count)
+    products = [learn_law.Products.of(np.diag(np.full(count, float(people), np.float32)), scores, people + 2.0 * effect @ scores - people * effect @ effect, people, 1)]
+    with ThreadPoolExecutor(4) as pool:
+        few = learn_crowd.learn(products, [[0]], columns, base, [3], rounds, sweeps, pool, (1e-3, 1e-3))[0]
+        update, laws, everywhere = Update("few", products[0].level(), 2, len(products[0].stretches), rounds, 5), Laws(1, products[0]), range(len(products[0].stretches))
+        effects, explained = started(products)
+        for turn in range(rounds):
+            laws.put([0], everywhere, learn_law.each(update.numbers, columns, base), slice(0, count))
+            slopes, _means = swept(products, laws, effects, explained, sweeps if turn == 0 else sweeps // 8, sweeps, 900_000_000 + 1_000_000 * turn, pool, columns, np.full((1, len(everywhere)), update.pieces))
+            update.take(everywhere, [slopes[0, at] for at in everywhere])
+    today = update.found()
+    apart = (few.late("numbers")[0] - today["numbers"]) / today["draws"].std(axis=0)
+    assert np.abs(apart).max() < 0.3, apart
+    np.testing.assert_allclose(few.late("matters"), today["matters"], atol=0.15)
 
 
 def test_a_crowd_of_weak_traits_finds_the_useful_column_and_leaves_the_other(tmp_path: Path):
