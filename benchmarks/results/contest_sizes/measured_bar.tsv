@@ -1,0 +1,19 @@
+people	heritability	svpgs	condition	verdict	why
+10000	0.05	svpgs 6424fcc7	1 most accurate	not all fits are there	
+10000	0.05	svpgs 6424fcc7	2 nowhere surely behind	not all fits are there	infinitesimal: ridge
+10000	0.05	svpgs 6424fcc7	3 right size	not all fits are there	2 kinds with enough r2
+10000	0.05	svpgs 6424fcc7	4 every fit ends	not all fits are there	
+10000	0.05	svpgs 6424fcc7	5 fast enough	not all fits are there	55 s and 0.5 GB against 356 s and 1.7 GB
+10000	0.008	svpgs 6424fcc7	1 most accurate	missed	not surely ahead of elastic, megaprs
+10000	0.008	svpgs 6424fcc7	2 nowhere surely behind	missed	infinitesimal: ridge
+10000	0.008	svpgs 6424fcc7	3 right size	missed	infinitesimal: 1.38; sparse: 1.44
+10000	0.008	svpgs 6424fcc7	4 every fit ends	met	
+10000	0.008	svpgs 6424fcc7	5 fast enough	met	47 s and 0.5 GB against 365 s and 1.7 GB
+30000	0.05	svpgs 6424fcc7	1 most accurate	not all fits are there	
+30000	0.05	svpgs 6424fcc7	2 nowhere surely behind	not all fits are there	infinitesimal: ridge
+30000	0.05	svpgs 6424fcc7	3 right size	not all fits are there	2 kinds with enough r2
+30000	0.05	svpgs 6424fcc7	4 every fit ends	not all fits are there	
+99999	0.05	svpgs 6424fcc7	1 most accurate	not all fits are there	not surely ahead of gblup, megaprs
+99999	0.05	svpgs 6424fcc7	2 nowhere surely behind	not all fits are there	another mean is higher: infinitesimal: ridge +0.0012
+99999	0.05	svpgs 6424fcc7	3 right size	not all fits are there	2 kinds with enough r2
+99999	0.05	svpgs 6424fcc7	4 every fit ends	not all fits are there	

@@ -152,7 +152,7 @@ machines and their disks. **Storage and database queries come on top**, because 
 
 ## What the database queries cost
 
-A run with diseases asks the database for their people; a trait with a table of your own asks nothing. The queries have a limit of their own, `QUERY_CAP_USD`
+A run with diseases, or with measured traits that the package names, asks the database for their people; a trait with a table of your own asks nothing. The queries have a limit of their own, `QUERY_CAP_USD`
 ($10 if you name none). This says in dollars what they cost, runs none and is free:
 
     uv run all-of-us queries --config my_run_config.json

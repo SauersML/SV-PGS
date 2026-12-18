@@ -3,7 +3,7 @@
     python -m benchmarks.yes_no_judge cohort SOURCE LAWS COHORT             the traits, on the people and records of a contest cohort; with --reference two others
     python -m benchmarks.yes_no_judge judge COHORT OUT [TRAIT ...]          the ceiling and the ridge, a json file for each trait; several jobs may share the list
     python -m benchmarks.yes_no_judge table COHORT OUT [NAME:UNIT=PLACE ...] both beside the scores of other methods, all judged alike
-    python -m benchmarks.yes_no_judge compare OUT NEW[,NEW] OLD             two methods of that table, paired by trait
+    python -m benchmarks.yes_no_judge compare OUT NEW[,NEW] OLD [--first]   two methods of that table, paired by trait; --first: the twelve that are fitted first
 
 **The traits** (``TRAITS``) are fixed here, before any fit. LAWS holds the laws of evolved traits (``evolved_traits law_cohort``): how often a variant acts and how large its effect is, by its type and
 frequency. Each trait has effects and noise of its own, on a liability of variance 1. COHORT has the format of ``law_test``, so whatever runs there runs here.
@@ -26,7 +26,16 @@ rows of ``learn_law`` are shown and decide nothing.
 - A search that isn't through after three hours on four processors, a limit set before its first fit, has r2 0 and is named: ``judged16_harsh``, ``judged26_sparse`` and ``judged28_sparse``, at 20, 5 and 1 % cases. The samples
   have to meet every limit with these three and without them. If the two counts disagree the verdict is open, and the three get a longer limit. This was added before anybody had read an accuracy.
 - ``judged25_sparse`` stopped because 8 GB of memory were too few, which says nothing about the search. Fitted again with 27 GB it has a score.
-- With ten traits a share a true loss of one standard error passes about every second time, so each difference is given with its error."""
+- With ten traits a share a true loss of one standard error passes about every second time, so each difference is given with its error.
+
+**Twelve of them come first** (``TWELVE``), because a fit by samples takes hours. This was added at 12:20 on 18 December 2026, before the package had fitted any of the forty by samples and before
+anybody had read an accuracy of the search. Those of ``learn_law`` on twenty of them were known; the twelve go by kind, share and heritability alone.
+
+- It is decided after these twelve if their mean difference in r2 is at least three times its standard error, for the samples or against them. It is decided for the samples as well if they are level: if two standard errors
+  below the difference is still above -.005.
+- The samples go in only if they also gave all twelve a score, their mean slope over the twelve isn't further from 1 than the search's, and no learned law expects more than three times its trait's true variance.
+- Four traits are too few to judge 1 % of cases. If the samples' mean r2 is below the search's there by more than one standard error, the other traits of 1 % are fitted before anything is decided.
+- In every other case the rest of the forty follow, and the rule above decides."""
 from __future__ import annotations
 
 import argparse
@@ -35,7 +44,7 @@ import itertools
 import json
 import resource
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -67,6 +76,9 @@ def traits() -> dict[str, tuple[str, float, float]]:
 
 
 TRAITS = traits()
+TWELVE = tuple(f"judged{number:02d}_{kind}" for kind, numbers in (("weak", (0, 2, 4)), ("middle", (8, 10, 12)), ("harsh", (17, 18, 20)), ("sparse", (24, 27, 29))) for number in numbers)
+"""Each kind once at 20, 5 and 1 % of cases, with the higher heritability, where effects are strong and a fit by samples can run away. Where the search ran out of time on that one (``judged16``, ``26`` and ``28``) it is the
+one with the lower heritability, which leaves out three failures of the search."""
 REFERENCE = {"reference0_middle": ("middle", 0.05, 0.05), "reference1_middle": ("middle", 0.01, 0.05)}
 """Two more, which are in no table: who builds a method may compare every record's mean with the exact one on them, with either link."""
 CHAINS, FIRST, BURN, SWEEPS, THIN = 16, 200, 200, 500, 20
@@ -527,7 +539,7 @@ def judge(folder: Path, out: Path, names: list[str], workers: int, link: str) ->
         unit = 1.0 / np.sqrt(1.0 - heritability) if link == "probit" else float(kept[f"slope_{name}"]) / (share * (1.0 - share))
         row = {"trait": name, "kind": kind, "share": share, "heritability": heritability, "cases": int(values.sum()), "variance": float(truth.var())}
         effects, row["ridge_variance"], _ = ridge(dosages, covariates[training], values, 1e-6, 0.05)
-        row |= {f"ridge_{key}": value for key, value in judged(truth, outside, effects @ held).items()} | {"ridge_seconds": time.perf_counter() - began}
+        row |= {"ridge_r2": judged(truth, outside, effects @ held)["r2"], "ridge_seconds": time.perf_counter() - began}  # its slope needs the truth on the log odds: ``table``
         began, exact = time.perf_counter(), Ceiling(codes, dosages, covariates[training], values, law_test.Law(folder / "laws" / f"{name}.true.npz", None, 1.0), unit, workers, link)
 
         def halves(means: np.ndarray) -> list[np.ndarray]:
@@ -612,8 +624,8 @@ def table(folder: Path, out: Path, others: list[str], laws: list[str]) -> None:
     print((out / "shares.tsv").read_text())
 
 
-def compare(out: Path, new: list[str], old: str) -> None:
-    """``compare.tsv``: for each share of cases, and for the thirty traits above .1 % together, the mean r2 of both, their difference with its standard error over the traits, and the mean slopes. Of several
+def compare(out: Path, new: list[str], old: str, among: Iterable[str] = TRAITS) -> None:
+    """``compare.tsv``: for each share of cases ``among`` these traits, and for all above .1 % together, the mean r2 of both, their difference with its standard error over the traits, and the mean slopes. Of several
     ``new`` ones a trait counts with their mean. ``new_expects`` is the most that a learned law expects, over the true variance. If a method gave a trait no score, the same rows follow without such traits."""
     with (out / "traits.tsv").open() as handle:
         rows = {(row["score"], row["trait"]): row for row in csv.DictReader(handle, delimiter="\t")}
@@ -623,11 +635,13 @@ def compare(out: Path, new: list[str], old: str) -> None:
         found = [[float(rows[way, name][field]) for way in ways if rows[way, name][field]] for name in names]
         return np.array([np.mean(values) for values in found if values])
 
-    missing = {name for name in TRAITS if not all(rows[way, name]["slope"] for way in (*new, old))}
+    missing = {name for name in among if not all(rows[way, name]["slope"] for way in (*new, old))}
     with (out / "compare.tsv").open("w") as handle:
         print("counted", "cases", "traits", "new", "old", "difference", "error", "new_slope", "old_slope", "new_expects", sep="\t", file=handle)
         for left_out, share in itertools.product((set(), missing) if missing else (set(),), (*SHARES, None)):
-            names = [name for name, (_kind, own, _heritability) in TRAITS.items() if name not in left_out and (own > SHARES[-1] if share is None else own == share)]
+            names = [name for name in among if name not in left_out and (TRAITS[name][1] > SHARES[-1] if share is None else TRAITS[name][1] == share)]
+            if not names:
+                continue
             gaps = mean(names, new, "r2") - mean(names, [old], "r2")
             print("with a score" if left_out else "all", "above .001" if share is None else share, len(names), f"{mean(names, new, 'r2').mean():.4f}", f"{mean(names, [old], 'r2').mean():.4f}", f"{gaps.mean():.4f}", f"{gaps.std(ddof=1) / np.sqrt(gaps.size):.4f}",
                   f"{mean(names, new, 'slope').mean():.3f}", f"{mean(names, [old], 'slope').mean():.3f}", f"{max((float(rows[way, name]['expects']) for way in new for name in names if rows[way, name]['expects']), default=np.nan):.3g}", sep="\t", file=handle)
@@ -656,6 +670,7 @@ def main() -> None:
     pair.add_argument("out", type=Path)
     pair.add_argument("new", help="a method of the table, or several with commas")
     pair.add_argument("old")
+    pair.add_argument("--first", action="store_true", help="only the twelve traits that are fitted first")
     given = parser.parse_args()
     if given.command == "cohort":
         cohort(given.source, given.laws, given.out, given.reference)
@@ -664,7 +679,7 @@ def main() -> None:
     elif given.command == "table":
         table(given.folder, given.out, given.others, given.laws)
     else:
-        compare(given.out, given.new.split(","), given.old)
+        compare(given.out, given.new.split(","), given.old, TWELVE if given.first else TRAITS)
 
 
 if __name__ == "__main__":

@@ -71,6 +71,8 @@ a million records, and .5127 and .5113 for 100,000 with the first two. A million
 - **Other programs make every part slower,** though they take no processors: while the fit learned and sampled, its threads waited 13 seconds in all for one. 2d45d552 takes 481 seconds at a load of 43 to 76,
   549 at 60 to 67 and 593 at 82 to 97. So a time counts only with the processor and the load beside it, and a gain only from two versions in turns on one machine.
 - **6cd1f14a samples with four reads in place of ten.** That is most of its gain over a4d992b6. Its r2 is .0006 lower, in one trait with the same random numbers, which doesn't tell whether four reads predict worse.
+- **The same threads in the draws and in the pass over the people saved nothing.** OpenMP ends a thread when a loop has fewer than the one before and makes it anew later. fdf71517 starts all 16 in both loops and leaves the pass's last one without a task;
+  a3ad08e2 is the same version without that. In turns on one EPYC 9534 at a load of 57 to 59 the learning and the sampling took 130 and 138 seconds with it, 129 and 121 without. The numbers of the fits are the same. It is gone again.
 - **The learning reads more since 8508695d:** 65 rounds on the whole genome in place of 16, each through an eighth of it. The sampling has 16 chains over two layouts of the pieces in place of 32 over one.
 - It is one simulated trait and one draw of it.
 
@@ -167,6 +169,26 @@ EPYC 9534 that others used as well, at loads of 33 to 44. All four converged; r2
 | **The whole fit** |  | **179, 160** | **157, 147** |
 
 Threads that wait for the last one of a pass now take up to about a fifth of the processors' time in the passes of the learning.
+
+## A visit of the draws of a measured trait
+
+What a processor takes for one chain's visit of one record, the trades between neighbours included, in the loop alone at 52c9edae: 4 threads of a quiet EPYC 7763. The ranges are over 4 and 8 chains and three orders in which this
+loop and two newer ones were loaded:
+
+| Records in the piece | This loop, ns | One loop for all, ns | The same in whole numbers, ns |
+|---|---|---|---|
+| 1,024 | 287 to 305 | 290 to 345 | 311 to 392 |
+| 763 | 238 to 251 | 240 to 301 | 228 to 292 |
+
+The newer ones (385f5d27, 720de613) are gone again. Copies of one and the same newer loop took up to a third longer where another copy had been loaded before in the same process, and why isn't known. So two forms of a loop in one process
+have to be timed in both orders.
+
+**2.6 to 2.8 times the limit** at 1,024 records, on a quiet machine and for the loop alone. The tables on this page count 500 instructions of 32 bytes a visit, 100 ns, and the trades as an eleventh visit beside the ten passes of a
+read. The times above have the trades in them and are divided by the ten passes, so the limit beside them is 110 ns.
+
+Counted by hand from the code, perhaps a tenth off, the loop takes about 655 such instructions a visit without the trades. 384 of them go through the record's row of the table, whose 16-bit numbers are widened and converted
+first. Multiplied in whole numbers the row would take about 195 and a visit about 470, but the loop of that kind in the table above was not faster. In the sampling of a whole fit with a million records a visit took about 1,150
+instructions, the trades among them. Where the difference comes from isn't known yet.
 
 ## Eight traits together, 100,000 records
 

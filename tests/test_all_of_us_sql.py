@@ -18,7 +18,7 @@ import pytest
 import sqlglot
 from sqlglot.optimizer.scope import traverse_scope
 
-from all_of_us.phenotypes import PersonOccasions, cases_and_controls, measurement_targets, person_occasions
+from all_of_us.phenotypes import PersonOccasions, _reported_trait_counts, cases_and_controls, measurement_targets, person_occasions
 from all_of_us.trait_definitions import DISEASE_DEFINITIONS, disease_named, disease_of, trait_named
 from all_of_us.trait_queries import check_diagnosis_codes, diagnosis_codes_sql, disease_sql, measurement_sql
 from tests.made_up_cdr import CONCEPTS, CONCEPT_ANCESTORS, DATASET, FEMALE, MALE, PAIN, SELF_REPORT_TYPE, SYNTHETIC_CONCEPTS, SYNTHETIC_CONCEPT_ANCESTORS, _Cdr, _date, cdr  # noqa: F401
@@ -124,6 +124,7 @@ def test_egfr_readings_are_the_ckd_epi_2021_equation_of_each_days_creatinine(cdr
         persons = occasions.person_count
         return type("Fit", (), {
             "exponent": 1.0, "level_variance": 1.0, "noise_second_moment": 1.0, "log_evidence": 0.0, "repeatability": 0.5, "repeatability_deviation": 0.1,
+            "gross_error": np.zeros(occasions.values.size),
             "level_mean": np.arange(1.0, persons + 1.0), "reliability": np.arange(1.0, persons + 1.0) / 8.0,
         })()
 
@@ -329,6 +330,14 @@ def test_gross_errors_reach_the_model_and_are_downweighted_by_its_learned_densit
     contaminated_rows, contaminated_summary = measurement_targets(mcv, cdr.measurement_rows(mcv))
     clean_rows, clean_summary = measurement_targets(mcv, clean.measurement_rows(mcv))
     assert contaminated_summary["n_occasions"] == clean_summary["n_occasions"] + len(typo_people)
+    # The metadata say how many people have one, as a count of people may be written, and the repeatability stays that of the ordinary readings.
+    typos = len(typo_people) / contaminated_summary["n_occasions"]
+    assert (contaminated_summary["n_persons_with_gross_errors"], contaminated_summary["gross_error_share"]) == (len(typo_people), pytest.approx(typos))
+    assert (clean_summary["n_persons_with_gross_errors"], clean_summary["gross_error_share"]) == (0, 0.0)
+    assert abs(contaminated_summary["repeatability"] - clean_summary["repeatability"]) < clean_summary["repeatability_sd"]
+    written = [_reported_trait_counts(summary) for summary in (contaminated_summary, clean_summary)]
+    assert [each["n_persons_with_gross_errors"] for each in written] == ["1-20 (suppressed)", "0"]
+    assert [each["gross_error_share"] for each in written] == ["suppressed", 0.0]
     contaminated = {row["person_id"]: row for row in contaminated_rows}
     reference = {row["person_id"]: row for row in clean_rows}
     level_variance = contaminated_summary["level_variance"]

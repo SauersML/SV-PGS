@@ -33,7 +33,6 @@ try:
     from launcher.workspace import budget_guard, spend
     from launcher.workspace.cloud import (
         ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, left_in, records, reusable, same_versions, step_versions,
-        unreleased,
     )
     from launcher.workspace.submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE, has_gpus, unfit_disk
 except ImportError:  # run as a script, from its own directory
@@ -41,7 +40,6 @@ except ImportError:  # run as a script, from its own directory
     import spend
     from cloud import (
         ARMS, COMMAND_SECONDS, COMPLETE, PREPARED, REGIONS, Gcloud, RoundError, holders, left_in, records, reusable, same_versions, step_versions,
-        unreleased,
     )
     from submit import GPU_EXTRAS, JOB, LOCAL_SSD_GB, WORKSPACE, has_gpus, unfit_disk
 
@@ -387,9 +385,6 @@ def build(spec: dict, cloud, repository: Path) -> Plan:
                 plan.check(False, f"{run_id}: its job would convert the store again ({made['store']}): name a base whose store this commit keeps")
         plan.runs.append({"run_id": run_id, "trait": trait["name"], "base": base, "reuse": taken, "made": made,
                           "config": None if base not in bases else run_config(bases[base], run_id, spec)})
-    for run in plan.runs:
-        if "phenotypes" in run["made"] and (no := unreleased(run["config"] or {})):
-            plan.check(False, f"{run['run_id']}: {no}")
     foreign = sorted({key for run in plan.runs for key in run["config"] or {}} - config_keys((commit / "all_of_us/config.py").read_text(encoding="utf-8")))
     plan.check(not foreign, "config: the commit knows every key of the runs' configs" + (f", but not {', '.join(foreign)}: take them out of the base runs' run_config.json" if foreign else ""))
     unset = [run["run_id"] for run in plan.runs if run["config"] is not None and not run["config"].get("fit_memory_gb")]

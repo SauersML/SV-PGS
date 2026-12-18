@@ -4,6 +4,7 @@ from __future__ import annotations
 import itertools
 from collections.abc import Callable
 from dataclasses import replace
+from typing import Any
 
 import numpy as np
 import pytest
@@ -411,7 +412,7 @@ def test_a_stopped_chain_goes_on_to_the_bit_after_a_new_size_and_a_read_of_a_par
     # Who gathers the laws gets what the sums would have, and no sums are made.
     gathered = np.zeros_like(sampler.sums.get())
 
-    def gather(number: int, laws: object) -> None:
+    def gather(number: int, laws: Any) -> None:
         for column, own in enumerate(np.moveaxis(laws.get(), 1, 0)):
             gathered[:, other.layout.members[number].get(), column // 2] += own
 

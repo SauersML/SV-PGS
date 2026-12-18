@@ -40,21 +40,23 @@ from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 from sv_pgs.trait_data import Trait
 from sv_pgs.visits import SUMS, Law
 
-# Measured (benchmarks.averages.reads_needed, its way ``nothing_moving``): in seven cases of measured traits with their laws held, after 2 + 8 reads of 10 passes from no effects, 16 chains lose
-# .0006 of r2 against endless ones, .0011 in the worst case, and 32 lose .0004 and .0009. The borders of the pieces moved from read to read then. Now they stay, and these cases lose more; with 100,000 people and
-# a million records one trait's r2 was no lower for it. How long is chosen by hand: go on until the chains' own error, which the log states, is below what the scorer needs.
+# Measured with 100,000 people, a million records and laws learned once, after 4 reads (``READS_ON``), three times each by turns: 16 chains have the r2 of 32 in a weak trait, to .0001, and .0003 more (.0002
+# either way) in one with 10,000 effects. In a small case, 20,000 records and a weak trait, they have .0007 less (.0003) of .0107; no reads went on until ``_certain`` then. In seven cases with given laws, after
+# 2 + 8 reads of 10 passes from no effects, 16 chains lose .0006 of r2 against endless ones, .0011 in the worst case, and 32 lose .0004 and .0009. The borders of the pieces moved from read to read there; since they
+# stay, these cases lose more. How long is chosen by hand: go on until the chains' own error, which the log states, is below what the scorer needs.
 CHAINS, PASSES, BURN, READS = 16, 10, 2, 8
 """Chains, passes over a piece at each read of the genotypes, the reads before anything is averaged and those after."""
 
 # Measured against 2 + 8 reads, 100,000 people, where the first stretch is enough, with borders that moved (``CHAINS``): on 8 fresh traits with 100,000 records r2 is .0001 lower (.0008 either way;
-# .0036 in the worst trait), at a million records .0005 in four fits of one trait. As many people have their true score in the 90 % intervals, to .001. After 2 reads it is .0016 and .0007 lower, and .0087 in the worst trait. 4 are also the
+# .0036 in the worst trait), at a million records .0005 in four fits of one trait. As many people have their true score in the 90 % intervals, to .001. After 2 reads it is .0016 and .0007 lower, and .0087 in the worst trait. With borders
+# that stay, at a million records, 16 chains after 4 reads have the r2 of 32 after 4 + 24 in a weak trait, to .0001, and .0003 less (.0002) in one with 10,000 effects. 4 are also the
 # fewest that leave the DRAW_COUNT of a fit one state of every chain after each. The longest is a bound of the work: of 128 fits with 1,000 people 3 came to it.
 READS_ON, LONGEST = 4, 32
 """The reads of the first stretch and of the longest one, for chains that go on under the law they stood under before (``sample_further``). Only the last stretch counts, and it is the first after which
 the chains are ``_certain``."""
 
 # With 1,000 people and the true law the score's slope lies .050 from the exact one after 4 reads (root mean square of 48 draws; 8 are off by more than .05), for the chains are still on their way from a
-# size of 1. By these limits it is .014, and none is. A mean that is off by a quarter of the posterior's deviation widens an interval by 3 % (the root of 1 + 1/16), so more reads tell a weak trait nothing.
+# size of 1. By these limits it is .017, and 1 is. A mean that is off by a quarter of the posterior's deviation widens an interval by 3 % (the root of 1 + 1/16), so more reads tell a weak trait nothing.
 SURE, PART = 0.025, 0.25
 """How far off the size of the chains' score may be: this share of it, or this part of its posterior deviation where that is more."""
 

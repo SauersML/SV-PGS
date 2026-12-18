@@ -132,11 +132,11 @@ what = "The alleles of a repeat are records of their own, each with its own effe
 calculated = "repeat_length"
 at_most = ["measured", "20% cases", "5% cases", "1% cases"]
 on_main = "no"
-found = "5,269 repeats on chromosome 22 in public phased haplotypes, 417 of them with an SV, .41 of all SVs there. At medium strength their alleles hold .08 of an effect that goes by length, where one number for the length holds .42. At most: every repeat is taken to act by its length in a straight line, and no neighbour to help. Tried with scores that know the law, 400 made-up traits and true genotypes: the length as one more record brings .0064 (.0009) if all repeats act by it and .0029 (.0006) if half do, and costs .0006 (.0002) if none does, more than the .0004 that was allowed. If an effect only begins beyond a length, it brings .0009 of a possible .0161. Among the SVs that long reads find, .73 lie in a tandem repeat"
+found = "5,269 repeats on chromosome 22 in public phased haplotypes, 417 of them with an SV, .41 of all SVs there. At medium strength their alleles hold .08 of an effect that goes by length, where one number for the length holds .42. At most: every repeat is taken to act by its length in a straight line, and no neighbour to help. Tried with scores that know the law, 400 made-up traits and true genotypes: the length as one more record brings .0064 (.0009) if all repeats act by it and .0029 (.0006) if half do, and costs .0006 (.0002) if none does, more than the .0004 that was allowed. If an effect only begins beyond a length, it brings .0009 of a possible .0161. With genotypes imputed from 250 common SNVs per megabase, which know the length with an r2 of .46, it brings .0007 (.0003) if all act by it and .0002 (.0002) if half do, and costs .0002 (.0001) (`repeat_length_scores.tsv`). Among the SVs that long reads find, .73 lie in a tandem repeat"
 source = "`repeat_length.tsv`"
 commit = "b3506cd7"
 file = "sv_pgs/annotation_design.py"
-next = "again once traits share a law, which would learn whether lengths matter and could take the cost away. With imputed genotypes it is being measured"
+next = "again once traits share a law, which would learn whether lengths matter and could take the cost away. Then only for repeats that were called: with imputed ones there is nothing to gain"
 
 [[place]]
 place = "Effects of haplotypes"
@@ -249,11 +249,11 @@ next = "to be lowered once the variants of a gene share an effect"
 [[place]]
 place = "The same for the whole score, all variants"
 under = "Limits on frequency and quality in the fit"
-what = "The template also leaves out small variants under .01, and with them nearly all that break a gene"
+what = "The template leaves out small variants under .01, and until 45cafc8a nearly all that break a gene went with them. Since then those have the SVs' limit, and since ad8b9ce9 one letter that makes a stop, three in ten of them, is recognised too"
 calculated = "all_limits"
-on_main = "no"
-found = "the same calculation, for genotypes without errors. Rare variants that are only imputed say less, so less is lost. Where the variants of a gene share an effect it is .0143, .0065, .0030 and .0009"
-source = "`limits.tsv`"
-file = "launcher/workspace/run_config.template.json"
-next = "proposed: small variants that break a gene get the SVs' limit. Then .0002 is lost for a measured trait"
+on_main = "yes"
+found = "the same calculation, for genotypes without errors, for the limits before 45cafc8a. Rare variants that are only imputed say less, and those with an r2 under .3 are still left out, so less was lost and less is won. With the limits of today .0002 is left for a measured trait and .0001 or less for the others. Where nothing names the bases of a single changed letter, stops aren't recognised. If they carry as much as the others, .0017 is left there for a measured trait: .3 of what was lost before and .7 of what is left today. Where the variants of a gene share an effect, .0143, .0065, .0030 and .0009 was lost. No fit has measured any of it"
+source = "`limits.tsv`, `gene_breaking.tsv`"
+file = "all_of_us/fit.py, all_of_us/genes.py"
+next = "none needed. .0002 is left for a measured trait, but .0017 in a run on plain files whose IDs don't end in the two alleles. All of it is calculated. The lower limit adds about 7,800 variants on chromosomes 1 to 22 by gnomAD's exomes, scaled from 243 on two of them"
 

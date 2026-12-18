@@ -16,6 +16,7 @@ from scipy import stats
 from all_of_us import held_out_comparison, probability_calibration
 from all_of_us.across_traits import CANNOT_BE_SCORED, EVERYBODY, MAIN, OWN_GAIN_ERROR, TOO_FEW, Tested, UNREAD, across_traits, main_people
 from all_of_us.config import ARMS, WorkspaceConfig
+from all_of_us.fit import kind_floors
 from all_of_us.held_out import (
     HeldOutCell,
     STACKING_SPLITS,
@@ -393,6 +394,10 @@ def run_tests(run: Run, read: RunReading) -> tuple[list[Tested], list[tuple[str,
     return [one for tested, _few_apart in made for one in tested], [cell for _tested, few_apart in made for cell in few_apart]
 
 
+OF_DISEASES = "Fits of yes/no traits are still being repaired: with few cases, ridge regression found more in our tests."
+"""What the report of a run with diseases says of them, as the launcher does before it (launcher.workspace.submit). Goes away with the repair."""
+
+
 def report_step(run: Run, directory: Path) -> dict[str, Any]:
     """The tables of every method's held-out accuracy and of their paired comparisons (``output_tables``), per trait over all held-out
     rows, each fold, ancestry group and half, and the traits combined. Each fold is read with its own model and weighted by its rows
@@ -408,7 +413,7 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
     tested, few_apart = run_tests(run, read)
     variants = run.summary("fit")["variants"]
     tables = {
-        VARIANTS.name: [(kind, variants[kind]["in_the_store"], variants[kind]["in_the_fit"], *floors) for kind, floors in zip(("small", "structural"), run.config.fit_floors(), strict=True)],
+        VARIANTS.name: [(kind, variants[kind]["in_the_store"], variants[kind]["in_the_fit"], *floors) for kind, floors in kind_floors(*run.config.fit_floors()).items()],
         ACCURACY.name: accuracy,
         COMPARISON.name: comparison,
         QUARANTINED.name: [(name, "; ".join(arms)) for name, arms in quarantined.items()],
@@ -426,6 +431,7 @@ def report_step(run: Run, directory: Path) -> dict[str, Any]:
         "uncertified": sorted(uncertified),
         "no_genetic_signal": silent,
         "panel": panel_summary,
+        **({"diseases": OF_DISEASES} if TraitType.BINARY in cohort.trait_types else {}),
         "baselines": list(read.baselines),
         "baselines_refused": read.refused_baselines,
         "baselines_incomplete": list(read.incomplete_baselines),

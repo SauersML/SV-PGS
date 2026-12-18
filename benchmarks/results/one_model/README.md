@@ -1,6 +1,6 @@
 # What does one model of many traits bring over each of its parts alone?
 
-**Answer.** On made-up traits drawn from the model's own family, it beats relations between traits, on average the best single part, by .016 of r2 (standard error .003) at weak traits and by .001 to .011 at stronger and still weaker ones, averaged over the scenarios. At worst it is .005 (.006) below the best part, with useless annotations. Real traits were not tested.
+**Answer.** On made-up traits drawn from the model's own family, it beats relations between traits, on average the best single part, by .016 of r2 (standard error .003) at weak traits and by .001 to .011 at stronger and still weaker ones, averaged over the scenarios. At worst it is .005 (.006) below the best part, with useless annotations. Real traits were not tested. **With a crowd the chain does not forget its start in the sweeps used here,** so its r2 is that of the program as run, not of the exact posterior, and its intervals for the laws can't be trusted.
 
 The model draws four things together, in one chain: effects that a trait passes on to others, the law of each trait's effects, what the other traits' laws say about it, and what the records' annotations change. Each part alone is the same chain with the rest left out.
 
@@ -51,10 +51,20 @@ The joint step moves a relation together with the effects that it explains. It i
 - **The crowd makes an annotation's factor about twice as exact, but its interval too narrow.** In the four scenarios where all traits have the same true annotations, the 95 % interval of the common one is 1.1 to 1.8 wide on average instead of 2.3 to 2.8. It holds the truth in 82 to 92 % of the traits (without the crowd 85 to 91 %), for the rare one in only 61 to 83 % (86 to 89 %).
 - **Scores have the right size:** over all traits of a cell the slope is .98 to 1.03 at .2 and stronger and .94 to 1.05 at .06.
 - **A person's 90 % interval** holds the genetic value in 90 to 93 % at 1 and 4, 85 to 90 % at .2 and .25, and 79 to 92 % at .06.
-- **The two starts of a fit** end .012 to .029 of r2 apart at .25 and weaker; the score is the mean of both. Chains six times as long change r2 by -.002 to +.006 (.006) in 12 data sets with half and with nothing shared, and leave the starts about as far apart. So more sweeps are not what is missing.
+- **The two starts of a fit** end .012 to .029 of r2 apart at .25 and weaker; the score is the mean of both. Chains six times as long change r2 by -.002 to +.006 (.006) in 12 data sets with half and with nothing shared, and leave the starts about as far apart. So even six times the sweeps are far too few; the next section says where the chain is slow.
 - **Time:** 46 s a data set on one core, against 18 s for `alone` and 38 s for `relations`, in this small program.
 
 `table.tsv` has every scenario, strength and arm: r2, the one model's r2 less it with its standard error over data sets, slope with its standard error, `inside`, `apart` and seconds.
+
+## Is the chain right?
+
+Checked on traits drawn from the chain's own prior: eight traits, 500 records, two annotations, 1,000 sweeps. There a right chain that has forgotten its start must hold the truth in 95 % of its 95 % intervals.
+
+- **Begun at the truth, nothing drifts.** Over 200 data sets the largest of 78 mean drifts is 2.4 standard errors with a crowd, and 2.3 of 72 for each trait alone. So no step is visibly wrong.
+- **Begun as in the tables, the laws are off** (300 data sets). With a crowd the interval of an annotation's factor holds the truth in 83 % (standard error 1), that of the log odds of acting in 63 %, and these odds are 1.11 (.06) too high. For each trait alone it is 91 to 92 %, 88 % and .16 (.03).
+- **The slow part is the crowd's middle for the odds of acting.** It stays near where it began for most of the 1,000 sweeps. Few acting records with effects alike and many with very unequal ones describe nearly the same trait, so r2 depends little on it.
+
+The programs of these two checks are not in the repository.
 
 ## What it doesn't show
 

@@ -174,6 +174,7 @@ def _captured_occasions(monkeypatch, definition: MeasurementDefinition, rows) ->
         persons = occasions.person_count
         return type("Fit", (), {
             "exponent": 1.0, "level_variance": 1.0, "noise_second_moment": 1.0, "log_evidence": 0.0, "repeatability": 0.5, "repeatability_deviation": 0.1,
+            "gross_error": np.zeros(occasions.values.size),
             "level_mean": np.arange(persons, dtype=np.float64), "reliability": np.full(persons, 0.5),
         })()
 

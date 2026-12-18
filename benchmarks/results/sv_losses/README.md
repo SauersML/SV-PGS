@@ -6,17 +6,17 @@
 
 **Answer.** With 100,000 people the largest gain depends on the trait. Where structural variants (SVs) hold a tenth of the genetic variance, 0.1 in r2 is all they can bring. A trait with cases gains most if related traits
 are learned together: .003 to .004, if they share a quarter of their effects, and under half of that if they share a tenth. Main has a first step of it. For a measured trait that is .001, and an effect that rare
-variants share when they hit the same gene is worth .002 in the SVs, .009 in all variants together. The X chromosome is worth .001. A law of the effects that is learned from one trait alone costs .001 or less. The biobank run's limits on frequency cost SVs next to nothing, but its .01 for small variants costs a measured trait's whole score .005.
+variants share when they hit the same gene is worth .002 in the SVs, .009 in all variants together. The X chromosome is worth .001. A law of the effects that is learned from one trait alone costs .001 or less. The biobank run's limits on frequency cost SVs next to nothing, but its .01 for small variants cost a measured trait's whole score .005, nearly all of it in variants that break a gene. Since 45cafc8a those have the SVs' limit, and by calculation .0002 is still lost.
 
 **Corrected on 18 December:** this page had the shared effect within a gene in first place, with .008. That took all of the SVs' variance to lie in rare SVs that break a gene. By the published burden heritability those hold about a fifth of it.
 The old number is now a limit. So are two other rows that rested on a worst case: SVs that were called in only some of the people, where no SV was taken to have an imputed partner, and SVs that change what a neighbour does.
 
-Three places could be larger, but only their limit is known. If every repeat acted by its length, one number for the length would bring a measured trait up to .007. SVs that were called in under a quarter of the people cost it up to .004. And calls from short reads lack half of the common SVs that long reads
+Three places could be larger, but only their limit is known. If every repeat acted by its length, one number for the length would bring a measured trait up to .007; in a trial it was .006 with true genotypes and .001 with imputed ones. SVs that were called in under a quarter of the people cost it up to .004. And calls from short reads lack half of the common SVs that long reads
 find, which is worth up to .012; nothing in a fit can bring those back. What passes a call set's own filters does reach the fit. Somebody outside the study who has no called SVs loses up to .010 with a model that was fitted with them. One place has no number yet.
 
 **How to read it.** Every number is a part of the whole score's r2 with the true genetic value, for a heritability of .23 (measured traits) or .11 on the liability scale (yes/no traits), and counts only what comes from SVs that hold a tenth
 of the genetic variance. The first line says how much SVs bring there at all, so a small number at 1% cases can still be a large part of it. "Limit" is no gain: it is the most that could be lost there under an assumption that nobody has tested. Three rows are
-for all variants and say so. A gain is what a perfect treatment adds to what main does today. Rows overlap, so they don't add up. They are ranked by the largest of their four gains, limits left out. In brackets is the
+for all variants and say so. A gain is what a perfect treatment adds to what main does today; in a row with "yes" it is what was lost before. Rows overlap, so they don't add up. They are ranked by the largest of their four gains, limits left out. In brackets is the
 standard error; a gain without one is calculated, and assumptions can move it more than any error shown here, and `?` isn't known. All numbers are from simulated traits. What share SVs hold in real traits isn't known. The heritabilities are
 medians of published traits.
 
@@ -34,11 +34,11 @@ medians of published traits.
 |  | The same for the whole score, all variants | Not only the SVs' part. It is the loss against the true law, so the most that a law shared by many traits could win, not what it would win | .0009 | .0032 | limit .0048 | limit .0034 | no | not worth building for measured traits. At 5 and 1% cases it is open until the fits of yes/no traits are repaired and have been run |
 | 5 | People whose SVs were called in another way | A model finds its SVs in somebody's files by position and end, length, ID or bases. One that was called with other ends, or that has its bases in one file and is called `<DEL>` in the other, counts as missing | .0002 | .0001 | 0 | 0 | no | not worth building: the small variants beside an SV tell nearly all that such a record would |
 | 6 | Limits on frequency and quality in the fit | The package has none. Since bfbc9aee the biobank run's template leaves out SVs with a frequency under .0001 or an r2 under .1 | .0001 | 0 | 0 | 0 | no | to be lowered once the variants of a gene share an effect |
-|  | The same for the whole score, all variants | The template also leaves out small variants under .01, and with them nearly all that break a gene | .0052 (.0003) | .0022 (.0002) | .0010 (.0001) | .0004 | no | proposed: small variants that break a gene get the SVs' limit. Then .0002 is lost for a measured trait |
+|  | The same for the whole score, all variants | The template leaves out small variants under .01, and until 45cafc8a nearly all that break a gene went with them. Since then those have the SVs' limit, and since ad8b9ce9 one letter that makes a stop, three in ten of them, is recognised too | .0052 (.0003) | .0022 (.0002) | .0010 (.0001) | .0004 | yes | none needed. .0002 is left for a measured trait, but .0017 in a run on plain files whose IDs don't end in the two alleles. All of it is calculated. The lower limit adds about 7,800 variants on chromosomes 1 to 22 by gnomAD's exomes, scaled from 243 on two of them |
 | 7 | How sure one person's genotype is | The fit takes one r2 for each record, not a doubt for each person | 0 | 0 | 0 | 0 | no | not worth building |
 |  | SVs called in only some of the people | Who wasn't called gets the mean of their ancestry group, or the imputed SV's value where there is one, not what the neighbours say of the SV | limit .0037 | limit .0007 | limit .0002 | 0 | no | none planned; the step before the fit stays as it is |
 |  | SVs that change what a neighbour does | Effects add up in the model | limit .0009 | limit .0002 | limit .0001 | 0 | no | not worth building |
-|  | Repeats | The alleles of a repeat are records of their own, each with its own effect; the length isn't used as one number | limit .0072 | limit .0020 | limit .0010 | limit .0003 | no | again once traits share a law, which would learn whether lengths matter and could take the cost away. With imputed genotypes it is being measured |
+|  | Repeats | The alleles of a repeat are records of their own, each with its own effect; the length isn't used as one number | limit .0072 | limit .0020 | limit .0010 | limit .0003 | no | again once traits share a law, which would learn whether lengths matter and could take the cost away. Then only for repeats that were called: with imputed ones there is nothing to gain |
 |  | Effects of haplotypes | Every record has an effect of its own. What the haplotype around a missing SV knows of it beyond the records nearby isn't used | limit .0008 | limit .0002 | limit .0001 | 0 | no | not worth building. To be measured again only if repeats with 2 to 4 alleles turn out to matter for a trait |
 |  | Calls that fail the call set's filters | Common SVs that long reads found and for which a list of short-read calls has only one that fails. A call that passes reaches the fit, but for X and two records with more than 254 copies | limit .0008 | limit .0002 | limit .0001 | 0 | no | not worth building. Failed deletions are hardly ever real; insertions that fail because too many people have no genotype are in about half of the cases |
 |  | SVs without a call | Short reads have no call, or only a loose end, for half of the common SVs that long reads find. Most of these lie in tandem repeats | limit .0115 | limit .0030 | limit .0015 | limit .0005 | no | nothing in the fit can bring them back. It takes calls from long reads, or imputing them from people who have some |
@@ -85,13 +85,20 @@ deviation of its genotype, as if all of them acted alike. *By chance* is the sam
 
 ## What was measured at other sizes
 
-These are larger, because the traits had less to learn from. All but the last were measured before the learning step of 591f4350.
+These are larger, because the traits had less to learn from. All but the first and the last were measured before the learning step of 591f4350.
 
-- **8,000 people, SVs as weak as small variants:** the fit gained .022 (.004) from SVs where .041 (.004) was possible. With SVs of 10 times that strength it gained all ([`sv_grid`](../sv_grid)).
+- **8,000 people, an SV that acts is as strong as a small variant that acts:** where SVs hold a tenth of the genetic variance, a fit that knows the true law gains .038 (.004) from them and one that learns it .028 (.003). The learned one is .010 (.002)
+  behind, where it was .016 before. With acting SVs three times as strong, and fewer of them, the two gain .040 and .039, and SVs that do nothing cost .0006 (.0005). 49 studies, fits at 0e9b6f0e; the gain with the true law comes from
+  [`sv_grid`](../sv_grid), from people drawn in the same way but not the same ones. A gain is the difference between two fits, so the true law's isn't an upper limit. The same fit with another seed moves by .002 to .003.
+  `attainable.tsv` has these and the studies of evolved traits, with the people times the heritability of each: 170 to 440. A measured trait with 100,000 people has 23,000, spread over the whole genome. None of these studies is near that,
+  so what a learned law costs there is in the table above, not here.
+- **SVs aren't weak in those studies.** 11 of about 40 SVs act there and 100 of about 5,800 small variants. So an SV has 16 times the variance that another record can be expected to have, or 7.6 times where SVs hold a twentieth.
+- **The published spread of the SVs' strength, given to the learner:** it gains .0023 (.0009) with many acting SVs, .0006 (.0005) with few strong ones, .0014 (.0005) in both together, and nothing (.0001, .0004) where no SV acts (`weak_svs.tsv`).
+  In 864 other made-up traits (4358dbc75) the same spread gained .0023 (.0006) where an SV has nine times the variance of like records, and lost .0017 (.0007) where it has no more than they have. So it isn't used for single traits.
 - **10,000 people, 200 cases:** where SVs hold a tenth of the variance, .010 (.002) of the .038 that they could bring was lost ([`sv_pays`](../sv_pays)).
-- **100,000 people, 1% cases, one piece of the genome:** withdrawn. An r2 of .107 where .18 was possible stood here, from b08edabc. Fits of yes/no traits on processors have had wrong tables since 07be93f8, so neither number
+- **100,000 people, 1% cases, one piece of the genome:** withdrawn. An r2 of .107 where the true law reaches .18 stood here, from b08edabc. Fits of yes/no traits on processors have had wrong tables since 07be93f8, so neither number
   counts. Both, and how much of the loss is due to SVs, are measured again after the repair (`benchmarks/averages/sv_in_law.py`).
-- **100,000 people, eight weak measured traits, one piece of the genome:** the SVs' part of r2 was .350 where .400 was possible (0100921d). The row on the law is worked out from this one.
+- **100,000 people, eight weak measured traits, one piece of the genome:** the SVs' part of r2 was .350 with the learned law and .400 with the true one (0100921d). The row on the law is worked out from this one.
 
 ## The report of effects by type
 
@@ -128,4 +135,21 @@ The rows on limits and those on people outside the study come from later ones:
     git checkout 4eb9673002
     python -m benchmarks.called_twice PANGENIE GATKSV PANEL PED --out called_twice.tsv
 
-At the first of the three, `benchmarks/averages/sv_in_law.py` and `benchmarks/averages/planted_svs.py` stand too. They learn laws for yes/no traits, have no result on this page yet, and come back when those fits are repaired.
+The count of small variants that break a gene, and the fits with the published spread, after `sv_grid places` has made its places:
+
+    git checkout 722f9e8a7d
+    python -m benchmarks.gene_breaking chr21 chr22 --out gene_breaking.tsv
+    git checkout 0e9b6f0e
+    git checkout d5bfafdcee -- benchmarks/sv_grid.py
+    git checkout 722f9e8a7d -- benchmarks/weak_svs.py
+    python -m benchmarks.weak_svs FOLDER/panel PLACES 0 STUDY ...     `weak_svs.tsv`
+
+The trial with the length of repeats needs two files from later commits:
+
+    git checkout 752d542303
+    git checkout 1c0169e4b1 -- benchmarks/repeat_length_scores.py benchmarks/estimated_genotypes.py
+    python -m benchmarks.repeat_length_scores PANEL OUT --traits 100-499
+
+`repeat_length_scores.tsv` has its lines `ARM`, and `repeat_length_imputed.tsv` those with `KNOWN`. It ran in four parts of 100 traits.
+
+At the first of these, `benchmarks/averages/sv_in_law.py` and `benchmarks/averages/planted_svs.py` stand too. They learn laws for yes/no traits, have no result on this page yet, and come back when those fits are repaired.

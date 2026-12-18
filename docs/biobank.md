@@ -32,7 +32,7 @@ at its first step.
 a chromosome have the same records in the same order, and all files of a batch the same people.
 
 **Plain imputation output** (`strata_directory` and `bubble_split` null) needs FORMAT/DS and exactly one of INFO/INFO, INFO/DR2 and
-INFO/R2, the imputation's own r².
+INFO/R2, the imputation's own r². Write each record's ID as CHROM:POS:REF:ALT or `.`: the fit then knows what a single changed letter does to a protein.
 
 **Popped batches**, a graph panel's variants split into atomic alleles, have FORMAT GT:DS:GP and, on each record, INFO/ID (the
 allele's name) and INFO/INFO. GP has three values with sum 1, and DS = GP₁ + 2 GP₂, both to the third decimal. SVs also have
@@ -95,8 +95,17 @@ A disease that isn't there is an entry of its own in `diseases`:
 a measured trait already has. A person with one of the codes, or a more special one, on two dates is a case. A code that the
 database's `concept` table lacks stops the run, which then names it.
 
-**The measured traits that the package names aren't released yet**, because making their values from the raw measurements doesn't end for some of
-them. The launcher starts no job that would make them. Until then a measured trait comes from a table of your own, as an entry in `traits`:
+A measured trait that the package names gets one value for each person from all of their readings. What became of the readings stands in the trait's
+`.tsv.metadata.json`, where small numbers of people are hidden:
+
+- A reading in another known unit is converted. One in a unit that the package doesn't know is left out, and `unrecognized_unit_person_counts` says how many
+  people have such readings, by the unit's label.
+- Zero, a negative number and "less than" or "more than" are left out. `excluded_row_counts` counts them by reason.
+- An impossible value under a right unit, such as 9,999,999, stays in and hardly moves the person's value: these traits have no range of plausible values. The
+  same holds for a reading whose unit's label is wrong. `n_persons_with_gross_errors` says how many people have such readings, as far as the readings tell.
+- `mean_target_reliability` says how good the people's values are, and `repeatability` how well two ordinary readings of one person agree.
+
+This was tested on made-up readings, not yet on real health records. A measured trait can also come from a table of your own, as an entry in `traits`:
 
 ```json
 {"name": "my_ldl", "table": "/data/my_ldl.tsv"}
@@ -129,7 +138,7 @@ health records for such a trait.
 | `cross_fit` | true (the default): a model per fold and one on everybody, for each trait and arm. False: one model, tested on one fold |
 | `calibration_fraction` | the share of families kept back to turn a disease's score into a probability |
 | `disease_likelihood` | has to be named, because the cost depends on it. `bernoulli`, the template's choice, models each person's probability of having a disease, with effects on the log-odds scale; `gaussian_working` fits no and yes as the numbers 0 and 1, like a measured trait. [A comparison](../benchmarks/results/likelihood/README.md) says what each is better at. The hours and costs known so far are for `gaussian_working`; for `bernoulli`, which takes longer, none are measured at a biobank's size yet |
-| `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` | the small variants that the fit reads: those with at least this frequency of the rarer allele, and at least this r² between the imputed and the true genotype. The template's .01 and .3 have left about 8 of 128 million imputed records in a whole genome. 0, the default of both, hands every record to the fit, which then needs many times the memory and the hours |
+| `fit_minimum_minor_allele_frequency`, `fit_minimum_r2` | the small variants that the fit reads: those with at least this frequency of the rarer allele, and at least this r² between the imputed and the true genotype. The template's .01 and .3 have left about 8 of 128 million imputed records in a whole genome. Small variants that break a gene are read from the frequency of the structural ones on, because nearly all of them are rare. By public frequencies that adds some thousands of records ([what it is worth](../benchmarks/results/sv_losses), calculated and not yet measured in a fit). 0, the default of both, hands every record to the fit, which then needs many times the memory and the hours |
 | `fit_minimum_sv_minor_allele_frequency`, `fit_minimum_sv_r2` | the same for structural variants, which most often are rare. The template's .0001 is 20 copies among 100,000 people. Below its r² of .1 an SV brings next to nothing: at .5 a fifth of the gain is left ([measured](../benchmarks/results/sv_pays)). The fit's log says how many of each kind it keeps |
 | `fit_memory_gb` | `{"host": GB, "card": GB}`, what a fit may take of the machine's memory, and what it plans with of each graphics card's. `all-of-us memory --config run_config.json` says what the fits need, once the steps before the fit are finished. No fit starts without it. It changes no model, only how many are fitted at once, so a run can go on on a machine with more or less memory: finished models stay |
 | `codec` | `zstd` or `raw`, how the store keeps its genotypes |

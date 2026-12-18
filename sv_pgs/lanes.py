@@ -23,8 +23,6 @@ LANES = 8
 
 NUMBER, BITS = ir.FloatType(), ir.IntType(np.finfo(np.float32).bits)
 NUMBERS, WORDS = ir.VectorType(NUMBER, LANES), ir.VectorType(BITS, LANES)
-_HALVES = ir.VectorType(ir.IntType(np.iinfo(np.int16).bits), 2 * LANES)
-"""The whole numbers of 16 bits that take as much room."""
 
 # One operation where a sum takes a product, as the package's other kernels have it.
 _FUSED = ("contract",)
@@ -233,101 +231,16 @@ def read(_context, array, at):
     return signature(EIGHT, array, types.int64), code
 
 
-_AVX2 = ("x86-64-v3", "x86-64-v4")
-"""The levels of x86-64 that have it, by the names that compilers give them."""
-
-PAIRS = 4
-"""As many sums of two products of whole numbers are added up in 32 bits, at most, before they become numbers of single precision."""
-
-
-def _in_pairs(context: Any, builder: Any, a: Any, b: Any) -> Any:
-    """The products of 16 whole numbers of 16 bits with 16 others, each added to its neighbour's: 8 of 32 bits. AVX2 has one instruction for it, which the compiler doesn't find by itself behind every order of the numbers."""
-    machine, processor, features = context.codegen().magic_tuple()
-    if machine.startswith("x86_64") and ("+avx2" in features or processor in _AVX2):
-        return builder.call(cgutils.get_or_insert_function(builder.module, ir.FunctionType(WORDS, [_HALVES, _HALVES]), "llvm.x86.avx2.pmadd.wd"), [a, b])
-    products = []
-    for first in range(2):
-        places = ir.Constant(WORDS, list(range(first, 2 * LANES, 2)))
-        products.append(builder.mul(*(builder.sext(builder.shuffle_vector(each, ir.Constant(_HALVES, ir.Undefined), places), WORDS) for each in (a, b))))
-    return builder.add(*products)
-
-
-def _halves(context: Any, builder: Any, kind: Any, array: Any, at: Any) -> Any:
-    return builder.load(_place(context, builder, kind, array, at, _HALVES), align=np.dtype(np.int16).itemsize)
-
-
 @intrinsic
-def along(_context, a, at, b, to):
-    """The 32 products of a[at :] with b[to :], whole numbers of 16 bits, summed into eight parts. A part has four of them and has to fit into 32 bits (``PAIRS``)."""
+def read_whole(_context, array, at):
+    """``read`` for whole numbers of 16 bits."""
 
     def code(context, builder, kinds, values):
-        (one, other), (first, second) = (kinds.args[0], kinds.args[2]), (values[0], values[2])
-        found = []
-        for start in (0, 2 * LANES):
-            here, there = (builder.add(place, context.get_constant(types.int64, start)) for place in (values[1], values[3]))
-            found.append(_in_pairs(context, builder, _halves(context, builder, one, first, here), _halves(context, builder, other, second, there)))
-        return builder.sitofp(builder.add(*found), NUMBERS)
+        halves = ir.VectorType(ir.IntType(np.iinfo(np.int16).bits), LANES)
+        found = builder.load(_place(context, builder, kinds.args[0], *values, halves), align=np.dtype(np.int16).itemsize)
+        return builder.sitofp(builder.sext(found, WORDS), NUMBERS)
 
-    return signature(EIGHT, a, types.int64, b, types.int64), code
-
-
-def _across(context: Any, builder: Any, kinds: Any, values: Any, upper: int) -> Any:
-    """What ``lower_across`` and ``upper_across`` give. Two rows' numbers of a column come side by side, in either half of the register by themselves."""
-    table, first, width, steps, to = values
-    # The places of a row's numbers, and 16 further on those of the next one's, within each half of a register.
-    places = ir.Constant(ir.VectorType(BITS, 2 * LANES), [half + LANES // 2 * upper + at + row for half in (0, LANES) for at in range(LANES // 2) for row in (0, 2 * LANES)])
-    found = None
-    for pair in range(PAIRS):
-        rows = [_halves(context, builder, kinds.args[0], table, builder.add(first, builder.mul(width, context.get_constant(types.int64, 2 * pair + row)))) for row in range(2)]
-        two = builder.load(_place(context, builder, kinds.args[3], steps, builder.add(to, context.get_constant(types.int64, 2 * pair)), BITS), align=np.dtype(np.int16).itemsize)
-        nothing = ir.Constant(WORDS, ir.Undefined)
-        both = builder.bitcast(builder.shuffle_vector(builder.insert_element(nothing, two, constant(BITS, 0)), nothing, constant(WORDS, 0)), _HALVES)
-        product = _in_pairs(context, builder, builder.shuffle_vector(*rows, places), both)
-        found = product if found is None else builder.add(found, product)
-    return builder.sitofp(found, NUMBERS)
-
-
-@intrinsic
-def lower_across(_context, table, at, width, steps, to):
-    """For 16 columns of a table of whole numbers of 16 bits, whose rows are ``width`` long: the sum over eight rows, the first from ``at`` on, times their steps[to : to + 8], in the columns 0 to 3 and 8 to 11. Each
-    is the sum of ``PAIRS`` pairs of products and has to fit into 32 bits."""
-
-    def code(context, builder, kinds, values):
-        return _across(context, builder, kinds, values, 0)
-
-    return signature(EIGHT, table, types.int64, types.int64, steps, types.int64), code
-
-
-@intrinsic
-def upper_across(_context, table, at, width, steps, to):
-    """``lower_across`` for the columns 4 to 7 and 12 to 15."""
-
-    def code(context, builder, kinds, values):
-        return _across(context, builder, kinds, values, 1)
-
-    return signature(EIGHT, table, types.int64, types.int64, steps, types.int64), code
-
-
-@intrinsic
-def first_halves(_context, a, b):
-    """The first four of ``a`` and then of ``b``."""
-
-    def code(_context, builder, _kinds, values):
-        half = LANES // 2
-        return builder.shuffle_vector(*values, ir.Constant(WORDS, [start + place for start in (0, LANES) for place in range(half)]))
-
-    return signature(EIGHT, EIGHT, EIGHT), code
-
-
-@intrinsic
-def last_halves(_context, a, b):
-    """The last four of ``a`` and then of ``b``."""
-
-    def code(_context, builder, _kinds, values):
-        half = LANES // 2
-        return builder.shuffle_vector(*values, ir.Constant(WORDS, [start + half + place for start in (0, LANES) for place in range(half)]))
-
-    return signature(EIGHT, EIGHT, EIGHT), code
+    return signature(EIGHT, array, types.int64), code
 
 
 @intrinsic

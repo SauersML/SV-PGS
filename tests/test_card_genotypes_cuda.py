@@ -89,7 +89,7 @@ def test_the_products_are_the_dense_ones(directly: bool) -> None:
 @pytest.mark.parametrize(("borders", "stays", "directly"), (((5, WIDTH - 1, WIDTH + 40), True, False), ((5, WIDTH - 1, WIDTH + 40), False, False), ((), False, True)))
 def test_genotypes_in_other_pieces_or_sent_anew_each_time_give_the_same_bits(borders: tuple[int, ...], stays: bool, directly: bool) -> None:
     problem = _problem()
-    here, there = _run(*problem, OWNER, directly=directly), _run(*problem, OWNER, borders, stays, directly)
+    here, there = _run(*problem, OWNER, directly=directly), _run(*problem, OWNER, borders=borders, stays=stays, directly=directly)
     for one, other in zip((*here[1], *here[2], here[3], here[4]), (*there[1], *there[2], there[3], there[4]), strict=True):
         np.testing.assert_array_equal(other, one)
 

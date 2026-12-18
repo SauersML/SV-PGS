@@ -8,6 +8,7 @@ from typing import Any
 
 import numpy as np
 import pytest
+from scipy.stats import mannwhitneyu
 
 from sv_pgs import card_sampler, effect_law, law_learning, posterior_chains
 from sv_pgs.binary_likelihood import BernoulliSites
@@ -90,13 +91,13 @@ class Made:
             return found | self._sampled(learned.chains)
         return found | {"averages": law_learning.averaged(learned.chains, *AVERAGED), "log odds": learned.chains.explained()}
 
-    def given(self, trait: int, source: Any, seed: int = 3) -> dict[str, np.ndarray]:
+    def given(self, trait: int, source: Any, seed: int = 3, draws: int = 64) -> dict[str, np.ndarray]:
         """The trait's posterior under a law that is given."""
         law = effect_law.nodes_of(self.numbers(trait)[0], self.columns[trait], self.base)
-        return self._sampled(law_learning.under(self.trait(trait, source), law, seed=seed), seed)
+        return self._sampled(law_learning.under(self.trait(trait, source), law, seed=seed), seed, draws)
 
-    def _sampled(self, chains: Any, seed: int = 3) -> dict[str, np.ndarray]:
-        draws = np.full((self.count, 64), np.nan, dtype=np.float32)
+    def _sampled(self, chains: Any, seed: int = 3, count: int = 64) -> dict[str, np.ndarray]:
+        draws = np.full((self.count, count), np.nan, dtype=np.float32)
         found = posterior_chains.sample_further(chains, draws, seed)
         return {"draws": draws, "noise": np.array(found.noise)} | {name: getattr(found, name) for name in ("mean", "variance", "positive")}
 
@@ -127,22 +128,39 @@ def test_a_trait_is_beside_others_the_trait_it_is_alone_and_they_are_read_togeth
     _same(alone, together[1])
 
 
+def _by_chain(trait: Trait, draws: np.ndarray) -> np.ndarray:
+    """Four numbers of whole chains, averaged over their states [number][chain]: the log of the effects' squares added up, how much of these the largest have, the target's product with the score and
+    what the score leaves of the target. Two chains in a row began at the same place and can share their random numbers, so only the first of them is here."""
+    effects = draws.astype(np.float64)
+    squares, scores = np.sum(effects**2, axis=0), np.asarray(trait.explained(effects))
+    each = np.stack([np.log(squares), np.log(np.sum(effects**4, axis=0) / squares**2), scores @ trait.target, np.sum((trait.target - scores) ** 2, axis=1)])
+    return each.reshape(len(each), -1, posterior_chains.CHAINS).mean(axis=1)[:, ::2]
+
+
 @ON_CARDS
 def test_the_posterior_under_a_given_law_is_the_processors_own(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, cards: int) -> None:
-    """By root mean square, no further from it than twice what lies between the processors' own and that with other random numbers."""
+    """Beside four of the processors' runs: by the ranks of its chains' own numbers, by each record's mean and by the noise. Measured on twelve of the processors' runs with other random numbers: chance
+    breaks the ranks' bar in .75 % of comparisons, and a law under which records act twice as often in all of them. The farthest that a record's mean was from another run's is 1.52 posterior deviations, and a
+    noise .015 in the log. The bar of 3 for a record was chosen by hand, after a card had been 5.1 off."""
     monkeypatch.setattr(posterior_chains, "READS_ON", 128)  # more than the longest stretch, so all have as many
     with memory_scope(detected_cards(cards)):
         made = Made(tmp_path / "store", cards)
-        host, card = (made.beside(range(3), made.given, on) for on in ("host", "cards"))
-        again = made.beside(range(3), partial(made.given, seed=4), "host")
-    off, units = [], {"mean": lambda own: np.sqrt(own["variance"]), "variance": lambda own: own["variance"], "positive": lambda own: 1.0}
-    for trait, own in host.items():
-        for name, unit in units.items():
-            apart = [np.abs(other[trait][name] - own[name]) / unit(own) for other in (card, again)]
-            off.append((trait, name, *(float(np.sqrt(np.mean(each**2))) for each in apart), *(float(each.max()) for each in apart)))
-        off.append((trait, "noise", *(abs(float(np.log(other[trait]["noise"] / own["noise"]))) for other in (card, again))))
-    print("trait, what, how far the card's and the processors' second are from their first, and the farthest record of each:", *off, sep="\n")
-    assert all(apart <= (0.02 if name == "noise" else 2.0 * chance) for _trait, name, apart, chance, *_farthest in off), off
+        runs = [made.beside(range(3), partial(made.given, seed=seed, draws=1_024), "host" if seed < 7 else "cards") for seed in range(3, 8)]
+        chains = [[_by_chain(made.trait(trait, made.on["host"]), run[trait]["draws"]) for run in runs] for trait in range(3)]
+    found, good = [], []
+    for trait, (*theirs, its) in enumerate(chains):
+        ranks = mannwhitneyu(its, np.concatenate(theirs, axis=1), axis=1).pvalue
+        means, variances, noises = (np.stack([run[trait][name] for run in runs]) for name in ("mean", "variance", "noise"))
+        apart = np.abs(means[-1] - means[:-1].mean(axis=0)) / np.sqrt(variances[:-1].mean(axis=0))
+        farthest, noise = int(apart.argmax()), abs(float(np.log(noises[-1] / noises[:-1].mean())))
+        by_chain = runs[-1][trait]["draws"][farthest].reshape(-1, posterior_chains.CHAINS).mean(axis=0)
+        found += [
+            (trait, "chance of the ranks", *ranks.tolist()), (trait, "noise", noise), (trait, "root mean square of the means", float(np.sqrt(np.mean(apart**2)))),
+            (trait, "farthest record", farthest, float(apart[farthest]), "each run's mean", means[:, farthest].tolist(), "variance", variances[:, farthest].tolist(), "the card's chains", by_chain.tolist()),
+        ]
+        good.append(ranks.min() >= 0.0005 and apart.max() <= 3.0 and noise <= 0.02)
+    print("trait, what, and how far the card is from four of the processors' runs:", *found, sep="\n")
+    assert all(good), found
 
 
 @pytest.mark.parametrize(("trait", "yes_no"), [(0, False), (2, False), (0, True)])

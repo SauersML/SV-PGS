@@ -243,3 +243,12 @@ def test_what_a_trait_taught_its_law_is_told_by_column() -> None:
 def test_a_lopsided_share_is_estimated_by_its_mean_and_a_ratio_by_its_median() -> None:
     lopsided = np.array([0.0] * 9 + [1.0])
     assert np.isclose(finding("share", lopsided).estimate, 0.1) and finding("ratio_to_small", lopsided).estimate == 0.0
+
+
+def test_the_summary_says_that_badly_typed_svs_show_too_little():
+    from sv_pgs.results import _said_of_types
+
+    row = lambda kind, share: ("height", "", kind, 10, "share", share)  # noqa: E731
+    small = [row(ALL, 1.0), row(SNV, 1.0)]
+    assert not any("typed with errors" in line for line in _said_of_types(small))
+    assert sum("typed with errors" in line for line in _said_of_types([*small, row("deletion", 0.1), row(ALL_STRUCTURAL, 0.1)])) == 1

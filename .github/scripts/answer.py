@@ -106,11 +106,12 @@ def state(name: str, **facts: object) -> str:
 
 def look() -> list[tuple[str, str, str, bool]]:
     """The questions that nobody is answering: name, commit, the answer to replace, and whether it had its first turn. A short one goes before a long one that was asked just before it."""
+    # The answers first: a question that is answered between the two looks is gone in the second. The other way round it looked open, was done again, and its answer got lost.
+    taken = {ref.removeprefix("refs/ask/answers/"): oid for oid, ref in map(str.split, mail("ls-remote", ORIGIN, "refs/ask/answers/*").stdout.splitlines())}
     done = mail("fetch", "-q", "--prune", "--no-tags", ORIGIN, "+refs/ask/questions/*:refs/ask/questions/*")
     if done.returncode:
         print("fetch:", done.stderr.strip(), flush=True)
         return []
-    taken = {ref.removeprefix("refs/ask/answers/"): oid for oid, ref in map(str.split, mail("ls-remote", ORIGIN, "refs/ask/answers/*").stdout.splitlines())}
     found = []
     for line in mail("for-each-ref", "--format=%(objectname) %(refname) %(creatordate:unix)", "refs/ask/questions").stdout.splitlines():
         oid, ref, when = line.split()
@@ -124,8 +125,8 @@ def look() -> list[tuple[str, str, str, bool]]:
                 if said["state"] == "started" and time.time() < said["time"] + 60 * said["minutes"] + 600:
                     continue
                 long = long or said["state"] == "long"
-            except (ValueError, KeyError):
-                pass
+            except (ValueError, KeyError):  # it couldn't be read just now
+                continue
         if long and MACHINE == QUICK and int(minutes) > SHORT:
             continue
         found.append((order, long != (MACHINE in LASTING), int(when) + 60 * int(minutes), name, oid, old, long))
@@ -213,13 +214,17 @@ def answer(name: str, oid: str, old: str, long: bool) -> None:
         return  # another runner was faster
     print(f"== {name} at {sha}, waited {facts['waited']} s", flush=True)
     began, folder = time.time(), state(name, state="answered", **facts)
-    trouble, prepared = ready(sha), round(time.time() - began)
+    script = mail("show", f"{oid}:question.sh")
+    trouble = "" if script.stdout.strip() else f"the question's script is empty or can't be read: {script.stderr}"
+    if not trouble and (missing := ready(sha)):
+        trouble = f"the commit's files or packages can't be had: {missing}"
+    prepared = round(time.time() - began)
     with open(f"{folder}/log", "w") as log:
         if trouble:
-            log.write(f"the commit's files or packages can't be had: {trouble}")
+            log.write(trouble)
             code: int | str = 128
         else:
-            process = begun(part("question.sh"), name, log)
+            process = begun(script.stdout, name, log)
             code = ended(process, 60 * minutes, long)
             end(process, 10 if code == "cut off" else 1)
             own(f"{TEMP}/out", "")
@@ -251,7 +256,7 @@ def answer(name: str, oid: str, old: str, long: bool) -> None:
         print("push:", done.stderr.strip(), flush=True)
         there = mail("ls-remote", ORIGIN, f"refs/ask/questions/{name}")
         if there.returncode == 0 and not there.stdout:  # it was withdrawn
-            mail("push", "-q", ORIGIN, f":refs/ask/answers/{name}")
+            mail("push", "-q", f"--force-with-lease=refs/ask/answers/{name}:{claim}", ORIGIN, f":refs/ask/answers/{name}")  # never another runner's answer
             return
         time.sleep(wait)
 

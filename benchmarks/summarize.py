@@ -42,7 +42,7 @@ OWN_TABLES = {
 }
 """Folder -> the module whose ``tables(folder)`` returns the name and text of each further table made there. If it returns a
 ``summary.tsv``, that one stands instead of ``summary_rows``."""
-FINISHED = {"expression", "own_class", "sv_grid"}
+FINISHED = {"expression", "own_class", "shared_class", "sv_grid"}
 """Folders whose tables were made by a script that has left. They stay as they are, and the page names the commit that has the script."""
 OLDER = "nothing here says how the package does"
 """What ``index`` writes under the title of a page whose fits are all from before the package fitted as it does now."""

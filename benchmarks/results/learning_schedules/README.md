@@ -94,11 +94,14 @@ the score's slope lies from the exact one (true law) or from that after 60 + 64 
 
 | Traits | 0 + 4 | 2 + 8 | By the rule | Off by more than .05: 0 + 4, 2 + 8, rule | Reads by the rule, mean |
 |---|---|---|---|---|---|
-| 48, true law, heritability .2 | .050 | .020 | **.014** | 8, 1, 0 | 12.7 |
+| 48, true law, heritability .2 | .050 | .021 | **.017** | 8, 1, 1 | 12.7 |
 | 32, learned law, the same traits | .008 | .009 | **.008** | 0, 0, 0 | 10.0 |
 | 16, learned law, one record in 20 acting | .014 | .015 | **.015** | 0, 0, 0 | 7.0 |
 
-r2 is the same to .0003 in all of them. At a heritability of .05 the data hardly say how large the score should be: the slope then differs by more than .05 in 2 and 9 of 16 traits by the rule, 3 and 8 with
+The first row is a second count of the same 48 on the commit that brought the rule (47579ae8); the count before it, on the main of that morning, gave .014 and none off by more than .05, and the reads are from
+that one. The other rows are from it too. **Not measured yet:** how many reads the rule takes at 12,000 and at 100,000 people.
+
+r2 is the same to .0004 in all of them. At a heritability of .05 the data hardly say how large the score should be: the slope then differs by more than .05 in 2 and 9 of 16 traits by the rule, 3 and 8 with
 2 + 8 reads, and longer reading changes r2 by less than .002.
 
 ### Four reads at 100,000 people

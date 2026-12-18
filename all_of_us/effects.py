@@ -16,6 +16,7 @@ import pandas as pd
 from all_of_us.config import ARMS
 from all_of_us.direct_sv import ROW_SOURCE, ROW_SOURCES
 from all_of_us.fit import checked_trait_model, saved_model, structural_records
+from all_of_us.genes import with_genes
 from all_of_us.held_out import held_out_rows
 from all_of_us.output_tables import (
     EFFECTS_BY_CLASS,
@@ -43,7 +44,6 @@ from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPEAT, REPOR
 from sv_pgs.fast_scoring import SIGNED_CODE_OFFSET
 from sv_pgs.finished import Unit, facts
 from sv_pgs.gene_records import changed_genes
-from sv_pgs.known_genes import add_gene_columns
 from sv_pgs.model_acceptance import require_scorable
 from sv_pgs.variant_typing import COMMUNITY_SV_MINIMUM_LENGTH
 
@@ -271,7 +271,6 @@ class _StoreRecords:
 
     @classmethod
     def read(cls, store: DosageStore) -> _StoreRecords:
-        add_gene_columns(store)  # as the fit does
         table = store.variant_table
         lengths = record_lengths(table)
         classes = np.asarray(VARIANT_CLASS_LEGEND, dtype=object)[np.asarray(table.variant_class)]
@@ -404,7 +403,7 @@ def effects_step(run: Run, directory: Path) -> dict[str, Any] | None:
     step_key = run.keys["effects"]
     cohort = read_cohort(run)
     loci = [] if run.config.locus_panel is None else read_locus_panel(run.config.locus_panel)
-    read_records = functools.cache(lambda: _StoreRecords.read(opened_store(run)))
+    read_records = functools.cache(lambda: _StoreRecords.read(with_genes(run, opened_store(run))))
 
     def made(arm: str, traits: Sequence[int]) -> dict[int, Unit]:
         units = {trait: batch_unit(directory, step_key, arm, trait=cohort.trait_names[trait]) for trait in traits}

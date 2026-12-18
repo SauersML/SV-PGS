@@ -34,14 +34,24 @@ def test_they_are_what_a_regression_on_very_many_people_finds() -> None:
     np.testing.assert_allclose(shares(of_all, quality, best, np.array([False, True, True, False, False, False])), np.mean(own * predicted, axis=1) / predicted.var(axis=1), atol=0.01)
 
 
-@pytest.mark.parametrize(("quality", "told"), [(0.9, 0.5), (0.5, 0.77), (0.98, 0.2)])
-def test_a_neighbour_takes_over_what_the_closed_form_for_one_variant_says(quality: float, told: float) -> None:
-    """A variant whose typing has an r2 of q and whose neighbour, typed without error, tells R of it keeps (1 - R) / (1 / q - R)."""
-    people = Linked(np.array([[1.0, np.sqrt(told)], [np.sqrt(told), 1.0]]), np.array([quality * (1 - quality), 0.0]))
-    kept = (1 - told) / (1 / quality - told)
-    best = best_effects(people, np.array([quality, 1.0]), np.array([[1.0], [0.0]]))
-    share = shares(people, np.array([quality, 1.0]), best, np.array([True, False]))
-    assert share[0] == pytest.approx(kept / (kept + (1 - kept) * told), abs=1e-4)
+@pytest.mark.parametrize("neighbours", [1, 40])
+@pytest.mark.parametrize("typed_r2", [0.98, 0.9, 0.5])
+def test_neighbours_take_over_what_the_closed_form_for_one_variant_says(typed_r2: float, neighbours: int) -> None:
+    """A variant whose typing has an r2 of q and whose neighbours, typed without error, tell R of it together keeps a = (1 - R) / (1 / q - R), and they get (1 - a) R (``results/sv_neighbours``)."""
+    mixed = np.random.default_rng(neighbours).normal(size=(neighbours + 1, 2 * neighbours + 5))
+    covariance = mixed @ mixed.T
+    variance, told = covariance[0, 0], covariance[0, 1:] @ np.linalg.solve(covariance[1:, 1:], covariance[1:, 0]) / covariance[0, 0]
+    alone = np.eye(neighbours + 1)[:, :1]
+    quality = 1 - (1 - typed_r2) * alone[:, 0]
+    people = Linked(covariance, quality * (1 - quality) * variance)
+    best = best_effects(people, quality, alone)
+
+    given = best[:, 0] * quality * covariance[:, 0] / variance
+    kept = (1 - told) / (1 / typed_r2 - told)
+    assert given[0] == pytest.approx(kept, abs=1e-4)
+    assert given[1:].sum() == pytest.approx((1 - kept) * told, abs=1e-4)
+    assert explained(people, quality, alone, best)[0] == pytest.approx(kept + (1 - kept) * told, abs=1e-4)
+    assert shares(people, quality, best, alone[:, 0] == 1)[0] == pytest.approx(kept / (kept + (1 - kept) * told), abs=1e-4)
 
 
 def test_a_taper_leaves_a_covariance_a_covariance() -> None:

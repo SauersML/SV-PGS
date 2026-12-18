@@ -48,8 +48,10 @@ def test_genotypes_in_a_file_are_those_in_memory(tmp_path: Path, monkeypatch: py
 
 def test_what_somebody_still_holds_of_a_piece_doesn_t_keep_the_genotypes_from_growing(monkeypatch: pytest.MonkeyPatch) -> None:
     """An exception that the compiler caught holds what the kernel was called with, until the garbage collector runs."""
-    codes, held, launch = _mixed(), [], shared_codes.launch
-    monkeypatch.setattr(shared_codes, "launch", lambda kernel, *given: held.append(given) or launch(kernel, *given))
+    codes, held = _mixed(), []
+    for name in ("_tally", "_write_plain", "_write_lists", "_share"):
+        kernel = getattr(shared_codes, name)
+        monkeypatch.setattr(shared_codes, name, lambda *given, kernel=kernel: held.append(given) or kernel(*given))
     np.testing.assert_array_equal(_filled(codes, None).signed(np.arange(codes.shape[0])), codes)
 
 
@@ -114,5 +116,7 @@ def test_a_full_disk_is_refused_where_the_array_grows(tmp_path: Path, monkeypatc
         raise OSError(errno.ENOSPC, "no space left")
 
     monkeypatch.setattr(os, "pwrite", full)
+    held = Filed(np.int8, Disk(tmp_path, 1), "full")
+    held.has(np.zeros(10, dtype=np.int8))
     with pytest.raises(TooLittleMemory, match=r"is full: the genotypes need 0\.0 GB more there"):
-        Filed(np.int8, Disk(tmp_path, 1), "full").has(np.zeros(10, dtype=np.int8))
+        held.wait()
