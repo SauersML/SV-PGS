@@ -99,12 +99,11 @@ def _factor(log_density: Callable[[float], float], random: np.random.Generator) 
 
 
 def rescaled(
-    moving: PieceChains, targets: Sequence[Any], whole: float, noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float], float]], random: np.random.Generator,
+    moving: PieceChains, targets: Sequence[Any], noise: F64Array, beside: F64Array, priors: Sequence[Callable[[float], float]], random: np.random.Generator,
 ) -> None:
-    """A new overall size of every chain's effects given all else. ``targets``: the model's target as ``moving`` takes it, ``whole`` its square. ``beside``: the variances that the
-    heritability is held against. ``priors``: each chain's of its size (``size_prior``)."""
-    left, both = moving.measured(targets)
-    scores, products = whole - 2.0 * both + left, whole - both
+    """A new overall size of every chain's effects given all else. ``targets``: the model's target as ``moving`` takes it. ``beside``: the variances that the heritability is held against.
+    ``priors``: each chain's of its size (``size_prior``)."""
+    _left, scores, products = moving.measured(targets)
 
     def density(chain: int) -> Callable[[float], float]:
         def at(log_factor: float) -> float:
@@ -201,13 +200,13 @@ class _Beginning(NamedTuple):
 
 class _Walk(NamedTuple):
     """What the chains leave: their sums' ``averages`` [halves, sums, members], how often each effect was ``above`` 0, at every read that counts each chain's ``noises`` and ``sizes``, and the product
-    of the target with what each chain has ``left`` of it at the end."""
+    of the target with what each chain's effects have ``explained`` of it at the end."""
 
     averages: F64Array
     above: I64Array
     noises: F64Array
     sizes: F64Array
-    left: F64Array
+    explained: F64Array
 
 
 class _Sampling:
@@ -238,16 +237,16 @@ class _Sampling:
         with broker.reserve(HOST, summing_bytes(len(beginning.expected), draws.shape[0]), "a posterior's sums") if broker is not None else nullcontext():
             targets = [trait.target] * len(beginning.expected)
             self._walk(self._moving, targets, beginning.priors)
-            left = self._moving.measured(targets)[1]
+            explained = self._moving.measured(targets)[2]
             # The chains are most of what this holds, and they go with the walk.
             averages, self._moving = self._moving.last_averages(), None
-            return _ended(trait, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes), left), beginning.expected, draws)
+            return _ended(trait, _Walk(averages, self._above, np.array(self._noises), np.array(self._sizes), explained), beginning.expected, draws)
 
     def _walk(self, moving: PieceChains, targets: Sequence[Any], priors: Sequence[Callable[[float], float]]) -> None:
         """All reads of the ``moving`` chains. ``targets``: the trait's target as they take it. ``priors``: each chain's prior of its size."""
         trait, draws, random, burn, reads = self._trait, self._draws, self._random, self._burn, self._reads
         draw_count, chains, degrees = draws.shape[1], moving.model_count, float(trait.degrees)
-        whole, measured = float(np.sum(np.square(trait.target))), trait.labels is None
+        measured = trait.labels is None
         states = -(-draw_count // chains)
         if states > reads:
             raise ValueError(f"{draw_count} draws need {states} states of each of {chains} chains, which leave one after each of {reads} reads")
@@ -257,7 +256,7 @@ class _Sampling:
         def turn(read: int) -> None:
             moving.read(self._noise)
             trait.gaussian.count.note(chains, "sampling")
-            rescaled(moving, targets, whole, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
+            rescaled(moving, targets, self._noise, self._noise if measured else np.full(chains, LOGISTIC_VARIANCE), priors, random)
             if measured:
                 # Drawn given the residual alone, and kept as often as the prior of the size allows, which is held against the noise.
                 drawn = moving.measured(targets)[0] / random.chisquare(degrees, size=chains)
@@ -302,11 +301,11 @@ class _Sampling:
         }
 
 
-def _agree(target: F64Array, explained: F64Array, left: F64Array, noise: float) -> None:
+def _agree(target: F64Array, explained: F64Array, carried: F64Array, noise: float) -> None:
     """An error where the residuals that the chains have carried from read to read, since they began to learn a law, aren't what their effects leave of the ``target``. ``explained``: what the mean of
-    the chains' effects explains of it by the genotypes. ``left``: the target's product with each chain's residuals."""
+    the chains' effects explains of it by the genotypes. ``carried``: the target's product with what each chain's effects explain by its residuals."""
     whole = float(np.sum(np.square(target)))
-    off = abs(float(np.sum(target * explained)) - (whole - float(left.mean())))
+    off = abs(float(np.sum(target * explained)) - float(carried.mean()))
     # Residuals that are off by a hundredth of the noise's standard deviation, over all people together, say the same of every effect. The effects are held in single precision.
     if not off <= 0.01 * np.sqrt(whole * noise) + np.finfo(np.float32).eps * whole:
         raise FloatingPointError(f"the chains' residuals aren't what their effects leave of the trait: their products with it are {off:.3g} apart, of {whole:.3g} in all. This is a fault of the program.")
@@ -321,7 +320,7 @@ def _ended(trait: Trait, walk: _Walk, expected: F64Array, draws: F32Array) -> Po
     # The last draws are the chains' states at the end.
     last = (draws.shape[1] - 1) % chains + 1
     *halved, stood = to_host(trait.explained(np.column_stack([apart, mean, draws[:, -last:].mean(axis=1, dtype=np.float64)])))
-    _agree(trait.target, stood, walk.left[:last], float(np.mean(noises)))
+    _agree(trait.target, stood, walk.explained[:last], float(np.mean(noises)))
     wrong, whole = (float(np.sum(np.square(own))) for own in halved)
     if not np.isfinite(wrong + whole):
         raise FloatingPointError("the effects' means are no finite numbers.")

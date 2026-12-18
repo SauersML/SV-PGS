@@ -156,7 +156,7 @@ def test_the_overall_size_is_drawn_with_the_effects() -> None:
         if turn == 100:
             chains.restart()
         read(chains, problem, noise)
-        rescaled(chains, problem["residuals"][:1], float(np.sum(np.square(problem["residuals"][0]))), noise, noise, [prior] * count, random)
+        rescaled(chains, problem["residuals"][:1], noise, noise, [prior] * count, random)
         if turn >= 100:
             sizes.append(chains.sizes.copy())
     places = np.linspace(-6.0, 8.0, 57)
@@ -179,6 +179,25 @@ def test_a_size_without_a_density_ends_the_draw() -> None:
             _factor(lambda _size: nothing, np.random.default_rng(1))
 
 
+def test_the_overall_size_is_drawn_where_the_effects_are_next_to_nothing() -> None:
+    """The square of what they explain was a difference of two sums of about the same size. Where rounding left it below 0, the likelihood rose with the size for ever, and so did the search for the next
+    one, under a prior that is as wide as that of a law with a few strong effects."""
+    problem, count, asked = linked_problem(1), 16, []
+    noise, target = np.repeat(problem["noise"], count), problem["residuals"][:1]
+    chains = chains_over(problem, {0: (model_of(problem), count)}, sets=range(count), passes=2, seed=5)
+    read(chains, problem, noise)
+    # What they explain is then a share of 1e-18 of the trait, or less.
+    chains.resize(np.full(count, 1e-9), target)
+
+    def prior(size: float) -> float:
+        asked.append(size)
+        assert len(asked) < 10_000, "it doesn't end"
+        return -0.5 * (size / 40.0) ** 2
+
+    rescaled(chains, target, noise, noise, [prior] * count, np.random.default_rng(3))
+    assert np.isfinite(chains.sizes).all() and np.isfinite(chains.effect).all()
+
+
 def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
     """With few people a chain can explain all but nothing of its trait. The likelihood is then 1e24 and its width 1e-12: a level less than that by about 1 is no
     other number, and a chain looked for its next size for ever."""
@@ -193,8 +212,8 @@ def test_the_overall_size_is_drawn_where_next_to_no_noise_is_left():
 
     chains, target, taken = 4_000, np.array([0.6, 0.8]), []
     # The effects explain the whole trait, so the best factor is 1.
-    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.zeros(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
-    rescaled(moving, [target], float(target @ target), np.full(chains, 1e-24), np.ones(chains), [lambda _place: 0.0] * chains, np.random.default_rng(3))
+    moving = SimpleNamespace(measured=lambda _targets: (np.zeros(chains), np.ones(chains), np.ones(chains)), sizes=np.zeros(chains), resize=lambda factors, _targets: taken.append(factors))
+    rescaled(moving, [target], np.full(chains, 1e-24), np.ones(chains), [lambda _place: 0.0] * chains, np.random.default_rng(3))
     # Uniform over slices of half width sqrt(2 E) deviations, E exponential: a variance of two thirds.
     moves = (taken[0] - 1.0) / 1e-12
     assert abs(moves.mean()) < 0.06 and abs(np.mean(np.square(moves)) - 2.0 / 3.0) < 0.06
@@ -491,7 +510,8 @@ def test_residuals_are_those_of_the_effects_as_they_are_held(monkeypatch: pytest
     np.testing.assert_allclose(chains.effect, np.linspace(0.5, 2.0, 6)[:, None] * before, rtol=1e-6)
     residuals = chains.residuals()
     assert_residuals(problem, models, chains, residuals)
-    np.testing.assert_allclose(chains.measured(problem["residuals"]), [np.sum(residuals**2, axis=1), np.sum(residuals * problem["residuals"][models], axis=1)])
+    targets = problem["residuals"][models]
+    np.testing.assert_allclose(chains.measured(problem["residuals"]), [np.sum(values, axis=1) for values in (residuals**2, (targets - residuals) ** 2, (targets - residuals) * targets)])
     for share in (1, 3, 100):
         rounds = chains.rounds(share)
         assert all(len(some) for some in rounds) and sorted(number for some in rounds for number in some) == list(range(len(pieces.bounds) - 1))
