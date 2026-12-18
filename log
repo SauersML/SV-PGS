@@ -1,0 +1,28 @@
+[2026-12-18 07:16:19 | 1.0s | peak 417 MB | 113 MB] compiling loops that aren't in /home/question/kernels/trial yet. The first time on a machine this takes minutes; later runs find them there
+[2026-12-18 07:16:24 | 6.9s | peak 417 MB | 189 MB] compiling loops that aren't in /home/question/kernels/sv_pgs yet. The first time on a machine this takes minutes; later runs find them there
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/runner/work/SV-PGS/SV-PGS/trial/draw_compare.py", line 104, in <module>
+    main()
+  File "/home/runner/work/SV-PGS/SV-PGS/trial/draw_compare.py", line 91, in main
+    spent, used = run(draw, here, chains, turn, effect, found)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/SV-PGS/SV-PGS/trial/draw_compare.py", line 44, in run
+    draw(*given_now, BEFORE, PASSES, keys, *sides, effect, steps, found)
+TypeError: not enough arguments: expected 26, got 25
+Traceback (most recent call last):
+  File "<frozen runpy>", line 198, in _run_module_as_main
+  File "<frozen runpy>", line 88, in _run_code
+  File "/home/runner/work/SV-PGS/SV-PGS/trial/draw_compare.py", line 104, in <module>
+    main()
+  File "/home/runner/work/SV-PGS/SV-PGS/trial/draw_compare.py", line 91, in main
+    spent, used = run(draw, here, chains, turn, effect, found)
+                  ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/home/runner/work/SV-PGS/SV-PGS/trial/draw_compare.py", line 44, in run
+    draw(*given_now, BEFORE, PASSES, keys, *sides, effect, steps, found)
+TypeError: not enough arguments: expected 26, got 25
+Model name:                              Intel(R) Xeon(R) 6975P-C
+L1d cache:                               96 KiB (2 instances)
+L2 cache:                                4 MiB (2 instances)
+L3 cache:                                480 MiB (1 instance)
