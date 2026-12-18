@@ -149,15 +149,15 @@ size need its share in the population, which the people in the table don't tell 
 **A number can come from where the fit starts.** The effects are drawn under a prior that is learned from the same trait. It starts from a published
 slope with frequency of -0.5, for yes/no traits flatter below a frequency of about 0.6%, and from no difference between kinds of variants or between short and
 long ones. A weak trait hardly moves it. So a ratio near 1 can mean "not learned from this trait", and a slope near -0.5 can be the published one. The rows
-say so. For a measured trait the rows `model_...` tell what the model assumed. Its number for the ratio is one for all types of SVs together and another for repeats, each
+say so. For a measured trait the rows `model_...` tell what the model assumed before it saw the trait. Its number for the ratio is one for all types of SVs together and another for repeats, each
 against SNVs alone, while the ratio itself counts short indels among the small variants. That for the frequency is one for all variants, that for the length one for all SVs.
 
 - `assumed_low`, `assumed_high`: before the data, this number lay between these two with a chance of 95%. An estimate within them can be little more than what was assumed.
 - `left_of_prior`: how wide the interval of this number still is after the data, in units of its width before them, both on the log scale for the ratio.
 - `chance_it_matters`: the chance that the law needs this number at all. Before the data it is 0.5.
 
-Near 1 and 0.5 the trait said nothing about it. **A trait has often learned less than `left_of_prior` shows:** the interval after the data is still too short, so it isn't given
-itself. A small width alone is no finding either: together with a small chance it says that the number stayed close to where it started. A yes/no trait has no such rows.
+With `left_of_prior` near 1 and `chance_it_matters` near 0.5, the trait said nothing about this number. **`left_of_prior` often makes a trait look more telling than it was:**
+the interval after the data is still too short, which is also why the table doesn't give that interval. A small width alone is no finding either: together with a small chance it says that the number stayed close to where it started. A yes/no trait has no such rows.
 
 **The variances usually come out too small.** Over 285 simulated traits whose effects evolved
 ([`evolved_traits`](../benchmarks/results/evolved_traits/README.md)), the variants' own variances added up to 70% of the truth for single letters,
