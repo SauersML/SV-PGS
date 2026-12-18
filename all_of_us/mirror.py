@@ -27,6 +27,7 @@ from all_of_us.bucket import GcsRemote, Object, Remote, cpus, crc32c, download
 from all_of_us.config import ARMS, REGIONS_DIRECTORY
 from all_of_us.run import (
     ARM_DONE,
+    AWAY,
     BASES,
     BATCHES,
     CARRIED,
@@ -200,7 +201,8 @@ def _push_step(remote: Remote, place: Path, bases: Sequence[Remote]) -> None:
     name, content = place.name, (place / COMPLETE_FILE).read_bytes()  # before its files are listed: a step made again meanwhile is seen by its record
     entries = [path for path in sorted(place.rglob("*")) if path.relative_to(place).parts[0] != BATCHES]
     sizes = {path.relative_to(place).as_posix(): path.stat().st_size for path in entries if path.is_file() and path != place / COMPLETE_FILE}
-    if name in CARRIED and any(base.read(f"{name}/{COMPLETE_FILE}") == content for base in bases):
+    # What came here without its store's codes is whole where it came from.
+    if (place / AWAY).is_file() or name in CARRIED and any(base.read(f"{name}/{COMPLETE_FILE}") == content for base in bases):
         return
     key = json.loads(content)["key"]
     _refuse_other(remote, name, key)
@@ -235,9 +237,13 @@ def _push_begun(remote: Remote, place: Path, push_units: Callable[[Path, str, Ma
     if f"{place.name}/{KEY_FILE}" not in held:
         _take(remote, place.name, key)
     names = _relative((path for path in place.rglob("*") if path.is_file()), place) if place.name in CARRIED else ()
-    for record, files in _chromosomes(place.name, names).items():
+    finished = _chromosomes(place.name, names)
+    for record, files in finished.items():
         _send(remote, held, place.name, place, files, record, (place / record).read_bytes(), key=key)
     push_units(place, place.name, held)
+    # The batches that a finished chromosome was made of.
+    done = {Path(record).stem for record in finished}
+    remote.delete([name for name in sorted(held) if name.startswith(f"{place.name}/{BATCHES}/") and name.split("/")[2] in done])
 
 
 class PushIncomplete(RuntimeError):
@@ -451,18 +457,26 @@ def fetch_restart(remote: Remote, run_directory: Path, own: str) -> None:
     os.rename(aside, folder)
 
 
-def fetch_units(remote: Remote, place: Path, key: str, arms: Sequence[str]) -> None:
+def fetch_units(remote: Remote, place: Path, key: str, arms: Sequence[str], chromosomes: Sequence[str] | None = None) -> None:
     """Bring to ``place``, a step begun on this disk under ``key``, what the mirror holds finished of it under the same key and this
-    disk lacks: the units of ``arms``, and a store or direct_sv step's chromosomes, each one's record last, so that a chromosome cut
-    off here is made again as after any stop."""
+    disk lacks: its units, of the arms' only those of ``arms``, and a store or direct_sv step's chromosomes, each one's record last, so that a
+    chromosome cut off here is made again as after any stop. Where ``chromosomes`` names some, this run makes only them, and nothing of the others comes."""
     step = place.name
     if key_at(remote, step) != key:
         return
     held = remote.objects(f"{step}/")
-    units = {unit: place / unit.removeprefix(f"{step}/") for unit in _named(held) if unit != step and unit.split("/")[2] in arms}
+    # A unit lies in its arm's folder or in its chromosome's, and a finished chromosome needs its batches no more.
+    left_out = {*ARMS} - {*arms} | {Path(record).stem for record in _chromosomes(step, [name.removeprefix(f"{step}/") for name in held])}
+
+    def wanted(part: str) -> bool:
+        return part not in left_out and (chromosomes is None or part in chromosomes)
+
+    units = {unit: place / unit.removeprefix(f"{step}/") for unit in _named(held) if unit != step and wanted(unit.split("/")[2])}
     _fetch(remote, held, {unit: here for unit, here in units.items() if read_record(here) is None})
-    chromosomes = _chromosomes(step, [name.removeprefix(f"{step}/") for name in held])
-    lacking = {record: files for record, files in chromosomes.items() if not (place / record).is_file()}
+    lacking = {
+        record: files for record, files in _chromosomes(step, [name.removeprefix(f"{step}/") for name in held]).items()
+        if not (place / record).is_file() and (chromosomes is None or Path(record).stem in chromosomes)
+    }
     before = {record: remote.read(f"{step}/{record}") for record in lacking}
     names = [file for files in lacking.values() for file in files]
     came = dict(zip(names, download([(remote, f"{step}/{file}", place / file, held[f"{step}/{file}"]) for file in names])))

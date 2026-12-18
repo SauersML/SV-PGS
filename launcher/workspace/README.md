@@ -148,7 +148,7 @@ the arms, since the difference of such a pair is no test of SVs. Each job's mark
 
 **Lost machines and failures.** Google may take a Spot machine away at any moment. Batch then starts the job again on a new one
 (`max_retries`), and when that is used up `--follow` submits another job, which goes on from the mirror. As long as each job saved
-something new, this has no limit but `spend_cap_usd`, which counts every attempt; the same holds for a job that reached
+something new, this has no limit but money (below); the same holds for a job that reached
 `max_run_hours`, so a model may take longer than that. Where a job saved nothing new, `--follow` tries again up to
 `max_resubmissions` times in a row after preemptions, once each after a VM that stopped answering, a GPU that could not be reached, or a
 download from the mirror or a push that failed, and not at all after the time cap (`RESUBMITTED`). An error of the code itself, running
@@ -156,6 +156,10 @@ out of memory among them, is never tried again. The mirror holds a fit's Stage 0
 from (`sv_pgs/fit_journal.py`). A machine that is told it will be taken away uses its last seconds to save and send what it can.
 A single job, such as the store's, is looked after in the same way once `follow.sh start` has been given the file that `submit.py`
 names at its end. No further job starts once they have cost together what the first alone could have; the last one may still go over that.
+
+**What it can cost at most.** `spend_cap_usd` is checked before each further job and counts every attempt so far. Jobs that already run
+then run on, so a round can end above it by what they still cost, each at most its hours times its attempts. The cap of the whole study is
+the hard one: `budget_guard.py` starts no job whose highest cost doesn't fit into what is left of it.
 
 **Stopping.** `follow.sh stop ROUND`, or an object `follow/STOP` under the round's staging. Every action is in `follow/follow.log`
 there. Two followers of one round never submit a job for the same failure.
