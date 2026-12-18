@@ -34,8 +34,8 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks import simulate
+from sv_pgs.annotation_design import standardized_terms
 from sv_pgs.compiled import compiled
-from sv_pgs.imputation_reliability import standardized_terms
 
 TINY = 1e-7
 """A variance below this over a record's information is no effect."""

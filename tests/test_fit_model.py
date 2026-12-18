@@ -336,7 +336,7 @@ def test_fit_refuses_a_cohort_that_does_not_line_up(tmp_path: Path, store_root: 
 
 
 def test_a_refused_offset_is_refused_by_the_one_reliability_contract(tmp_path: Path, store_root: Path, driver: _StubDriver) -> None:
-    """The request's offsets meet ``imputation_reliability.checked_log_reliability``, the contract every source of a
+    """The request's offsets meet ``annotation_design.checked_log_reliability``, the contract every source of a
     record's reliability meets, so the refusal names the first offending record and how many there are rather than
     repeating the rule in a second place that could drift from it."""
     cohort = _cohort(np.random.default_rng(4))

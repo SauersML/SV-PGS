@@ -41,7 +41,7 @@ with no point mass at zero.
   variance v = u e^t in the kernel, so a density with its mass below the floor
   is a near-zero effect, never a point mass at zero.
 - o_j is the unit offset, log Var(D_j) of the stored column D_j, a calibrated
-  conditional mean of its genotype (``imputation_reliability``), with
+  conditional mean of its genotype (``annotation_design.standardized_terms``), with
   coefficient exactly 1 by derivation: the prior is on the raw effect per
   unit of the true genotype, and a standardized column carries sd(D_j) of it.
   To it a fit adds two numbers, each learned before anything else of the

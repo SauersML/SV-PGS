@@ -61,9 +61,19 @@ from sv_pgs.learned_fit import GivenLaw, fit_from_samples
 from sv_pgs.full_data_fit import MODE_ORDERS, EmpiricalBayesFit, FitCertificate, card_bytes, fit_bytes, fit_empirical_bayes, learned_shift, order_bytes, scoring_models, solve_bytes, stage0_lattice
 from sv_pgs.memory_broker import DEVICE_PIECE_BYTES, HOST, HOST_PIECE_BYTES, TooLittleMemory, current_broker, grantable, memory_scope
 from sv_pgs.genotype_statistics import GenotypeSufficientStatistics, load_statistics, save_statistics
-from sv_pgs.imputation_reliability import checked_log_reliability, standardized_terms
 from sv_pgs.annotation_design import (
-    FREQUENCY, LOG_SCALE_ANNOTATIONS, RARE_VARIANCE, LawColumns, annotation_design, frequency_annotation, most_columns, most_law_columns, smooth_shift_record, structural_records,
+    FREQUENCY,
+    LOG_SCALE_ANNOTATIONS,
+    RARE_VARIANCE,
+    LawColumns,
+    annotation_design,
+    checked_log_reliability,
+    frequency_annotation,
+    most_columns,
+    most_law_columns,
+    smooth_shift_record,
+    standardized_terms,
+    structural_records,
 )
 from sv_pgs.effect_law import FREQUENCY_SLOPE, STRUCTURAL_SPREAD, OwnColumns, SavedLaw
 from sv_pgs.piece_sweeps import PIECE
@@ -112,7 +122,7 @@ never a smooth's argument."""
 
 def store_log_reliability(store: DosageStore, log_variance_offset: F64Array | None = None) -> F64Array:
     """Each record's log r^2: the caller's ``log_variance_offset`` (the measurement model's), or else the log of the
-    store's ``quality`` column, its reported imputation r^2 (``imputation_reliability.checked_log_reliability``). A store
+    store's ``quality`` column, its reported imputation r^2 (``annotation_design.checked_log_reliability``). A store
     without the column is fitted as measured perfectly, r^2 = 1, which the log says.
     """
     if log_variance_offset is not None:

@@ -3,7 +3,7 @@
 The fit sees a stored column D in place of the genotype G, and E[y | D] carries b E[G | D]. Every column is taken as the
 calibrated mean it claims to be, D = E[G | O] for the evidence O: a posterior-mean dosage, or a call. Then
 Cov(G, D) = Var(D): the effect of a unit of D is the effect b of an allele, and the information the measurement lost is
-already in Var(D) = r^2 Var(G), once (``imputation_reliability``). What is left to say of a column is the r^2 its
+already in Var(D) = r^2 Var(G), once (``annotation_design.standardized_terms``). What is left to say of a column is the r^2 its
 imputation or call set reports for it, and with it the residual variance v = E[(G - D)^2] = Var(D) (1 - r^2) / r^2.
 
 Nothing here tests that claim. A confident draw breaks it: it keeps the genotype's variance, the slope of G on it is about
