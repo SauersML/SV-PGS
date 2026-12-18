@@ -162,7 +162,7 @@ def add_gene_columns(store: DosageStore, file: Path = FILE) -> None:
     log(f"what the records do to genes, by the package's table for {BUILD}: " + ", ".join(f"{count:,} {name}" for name, count in zip(LEGENDS["gene_change"], counts.tolist()) if count))
 
 
-_HOW_TO_STATE = f". Too few of the files' variants are common SNVs with a known place to tell it: if it is {BUILD} (hg38), import them again with --build {BUILD}"
+_HOW_TO_STATE = f". The scores work without it. The positions in the files don't tell the build: if it is {BUILD} (hg38), importing them into a new store with --build {BUILD} would add that"
 
 
 def add_where_known(store: DosageStore) -> None:

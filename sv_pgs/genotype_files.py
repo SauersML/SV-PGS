@@ -935,7 +935,7 @@ def _build(sources: Sequence[Source], works: Sequence[_Work], stated: str | None
         elif len(others) == len(_TOLD_BY_PLACES):
             tell(f"{name}: its positions are of neither {' nor '.join(others)} ({seen})")
         elif not said:
-            tell(f"{name}: its genome build can't be told, because too few of its variants are common SNVs with a known place ({seen}). Say it with --build: without it a fit doesn't know what each variant does to genes")
+            tell(f"{name}: its genome build can't be told, because too few of its variants are common SNVs with a known place ({seen}). The scores work without it. Imported into a new store with --build, a fit also knows what each variant does to genes")
         if found or said:
             builds.setdefault(found or str(said), name)
     if len(builds) > 1:
