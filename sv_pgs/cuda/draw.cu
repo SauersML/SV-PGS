@@ -70,6 +70,7 @@ extern "C" __global__ void draw(
     __shared__ short among[RUN][RUN];  // the run's own correlations
     __shared__ float moved[SEATS][RUN];  // what each of the run's records moves the others by, for a correlation of one unit
     __shared__ bool moves[SEATS];
+    __shared__ float left_over[SEATS][RUN][PADDED];  // the sums over each record's nodes
     const int thread = threadIdx.x, warp = thread / 32, lane = thread % 32, column = seats[blockIdx.x * SEATS + warp], first_column = seats[blockIdx.x * SEATS];
     const int start = starts[blockIdx.y], count = starts[blockIdx.y + 1] - start, turn = column < 0 ? -1 : turns[column], trait = owner[column < 0 ? first_column : column];
     const long long first_of_column = (long long)column * group + start;
@@ -130,45 +131,72 @@ extern "C" __global__ void draw(
             __syncthreads();
             if (turn >= 0) {
                 const int own = run + lane, last = min(count - run, RUN);
-                Place mine = {};
-                float added[SUMS] = {};
-                int node = 0;
+                float t = 0.0f, held = 0.0f, root = 1.0f, ratio = 0.0f, chance = 0.0f, given = 0.0f, chance_to_act = 0.0f, z = 0.0f;
+                Curve curve = {};
+                Drawn drawn = {};
                 if (lane < last) {
                     unsigned words[4] = {(unsigned)own_members[own], count_of, (unsigned)names[2 * column], (unsigned)names[2 * column + 1]};
                     random_words(words, (unsigned)seed, (unsigned)(seed >> 32));
-                    mine.chance = unit_of(words[0]);
-                    mine.given = sqrtf(-2.0f * logf(unit_of(words[1]))) * cospif(2.0f * unit_of(words[2]));
-                    mine.t = state[own].x;
-                    mine.held = state[own].y;
-                    mine.root = scale[own].x;
-                    mine.ratio = scale[own].y;
-                    mine.acting = chance_of(own);
+                    chance = unit_of(words[0]);
+                    given = sqrtf(-2.0f * logf(unit_of(words[1]))) * cospif(2.0f * unit_of(words[2]));
+                    t = state[own].x;
+                    held = state[own].y;
+                    root = scale[own].x;
+                    ratio = scale[own].y;
+                    chance_to_act = chance_of(own);
                     #if SIZES > 0
-                    mine.curve = curve_at(terms, (long long)own_members[own] * traits + trait);
+                    curve = curve_at(terms, (long long)own_members[own] * traits + trait);
                     #endif
                 }
-                Ahead coming = fetched(density_of(run), masses_of(run), lane);
+                Ahead here = fetched(density_of(run), masses_of(run), lane), next = fetched(density_of(run + 1), masses_of(run + 1), lane);
+                #if SIZES > 0
+                Weights ready = {};
+                float top = 0.0f;
+                #else
+                Weights ready = weights_at(from_lane(ratio, 0), from_lane(chance_to_act, 0), 1.0f, law, here, lane);
+                float top = top_of(ready);
+                #endif
                 for (int place = 0; place < last; ++place) {
-                    const Ahead here = coming;
-                    coming = fetched(density_of(run + place + 1), masses_of(run + place + 1), lane);
-                    const Place stepping = from_lane(mine, place);
-                    const Drawn drawn = step_of(stepping, law, here, lane);
-                    const float step = (drawn.effect - stepping.held) * UNIT;
-                    mine.t -= (float)among[place][lane] * step;
+                    const Ahead now = here;
+                    const Weights weights = ready;
+                    const float now_top = top;
+                    here = next;
+                    next = fetched(density_of(run + place + 2), masses_of(run + place + 2), lane);
+                    #if SIZES > 0
+                    const float now_ratio = from_lane(ratio, place), now_acting = from_lane(chance_to_act, place);
+                    const Curve now_curve = from_lane(curve, place);
+                    #else
+                    const float now_ratio = 0.0f, now_acting = 0.0f;  // they are in the weights
+                    const Curve now_curve = {};
+                    const int after = min(place + 1, RUN - 1);
+                    ready = weights_at(from_lane(ratio, after), from_lane(chance_to_act, after), 1.0f, law, here, lane);
+                    top = top_of(ready);
+                    #endif
+                    const float before_it = from_lane(held, place);
+                    const Turn turning = {from_lane(t, place) + before_it, from_lane(chance, place), from_lane(given, place)};
+                    float kinds[PADDED];
+                    const Drawn found = step_of(turning, now_ratio, now_acting, now_curve, law, now, weights, now_top, lane, kinds);
+                    const float step = (found.effect - before_it) * UNIT;
+                    t -= (float)among[place][lane] * step;
                     if (lane == place) {
-                        mine.held = drawn.effect;
-                        node = drawn.node;
+                        z = turning.z;
+                        held = found.effect;
+                        drawn = found;
                         moved[warp][place] = step;
-                        #pragma unroll
-                        for (int which = 0; which < SUMS; ++which) added[which] = drawn.laws[which];
                     }
+                    const float sum = joined(kinds, lane);
+                    if (lane % LANES_EACH == 0) left_over[warp][place][lane / LANES_EACH] = sum;
                 }
+                __syncwarp();
                 if (lane < last) {
-                    state[own] = make_float2(mine.t, mine.held);
-                    nodes[own] = (unsigned char)node;
-                    if (pass >= before)
+                    state[own] = make_float2(t, held);
+                    nodes[own] = (unsigned char)drawn.node;
+                    if (pass >= before) {
+                        float added[SUMS];
+                        laws_of(left_over[warp][lane], drawn, z, root, curve, added);
                         #pragma unroll
                         for (int which = 0; which < SUMS; ++which) law_at(which, own) = (pass > before ? law_at(which, own) : 0.0f) + added[which];
+                    }
                 } else moved[warp][lane] = 0.0f;
             }
             __syncthreads();

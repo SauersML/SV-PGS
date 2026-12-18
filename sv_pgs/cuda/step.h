@@ -1,7 +1,8 @@
 // One step of a chain in draw.cu: a record's effect drawn given all others, by a warp. And how a warp weighs trades of two linked records.
 //
-// Constants from the caller are those of draw.cu. ``LaneLaw`` is what each lane holds of a trait's law while it draws, some of the nodes and some of the points, and ``Ahead`` what it fetches
-// for one record while the one before steps. A walk takes about 25 NODES operations.
+// Constants from the caller are those of draw.cu. ``LaneLaw`` is what each lane holds of a trait's law while it draws, some of the nodes and some of the points. A record waits for the step of the
+// one before it, so all that doesn't depend on that step is done ahead: ``Ahead`` is fetched while the record before the last one steps, and ``Weights`` are made while the last one does. What
+// a record adds to the sums is first left as its nodes' sums (``KINDS``), which each record's own lane makes into the laws once all of a run have stepped. A walk takes about 25 NODES operations.
 
 #define EVERY_LANE 0xFFFFFFFFu
 #define LANE_NODES ((NODES + 31) / 32)
@@ -113,41 +114,94 @@ __device__ __forceinline__ Ahead fetched(const float* const density, const float
     return ahead;
 }
 
-// A record: its x'r and its effect in units of its precision's root, that root, its prior variance over its own unit but for the node's part, its chance to act, and a draw's uniform
-// number and its normal one.
-struct Place { float t, held, root, ratio, acting, chance, given; Curve curve; };
+// A lane's nodes for a record of the prior variance ``ratio``, over its own unit and but for the node's part: the share that each has of z, 1 less it, and the node's weight but for the
+// exponential. ``bent`` is the curvature of the likelihood in that unit's terms.
+struct Weights { float share[LANE_NODES], left[LANE_NODES], root[LANE_NODES]; };
 
-__device__ __forceinline__ Place from_lane(const Place& own, const int lane)
+__device__ __forceinline__ Weights weights_at(const float ratio, const float acting, const float bent, const LaneLaw& law, const Ahead& ahead, const int lane)
 {
-    Place place;
-    place.t = from_lane(own.t, lane);
-    place.held = from_lane(own.held, lane);
-    place.root = from_lane(own.root, lane);
-    place.ratio = from_lane(own.ratio, lane);
-    place.chance = from_lane(own.chance, lane);
-    place.given = from_lane(own.given, lane);
-    #if ACTING
-    place.acting = from_lane(own.acting, lane);
-    #endif
-    #if SIZES > 0
-    place.curve = from_lane(own.curve, lane);
-    #endif
-    return place;
+    Weights weights;
+    #pragma unroll
+    for (int own = 0; own < LANE_NODES; ++own) {
+        weights.share[own] = weights.left[own] = weights.root[own] = 0.0f;
+        if (own * 32 + lane < NODES) {
+            const float by = ratio * law.lattice[own], loss = rsqrtf(1.0f + by * bent);
+            weights.left[own] = loss * loss;
+            weights.share[own] = by * weights.left[own];
+            weights.root[own] = ahead.density[own] * loss;
+            #if ACTING
+            weights.root[own] *= law.acts[own] ? acting : 1.0f - acting;
+            #endif
+            #if SIZES > 0
+            if (by > NARROW) weights.root[own] = 0.0f;  // it is in the points
+            #endif
+        }
+    }
+    return weights;
 }
 
-// The drawn effect and its node, and what the record adds to the sums; every lane has the same.
-struct Drawn { float effect, laws[SUMS]; int node; };
-
-__device__ __forceinline__ Drawn step_of(const Place& place, const LaneLaw& law, const Ahead& here, const int lane)
+// The largest share of a node that has a weight, for one without could take all others below what a float holds.
+__device__ __forceinline__ float top_of(const Weights& weights)
 {
-    const float ratio = place.ratio, z = place.t + place.held;
-    float share[LANE_NODES], left[LANE_NODES], root[LANE_NODES], upto[ENTRIES], whole = 0.0f, one = 0.0f, two = 0.0f;
-    // The largest exponent of a node that has a weight, for one without could take all others below what a float holds.
+    float top = 0.0f;
+    #pragma unroll
+    for (int own = 0; own < LANE_NODES; ++own)
+        if (weights.root[own] > 0.0f) top = fmaxf(top, weights.share[own]);
+    #pragma unroll
+    for (int apart = 16; apart > 0; apart /= 2) top = fmaxf(top, __shfl_xor_sync(EVERY_LANE, top, apart));
+    return top;
+}
+
+// The sums over a record's nodes, by their weight: of the share, its square and the law's slopes, and of the points and their squares.
+#define KINDS (2 + NUMBERS + (SIZES > 0 ? 2 : 0))
+#define POINTS_AT (2 + NUMBERS)
+#if KINDS <= 2
+#define PADDED 2
+#elif KINDS <= 4
+#define PADDED 4
+#elif KINDS <= 8
+#define PADDED 8
+#elif KINDS <= 16
+#define PADDED 16
+#else
+#define PADDED 32
+#endif
+#define LANES_EACH (32 / PADDED)
+
+// The sums of all lanes: lane LANES_EACH k returns kind k's. At each exchange a lane keeps half of the kinds and its partner the other half.
+__device__ __forceinline__ float joined(float (&kinds)[PADDED], const int lane)
+{
+    int left = PADDED;
+    #pragma unroll
+    for (int apart = 16; apart > 0; apart /= 2)
+        if (left > 1) {
+            left /= 2;
+            const bool upper = lane & apart;
+            #pragma unroll
+            for (int kind = 0; kind < left; ++kind) {
+                const float kept = upper ? kinds[left + kind] : kinds[kind], given = upper ? kinds[kind] : kinds[left + kind];
+                kinds[kind] = kept + __shfl_xor_sync(EVERY_LANE, given, apart);
+            }
+        } else
+            kinds[0] += __shfl_xor_sync(EVERY_LANE, kinds[0], apart);
+    return kinds[0];
+}
+
+// A record whose turn it is, for every lane: z, its x'r and its effect in units of its precision's root, a draw's uniform number and its normal one.
+struct Turn { float z, chance, given; };
+
+// The drawn effect and its node, and what the record's own lane needs later: the sum of all weights and, of the likelihood, its slope and its square.
+struct Drawn { float effect, all, steep, square; int node; };
+
+__device__ __forceinline__ Drawn step_of(
+    const Turn& turn, const float ratio, const float acting, const Curve& curve, const LaneLaw& law, const Ahead& here, Weights weights, const float top, const int lane, float (&kinds)[PADDED])
+{
+    float upto[ENTRIES], whole = 0.0f;
     #if SIZES > 0
-    const float pull = place.curve.pull, bend = place.curve.bend, lean = place.curve.share, square = place.curve.square;
+    const float pull = curve.pull, bend = curve.bend, lean = curve.share, square = curve.square;
     const float within = rsqrtf(square);
-    const float shift = pull / square - z * within;
-    float heights[2 * LANE_SIZES], first = 0.0f, second = 0.0f, bent, peak = -INFINITY;
+    const float shift = pull / square - turn.z * within;
+    float heights[2 * LANE_SIZES], bent, peak = -INFINITY;
     const float steep = pull - leaning(shift, bend, lean, square, &bent), a = steep * steep, level = lost(shift, bend, lean, square);
     #pragma unroll
     for (int own = 0; own < LANE_SIZES; ++own)
@@ -159,43 +213,28 @@ __device__ __forceinline__ Drawn step_of(const Place& place, const LaneLaw& law,
             heights[2 * own + side] = height;
             peak = fmaxf(peak, height);
         }
-    #else
-    const float steep = z, a = z * z, bent = 1.0f;
-    float peak = 0.0f;
-    #endif
+    weights = weights_at(ratio, acting, bent, law, here, lane);
     #pragma unroll
-    for (int own = 0; own < LANE_NODES; ++own) {
-        share[own] = left[own] = root[own] = 0.0f;
-        if (own * 32 + lane < NODES) {
-            const float by = ratio * law.lattice[own], loss = rsqrtf(1.0f + by * bent);
-            left[own] = loss * loss;
-            share[own] = by * left[own];
-            root[own] = here.density[own] * loss;
-            #if ACTING
-            root[own] *= law.acts[own] ? place.acting : 1.0f - place.acting;
-            #endif
-            #if SIZES > 0
-            if (by > NARROW) root[own] = 0.0f;  // it is in the points
-            #endif
-            if (root[own] > 0.0f) peak = fmaxf(peak, 0.5f * a * share[own]);
-        }
-    }
+    for (int own = 0; own < LANE_NODES; ++own)
+        if (weights.root[own] > 0.0f) peak = fmaxf(peak, 0.5f * a * weights.share[own]);
     #pragma unroll
     for (int apart = 16; apart > 0; apart /= 2) peak = fmaxf(peak, __shfl_xor_sync(EVERY_LANE, peak, apart));
-    #if NUMBERS > 0
-    float slope[NUMBERS] = {0.0f};
+    #else
+    const float steep = turn.z, a = steep * steep, bent = 1.0f, peak = 0.5f * a * top;
     #endif
     #pragma unroll
+    for (int kind = 0; kind < PADDED; ++kind) kinds[kind] = 0.0f;
+    #pragma unroll
     for (int own = 0; own < LANE_NODES; ++own) {
-        const float weight = root[own] > 0.0f ? root[own] * expf(0.5f * a * share[own] - peak) : 0.0f;
+        const float share = weights.share[own], weight = weights.root[own] > 0.0f ? weights.root[own] * expf(0.5f * a * share - peak) : 0.0f;
         whole += weight;
-        one += weight * share[own];
-        two += weight * share[own] * share[own];
+        kinds[0] += weight * share;
+        kinds[1] += weight * share * share;
         upto[own] = whole;
         #if NUMBERS > 0
         #pragma unroll
         for (int number = 0; number < NUMBERS; ++number)
-            slope[number] += weight * (law.rate[number][own] + 0.5f * law.stretch[number][own] * share[own] * (left[own] * a - bent));
+            kinds[2 + number] += weight * (law.rate[number][own] + 0.5f * law.stretch[number][own] * share * (weights.left[own] * a - bent));
         #endif
     }
     #if SIZES > 0
@@ -203,18 +242,13 @@ __device__ __forceinline__ Drawn step_of(const Place& place, const LaneLaw& law,
     for (int entry = 0; entry < 2 * LANE_SIZES; ++entry) {
         const float weight = expf(heights[entry] - peak), at = entry % 2 ? -law.points[entry / 2] : law.points[entry / 2];
         whole += weight;
-        first += weight * at;
-        second += weight * at * at;
+        kinds[POINTS_AT] += weight * at;
+        kinds[POINTS_AT + 1] += weight * at * at;
         upto[LANE_NODES + entry] = whole;
         #if NUMBERS > 0
         #pragma unroll
-        for (int number = 0; number < NUMBERS; ++number) slope[number] += weight * here.mass[entry / 2][1 + number];
+        for (int number = 0; number < NUMBERS; ++number) kinds[2 + number] += weight * here.mass[entry / 2][1 + number];
         #endif
-    }
-    #pragma unroll
-    for (int apart = 16; apart > 0; apart /= 2) {
-        first += __shfl_xor_sync(EVERY_LANE, first, apart);
-        second += __shfl_xor_sync(EVERY_LANE, second, apart);
     }
     #endif
     // Lane after lane, each with its nodes in order: the running sum, in which the drawn node is the first to reach its chance. Each lane's is rounded in an order of its own, so one without a weight can
@@ -226,17 +260,10 @@ __device__ __forceinline__ Drawn step_of(const Place& place, const LaneLaw& law,
         const float lower = __shfl_up_sync(EVERY_LANE, reached, apart);
         if (lane >= apart) reached += lower;
     }
-    #pragma unroll
-    for (int apart = 16; apart > 0; apart /= 2) {
-        one += __shfl_xor_sync(EVERY_LANE, one, apart);
-        two += __shfl_xor_sync(EVERY_LANE, two, apart);
-    }
-    const float all = from_lane(reached, 31), target = place.chance * all, below = reached - whole;
+    const float all = from_lane(reached, 31), target = turn.chance * all, below = reached - whole;
     const unsigned weighed = __ballot_sync(EVERY_LANE, whole > all * HIDDEN), there = weighed & __ballot_sync(EVERY_LANE, reached >= target);
     const int chosen = there ? __ffs(there) - 1 : weighed ? 31 - __clz(weighed) : 0;
-    Drawn drawn;
-    drawn.effect = 0.0f;
-    drawn.node = 0;
+    Drawn drawn = {0.0f, all, steep, a, 0};
     if (lane == chosen) {
         int pick = -1;
         #pragma unroll
@@ -245,35 +272,34 @@ __device__ __forceinline__ Drawn step_of(const Place& place, const LaneLaw& law,
         pick = max(pick, 0);
         #if SIZES > 0
         const int entry = pick - LANE_NODES;
-        drawn.effect = (entry < 0 ? steep * share[pick] + sqrtf(share[pick]) * place.given : entry % 2 ? -law.points[entry / 2] : law.points[entry / 2]) / within;
+        drawn.effect = (entry < 0 ? steep * weights.share[pick] + sqrtf(weights.share[pick]) * turn.given : entry % 2 ? -law.points[entry / 2] : law.points[entry / 2]) / within;
         drawn.node = entry < 0 ? pick * 32 + lane : WIDE;
         #else
-        drawn.effect = z * share[pick] + sqrtf(share[pick]) * place.given;
+        drawn.effect = steep * weights.share[pick] + sqrtf(weights.share[pick]) * turn.given;
         drawn.node = pick * 32 + lane;
         #endif
     }
     drawn.effect = from_lane(drawn.effect, chosen);
     drawn.node = __shfl_sync(EVERY_LANE, drawn.node, chosen);
-    const float part = one / all;
-    #if SIZES > 0
-    const float per_effect = place.root * within, middle = steep * part + first / all, mean = middle / per_effect;
-    const float variance = (part + (a * two + second) / all - middle * middle) / (per_effect * per_effect);
-    #else
-    const float mean = z * part / place.root, variance = (part + a * (two / all - part * part)) / (place.root * place.root);
-    #endif
-    drawn.laws[0] = mean;
-    drawn.laws[1] = mean * mean;
-    drawn.laws[2] = variance;
-    drawn.laws[3] = z * place.root;
-    #if NUMBERS > 0
-    #pragma unroll
-    for (int number = 0; number < NUMBERS; ++number) {
-        #pragma unroll
-        for (int apart = 16; apart > 0; apart /= 2) slope[number] += __shfl_xor_sync(EVERY_LANE, slope[number], apart);
-        drawn.laws[LAWS + number] = slope[number] / all;
-    }
-    #endif
     return drawn;
+}
+
+// What a record adds to the sums, from its nodes' sums [kind]: its law's mean, the mean's square, its variance, x'r / noise + P effect and the slopes. ``root`` is its precision's.
+__device__ __forceinline__ void laws_of(const float* const kinds, const Drawn& drawn, const float z, const float root, const Curve& curve, float (&laws)[SUMS])
+{
+    const float part = kinds[0] / drawn.all;
+    #if SIZES > 0
+    const float per_effect = root * rsqrtf(curve.square), middle = drawn.steep * part + kinds[POINTS_AT] / drawn.all, mean = middle / per_effect;
+    const float variance = (part + (drawn.square * kinds[1] + kinds[POINTS_AT + 1]) / drawn.all - middle * middle) / (per_effect * per_effect);
+    #else
+    const float mean = z * part / root, variance = (part + drawn.square * (kinds[1] / drawn.all - part * part)) / (root * root);
+    #endif
+    laws[0] = mean;
+    laws[1] = mean * mean;
+    laws[2] = variance;
+    laws[3] = z * root;
+    #pragma unroll
+    for (int number = 0; number < NUMBERS; ++number) laws[LAWS + number] = kinds[2 + number] / drawn.all;
 }
 
 // One of two linked records in a trade: its place, the node it is at, and its class's density.
