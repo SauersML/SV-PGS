@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from concurrent.futures import ThreadPoolExecutor
+from dataclasses import replace
 
 import numpy as np
 import pytest
@@ -248,6 +249,30 @@ def test_a_law_that_has_run_away_ends_with_its_reason():
     variance, weight = np.array([[1e-3, 1.0], [1e-3, np.inf], [np.nan, 1.0]]), np.full((3, 2), 0.5)
     with pytest.raises(ValueError, match="2 of 3 records an effect of no finite variance"):
         yes_no.laid(np.full(3, 1000.0), np.full(3, 200.0), 20.0, variance, weight, np.zeros(2))
+
+
+def test_a_distance_that_is_not_a_number_is_looked_up_nowhere():
+    """Its place would lie past the end of the table, where a program can die without a word."""
+    assert np.isnan(yes_no.lost.py_func(np.zeros(2 * yes_no.HALF + 1, np.float32), np.nan))
+
+
+def test_what_is_not_a_number_ends_the_fit_and_names_its_round_and_record(tmp_path):
+    rng, people = np.random.default_rng(10), 2000
+    codes, values = (rng.random((20, people)) < 0.2).astype(float), (rng.random(people) < 0.2).astype(float)
+    law = np.full(20, 0.1), np.full(20, np.log(1e-3)), 1.0, np.full(20, np.log(1e-5))
+    with ThreadPoolExecutor(1) as pool:
+        products = _read(tmp_path, codes, values, rng.standard_normal((people, 1)), pool)
+        broken = products.bend.copy()
+        broken[7] = np.nan
+        products = replace(products, bend=broken)
+        for where, fit in (
+            ("round 1 of 4", lambda: learn_law.learn(products, np.zeros((20, 1)), np.zeros(20), "few", 4, 8, pool, 3)),
+            ("round 1 of 1 before the first law", lambda: learn_law.means_of(products, [law], 10, 3, pool)),
+            ("law 1 of 1, round 1 of 5", lambda: learn_law.means_of(products, [law], 5, 3, pool)),
+        ):
+            with pytest.raises(ValueError, match=r"in 1 records, the first of them \[7\]") as raised:
+                fit()
+            assert raised.value.__notes__ == [where]
 
 
 def test_linked_records_have_an_effect_equally_often_however_small_it_is_where_they_do_not_act():

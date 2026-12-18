@@ -22,7 +22,7 @@ import time
 import weakref
 from collections import deque
 from collections.abc import Callable, Iterable, Iterator, Mapping
-from concurrent.futures import Future, ThreadPoolExecutor
+from concurrent.futures import Future, ThreadPoolExecutor, wait
 from contextlib import contextmanager
 from functools import cached_property
 from pathlib import Path
@@ -788,12 +788,26 @@ def read_together(store: DosageStore, records: int) -> int:
     return min(records, -(-int(store.reader_threads) * DEFAULT_INNER_CHUNK_ROWS // GROUP) * GROUP)
 
 
+def reading_bytes(store: DosageStore, records: int) -> int:
+    """What the store's codes take while so many ``records`` are packed: those that are read at a time, and the next ones."""
+    return 2 * read_together(store, records) * store.n_samples
+
+
 def _fill(codes: SharedCodes, store: DosageStore, records: I64Array, columns: I64Array) -> None:
+    """Pack ``records`` of the store. While the processors pack some, the next ones are read, so neither work waits for all of the other's."""
     piece, broker, reader = read_together(store, records.shape[0]), current_broker(), StoreRowReader(store)
-    reading = None if broker is None else broker.reserve(HOST, piece * store.n_samples, "the genotypes being read")
-    tile = np.empty((piece, store.n_samples), np.uint8)
-    for start in range(0, records.shape[0], piece):
-        codes.put(start, reader.read(records[start : start + piece], tile), columns)
+    reading = None if broker is None else broker.reserve(HOST, reading_bytes(store, records.shape[0]), "the genotypes being read")
+    here, coming = np.empty((2, piece, store.n_samples), np.uint8)
+    reads = reader.start(records[:piece], here)
+    try:
+        for start in range(0, records.shape[0], piece):
+            following = records[start + piece : start + 2 * piece]
+            finish(reads)
+            reads = reader.start(following, coming[: following.shape[0]])
+            codes.put(start, here[: records.shape[0] - start], columns)
+            here, coming = coming, here
+    finally:
+        wait(reads)  # also where the packing failed: nobody reads the store afterwards
     if reading is not None:
         reading.release()
 
