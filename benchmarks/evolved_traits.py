@@ -35,10 +35,12 @@ import time
 import traceback
 from collections.abc import Iterator, Mapping, Sequence, Set
 from concurrent.futures import ThreadPoolExecutor
+from functools import partial
 from itertools import product
 from pathlib import Path
 from queue import Queue
 from typing import TYPE_CHECKING, Any
+from unittest.mock import patch
 
 import numba
 import numpy as np
@@ -418,7 +420,10 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
     from sv_pgs.dosage_store import DosageStore
     from sv_pgs.fit_model import FitRequest, fit
     from sv_pgs.model_acceptance import found_nothing, subset_refusals
+    from sv_pgs import law_learning
 
+    # An experiment: how often a law's rounds follow again, for the whole job.
+    learn, follow = law_learning.learn, int(os.environ["LAW_AGAIN"])
     count, everybody = people.genotypes.shape
     training = np.arange(everybody) < people.training
     records = dict(people.records)
@@ -439,7 +444,7 @@ def ours(people: People, outcome: np.ndarray, hidden: bool, given: tuple | None,
         (root / "work").mkdir()
         peak_gb(start=True)
         started = time.perf_counter()
-        with DosageStore.open(root / "store") as store, open(written, "w", buffering=1) as log, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given):
+        with DosageStore.open(root / "store") as store, open(written, "w", buffering=1) as log, contextlib.redirect_stderr(log), contextlib.nullcontext() if given is None else true_relation(*given), patch.object(law_learning, "learn", partial(learn, again=follow)):
             model = fit(FitRequest(
                 store=store, store_columns=np.arange(everybody), covariates=people.covariates, covariate_names=names, covariate_columns=np.ones((1, len(names)), dtype=bool),
                 targets=np.where(training, outcome, np.nan)[:, None], training=training[:, None], model_names=("trait",),
