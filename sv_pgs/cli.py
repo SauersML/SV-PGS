@@ -13,7 +13,7 @@ from pathlib import Path
 
 from sv_pgs.artifact import write_effects, write_predictions
 from sv_pgs.compute_budget import detect_compute_budget
-from sv_pgs.data import InputError
+from sv_pgs.config import InputError
 from sv_pgs.fit_model import cohort_request, memory_report, write_model
 from sv_pgs.function_annotations import TABLES, annotate_store
 from sv_pgs.gpu_guard import is_cuda_error

@@ -167,7 +167,7 @@ class _Shared:
 
             targets = about = told = None
             if labels is not None:
-                about, told = LogOdds(cupy, [placed[id(own)] for own in adjusted], labels, share), Likelihoods.of(cupy, records, laws)
+                about, told = LogOdds(cupy, [placed[id(own)] for own in adjusted], labels, share, np.stack([one.trait.outside for one in asked])), Likelihoods.of(cupy, records, laws)
                 weights, without = cupy.repeat(about.weights, count, axis=0), about.pull[cupy.asarray(self._law // count)]
                 weighed = cupy.empty((records, laws), dtype=np.float32)
             else:

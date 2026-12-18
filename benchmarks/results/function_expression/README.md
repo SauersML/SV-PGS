@@ -1,7 +1,7 @@
 # Do the annotations of a structural variant predict which genes it moves?
 
 <!-- version -->
-*This page doesn't say with which version of the package its numbers were made.*
+*Made with 44169056 (2026-12-17).*
 <!-- /version -->
 
 *All but the answer and "What came out" was written before anything was counted or measured for this question.*
@@ -76,3 +76,7 @@ found no other feature than exons and nearness enriched among the SVs that move 
 
 Expression in one kind of cell isn't a trait. An SV that acts only in the brain looks harmless here. And effects on expression say nothing about effects that
 go through a changed protein.
+
+## Run it again
+
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it.

@@ -1,0 +1,33 @@
+data = "made-up traits, some on public 1000 Genomes haplotypes"
+cores = 8
+memory_gb = 5
+hours = 2
+
+[[step]]
+commit = "4416905699a0"
+run = """
+python -m benchmarks.prior_study.cohort wide $DATA
+python -m benchmarks.prior_study.traits --cohort $DATA/wide --seeds 2 --heritabilities 0.05 --scenarios sparse annotated classes sv_per_record binary_20
+"""
+
+[[step]]
+commit = "0387fa770520"
+run = """
+python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm full --train 10000 --scenarios sparse annotated classes sv_per_record binary_20 --heritabilities 0.05 --seeds 0 --out $OUT/main
+python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm full --train 10000 --scenarios classes --heritabilities 0.05 --seeds 1 --out $OUT/main
+"""
+
+[[step]]
+commit = "ee4955a61079"
+run = """
+python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm full --train 10000 --scenarios sparse annotated classes sv_per_record binary_20 --heritabilities 0.05 --seeds 0 --out $OUT/best_v
+python -m benchmarks.prior_study.arms fit --cohort $DATA/wide --arm full --train 10000 --scenarios classes --heritabilities 0.05 --seeds 1 --out $OUT/best_v
+"""
+
+[[step]]  # the script has the versions of ../prior_untried written into it, so these two are put in their place first
+commit = "d917824cffd7"
+with = ["msprime"]
+run = """
+sed -i -e s/4333d6f798e87cbb7de47832bdafea95fa8cdba4/0387fa770520492f04e86c5a7a3403bfbaec3bbc/ -e s/02bc3f1eed605709a8db171616c2687a593068d2/ee4955a610798b2b87764b39912f8cb0989bcedd/ benchmarks/prior_study/strong_ld.py
+python benchmarks/prior_study/strong_ld.py search_end $OUT/strong_ld --seeds $(seq 32 47) --at-once 2
+"""

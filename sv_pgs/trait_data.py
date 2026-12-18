@@ -57,13 +57,19 @@ class Trait:
     """The variance of an own record's effect on average, as these moments have it; for a yes/no trait on the log odds."""
     labels: F64Array | None
     """The zeros and ones of a yes/no trait; only those of people who count are read."""
+    outside: F64Array | None
+    """What is known of a yes/no trait's log odds before the fit, by person: the sum of ``published_scores``. Its effects are those beside it. A measured trait's comes off its values before Stage 0."""
 
     @classmethod
-    def of(cls, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, moment: MomentStart, places: I64Array | None = None, labels: F64Array | None = None) -> Trait:
+    def of(
+        cls, gaussian: DualGaussian, statistics: GenotypeSufficientStatistics, moment: MomentStart, places: I64Array | None = None, labels: F64Array | None = None, outside: F64Array | None = None,
+    ) -> Trait:
         """``gaussian``'s only trait on the records of ``statistics``. ``moment``: what Stage 0 says of its noise and its effects, for a yes/no trait on the log odds. ``places``: the trait's own records,
         all where None. One of which the covariates leave no more than rounding isn't one."""
         if gaussian.model_count != 1:
             raise ValueError(f"a trait has a likelihood of its own, and this one is of {gaussian.model_count}")
+        if labels is None and outside is not None:
+            raise ValueError("what is known of a measured trait before its fit comes off its values, not into its chains")
         xp, ties, people, broker = gaussian.array_module, statistics.ties, int(gaussian.training_counts[0]), current_broker()
         lease = None if broker is None else broker.reserve(HOST, trait_bytes(ties.member_count, gaussian.training.shape[0]), "what the samplers read of a trait")
         weights, values = (np.asarray(to_host(own), dtype=np.float64)[:, 0] for own in (gaussian.training, gaussian.targets))
@@ -79,7 +85,7 @@ class Trait:
         trait = cls(
             gaussian=gaussian, ties=ties, pieces=Pieces(members_by_block(ties, [np.arange(block.start, block.stop) for block in statistics.blocks()])), weights=weights, projector=projector,
             target=_beyond(projector, (np.sqrt(weights) * values)[:, None]), degrees=degrees, squares=squares, own=own, left=np.where(own, left, 1.0), noise=moment.noise, expected=moment.mean_variance,
-            labels=labels,
+            labels=labels, outside=np.zeros(labels.size) if labels is not None and outside is None else outside,
         )
         if lease is not None:
             lease.release_with(trait)

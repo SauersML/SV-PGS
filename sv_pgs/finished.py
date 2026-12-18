@@ -29,8 +29,7 @@ from typing import Any
 
 import numpy as np
 
-from sv_pgs.phase_timer import GB, timing
-from sv_pgs.progress import log
+from sv_pgs.progress import GB, log, timing
 
 GCS_MOUNTS = "SVPGS_GCS_MOUNTS"
 """The environment variable naming the Cloud Storage buckets mounted on this machine: a JSON object from mount path to

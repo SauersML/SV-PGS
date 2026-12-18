@@ -8,7 +8,7 @@ a start is what its chains leave of the trait on average.
 After its rounds a trait is asked whether it has settled (``settled``). If not, as many follow again as it has had, from where laws and chains stand, and only the new ones count.
 
 A yes/no trait's effects are on the log odds, with the people's exact likelihood (``yes_no_terms``), and its noise is 1. All chains write that likelihood about the same log odds: at first the
-covariates' alone, and after a twentieth of the rounds, before those whose means are kept, and before reads under laws that are held for good (``Starts.turn``), what they have come to on average."""
+covariates' and what published scores say, and after a twentieth of the rounds, before those whose means are kept, and before reads under laws that are held for good (``Starts.turn``), what they have come to on average."""
 from __future__ import annotations
 
 import os
@@ -120,7 +120,7 @@ class Starts:
     def _chains(self, names: I64Array, sets: I64Array, passes: int, before: int = 0, numbers: int = 0) -> PieceChains:
         """Chains of these ``names``, each one's start and its number there, that have no effects yet."""
         trait, count = self.trait, self.count
-        alone = None if trait.labels is None else self._about(np.zeros(self._counted.size))
+        alone = None if trait.outside is None else self._about(trait.outside)
         return PieceChains(
             trait.gaussian.source, trait.ties.group, trait.ties.sign, [trait.gaussian.adjusted] * count, [chains_of(nothing_yet(trait, alone), len(names))], names=names,
             sets=sets, passes=passes, before=before, numbers=numbers, seed=self._seed, yes_no=None if alone is None else dict.fromkeys(range(count), alone),

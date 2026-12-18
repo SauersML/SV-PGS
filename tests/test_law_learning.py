@@ -57,14 +57,14 @@ class Made:
         carried[:, :TRAINING] = 0
         return carried
 
-    def trait(self, yes_no: bool = False, seat: Any = None) -> Trait:
+    def trait(self, yes_no: bool = False, seat: Any = None, outside: np.ndarray | None = None) -> Trait:
         labels = np.where(self.training, self.target > 0.0, np.nan) if yes_no else None
         gaussian = DualGaussian(
             source=self.source if seat is None else seat, training=self.training[:, None].astype(np.float64), targets=(self.target if labels is None else np.where(self.training, labels, 0.0))[:, None],
             covariates=self.covariates,
         )
         moment = MomentStart(heritability=0.5, genetic_variance=0.5, noise=1.0 if yes_no else 0.5, mean_variance=0.5 / sum(OWN.values()), resolution=0.1)
-        return Trait.of(gaussian, self.statistics, moment, np.flatnonzero(~self.foreign), labels)
+        return Trait.of(gaussian, self.statistics, moment, np.flatnonzero(~self.foreign), labels, outside)
 
     def learnt(self, yes_no: bool, again: int = 0, seat: Any = None) -> Learned:
         return learn(self.trait(yes_no, seat), self.columns, self.base, seed=3, rounds=8, share=2, again=again)

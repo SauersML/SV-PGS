@@ -1,0 +1,27 @@
+# One version after another on the same made-up traits. The script stands at the commit where these fits were made again; a later one fits only newer versions.
+# The fits "40 trials" need EB_STALL_TRIALS = 40 in the package and have no command.
+data = "made up"
+cores = 16
+memory_gb = 16
+hours = 5
+
+[[step]]
+commit = "e80787fac72f"
+each = {version = ["c125e488", "62a031c8", "ecc5f118"]}
+run = "python -m benchmarks.polygenic_binary --commit {version} --out $OUT/fits.tsv --workers 8"
+
+[[step]]
+commit = "e80787fac72f"
+each = {version = ["b5ba8d11", "b22106ef"]}
+run = "python -m benchmarks.polygenic_binary --commit {version} --methods binary quantitative --out $OUT/fits.tsv --workers 8"
+
+[[step]]
+commit = "e80787fac72f"
+run = """
+python -m benchmarks.polygenic_binary --commit 1541bc38 --methods binary quantitative ridge --cases 0.5 0.1 0.01 --out $OUT/fits.tsv --workers 8
+python -m benchmarks.polygenic_binary --commit 0a85245a --cases 0.5 0.1 0.01 --limit 1200 --out $OUT/fits.tsv --workers 8
+export OPENBLAS_NUM_THREADS=1 OMP_NUM_THREADS=1 NUMBA_NUM_THREADS=1
+OPENBLAS_CORETYPE=Cooperlake python -m benchmarks.polygenic_binary --commit ecc5f118 --out $OUT/fits.tsv --workers 8
+OPENBLAS_CORETYPE=Nehalem python -m benchmarks.polygenic_binary --commit ecc5f118 --cases 0.5 --seeds 1 3 --out $OUT/fits.tsv --workers 8
+OPENBLAS_CORETYPE=Sandybridge python -m benchmarks.polygenic_binary --commit ecc5f118 --cases 0.5 --seeds 1 3 --out $OUT/fits.tsv --workers 8
+"""

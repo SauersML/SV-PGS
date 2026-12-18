@@ -98,16 +98,7 @@ by an amount nobody has forecast.
 
 ## Making it again
 
-From a clean checkout, on Linux. The study is that of `6a61fa83`, which reads fits with one prior and with several; the package comes from the commit
-compared, here `4f41fd8b`, and in a second checkout from `975db33a`, which is on `main` (`c8f9eb78` has a tag of its own like `4f41fd8b`):
-
-    git checkout 6a61fa83
-    git fetch origin tag experiment/interval_coverage/4f41fd8b && git checkout 4f41fd8b -- sv_pgs
-    uv run --locked python -m benchmarks.prior_study.convergence FOLDER --people 10000 --jobs 4
-
-and with the true prior, in the checkout with `975db33a`, on the people and traits that this has made in `FOLDER/wide`:
-
-    uv run --locked python -m benchmarks.prior_study.arms fit --cohort FOLDER/wide --arm oracle --train 10000 --scenarios infinitesimal sparse annotated wrong --seeds 5 6 7 --out FOLDER/oracle
+[`run.toml`](run.toml) has the commands. The script is no longer on main, and `run.toml` names a commit that holds it.
 
 On 16 cores the 27 fits took 47 minutes at `975db33a` and at `4f41fd8b`, 78 at `c8f9eb78`, and 7 with the true prior; a fit needs at most 6.6 GB. In `fits.tsv` `known` is `975db33a`, `averaged`
 `4f41fd8b`, `full_table_term` `c8f9eb78`, `true_prior` the arm `oracle`, whose times weren't kept, and `certified` says whether the end that a fit returned has a certificate.
