@@ -205,7 +205,7 @@ class _Common(NamedTuple):
 
     @classmethod
     def each_other(cls, fits: Sequence[PieceChains]) -> _Common:
-        by_trait = [own for fit in fits for own in fit.weighed]
+        by_trait = [own for fit in fits for own in fit._by_trait]
         weighed = list(dict.fromkeys(by_trait))
         tables = list(dict.fromkeys(own.tables for own in weighed))
         traits, ends = np.cumsum([0, *(len(fit.laws) for fit in fits)]), np.cumsum([0, *(fit.model_count for fit in fits)]).tolist()
