@@ -1,1 +1,1 @@
-{"name": "odd-two_odd", "run": "50332958702", "time": 1797613889, "state": "started", "sha": "96282baf488aa6f04141b18a46e3dc484afa71ea", "minutes": 15, "waited": 431}
+{"name": "odd-two_odd", "run": "50332958702", "time": 1797613891, "state": "answered", "sha": "96282baf488aa6f04141b18a46e3dc484afa71ea", "minutes": 15, "waited": 431, "machine": "4 x AMD EPYC 7763 64-Core Processor", "exit": 0, "seconds": 696, "prepared": 1, "out": 0, "free": 89409179648}
