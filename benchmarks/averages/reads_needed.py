@@ -41,7 +41,7 @@ from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
-from sv_pgs.piece_chains import SUMS, _draw, _Laws, all_measured, laid, links
+from sv_pgs.piece_chains import SUMS, Kin, _draw, _Laws, all_measured, laid, links
 from sv_pgs.piece_chains import Law as EffectLaw
 from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
 
@@ -141,6 +141,7 @@ def sampled(gram: np.ndarray, scores: np.ndarray, law: Numbers, boards: list[lis
                 _draw, products, np.arange(stop - first), signs[here], table[None], np.zeros(1, dtype=np.int64), np.zeros((1, stop - first, 0), dtype=np.float32), np.zeros(1, dtype=np.int64),
                 np.ones((1, stop - first)), *linked,
                 own_law, all_measured(1, stop - first), owner, np.zeros(1, dtype=np.int64), size, np.tile(law.squares[here], (chains, 1)), noise, 0, inner, rng.integers(2**32, size=chains), own, steps, sums,
+                Kin.none(chains), np.zeros(own.shape, dtype=np.bool_), np.zeros(own.shape),
             )
             drawing += time.perf_counter() - began
             effect[:, here], single[here], means[:, here] = own, own.T, sums[:, SUMS.index("mean")] / inner
