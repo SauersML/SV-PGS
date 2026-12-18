@@ -41,8 +41,21 @@ from sv_pgs.progress import log, tell
 LAUNCH = threading.RLock()
 
 
+class _Team(threading.local):
+    """The threads on which the loops of one Python thread run: over which processors they were spread, one each, and how many of them are ``left``."""
+
+    over: tuple[int, ...] = ()
+    left = 0
+
+
+TEAM = _Team()
+
+
 def launch(kernel: Any, *arguments: Any) -> Any:
     """``kernel(*arguments)`` with no other parallel kernel running in the process."""
+    # OpenMP ends the threads that a smaller team doesn't need, but none for a loop on the calling thread alone.
+    if 1 < (threads := numba.get_num_threads()) < TEAM.left:
+        TEAM.left = threads
     with LAUNCH:
         return kernel(*arguments)
 

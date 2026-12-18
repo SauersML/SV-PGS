@@ -2,11 +2,12 @@
 ``complement``)."""
 from __future__ import annotations
 
+import ctypes
 import math
 import os
 import threading
 import time
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from functools import cache
 from pathlib import Path
@@ -18,7 +19,7 @@ import scipy.linalg.cython_blas  # noqa: F401  (the BLAS of Numba's np.dot, load
 from numpy.typing import NDArray
 from threadpoolctl import ThreadpoolController
 
-from sv_pgs.compiled import LAUNCH, compiled, launch
+from sv_pgs.compiled import LAUNCH, TEAM, compiled, launch
 
 
 class _Schedules(threading.local):
@@ -70,7 +71,7 @@ def _launch_blas(kernel, *arguments):
     """``launch`` for a kernel whose workers call BLAS, on one thread each."""
     # inside the launch lock: a limit that another thread's outlived would restore one thread for good
     with LAUNCH, nullcontext() if all(library.num_threads == 1 for library in _blas().lib_controllers) else _blas().limit(limits=1):
-        return kernel(*arguments)
+        return launch(kernel, *arguments)
 
 
 @contextmanager
@@ -112,12 +113,52 @@ def all_workers() -> int:
     return processors if workers == processors - 1 and _LEAVES_ONE <= processors <= numba.config.NUMBA_NUM_THREADS else workers
 
 
+_let_run_on = numba.types.ExternalFunction("sched_setaffinity", numba.types.int32(numba.types.int32, numba.types.uintp, numba.types.voidptr))
+"""Linux' own call: a thread, 0 for the one that asks, the bytes of a set of processors, and the set, a bit for each."""
+
+
+@compiled(parallel=True, nogil=True)
+def _spread_out(places):
+    """Each thread of a team may run on the processors of its own row of ``places`` [threads, bytes] alone. One that the system refuses this keeps those it has."""
+    for _one in numba.prange(places.shape[0]):
+        _let_run_on(0, places.shape[1], places[numba.get_thread_id()].ctypes)
+
+
+@cache
+def _where() -> Callable[[], int]:
+    """What says on which processor the thread that asks runs."""
+    return ctypes.CDLL(None).sched_getcpu
+
+
+def _each_to_its_own() -> None:
+    """The team's threads have a processor each where there are as many, and the calling thread goes to the one left over.
+
+    Left to itself Linux wakes them on processors that lie near the caller's, several on one, where they wait behind each other for milliseconds while others stand idle. The calling thread may leave its
+    processor at any time: whoever it starts may run on all of them, and so does what counts them."""
+    if not hasattr(os, "sched_setaffinity") or any(name in os.environ for name in ("OMP_PROC_BIND", "OMP_PLACES", "GOMP_CPU_AFFINITY")):
+        return  # not Linux, or the user has set it
+    processors, threads = tuple(sorted(os.sched_getaffinity(0))), numba.get_num_threads()
+    if threads != len(processors) or threads == 1:
+        return
+    spread = TEAM.over == processors and TEAM.left == threads
+    if not spread:
+        places = np.zeros((threads, processors[-1] // 8 + 1), dtype=np.uint8)  # 8: a byte's bits
+        for own, place in enumerate(processors):
+            places[own, place // 8] = 1 << place % 8
+        launch(_spread_out, places)
+        TEAM.over, TEAM.left = processors, threads
+    if not spread or _where()() != processors[0]:
+        os.sched_setaffinity(0, processors[:1])
+        os.sched_setaffinity(0, processors)
+
+
 @contextmanager
 def whole_team() -> Iterator[None]:
-    """Every loop in it starts ``all_workers`` threads, for loops that take turns all the time. OpenMP ends a thread at a loop with fewer than the one before and makes a new one at the next with more, which has to
-    find a processor first. A loop that should leave one free has a task fewer than threads: the last one sleeps."""
+    """Every loop in it starts ``all_workers`` threads, for loops that take turns all the time, each with a processor of its own (``_each_to_its_own``). OpenMP ends a thread at a loop with fewer than the one before
+    and makes a new one at the next with more, which has to find a processor first. A loop that should leave one free has a task fewer than threads: the last one sleeps."""
     workers = numba.get_num_threads()
     numba.set_num_threads(all_workers())
+    _each_to_its_own()
     try:
         yield
     finally:

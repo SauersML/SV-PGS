@@ -1,5 +1,7 @@
 """Host kernels: scheduling preserves results and the caller's mask; code products equal exact integer arithmetic."""
+import os
 import threading
+from concurrent.futures import ThreadPoolExecutor
 from fractions import Fraction
 
 import numba
@@ -203,6 +205,33 @@ def test_no_dense_product_goes_by_the_number_of_threads():
                 np.testing.assert_array_equal(own, expected)
     finally:
         numba.set_num_threads(workers)
+
+
+@pytest.mark.skipif(
+    not hasattr(os, "sched_setaffinity") or not 1 < numba.config.NUMBA_NUM_THREADS == len(os.sched_getaffinity(0)), reason="Linux gives threads their processors, and there has to be a thread for each",
+)
+def test_every_thread_of_a_whole_team_has_a_processor_of_its_own():
+    """Also after a loop with fewer threads, which ends one. The calling thread may run anywhere, and so may whoever it starts."""
+    processors, found = os.sched_getaffinity(0), []
+
+    def started():
+        """In a thread of its own, so that all the threads that come up are its team."""
+        before = set(os.listdir("/proc/self/task"))
+        for fewer in (False, True):
+            if fewer:
+                numba.set_num_threads(len(processors) - 1)
+                host_kernels.launch(host_kernels._row_sums, np.zeros(1, dtype=np.int64), np.zeros(2, dtype=np.int64), np.ones(1), np.ones((1, 1)), 1, np.empty((1, 1)))
+                numba.set_num_threads(len(processors))
+            with host_kernels.whole_team():
+                team = [os.sched_getaffinity(int(task)) for task in set(os.listdir("/proc/self/task")) - before]
+            with ThreadPoolExecutor(1) as pool:
+                found.append((team, os.sched_getaffinity(0), pool.submit(os.sched_getaffinity, 0).result()))
+
+    with ThreadPoolExecutor(1) as pool:
+        pool.submit(started).result()
+    for team, caller, helper in found:
+        assert sorted(map(sorted, team)) == [[place] for place in sorted(processors)[1:]]
+        assert caller == helper == processors
 
 
 @pytest.mark.skipif(numba.config.NUMBA_NUM_THREADS < 3, reason="needs a processor to leave free and two others")
