@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import weakref
+from copy import copy
 from pathlib import Path
 from typing import Any
 
@@ -158,10 +159,41 @@ def test_a_law_goes_on_from_a_part_with_all_pieces_and_only_these_say_what_it_is
     assert [keep for _moved, keep in reads] == [False] * 5 + [True] * 4 + [False] * 3 + [True] * 2
     assert turns == [0, 5, 9, 12]
     for law in found.laws:
-        assert law["rounds"] == len(law["by_round"]) == 12 and law["near"] <= 2 and np.isfinite(law["numbers"]).all()
+        assert law["parts"] == [(1, 8), (count, 4)] and law["rounds"] == len(law["by_round"]) == 12 and law["near"] <= 2 and np.isfinite(law["numbers"]).all()
         # The step from the last round with the part to the first with all is as long as any other at most.
         assert np.abs(np.diff(law["by_round"], axis=0)).max() < 1.0 + 1e-9
     assert np.isfinite(found.means).all() and found.means.any(axis=(0, 1)).all()
+
+
+@pytest.mark.parametrize("order", [("quick", "slow"), ("slow", "quick")])
+def test_two_traits_on_different_parts_of_the_genome_have_the_laws_that_each_has_alone(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, order: tuple[str, str]) -> None:
+    monkeypatch.setattr(store_block_source, "BLOCK_RECORDS", BLOCK_CAP)
+    judged, one_set, apart, beside = law_learning.verdict, piece_chains._OneSet, list[bool](), dict[str, Learned]()
+    monkeypatch.setattr(law_learning, "verdict", lambda *given: judged(*given)._replace(settled=False))
+    made = {"quick": Made(tmp_path / "store", "")}
+    made["slow"] = copy(made["quick"])
+    made["slow"].target = made["quick"].target[::-1].copy()
+
+    def learnt(name: str, seat: Any = None) -> Learned:
+        """One goes on from the first piece to all after eight rounds, the other after sixteen."""
+        return made[name].learnt(False, again=int(name == "slow"), seat=seat, first=1)
+
+    def fit(name: str, seat: Any) -> None:
+        beside[name] = learnt(name, seat)
+
+    alone = {name: learnt(name) for name in order}
+    monkeypatch.setattr(piece_chains, "_OneSet", lambda fits: apart.append(len({own._moving for own in fits}) > 1) or one_set(fits))
+    side_by_side(made["quick"].source, order, 2, fit)
+    assert True in apart and False in apart
+    assert [alone[name].laws[0]["parts"][0] for name in ("quick", "slow")] == [(1, 8), (1, 16)]
+    for name, own in alone.items():
+        np.testing.assert_array_equal(own.noise, beside[name].noise)
+        np.testing.assert_array_equal(own.means, beside[name].means)
+        assert np.isfinite(own.means).all() and own.verdict == beside[name].verdict
+        for law, same in zip(own.laws, beside[name].laws, strict=True):
+            assert law["parts"] == same["parts"]
+            for number in ("numbers", "draws", "matrix", "linear", "linear_error", "by_round"):
+                np.testing.assert_array_equal(law[number], same[number], err_msg=number)
 
 
 def test_a_law_begins_with_the_moment_s_variance_in_the_mean_over_the_trait_s_own_records(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:

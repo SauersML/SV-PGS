@@ -39,15 +39,19 @@ from sv_pgs.memory_broker import HOST, MemoryBroker, current_broker
 from sv_pgs.shared_crosses import WHOLE, Crosses, covariance, cross_bytes, crosses, without
 from sv_pgs.shared_rows import SharedRows, column_sums
 
+# The records with one correlation for all orders and traits: 2 kB a record, which stays in a core's share of the third-level cache. The solution does not
+# depend on it.
 PIECE = 1024
 """The members that share one table of correlations."""
 
 _SQUARE = 128
 """The members whose first laws one task makes."""
 
+# The rows and columns of a table written with their mirror image: 8 kB each, so both stay in the first-level cache; it changes the time alone.
 _SIDE = 64
 """The rows and columns of a table that are written together with their mirror image: both squares stay in a core's cache."""
 
+# The samples of a task: 8 kB a column, so that a few columns stay in the first-level cache; it orders the terms of a sum and changes nothing else.
 _SAMPLES = 1024
 """The samples of a task, whatever their number and the threads', so that every sum over the samples runs in one order."""
 
@@ -59,6 +63,7 @@ _UNIT = 1.0 / np.iinfo(np.int16).max
 _LOWEST = np.ceil(np.log(np.finfo(np.float64).tiny))
 """Below this an exponential counts as this one's, 10^-307 or so, for beside a law's largest weight, near 1, it is nothing."""
 
+# Log 2 split after 32 bits (fdlibm, e_exp.c).
 _LN2_HIGH, _LN2_LOW = 0.693147180369123816490, 1.90821492927058770002e-10
 """log 2 in two parts: the first has 32 bits, so its product with an exponent is exact."""
 
@@ -67,13 +72,17 @@ _PER_LN2 = 1.0 / np.log(2.0)
 _NO_PRECISION = np.sqrt(np.finfo(np.float64).tiny)
 """A precision below this adds nothing to a node's own, so it counts as this one: a record that the covariates span has none."""
 
+# The bits of a double after its first: from 2^52 on, doubles are whole numbers.
 _ROUNDS = 1.5 * 2.0**52
 """Added to a small number it leaves the nearest whole one in the lowest bits."""
 
+# Measured: a visit's products with the genotypes took 4 to 23 passes over its members at 100,000 people, 2.5 to 4.4 at 12,000. Another value changes the time:
+# 3 took 2 to 3 % more, and solves ended no lower with either.
 _PRODUCTS = 10.0
 """What the products with a piece's genotypes take, in passes over its members, at 100,000 people. After p passes a visit has taken ``_PRODUCTS`` + p, and what it has gained in
 that time is what the next piece can be expected to gain: a model goes on to it once a pass gains less than its share of that."""
 
+# The five quantities named.
 _KL, _SIZE, _MEAN, _VARIANCE, _SHIFT = range(5)
 """What a law leaves per member, on the second axis of the laws held. ``_SIZE`` is that of the KL term's pieces."""
 
@@ -279,6 +288,8 @@ def _exponentials(values, powers):
         powers[i] = value * _PER_LN2 + _ROUNDS
         whole = powers[i] - _ROUNDS
         x = (value - whole * _LN2_HIGH) - whole * _LN2_LOW
+        # 5040, 40320, 362880, 3628800, 39916800, 479001600, 6227020800, 6, 24, 120, 720, 1023, 52: the factorials 3! to 13! of the exponential series, and the
+        # exponent bias and mantissa bits of a double (IEEE 754).
         tail = 1.0 / 5040.0 + x * (1.0 / 40320.0 + x * (1.0 / 362880.0 + x * (1.0 / 3628800.0 + x * (1.0 / 39916800.0 + x * (1.0 / 479001600.0 + x * (1.0 / 6227020800.0))))))
         values[i] = 1.0 + x * (1.0 + x * (1.0 / 2.0 + x * (1.0 / 6.0 + x * (1.0 / 24.0 + x * (1.0 / 120.0 + x * (1.0 / 720.0 + x * tail))))))
     for i in range(values.shape[0]):
@@ -350,6 +361,7 @@ def _walk(products, record, signs, table, turns, begins, ends, models, classes, 
         k = np.int64(one)
         model = models[k]
         count, s = node_counts[model], noise[model]
+        # The rows of scratch that _nodes and _law name.
         scratch = np.empty((5, count))
         moved = np.zeros(table.shape[0], dtype=np.float32)
         change = square = foreseen = size = 0.0
@@ -399,6 +411,7 @@ def _law_with_mean(wanted, h, omega, log_scale, log_density, grid, scratch, out)
     while True:
         log_normalizer, m, v = _law(h, omega, scratch)
         reach = max(np.sqrt(omega), abs(h))
+        # The roundings in a shift that a Newton step can no longer tell apart: the shift, the mean, the variance and their quotient, one each.
         missing, least = (wanted - m) / v, 4.0 * _DOUBLE * reach
         if not (least < abs(missing) < np.inf):
             break
@@ -425,6 +438,7 @@ def _shorten(which, turns, begins, ends, models, classes, squares, log_scale, lo
         k = which[np.int64(one)]
         model = models[k]
         count = node_counts[model]
+        # The rows of scratch that _nodes and _law name.
         scratch = np.empty((5, count))
         for turn in range(begins[k], ends[k]):
             j = turns[k, turn]
@@ -441,6 +455,7 @@ def _begin_laws(models, classes, squares, log_scale, log_density, grid, node_cou
     for task in numba.prange(models.shape[0] * (-(-members // _SQUARE))):
         model, first = models[np.int64(task) // (-(-members // _SQUARE))], np.int64(task) % (-(-members // _SQUARE)) * _SQUARE
         count = node_counts[model]
+        # The rows of scratch that _nodes and _law name.
         scratch = np.empty((5, count))
         for j in range(first, min(first + _SQUARE, members)):
             _law_with_mean(
@@ -754,6 +769,7 @@ class PieceSweeps:
         state, shape = self._models, (models.size, here.stop - here.start)
         products = genotypes.codes.back(np.ascontiguousarray(self._carried[:, chosen]), self._sums[chosen])
         turns = np.ascontiguousarray(np.stack([state.pieces[model].turns[here] for model in models]))
+        # The sums of a walk: C, S, Q~ and the size of the terms of C.
         steps, laws, sums = np.zeros(shape), np.empty((shape[0], _QUANTITIES, shape[1])), np.empty((models.size, 4))
         classes, squares, log_scale, held = laid
         prior = models, classes, squares, log_scale, state.log_density, state.grid, state.node_counts, self._noise

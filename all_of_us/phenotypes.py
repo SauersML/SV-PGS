@@ -26,6 +26,7 @@ MIN_DISEASE_OCCURRENCES = 2
 # record. The pre-landmark depth, a covariate of every disease fit, counts the condition dates up to EHR_DEPTH_LANDMARK_DAYS
 # after the first observation-period start that a control can have, so no date with a diagnosis, control-exclusion or
 # procedure code of the disease: a case of the first year does not get a larger value for it.
+# Chosen by hand, until this replaces it: latent-class EHR evidence model.
 EHR_DEPTH_LANDMARK_DAYS = 365
 LOGGER = logging.getLogger(__name__)
 
@@ -222,6 +223,11 @@ def _screen_disease(name: str, *snomed_codes: str, label: str | None = None, sex
 # SNOMED and ATC codes were checked against the SNOMED CT International release of 2025-02-01, the HL7 terminology server
 # tx.fhir.org (the five; it carries the US Extension's 1000119-namespace codes) and the WHO ATC index. Alzheimer's disease,
 # after the panel, is no part of it but the outcome of the APOE locus's regional score.
+# 160, 6.5, 60, 90, 30: JNC 7 stage 2 hypertension (systolic >= 160 mmHg; Chobanian et al. 2003, JAMA 289:2560); NCEP ATP III high LDL cholesterol (>= 160
+# mg/dL; Circulation 2002, 106:3143); ADA Standards of Care (HbA1c >= 6.5%); KDIGO 2012 CKD (GFR < 60 or ACR >= 30 mg/g for > 90 days).
+# 50, 300, 1500, 3, 20, 0.2, 0.1, 30000: chosen by hand, kept on the lab-criterion path only: the disease measurement model replaces it with a learned
+# unit-confusion component.
+# 40, 50, 65: chosen by hand, until this replaces it: latent-class EHR evidence model.
 DISEASE_DEFINITIONS: tuple[DiseaseDefinition, ...] = (
     DiseaseDefinition(
         canonical_name="hypertension",
@@ -604,6 +610,7 @@ DISEASE_DEFINITIONS: tuple[DiseaseDefinition, ...] = (
 # E[T_i | occasions] under phenotype_measurement's model. Codes and units were read off the public All of Us Data Browser
 # (CDR 2025Q4R5).
 
+# 18, 30: chosen by hand, until this replaces it: per-occasion measurement model with learned time-since-event smooths and a contamination component.
 ADULT_AGE_YEARS = 18
 # Values from an inpatient or emergency stay, or up to 30 days either side of
 # it, reflect acute illness (infection, AKI, bleeding, transfusion, stress).
@@ -614,6 +621,7 @@ ACUTE_CARE_WINDOW_DAYS = 30
 # (Committee Opinion 736, 2018), the recovery of weight, lipids, hemoglobin and
 # blood pressure.
 PREGNANCY_WINDOW_DAYS_BEFORE = 294
+# 42 weeks, where post-term begins; ACOG Committee Opinion 736 (2018): postpartum through 12 weeks.
 PREGNANCY_WINDOW_DAYS_AFTER = 294 + 84
 # Condition/observation evidence of a current or recent pregnancy: every
 # descendant of "Pregnancy, childbirth and puerperium finding" (O-chapter,
@@ -628,6 +636,7 @@ NON_PREGNANCY_SNOMED_CODES = ("60001007", "118212000", "366321006", "127362006",
 # and Inpatient visits (ERIP is not a descendant of the other two).
 ACUTE_CARE_VISIT_CODES = ("IP", "ER", "ERIP")
 # measurement_type_concept_id "Patient self-report" (Type Concept OMOP4976938).
+# OMOP / All of Us PPI concept ids.
 SELF_REPORT_TYPE_CONCEPT_ID = 32865
 # SNOMED concept_code of the '=' concept in the Meas Value Operator domain;
 # any other operator ('<', '<=', '>=', '>') marks a censored result.
@@ -790,6 +799,8 @@ _NO_CORRECTION = "no validated constant correction; treated values are not used"
 # Clinical exclusion windows (SNOMED codes checked against the OMOP vocabulary).
 # Leukemia, malignant lymphoma, multiple myeloma, myelodysplastic syndrome and
 # myeloproliferative disorders, from 180 days before the first record on.
+# 180, 90, 120, 7, 14, 30: chosen by hand, until this replaces it: per-occasion measurement model with learned time-since-event smooths and a contamination
+# component.
 HEMATOLOGIC_MALIGNANCY = ClinicalWindow(
     "hematologic_malignancy",
     _conditions("93143009", "118600007", "109989006", "109995007", "425333006"),
@@ -859,10 +870,16 @@ _MONOVALENT_MILLIMOLES_PER_LITER = _units(
     "millimole per liter", NO_UNIT_LABEL, "milliequivalent per liter", "microequivalent per liter", "equivalent per liter"
 )
 _NANOGRAMS_PER_MILLILITER = _units("nanogram per milliliter", NO_UNIT_LABEL)
+# 1 cell/uL = 0.001 thousand/uL.
 _BLOOD_CELL_SUBTYPE_COUNTS = _BLOOD_COUNT_THOUSANDS_PER_MICROLITER + _units(
     ("cells per microliter", 0.001), ("per microliter", 0.001), ("cells/ul", 0.001), "no value"
 )
 
+# 903133, 903118, 903115, 903126: OMOP / All of Us PPI concept ids.
+# 2.54000508, 2.54, 100, 30.48, 30.480061, 0.09148, 2.152, 0.1, 1.215, 10: inch, foot and US survey inch/foot to cm; creatinine 1 mg/mmol = 8.84 mg/g; NGSP-IFCC
+# master equation (ngsp.org); 1 g/L = 0.1 g/dL; 1 mg/dL = 10 mg/L; magnesium 24.305 g/mol, divalent: 1 mEq/L = 1.215 mg/dL.
+# 903109, 903114, 903130, 903110, 903129, 903106, 903112, 903105, 903108: OMOP / All of Us PPI concept ids.
+# 15, 10, 0.7, 0.8: chosen by hand, until this replaces it: within-person learned treatment effect.
 MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
     # --- Anthropometrics and vital signs: enrollment physical measurements
     # (protocol means) plus EHR vitals as repeats.
@@ -1139,6 +1156,7 @@ MEASUREMENT_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
                 unit_conversions=_BLOOD_CELL_SUBTYPE_COUNTS, windows=_BLOOD_COUNT_WINDOWS),
 )
 # Analytes that define a disease through a LabCriterion without being panel traits.
+# 8.84: inch, foot and US survey inch/foot to cm; creatinine 1 mg/mmol = 8.84 mg/g; NGSP-IFCC master equation (ngsp.org).
 LAB_ANALYTE_DEFINITIONS: tuple[MeasurementDefinition, ...] = (
     MeasurementDefinition(
         canonical_name="urine_albumin_creatinine_ratio",
@@ -1805,6 +1823,7 @@ def _as_date(value: Any) -> datetime.date:
 
 def _age_on(date: datetime.date | np.ndarray, year_of_birth: int) -> Any:
     """Age in years at a date, or at each of an array's, from the mid-year birthday the queries take."""
+    # 7, 365.25: only the birth year is released, so July 1 (month 7) is the unbiased birthday; 365.25-day Julian year.
     days = np.asarray(date, dtype="datetime64[D]") - np.datetime64(datetime.date(year_of_birth, 7, 1))
     return days.astype(np.int64) / 365.25
 
@@ -1817,6 +1836,7 @@ CKD_EPI_2021_SEX_COEFFICIENTS: dict[str, tuple[float, float, float]] = {
     "female": (0.7, -0.241, 1.012),
     "male": (0.9, -0.302, 1.0),
 }
+# 142, -1.2, 0.9938: CKD-EPI 2021 creatinine equation (Inker et al. 2021, NEJM 385:1737).
 CKD_EPI_2021_SCALE = 142.0
 CKD_EPI_2021_UPPER_EXPONENT = -1.2
 CKD_EPI_2021_AGE_FACTOR = 0.9938
@@ -2186,6 +2206,7 @@ def measurement_targets(
     unrecognized_unit_persons: Counter[str] = Counter()
     for person in people:
         unrecognized_unit_persons.update(person.unrecognized_unit_labels)
+    # 0.25, 0.75: quartiles of a metadata summary.
     summary = {
         "n_persons_with_analyte_rows": len(people),
         "n_persons": len(training_rows),

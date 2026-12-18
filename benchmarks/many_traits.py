@@ -5,7 +5,7 @@
     uv run python -m benchmarks.many_traits sweeps [--people 30000] [--records 32768] [--traits 1 2 4 8 16 32]
 
 ``cohort`` simulates the people and yes/no traits, whose shares of cases are ``CASES`` in turn. ``fits`` fits COUNT of them
-from number FIRST on as one job and prints a row for each, for ``results/many_traits/fits.tsv``: the trait is its seed, the
+from number FIRST on as one job and prints a row for each: the trait is its seed, the
 job's size its method, and its seconds and memory are the whole job's. A job that was ended goes on from its finished models with the same
 command; its seconds are then the last start's. ``--missing`` leaves out people, others for each trait: the
 traits take the shares given in turn. The traits of ``--one_ancestry`` were measured in one population only, a quarter of the people, whom the first principal component tells apart. Fits of another ``--seed`` have other random numbers. ``--own``: each trait has the covariates in columns of its own, 0 where it leaves a person out, and one more that no

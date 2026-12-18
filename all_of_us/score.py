@@ -57,6 +57,7 @@ def score_batches(model_bytes: Sequence[int], host_bytes: int) -> list[range]:
     for position, size in enumerate(model_bytes):
         if size > host_bytes:
             raise MemoryError(f"saved model {position} exceeds the host budget before it is loaded.")
+        # The host shared four ways: the loaded models, the scorer's per-model plan positions, its accumulators, and its read-ahead buffers.
         if position > start and held + size > host_bytes // 4:
             batches.append(range(start, position))
             start, held = position, 0
@@ -95,6 +96,8 @@ def _prediction_budget(budget: ComputeBudget, cohort: Cohort, models: Sequence[A
     concatenation, a unique copy, the union and the models' positions) and the prediction's covariates and linear predictors:
     half of it, since the scorer and the store's reader each keep a ledger of their own."""
     scorings = [scoring for model in models for scoring in model.scoring]
+    # Four plan arrays at peak (concatenation, unique work, union, positions), and four caller arrays per scoring column (linear variances, linear predictor,
+    # predictive mean, predictive variance).
     plan_bytes = 4 * sum(scoring.store_rows.nbytes for scoring in scorings)
     wrapper_bytes = np.dtype(np.float64).itemsize * cohort.store_columns.size * (len(scorings) + cohort.covariates.shape[1])
     remaining = budget.host_bytes - _array_bytes((cohort, models, held)) - plan_bytes - wrapper_bytes

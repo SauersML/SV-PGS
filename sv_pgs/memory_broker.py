@@ -425,6 +425,8 @@ _CURRENT: ContextVar[MemoryBroker | None] = ContextVar("svpgs_memory_broker", de
 
 # glibc's mallopt parameters (malloc/malloc.h).
 _M_TRIM_THRESHOLD = -1
+# Glibc malloc/malloc.h: M_MMAP_MAX is mallopt parameter -4 (M_TRIM_THRESHOLD -1); the values set, 0 mmap chunks and trim (size_t)-1, are derived in the module
+# docstring (Host allocator).
 _M_MMAP_MAX = -4
 
 
@@ -518,7 +520,9 @@ def each(pool: ThreadPoolExecutor, work: Callable[..., Any], *arguments: Iterabl
             one.cancel()
 
 
+# Chosen by hand: 32 MB, a quarter of the least memory a fit is tested with: where a sum is cut has to be one number for all, and no number is the right one.
 HOST_PIECE_BYTES = 1 << 25
+# Chosen by hand: 256 MB, so that a card has thousands of records at once: where a sum is cut has to be one number for all, and no number is the right one.
 DEVICE_PIECE_BYTES = 1 << 28
 """The bytes of one piece of a sum over the records. A sum's last digits depend on where it is cut, and near a tie a search on
 its last digits: the memory that is free says how many pieces are held at once, never how large one is."""

@@ -18,7 +18,6 @@ from sv_pgs.config import InputError, TraitType
 from sv_pgs.dosage_store import DosageStore
 from sv_pgs.effects_by_type import ALL, ALL_SMALL, ALL_STRUCTURAL, REPORT, effect_report
 from sv_pgs.fit_model import FitRequest, cohort_seed, memory_report, request_problem, save_fit, work_folder
-from sv_pgs.model_acceptance import found_nothing
 from sv_pgs.progress import kept_in, tell
 from sv_pgs.tables import People, missing_by_name, read_table, write_table
 
@@ -205,10 +204,7 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
             write_table(folder / SCORES, SCORE_COLUMNS, [row for row in rows if row[-1] == HELD_OUT])
             write_table(folder / ACCURACY, ACCURACY_COLUMNS, measured)
         tell("what each type of variant contributes")
-        types = effect_report(
-            model.model_names, model.scoring, model.hyperparameters, model.noise_variance, np.asarray(model.certificate["prior_settled"], dtype=bool), found_nothing(model.certificate), store,
-            _some(people, request.training.any(axis=1)), None, budget.host_bytes // 2, budget.cpu_threads,
-        )
+        types, = effect_report([model], store, _some(people, request.training.any(axis=1)), {}, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
     summary = "\n".join([*_said_of_accuracy(measured, model), *_said_of_types(types), *_doubts(model, failed), *_files(folder, bool(measured))]) + "\n"
     aside = folder / f".{SUMMARY}"

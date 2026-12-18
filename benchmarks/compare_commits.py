@@ -5,8 +5,8 @@
 Each commit's package fits the cohort (``benchmarks/simulate.py``) and scores new people, each step in a process of its
 own, in the order A B B A. A first run on the tiny cohort compiles the kernels and is not counted. A quantitative
 fit of an older commit runs over the summary band or the samples, whichever it expects to be cheaper; here it is asked for the
-samples, the only way a newer commit has. Phases nest, so their seconds do not add up. An r2 is beyond the covariates, and negative for a score
-that points the wrong way. Right are a calibration slope of 1 and an intercept of 0. Accuracy is the first repeat's; its
+samples, the only way a newer commit has. Phases nest, so their seconds do not add up. ``genetic_r2`` is with the true genetic value and
+``trait_r2`` with the trait, both beyond the covariates, and negative for a score that points the wrong way. Right are a calibration slope of 1 and an intercept of 0. Accuracy is the first repeat's; its
 standard errors cover the test people, not another cohort or trait, which needs other seeds. The command ends with
 status 1 if a fit failed, reached the limit, took another route than asked or left a person without a finite score.
 """
@@ -207,16 +207,14 @@ def log_densities(trait: str, outcome: np.ndarray, scores: dict) -> np.ndarray |
 
 
 def accuracy(trait: str, outcome: np.ndarray, genetic: np.ndarray | None, covariates: np.ndarray, score: np.ndarray, log_density: np.ndarray | None) -> dict[str, float]:
-    """The AUC and every r2 are of the score beyond the covariates; the log density is of the whole prediction. An r2 is
-    negative for a score that points the wrong way, so that chance alone gives 0 on average and not more."""
+    """The AUC and every r2 are of the score beyond the covariates; the log density is of the whole prediction. ``trait_r2`` is a
+    share of what the covariates leave of the trait. An r2 is negative for a score that points the wrong way (``judge.accuracy``)."""
     result = {}
-    residual, predicted = beyond(covariates, outcome), score_beyond(covariates, score)
-    constant = not predicted.any()
+    predicted = score_beyond(covariates, score)
     if trait == "binary":
         result["auc"] = auc_components(outcome, predicted).auc
     else:
-        along = residual @ predicted
-        result["r2"] = 0.0 if constant else float(along * abs(along) / (predicted @ predicted) / ((outcome - outcome.mean()) ** 2).sum())
+        result["trait_r2"] = judge.accuracy(beyond(covariates, outcome), predicted)[0]
     if genetic is not None:
         result["genetic_r2"] = judge.accuracy(beyond(covariates, genetic), predicted)[0]
     if log_density is not None:

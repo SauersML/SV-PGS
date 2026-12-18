@@ -12,7 +12,7 @@ import pytest
 
 from sv_pgs.dosage_store import DosageStore, StoreRowReader, finish, row_chunks
 from sv_pgs.memory_broker import HOST, MemoryBroker, memory_scope
-from sv_pgs.training_codes import TrainingCodes
+from sv_pgs.shared_codes import TrainingCodes
 from tests.budgets import cpu_budget
 from tests.stores import write_store
 
