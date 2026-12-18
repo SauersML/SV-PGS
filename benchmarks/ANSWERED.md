@@ -1,7 +1,7 @@
 # Questions whose folders have left
 
 Each had a folder in `results/`, with its question, its rule and what was expected. All of them stand at 6337da87: `git show 6337da87:benchmarks/results/NAME/README.md` shows the page. "No" counts as much as
-"yes". Numbers marked with * were on no page and in no table; the program named makes them.
+"yes". Numbers marked with * were on no page and in no table; those who ran the fits told them.
 
 ## Answered
 
@@ -13,6 +13,6 @@ Each had a folder in `results/`, with its question, its rule and what was expect
 
 | Question | How far it came | Name | Version |
 |---|---|---|---|
-| Is a whole fit cheaper with a graphics card? | On 36 cores three of four yes/no traits with 100,000 people and records ended, after 4,676, 5,586 and 2,552 s*, and the fourth not within more than six hours. The same fit never ran on a card. By `speed.py` | card_fits | cf7720ad |
+| Is a whole fit cheaper with a graphics card? | On 36 cores three of four yes/no traits with 100,000 people and records ended, after 4,676, 5,586 and 2,552 s*, and the fourth not within more than six hours. The same fit never ran on a card. Its page holds no command, so this can't be made again as it stands | card_fits | cf7720ad |
 | Does a card solve many small matrices at once faster than processors? | 500 of size 1,000 took 3.74 s on 36 cores and 1.27 s on 63 faster ones. No card was measured. By `batched_factors.py` | batched_factors | c948f67c |
 | Does a whole genome show which prior a trait has? | Only trials ran, 20 data sets in two regions: with 100,000 people a quarter of a megabase hardly tells the priors apart, the best evidence of each lies within .3 nats of no effects at all*. How many regions it takes isn't known. By `prior_study/many_regions.py` | many_regions | 6337da87 has the program |

@@ -2,7 +2,7 @@
 
     uv run --with msprime python -m benchmarks.prior_study.many_regions pieces --genomes GENOMES --region middle_0 --out PIECES
     uv run python -m benchmarks.prior_study.many_regions evidence --pieces PIECES --region middle_0 --out EVIDENCE --threads 16
-    uv run python -m benchmarks.prior_study.many_regions table --out EVIDENCE --tables benchmarks/results/many_regions
+    uv run python -m benchmarks.prior_study.many_regions table --out EVIDENCE --tables TABLES
 
 A **piece** is an eighth of a region of ``benchmarks/evolved_traits.py``. Its people are put in an order of their own, so the pieces are as independent as distant places of a
 genome. A trait's effects are drawn from one of ``CANDIDATES``, at a level that is the same in all pieces, and the noise has variance 1: what other pieces do to the trait is part of it.
