@@ -33,7 +33,6 @@ Tiles are code_products.CodeBlockTile: a read prepares its sample operand once, 
 from __future__ import annotations
 
 import contextlib
-import copy
 import traceback
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterator, Mapping, Protocol, Sequence
@@ -71,10 +70,6 @@ class DualTile(Protocol):
         """X_b' left for left (n, K) or its prepared operand: (p_b, K)."""
         ...
 
-    def matmat(self, right: Any) -> Any:
-        """X_b right for right (p_b, K): (n, K), exact."""
-        ...
-
     def accumulate_matmat(self, right: Any, image: Any, relative_error: float) -> None:
         """image += X_b R~ with ||R~_k - right_k||_2 <= relative_error ||right_k||_2."""
         ...
@@ -83,16 +78,8 @@ class DualTile(Protocol):
         """(X_b * X_b)' weights for weights (n, M): (p_b, M)."""
         ...
 
-    def weighted_row_squares(self, weights: Any) -> Any:
-        """(X_b * X_b) weights for weights (p_b,): (n,)."""
-        ...
-
     def columns(self, local: Any) -> Any:
         """X_b[:, local] as dense float64: (n, len(local))."""
-        ...
-
-    def part(self, start: int, stop: int) -> DualTile:
-        """The tile of its columns ``start`` to ``stop``."""
         ...
 
 
@@ -154,22 +141,6 @@ class DualTileSource(Protocol):
     def apart(self) -> contextlib.AbstractContextManager[None]:
         """Within it a fit may work for long between two reads, and fits beside it don't wait for it (``side_by_side``). Here nobody waits."""
         return contextlib.nullcontext()
-
-    def in_step(self) -> contextlib.AbstractContextManager[None]:
-        """The opposite within ``apart``: it reads again and again, with little between, so the others do wait for it."""
-        return contextlib.nullcontext()
-
-    def elsewhere(self, function: Callable[..., Any], *arguments: Any) -> Any:
-        """``function(*arguments)``, a fit's long work by itself, which uses this source only through what the ``arguments`` do when it calls
-        them. Beside others it has a process of its own (``side_by_side``). Here it runs as any call does."""
-        return function(*arguments)
-
-    def turn(self, nbytes: int = 0, on_card: bool = False) -> contextlib.AbstractContextManager[Any]:
-        """Within it a fit does, ``apart``, what takes more memory than several can have at once: of fits side by side one at a time or, where
-        it says how many ``nbytes`` of the host's that are, as many as have room there. ``on_card`` there are as many turns as ``side_by_side`` was told,
-        also within one on the host. Here it is alone, and MemoryError says that it has none."""
-        broker = current_broker()
-        return contextlib.nullcontext() if broker is None or not nbytes else broker.reserve(HOST, nbytes, "what a fit holds in its turn")
 
     def blocks(self) -> Iterator[tuple[int, int, DualTile]]:
         """(start, stop, tile) for every block, in variant order, covering 0..p-1."""
@@ -355,14 +326,6 @@ class DualModels:
         """(I - H_m) v per column, with H_m the weighted covariate projector of the column's model."""
         return self._complement(values, column_models, False, False)
 
-    def sample_to_design(self, values: Any, column_models: Any) -> Any:
-        """The sample-side operand of X_b': Xt'v = X' [W^1/2 (I - H) v]."""
-        return self._complement(values, column_models, False, True)
-
-    def design_to_sample(self, image: Any, column_models: Any) -> Any:
-        """Xt u = (I - H) W^1/2 [X u]."""
-        return self._complement(image, column_models, True, False)
-
 
 @dataclass
 class PassCount:
@@ -376,78 +339,6 @@ class PassCount:
 
     def note(self, columns: int, label: str) -> None:
         self.records.append((label, columns))
-
-
-def _operator_block(_start: int, _stop: int, tile: DualTile, shared: dict, rows: dict, image: Any) -> None:
-    """One block of S V's read: X_b' L, scaled by D_b per column, back through X_b into the image. The sample operand is prepared
-    once per device."""
-    if "operand" not in shared:
-        shared["operand"] = tile.sample_operand(shared["left"], np.finfo(np.float64).eps / 2)
-    scaled = rows["variances"][:, shared["column_models"]] * tile.rmatmat(shared["operand"])
-    image += tile.matmat(scaled if scaled.flags.c_contiguous else scaled.copy(order="C"))
-
-
-def apply_operator(source: DualTileSource, models: DualModels, values: Any, column_models: Any, count: PassCount, label: str) -> Any:
-    """S V for every column, one read over every device of the source."""
-    image = source.together(_operator_images, (models.sample_to_design(values, column_models), column_models, models.variances))
-    count.note(int(values.shape[1]), label)
-    image = models.design_to_sample(image, column_models)
-    image += values
-    return image
-
-
-def _operator_images(source: DualTileSource, wanted: list[tuple[Any, Any, Any]]) -> BlockWork:
-    """X D_m X' L for each (L, its columns' models m, the models' D)."""
-    xp = source.array_module
-    lefts, column_models, variances = zip(*wanted)
-    firsts = np.cumsum([0, *(values.shape[1] for values in variances[:-1])]).tolist()
-    left = joined(xp, lefts)
-    return BlockWork(
-        block=_operator_block, images=(int(left.shape[1]),), rows={"variances": joined(xp, variances)},
-        shared={"left": left, "column_models": joined(xp, [models + first for models, first in zip(column_models, firsts, strict=True)], axis=0)},
-        answers=lambda image: shares(image, lefts),
-    )
-
-
-def mean_right_hand_side(models: DualModels, working_response: Any, prior_image: Any) -> Any:
-    """b_m = (I - H_m) W_m^1/2 (y~_m - X m_m); prior_image is X m per model (n, M)."""
-    model_columns = models.array_module.arange(models.model_count)
-    return models.complement(models.root_weights * (working_response - prior_image), model_columns)
-
-
-def _cross(array_module: Any, left: Any, right: Any) -> Any:
-    """left' right for two blocks of sample-side columns, on the host by the package's own threads."""
-    return host_kernels.cross(left, right) if array_module is np else left.T @ right
-
-
-def _add_product(array_module: Any, left: Any, right: Any, out: Any, columns: Any) -> None:
-    """out[:, columns] += left right for a block of sample-side columns, likewise."""
-    if array_module is np:
-        host_kernels.add_product(left, right, out, columns)
-    else:
-        out[:, columns] += left @ right
-
-
-def _column_norms(array_module: Any, values: Any) -> Any:
-    """Each column's 2-norm. ``linalg.norm`` holds a copy of the columns and their squares beside them, two of the arrays a solve counts."""
-    return array_module.sqrt(array_module.einsum("ij,ij->j", values, values))
-
-
-def _orthonormal_block(array_module: Any, values: Any) -> Any:
-    """An orthonormal basis of a model's columns (SVQB: Stathopoulos and Wu 2002), dropping directions below float64
-    resolution. The columns are scaled to unit norm first: a block's columns are solved to different bounds, and one
-    whose residual is the square root of that resolution below the largest is still a direction of its own."""
-    gram = _cross(array_module, values, values)
-    norms = array_module.sqrt(array_module.diag(gram))
-    scale = array_module.where(norms > 0.0, 1.0 / array_module.where(norms > 0.0, norms, 1.0), 0.0)
-    eigenvalues, eigenvectors = array_module.linalg.eigh(0.5 * scale[:, None] * (gram + gram.T) * scale)
-    resolvable = eigenvalues > eigenvalues[-1:] * values.shape[0] * np.finfo(np.float64).eps
-    if not bool(array_module.any(resolvable)):
-        return values[:, :0]
-    whitener = scale[:, None] * eigenvectors[:, resolvable] / array_module.sqrt(eigenvalues[resolvable])
-    basis = array_module.zeros((values.shape[0], whitener.shape[1]))
-    _add_product(array_module, values, whitener, basis, slice(None))
-    return basis
 
 
 def column_squares(source: DualTileSource, models: DualModels, count: PassCount, regressions: F64Array | None = None) -> Any:
@@ -488,105 +379,6 @@ def _column_squares(source: DualTileSource, wanted: list[tuple[DualModels, F64Ar
 
     shared = {"weights": weights, "weighted_covariates": weighted_covariates, **{("factor", model): factor for model, factor in enumerate(factors)}}
     return BlockWork(block=block, shared=shared, answers=lambda: shares(xp.asarray(squares), own_weights))
-
-
-def certified_block_cg(
-    source: DualTileSource, models: DualModels, right_hand_side: Any, column_models: Any, residual_bound: Any, count: PassCount, label: str,
-) -> tuple[Any, Any]:
-    """(z, ||b - S z|| per column) for S_m z = b in every column; each model's columns share one block Krylov space.
-
-    A column is done when its exact residual meets ||b - S z|| <= residual_bound. float64 cannot resolve a residual below the
-    rounding of forming it, eps (||b|| + (n + p) lambda ||z||) with lambda the largest Ritz value seen, so a bound below that is
-    raised to it at each restart, and a column whose exact residual did not fall across a restart stops at that residual. That
-    progress bounds the restarts. Each iteration rounds that much off again, so a cycle also ends once n iterations in a row
-    brought no new lowest residual and every column's is within its bound plus the sum over the iterations: what is left can be
-    rounding alone, and with a site far above the others in S it stays for good. Above that a cycle goes on: on a widely spread
-    spectrum the residual can rise for more than n iterations before it falls. A residual that is not finite raises: NaN is below
-    no bound and above none, so it would pass as certified.
-    """
-    array_module = source.array_module
-    host_models = to_host(column_models)
-    solution = array_module.zeros_like(right_hand_side)
-    requested = array_module.array(residual_bound, dtype=array_module.float64)
-    right_norms = _column_norms(array_module, right_hand_side)
-    operator_scale, iterations, previous_norms = 1.0, 0, None
-
-    def rounding() -> Any:
-        """What forming b - S z rounds off in each column."""
-        size = source.sample_count + source.variant_count
-        return np.finfo(np.float64).eps * (right_norms + size * operator_scale * _column_norms(array_module, solution))
-
-    while True:
-        if previous_norms is None:
-            residual = right_hand_side.copy()
-        else:
-            residual = apply_operator(source, models, solution, column_models, count, f"{label}:exact")
-            array_module.subtract(right_hand_side, residual, out=residual)
-        norms = _column_norms(array_module, residual)
-        if not bool(array_module.all(array_module.isfinite(norms))):
-            raise FloatingPointError("an exact residual is not finite: the right-hand side or the operator holds NaN or inf.")
-        bound = array_module.maximum(requested, rounding())
-        open_mask = to_host(norms > bound)
-        if previous_norms is not None:
-            open_mask = open_mask & ~to_host(norms >= previous_norms)
-        if not open_mask.any():
-            return solution, norms
-        requested = array_module.where(array_module.asarray(open_mask), requested, array_module.maximum(requested, norms))
-        bound = array_module.maximum(bound, requested)
-        previous_norms = norms
-        open_columns = array_module.asarray(np.flatnonzero(open_mask))
-        directions: dict[int, tuple[np.ndarray, Any]] = {}
-        for model in np.unique(host_models[open_mask]):
-            columns = np.flatnonzero((host_models == model) & open_mask)
-            block = _orthonormal_block(array_module, residual[:, columns])
-            if block.shape[1]:
-                directions[int(model)] = (columns, block)
-        cycle_iterations, lowest, lowest_at = 0, float(array_module.max(norms[open_columns] / bound[open_columns])), 0
-        gathered, residual_norms = bound.copy(), norms.copy()
-        while directions:
-            order = sorted(directions)
-            columns_of, widths = [directions[model][0] for model in order], [int(directions[model][1].shape[1]) for model in order]
-            block_models = array_module.asarray(np.repeat(order, widths))
-            stacked = array_module.concatenate([directions.pop(model)[1] for model in order], axis=1)
-            image = apply_operator(source, models, stacked, block_models, count, f"{label}:{iterations}")
-            iterations += 1
-            cycle_iterations += 1
-            gathered += rounding()
-            # Each model's part in one piece, as the compiled products read it; with one model no copy.
-            blocks, images = (
-                [array_module.ascontiguousarray(part) for part in array_module.split(values, np.cumsum(widths)[:-1].tolist(), axis=1)]
-                for values in (stacked, image)
-            )
-            del stacked, image
-            for model, columns, block, applied in zip(order, columns_of, blocks, images):
-                curvature = _cross(array_module, block, applied)
-                curvature = 0.5 * (curvature + curvature.T)
-                operator_scale = max(operator_scale, float(array_module.linalg.eigvalsh(curvature)[-1]))
-                live = columns[to_host(residual_norms[array_module.asarray(columns)] > bound[array_module.asarray(columns)])]
-                if live.size == 0:
-                    continue
-                step = array_module.linalg.solve(curvature, _cross(array_module, block, array_module.take(residual, live, axis=1)))
-                _add_product(array_module, block, step, solution, live)
-                _add_product(array_module, applied, -step, residual, live)
-                live_device = array_module.asarray(live)
-                candidate = array_module.take(residual, live, axis=1)
-                residual_norms[live_device] = _column_norms(array_module, candidate)
-                still = live[to_host(residual_norms[live_device] > bound[live_device])]
-                if still.size == 0:
-                    continue
-                if still.size < live.size:
-                    candidate = array_module.take(residual, still, axis=1)
-                conjugation = -array_module.linalg.solve(curvature, _cross(array_module, applied, candidate))
-                _add_product(array_module, block, conjugation, candidate, slice(None))
-                orthonormal = _orthonormal_block(array_module, candidate)
-                if orthonormal.shape[1]:
-                    directions[model] = (still, orthonormal)
-            blocks = images = block = applied = candidate = orthonormal = None  # the next read needs their memory
-            worst = float(array_module.max(residual_norms[open_columns] / bound[open_columns]))
-            if worst < lowest:
-                lowest, lowest_at = worst, cycle_iterations
-            elif cycle_iterations - lowest_at >= source.sample_count and bool(array_module.all(residual_norms[open_columns] <= gathered[open_columns])):
-                break
 
 
 def likelihood_bytes(sample_count: int, variant_count: int) -> int:
@@ -642,18 +434,3 @@ class DualGaussian:
         self.metric_key: Any = None
         # Whether a device sweep of each model has had its products checked in every panel (``device_sweep.PanelSweeps``).
         self.panels_checked = np.zeros(self.model_count, dtype=bool)
-
-    def on(self, source: DualTileSource) -> DualGaussian:
-        """This likelihood read from ``source``; the arrays are the same ones."""
-        own = copy.copy(self)
-        own.source = source
-        return own
-
-    def reweight(self, *, sample_weights: Any, targets: Any, unit_squares: Any, key: Any) -> None:
-        """A binary model's metric moved (``binary_likelihood``): its weights and working response, and the column
-        squares ||xt_k||^2 in the new metric (the caller's, formed once per metric and keyed by ``key``)."""
-        array_module = self.array_module
-        self.sample_weights = array_module.asarray(sample_weights, dtype=array_module.float64)
-        self.targets = array_module.where(self.training == 0.0, 0.0, array_module.asarray(targets, dtype=array_module.float64))
-        self.unit_squares = array_module.asarray(unit_squares, dtype=array_module.float64)
-        self.metric_key = key

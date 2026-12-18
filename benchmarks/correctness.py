@@ -318,7 +318,7 @@ def by_the_package(draw: Draw, arm: str) -> dict:
         with patch.object(traits, "FIT_ANNOTATIONS", ()), patch.object(arms, "engine_scores", keep):
             (result,) = arms.fit_arm(cohort, [trait], arm)
     meta = result["meta"]
-    shown = {"converged": meta["certified"], "open_gain": meta["remaining_gain"], "noise": meta["noise_variance"] / draw.noise if np.unique(draw.trait).size > 2 else None, "note": "; ".join(meta["refusals"])[:200]}
+    shown = {"converged": meta["converged"], "noise": meta["noise_variance"] / draw.noise if np.unique(draw.trait).size > 2 else None, "note": "; ".join(meta["refusals"])[:200]}
     if not kept:
         return {**shown, "note": f"no score: {shown['note']}"}
     rows = result["rows"]
@@ -402,7 +402,7 @@ def fits(out: Path, methods: dict[str, str], settings: list[Setting], draws: ran
     rows.sort(key=lambda row: (list(SETTINGS).index(row["scenario"]), row["seed"], row["method"]))
     for row in rows:
         row["converged"] = {True: "yes", False: "no"}.get(row.get("converged"), "")
-    (out / "fits.tsv").write_text(table_text((*FITS, *MEASURES, *profile_log.ROW, "open_gain"), rows))
+    (out / "fits.tsv").write_text(table_text((*FITS, *MEASURES, *profile_log.ROW), rows))
     for method in methods:
         mine = [row for row in rows if row["method"] == method]
         print(f"{method}: {sum(row.get('people_variance') is not None for row in mine)} of {len(mine)} fits gave a score", file=sys.stderr)

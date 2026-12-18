@@ -41,7 +41,7 @@ from benchmarks.simulate import CODES_PER_ALLELE
 from sv_pgs import effect_law
 from sv_pgs.compiled import compiled
 from sv_pgs.host_kernels import launch
-from sv_pgs.piece_sweeps import _UNIT, PIECE, _add_row, _law, _nodes
+from sv_pgs.piece_sweeps import _NO_PRECISION, _UNIT, PIECE, _add_row, _nodes
 from sv_pgs.visits import SUMS, Law as EffectLaw, Laws, all_measured, draw, laid, links
 
 NEAR_COPY = 0.9
@@ -94,6 +94,22 @@ def numbers_of(law: str, trait: Trait, plain: np.ndarray, offset: np.ndarray, pe
 
 
 @compiled(nogil=True, error_model="numpy")
+def _mean(shift, omega, scratch):
+    """A record's mean effect at ``shift``, on the nodes that ``_nodes`` left in ``scratch``."""
+    level, share, root = scratch[0], scratch[1], scratch[2]
+    unit = 1.0 / max(omega, _NO_PRECISION)
+    half, peak = 0.5 * shift * shift * unit, -np.inf
+    for node in range(level.shape[0]):
+        peak = max(peak, level[node] + half * share[node])
+    total = centre = 0.0
+    for node in range(level.shape[0]):
+        weight = root[node] * np.exp(level[node] + half * share[node] - peak)
+        total += weight
+        centre += weight * share[node]
+    return shift * (centre / total * unit)
+
+
+@compiled(nogil=True, error_model="numpy")
 def _settle(products, root, table, classes, squares, log_scale, log_density, grid, noise, passes, mean):
     """``passes`` mean-field sweeps of a piece, ``mean`` in place."""
     scratch, moved = np.empty((5, grid.shape[1])), np.zeros(mean.shape[0], dtype=np.float32)
@@ -101,7 +117,7 @@ def _settle(products, root, table, classes, squares, log_scale, log_density, gri
         for j in range(mean.shape[0]):
             omega = squares[j] / noise
             _nodes(omega, log_scale[j], log_density[classes[j]], grid[classes[j]], scratch)
-            _top, new, _variance = _law((products[j] - root[j] * np.float64(moved[j]) + squares[j] * mean[j]) / noise, omega, scratch)
+            new = _mean((products[j] - root[j] * np.float64(moved[j]) + squares[j] * mean[j]) / noise, omega, scratch)
             _add_row(np.float32(root[j] * (new - mean[j]) * _UNIT), table[j], moved)
             mean[j] = new
 

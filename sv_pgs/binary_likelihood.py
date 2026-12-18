@@ -377,19 +377,6 @@ class SiteAscent:
     _found: tuple[float, float] | None = None
     _wanted: float | None = None
 
-    def enough(self, value: float, remaining: float, rounding: float, ceiling: float) -> bool:
-        """Whether a solve at the sites last returned may end, its objective at ``value`` with ``remaining`` still to gain. No L is above ``ceiling``.
-        A solve's first sites have no ``bound`` to be compared with: past the ceiling it begins again from ``BernoulliSites.start``."""
-        if self._base is None or self._wanted is not None:
-            return remaining <= max(self.tolerance if self._wanted is None else self._wanted, rounding)
-        gained = max(value - self.bound, 0.0)
-        return (
-            remaining <= max(0.5**2 * gained, rounding)
-            or (gained + remaining) / self._length**2 <= self.tolerance * self._slowest
-            or gained > 2.0 * max(ceiling - self.bound, self.tolerance)
-            or gained > (self._length * np.sqrt(self._base.gain) + np.sqrt(self._base.remaining)) ** 2 + rounding
-        )
-
     @property
     def _slowest(self) -> float:
         """What a whole step takes, at least, of what is left."""

@@ -17,10 +17,9 @@ import sys
 import tempfile
 import threading
 import time
-from collections.abc import Callable, Iterator, Sequence
+from collections.abc import Callable, Iterator
 from contextlib import contextmanager, suppress
 from pathlib import Path
-from typing import Any
 
 # One minute without a progress line; only the log reads it.
 _QUIET_SECONDS = 60.0
@@ -220,43 +219,3 @@ def take_in(parts: dict[str, float]) -> None:
     for name, seconds in parts.items():
         _PARTS.seconds[name] = _PARTS.seconds.get(name, 0.0) + seconds
     _PARTS.within += sum(parts.values())
-
-
-class TimedOracle:
-    """The empirical Bayes oracle that ``prior_search.fit_hyperparameters`` calls once per round, timed: a round lasts from one
-    call's start to the next, its ``solve`` is the call itself, and ``other`` is the rest, its curvature and steps. Both are divided once more
-    into every ``part`` that ran and what is ``unnamed``. A round's line is written at the next call; ``close`` writes the last one's and the whole
-    loop's. The answers pass through unchanged."""
-
-    def __init__(self, oracle: Callable[[Sequence[Any]], Sequence[Any]]) -> None:
-        self._oracle = oracle
-        self._opened = time.perf_counter()
-        self._round_start: float | None = None
-        self._solve = 0.0
-        self._solves = 0.0
-        self.rounds = 0
-
-    def __call__(self, hyperparameters: Sequence[Any]) -> Sequence[Any]:
-        called = time.perf_counter()
-        self._close_round(called)
-        self._round_start, _PARTS.seconds = called, {}
-        try:
-            return self._oracle(hyperparameters)
-        finally:
-            self._solve = time.perf_counter() - called
-            self._solves += self._solve
-
-    def _close_round(self, now: float) -> None:
-        if self._round_start is None:
-            return
-        self.rounds += 1
-        seconds = now - self._round_start
-        parts = _PARTS.seconds
-        timing("eb_iteration", seconds, round=self.rounds, solve=self._solve, other=seconds - self._solve, **parts, unnamed=seconds - sum(parts.values()))
-        self._round_start = None
-
-    def close(self) -> None:
-        """The last round's line and the loop's: its wall time from this wrapper's making, its rounds and their solves."""
-        now = time.perf_counter()
-        self._close_round(now)
-        timing("eb", now - self._opened, rounds=self.rounds, solve=self._solves)

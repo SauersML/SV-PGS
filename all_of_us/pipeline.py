@@ -236,7 +236,6 @@ _STEPS = (
     Step("fit", ("cohort", "measurement", "direct_sv"), lambda config: (
         config.seed, config.disease_likelihood, config.annotated_prior, config.fit_minimum_minor_allele_frequency, config.fit_minimum_r2,
         None if config.fit_variant_sites is None else bytes_digest(Path(config.fit_variant_sites)), config.fit_region,
-        *(() if config.mode_orders is None else (("mode_search", config.mode_orders),)),
     ), fit_step, if_finished=_refit_cost, ready=fit_ready),
     Step("score", ("cohort", "fit"), lambda config: None, score_step),
     # The report reads no effects, so the held-out comparison is there before the per-record tables are written.

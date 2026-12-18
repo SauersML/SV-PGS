@@ -84,13 +84,6 @@ class Lease:
         good. A live lease is held by its ledger."""
         weakref.finalize(owner, _release_held, weakref.ref(self))
 
-    def keep(self, evict: Callable[[], None]) -> None:
-        """A cache now holds the owner of this mandatory lease (``release_with``), and ``evict`` drops it there. The bytes are charged
-        once: evicted, they stay charged until the last reader lets the owner go."""
-        with self.broker._lock:
-            self.evict = evict
-            self.outlives_eviction = True
-
     def __enter__(self) -> "Lease":
         return self
 
@@ -184,12 +177,6 @@ class MemoryBroker:
         with self._lock:
             self._settle(pool)
             return self.capacities[pool] - self.held(pool) + sum(lease.nbytes for lease in self._idle(pool))
-
-    def peak(self, pool: str) -> int:
-        """The pool's largest held bytes seen at a lease or allocation; for a pool with a bound (a device's), the
-        bound's largest, an upper bound on that."""
-        with self._lock:
-            return self.peaks[pool]
 
     def describe(self) -> str:
         with self._lock:

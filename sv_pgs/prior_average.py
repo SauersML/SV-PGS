@@ -6,18 +6,15 @@ trait's heritability h has a prior of its own here (``heritability_prior``), a p
 
 from __future__ import annotations
 
-from collections.abc import Callable, Generator, Iterator, Sequence
+from collections.abc import Callable, Iterator, Sequence
 
 import numpy as np
-from scipy.special import logsumexp, ndtr, ndtri
+from scipy.special import logsumexp, ndtri
 
 from sv_pgs._typing import BoolArray, F64Array
 from sv_pgs.effect_law import Nodes
-from sv_pgs.scale_mixture import OwnPlaces, ScaleMixturePrior, _density_and_scale, class_log_density
 
 _EPSILON = float(np.finfo(np.float64).eps)
-VALUE_SPACINGS = 2
-"""The overall variances a fit is averaged over lie this many lattice spacings apart."""
 HERITABILITY_STEP = 0.25
 """The spacing in log variance of the sums behind a prior's expected heritability (``expected_heritability``). The trapezoid rule's error in
 the integral is of the order exp(-pi^2 / step), and sharing a record between two scales moves its variance by at most step^2 / 8, under 1%."""
@@ -26,31 +23,6 @@ the integral is of the order exp(-pi^2 / step), and sharing a record between two
 HERITABILITY_MEDIAN_ODDS = 0.1
 """The median of h / (1 - h) under the prior on a trait's heritability h (``heritability_prior``). An even prior on h has nine tenths of its mass
 above .1 and lost more in simulated yes/no traits with few cases."""
-
-
-def heritability_prior(log_odds: float) -> float:
-    """The prior on a trait's heritability h, as its share below a value of log h / (1 - h): h / (1 - h) is log-normal (``HERITABILITY_MEDIAN_ODDS``)
-    with a standard deviation of 2 in its log, so nine in ten heritabilities lie between .004 and .73."""
-    return float(ndtr(0.5 * (log_odds - np.log(HERITABILITY_MEDIAN_ODDS))))
-
-
-def expected_heritability(prior: ScaleMixturePrior, coefficients: F64Array, own: OwnPlaces | None = None) -> Heritability:
-    """The log odds of the heritability a prior expects, as a function of the log factor on its variances less the log of the noise variance s. Where
-    ``prior`` is over the records of a group of traits, the trait's ``own`` are those that count, in its own scale.
-
-    That is the mean of W / (W + s), W = sum_j beta_j^2: the variance of the predictor of standardized columns. The mean of W alone says
-    little under a sparse prior. It is mostly the density's tail, which few effects are drawn from, and can be hundreds of times what nearly
-    every draw has: a prior on E W / (E W + s) would then favour small variances. With W in units of s, the mean of 1 / (W + 1) is
-    int_0^inf e^-u E e^(-u W) du, and E e^(-u W) = prod_j E (1 + 2 u v_j)^(-1/2) over each effect's prior variance v_j. The integral is a sum
-    over x = log u, ``HERITABILITY_STEP`` apart, out to where the weight e^(x - e^x) is below the last digits."""
-    density, classes = np.exp(class_log_density(prior, coefficients)), np.asarray(prior.class_index)
-    # Record by record, so that one has the same last digits whichever others the group has.
-    scales = np.einsum("ij,j->i", prior.scale_design, _density_and_scale(prior, coefficients)[1])
-    if own is None:
-        scales = prior.log_variance_offset + scales
-    else:
-        scales, classes = own.offsets + scales[own.places], classes[own.places]
-    return _heritability(density, prior.log_variance_grid, scales, [(classes, 1.0)])
 
 
 def law_heritability(law: Nodes, own: BoolArray) -> Heritability:
@@ -153,65 +125,3 @@ def size_prior(expected: Heritability) -> Callable[[float], float]:
         return float(np.interp(place, places, slopes) - 0.5 * spread * spread)
 
     return log_density
-
-
-def _prior_masses(log_odds: F64Array, step: float) -> F64Array:
-    """The prior each of the variances solved at stands for, lowest first, from the log odds of the heritability there: what lies between the
-    middles to its neighbours, none further below it than half a ``step``; the lowest takes all below it and the highest all above."""
-    # A higher variance leaves less noise, so its odds are higher; two solves' own errors can turn that around between neighbours.
-    log_odds = np.maximum.accumulate(log_odds)
-    edges = np.maximum(0.5 * (log_odds[1:] + log_odds[:-1]), log_odds[1:] - 0.5 * step)
-    return np.diff(np.concatenate([[0.0], [heritability_prior(edge) for edge in edges], [1.0]]))
-
-
-def variance_walk(
-    fitted: tuple[float, float], nothing: float, first: float, step: float, tolerance: float
-) -> Generator[float, tuple[float, float] | None, dict[float, float]]:
-    """The log factors on a fit's prior variances at which to solve it again: yields each and is sent the evidence there and the log odds
-    of the heritability, or None where it has no fixed point, which ends that direction. ``fitted`` is the fit's own. Returns each
-    one's log mass, its evidence times the prior it stands for, the fit's own (0) among them: their sum is the evidence of the prior averaged
-    over its variance, to be compared with another prior's.
-
-    It goes up from ``first`` by ``step`` until all the prior above the last one, at that one's evidence, would hold at most ``tolerance``
-    of the posterior. Above a fit near no effect ``first`` lies several steps, so it comes back down until the prior below the last one would
-    hold at most ``tolerance`` even at the highest evidence. Where that leads to the fit itself, it asks for ``nothing``, where no effect is
-    left, and goes on below the fit, at least once since the evidence can be lower between them, until the prior below the last one would
-    hold as much at either's evidence, to ``tolerance``. Little of the prior can be all of the posterior, so no step is judged by the
-    prior alone."""
-    solved = {0.0: fitted}
-
-    def shares() -> tuple[F64Array, float, float]:
-        evidences, log_odds = np.array([solved[at] for at in sorted(solved)]).T
-        highest = float(evidences.max())
-        weights = _prior_masses(log_odds, step) * np.exp(evidences - highest)
-        return weights / weights.sum(), highest, float(weights.sum())
-
-    def share(prior: float, evidence: float) -> float:
-        _weights, highest, total = shares()
-        return prior * float(np.exp(evidence - highest)) / total
-
-    def at_most_below(log_odds: float) -> float:
-        _weights, highest, _total = shares()
-        return share(heritability_prior(log_odds), highest)
-
-    at = first
-    while (answer := (yield at)) is not None:
-        solved[at] = answer
-        if share(1.0 - heritability_prior(answer[1]), answer[0]) <= tolerance:
-            break
-        at += step
-    last, at = solved.get(first), first - step
-    while at > 0.5 * step and (last is None or at_most_below(last[1]) > tolerance) and (answer := (yield at)) is not None:
-        solved[at] = last = answer
-        at -= step
-    if at_most_below(fitted[1]) > tolerance and (answer := (yield nothing)) is not None:
-        none, lowest, at = answer[0], fitted, -step
-        solved[nothing] = none, -np.inf
-        while at > nothing and (lowest is fitted or abs(share(heritability_prior(lowest[1]), lowest[0]) - share(heritability_prior(lowest[1]), none)) > tolerance):
-            if (answer := (yield at)) is None:
-                break
-            solved[at] = lowest = answer
-            at -= step
-    weights, highest, total = shares()
-    with np.errstate(divide="ignore"):
-        return dict(zip(sorted(solved), (highest + np.log(total) + np.log(weights)).tolist()))

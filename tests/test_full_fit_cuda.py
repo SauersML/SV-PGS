@@ -1,19 +1,17 @@
 """A small whole fit on CUDA devices gives the host's scores, for a quantitative and a binary trait."""
 from __future__ import annotations
 
-from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
 import pytest
 from scipy.special import expit
 
-from sv_pgs import memory_broker, stage2_wiring
+from sv_pgs import stage2_wiring
 from sv_pgs.code_arrays import write_column
 from sv_pgs.config import TraitType
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND, DosageStore, variant_column_directory
 from sv_pgs.fast_scoring import ScoringPlan, score_genetic
-from sv_pgs.wide_sweeps import CardCodes
 from tests.budgets import cpu_budget
 from tests.stores import SAMPLES, TRAINING, trait_store
 from tests.test_sweep_models_cuda import _cuda_budget
@@ -37,36 +35,6 @@ def _scores(store, covariates, targets, budget, work_dir: Path, trait_types=(Tra
         seed=1, draw_count=draws,
     )
     return score_genetic(store, ScoringPlan.from_models(fitted.scoring), cpu_budget())
-
-
-@pytest.mark.slow
-def test_traits_side_by_side_with_just_their_room_on_a_card_are_each_the_trait_they_are_alone(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Three yes/no traits, each by itself, and then together on a card with no more memory than was counted for three."""
-    for module in (memory_broker, stage2_wiring):
-        monkeypatch.setattr(module, "DEVICE_PIECE_BYTES", 1 << 24)  # so that what is counted decides, not the piece
-    places, counted = stage2_wiring.fit_places, []
-    monkeypatch.setattr(stage2_wiring, "fit_places", lambda memories, *others: counted.append(memories) or places(memories, *others))
-    store, covariate, _quantitative, genetic = trait_store(tmp_path / "store", 7)
-    odds = 0.3 * covariate + 2.0 * genetic
-    traits = np.column_stack([np.random.default_rng(seed).random(SAMPLES) < expit(odds - rarer) for seed, rarer in ((8, 0.0), (9, 1.0), (10, 2.0))])
-    covariates, budget = np.column_stack([np.ones(SAMPLES), covariate]), _cuda_budget(1)
-    alone = [_scores(store, covariates, traits[:, [trait]], budget, tmp_path / f"alone{trait}", (TraitType.BINARY,), 16) for trait in range(3)]
-    _host, card = counted[-1]
-    # A piece more, since what is there before the count isn't the same to the byte in every fit.
-    tight = replace(budget, device_bytes=(budget.device_bytes[0] - card.share + 3 * (card.turn + 2 * max(card.piece, card.model)) + card.piece,))
-    loaded, load = [], CardCodes._loaded
-    monkeypatch.setattr(CardCodes, "_loaded", lambda codes, source: loaded.append(id(codes)) or load(codes, source))
-    capsys.readouterr()
-    together = _scores(store, covariates, traits, tight, tmp_path / "together", (TraitType.BINARY,) * 3, 16)
-    assert len(loaded) == 1
-    log = capsys.readouterr().err
-    assert "3 models to fit, 3 side by side, 1 orders of a mode search and 3 curvatures at a time" in log and "out of memory" not in log and "no room" not in log
-    # Rounding alone moved the scores of such fits by up to 1.6e-4 posterior standard deviations.
-    for trait, own in enumerate(alone):
-        assert np.max(np.abs(together.means[:, trait] - own.means[:, 0]) / np.sqrt(own.variances[:, 0])) < 1e-3
-        np.testing.assert_allclose(together.variances[:, trait], own.variances[:, 0], rtol=1e-3)
 
 
 @pytest.mark.slow

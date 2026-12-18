@@ -15,16 +15,11 @@ import pytest
 
 from sv_pgs import fit_journal, law_learning, stage2_wiring
 from sv_pgs.config import TraitType
-from sv_pgs.dual_solve import DualGaussian
 from sv_pgs.finished import Unit
-from sv_pgs.fit_journal import Journal, carried, keeping, kept, named, once, pause, recorded, tell
+from sv_pgs.fit_journal import Apart, Journal, keeping, once, pause
 from sv_pgs.fit_model import fit
-from sv_pgs.full_data_fit import _Component, fit_empirical_bayes
-from sv_pgs.own_process import OwnProcess
 from sv_pgs.saved_values import Laid, encode
-from sv_pgs.side_by_side import side_by_side
-from tests.stores import DRAWS, TRAINING, trait_problem, trait_request, trait_store
-from tests.test_binary_streamed import _problem
+from tests.stores import TRAINING, trait_request, trait_store
 
 FACTS = {"inputs": "these"}
 EVERY = 7
@@ -63,42 +58,34 @@ def stopped_at_every_save(folder: Path, run: Callable[[], Any], monkeypatch: pyt
                 gc.collect()
 
 
-def _large(values: np.ndarray) -> _Component:
-    return _Component(shift=values, omega=values, image=values, elbo=0.0, mean_move=0.0, noise_gain=0.0, noise=0.0, effective=0.0)
+@dataclasses.dataclass
+class _Large(Apart):
+    """What is written by itself."""
+
+    image: np.ndarray
 
 
 class _Counter:
     """What a calculation changes besides its answer."""
 
-    def __init__(self) -> None:
-        self.count, self.noted = 0, []
-        named(self)
+    count = 0
 
-    def note(self, number: int) -> None:
-        self.noted.append(number)
+    def journal_state(self) -> int:
+        return self.count
 
-    def journal_state(self) -> tuple[int, list[int]]:
-        return self.count, self.noted
-
-    def journal_take(self, state: tuple[int, list[int]]) -> None:
-        self.count, self.noted = state
+    def journal_take(self, state: int) -> None:
+        self.count = state
 
     def journal_running(self) -> None:
         return None
 
 
 def test_a_stopped_calculation_goes_on_with_the_answers_it_had(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Answers within answers, one that is an error, what they do besides, and large values made, held and let go: each is calculated once however often the course is stopped."""
+    """Answers within answers, one that is an error, what they change besides, and a large value: each is calculated once however often the course is stopped."""
     made: list[str] = []
 
     def course() -> tuple[Any, ...]:
         counter = _Counter()
-
-        @recorded
-        def noting(number: int) -> int:
-            made.append(f"noting{number}")
-            tell(counter, "note", number)
-            return number**2
 
         def step(number: int) -> float:
             def sweep() -> float:
@@ -112,84 +99,36 @@ def test_a_stopped_calculation_goes_on_with_the_answers_it_had(tmp_path: Path, m
             pause()
             if number == 2:
                 raise FloatingPointError("no such step")
-            squared = noting(number)
-            pause()
-            return total + squared
+            return total
 
-        totals, large = [], None
+        totals = []
         for number in range(4):
             try:
                 totals.append(once("step", lambda: step(number), owner=counter))
             except FloatingPointError as error:
                 totals.append(str(error))
-            large = kept(lambda: _large(np.full(3, float(counter.count))))
             pause()
-        last = once("last", lambda: (large, np.float32(0.1), {"found": (True, None)}), keeps=True)
-        return totals, last[0].image, last[1:], counter.count, counter.noted
+        last = once("last", lambda: (_Large(np.full(3, float(counter.count))), np.float32(0.1), {"found": (True, None)}), owner=counter)
+        return totals, last[0].image, last[1:], counter.count
 
     expected, calculated = course(), sorted(made)
     made.clear()
     found, stops = stopped_at_every_save(tmp_path, course, monkeypatch)
-    assert _bits(found) == _bits(expected) and stops == 12
+    assert _bits(found) == _bits(expected) and stops == 9  # after the sweeps and at the end of each of four steps, and after the last
     assert sorted(made) == calculated
-
-
-def _asking(ask: Callable[[int], int]) -> tuple[list[Any], list[int]]:
-    counter, found = _Counter(), []
-
-    def step(number: int) -> np.ndarray:
-        tell(counter, "note", number)
-        if number == 2:
-            raise FloatingPointError("no such step")
-        return np.full(2, 1.0 / (ask(number + 10) + 3))
-
-    for number in range(4):
-        try:
-            found.append(once("step", lambda: step(number), whole=True))
-        except FloatingPointError as error:
-            found.append(str(error))
-        found.append(ask(number))
-        pause()
-    return found, counter.noted
-
-
-def test_a_calculation_in_another_process_goes_on_as_well(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Its answers and what it asks for here are in one order, and each side has back what was done to its own values."""
-    made: list[int] = []
-
-    def course() -> tuple[Any, ...]:
-        counter, process = _Counter(), OwnProcess(lambda: 1)
-
-        @recorded
-        def asked(number: int) -> int:
-            made.append(number)
-            tell(counter, "note", number)
-            return number**2
-
-        function, arguments = carried(_asking, (asked,))
-        try:
-            return process.call(function, *arguments), counter.noted
-        finally:
-            process.close()
-
-    expected, calculated = course(), sorted(made)
-    made.clear()
-    found, stops = stopped_at_every_save(tmp_path, course, monkeypatch)
-    assert _bits(found) == _bits(expected) and stops == 4
-    assert sorted(made) == calculated == [0, 1, 2, 3, 10, 11, 13]
 
 
 def test_a_newer_save_that_did_not_come_back_whole_is_passed_over_and_goes(tmp_path: Path) -> None:
     made: list[int] = []
 
-    def answer(number: int) -> _Component:
+    def answer(number: int) -> _Large:
         made.append(number)
-        return _large(np.full(2, float(number)))
+        return _Large(np.full(2, float(number)))
 
     def course(length: int) -> None:
         with keeping(tmp_path, FACTS):
             for number in range(length):
-                once("answer", functools.partial(answer, number), keeps=True)
+                once("answer", functools.partial(answer, number), owner=_Counter())
 
     course(2)
     for name, held in (("course5", [9]), ("held7", [])):
@@ -222,7 +161,7 @@ def test_a_fit_goes_on_while_its_save_is_written_and_the_save_is_what_it_was_the
     """Also where a kept value changes afterwards, as what a learner leaves does."""
     written = _Written(monkeypatch)
     with keeping(tmp_path, FACTS):
-        large = once("answer", lambda: _large(np.arange(5.0)), keeps=True)
+        large = once("answer", lambda: _Large(np.arange(5.0)), owner=_Counter())
         assert written.begun.wait(60)
         large.image[:] = -1.0
         assert once("next", lambda: 3) == 3 and not list(tmp_path.glob("course*"))
@@ -237,13 +176,13 @@ def test_a_stop_while_a_save_is_written_leaves_the_one_before(tmp_path: Path, mo
     """In each of its files, and once all are there but those of the save before aren't gone."""
     made: list[int] = []
 
-    def answer(number: int) -> _Component:
+    def answer(number: int) -> _Large:
         made.append(number)
-        return _large(np.full(2, float(number)))
+        return _Large(np.full(2, float(number)))
 
     def course() -> list[float]:
         with keeping(tmp_path, FACTS):
-            found = [once("answer", functools.partial(answer, number), keeps=True).image[0] for number in range(3)]
+            found = [once("answer", functools.partial(answer, number), owner=_Counter()).image[0] for number in range(3)]
             fit_journal._CURRENT.get().save(waits=True)
             return found
 
@@ -261,7 +200,7 @@ def test_a_stop_while_a_save_is_written_leaves_the_one_before(tmp_path: Path, mo
         patched.setattr(fit_journal, "discard", stopping)
         with pytest.raises(_Stop), keeping(tmp_path, FACTS):
             for number in range(4):
-                once("answer", functools.partial(answer, number), keeps=True)
+                once("answer", functools.partial(answer, number), owner=_Counter())
             fit_journal._CURRENT.get().save(waits=True)
     assert len(list(tmp_path.glob("course*"))) == 2
     assert course() == [0.0, 1.0, 2.0] and made[-1] == 3
@@ -270,38 +209,9 @@ def test_a_stop_while_a_save_is_written_leaves_the_one_before(tmp_path: Path, mo
 def test_a_save_that_cannot_be_written_ends_the_fit_at_its_next_pause(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     _Written(monkeypatch, 0, OSError("no space left")).may.set()
     with pytest.raises(OSError, match="no space left"), keeping(tmp_path, FACTS):
-        once("answer", lambda: 1, keeps=True)
+        once("answer", lambda: 1, owner=_Counter())
         fit_journal._CURRENT.get()._writer.shutdown()
         pause()
-
-
-def _measured(tmp_path: Path) -> Callable[[], Any]:
-    problem = trait_problem(tmp_path, 7)
-    return lambda: problem.fit(engine=_fit)
-
-
-def _yes_or_no(tmp_path: Path) -> Callable[[], Any]:
-    _store, _covariate, _labels, sites, statistics, prior, gaussian, _standardized, covariates = _problem(tmp_path, 8)
-    training, targets, weights = (values[:, None] for values in (sites.training.astype(np.float64), sites.response, sites.weights))
-    return lambda: _fit(
-        gaussian=DualGaussian(source=gaussian.source, training=training, targets=targets, covariates=covariates, sample_weights=weights),
-        statistics=statistics, prior=prior, draw_count=DRAWS, working_bytes=1 << 25, seed=13, sites=[sites],
-    )
-
-
-def _fit(**problem: Any) -> Any:
-    fit = fit_empirical_bayes(**problem, mode_orders=3, orders_beside=2)
-    found = fit.search([0])
-    return dataclasses.replace(fit, search=None), dataclasses.replace(found, gaussian=None)
-
-
-@pytest.mark.parametrize("problem", [_measured, _yes_or_no])
-def test_a_fit_stopped_wherever_it_can_go_on_is_the_fit_that_never_was(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, problem: Callable) -> None:
-    (tmp_path / "problem").mkdir()
-    run = problem(tmp_path / "problem")
-    expected = run()
-    found, stops = stopped_at_every_save(tmp_path / "journal", run, monkeypatch, every=EVERY)
-    assert stops > 5 and _bits(found) == _bits(expected)
 
 
 def test_a_trait_whose_law_is_learned_goes_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -355,23 +265,3 @@ def test_a_machine_that_is_taken_away_costs_no_finished_trait_and_the_next_one_m
     finished = len(list((tmp_path / "stopped" / "restart" / "models").iterdir()))
     assert len(begun) == 2 and finished in (1, 2)
     assert _bits(run("stopped", 1)) == _bits(expected) and len(begun) == 3 - finished
-
-
-def test_fits_side_by_side_go_on_too(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """The search of each is in a process of its own, and a stop ends them all."""
-    problem = trait_problem(tmp_path / "problem", 7)
-
-    def run(folder: str) -> dict[int, Any]:
-        found = {}
-
-        def fit(seed: int, source: Any) -> None:
-            gaussian = DualGaussian(source=source, training=problem.training, targets=problem.targets[:, None], covariates=problem.covariates)
-            with keeping(tmp_path / folder / str(seed), FACTS):
-                found[seed] = problem.fit(gaussian, engine=lambda **given: _fit(**{**given, "seed": seed}))
-
-        side_by_side(problem.source, (13, 14), 2, fit)
-        return {seed: found[seed] for seed in sorted(found)}
-
-    expected = run("undisturbed")
-    found, stops = stopped_at_every_save(tmp_path / "around", lambda: run("stopped"), monkeypatch, every=5 * EVERY)
-    assert stops > 1 and _bits(found) == _bits(expected)

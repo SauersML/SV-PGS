@@ -48,8 +48,6 @@ HERITABILITY = 0.1
 CAUSAL = 0.01
 """The share of records with an effect."""
 TEST = 5_000
-ORDERS = 4
-"""The random orders in each fit's search for other solutions. The package's own number is 64."""
 OWN = ("core_hours_a_trait", "apart", "issues", *profile_log.ROW)
 BLOCK = 8_192
 """The records of an LD block."""
@@ -126,7 +124,7 @@ def one(work: Path, folder: Path, first: int, count: int, shares: Sequence[float
     model = fit(fitting.request(
         store, covariates, labels, counted, covariate_names=names, covariate_columns=chosen, targets=np.where(counted, labels, np.where(training[:, None], np.nan, 0.0)),
         model_names=model_names, trait_types=(TraitType.QUANTITATIVE if quantitative else TraitType.BINARY,) * count, budget=budget, work_dir=folder / f"work_{restart}",
-        restart_dir=folder / "restart" / restart, seed=seed, mode_orders=ORDERS, first_models=None if part is None else model_names[part - 1 :: parts],
+        restart_dir=folder / "restart" / restart, seed=seed, first_models=None if part is None else model_names[part - 1 :: parts],
     ))
     if model is None:
         return

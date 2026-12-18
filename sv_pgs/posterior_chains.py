@@ -14,7 +14,6 @@ from __future__ import annotations
 from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from functools import partial
-from types import SimpleNamespace
 from typing import Any, Callable, NamedTuple, Sequence
 
 import numpy as np
@@ -24,14 +23,12 @@ from sv_pgs.binary_likelihood import LOGISTIC_VARIANCE
 from sv_pgs.effect_law import second_moment
 from sv_pgs.fit_journal import Apart, arrived, once, pause
 from sv_pgs.memory_broker import HOST, current_broker
-from sv_pgs.piece_chains import Model, PieceChains, averaging_bytes
-from sv_pgs.piece_sweeps import _MEAN
-from sv_pgs.prior_average import expected_heritability, law_heritability, size_prior
+from sv_pgs.piece_chains import PieceChains, averaging_bytes
+from sv_pgs.prior_average import law_heritability, size_prior
 from sv_pgs.progress import log
 from sv_pgs.saved_values import Settled
-from sv_pgs.scale_mixture import OwnPlaces, prior_second_moment
 from sv_pgs.trait_data import Trait
-from sv_pgs.visits import SUMS, Law
+from sv_pgs.visits import SUMS
 
 # Chosen by hand: how long a posterior is sampled, enough on small problems and real haplotypes: go on until the chains' own error, which the log states, is
 # below what the scorer needs.
@@ -108,32 +105,6 @@ class Posterior(Apart):
     error: float
 
 
-def sample_posterior(main: Any, model: int, hyperparameters: Any, draws: F32Array, seed: int, own: OwnPlaces | None = None) -> Posterior:
-    """The posterior of ``model`` at ``hyperparameters`` with any overall size, from its fixed point in ``main``. ``draws`` [members, K] takes its draws. ``own``: the trait's own records where
-    ``main``'s are a group's."""
-
-    sites = main.sites[model]
-    trait = SimpleNamespace(  # what the chains read of a ``Trait``, in the metric of the fixed point
-        gaussian=main.gaussian, target=main.projected_targets[model], degrees=int(main.residual_dimension[model]), noise=float(main.noise[model]),
-        labels=None if sites is None else sites.labels, explained=lambda effects: main._image(effects, model).T,
-    )
-
-    def begun() -> _Beginning:
-        part, every = main._part({model: hyperparameters}), np.arange(CHAINS)
-        nodes, place = int(part.node_counts[0]), np.argsort(main.pieces.members)  # of each member among the pieces', the order of a ``Part``
-        law = Law(part.log_density[0][:, :nodes], part.grid[0][:, :nodes], part.log_scale[0][place], classes=part.classes[0][place])
-        fixed = Model(main.gaussian.adjusted, part.masks[0], part.residuals[0], part.factors[0], part.squares[0][place], law, effect=part.held[0][_MEAN, place])
-        return _Beginning(
-            chains=lambda: PieceChains(
-                main.gaussian.source, main.pieces, main.ties.group, main.sign, {0: fixed}, names=np.column_stack([0 * every, every]), sets=every * _HALVES // CHAINS, passes=PASSES, seed=seed,
-            ),
-            noise=np.full(CHAINS, trait.noise), priors=[size_prior(expected_heritability(main.prior, hyperparameters.coefficients, own))] * CHAINS,
-            expected=prior_second_moment(main.prior, hyperparameters)[None],
-        )
-
-    return _Sampling(trait, draws, [seed, model], BURN).posterior(begun)
-
-
 def sample_further(starts: Any, draws: F32Array, seed: int, burn: int = BURN) -> Posterior:
     """The posterior of a measured trait under the laws that the chains of ``starts`` hold (``law_learning.Starts``), each law with the same number of chains and with any overall size. They go on from
     where those stand, and their first ``burn`` reads don't count. ``draws`` as in ``sample_posterior``."""
@@ -183,7 +154,7 @@ class _Sampling:
         self._above, self._drawn = np.zeros(len(draws), dtype=np.int64), 0
 
     def posterior(self, begun: Callable[[], _Beginning]) -> Posterior:
-        found = once("posterior", lambda: self._sampled(begun()), owner=self, keeps=True)
+        found = once("posterior", lambda: self._sampled(begun()), owner=self)
         if found.draws is self._draws:
             return found
         self._draws[:] = found.draws  # which a stopped fit's journal gave back in memory
@@ -233,7 +204,7 @@ class _Sampling:
         for read in range(burn + READS):
             self._go_on(moving, arrived())
             pause()
-            once("read", partial(turn, read), whole=True)
+            once("read", partial(turn, read))
 
     def _go_on(self, moving: PieceChains, standing: dict[str, Any] | None) -> None:
         """From ``standing``, a ``journal_running``, of which nothing is kept: together it is as large as the chains."""

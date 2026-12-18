@@ -2,9 +2,8 @@
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 from unittest.mock import patch
 
 import numpy as np
@@ -24,13 +23,10 @@ from sv_pgs.dosage_store import (
     write_manifest,
     write_variant_ids,
 )
-from sv_pgs.dual_solve import DualGaussian, StreamedDualSource
 from sv_pgs.finished import IDENTITY_FILE, chromosome_identity
 from sv_pgs.fit_model import FitRequest
-from sv_pgs.full_data_fit import FullDataFit, fit_empirical_bayes, stage0_lattice
-from sv_pgs.scale_mixture import ScaleMixturePrior, scale_mixture_prior
 from sv_pgs.shared_codes import TrainingCodes
-from sv_pgs.store_block_source import GenotypeSufficientStatistics, StoreGenotypeBlockSource
+from sv_pgs.store_block_source import GenotypeSufficientStatistics
 from tests.budgets import cpu_budget
 from tests.stage0_support import mosaic_codes
 
@@ -39,7 +35,6 @@ INNER_ROWS = 16
 SAMPLES = 500
 TRAINING = 400
 BLOCK_CAP = 64
-DRAWS = 16
 WORKSPACE_BYTES = 1 << 26
 
 
@@ -156,75 +151,3 @@ def training_statistics(store: DosageStore, covariate: np.ndarray, targets: np.n
             store, TrainingCodes(store, np.arange(store.n_variants), training), np.column_stack([np.ones(TRAINING), covariate[training]]),
             targets.reshape(SAMPLES, -1)[training], 1, cpu_budget(), WORKSPACE_BYTES,
         )
-
-
-def covariate_residual_variance(targets: np.ndarray, training: np.ndarray, covariates: np.ndarray) -> np.ndarray:
-    """(M,): each trait's variance about its covariates' least squares fit, over the n - rank(C) directions of its training people."""
-    noise = np.empty(targets.shape[1])
-    for model, weights in enumerate(training.T):
-        chosen = weights != 0.0
-        coefficients, _, rank, _ = np.linalg.lstsq(covariates[chosen], targets[chosen, model], rcond=None)
-        residual = targets[chosen, model] - covariates[chosen] @ coefficients
-        noise[model] = float(residual @ residual) / (np.count_nonzero(chosen) - rank)
-    return noise
-
-
-def fit_full_data(**problem: Any) -> FullDataFit:
-    """``fit_empirical_bayes`` and every model's mode search."""
-    return fit_empirical_bayes(**problem).search(range(problem["gaussian"].model_count))
-
-
-@dataclass(frozen=True)
-class TraitProblem:
-    """One trait's fit on the first ``TRAINING`` samples of a store, the rest held out."""
-
-    store: DosageStore
-    targets: np.ndarray
-    genetic: np.ndarray
-    covariates: np.ndarray
-    training: np.ndarray
-    statistics: GenotypeSufficientStatistics
-    prior: ScaleMixturePrior
-    source: StreamedDualSource
-
-    def gaussian(self) -> DualGaussian:
-        return DualGaussian(source=self.source, training=self.training, targets=self.targets[:, None], covariates=self.covariates)
-
-    def fit(self, gaussian: DualGaussian | None = None, engine: Callable = fit_full_data, **continuation):
-        """``engine``'s mean-field fit, on ``gaussian`` or on a likelihood of its own."""
-        return engine(
-            gaussian=self.gaussian() if gaussian is None else gaussian, statistics=self.statistics, prior=self.prior, draw_count=DRAWS,
-            working_bytes=1 << 26, seed=13, **continuation,
-        )
-
-    def standardized(self) -> np.ndarray:
-        """Every sample's standardized dosages of the fitted variants, read from the store."""
-        signed = self.store.read_codes(0, self.store.n_variants).astype(np.float64) - 127.0
-        return ((signed[self.statistics.active_rows] - self.statistics.means[:, None]) / self.statistics.scales[:, None]).T
-
-
-def _every_fifth(count: int) -> np.ndarray:
-    return (np.arange(count) % 5 == 0).astype(np.int64)
-
-
-def trait_problem(
-    directory: Path, seed: int, *, tied: bool = False,
-    offsets: Callable[[int], np.ndarray] = np.zeros, classes: Callable[[int], np.ndarray] = _every_fifth,
-) -> TraitProblem:
-    """``trait_store``'s trait, Stage 0, and a prior of these log variance offsets and classes per fitted variant."""
-    store, covariate, targets, genetic = trait_store(directory / "store", seed, tied)
-    statistics = training_statistics(store, covariate, targets)
-    count = statistics.active_rows.shape[0]
-    covariates = np.column_stack([np.ones(SAMPLES), covariate])
-    training = np.zeros((SAMPLES, 1))
-    training[:TRAINING] = 1.0
-    # The single-variant likelihoods that set the lattice take the covariate-only residual variance as the noise.
-    start_noise = float(covariate_residual_variance(targets[:, None], training, covariates)[0])
-    log_variance_offset = offsets(count)
-    nodes, floor, top = stage0_lattice(statistics, 0, start_noise, log_variance_offset, 0.5 / DRAWS)
-    prior = scale_mixture_prior(
-        class_index=classes(count), log_variance_offset=log_variance_offset, annotation_design=np.zeros((count, 0)), annotation_groups=(),
-        nodes=nodes, floor=floor, top=top,
-    )
-    source = StreamedDualSource(StoreGenotypeBlockSource.from_statistics(all_codes(store), statistics, cpu_budget(), WORKSPACE_BYTES))
-    return TraitProblem(store, targets, genetic, covariates, training, statistics, prior, source)

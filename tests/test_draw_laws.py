@@ -1,18 +1,11 @@
-"""``draw_laws``: counter-based draws of a model's effects, read a tile of rows at a time.
-
-The mixture law's own moments are checked on its draws [own-sim: math only]; the generator against Philox4x32-10's
-published known-answer vectors."""
+"""``draw_laws``: the ranges that a few draws give, and the weights' generator against Philox4x32-10's published known-answer vectors."""
 from __future__ import annotations
 
-from dataclasses import replace
 
 import numpy as np
 import pytest
-from scipy import stats
-from scipy.special import ndtr
 
-from sv_pgs.draw_laws import COMPONENT_STREAM, LEVEL, MEMBER_STREAM, ProductMixtureDraws, _uniforms, range_of
-from sv_pgs.tilted_laws import _components
+from sv_pgs.draw_laws import LEVEL, _uniforms, range_of
 
 
 def _philox4x32(counter, key):
@@ -41,105 +34,14 @@ def test_the_uniforms_are_philoxs_words_at_their_counters():
     ids = np.r_[np.array([0, 1, 2**32 - 1, 2**32, 2**64 - 1], dtype=np.uint64), generator.integers(0, 2**64 - 1, size=100, dtype=np.uint64)]
     draws = np.array([0, 1, 63, 2**32 - 1], dtype=np.uint64)
     for key in ((0, 0), (17, 29), (0xFFFFFFFF, 0xFFFFFFFF)):
-        for stream in (MEMBER_STREAM, COMPONENT_STREAM):
-            closed, opened = _uniforms(ids, draws, stream, key)
+        for stream in (0, 2):
+            found = _uniforms(ids, draws, stream, key)
             for row, member in enumerate(ids.tolist()):
                 for column, draw in enumerate(draws.tolist()):
-                    a, b, c, d = _philox4x32((member & 0xFFFFFFFF, member >> 32, draw, stream), key)
+                    a, b, _c, _d = _philox4x32((member & 0xFFFFFFFF, member >> 32, draw, stream), key)
                     # genrand_res53: 27 bits of one word and 26 of the next.
-                    assert closed[row, column] == ((a >> 5) * 2**26 + (b >> 6)) / 2**53
-                    assert opened[row, column] == min(((c >> 5) * 2**26 + (d >> 6) + 0.5) / 2**53, np.nextafter(1.0, 0.0))
-    assert np.all((opened > 0.0) & (opened < 1.0))
-    assert _uniforms(ids[:0], draws, 0, (0, 0))[0].shape == (0, draws.size) and _uniforms(ids, draws[:0], 0, (0, 0))[0].shape == (ids.size, 0)
-
-
-def _law(generator: np.random.Generator, rows: int = 300, draws: int = 4000, weights=((0.6, 0.2), (0.4, 0.8))) -> ProductMixtureDraws:
-    grid = np.linspace(-7.0, 1.0, 9)
-    density = generator.normal(size=(2, grid.shape[0]))
-    density -= np.log(np.sum(np.exp(density), axis=1, keepdims=True))
-    return ProductMixtureDraws(
-        class_index=generator.integers(0, 2, rows), log_scale=generator.normal(-1.0, 0.3, rows),
-        omega=generator.uniform(20.0, 200.0, rows)[None, :] / generator.uniform(0.5, 1.5, len(weights))[:, None],
-        log_density=density, log_variance_grid=grid, shift=generator.normal(0.0, 3.0, size=(len(weights), rows)),
-        weights=np.asarray(weights), place=np.arange(rows) * 2 // rows, key=(17, 29), draw_count=draws,
-    )
-
-
-def test_a_tile_draws_the_same_numbers_however_the_rows_are_split():
-    law = _law(np.random.default_rng(1), rows=97, draws=13)
-    whole = law.tile(0, 97)
-    pieces = np.concatenate([law.tile(start, min(start + 10, 97)) for start in range(0, 97, 10)])
-    np.testing.assert_array_equal(whole, pieces)
-
-
-def test_the_mixture_draws_have_each_components_moments_and_components_follow_the_weights():
-    """Each draw is a mixture sample: at each place its component ~ Categorical(w), the places on their own, then every member from that component's
-    q_cj. Per component, each member's draws have q_cj's mean and variance within Monte Carlo error."""
-    law = _law(np.random.default_rng(2))
-    whole = law.tile(0, law.shape[0])
-    chosen = law.components_of_draws(np.arange(2))
-    for components, share in zip(chosen, law.weights[0]):
-        assert stats.binomtest(int(np.sum(components == 0)), law.draw_count, share).pvalue > 1e-3
-    assert stats.binomtest(int(np.sum((chosen == 0).all(axis=0))), law.draw_count, 0.6 * 0.2).pvalue > 1e-3
-    classes = np.asarray(law.class_index)
-    for component in range(2):
-        # The members of the first place in the draws that take this component there, and those of the second in theirs.
-        own = [np.flatnonzero(components == component) for components in chosen]
-        count = min(columns.size for columns in own)
-        values = np.concatenate([whole[law.place == place][:, columns[:count]] for place, columns in enumerate(own)])
-        omega = law.omega[component]
-        mean, variance, fourth = (np.empty(law.shape[0]) for _ in range(3))
-        for class_position in range(2):
-            members = np.flatnonzero(classes == class_position)
-            terms = _components(law.log_density[class_position], law.log_scale[members], law.log_variance_grid, omega[members], law.shift[component, members])
-            weight, conditional = terms.responsibility, terms.conditional_variance
-            node_means = law.shift[component, members][:, None] * conditional
-            mean[members] = np.sum(weight * node_means, axis=1)
-            offset = node_means - mean[members][:, None]
-            variance[members] = np.sum(weight * (conditional + offset**2), axis=1)
-            fourth[members] = np.sum(weight * (offset**4 + 6.0 * offset**2 * conditional + 3.0 * conditional**2), axis=1)
-        # Five standard errors of the sample mean and of the sample variance (whose variance is (mu_4 - v^2) / N).
-        assert np.all(np.abs(values.mean(axis=1) - mean) <= 5.0 * np.sqrt(variance / count))
-        assert np.all(np.abs(values.var(axis=1) - variance) <= 5.0 * np.sqrt((fourth - variance**2) / count) + variance / count)
-
-
-def test_mixture_effect_summaries_include_rare_components_without_draw_noise():
-    # One node, two tilted normal components with known mean/variance.
-    law = ProductMixtureDraws(class_index=np.array([0]), log_scale=np.array([0.]), log_density=np.array([[0.]]),
-                             log_variance_grid=np.array([0.]), shift=np.array([[0.], [2.]]), omega=np.array([[1.], [1.]]),
-                             weights=np.array([[.999], [.001]]), place=np.array([0]), key=(1, 2), draw_count=1)
-    center = np.array([.001])
-    variance, positive = law.marginals(0, 1, center)
-    np.testing.assert_allclose(variance, [.5 + .999 * .001**2 + .001 * .999**2])
-    np.testing.assert_allclose(positive, [.999 * .5 + .001 * ndtr(np.sqrt(2))])
-
-
-def test_a_law_over_several_priors_takes_one_for_all_members_of_a_draw():
-    """Each draw is, to the bit, that of the law under its prior alone, with the prior's own places and weights; how often follows the shares."""
-    law = _law(np.random.default_rng(4), rows=60, draws=400)
-    scales = np.stack([law.log_scale, law.log_scale - 1.3])
-    densities = np.stack([law.log_density, law.log_density[:, ::-1]])
-    # The first prior has the law's two components at two places, the second one of its own everywhere.
-    shift, omega = np.vstack([law.shift, law.shift[:1] + 1.0]), np.vstack([law.omega, law.omega[:1]])
-    weights = np.zeros((3, 3))
-    weights[:2, :2], weights[2, 2] = law.weights, 1.0
-    both = replace(
-        law, shift=shift, omega=omega, weights=weights, log_scale=scales, log_density=densities, place=np.stack([law.place, np.full(60, 2)]),
-        prior=np.array([0, 0, 1]), shares=np.array([0.6, 0.4]),
-    )
-    first = replace(law, shift=shift, omega=omega, weights=weights)
-    second = replace(first, log_scale=scales[1], log_density=densities[1], place=np.full(60, 2))
-    chosen = both.priors_of_draws()
-    assert stats.binomtest(int(np.sum(chosen == 0)), 400, 0.6).pvalue > 1e-3
-    tile = both.tile(0, 60)
-    np.testing.assert_array_equal(tile, np.where(chosen == 0, first.tile(0, 60), second.tile(0, 60)))
-    np.testing.assert_array_equal(first.tile(0, 60), law.tile(0, 60))
-    center = np.linspace(-0.2, 0.2, 60)
-    for mixed, one, other in zip(*(one.marginals(0, 60, center) for one in (both, first, second))):
-        np.testing.assert_allclose(mixed, 0.6 * one + 0.4 * other, rtol=1e-12)
-    for wrong in ({"prior": np.array([0, 0, 2])}, {"prior": np.array([0])}, {"prior": np.array([0, 1, 1])}, {"log_scale": law.log_scale}, {"shares": np.array([0.6, 0.6])}, {"shares": None}):
-        with pytest.raises(ValueError):
-            replace(both, **wrong)
+                    assert found[row, column] == ((a >> 5) * 2**26 + (b >> 6)) / 2**53
+    assert _uniforms(ids[:0], draws, 0, (0, 0)).shape == (0, draws.size) and _uniforms(ids, draws[:0], 0, (0, 0)).shape == (ids.size, 0)
 
 
 @pytest.mark.parametrize("name", ["normal", "lopsided", "mostly nothing"])

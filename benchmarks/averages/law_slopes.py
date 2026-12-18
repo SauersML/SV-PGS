@@ -34,7 +34,6 @@ from pathlib import Path
 import numpy as np
 
 from benchmarks import judge, simulate
-from sv_pgs.annotation_design import standardized_terms
 from sv_pgs.compiled import compiled
 
 TINY = 1e-7
@@ -212,7 +211,8 @@ def true_law(records: dict[str, np.ndarray], deviation: np.ndarray, scale: float
 def placed(deviation: np.ndarray) -> np.ndarray:
     """The package's own offset of every record's log variance per standard deviation, from the records' standard deviations in alleles; a record that doesn't vary has none."""
     found, varies = np.zeros(deviation.size), deviation > 0.0
-    found[varies] = standardized_terms(deviation[varies], np.ones(np.count_nonzero(varies)), np.zeros(np.count_nonzero(varies)))[0]
+    log_variance = 2.0 * np.log(deviation[varies])
+    found[varies] = log_variance - log_variance.max()
     return found
 
 

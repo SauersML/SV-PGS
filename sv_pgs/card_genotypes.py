@@ -1,7 +1,6 @@
 """Genotypes that stay on one card, multiplied there and back with many columns at once (``cuda/genotypes.cu``)."""
 from __future__ import annotations
 
-import functools
 import math
 from copy import copy
 from dataclasses import dataclass
@@ -18,9 +17,6 @@ from sv_pgs.packed_genotypes import PackedGenotypes
 
 # A launch's threads: eight warps of 32, a power of two as the kernels' sums over a block need; no result depends on it.
 _THREADS = 256
-# Eight columns: the values of a thread's 16 people in eight columns take 128 of its 255 registers; no result depends on it.
-_MOST_DIRECTLY = 3
-"""The most columns that a block of threads takes from the packed words, as a power of two: 16 people's values of eight fill half of a thread's registers."""
 _HALF, _SINGLE = 2, 0
 """``cudaDataType``."""
 # cublasComputeType_t values (cublas_api.h).
@@ -258,15 +254,6 @@ class CardGenotypes:
             self.sums, np.int32(parts), np.int32(records), np.int32(columns), found, _lead(found, records),
         ))
 
-    def products_of_records(self, block: CardBlock) -> tuple[Any, Any]:
-        """The open block's codes times each other, summed over the people, [record][record], and their own sums, in float64."""
-        records = block.last - block.first
-        products, sums = self.cupy.zeros((records, records)), self.cupy.zeros((1, records))
-        self.pieces[: self.people] = 1.0
-        self._add_back(self.pieces, 1, 1, records, block.dosages, sums)
-        self._add_back(self.tile, records, 1, records, block.dosages, products)
-        return products, sums[0]
-
     def products_among(self, rows: slice, places: Any, borders: Sequence[int], apart: bool, roots: Any = None) -> Any:
         """The products of the tile's open ``rows`` with each other [record][record], summed over this card's people at these ``places``, or over all, in float64. ``borders``: where each ``CHUNK``
         begins and ends among them, whose sums are ``apart`` where they are no whole numbers. With ``roots`` [place], in float16, each person's values are multiplied by their own before."""
@@ -311,43 +298,6 @@ class CardGenotypes:
             state.peaks, state.totals, block.means, block.scales, np.int32(records), np.int32(columns), products, _lead(products, records),
         ))
 
-    def _directly(self, name: str, columns: int, own: int) -> Any:
-        """A kernel that works from the packed words, started for all people and columns, a power of two of them side by side."""
-        wide = 1 << min(_MOST_DIRECTLY, (columns - 1).bit_length())
-        return functools.partial(kernel("direct", name, COLUMNS=wide, COVARIATES=own), (-(-columns // wide), self.people // GROUP), (_THREADS,))
-
-    def back_directly(self, group: Group, state: People, products: Any) -> None:
-        """``back`` for a few columns, in float32 from the packed words: the group needs no opening."""
-        columns, own, groups = state.residuals.shape[0], state.wide, np.int32(self.people // GROUP)
-        self.settle(state, 0)
-        for block, start in zip(group.blocks, group.starts):
-            size = block.last - block.first
-            for part in block.parts:
-                # The first part of the group comes again after its last one, for the move.
-                records, _words, given = self._brought(part, part + 1 if part + 1 < group.blocks[-1].parts.stop else group.blocks[0].parts.start)
-                self._directly("back", columns, own)((*given, state.residuals, self.sums, np.int32(records), groups, np.int32(columns), np.int32(size)))
-            kernel("direct", "join_groups", COLUMNS=1, COVARIATES=own)((-(-size * columns // _THREADS),), (_THREADS,), (
-                self.sums, state.totals, block.means, block.scales, np.int32(size), np.int32(columns), groups, products[..., start:], _lead(products, group.last - group.first),
-            ))
-
-    def there_directly(self, group: Group, steps: Any, state: People, again: bool = False) -> None:
-        """``there`` for a few columns, in float32 from the packed words. ``again``, right after it, takes the same steps' products off at the ``moved_peaks`` and
-        ``centres`` as they are now, only for the columns whose peak is not 0."""
-        columns, own, records, groups = state.residuals.shape[0], state.wide, np.int32(group.last - group.first), self.people // GROUP
-        pulls, image = self.pieces.view(np.float32), self.sums.view(np.int64)
-        if not again:
-            kernel("direct", "pull", COLUMNS=1, COVARIATES=own)((columns,), (_THREADS,), (
-                steps, _lead(steps, int(records)), group.means, group.scales, records, pulls, self.moved_peaks, self.centres,
-            ))
-        parts = [(part, start) for block, start in zip(group.blocks, group.starts) for part in block.parts]
-        for number, (part, start) in enumerate(parts):
-            count, _words, given = self._brought(part, part + 1)
-            self._directly("there", columns, own)((
-                *given, pulls[start:], self.moved_peaks, self.centres, image, state.weights, state.owner, state.places, state.residuals, state.parts,
-                np.int32(count), np.int32(groups), np.int32(columns), records, np.int32(number == 0), np.int32(number == len(parts) - 1), np.int32(again),
-            ))
-        self._covariates_due(state, groups)
-
     def settle(self, state: People, parts: int) -> None:
         """The covariates' step that is due, and the residuals as the factor of the next product in so many ``parts``, if any."""
         kernel("genotypes", "cut_people", COVARIATES=state.wide)((-(-self.people // _THREADS), state.residuals.shape[0]), (_THREADS,), (
@@ -368,32 +318,6 @@ class CardGenotypes:
         ))
         for first, last in self._stretches(block.dosages):
             self._product(self.pieces, columns if cutting == _BRIEFLY else 2 * columns, records, False, first, last)
-
-    def reading(self, state: People) -> Callable[[Group], Any]:
-        """X'r [column][record] of a group that is open, for residuals r that stay as they are now: they are cut once for all groups."""
-        self.begin(state)
-        self.settle(state, 2)
-        columns = state.residuals.shape[0]
-        pieces = self.pieces[: 2 * columns * self.people].copy()
-
-        def back(group: Group) -> Any:
-            products = self.cupy.empty((columns, group.last - group.first))
-            self._back(group, state, pieces, products, 2)
-            return products
-
-        return back
-
-    def move_all(self, states: Sequence[People], steps: Sequence[Callable[[Group], Any]]) -> None:
-        """r = r - W (X d) without the covariates' part, for the steps d [column][record] that a state's own ``steps`` make of every open group: each
-        group is opened once, however many read and move."""
-        for state in states:
-            self.begin(state)
-        for group in self.groups:
-            self.open_group(group)
-            for state, own in zip(states, steps, strict=True):
-                self.there(group, own(group), state)
-        for state in states:
-            self.settle(state, 0)
 
     def move(self, state: People, again: bool = False, parts: int = 2) -> None:
         """r = r - W X d for the products X d that ``sums`` holds, in the units of ``moved_peaks`` and ``centres``; ``again``, right after a move, only

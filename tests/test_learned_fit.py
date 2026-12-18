@@ -14,9 +14,9 @@ from sv_pgs.artifact import FittedModel, load_model, model_subset, save_model
 from sv_pgs.dosage_store import VARIANT_CLASS_LEGEND
 from sv_pgs.effect_law import FREQUENCY_SLOPE, SavedLaw, nodes_of
 from sv_pgs.fit_model import fit
-from sv_pgs.learned_fit import GivenLaw
 from sv_pgs.stage2_wiring import _dosage_variance, _law_columns, _LawRecords
 from sv_pgs.store_block_source import compute_product_statistics
+from sv_pgs.trait_fit import GivenLaw
 from tests.budgets import cpu_budget
 from tests.stores import all_codes, trait_request, trait_store
 from tests.test_stage2_wiring import _fit

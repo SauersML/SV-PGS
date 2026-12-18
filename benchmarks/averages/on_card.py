@@ -28,7 +28,7 @@ from benchmarks.averages.learn_on_genotypes import (
     peak,
 )
 from benchmarks.averages.same_people import noiseless, r2_of
-from benchmarks.card_sweeps import clocked
+from benchmarks.card_sampling import clocked
 from benchmarks.judge import beyond, score_beyond
 from benchmarks.law_test import commit
 from benchmarks.prior_regions import SEED, ZERO_CODE, Problem, codes_of

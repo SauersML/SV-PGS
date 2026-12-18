@@ -1,5 +1,5 @@
 """Values as two files: the form as JSON, and all arrays one behind the other, never a pickle. ``stage2_wiring.fit_models`` keeps each finished model
-(``saved_fit``) as a unit (``units``) that holds them, its draw law included, and ``fit_journal`` what a model under way goes on from."""
+(``trait_fit.ModelFit``) as a unit (``units``) that holds them, its draw law included, and ``fit_journal`` what a model under way goes on from."""
 from __future__ import annotations
 
 import dataclasses

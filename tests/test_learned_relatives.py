@@ -11,7 +11,7 @@ from sv_pgs.binary_likelihood import logistic_expectations
 from sv_pgs.config import TraitType
 from sv_pgs.fast_scoring import ScoringModel
 from sv_pgs.related_traits import Pairs, combined, odds_per_liability, with_relatives
-from sv_pgs.saved_fit import FittedPeople
+from sv_pgs.trait_fit import FittedPeople
 from tests.oracles import normal_law
 
 DRAWS = 64

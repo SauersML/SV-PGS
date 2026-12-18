@@ -47,7 +47,6 @@ from sv_pgs.fast_scoring import (
 )
 from sv_pgs.finished import layout_digest, named_digest, tree_digest
 from sv_pgs.model_acceptance import SIZE_OPEN, acceptance, ending_notes, failures, found_nothing, subset_refusals, what_was_left
-from sv_pgs.scale_mixture import MixtureHyperparameters
 
 
 def read_arrays(path: str | Path, names: Sequence[str], optional: Sequence[str] = ()) -> dict[str, NDArray]:
@@ -215,7 +214,7 @@ class FittedModel:
     covariate_columns: BoolArray
     scoring: tuple[ScoringModel, ...]
     noise_variance: F64Array
-    hyperparameters: tuple[MixtureHyperparameters | SavedLaw, ...]
+    hyperparameters: tuple[SavedLaw, ...]
     certificate: Mapping[str, F64Array]
     fit_counts: Mapping[str, int]
     refusals: tuple[str, ...]
@@ -275,7 +274,7 @@ class FittedModel:
                 continue
             own, notes, searched = f"model {index}: ", ending_notes(self.certificate, index), bool(self.certificate["penalty_weights"][index])
             reasons = [reason.removeprefix(own) for reason in self.refusals if reason.startswith(own)]
-            if not searched and self.certificate["effective_effects"][index] == 0.0:  # ``null_fit``
+            if not searched and self.certificate["effective_effects"][index] == 0.0:  # the covariates alone
                 LOGGER.warning("%s has no genetic score, only what its covariates say: %s", self.model_names[index], "; ".join(reasons))
                 continue
             if not converged and searched:
@@ -427,9 +426,8 @@ def load_model(path: str | Path) -> FittedModel:
         raise InputError(f"{source} is damaged: {type(error).__name__}: {error}") from error
 
 
-def _law(arrays: Mapping[str, np.ndarray], index: int) -> MixtureHyperparameters | SavedLaw:
-    kind = SavedLaw if f"hyperparameters/{index}/numbers" in arrays else MixtureHyperparameters
-    return kind(**{field.name: arrays[f"hyperparameters/{index}/{field.name}"] for field in fields(kind)})
+def _law(arrays: Mapping[str, np.ndarray], index: int) -> SavedLaw:
+    return SavedLaw(**{field.name: arrays[f"hyperparameters/{index}/{field.name}"] for field in fields(SavedLaw)})
 
 
 def _read_model(directory: Path, metadata: Mapping[str, Any]) -> FittedModel:

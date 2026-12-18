@@ -11,9 +11,7 @@ of its own that can be killed, so a crash, a hang and a dead process are results
 - ``r2``: of the score with the true genetic value in the 500, and ``ridge_r2`` that of ridge regression with its variance by
   restricted likelihood, worked out here from the same data. ``collapse`` is ``yes`` where the first is lower by more than
   ``CLEARLY`` and by more than a fifth.
-- ``sweeps``: the passes over the records in the fit's solves; ``plans``: how often the search planned its prior; ``most_values``,
-  ``most_passes``, ``most_lines``: the most evaluations of the evidence, of the objective and of its line integrals that one plan
-  took. They say where a loop needs a bound.
+- ``sweeps``: the passes over the records in the fit's solves.
 - ``again``: every ``STOPPED``th data set that was fitted is fitted once more, killed at a random moment, and started again with
   what that run left behind. ``same`` where outcome and r2 are then those of the undisturbed fit, else the outcome it had.
 """
@@ -45,9 +43,8 @@ ONE_THREAD = dict.fromkeys(("OMP_NUM_THREADS", "OPENBLAS_NUM_THREADS", "NUMBA_NU
 SCORED = 500
 CLEARLY = 0.02
 STOPPED = 10
-COUNTED = {"most_values": ("_evidence_once",), "most_passes": ("_data_objective", "_data_value"), "most_lines": ("_line_log_integrals",)}
 COLUMNS = ("seed", "trait", "oddities", "people", "records", "kind", "cases", "heritability", "causal", "outcome", "converged", "collapse", "r2", "ridge_r2",
-           "modes", "seconds", "sweeps", "plans", *COUNTED, "again", "commit", "note")
+           "modes", "seconds", "sweeps", "again", "commit", "note")
 
 
 @dataclass
@@ -265,39 +262,8 @@ def fitted_rows(data: Data, model, store, budget) -> list[dict[str, object]]:
     return rows
 
 
-def counted() -> list[dict[str, int]]:
-    """How often each plan of the prior's search from now on calls the functions of ``COUNTED``, one record a plan."""
-    from benchmarks.engine_modules import ENGINE
-    from sv_pgs import prior_search
-
-    plans: list[dict[str, int]] = []
-
-    def counting(function, column):
-        def call(*arguments, **options):
-            if plans:
-                plans[-1][column] += 1
-            return function(*arguments, **options)
-
-        return call
-
-    for column, names in COUNTED.items():
-        for name in names:
-            for module in ENGINE:
-                if hasattr(module, name):
-                    setattr(module, name, counting(getattr(module, name), column))
-    plan = prior_search.hyper_step
-
-    def planned(*arguments, **options):
-        plans.append(dict.fromkeys(COUNTED, 0))
-        return plan(*arguments, **options)
-
-    prior_search.hyper_step = planned
-    return plans
-
-
-def fit(seed: int, folder: Path, kind: str, plans: list[dict[str, int]]) -> list[dict[str, object]]:
-    """The rows of one data set, whose store is in ``folder`` from its first fit on. ``kind`` is its ``Task``'s and ``plans``
-    ``counted``'s list."""
+def fit(seed: int, folder: Path, kind: str) -> list[dict[str, object]]:
+    """The rows of one data set, whose store is in ``folder`` from its first fit on. ``kind`` is its ``Task``'s."""
     from sv_pgs.dosage_store import DosageStore
     from tests.budgets import cpu_budget
     from tests.stores import write_store
@@ -306,10 +272,8 @@ def fit(seed: int, folder: Path, kind: str, plans: list[dict[str, int]]) -> list
     if not (folder / "store").exists():
         write_store(folder / "store", [{"chr22": data.dosage.T}])
     store, budget = DosageStore.open(folder / "store"), cpu_budget(1 << 31 if data.memory is None else data.memory, 1)
-    plans.clear()
     rows = attempt(data, store, budget, folder / ("plain" if kind == "plain" else "stopped"))
-    counts = {"plans": len(plans), **{column: max((plan[column] for plan in plans), default=0) for column in COUNTED}}
-    return [described(data, seed, index) | row | counts for index, row in enumerate(rows)]
+    return [described(data, seed, index) | row for index, row in enumerate(rows)]
 
 
 def told(error: BaseException) -> str:
@@ -351,11 +315,10 @@ def described(data: Data, seed: int, index: int) -> dict[str, object]:
 
 def work(connection, logs: Path) -> None:
     """A process that fits the data sets it is sent, each with its log in a file, so that the log outlives it."""
-    plans = counted()
     while (task := connection.recv()) is not None:
         seed, folder, kind, name = task
         with (logs / name).open("w", buffering=1) as handle, contextlib.redirect_stderr(handle), contextlib.redirect_stdout(io.StringIO()):
-            rows = fit(seed, folder, kind, plans)
+            rows = fit(seed, folder, kind)
         connection.send(rows)
 
 
