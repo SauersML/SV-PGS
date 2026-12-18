@@ -43,6 +43,10 @@ def _shown(text: str) -> dict:
     return {line.split()[0]: line.split(maxsplit=1)[1] for line in text.splitlines() if line.startswith("  ") and line.split()[0] in STEPS}
 
 
+def _region_fits(text: str) -> dict:
+    return {line.split("/")[1]: line.split(maxsplit=1)[1] for line in text.splitlines() if line.startswith("  regions/") and line.split()[0].endswith("/fit")}
+
+
 def test_a_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
     root, environment = cloud
     _finish(root, "study", (*PREPARED, "fit"), fit=1)
@@ -59,6 +63,25 @@ def test_a_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
         submitted, text = _submit(environment, answer, REFIT="1", BUDGET_SLOT="train-1")
         assert not submitted and _shown(text)["fit"] == "kept, finished in study"
     assert _submit(environment, "yes", REFIT="1", BUDGET_SLOT="train-1")[0]
+
+
+def test_a_region_s_finished_fit_is_run_again_only_after_a_person_types_yes(cloud):
+    root, environment = cloud
+    put(root, "gs://workspace/svpgs/study/run_config.json", json.dumps({"diseases": ["gout"], "disease_likelihood": "bernoulli", "fit_regions": [{"name": "apoe"}, {"name": "hla"}, {"name": "lpa"}]}))
+    put(root, "gs://workspace/svpgs/study/run/regions/hla/fit/_KEY", "a-key")
+    _finish(root, "study", (*PREPARED, "regions/apoe/fit"))
+    submitted, text = _submit(environment, THROUGH="fit")
+    assert submitted and _region_fits(text) == {
+        "apoe": "kept, finished in study", "lpa": "runs: not finished",
+        "hla": "runs: not finished; goes on from what it has saved, or stops if that is of another version, config or input",
+    }
+    # Another version of the fit, or of a step before it, would repeat that region's.
+    for changes in ({"fit": 1}, {"cohort": 0}):
+        _finish(root, "study", ("cohort", "regions/apoe/fit"), **changes)
+        for answer in (None, "no"):
+            submitted, text = _submit(environment, answer, THROUGH="fit", BUDGET_SLOT="train-1")
+            assert not submitted and _region_fits(text)["apoe"].startswith("runs: ") and "A fit of study would have to be run again" in text
+    assert _submit(environment, "yes", THROUGH="fit", BUDGET_SLOT="train-1")[0]
 
 
 @pytest.mark.parametrize("begun", ["fit", "fit.partial"])

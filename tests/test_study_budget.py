@@ -13,7 +13,7 @@ import time
 
 import pytest
 
-from launcher.workspace import budget_guard as guard, submit
+from launcher.workspace import budget_guard as guard, cloud, submit
 from tests.fake_gcloud import install, put, stored
 
 LAUNCHER = Path(__file__).parents[1] / "launcher/workspace"
@@ -246,6 +246,22 @@ def test_submit_script_reserves_once_and_preserves_task_shell(tmp_path):
     assert task["lifecyclePolicies"] == [{"action": "RETRY_TASK", "actionCondition": {"exitCodes": [50001, 50003, 50006, 75]}}]
 
 
+def test_the_study_s_cap_covers_both_jobs_of_a_run(tmp_path):
+    """Each arm's job is reserved in full while the other runs, so the second is refused where the two together are too much."""
+    most = 9 * HOURLY
+    for cap, fits in ((guard.NON_JOB_USD + 2 * most - 1, False), (guard.NON_JOB_USD + 2 * most + 1, True)):
+        cloud = tmp_path / str(fits)
+        cloud.mkdir()
+        environment = {**_fake_cloud(cloud, cap_usd=cap), "THROUGH": "report"}
+        _submitted(environment, FIT_ARMS="snv_indel", BUDGET_SLOT="train-1")
+        second = {"FIT_ARMS": "with_sv", "BUDGET_SLOT": "train-2"}
+        if fits:
+            _submitted(environment, **second)
+        else:
+            _refused(environment, "more than is left", **second)
+        assert sorted(_ledger(cloud)["jobs"]) == [f"svpgs-study-train-{number}" for number in range(1, 3 if fits else 2)]
+
+
 def test_a_run_s_second_job_starts_only_beside_the_other_arm_s_or_other_chromosomes_of_the_same_source(tmp_path):
     environment = {**_fake_cloud(tmp_path), "THROUGH": "report"}
 
@@ -293,6 +309,14 @@ def test_a_fit_job_starts_only_with_all_the_cards_it_pays_for(tmp_path, cards, s
     ran = subprocess.run(["bash", "-c", f'mark() {{ echo "$1"; }}\n{check}\nmark ready'], env={**os.environ, "RUN": str(tmp_path), "UV_EXTRAS": "--extra gpu", "GPU_COUNT": "2"},
                          cwd=stubs, capture_output=True, text=True)
     assert ran.stdout.split() == (["ready"] if starts else ["exit-no-gpu"]), ran.stderr
+
+
+def test_each_attempt_stops_at_its_cap_in_whole_hours(tmp_path):
+    environment = _fake_cloud(tmp_path)
+    spec, _script = _submitted(environment)
+    assert spec["taskGroups"][0]["taskSpec"]["maxRunDuration"] == "28800s"
+    for wrong in ("2.5", ""):
+        _refused(environment, "MAX_RUN_HOURS", MAX_RUN_HOURS=wrong, BUDGET_SLOT="train-3")
 
 
 def _retried(policies, exit_code):

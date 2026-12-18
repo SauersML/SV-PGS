@@ -149,3 +149,12 @@ def test_processes_that_save_at_the_same_moment_leave_each_variant_its_own(modul
         third = modules(1, 10)
         assert third(2) == 21 and third(2.5) == 26.0
         assert not sum(third.stats.cache_misses.values())
+
+
+def test_a_full_disk_ends_no_run(modules, monkeypatch):
+    def full(self, path):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(numba.core.caching.IndexDataCacheFile, "_open_for_write", full)
+    with pytest.warns(UserWarning, match="outer is not kept on disk"):
+        assert modules(1, 10)(2) == 21

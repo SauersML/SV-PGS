@@ -485,6 +485,29 @@ def test_a_released_unit_leaves_the_mirror_and_never_another_arm_s(tmp_path: Pat
     assert not remote.objects("restart/with_sv/")
 
 
+def test_a_disk_whose_downloads_were_cut_off_removes_nothing_from_the_mirror(tmp_path: Path) -> None:
+    run, mirror = tmp_path / "run", tmp_path / "mirror"
+    _unit(run, STAGE0)
+    _unit(run, MODEL)
+    push(run, DirectoryRemote(mirror))
+    pushed = _tree(mirror)
+
+    class CutOff(DirectoryRemote):
+        def download_range(self, name: str, *place) -> bool:
+            if "/stage0/" in name:
+                raise ConnectionError("cut off")
+            return super().download_range(name, *place)
+
+    disk = tmp_path / "disk"
+    with pytest.raises(DownloadFailed, match="cut off"):
+        bring(disk, CutOff(mirror))
+    push(disk, DirectoryRemote(mirror))
+    push(tmp_path / "new", DirectoryRemote(mirror))
+    assert _tree(mirror) == pushed
+    bring(disk, DirectoryRemote(mirror))
+    assert _tree(disk) == _tree(run)
+
+
 @pytest.mark.parametrize("key", ["old", "new"])
 def test_a_step_made_again_while_it_is_pushed_is_never_mirrored_short(tmp_path: Path, key: str) -> None:
     """The step is replaced, by one with a file more, while the push lists what the mirror holds. The new record must not
@@ -560,6 +583,22 @@ def test_a_push_from_a_disk_that_holds_a_finished_step_only_in_part_takes_nothin
         if ended:
             break
     assert changes
+
+
+@pytest.mark.parametrize("finished_there", [True, False])
+@pytest.mark.parametrize("left", [(COMPLETE_FILE,), (COMPLETE_FILE, KEY_FILE)])
+def test_a_disk_that_holds_only_a_step_s_record_changes_nothing_on_the_mirror(tmp_path: Path, left: tuple[str, ...], finished_there: bool) -> None:
+    run, mirror = _run(tmp_path / "run"), tmp_path / "mirror"
+    push(run, DirectoryRemote(mirror))
+    kept = {name: (run / "store" / name).read_text() for name in left}
+    shutil.rmtree(run / "store")
+    for name, content in kept.items():
+        _write(run / "store" / name, content)
+    if not finished_there:
+        (mirror / "store" / COMPLETE_FILE).unlink()
+    held = _tree(mirror)
+    push(run, DirectoryRemote(mirror))
+    assert _tree(mirror) == held
 
 
 def test_a_step_that_is_set_aside_in_the_mirror_is_whole_under_one_of_its_names_wherever_that_is_cut_off(tmp_path: Path) -> None:

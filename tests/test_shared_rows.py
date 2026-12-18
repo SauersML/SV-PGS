@@ -91,6 +91,16 @@ def test_products_take_the_records_they_are_given_and_no_others(place):
         np.testing.assert_allclose(actual, expected, rtol=0, atol=1e-12 * np.abs(expected).max())
 
 
+@pytest.mark.parametrize("exceptions, imputed", [(0.0, False), (0.02, True), (0.6, True)])
+def test_sums_of_squares_keep_their_digits_for_rare_records_too(exceptions, imputed):
+    """Nothing in such a sum cancels, so it is right to its own last digits, also where one person in 300 has a copy."""
+    rng = np.random.default_rng(13)
+    dense, shared = _both(_cohort(exceptions, imputed))
+    weights, effects = rng.random((PEOPLE, 3)), rng.random(VARIANTS)
+    np.testing.assert_allclose(shared.back_squared(weights), dense.back_squared(weights), rtol=3e-14, atol=0)
+    np.testing.assert_allclose(shared.row_squares(effects), dense.row_squares(effects), rtol=3e-14, atol=0)
+
+
 def test_people_in_several_stretches_are_added_in_one_order(monkeypatch):
     """More people than a task takes: the products are the dense ones, and neither the threads nor the columns beside one change a bit."""
     rng, workers = np.random.default_rng(12), numba.get_num_threads()

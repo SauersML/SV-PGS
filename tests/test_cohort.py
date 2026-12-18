@@ -12,6 +12,7 @@ from all_of_us.cohort import (
     resolve_cohort_rows,
 )
 from all_of_us.sample_crosswalk import SampleCrosswalk
+from all_of_us.samples import _save_groups
 from sv_pgs.dosage_store import HalfSamples, ResearchId, SequencingId
 
 
@@ -254,6 +255,13 @@ def test_replaced_row_counts_of_one_to_twenty_are_suppressed_in_the_log(caplog: 
 
     assert resolve(3, 4) == "1-20 (suppressed) sharing a research ID, 1-20 (suppressed) duplicating a truth genome"
     assert resolve(25, 30) == "25 sharing a research ID, 30 duplicating a truth genome"
+
+
+@pytest.mark.parametrize("count,shown", [(3, r"1-20 \(suppressed\)"), (25, "25")])
+def test_the_number_of_samples_without_a_predicted_ancestry_is_shown_from_21_on(tmp_path: Path, count: int, shown: str) -> None:
+    names = [f"D{index}" for index in range(count)]
+    with pytest.raises(ValueError, match=f"^{shown} store samples have no predicted ancestry"):
+        _save_groups(tmp_path, [_imputed(*names)], _crosswalk({name: f"R{name}" for name in names}), {})
 
 
 def test_relatives_across_the_two_halves_share_a_fold() -> None:
