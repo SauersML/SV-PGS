@@ -114,9 +114,9 @@ def folder_of(kernel: Any) -> str:
     return kernel._cache._cache_path
 
 
-def is_kept(kernel: Any, kinds: tuple[Any, ...]) -> bool:
-    """Whether the variant for arguments of these types is on disk."""
-    return os.path.exists(kernel._cache._file(kernel._cache._index_key(kinds, kernel.targetctx.codegen())))
+def file_of(kernel: Any, kinds: tuple[Any, ...]) -> str:
+    """Where the variant for arguments of these types lies once it is compiled. The name follows its code, so other code has another file."""
+    return kernel._cache._file(kernel._cache._index_key(kinds, kernel.targetctx.codegen()))
 
 
 class _VariantFiles(FunctionCache):

@@ -30,9 +30,11 @@ from sv_pgs.gene_records import GENE_EFFECTS, gene_effects
 from sv_pgs.genotype_files import SITES_FILE
 from sv_pgs.known_genes import add_where_known
 from sv_pgs.model_acceptance import PUBLISHED_ERROR, PUBLISHED_WEIGHT, found_nothing
+from sv_pgs.neighbours import NEIGHBOURS, Neighbours, gauge_rows, learn, told_rows
 from sv_pgs.other_records import carried_over
 from sv_pgs.progress import kept_in, log, tell
 from sv_pgs.score_files import PublishedScore, read_score
+from sv_pgs.stage2_wiring import stage0_candidates, store_log_reliability
 from sv_pgs.tables import People, Reading, missing_by_name, read_table, write_table
 
 MODEL, FIRST_MODEL, LOG, PEOPLE, COLUMNS = "model", "first_model", "log.txt", "people.tsv", "columns.tsv"
@@ -139,7 +141,7 @@ def _score_people(result: Path, store_path: Path, table: Path, output: Path, bes
             trait: people.trait_as_fitted(trait, kind, trait in reading.one_is_no) for trait, kind in zip(model.model_names, model.trait_types)
             if trait in people.table and any(people.table[trait])
         }
-        model, cost = carried_over(model, result / SITES_FILE, store, store_path / SITES_FILE)
+        model, cost = carried_over(model, result / SITES_FILE, store, store_path / SITES_FILE, Neighbours.read(result / NEIGHBOURS))
         for line in cost:
             log(line)
         rows, measured = scored(model, store, people, np.arange(len(people.names)), covariates, observed, used_as, learned_from, budget)
@@ -247,6 +249,8 @@ def _request(
     people = People(people.path, {name: [column[row] for row in kept] for name, column in people.table.items()}, [people.names[row] for row in kept], people.store_columns[kept])
     held, known = held[kept], known[kept]
     add_where_known(store)
+    if silent_records := store.n_variants - stage0_candidates(store, people.store_columns, store_log_reliability(store)).size:
+        tell(f"{silent_records:,} of the store's {store.n_variants:,} records are left out of the fit: all these people have the same of them, or their imputation quality is 0")
     scores = tuple(read_score(path, store.root / SITES_FILE, stated_build(store.root)) for path in published)
     for line in [line for score in scores for line in score.said()]:
         tell(line)
@@ -356,6 +360,12 @@ def _fit_people(store_path: Path, table: Path, folder: Path, traits: Sequence[st
             shutil.copyfile(store_path / SITES_FILE, folder / SITES_FILE)
         (model,), failed = with_fit([whole])
         _write_accuracy(folder, first, measured, unmeasured | failed)
+        if not (folder / NEIGHBOURS).exists():
+            tell("which variants tell one that new people's files may lack")
+            read = [scoring.store_rows for scoring in model.scoring]
+            carry = told_rows(read, [scoring.coefficients for scoring in model.scoring])
+            gauges = gauge_rows(read, [scoring.coefficients**2 + scoring.posterior_draws.variance for scoring in model.scoring], everybody.seed)
+            learn(store, everybody.store_columns[everybody.training.any(axis=1)], np.union1d(carry, gauges), everybody.seed).write(folder / NEIGHBOURS)
         tell("what each type of variant contributes")
         types, = effect_report([model], store, _some(people, everybody.training.any(axis=1)), common, budget.host_bytes // 2, budget.cpu_threads)
         write_table(folder / TYPES, ("trait", *REPORT[1:]), types)
@@ -442,7 +452,12 @@ def _said_of_accuracy(measured: Sequence[tuple[object, ...]], model: FittedModel
             continue
         lines += [f"  {names} alone: {_shown(found['covariates'])}", f"  with the genetic score: {_shown(found['both'])}"]
         lines.append(f"  the genetic score alone: {_shown(found['score'])}" if measure == "auc" else f"Of what {names} {leave}, the genetic score explains: {_shown(found['score'])}")
-    return [*lines, *(["The final model learned from everybody. It should be a little better than that, but nobody is left to measure it."] if first else []), ""]
+    if first:
+        settled = [trait for trait, own in zip(model.model_names, model.converged) if own and trait in {row[0] for row in measured}]
+        whole = len(settled) == len({row[0] for row in measured})
+        better = f"{'It' if whole else 'For ' + ', '.join(settled) + ' it'} should be a little better than that, but nobody is left to measure it." if settled else "Nobody is left to measure it."
+        lines.append(f"The final model learned from everybody. {better}")
+    return [*lines, ""]
 
 
 def _said_of_published(scores: Sequence[PublishedScore], model: FittedModel, first: FittedModel | None) -> list[str]:
@@ -511,6 +526,7 @@ def _files(folder: Path) -> list[str]:
     said = {
         MODEL: "the model, for `sv-pgs score`", ACCURACY: "how good the first model is in the people held out from it", SCORES: "their scores under it, for a study on these same people",
         TYPES: "what each type of variant contributes", GENES: "the effects of variants that break or add genes, their own and the genes'", PEOPLE: "who trained the model, and who was held out first",
-        COLUMNS: "how your table of people was read", FIRST_MODEL: "the first model, which `sv-pgs share` needs", SITES_FILE: "the variants it knows, without genotypes", LOG: "everything the run said",
+        COLUMNS: "how your table of people was read", FIRST_MODEL: "the first model, which `sv-pgs share` needs", SITES_FILE: "the variants it knows, without genotypes",
+        NEIGHBOURS: "which variants stand in for one that new people's files lack", LOG: "everything the run said",
     }
     return [f"In {folder} ({PAGE} explains every column):"] + [f"  {name}: {what}" for name, what in said.items() if (folder / name).exists()]
