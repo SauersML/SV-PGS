@@ -59,6 +59,7 @@ from benchmarks import fitting, gibbs, judge
 from benchmarks.machine import processor
 from benchmarks.prior_study import altered, genes, traits
 from benchmarks.prior_study.exact_reml import fit_exact_gaussian
+from benchmarks.run_commit import overlap_group_first
 from sv_pgs import full_data_fit, stage2_wiring
 from sv_pgs.annotation_design import AnnotationDesign
 from sv_pgs.code_arrays import DEFAULT_INNER_CHUNK_ROWS
@@ -80,7 +81,6 @@ from sv_pgs.scale_mixture import (
     prior_second_moment,
     scale_mixture_prior,
 )
-from sv_pgs.store_converter import overlap_group_first
 
 ARMS = ("full", "one_density", "one_gaussian", "exact_gaussian", "oracle", "exact_oracle", "one_density_true_start", "one_density_sparse_start", "full_sparse_start", "full_near_start")
 OF_MEASURED = ("full", "oracle", "exact_gaussian", "exact_oracle")

@@ -15,11 +15,11 @@ from dataclasses import dataclass
 import numpy as np
 
 from all_of_us.gatksv_source import MISSING_QUALITY, GatksvBlock
+from all_of_us.store_converter import drawn_means
 from all_of_us.sv_pairs import MINIMUM_CORRELATION_SAMPLES, MINIMUM_PAIRING_Z, SvSites, _fisher_z, candidate_pairs
 from sv_pgs._typing import BoolArray, F64Array, I64Array, U8Array
 from sv_pgs.copy_number import copy_number_codes_per_unit, modal_copy_numbers
 from sv_pgs.dosage_store import CODES_PER_DOSAGE
-from sv_pgs.store_converter import drawn_means
 
 MAXIMUM_ALLELE_COUNT = 2
 PHRED_SCALE = 10.0

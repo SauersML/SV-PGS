@@ -24,10 +24,10 @@ from all_of_us.run import COMPLETE_FILE
 from all_of_us.samples import samples_inputs
 from all_of_us.sites import StrataSites, path_counts, read_tandem_repeats, store_group_first, strata_manifest
 from all_of_us.store import store_inputs
+from all_of_us.store_converter import tr_loci
 from sv_pgs import finished
 from sv_pgs.config import VariantClass
 from sv_pgs.dosage_store import DosageStore, VARIANT_CLASSES, VariantTable
-from sv_pgs.store_converter import tr_loci
 from tests.directory_remote import DirectoryRemote
 from tests.workspace import (  # noqa: F401 (fixtures)
     BUDGET,

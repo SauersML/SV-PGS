@@ -9,7 +9,7 @@ Layout ("svpgs-store v1"), each line ending in a slash an array or a column of i
     stats/half{h}/{chrom}/{column}/      exact integer sums over the half's samples, for each record
 
 ``code = (DS_milli * 127 + 500) // 1000`` in [0, 254], so 0, 1 and 2 are exact, the error is at most 1/254, and DS up to
-0.003 is stored as 0 (``store_converter.encoding_flattened`` counts records that lose all of it). No record has a missing value.
+0.003 is stored as 0 (``all_of_us.store_converter.encoding_flattened`` counts records that lose all of it). No record has a missing value.
 A record's value is ``code / codes_per_unit + value_origin``: 127 and 0 for an ALT count; for a copy number
 floor(254 / its maximum) and minus its modal copy number, so every integer copy number is exact (``copy_number``).
 
