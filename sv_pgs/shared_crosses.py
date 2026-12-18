@@ -352,10 +352,33 @@ def _multiplied(rows: SharedRows, left: _Side, others: SharedRows, right: _Side,
     return sums
 
 
+@compiled(nogil=True)
+def _put_back(half, order, commonest, taken):
+    """``half`` [lower triangle] with what the rounding of the later record's ``commonest`` code [records] has ``taken`` [records, codes] from its product with the other."""
+    for j in range(order.shape[0]):
+        for k in range(j + 1):
+            left, right = (j, k) if order[j] <= order[k] else (k, j)
+            half[j * (j + 1) // 2 + k] += np.int64(np.rint(taken[left, commonest[right]]))
+
+
+def _taken(rows: SharedRows, codes: NDArray[np.int64], shares: NDArray[np.int32]) -> tuple[NDArray[np.float64], NDArray[np.float64]]:
+    """S (W c - what ``_weigh`` makes of it) [records, codes] for the codes S of ``rows`` and a line that has the same one of ``codes`` for everybody, and what such a line lacks by itself [codes].
+
+    Nearly everybody has a record's commonest code, and for all records with that code it is rounded alike. So without this back a record of a few people who weigh little would go together with all later
+    ones, also those that it shares nobody with, and a table with such ties has directions of less than no variance, along which chains run off."""
+    offsets = (np.arange(rows.samples, dtype=np.int64) * _NEXT % WHOLE)[:, None]
+    lost = ((codes * shares.astype(np.int64)[:, None] + offsets) % WHOLE - offsets).astype(np.float64)
+    # Whole numbers again, whatever the standardized products round.
+    return np.rint(rows.back(lost) * rows.scales[:, None] + np.outer(rows.means, lost.sum(axis=0))) / WHOLE, lost.sum(axis=0) / WHOLE
+
+
 def products_between(rows: SharedRows, others: SharedRows, shares: NDArray[np.int32] | None = None) -> NDArray[Any]:
     """S W R' for the signed codes S of ``rows`` and R of ``others`` [rows, others], in whole numbers, where each person counts by their share as in ``crosses``. The others' lines have the shares."""
     found = np.empty((rows.place.size, others.place.size), cross_type(rows.samples))
     _multiplied(rows, _side(rows), others, _side(others), np.full(rows.samples, WHOLE, np.int32) if shares is None else shares, found.reshape(-1))
+    if shares is not None and not all_or_nothing(shares):
+        codes, commonest = np.unique(others.packed.arrays.base[others.place], return_inverse=True)
+        found += np.rint(_taken(rows, codes, shares)[0][:, commonest]).astype(found.dtype)
     return found
 
 
@@ -366,8 +389,14 @@ def crosses(rows: SharedRows, shares: NDArray[np.int32] | None = None) -> Crosse
     records, whole, side = rows.place.size, float(shares.sum(dtype=np.int64)), _side(rows)
     half = np.empty(records * (records + 1) // 2, cross_type(rows.samples))
     lines = _multiplied(rows, side, rows, side, shares, half)
+    if exact:
+        return Crosses(half, lines, lines, side.column, whole / WHOLE)
+    codes, commonest = np.unique(rows.packed.arrays.base[rows.place], return_inverse=True)
+    taken, of_lines = _taken(rows, codes, shares)
+    _put_back(half, side.column, commonest, taken)
+    lines += of_lines[commonest]
     # Whole numbers again, whatever the standardized products round.
-    sums = lines if exact else np.rint(rows.back(shares[:, None].astype(np.float64))[:, 0] * rows.scales + rows.means * whole) / WHOLE
+    sums = np.rint(rows.back(shares[:, None].astype(np.float64))[:, 0] * rows.scales + rows.means * whole) / WHOLE
     return Crosses(half, sums, lines, side.column, whole / WHOLE)
 
 
