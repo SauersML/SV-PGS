@@ -1,5 +1,9 @@
 # How many structural variants does it take before a prior of their own pays?
 
+<!-- version -->
+*Made with e976bc07 (2026-12-16), the newest of 3 versions here. Since d0c49a9b (2026-12-17) measured traits are fitted in another way, so nothing here says how the package does on them now.*
+<!-- /version -->
+
 *Everything from "What is compared" to "How it will be read" was written before the fits that it speaks of. Known before: on 16 traits with 176 SVs that differ as in the row `apart`, at
 heritability .05, exact learning with a share and a variance for the SVs of their own came .061 closer to the best possible r2 than with one for all.*
 
@@ -117,7 +121,7 @@ If `own` - `together` is above .03 by more than two standard errors, the gain of
 
 ## Where the package is fitted too
 
-16 traits of `sv_1` (heritability .05, seeds 0 to 15) are also fitted by the package, with and without a class of the SVs' own (`prior_sv_class`).
+16 traits of `sv_1` (heritability .05, seeds 0 to 15) are also fitted by the package, with and without a class of the SVs' own (`prior_sv_class` at 6337da87).
 There SVs are like the other records, as in `alike` with 176 variants, so the same is expected: `own` - `together` -.002 (-.006 to .001), `either` - `together` 0 (-.001 to .001).
 
 The 32 traits of `sv_10_often` (heritability .05, seeds 0 to 31) are fitted by the package as well. They are `apart` with 176 variants, and `own` is known to gain about .054 over `together` on the first 24.

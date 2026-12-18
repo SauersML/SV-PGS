@@ -3,10 +3,10 @@
 Made by `python -m benchmarks.index` from the pages, the results' folders and git's history. Don't edit it. **Nothing here was run again for it:** a
 row without a problem has all it takes to be made again, and nobody has checked by this that the same numbers come out.
 
-- **44 of 95 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
-- **13 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
+- **45 of 94 results** have a script, a command, commits that git has, data, a time and an answer, and no known fault.
+- **8 have no answer, no fits and name no version.** 5 more have no answer and no fits here, but name versions, so numbers may stand
   on the page. This table can't tell a plan from a result that nobody has summed up: read the page before it goes.
-- **59 of the 62 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
+- **61 of the 66 about the package's fits** name no commit since d0c49a9b (2026-12-17). Measured traits are fitted in another way since then, so these results say
   how the package did on them, and not how it does now.
 - **35 of 73 paragraphs and tables** with measured numbers on the other pages name no result. In a plan, such as `CONTEST.md`, most of these are limits and sizes and
   not measurements.
@@ -26,10 +26,10 @@ the fits that stored theirs, each on the cores it had.
 | [ceilings](results/ceilings) | `sv_value.py` at 4b595f44, `prior_study/tagging.py`, `prior_study/ceiling.py`, `prior_study/ceiling_tables.py` | da5fcc69, 13864218 | 2026-12-16 | 0 to 31 | traits made up on public 1000 Genomes haplotypes | 95.1 h in 714 fits |  |
 | [contest](results/contest) | `r_environment.sh`, `rivals_environment.sh`, `prior_study/cohort.py`, `prior_study/traits.py`, `contest.py` | 23ddda21, d53a11a2, 3a9b702d and 9 more | 2026-12-17 | 0 to 9 | traits made up on public 1000 Genomes haplotypes | 76.8 h in 1240 fits |  |
 | [contest_all_records](results/contest_all_records) |  |  |  |  |  |  | no answer yet, no fits here, and no version named |
-| [contest_few_cases](results/contest_few_cases) |  | d3707deb, 1c515e1e | 2026-12-17 |  |  |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
+| [contest_few_cases](results/contest_few_cases) |  | d3707deb, 1c515e1e | 2026-12-17 |  |  |  | names no script; doesn't say what the data are; doesn't say how long it takes |
 | [contest_fresh](results/contest_fresh) |  |  |  |  |  |  | no answer yet, no fits here, and no version named |
 | [contest_realistic](results/contest_realistic) | `prior_study/cohort.py`, `averages/learn_law.py` | e264103a, 8219318f, 5ab2e913 and 1 more | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
-| [contest_sizes](results/contest_sizes) | `prior_study/cohort.py`, `sizes.py` | 307f6956, 0c139f4c, b5d6f555 and 3 more | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
+| [contest_sizes](results/contest_sizes) | `prior_study/cohort.py`, `sizes.py` | 307f6956, 0c139f4c, b5d6f555 and 3 more | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes |  | has no command; git doesn't have 44117e98, f561d2c4; doesn't say how long it takes |
 | [convergence](results/convergence) | `prior_study/convergence.py` at 7ebc3d52, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py` | 22f9c7f3, 94c9d4b9, 7ebc3d52 and 5 more | 2026-12-16 |  | made-up traits on public 1000 Genomes haplotypes | the page says 12 minutes |  |
 | [correctness](results/correctness) | `correctness.py`, `coverage_parts.py` at 6f25ce44 | b4f54eb3, 1d8f0355, 1e5c91de and 2 more | 2026-12-17 | 0 to 99, 1000 to 1059 |  | 26.5 h in 5120 fits | b4f54eb3, 1d8f0355: a measured trait's learned law had too much variance where covariates explain a record; b4f54eb3, 1d8f0355, 1e5c91de: the yes/no sampler went on past the end of an effect's likelihood; 1e5c91de: the penalty weights were judged by another evidence, so compare these fits only with each other; b4f54eb3, 1d8f0355, 1e5c91de: structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357; doesn't say what the data are |
 | [drivers](results/drivers) | `drivers.py`, `drivers_map.py` |  |  |  | made up |  | no answer yet, no fits here, and no version named |
@@ -58,11 +58,11 @@ the fits that stored theirs, each on the cores it had.
 | [learning_schedules](results/learning_schedules) | `law_test.py`, `averages/learn_law.py` | d74448e6 | 2026-12-17 |  | made up | 0.259 h in 30 fits | d74448e6: the penalty weights were judged by another evidence, so compare these fits only with each other |
 | [likelihood](results/likelihood) | `likelihood.py` |  |  |  |  |  | no answer yet, no fits here, and no version named |
 | [look_beyond](results/look_beyond) | `look_beyond.py` at 472f826c | f7c632fd | 2026-12-17 | 100 to 159 |  | the page says half an hour | f7c632fd: a measured trait's learned law had too much variance where covariates explain a record; f7c632fd: structural variants without their own strength, as the stores have no `sv_length`; repaired in 9657e357; doesn't say what the data are |
-| [medium_svs](results/medium_svs) | `prior_study/medium_svs.py` |  |  |  | traits made up on public 1000 Genomes haplotypes |  | no answer yet, no fits here, and no version named |
+| [medium_svs](results/medium_svs) | `prior_study/medium_svs.py` | 6337da87 | 2026-12-17 |  | traits made up on public 1000 Genomes haplotypes |  | doesn't say how long it takes |
 | [million_records](results/million_records) | `panel_parts.py`, `panel_cohort.py`, `million_ridge.py` at ae6d5bb3, `million_logistic_ridge.py` at ae6d5bb3, `run_commit.py`, `million_sweeps.py` at ae6d5bb3 | ddc6839d, ad9e7b4e, b6c83605 and 1 more | 2026-12-17 | 0 to 99, 20261217 | traits made up on public 1000 Genomes haplotypes | 58.1 h in 381 fits |  |
 | [mode_search](results/mode_search) |  | f614e62c | 2026-12-16 |  | made up |  | `polygenic_traits.py` is in no commit that the page names; has no command; doesn't say how long it takes |
 | [one_strong_record](results/one_strong_record) | `one_strong_record.py` | 7b633120, 156b8488, 9d87c1e6 and 3 more | 2026-12-17 | 0 to 143 |  | 5.3 h in 864 fits | 7b633120, 156b8488: the penalty weights were judged by another evidence, so compare these fits only with each other; doesn't say what the data are |
-| [own_class](results/own_class) | `prior_study/own_class.py` |  |  |  | traits made up on public 1000 Genomes haplotypes | the page says half an hour | no answer yet, no fits here, and no version named |
+| [own_class](results/own_class) | `prior_study/own_class.py` | e976bc07, b463a9cb, 0474563e | 2026-12-16 | 0 to 31 | traits made up on public 1000 Genomes haplotypes | 5.97 h in 2912 fits |  |
 | [packed_codes](results/packed_codes) | `imputed_people.py`, `stored_size.py` at 5d61db29, `store_speed.py` at 5d61db29, `true_read.py` at 5d61db29 | 9a0bc370, 3df07cfa, ace88a13 and 3 more | 2026-12-17 |  | made up | the page says 28 minutes |  |
 | [pieces_or_panels](results/pieces_or_panels) | `pieces_or_panels.py` at e1557c11 | 3ac80fc6, e1557c11, 28f1fe1e | 2026-12-17 | 0 to 8 | made up | the page says half an hour |  |
 | [place_weights](results/place_weights) |  | dac8df51 | 2026-12-17 |  |  |  | names no script; doesn't say what the data are; doesn't say how long it takes |
@@ -76,7 +76,6 @@ the fits that stored theirs, each on the cores it had.
 | [prior_release](results/prior_release) |  | b1eb88a0 | 2026-12-16 |  | traits made up on public 1000 Genomes haplotypes | 1.09 h in 1291 fits | names no script |
 | [prior_slope](results/prior_slope) | `prior_study/strong_ld.py` at 82609d56, `prior_study/cohort.py`, `prior_study/traits.py`, `prior_study/arms.py` | 89febc33, 8ceae7f1, 67fa5611 and 1 more | 2026-12-16 | 0 to 6, 8 to 19, 21 to 29, 31 to 47 | made up, in part on public 1000 Genomes haplotypes | 39.8 h in 350 fits |  |
 | [prior_starts](results/prior_starts) | `prior_study/strong_ld.py` at 385ee0d4 | a4c61bcf, e6a85863, 85f23eea | 2026-12-16 | 9 to 10, 13, 15 | made up | 0.25 h on 8 cores |  |
-| [prior_sv_class](results/prior_sv_class) |  |  |  |  |  |  | no answer yet, no fits here, and no version named |
 | [prior_sweeps](results/prior_sweeps) | `prior_study/cohort.py`, `prior_study/traits.py`, `sweeps_after_fit/after_fit.py` at 77ccc7f5, `sweeps_after_fit/ladder.py` at 77ccc7f5, `sweeps_after_fit/dense_fit.py` at 930eabbb | 930eabbb, 3a8b2712 | 2026-12-16 | 0 to 4, 9 to 11, 13 to 15 | traits made up on public 1000 Genomes haplotypes | 15 h in 810 fits |  |
 | [prior_unlinked](results/prior_unlinked) | `prior_study/unlinked.py` at 2b3c20bd | 627546ed, ed5f4199 | 2026-12-16 | 500 to 515 | made up | 0.25 h on 15 cores |  |
 | [prior_untried](results/prior_untried) | `prior_study/strong_ld.py` at ef53ecac | 02bc3f1e, 4333d6f7, 627546ed and 1 more | 2026-12-16 | 8 to 11, 13 to 15, 32 to 47 | made up | 2 h on 16 cores |  |
@@ -103,7 +102,7 @@ the fits that stored theirs, each on the cores it had.
 | [theory](results/theory) | `theory_score.py` at 44169056, `sv_study_prediction.py` at experiment/theory, `prior_study/cohort.py`, `prior_study/tagging.py`, `sv_study_by_trait.py` at 44169056 | 52db1e10, 8330be9f, 008bbbd0 and 3 more | 2026-12-16 | 0 to 13, 200 to 215 | made-up traits on public 1000 Genomes haplotypes | 3 h on 16 cores |  |
 | [time_law](results/time_law) | `time_law.py` at 2831ead6, `factor_spread.py` at b833ed38 | b833ed38, 9a2e9299, 8eabc60f and 3 more | 2026-12-16 | 0 to 2 | made up | 4.66 h in 928 fits |  |
 | [trial_budget](results/trial_budget) | `rare_disease.py`, `contest.py` | 1b18cd89, caf32d97 | 2026-12-17 | 0 to 9 | made up | 3.53 h in 22 fits |  |
-| [variant_effects](results/variant_effects) | `drivers.py`, `variant_effects.py`, `panel_people.py`, `evolve.py`, `evolved_traits.py`, `sv_links.py` at 6e511b4a | d74448e6, b2fd9e43, 6e511b4a | 2026-12-17 |  | made up | the page says 4 minutes |  |
+| [variant_effects](results/variant_effects) | `drivers.py`, `variant_effects.py`, `panel_people.py`, `evolve.py`, `evolved_traits.py`, `sv_links.py` at 6e511b4a | 6337da87, d74448e6, b2fd9e43 and 1 more | 2026-12-17 |  | made up | the page says 4 minutes |  |
 | [weak_signal](results/weak_signal) | `prior_study/convergence.py` at bf1e0094 | bf1e0094 | 2026-12-16 | 0 to 4 | made-up traits on public 1000 Genomes haplotypes | the page says 3 to 83 minutes |  |
 | [weight_functions](results/weight_functions) | `many_traits.py`, `weight_functions.py` at 6d8c265a | 2f1c674c, 6d8c265a | 2026-12-16 |  | made up |  | doesn't say how long it takes |
 | [wide_blocks](results/wide_blocks) | `wide_blocks.py` at e7f6aada | e7f6aada | 2026-12-16 |  | made up | 9.63 h in 414 fits |  |
@@ -111,8 +110,8 @@ the fits that stored theirs, each on the cores it had.
 | [without_tables](results/without_tables) |  | a7bd5467, b28a991e | 2026-12-16 | 0 to 2 | made up | 3.08 h in 26 fits | names no script |
 | [wrong_priors](results/wrong_priors) | `wrong_priors.py` | 4a2078f9, ecf34d31, 438e008b and 1 more | 2026-12-17 | 20 from 0 to 76 |  | 1.81 h in 120 fits | doesn't say what the data are |
 | [yardstick](results/yardstick) | `yardstick.py` | b43345b9, 3103129b, b94947e4 | 2026-12-17 | 1000200 to 1000211 | made up | 41.1 h in 954 fits | b43345b9: the penalty weights were judged by another evidence, so compare these fits only with each other |
-| [yeast_crosses](results/yeast_crosses) | `yeast_crosses.py`, `methods.py`, `contest.py` |  |  |  | public yeast crosses or strains | the page says five minutes | no answer yet, no fits here, and no version named |
-| [yeast_strains](results/yeast_strains) | `yeast_strains.py` |  |  |  | public yeast crosses or strains |  | no answer yet, no fits here, and no version named |
+| [yeast_crosses](results/yeast_crosses) | `yeast_crosses.py`, `methods.py`, `contest.py` | 431b6d6c | 2026-12-17 |  | public yeast crosses or strains | the page says five minutes | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
+| [yeast_strains](results/yeast_strains) | `yeast_strains.py` | c37523a6 | 2026-12-16 |  | public yeast crosses or strains |  | no answer yet and no fits here, but the page names versions: read it, it can hold numbers |
 
 ## Numbers on other pages
 
